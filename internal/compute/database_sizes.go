@@ -14,13 +14,15 @@ type DatabaseSize struct {
 	MemoryBytes int64
 }
 
-// DatabaseSizes lists the sizes, smallest first.
+// DatabaseSizes lists the sizes, smallest first. Each has a CPU for every
+// 8 GiB of memory, as the pool's hosts do.
 func DatabaseSizes() []DatabaseSize {
-	const mib = 1 << 20
 	return []DatabaseSize{
-		{Name: "small", CPUMillis: 1000, MemoryBytes: 6656 * mib},
-		{Name: "medium", CPUMillis: 2000, MemoryBytes: 13824 * mib},
-		{Name: "large", CPUMillis: 4000, MemoryBytes: 27 * gib},
+		{Name: "xsmall", CPUMillis: 250, MemoryBytes: 2 * gib},
+		{Name: "small", CPUMillis: 500, MemoryBytes: 4 * gib},
+		{Name: "medium", CPUMillis: 1000, MemoryBytes: 8 * gib},
+		{Name: "large", CPUMillis: 2000, MemoryBytes: 16 * gib},
+		{Name: "xlarge", CPUMillis: 4000, MemoryBytes: 32 * gib},
 	}
 }
 
@@ -38,7 +40,7 @@ func DatabaseSizeNamed(name string) (DatabaseSize, bool) {
 // and at most what its volume is provisioned for. Packing by memory keeps
 // a host's nodes within ratio times its baseline together.
 func DatabaseIOMax(t CatalogType, size DatabaseSize, ratio int64, volume IOLimit) IOLimit {
-	share := float64(ratio) * float64(size.MemoryBytes) / float64(max(t.Usable(0).MemoryBytes, 1))
+	share := float64(ratio) * float64(size.MemoryBytes) / float64(max(t.MemoryBytes, 1))
 	return IOLimit{
 		IOPS:           min(volume.IOPS, int64(share*float64(t.EBS.IOPS))),
 		BytesPerSecond: min(volume.BytesPerSecond, int64(share*float64(t.EBS.BytesPerSecond))),

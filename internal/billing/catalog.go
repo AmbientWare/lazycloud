@@ -8,7 +8,7 @@ import (
 
 // Catalog is the public pricing catalog in force at t: plans, the limits
 // without a saved card, and the metered rates with their placement
-// multipliers.
+// multipliers and the classes database nodes bill at.
 func (b *Billing) Catalog(t time.Time) (apitypes.PricingCatalog, error) {
 	card, err := b.rates.cardAt(t)
 	if err != nil {
@@ -29,6 +29,7 @@ func (b *Billing) Catalog(t time.Time) (apitypes.PricingCatalog, error) {
 			NanosPerSeatMonth: card.Platform.SeatMonth, StorageMonthSeconds: billingMonthSeconds,
 		},
 		CreditPurchase: apitypes.CreditPurchaseTerms{MinimumCents: MinPurchaseCents, MaximumCents: MaxPurchaseCents},
+		DatabaseRates:  []apitypes.DatabaseRate{},
 	}
 	if card.Disk != nil {
 		out.DiskRate = &apitypes.DiskRate{NanosPerStoredGibMonth: card.Disk.StoredGiBMonth, NanosPerAttachedGibMonth: card.Disk.AttachedGiBMonth}
@@ -97,6 +98,27 @@ func (b *Billing) Catalog(t time.Time) (apitypes.PricingCatalog, error) {
 			}
 		}
 		out.PlacementRates = append(out.PlacementRates, published)
+	}
+	for _, node := range databaseNodes() {
+		since, ok := card.classSince[node.Class]
+		if !ok {
+			continue
+		}
+		published := apitypes.DatabaseRate{
+			RateClass: apitypes.RateClass(node.Class), EffectiveAt: since, Name: node.Name, Standby: node.Standby,
+			CpuMemoryMultiplier: float32(node.CPUMemoryTenths) / 10, MonthHours: int(databaseMonth / time.Hour),
+		}
+		for _, owner := range billingOwners() {
+			rate, err := card.computeRate(owner, node.Class, noGPU)
+			if err != nil {
+				return apitypes.PricingCatalog{}, err
+			}
+			published.ShapeRates = append(published.ShapeRates, apitypes.ShapeRate{
+				BillingOwner: apitypes.BillingOwner(owner), NanosPerContainerHour: rate.ContainerHour,
+				NanosPerCpuHour: rate.CPUHour, NanosPerMemoryGibHour: rate.MemoryGiBHour,
+			})
+		}
+		out.DatabaseRates = append(out.DatabaseRates, published)
 	}
 	return out, nil
 }

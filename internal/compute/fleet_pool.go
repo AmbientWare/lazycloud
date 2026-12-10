@@ -145,9 +145,6 @@ type poolHost struct {
 	region, zone, zoneID string
 	phase                Phase
 	serving              bool
-	// legacy hosts are of a type the pool no longer buys; they take back
-	// only the databases that ran on them.
-	legacy bool
 	// containers run on the host; held are packed onto it and pending
 	// outside the demand planned.
 	containers, held int
@@ -219,8 +216,7 @@ func planPool(p Policy, now time.Time, hosts []poolHost, pending []databaseDeman
 		settled[n] = true
 	}
 	takes := func(h poolHost, d databaseDemand, size DatabaseSize) bool {
-		return !leaving[h.id] && d.at.admits(h.region, h.zone, h.zoneID) && h.free.fits(size) &&
-			(!h.legacy || h.id == pick.Value(d.ranOn))
+		return !leaving[h.id] && d.at.admits(h.region, h.zone, h.zoneID) && h.free.fits(size)
 	}
 	for n, d := range pending {
 		size, sold := DatabaseSizeNamed(d.size)
@@ -365,7 +361,7 @@ func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, pending []databaseD
 		t, _ := CatalogTypeNamed(row.InstanceType)
 		host := poolHost{
 			id: row.ID, region: row.Region, zone: row.AvailabilityZone, zoneID: row.AvailabilityZoneID,
-			phase: Phase(row.Phase), serving: h.State == FleetServing, legacy: !t.DatabasePool, containers: int(row.Containers),
+			phase: Phase(row.Phase), serving: h.State == FleetServing, containers: int(row.Containers),
 			idleSince: pick.Later(row.PhaseAt, ps.r.poolStopped[row.ID]), size: poolRoomOf(t, h.Usable),
 		}
 		host.free = host.size

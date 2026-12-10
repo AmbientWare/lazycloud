@@ -138,6 +138,56 @@ func TestDatabaseOptionsSayWhetherAndWhatAWorkspaceCanCreate(t *testing.T) {
 	}
 }
 
+func TestADatabaseSizesMonthlyPricesAreItsNodesPublishedRatesOverTheMonth(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		arrange func(*env)
+		owner   apitypes.BillingOwner
+	}{
+		{name: "on the platform's fleet", owner: apitypes.PlatformFleet},
+		{name: "in a connected account", arrange: (*env).connectAccount, owner: apitypes.ConnectedCloud},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newFleetEnv(t)
+			if c.arrange != nil {
+				c.arrange(e)
+			}
+			var catalog apitypes.PricingCatalog
+			if status := e.do("GET", "/v1/pricing", "", nil, &catalog); status != http.StatusOK || len(catalog.DatabaseRates) != 2 {
+				t.Fatalf("pricing: %d with database rates %+v, want a primary's and a standby's", status, catalog.DatabaseRates)
+			}
+			month := func(rate apitypes.DatabaseRate, size apitypes.DatabaseSize) int64 {
+				for _, shape := range rate.ShapeRates {
+					if shape.BillingOwner == c.owner {
+						hour := int64(size.CpuMillis)*shape.NanosPerCpuHour/1000 + size.MemoryBytes/(1<<30)*shape.NanosPerMemoryGibHour
+						return hour * int64(rate.MonthHours)
+					}
+				}
+				t.Fatalf("the %s rate has no %s rates", rate.RateClass, c.owner)
+				return 0
+			}
+			var primary, standby apitypes.DatabaseRate
+			for _, rate := range catalog.DatabaseRates {
+				if rate.Standby {
+					standby = rate
+				} else {
+					primary = rate
+				}
+			}
+			for _, size := range e.databaseOptions().Sizes {
+				single := month(primary, size)
+				if single <= 0 || size.MonthlyNanos != single || size.HighAvailabilityMonthlyNanos != single+month(standby, size) {
+					t.Errorf("size %s costs %d a month and %d with high availability, want %d and %d from the published %s and %s rates",
+						size.Name, size.MonthlyNanos, size.HighAvailabilityMonthlyNanos, single, single+month(standby, size),
+						primary.RateClass, standby.RateClass)
+				}
+			}
+		})
+	}
+}
+
 func TestADatabaseRequestThatCannotBeMetIsInvalid(t *testing.T) {
 	t.Parallel()
 	e := newFleetEnv(t)

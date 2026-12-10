@@ -1032,8 +1032,17 @@ class DatabaseDeletion(APIModel):
 
 class DatabaseSize(APIModel):
     name: str
-    cpu_millis: int
+    cpu_millis: Annotated[
+        int,
+        Field(description="Thousandths of a CPU; a CPU is one vCPU on the hosts databases run on."),
+    ]
     memory_bytes: int
+    monthly_nanos: Annotated[
+        int, Field(description="For a DatabaseRate month of running, without disk and backups.")
+    ]
+    high_availability_monthly_nanos: Annotated[
+        int, Field(description="The same with high availability, which adds a standby.")
+    ]
 
 
 class DatabaseEngineOption(APIModel):
@@ -2488,6 +2497,8 @@ class RateClass(StrEnum):
     pinned = "pinned"
     non_preemptible = "non_preemptible"
     pinned_non_preemptible = "pinned_non_preemptible"
+    database = "database"
+    database_standby = "database_standby"
 
 
 class PlanEntitlements(APIModel):
@@ -2561,6 +2572,22 @@ class PlacementRate(APIModel):
     cpu_memory_multiplier: float
     gpu_multiplier: float
     compute_rates: list[ComputeRate]
+
+
+class DatabaseRate(APIModel):
+    rate_class: RateClass
+    effective_at: AwareDatetime
+    name: str
+    standby: Annotated[
+        bool, Field(description="Whether a standby bills at the class, not a primary.")
+    ]
+    cpu_memory_multiplier: Annotated[
+        float, Field(description="Over automatic placement on the platform's fleet.")
+    ]
+    month_hours: Annotated[
+        int, Field(description="The hours in the month a DatabaseSize's monthly prices cover.")
+    ]
+    shape_rates: list[ShapeRate]
 
 
 class TrialTerms(APIModel):
@@ -3732,6 +3759,10 @@ class PricingCatalog(APIModel):
     platform_rate: PlatformRate
     disk_rate: DiskRate | None = None
     placement_rates: list[PlacementRate]
+    database_rates: Annotated[
+        list[DatabaseRate],
+        Field(description="Empty at an instant before databases had their own rates."),
+    ]
     credit_purchase: CreditPurchaseTerms
 
 

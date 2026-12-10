@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
@@ -315,13 +316,40 @@ func TestADatabaseWithNoContainerAtItsAccountsContainerLimitNamesTheLimit(t *tes
 	}
 }
 
-func TestADatabaseContainerIsPricedAsADatabase(t *testing.T) {
+func TestADatabaseContainerBillsAsItsNodesRole(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	f := deployedDatabase(t, pool, false)
-	planPods(t, NewExecution(pool))
-	if class := dbtest.One[string](t, pool, "select rate_class from containers where release_id = $1", f.release); class != string(billing.ClassNonPreemptible) {
-		t.Fatalf("a database's container has rate class %s, want %s", class, billing.ClassNonPreemptible)
+	e := NewExecution(pool)
+	primary := deployedDatabase(t, pool, false)
+	root := dbtest.One[uuid.UUID](t, pool, "select id from databases where workload_id = $1", primary.workload)
+	standby := dbtest.NewDatabase(t, pool, dbtest.Database{
+		Workspace: uuid.UUID(primary.workspace), Name: "orders_r1", ReplicaOf: &root,
+		Spec: apitypes.WorkloadSpec{
+			Kind: apitypes.WorkloadKindPod, Name: "orders_r1", KeepWarmSeconds: new(-1),
+			Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
+			Pod:       &apitypes.PodSpec{Kind: apitypes.PodKindDatabase, Database: &apitypes.PodDatabase{Engine: apitypes.Postgres}},
+		},
+	})
+	class := func(release uuid.UUID) billing.RateClass {
+		t.Helper()
+		return billing.RateClass(dbtest.One[string](t, pool, "select rate_class from containers where release_id = $1", release))
+	}
+
+	planPods(t, e)
+	if p, s := class(primary.release), class(standby.Release); p != billing.DatabaseClass(false) || s != billing.DatabaseClass(true) {
+		t.Fatalf("the primary's container bills as %s and the standby's as %s, want %s and %s",
+			p, s, billing.DatabaseClass(false), billing.DatabaseClass(true))
+	}
+
+	err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		return errors.Join(BillDatabaseNode(t.Context(), tx, standby.Workload, false), BillDatabaseNode(t.Context(), tx, primary.workload, true))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, s := class(primary.release), class(standby.Release); p != billing.DatabaseClass(true) || s != billing.DatabaseClass(false) {
+		t.Fatalf("after the nodes exchanged roles the old primary's container bills as %s and the new one's as %s, want %s and %s",
+			p, s, billing.DatabaseClass(true), billing.DatabaseClass(false))
 	}
 }
 

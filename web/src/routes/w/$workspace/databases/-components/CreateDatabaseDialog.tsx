@@ -200,7 +200,12 @@ function DatabaseForm({
             className="font-mono mt-1"
           />
         </label>
-        <DatabaseSizeOptions sizes={options.sizes} value={size} onChange={setSize} />
+        <DatabaseSizeOptions
+          sizes={options.sizes}
+          highAvailability={highAvailability}
+          value={size}
+          onChange={setSize}
+        />
         {!backup && engine === "valkey" ? (
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-muted-foreground">Data</span>
@@ -270,7 +275,7 @@ function DatabaseForm({
             High availability
             <span className="block text-xs text-muted-foreground">
               {highAvailability
-                ? "A standby in another zone takes over when the primary fails and serves reads. It is a second machine and disk, so the database costs about twice as much."
+                ? "A standby in another zone takes over when the primary fails and serves reads. The standby bills at half the primary's rate, and its disk at the full rate."
                 : "One machine. Nothing takes over if it fails."}
             </span>
           </label>

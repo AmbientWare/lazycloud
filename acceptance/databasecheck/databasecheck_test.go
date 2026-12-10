@@ -142,10 +142,25 @@ func (c *check) must(method, path string, body, out any) {
 	}
 }
 
+// sizes are the names of the sizes the platform sells, smallest first.
+func (c *check) sizes() []string {
+	c.t.Helper()
+	var options apitypes.DatabaseOptions
+	c.must(http.MethodGet, "/databases/options", nil, &options)
+	if len(options.Sizes) < 2 {
+		c.t.Fatalf("the platform sells the sizes %+v; a resize needs two", options.Sizes)
+	}
+	names := make([]string, len(options.Sizes))
+	for n, size := range options.Sizes {
+		names[n] = size.Name
+	}
+	return names
+}
+
 func (c *check) create(request apitypes.CreateDatabaseRequest) apitypes.Database {
 	c.t.Helper()
 	request.Name = request.Name + "-" + c.run
-	request.Size = "small"
+	request.Size = c.sizes()[0]
 	var db apitypes.Database
 	c.must(http.MethodPost, "/databases", request, &db)
 	c.t.Cleanup(func() {
@@ -647,8 +662,11 @@ func TestADatabaseWithoutAStandbyResizedOntoAnotherHostMovesItsVolumeWhileTheOld
 		t.Fatalf("no running instance of fleet %s holds the volume of database %s", c.fleet, db.Id)
 	}
 	oldID := aws.ToString(old.InstanceId)
+	// The host bought for the smallest size has no room for the largest.
+	sizes := c.sizes()
+	larger := sizes[len(sizes)-1]
 	moving := time.Now()
-	c.must(http.MethodPatch, "/databases/"+db.Id.String(), apitypes.UpdateDatabaseRequest{Size: new("medium")}, nil)
+	c.must(http.MethodPatch, "/databases/"+db.Id.String(), apitypes.UpdateDatabaseRequest{Size: &larger}, nil)
 
 	var detached time.Duration
 	testkit.EventuallyWithin(t, hostWait, "the volume leaves instance "+oldID, func() bool {
@@ -668,7 +686,7 @@ func TestADatabaseWithoutAStandbyResizedOntoAnotherHostMovesItsVolumeWhileTheOld
 	testkit.EventuallyWithin(t, hostWait, "the resized database answers from a new host", func() bool {
 		c.must(http.MethodGet, "/databases/"+db.Id.String(), nil, &db)
 		now, found := c.instance(db)
-		if db.Size != "medium" || db.Status.Phase != apitypes.DatabasePhaseReady || !found || aws.ToString(now.InstanceId) == oldID {
+		if db.Size != larger || db.Status.Phase != apitypes.DatabasePhaseReady || !found || aws.ToString(now.InstanceId) == oldID {
 			return false
 		}
 		var ok bool
@@ -746,8 +764,9 @@ func TestADatabaseWithHighAvailabilityKeepsConfirmedWritesThroughLosingEitherNod
 	writer := c.submit(app, "writer", writes)
 	c.read("a write made before the resize is stored", app, writes, func(s stored) bool { return s.highest() > 0 })
 	primary := db.WorkloadId
-	c.must(http.MethodPatch, "/databases/"+db.Id.String(), apitypes.UpdateDatabaseRequest{Size: new("medium")}, nil)
-	db = c.syncedAnd(db.Id, " at its new size, its nodes' roles exchanged", func(d apitypes.Database) bool { return d.Size == "medium" && d.WorkloadId != primary })
+	larger := c.sizes()[1]
+	c.must(http.MethodPatch, "/databases/"+db.Id.String(), apitypes.UpdateDatabaseRequest{Size: &larger}, nil)
+	db = c.syncedAnd(db.Id, " at its new size, its nodes' roles exchanged", func(d apitypes.Database) bool { return d.Size == larger && d.WorkloadId != primary })
 	mark := c.read("the resized database answers", app, writes, anyStored).highest()
 	c.read("a write numbered after the switchover is stored", app, writes, func(s stored) bool { return s.highest() > mark })
 	c.confirmed(app, writer, writes, mark, "the database switched over to its new size")

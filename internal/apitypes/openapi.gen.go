@@ -2118,22 +2118,28 @@ func (e PreviewState) Valid() bool {
 
 // Defines values for RateClass.
 const (
-	Auto                 RateClass = "auto"
-	NonPreemptible       RateClass = "non_preemptible"
-	Pinned               RateClass = "pinned"
-	PinnedNonPreemptible RateClass = "pinned_non_preemptible"
+	RateClassAuto                 RateClass = "auto"
+	RateClassDatabase             RateClass = "database"
+	RateClassDatabaseStandby      RateClass = "database_standby"
+	RateClassNonPreemptible       RateClass = "non_preemptible"
+	RateClassPinned               RateClass = "pinned"
+	RateClassPinnedNonPreemptible RateClass = "pinned_non_preemptible"
 )
 
 // Valid indicates whether the value is a known member of the RateClass enum.
 func (e RateClass) Valid() bool {
 	switch e {
-	case Auto:
+	case RateClassAuto:
 		return true
-	case NonPreemptible:
+	case RateClassDatabase:
 		return true
-	case Pinned:
+	case RateClassDatabaseStandby:
 		return true
-	case PinnedNonPreemptible:
+	case RateClassNonPreemptible:
+		return true
+	case RateClassPinned:
+		return true
+	case RateClassPinnedNonPreemptible:
 		return true
 	default:
 		return false
@@ -3994,11 +4000,34 @@ type DatabasePage struct {
 // DatabasePhase creating: the database has not served yet. starting: it served before and its engine is starting again. failed: it will not serve without a change; the status says why.
 type DatabasePhase string
 
+// DatabaseRate What a node of a managed database bills while it runs: its size's CPU and memory at these rates, whatever its placement.
+type DatabaseRate struct {
+	// CpuMemoryMultiplier Over automatic placement on the platform's fleet.
+	CpuMemoryMultiplier float32   `json:"cpu_memory_multiplier"`
+	EffectiveAt         time.Time `json:"effective_at"`
+
+	// MonthHours The hours in the month a DatabaseSize's monthly prices cover.
+	MonthHours int         `json:"month_hours"`
+	Name       string      `json:"name"`
+	RateClass  RateClass   `json:"rate_class"`
+	ShapeRates []ShapeRate `json:"shape_rates"`
+
+	// Standby Whether a standby bills at the class, not a primary.
+	Standby bool `json:"standby"`
+}
+
 // DatabaseSize defines model for DatabaseSize.
 type DatabaseSize struct {
-	CpuMillis   int    `json:"cpu_millis"`
-	MemoryBytes int64  `json:"memory_bytes"`
-	Name        string `json:"name"`
+	// CpuMillis Thousandths of a CPU; a CPU is one vCPU on the hosts databases run on.
+	CpuMillis int `json:"cpu_millis"`
+
+	// HighAvailabilityMonthlyNanos The same with high availability, which adds a standby.
+	HighAvailabilityMonthlyNanos int64 `json:"high_availability_monthly_nanos"`
+	MemoryBytes                  int64 `json:"memory_bytes"`
+
+	// MonthlyNanos For a DatabaseRate month of running, without disk and backups.
+	MonthlyNanos int64  `json:"monthly_nanos"`
+	Name         string `json:"name"`
 }
 
 // DatabaseStatus defines model for DatabaseStatus.
@@ -5396,9 +5425,12 @@ type PricingCatalog struct {
 	ConnectedCloudManagementFeePercent int                 `json:"connected_cloud_management_fee_percent"`
 	CreditPurchase                     CreditPurchaseTerms `json:"credit_purchase"`
 	Currency                           string              `json:"currency"`
-	DiskRate                           *DiskRate           `json:"disk_rate,omitempty"`
-	GpuRates                           []GpuRate           `json:"gpu_rates"`
-	MeteredRatesEffectiveAt            time.Time           `json:"metered_rates_effective_at"`
+
+	// DatabaseRates Empty at an instant before databases had their own rates.
+	DatabaseRates           []DatabaseRate `json:"database_rates"`
+	DiskRate                *DiskRate      `json:"disk_rate,omitempty"`
+	GpuRates                []GpuRate      `json:"gpu_rates"`
+	MeteredRatesEffectiveAt time.Time      `json:"metered_rates_effective_at"`
 
 	// NoPaymentMethod The limits of an account without a saved card.
 	NoPaymentMethod NoPaymentMethodTerms `json:"no_payment_method"`

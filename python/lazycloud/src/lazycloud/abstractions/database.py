@@ -141,7 +141,7 @@ def status_text(database: api.Database) -> str:
 
 @dataclass(frozen=True, slots=True)
 class ManagedDatabase:
-    """A managed database, named in the workspace, that runs on its own machine.
+    """A managed database, named in the workspace.
 
     A workload that lists it in ``databases=`` receives the default
     credential's secrets `url_secret` and `password_secret` as environment

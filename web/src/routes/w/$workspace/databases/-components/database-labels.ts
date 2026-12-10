@@ -1,5 +1,6 @@
 import type { Schemas } from "@/lib/api/client";
 import { formatBytes, formatCpu } from "@/lib/format";
+import { formatCostNanos } from "@/lib/money";
 
 const ENGINE_LABELS: Record<Schemas["DatabaseEngine"], string> = {
   postgres: "Postgres",
@@ -51,6 +52,20 @@ export function computeLabel({
   memory_bytes,
 }: Pick<Schemas["DatabaseSize"], "cpu_millis" | "memory_bytes">): string {
   return `${formatCpu(cpu_millis)}, ${formatBytes(memory_bytes)}`;
+}
+
+type SizePrices = Pick<
+  Schemas["DatabaseSize"],
+  "monthly_nanos" | "high_availability_monthly_nanos"
+>;
+
+export function monthlyLabel(size: SizePrices, highAvailability: boolean): string {
+  const nanos = highAvailability ? size.high_availability_monthly_nanos : size.monthly_nanos;
+  return `About ${formatCostNanos(nanos)} a month`;
+}
+
+export function standbyMonthlyLabel(size: SizePrices): string {
+  return formatCostNanos(size.high_availability_monthly_nanos - size.monthly_nanos);
 }
 
 export function diskLabel(volume: Schemas["DatabaseVolume"]): string {

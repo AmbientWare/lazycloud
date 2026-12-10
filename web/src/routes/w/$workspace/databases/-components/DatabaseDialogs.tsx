@@ -9,6 +9,7 @@ import type { Schemas } from "@/lib/api/client";
 import { deleteDatabase, refreshDatabases, updateDatabase } from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
+import { standbyMonthlyLabel } from "./database-labels";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
 
 type Database = Schemas["Database"];
@@ -112,7 +113,7 @@ export function ResizeDatabaseDialog({
       description={
         database.status.phase === "stopped"
           ? "The database stays stopped and runs at the new size when it starts."
-          : "The engine restarts on a host of the new size. Connections drop until it is ready again."
+          : "The engine restarts at the new size. Connections drop until it is ready again."
       }
       confirmLabel="Resize"
       destructive={false}
@@ -121,7 +122,12 @@ export function ResizeDatabaseDialog({
       error={update.error}
       onConfirm={() => update.mutate({ size })}
     >
-      <DatabaseSizeOptions sizes={sizes} value={size} onChange={setSize} />
+      <DatabaseSizeOptions
+        sizes={sizes}
+        highAvailability={database.high_availability}
+        value={size}
+        onChange={setSize}
+      />
     </ConfirmDialog>
   );
 }
@@ -166,16 +172,22 @@ export function GrowDiskDialog({
   );
 }
 
-export function HighAvailabilityOnDialog(props: DialogProps) {
+export function HighAvailabilityOnDialog({
+  size,
+  ...props
+}: DialogProps & { size: Schemas["DatabaseSize"] | undefined }) {
   const { database, onClose } = props;
   const update = useUpdate(props);
+  const cost = size
+    ? `about ${standbyMonthlyLabel(size)} a month for the standby`
+    : "half the primary's rate for the standby";
 
   return (
     <ConfirmDialog
       open
       onCancel={onClose}
       title={`Turn on high availability for ${database.name}`}
-      description="A standby in another zone copies the primary while the database runs, then takes over when the primary fails and serves reads. It is a second machine and disk, so the database costs about twice as much. Connections stay open."
+      description={`A standby in another zone copies the primary while the database runs, then takes over when the primary fails and serves reads. It adds ${cost}, and a second disk. Connections stay open.`}
       confirmLabel="Turn on"
       destructive={false}
       pending={update.isPending}

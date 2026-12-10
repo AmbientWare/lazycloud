@@ -1,0 +1,2 @@
+alter table containers validate constraint containers_rate_class_check;
+alter table ledger_entries validate constraint ledger_entries_rate_class_check;

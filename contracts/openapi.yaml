@@ -6376,11 +6376,21 @@ components:
 
     DatabaseSize:
       type: object
-      required: [name, cpu_millis, memory_bytes]
+      required: [name, cpu_millis, memory_bytes, monthly_nanos, high_availability_monthly_nanos]
       properties:
         name: { type: string }
-        cpu_millis: { type: integer }
+        cpu_millis:
+          description: Thousandths of a CPU; a CPU is one vCPU on the hosts databases run on.
+          type: integer
         memory_bytes: { type: integer, format: int64 }
+        monthly_nanos:
+          description: For a DatabaseRate month of running, without disk and backups.
+          type: integer
+          format: int64
+        high_availability_monthly_nanos:
+          description: The same with high availability, which adds a standby.
+          type: integer
+          format: int64
 
     DatabaseEngineOption:
       type: object
@@ -8527,7 +8537,7 @@ components:
 
     RateClass:
       type: string
-      enum: [auto, pinned, non_preemptible, pinned_non_preemptible]
+      enum: [auto, pinned, non_preemptible, pinned_non_preemptible, database, database_standby]
 
     PlanEntitlements:
       type: object
@@ -8657,6 +8667,29 @@ components:
           type: array
           items: { $ref: "#/components/schemas/ComputeRate" }
 
+    DatabaseRate:
+      description: >-
+        What a node of a managed database bills while it runs: its size's
+        CPU and memory at these rates, whatever its placement.
+      type: object
+      required: [rate_class, effective_at, name, standby, cpu_memory_multiplier, month_hours, shape_rates]
+      properties:
+        rate_class: { $ref: "#/components/schemas/RateClass" }
+        effective_at: { type: string, format: date-time }
+        name: { type: string }
+        standby:
+          description: Whether a standby bills at the class, not a primary.
+          type: boolean
+        cpu_memory_multiplier:
+          description: Over automatic placement on the platform's fleet.
+          type: number
+        month_hours:
+          description: The hours in the month a DatabaseSize's monthly prices cover.
+          type: integer
+        shape_rates:
+          type: array
+          items: { $ref: "#/components/schemas/ShapeRate" }
+
     TrialTerms:
       type: object
       required: [amount_nanos, duration_days, one_time]
@@ -8718,6 +8751,7 @@ components:
         - gpu_rates
         - platform_rate
         - placement_rates
+        - database_rates
         - credit_purchase
       properties:
         trial: { $ref: "#/components/schemas/TrialTerms" }
@@ -8742,6 +8776,10 @@ components:
         placement_rates:
           type: array
           items: { $ref: "#/components/schemas/PlacementRate" }
+        database_rates:
+          description: Empty at an instant before databases had their own rates.
+          type: array
+          items: { $ref: "#/components/schemas/DatabaseRate" }
         credit_purchase: { $ref: "#/components/schemas/CreditPurchaseTerms" }
 
     BillingStatus:

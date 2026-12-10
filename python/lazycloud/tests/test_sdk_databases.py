@@ -46,7 +46,13 @@ def _options(**extra: object) -> dict[str, object]:
     return {
         "available": True,
         "sizes": [
-            {"name": name, "cpu_millis": cpu, "memory_bytes": memory}
+            {
+                "name": name,
+                "cpu_millis": cpu,
+                "memory_bytes": memory,
+                "monthly_nanos": cpu * 10**7,
+                "high_availability_monthly_nanos": cpu * 15 * 10**6,
+            }
             for name, (cpu, memory) in SIZES.items()
         ],
         "engines": [

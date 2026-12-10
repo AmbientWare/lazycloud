@@ -4925,9 +4925,20 @@ export interface components {
         };
         DatabaseSize: {
             name: string;
+            /** @description Thousandths of a CPU; a CPU is one vCPU on the hosts databases run on. */
             cpu_millis: number;
             /** Format: int64 */
             memory_bytes: number;
+            /**
+             * Format: int64
+             * @description For a DatabaseRate month of running, without disk and backups.
+             */
+            monthly_nanos: number;
+            /**
+             * Format: int64
+             * @description The same with high availability, which adds a standby.
+             */
+            high_availability_monthly_nanos: number;
         };
         DatabaseEngineOption: {
             engine: components["schemas"]["DatabaseEngine"];
@@ -6420,7 +6431,7 @@ export interface components {
          */
         BillingOwner: "platform_fleet" | "connected_cloud" | "self_hosted";
         /** @enum {string} */
-        RateClass: "auto" | "pinned" | "non_preemptible" | "pinned_non_preemptible";
+        RateClass: "auto" | "pinned" | "non_preemptible" | "pinned_non_preemptible" | "database" | "database_standby";
         PlanEntitlements: {
             max_concurrent_cpu_containers: number;
             max_concurrent_gpus: number;
@@ -6504,6 +6515,20 @@ export interface components {
             gpu_multiplier: number;
             compute_rates: components["schemas"]["ComputeRate"][];
         };
+        /** @description What a node of a managed database bills while it runs: its size's CPU and memory at these rates, whatever its placement. */
+        DatabaseRate: {
+            rate_class: components["schemas"]["RateClass"];
+            /** Format: date-time */
+            effective_at: string;
+            name: string;
+            /** @description Whether a standby bills at the class, not a primary. */
+            standby: boolean;
+            /** @description Over automatic placement on the platform's fleet. */
+            cpu_memory_multiplier: number;
+            /** @description The hours in the month a DatabaseSize's monthly prices cover. */
+            month_hours: number;
+            shape_rates: components["schemas"]["ShapeRate"][];
+        };
         TrialTerms: {
             /** Format: int64 */
             amount_nanos: number;
@@ -6554,6 +6579,8 @@ export interface components {
             platform_rate: components["schemas"]["PlatformRate"];
             disk_rate?: components["schemas"]["DiskRate"];
             placement_rates: components["schemas"]["PlacementRate"][];
+            /** @description Empty at an instant before databases had their own rates. */
+            database_rates: components["schemas"]["DatabaseRate"][];
             credit_purchase: components["schemas"]["CreditPurchaseTerms"];
         };
         /**

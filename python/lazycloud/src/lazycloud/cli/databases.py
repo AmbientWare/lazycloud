@@ -102,7 +102,9 @@ def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> N
     rows: dict[str, JsonValue] = {
         "available": "yes" if options.available else "no",
         "sizes": [
-            f"{item.name}: {cpus(item.cpu_millis)}, {_gibibytes(item.memory_bytes)}"
+            f"{item.name}: {cpus(item.cpu_millis)}, {_gibibytes(item.memory_bytes)}, "
+            f"about {_dollars(item.monthly_nanos)} a month, "
+            f"{_dollars(item.high_availability_monthly_nanos)} with high availability"
             for item in options.sizes
         ],
         "engines": [
@@ -123,7 +125,7 @@ def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> N
     )
 
 
-@database_app.command("create", help="Create a database on its own machine.")
+@database_app.command("create", help="Create a database.")
 def database_create(
     ctx: typer.Context,
     name: str,
@@ -663,6 +665,10 @@ def _binary_size(size_bytes: int) -> str:
             return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
         size /= 1024
     return f"{size:.1f} GiB"
+
+
+def _dollars(nanos: int) -> str:
+    return f"${nanos / 1_000_000_000:,.2f}"
 
 
 def _gibibytes(size_bytes: int) -> str:

@@ -31,7 +31,10 @@ func (s *server) GetDatabaseOptions(ctx context.Context, _ GetDatabaseOptionsReq
 		out.UnavailableReason, out.UnavailableMessage = new(apitypes.DatabaseUnavailableReason(u.Reason)), &u.Message
 	}
 	for n, size := range options.Sizes {
-		out.Sizes[n] = apitypes.DatabaseSize{Name: size.Name, CpuMillis: int(size.CPUMillis), MemoryBytes: size.MemoryBytes}
+		out.Sizes[n] = apitypes.DatabaseSize{
+			Name: size.Name, CpuMillis: int(size.CPUMillis), MemoryBytes: size.MemoryBytes,
+			MonthlyNanos: size.MonthlyNanos, HighAvailabilityMonthlyNanos: size.HighAvailabilityMonthlyNanos,
+		}
 	}
 	for n, e := range options.Engines {
 		out.Engines[n] = apitypes.DatabaseEngineOption{Engine: e.Engine, MajorVersion: e.MajorVersion, Port: e.Port}

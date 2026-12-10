@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
@@ -381,6 +382,16 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 			}
 			if d := p.standby.asStandby(false); d.Role != databases.RolePrimary || d.Epoch != got.ClusterEpoch || d.Sync {
 				t.Fatalf("the promoted node is directed %+v, want primary at the new epoch and committing alone", d)
+			}
+			billsAs := func(workload control.WorkloadID) []string {
+				return dbtest.One[[]string](t, f.pool,
+					"select coalesce(array_agg(distinct rate_class), '{}') from containers where workload_id = $1 and state <> 'stopped'", uuid.UUID(workload))
+			}
+			if got := billsAs(p.standby.of.Workload); !slices.Equal(got, []string{string(billing.DatabaseClass(false))}) {
+				t.Errorf("the promoted node's container bills as %v, want as a primary", got)
+			}
+			if got := billsAs(p.primary.of.Workload); slices.Contains(got, string(billing.DatabaseClass(false))) {
+				t.Errorf("the old primary's container bills as %v, want none left billing as a primary", got)
 			}
 			if tc.stillRuns {
 				if d := p.primary.asPrimary(false, false); d.Role != databases.RoleStandby || d.Epoch != got.ClusterEpoch {

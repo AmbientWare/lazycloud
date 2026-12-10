@@ -295,15 +295,20 @@ Before turning it on, it helps to know what it exposes:
 
 | Size | CPU | Memory |
 | --- | --- | --- |
-| `small` | 1 | 6.5 GiB |
-| `medium` | 2 | 13.5 GiB |
-| `large` | 4 | 27 GiB |
+| `xsmall` | 0.25 | 2 GiB |
+| `small` | 0.5 | 4 GiB |
+| `medium` | 1 | 8 GiB |
+| `large` | 2 | 16 GiB |
+| `xlarge` | 4 | 32 GiB |
 
-These are the sizes today. One CPU is one physical core, and memory is a hard
-limit without swap.
-`uv run lazycloud database options` prints the current sizes, the engine
-versions and ports, and the smallest, largest, and default disk. It also says
-whether your workspace can have a database, and why not when it can't.
+These are the sizes today. One CPU is one vCPU on the machines databases run
+on. A database can use more CPU than its size while the machine has some
+idle, and memory is a hard limit without swap. Disk IO scales with the size,
+up to what the disk itself allows.
+`uv run lazycloud database options` prints the current sizes with what each
+costs a month, the engine versions and ports, and the smallest, largest, and
+default disk. It also says whether your workspace can have a database, and
+why not when it can't.
 
 `db.resize("medium")` or `lazycloud database resize` moves a database to
 another size, which restarts its engine. `db.grow("50Gi")` or
@@ -384,11 +389,16 @@ same way, and the [CLI reference](/cli/databases) lists the matching commands.
 
 ## Pricing
 
-A database bills like an always-on pod with the same CPU and memory, plus its
-disk and its backup storage, and
-[Plans and pricing](/platform/plans#compute-pricing) has the rates. High
-availability adds a second machine and disk billed the same way, so it roughly
-doubles the database's cost.
+A database bills the CPU and memory of its size at the base compute rate
+while it runs, plus its disk and its backup storage.
+[Plans and pricing](/platform/plans#compute-pricing) has the rates. A database
+is always placed in one region and never preempted, and neither adds a
+multiplier. With high availability the standby bills at half that rate, and
+its disk at the full storage rate, so the compute costs one and a half times
+as much.
+
+`uv run lazycloud database options` and the dashboard's size picker show what
+each size costs over a 730-hour month, with and without high availability.
 
 A database's disk counts toward the plan's cap on
 [disks](/concepts/disks#pricing), and so does its standby's. A database with a

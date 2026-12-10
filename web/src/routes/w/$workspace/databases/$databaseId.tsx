@@ -373,7 +373,12 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
         <HighAvailabilityOffDialog workspace={workspace} database={database} onClose={close} />
       ) : null}
       {editing === "high-availability" && !database.high_availability ? (
-        <HighAvailabilityOnDialog workspace={workspace} database={database} onClose={close} />
+        <HighAvailabilityOnDialog
+          workspace={workspace}
+          database={database}
+          size={options?.sizes.find((size) => size.name === database.size)}
+          onClose={close}
+        />
       ) : null}
       {editing === "public" ? (
         <PublicAddressDialog workspace={workspace} database={database} onClose={close} />

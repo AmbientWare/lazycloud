@@ -355,6 +355,12 @@ func (d *Databases) promote(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 	if err := q.ForgetStreaming(ctx, c.root.ID); err != nil {
 		return fmt.Errorf("forget what the nodes of database %s streamed: %w", c.root.ID, err)
 	}
+	if err := execution.BillDatabaseNode(ctx, tx, to.WorkloadID, false); err != nil {
+		return err
+	}
+	if err := execution.BillDatabaseNode(ctx, tx, c.primary.WorkloadID, true); err != nil {
+		return err
+	}
 	for _, alias := range []string{c.root.Name, readAlias(c.root.Name)} {
 		if err := execution.RepointPodAlias(ctx, tx, c.workspace(), alias, to.WorkloadID); err != nil {
 			return err

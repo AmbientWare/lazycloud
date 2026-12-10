@@ -857,7 +857,8 @@ func TestADatabaseIsBoughtNoHostWhileItMustWait(t *testing.T) {
 		{name: "its account holds its limit of pool hosts", fleet: compute.Fleet{MaxDatabaseHosts: 1}, setup: func(t *testing.T, o owners, dev uuid.UUID, _ managedDB) {
 			other := newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a")
 			host := other.host(t, o, newInstance())
-			for range 4 {
+			room := smallestPoolType(t, size).Usable(0)
+			for range min(int64(room.CPUMillis/size.CPUMillis), room.MemoryBytes/size.MemoryBytes) {
 				other.running(t, o, dev, host)
 			}
 		}, want: compute.WaitLimit},
@@ -977,35 +978,6 @@ func TestAFailedPoolLaunchBacksOffItsTypeAndZoneLongerEachTimeAndTheDatabaseSays
 	once, thrice, often, oftener := backoff(t, 1), backoff(t, 3), backoff(t, 30), backoff(t, 40)
 	if once <= 0 || thrice <= once || often < thrice || oftener != often || often != compute.LaunchBackoffMax {
 		t.Fatalf("backoffs after 1, 3, 30 and 40 failures are %s, %s, %s and %s, want growth to a cap", once, thrice, often, oftener)
-	}
-}
-
-func TestAPoolHostOfAnOlderTypeTakesBackOnlyTheDatabasesThatRanOnIt(t *testing.T) {
-	t.Parallel()
-	o := newOwners(t, fleetConfig(compute.Fleet{}))
-	dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
-	size := compute.DatabaseSizes()[0]
-	older, sold := compute.CatalogTypeNamed("m7i.2xlarge")
-	if !sold || older.DatabasePool {
-		t.Fatal("m7i.2xlarge is not an older type the fleet still sells")
-	}
-	host := poolHost(t, o, older, east2a, newInstance())
-	back := newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a")
-	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stopped_at = now() where id = $1", back.running(t, o, dev, host))
-	restart := back.pending(t, o, dev)
-	fresh := newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a").pending(t, o, dev)
-
-	if result := planCapacity(t, o); result.Requested != 1 {
-		t.Fatalf("plan %+v, want one host for the database that never ran on the older host", result)
-	}
-	if got := capacityHost(t, o, restart); got == nil || *got != uuid.UUID(host) {
-		t.Errorf("the restarted database was packed onto %v, want the older host it ran on %s", got, host)
-	}
-	if got := capacityHost(t, o, fresh); got == nil || *got == uuid.UUID(host) {
-		t.Errorf("a new database was packed onto %v, want a pool host of a type the pool buys", got)
-	}
-	if limit, known := o.compute.DatabaseIOMax(older.Name, size.Name, compute.IOLimit{IOPS: 3000, BytesPerSecond: 125 << 20}); !known || limit.IOPS == 0 {
-		t.Errorf("a node on the older host gets io.max %+v (%v), want one from its type's EBS baseline", limit, known)
 	}
 }
 

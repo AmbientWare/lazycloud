@@ -3,8 +3,14 @@ package databases
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -29,10 +35,18 @@ type EngineOption struct {
 	Port         int
 }
 
+// SizeOption is a size and what the workspace pays for a database of it
+// running for a month, without its volume and backups.
+type SizeOption struct {
+	compute.DatabaseSize
+	MonthlyNanos                 int64
+	HighAvailabilityMonthlyNanos int64
+}
+
 type Options struct {
 	// Unavailable is why the workspace cannot create a database, or nil.
 	Unavailable      *Unavailable
-	Sizes            []compute.DatabaseSize
+	Sizes            []SizeOption
 	Engines          []EngineOption
 	MinVolumeGiB     int
 	MaxVolumeGiB     int
@@ -40,8 +54,12 @@ type Options struct {
 }
 
 func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID) (Options, error) {
+	sizes, err := d.sizeOptions(ctx, workspace)
+	if err != nil {
+		return Options{}, err
+	}
 	out := Options{
-		Sizes:        compute.DatabaseSizes(),
+		Sizes:        sizes,
 		MinVolumeGiB: int(d.config.MinVolumeGiB), MaxVolumeGiB: int(d.config.MaxVolumeGiB), DefaultVolumeGiB: int(d.config.DefaultVolumeGiB),
 	}
 	for _, name := range engineNames() {
@@ -61,6 +79,35 @@ func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID)
 		out.Unavailable = &Unavailable{Reason: AccountNotAuthorized, Message: refusal.Message}
 	case err != nil:
 		return Options{}, err
+	}
+	return out, nil
+}
+
+// sizeOptions prices each size at the rates in force now for whoever owns
+// the hosts the workspace's databases run on.
+func (d *Databases) sizeOptions(ctx context.Context, workspace identity.WorkspaceID) ([]SizeOption, error) {
+	owner := billing.OwnerPlatformFleet
+	switch connection, err := d.queries.WorkspaceConnection(ctx, uuid.UUID(workspace)); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, ErrNotFound
+	case err != nil:
+		return nil, fmt.Errorf("read workspace connection: %w", err)
+	case connection != nil:
+		owner = billing.OwnerConnectedCloud
+	}
+	now := time.Now()
+	sizes := compute.DatabaseSizes()
+	out := make([]SizeOption, len(sizes))
+	for n, size := range sizes {
+		primary, err := billing.DatabaseMonthNanos(now, owner, false, size.CPUMillis, size.MemoryBytes)
+		if err != nil {
+			return nil, err
+		}
+		standby, err := billing.DatabaseMonthNanos(now, owner, true, size.CPUMillis, size.MemoryBytes)
+		if err != nil {
+			return nil, err
+		}
+		out[n] = SizeOption{DatabaseSize: size, MonthlyNanos: primary, HighAvailabilityMonthlyNanos: primary + standby}
 	}
 	return out, nil
 }

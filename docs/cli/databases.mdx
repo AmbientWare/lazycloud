@@ -26,9 +26,10 @@ uv run lazycloud database logs NAME [-n LINES] [-f] [--show-timestamp] [--max-ev
 uv run lazycloud database delete NAME [-y] [--no-final-backup]
 ```
 
-`options` prints the sizes, the engine versions and ports, the disk range and
-default, and how to turn on high availability. It also says whether the workspace
-can have a database, and `create` stops with that reason when it can't.
+`options` prints the sizes and what each costs a month, the engine versions
+and ports, the disk range and default, and how to turn on high availability.
+It also says whether the workspace can have a database, and `create` stops
+with that reason when it can't.
 
 `create` returns while the database starts, and `get` shows its status and
 its credentials. With `--wait`, `create` and `start`
@@ -71,7 +72,7 @@ its URL as a secret and reach it inside the platform.
 `logs` prints the last 250 lines the engine wrote, `-n` changes the count, and
 `-f` follows new ones. `--max-events` stops a follow after that many.
 
-`resize` restarts the engine on a machine of the new size. `grow` enlarges the
+`resize` restarts the engine at the new size. `grow` enlarges the
 disk while the database runs. `stop` keeps the disk and the backups, and
 `start` runs the database again.
 

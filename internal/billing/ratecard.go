@@ -146,7 +146,19 @@ const (
 	ClassPinned               RateClass = "pinned"
 	ClassNonPreemptible       RateClass = "non_preemptible"
 	ClassPinnedNonPreemptible RateClass = "pinned_non_preemptible"
+	// ClassDatabase and ClassDatabaseStandby are what the nodes of a
+	// managed database bill at.
+	ClassDatabase        RateClass = "database"
+	ClassDatabaseStandby RateClass = "database_standby"
 )
+
+// DatabaseClass is the class a database node bills at.
+func DatabaseClass(standby bool) RateClass {
+	if standby {
+		return ClassDatabaseStandby
+	}
+	return ClassDatabase
+}
 
 // RateClassFor is the class of a placement: a pinned region or zone and
 // preemptible capacity.
@@ -461,6 +473,40 @@ func placementRates(auto []ComputeRate, keep func(RateClass) bool) []ComputeRate
 	return out
 }
 
+// databaseNode is one of the two rate classes a managed database's nodes
+// bill at, and its multiplier over automatic placement in tenths. The
+// multiplier applies to the platform fleet only.
+type databaseNode struct {
+	Class           RateClass
+	Name            string
+	Standby         bool
+	CPUMemoryTenths int64
+}
+
+func databaseNodes() []databaseNode {
+	return []databaseNode{
+		{Class: DatabaseClass(false), Name: "Database", CPUMemoryTenths: 10},
+		{Class: DatabaseClass(true), Name: "Database standby", Standby: true, CPUMemoryTenths: 5},
+	}
+}
+
+// databaseRates applies each database class's multiplier to the automatic
+// rates.
+func databaseRates(auto []ComputeRate) []ComputeRate {
+	var out []ComputeRate
+	for _, n := range databaseNodes() {
+		for _, r := range auto {
+			r.Class = n.Class
+			if r.Owner == OwnerPlatformFleet {
+				r.CPUHour = multiplied(r.CPUHour, n.CPUMemoryTenths)
+				r.MemoryGiBHour = multiplied(r.MemoryGiBHour, n.CPUMemoryTenths)
+			}
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // rateHistory is the reviewed price history of the rate card.
 // Publications keep their original figures and dates; later ones override
 // earlier ones key by key.
@@ -532,6 +578,10 @@ func rateHistory() []rateChange {
 		{
 			version: "2026-12-04.a", effectiveAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC),
 			platform: &PlatformRate{EgressGiB: 130_000_000, VolumeGiBMonth: 50_000_000, SeatMonth: 10 * NanosPerUSD},
+		},
+		{
+			version: "2026-12-09.a", effectiveAt: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC),
+			compute: databaseRates(computeRates(september, nil)),
 		},
 	}
 }

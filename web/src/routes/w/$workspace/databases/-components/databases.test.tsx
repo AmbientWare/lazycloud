@@ -35,8 +35,20 @@ function options(overrides: Partial<Schemas["DatabaseOptions"]> = {}): Schemas["
   return {
     available: true,
     sizes: [
-      { name: "small", cpu_millis: 1000, memory_bytes: 4 * gib },
-      { name: "medium", cpu_millis: 2000, memory_bytes: 8 * gib },
+      {
+        name: "small",
+        cpu_millis: 500,
+        memory_bytes: 4 * gib,
+        monthly_nanos: 40_000_000_000,
+        high_availability_monthly_nanos: 60_000_000_000,
+      },
+      {
+        name: "medium",
+        cpu_millis: 1000,
+        memory_bytes: 8 * gib,
+        monthly_nanos: 80_000_000_000,
+        high_availability_monthly_nanos: 120_000_000_000,
+      },
     ],
     engines: [
       { engine: "postgres", major_version: 17, port: 5432 },
@@ -175,7 +187,9 @@ it.each([
   {
     name: "a Postgres with high availability and a public address",
     fill: () => {
+      expect(screen.getByRole("radio", { name: /small/ })).toHaveTextContent("$40.00 a month");
       fireEvent.click(screen.getByRole("checkbox", { name: /High availability/ }));
+      expect(screen.getByRole("radio", { name: /small/ })).toHaveTextContent("$60.00 a month");
       fireEvent.click(screen.getByRole("checkbox", { name: /Public address/ }));
     },
     body: {

@@ -11,6 +11,7 @@ const pricing = pricingCatalog({
       nanos_per_card_hour: { platform_fleet: 0, connected_cloud: 0, self_hosted: 0 },
     },
   ],
+  database_rates: [],
   placement_rates: [
     {
       rate_class: "auto",

@@ -1,14 +1,16 @@
 import { RadioOption } from "@/components/shared/RadioOption";
 import type { Schemas } from "@/lib/api/client";
 
-import { computeLabel } from "./database-labels";
+import { computeLabel, monthlyLabel } from "./database-labels";
 
 export function DatabaseSizeOptions({
   sizes,
+  highAvailability,
   value,
   onChange,
 }: {
   sizes: Schemas["DatabaseSize"][];
+  highAvailability: boolean;
   value: string | undefined;
   onChange: (size: string) => void;
 }) {
@@ -22,10 +24,19 @@ export function DatabaseSizeOptions({
             selected={value === size.name}
             onSelect={() => onChange(size.name)}
             title={<span className="font-mono">{size.name}</span>}
-            detail={computeLabel(size)}
+            detail={
+              <>
+                {computeLabel(size)}
+                <span className="block">{monthlyLabel(size, highAvailability)}</span>
+              </>
+            }
           />
         ))}
       </div>
+      <span className="text-xs text-muted-foreground">
+        {highAvailability ? "The primary and its standby" : "The database"} running all month. The
+        disk and backups bill on top.
+      </span>
     </div>
   );
 }
