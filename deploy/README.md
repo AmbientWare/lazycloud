@@ -15,10 +15,10 @@ version, Deploy records it on the `prod` branch, and Argo CD syncs the chart
 Some releases need a step before Ship. New scheduler IAM applies
 `platform-deployment` first; it only adds permissions. A new release
 repository applies `platform-core`, `github` and `platform-deployment`
-first. A change to `deploy/ami` runs Node images from main and lands a PR
-updating `LAZYCLOUD_FLEET_IMAGES`. A host on an image without the
-`runsc-docker` runtime refuses `docker_enabled` containers and says so in its
-preflight checks. Database volumes and snapshots use the fleet account's
+first. A change to `deploy/ami` or `deploy/host-pins.sh` runs Node images
+from main and lands a PR updating `LAZYCLOUD_FLEET_IMAGES`. A host on an
+image without the `runsc-docker` runtime refuses `docker_enabled` containers
+and says so in its preflight checks. Database volumes and snapshots use the fleet account's
 default EBS key. A customer managed default key carries the tag
 `lazycloud:fleet` with the fleet name, or the scheduler cannot use it.
 
@@ -50,6 +50,7 @@ the operator writes and Terraform only reads. All variables carry the
 | Agent `--server`, `--gateway`, `--cloud-host-id`, `--agent-version`, `--agent-sha256` | launcher user data | agent on fleet hosts |
 | Install `--database-host`, which runs the agent with `--database-host` and sets Docker to its own `overlay2` storage with `userns-remap` to `lazycloud-remap` (ids 4194304 to 6291455) | launcher user data, on a database's host only | agent on fleet hosts |
 | `OCI_RUNTIME=runsc`, with Docker's `runsc` and `runsc-docker` runtimes | node image | agent on fleet hosts |
+| Docker Engine and containerd versions, from Docker's own packages | `deploy/host-pins.sh`, baked into the node image | fleet hosts |
 
 AWS credentials come from Pod Identity, ECR logins included. `deploy/check.sh`
 fails when the chart gives a process a variable its binary does not read.
@@ -90,7 +91,8 @@ document in us-east-1 and the account's GitHub OIDC provider.
   at WorkOS without them.
 - The server reads the TCP certificate at start, so a renewal waits for the
   next release or restart.
-- Agent archives and images are linux/amd64 only.
+- Images are linux/amd64. The server image carries the agent archive of
+  each host architecture, amd64 and arm64; database pool hosts are arm64.
 - Real-EC2 fleet acceptance runs in `AWS_PROFILE=default` and only under the
   `cloudaccount` build tag:
   `LAZYCLOUD_EC2_ACCEPTANCE_PROFILE=default go test -tags cloudaccount -run TestRealEC2 ./internal/compute/`.

@@ -2,7 +2,9 @@
 # Builds the agent release archives the install script and self-update
 # download: <out_dir>/<version>/lazycloud-agent-linux-<arch>.tar.gz, each
 # holding VERSION, lazycloud-agent, lazycloud-snapshotter, supervisor,
-# volume-cache.so, runtime/<python> and, on amd64, geesefs at its root.
+# geesefs, volume-cache.so and runtime/<python> at its root. An architecture
+# other than this machine's needs its QEMU binfmt handler for the
+# volume-cache.so build.
 # Prints one "<arch> <sha256>" line per archive.
 #
 # Usage: deploy/agent/build-bundle.sh [--arch amd64,arm64] [--python "3.12 3.13"] <out_dir> <version>
@@ -64,15 +66,9 @@ for arch in "${arch_list[@]}"; do
     gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out/volume-cache.so /src/volume_cache.c -ldl
   # shellcheck disable=SC2086 # the Python versions are separate words
   LAZYCLOUD_RUNTIME_PLATFORM="$platform" "$root/deploy/local/build-runtime.sh" "$stage/runtime" $pythons
-  files=(VERSION lazycloud-agent lazycloud-snapshotter supervisor volume-cache.so runtime)
-  # GeeseFS mounts volumes; its pinned release exists for amd64.
-  if [[ "$arch" == amd64 ]]; then
-    "$root/deploy/local/fetch-geesefs.sh"
-    cp "$root/bin/geesefs" "$stage/geesefs"
-    files+=(geesefs)
-  fi
+  "$root/deploy/local/fetch-geesefs.sh" "$arch" "$stage/geesefs"
   archive="$out/$version/lazycloud-agent-linux-$arch.tar.gz"
-  tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -czf "$archive.tmp" "${files[@]}"
+  tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -czf "$archive.tmp" VERSION lazycloud-agent lazycloud-snapshotter supervisor geesefs volume-cache.so runtime
   mv "$archive.tmp" "$archive"
   echo "$arch $(sha256sum "$archive" | cut -d' ' -f1)"
 done

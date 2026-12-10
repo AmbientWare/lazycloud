@@ -26,6 +26,15 @@ const (
 // All is every platform image an agent runs on its own.
 func All() []string { return []string{Builder, Mount} }
 
+// Agent is the platform images the agent of a host names: a database pool
+// host builds no image.
+func Agent(databaseHost bool) []string {
+	if databaseHost {
+		return []string{Mount}
+	}
+	return All()
+}
+
 // PostgresImages and ValkeyImages are each engine's pinned images, the one
 // new databases run first. A database runs the major version it was made
 // with, so the pin of an older major stays here while one may exist.
@@ -35,6 +44,10 @@ func ValkeyImages() []string { return []string{Valkey} }
 
 // Engines is every database engine image. No agent names them.
 func Engines() []string { return slices.Concat(PostgresImages(), ValkeyImages()) }
+
+// DatabaseHost is every image a database pool host runs: what its agent
+// names and every engine.
+func DatabaseHost() []string { return slices.Concat(Agent(true), Engines()) }
 
 // Major is the major version in the tag of a pinned reference such as
 // registry/name:19.0@sha256:..., so the pin is its only copy. It is 0 for a

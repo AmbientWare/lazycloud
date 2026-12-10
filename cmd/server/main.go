@@ -419,7 +419,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	if err != nil {
 		return err
 	}
-	hosts.ConvertAtStart(platformimages.All(), compute.FleetArchitectures(false), platformimages.Engines(), compute.FleetArchitectures(true)) //nolint:contextcheck // Conversions run under the host service's lifetime.
+	hosts.ConvertAtStart(platformimages.Agent(false), compute.FleetArchitectures(false), platformimages.DatabaseHost(), compute.FleetArchitectures(true)) //nolint:contextcheck // Conversions run under the host service's lifetime.
 	grpcOptions := append(hosts.ServerOptions(), tel.GRPCServerOption())
 	if cfg.grpcCert != "" {
 		creds, err := credentials.NewServerTLSFromFile(cfg.grpcCert, cfg.grpcKey)

@@ -4,7 +4,9 @@
 # pushes the server, scheduler, web and Python base images; locally the
 # images load into Docker as lazycloud/<name>:dev. The agent image is the
 # release bundle for hosts that run the agent in a container; the server
-# image carries the same bundle as an archive.
+# image carries the same bundle as an archive for each host architecture.
+# The arm64 archive's volume-cache.so compiles under emulation, so an amd64
+# builder needs the QEMU binfmt handler for linux/arm64.
 
 variable "REGISTRY" {
   default = "lazycloud"
