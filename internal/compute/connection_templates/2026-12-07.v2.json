@@ -122,14 +122,14 @@
                 {
                   "Sid": "UseTaggedVolumes",
                   "Effect": "Allow",
-                  "Action": ["ec2:AttachVolume", "ec2:ModifyVolume", "ec2:DeleteVolume", "ec2:CreateSnapshot"],
+                  "Action": ["ec2:AttachVolume", "ec2:DetachVolume", "ec2:ModifyVolume", "ec2:DeleteVolume", "ec2:CreateSnapshot"],
                   "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:volume/*"},
                   "Condition": {"StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}}}
                 },
                 {
                   "Sid": "AttachToTaggedInstances",
                   "Effect": "Allow",
-                  "Action": "ec2:AttachVolume",
+                  "Action": ["ec2:AttachVolume", "ec2:DetachVolume"],
                   "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"},
                   "Condition": {"StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}}}
                 },
