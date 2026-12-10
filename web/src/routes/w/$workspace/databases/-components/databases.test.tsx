@@ -58,7 +58,12 @@ function options(overrides: Partial<Schemas["DatabaseOptions"]> = {}): Schemas["
       { engine: "postgres", major_version: 17, port: 5432 },
       { engine: "valkey", major_version: 8, port: 6379 },
     ],
-    volume: { min_gib: 10, max_gib: 1000, default_gib: 25 },
+    volume: {
+      min_gib: 10,
+      max_gib: 1000,
+      default_gib: 25,
+      auto_grow: { at_percent: 80, step_percent: 10, step_min_gib: 10, wait_hours: 6 },
+    },
     ...overrides,
   };
 }
@@ -435,6 +440,67 @@ it.each([
   expect(writes.map((request) => [request.method, request.url.pathname, request.body])).toEqual([
     ["PATCH", databasePath, body],
   ]);
+});
+
+it.each([
+  {
+    name: "grows by hand and sends only the new size",
+    volume: { size_gib: 20, target_gib: 20 },
+    shows: /^20 GiB$/,
+    change: () => {
+      fireEvent.change(screen.getByLabelText(/Disk size/), { target: { value: "40" } });
+    },
+    sent: [{ volume_gib: 40 }],
+  },
+  {
+    name: "turns auto growth on with the limit it is given",
+    volume: { size_gib: 20, target_gib: 20 },
+    shows: /^20 GiB$/,
+    change: () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: /Auto growth/ }));
+      fireEvent.change(screen.getByLabelText(/Grow up to/), { target: { value: "100" } });
+    },
+    sent: [{ volume_auto_grow: true, volume_auto_grow_limit_gib: 100 }],
+  },
+  {
+    name: "shows what is used and its limit, and turns auto growth off",
+    volume: { size_gib: 20, target_gib: 20, used_bytes: 6.2 * gib, auto_grow_limit_gib: 100 },
+    shows: /6\.2 of 20 GiB used.*100 GiB/,
+    change: () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: /Auto growth/ }));
+    },
+    sent: [{ volume_auto_grow: false }],
+  },
+  {
+    name: "refuses a limit below the disk size",
+    volume: { size_gib: 20, target_gib: 20 },
+    shows: /^20 GiB$/,
+    change: () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: /Auto growth/ }));
+      fireEvent.change(screen.getByLabelText(/Grow up to/), { target: { value: "19" } });
+    },
+    sent: [],
+  },
+  {
+    name: "sends nothing while nothing changed",
+    volume: { size_gib: 20, target_gib: 40 },
+    shows: /20 GiB, growing to 40 GiB/,
+    change: () => {},
+    sent: [],
+  },
+])("a database's disk $name", async ({ volume, shows, change, sent }) => {
+  const shown = database({ volume });
+  const { writes } = serve(options(), () => Response.json(shown), shown);
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
+
+  const configure = await screen.findByRole("button", { name: "Configure" });
+  await waitFor(() => expect(configure).toBeEnabled());
+  expect(screen.getByText(shows)).toBeVisible();
+  fireEvent.click(configure);
+  change();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+
+  expect(writes.map((request) => request.body)).toEqual(sent);
 });
 
 it.each([

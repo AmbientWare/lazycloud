@@ -64,10 +64,21 @@ type Config struct {
 	// one.
 	DefaultVolumeGiB             int32
 	VolumeIOPS, VolumeThroughput int32
-	BackupEvery, BackupRetry     time.Duration
-	SyncLagBytes                 int64
-	Public                       *edge.TCPAddress
-	MaxCredentials               int
+	// AutoGrow is how a volume with a limit grows by itself.
+	AutoGrow                 AutoGrow
+	BackupEvery, BackupRetry time.Duration
+	SyncLagBytes             int64
+	Public                   *edge.TCPAddress
+	MaxCredentials           int
+}
+
+// AutoGrow grows a volume once a node's is AtPercent full, by StepPercent of
+// its size and at least StepMinGiB. EC2 refuses a second change to a volume
+// within six hours of the last, so Wait is no shorter and one step has to
+// hold what the database writes in that time.
+type AutoGrow struct {
+	AtPercent, StepPercent, StepMinGiB int32
+	Wait                               time.Duration
 }
 
 // DefaultConfig provisions volumes at the gp3 baseline, which costs nothing
@@ -75,6 +86,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		MinVolumeGiB: 10, MaxVolumeGiB: 16384, DefaultVolumeGiB: 20, VolumeIOPS: 3000, VolumeThroughput: 125,
+		AutoGrow:    AutoGrow{AtPercent: 80, StepPercent: 10, StepMinGiB: 10, Wait: 6 * time.Hour},
 		BackupEvery: 24 * time.Hour, BackupRetry: time.Hour, SyncLagBytes: 16 << 20, MaxCredentials: 32,
 	}
 }
@@ -96,6 +108,11 @@ func NewDatabases(pool *pgxpool.Pool, store *storage.Storage, comp *compute.Comp
 type Volume struct {
 	SizeGiB   int
 	TargetGiB int
+	// UsedBytes is what the fullest node's data fills; zero until a node
+	// has reported it.
+	UsedBytes int64
+	// AutoGrowLimitGiB is set while the volume grows by itself.
+	AutoGrowLimitGiB *int
 }
 
 type Database struct {
@@ -150,10 +167,14 @@ type RestoreRequest struct {
 }
 
 type UpdateRequest struct {
-	Size             *string
-	VolumeGiB        *int32
-	HighAvailability *bool
-	Public           *bool
+	Size      *string
+	VolumeGiB *int32
+	// VolumeAutoGrow turns growing by itself on or off;
+	// VolumeAutoGrowLimitGiB is the size it stops at.
+	VolumeAutoGrow         *bool
+	VolumeAutoGrowLimitGiB *int32
+	HighAvailability       *bool
+	Public                 *bool
 }
 
 type Deleted struct {
@@ -474,7 +495,10 @@ func (d *Databases) view(f DatabaseFactsRow, status Status) (Database, error) {
 		out.CPUMillis, out.MemoryBytes = size.CPUMillis, size.MemoryBytes
 	}
 	if primary.BlockVolumeID != nil {
-		out.Volume = &Volume{SizeGiB: int(primary.VolumeGib), TargetGiB: int(primary.VolumeTargetGib)}
+		out.Volume = &Volume{SizeGiB: int(primary.VolumeGib), TargetGiB: int(primary.VolumeTargetGib), UsedBytes: f.VolumeUsedBytes}
+		if limit := f.VolumeAutoGrowLimitGib; limit != nil {
+			out.Volume.AutoGrowLimitGiB = new(int(*limit))
+		}
 	}
 	return out, nil
 }
@@ -571,6 +595,9 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 		}
 		volume = *req.VolumeGiB
 	}
+	if err := d.setVolumeAutoGrow(ctx, q, row, req, volume); err != nil {
+		return err
+	}
 	ha := row.HighAvailability
 	if req.HighAvailability != nil {
 		ha = *req.HighAvailability
@@ -604,6 +631,9 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 			if err := d.storage.GrowBlockVolume(ctx, tx, *n.BlockVolumeID, volume); err != nil {
 				return err
 			}
+		}
+		if err := q.MarkVolumeGrown(ctx, row.ID); err != nil {
+			return fmt.Errorf("record the volume's growth: %w", err)
 		}
 	}
 	if add {

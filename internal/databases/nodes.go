@@ -38,6 +38,9 @@ type NodeReport struct {
 	Rebuild            bool
 	CredentialsApplied int64
 	CredentialsFailed  []string
+	// What the node's volume holds and its filesystem's size; zero from a
+	// node without one.
+	VolumeUsedBytes, VolumeTotalBytes int64
 }
 
 type NodeCredential struct {
@@ -198,6 +201,7 @@ func (d *Databases) keepReport(ctx context.Context, q *Queries, node ContainerNo
 		DatabaseID: node.ID, ContainerID: uuid.UUID(container), Sequence: sequence, Role: (*string)(report.Role),
 		PeerConnected: report.PeerConnected, PeerSync: report.PeerSync, LagBytes: report.LagBytes, Rebuilds: rebuilds,
 		CredentialsApplied: report.CredentialsApplied, CredentialsFailed: report.CredentialsFailed,
+		VolumeUsedBytes: report.VolumeUsedBytes, VolumeTotalBytes: report.VolumeTotalBytes,
 	}
 	if params.CredentialsFailed == nil {
 		params.CredentialsFailed = []string{}

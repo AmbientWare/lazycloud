@@ -4489,8 +4489,12 @@ type DatabaseNodeReport struct {
 	// the container started, and the usernames it could not apply.
 	CredentialsApplied int64    `protobuf:"varint,10,opt,name=credentials_applied,json=credentialsApplied,proto3" json:"credentials_applied,omitempty"`
 	CredentialsFailed  []string `protobuf:"bytes,11,rep,name=credentials_failed,json=credentialsFailed,proto3" json:"credentials_failed,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// What the data volume holds and its filesystem's size, as an
+	// unprivileged writer sees them; zero from a node without a volume.
+	VolumeUsedBytes  int64 `protobuf:"varint,12,opt,name=volume_used_bytes,json=volumeUsedBytes,proto3" json:"volume_used_bytes,omitempty"`
+	VolumeTotalBytes int64 `protobuf:"varint,13,opt,name=volume_total_bytes,json=volumeTotalBytes,proto3" json:"volume_total_bytes,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *DatabaseNodeReport) Reset() {
@@ -4598,6 +4602,20 @@ func (x *DatabaseNodeReport) GetCredentialsFailed() []string {
 		return x.CredentialsFailed
 	}
 	return nil
+}
+
+func (x *DatabaseNodeReport) GetVolumeUsedBytes() int64 {
+	if x != nil {
+		return x.VolumeUsedBytes
+	}
+	return 0
+}
+
+func (x *DatabaseNodeReport) GetVolumeTotalBytes() int64 {
+	if x != nil {
+		return x.VolumeTotalBytes
+	}
+	return 0
 }
 
 // HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx, or a
@@ -9192,7 +9210,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\busername\x18\x01 \x01(\tR\busername\x129\n" +
 	"\x06access\x18\x02 \x01(\x0e2!.lazycloud.host.v1.DatabaseAccessR\x06access\x12\x1a\n" +
 	"\bverifier\x18\x03 \x01(\tR\bverifier\x12\x0e\n" +
-	"\x02id\x18\x04 \x01(\tR\x02id\"\xbe\x03\n" +
+	"\x02id\x18\x04 \x01(\tR\x02id\"\x98\x04\n" +
 	"\x12DatabaseNodeReport\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12<\n" +
@@ -9205,7 +9223,9 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\arebuild\x18\t \x01(\bR\arebuild\x12/\n" +
 	"\x13credentials_applied\x18\n" +
 	" \x01(\x03R\x12credentialsApplied\x12-\n" +
-	"\x12credentials_failed\x18\v \x03(\tR\x11credentialsFailed\"\x96\x01\n" +
+	"\x12credentials_failed\x18\v \x03(\tR\x11credentialsFailed\x12*\n" +
+	"\x11volume_used_bytes\x18\f \x01(\x03R\x0fvolumeUsedBytes\x12,\n" +
+	"\x12volume_total_bytes\x18\r \x01(\x03R\x10volumeTotalBytes\"\x96\x01\n" +
 	"\vHealthCheck\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\x05R\x04port\x12\x18\n" +

@@ -42,6 +42,7 @@ type Options struct {
 	MinVolumeGiB     int
 	MaxVolumeGiB     int
 	DefaultVolumeGiB int
+	AutoGrow         AutoGrow
 }
 
 func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID) (Options, error) {
@@ -52,6 +53,7 @@ func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID)
 	out := Options{
 		Sizes:        sizes,
 		MinVolumeGiB: int(d.config.MinVolumeGiB), MaxVolumeGiB: int(d.config.MaxVolumeGiB), DefaultVolumeGiB: int(d.config.DefaultVolumeGiB),
+		AutoGrow: d.config.AutoGrow,
 	}
 	for _, name := range engineNames() {
 		e, err := engineOf(name)

@@ -317,6 +317,21 @@ moves first and then takes over, so connections drop once. `db.grow("50Gi")` or
 `lazycloud database grow` enlarges the disk while the database runs. A disk
 never shrinks.
 
+With auto growth a disk enlarges itself as it fills, which suits a database
+whose data keeps growing. `db.update(disk_limit="200Gi")` or
+`lazycloud database update shop --disk-limit 200Gi` turns it on with the size
+the disk never grows past, and `db.update(auto_grow=False)` or
+`--no-auto-grow` turns it off. In the dashboard, Configure on a database's
+Disk row has the disk size, an Auto growth toggle, and the limit.
+
+A disk that is about 80% full grows by a tenth of its size, at least 10 GiB,
+and never past the limit. There is one growth every six hours at most, so
+data that fills a disk faster than that still calls for `grow`. Growing by
+hand past the limit means raising the limit first. A grown disk bills at its
+new size and counts toward the plan's disk cap, and it never shrinks, with
+auto growth off too. `lazycloud database options` prints the rule, and `get`
+shows how much of the disk is used and the limit.
+
 ## What you get
 
 - The CPU, memory and disk IO of its size, with the primary on a machine that

@@ -333,6 +333,11 @@ func TestAStoppedContainerReleasesItsBlockVolumeUnmountedBeforeItsExitIsReported
 		_, err := os.Stat(marker)
 		return err == nil
 	})
+	e.server.view.await(t, "a node report that measures the volume", func() bool {
+		return slices.ContainsFunc(e.server.view.nodeReports, func(r *hostproto.DatabaseNodeReport) bool {
+			return r.GetContainerId() == id && r.GetVolumeUsedBytes() > 0 && r.GetVolumeUsedBytes() < r.GetVolumeTotalBytes()
+		})
+	})
 
 	session.send(t, stopCommand(id, 0))
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)

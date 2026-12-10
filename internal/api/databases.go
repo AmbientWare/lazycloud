@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -25,6 +26,10 @@ func (s *server) GetDatabaseOptions(ctx context.Context, _ GetDatabaseOptionsReq
 		Engines:   make([]apitypes.DatabaseEngineOption, len(options.Engines)),
 		Volume: apitypes.DatabaseVolumeOptions{
 			MinGib: options.MinVolumeGiB, MaxGib: options.MaxVolumeGiB, DefaultGib: options.DefaultVolumeGiB,
+			AutoGrow: apitypes.DatabaseVolumeAutoGrow{
+				AtPercent: int(options.AutoGrow.AtPercent), StepPercent: int(options.AutoGrow.StepPercent),
+				StepMinGib: int(options.AutoGrow.StepMinGiB), WaitHours: int(options.AutoGrow.Wait / time.Hour),
+			},
 		},
 	}
 	if u := options.Unavailable; u != nil {
@@ -98,6 +103,7 @@ func (s *server) UpdateDatabase(ctx context.Context, req UpdateDatabaseRequestOb
 	ws := workspaceFrom(ctx)
 	db, err := s.owners.Databases.Update(ctx, ws.ID, databases.ID(req.Database), databases.UpdateRequest{
 		Size: req.Body.Size, VolumeGiB: req.Body.VolumeGib,
+		VolumeAutoGrow: req.Body.VolumeAutoGrow, VolumeAutoGrowLimitGiB: req.Body.VolumeAutoGrowLimitGib,
 		HighAvailability: req.Body.HighAvailability, Public: req.Body.Public,
 	})
 	if err != nil {
@@ -241,7 +247,10 @@ func databaseOut(db databases.Database) apitypes.Database {
 		out.Status.Reason = new(apitypes.DatabaseStatusReason(db.Status.Reason))
 	}
 	if db.Volume != nil {
-		out.Volume = &apitypes.DatabaseVolume{SizeGib: db.Volume.SizeGiB, TargetGib: db.Volume.TargetGiB}
+		out.Volume = &apitypes.DatabaseVolume{
+			SizeGib: db.Volume.SizeGiB, TargetGib: db.Volume.TargetGiB,
+			UsedBytes: pick.NilIfZero(db.Volume.UsedBytes), AutoGrowLimitGib: db.Volume.AutoGrowLimitGiB,
+		}
 	}
 	return out
 }

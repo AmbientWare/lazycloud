@@ -771,6 +771,10 @@ message DatabaseNodeReport {
   // the container started, and the usernames it could not apply.
   int64 credentials_applied = 10;
   repeated string credentials_failed = 11;
+  // What the data volume holds and its filesystem's size, as an
+  // unprivileged writer sees them; zero from a node without a volume.
+  int64 volume_used_bytes = 12;
+  int64 volume_total_bytes = 13;
 }
 
 // HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx, or a

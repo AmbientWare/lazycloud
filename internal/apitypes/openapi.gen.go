@@ -4095,14 +4095,37 @@ type DatabaseUnavailableReason string
 
 // DatabaseVolume defines model for DatabaseVolume.
 type DatabaseVolume struct {
-	SizeGib int `json:"size_gib"`
+	// AutoGrowLimitGib Present while the volume grows by itself; it never grows past this.
+	AutoGrowLimitGib *int `json:"auto_grow_limit_gib,omitempty"`
+	SizeGib          int  `json:"size_gib"`
 
 	// TargetGib Larger than size_gib while the volume is growing.
 	TargetGib int `json:"target_gib"`
+
+	// UsedBytes What the fullest node's data fills; absent until a node has reported it.
+	UsedBytes *int64 `json:"used_bytes,omitempty"`
+}
+
+// DatabaseVolumeAutoGrow How a volume that grows by itself does.
+type DatabaseVolumeAutoGrow struct {
+	// AtPercent How full a node's volume is when it grows.
+	AtPercent int `json:"at_percent"`
+
+	// StepMinGib The least one growth adds.
+	StepMinGib int `json:"step_min_gib"`
+
+	// StepPercent How much of its size one growth adds.
+	StepPercent int `json:"step_percent"`
+
+	// WaitHours How long after any growth the volume cannot grow again.
+	WaitHours int `json:"wait_hours"`
 }
 
 // DatabaseVolumeOptions defines model for DatabaseVolumeOptions.
 type DatabaseVolumeOptions struct {
+	// AutoGrow How a volume that grows by itself does.
+	AutoGrow DatabaseVolumeAutoGrow `json:"auto_grow"`
+
 	// DefaultGib The volume of a durable database created without one.
 	DefaultGib int `json:"default_gib"`
 	MaxGib     int `json:"max_gib"`
@@ -6181,6 +6204,12 @@ type UpdateDatabaseRequest struct {
 
 	// Size The name of a DatabaseSize.
 	Size *string `json:"size,omitempty"`
+
+	// VolumeAutoGrow True grows the volume by itself as it fills; false stops that.
+	VolumeAutoGrow *bool `json:"volume_auto_grow,omitempty"`
+
+	// VolumeAutoGrowLimitGib Where growing by itself stops; needed to turn it on, at least the size.
+	VolumeAutoGrowLimitGib *int32 `json:"volume_auto_grow_limit_gib,omitempty"`
 
 	// VolumeGib At least the volume's current size.
 	VolumeGib *int32 `json:"volume_gib,omitempty"`

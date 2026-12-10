@@ -15,13 +15,14 @@ from database_node_reports where database_id = @database_id;
 
 -- name: StoreNodeReport :exec
 insert into database_node_reports as r (database_id, container_id, sequence, role, peer_connected, peer_sync, lag_bytes, streamed_from,
-                                        credentials_applied, credentials_failed)
+                                        credentials_applied, credentials_failed, volume_used_bytes, volume_total_bytes)
 values (@database_id, @container_id, @sequence, sqlc.narg(role), @peer_connected, @peer_sync, @lag_bytes, sqlc.narg(streamed_from),
-        @credentials_applied, @credentials_failed::text[])
+        @credentials_applied, @credentials_failed::text[], @volume_used_bytes, @volume_total_bytes)
 on conflict (database_id) do update
 set container_id = excluded.container_id, sequence = excluded.sequence, role = excluded.role,
     peer_connected = excluded.peer_connected, peer_sync = excluded.peer_sync, lag_bytes = excluded.lag_bytes,
     credentials_applied = excluded.credentials_applied, credentials_failed = excluded.credentials_failed,
+    volume_used_bytes = excluded.volume_used_bytes, volume_total_bytes = excluded.volume_total_bytes,
     streamed_from = case when r.container_id = excluded.container_id and not @rebuilds::bool
                          then coalesce(excluded.streamed_from, r.streamed_from)
                          else excluded.streamed_from end,

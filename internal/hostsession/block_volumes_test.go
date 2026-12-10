@@ -468,9 +468,13 @@ func TestADatabaseNodeIsDirectedOnlyThroughItsOwnHost(t *testing.T) {
 	held, err := h.client.DatabaseNode(ctx, &hostproto.DatabaseNodeReport{
 		ContainerId: db.container.String(), Sequence: 2, Held: directive,
 		Role: hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY, EngineUp: true,
+		VolumeUsedBytes: 3 << 30, VolumeTotalBytes: 20 << 30,
 	})
 	if err != nil || !proto.Equal(held, directive) {
 		t.Fatalf("a node that holds its directive got %v, %v; want the same directive once the hold ends", held, err)
+	}
+	if used := dbtest.One[int64](t, h.pool, "select volume_used_bytes from database_node_reports where container_id = $1", db.container); used != 3<<30 {
+		t.Fatalf("the node's report keeps %d bytes used on its volume, want the 3 GiB it reported", used)
 	}
 
 	general, generalCtx := h.enroll()

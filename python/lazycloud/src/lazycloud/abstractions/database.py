@@ -123,18 +123,36 @@ def database_request(
 
 
 def database_update_request(
-    *, high_availability: bool | None = None, public: bool | None = None
+    *,
+    high_availability: bool | None = None,
+    public: bool | None = None,
+    auto_grow: bool | None = None,
+    disk_limit: str | int | None = None,
 ) -> api.UpdateDatabaseRequest:
-    """The request that turns high availability on or off, or opens or closes the public address."""
+    """The request that changes high availability, the public address or disk auto growth.
+
+    A `disk_limit` turns auto growth on up to that size, and ``auto_grow=False`` turns it off.
+    """
     from lazycloud.contracts.api import UpdateDatabaseRequest
 
-    if high_availability is None and public is None:
-        raise ValueError("a database update names high_availability, public or both")
+    if high_availability is None and public is None and auto_grow is None and disk_limit is None:
+        raise ValueError(
+            "a database update names high_availability, public, auto_grow or disk_limit"
+        )
+    if auto_grow is False and disk_limit is not None:
+        raise ValueError("a disk_limit turns auto growth on; pass it or auto_grow=False, not both")
+    if auto_grow and disk_limit is None:
+        raise ValueError("auto growth needs a disk_limit, the size the disk never grows past")
     request = UpdateDatabaseRequest()
     if high_availability is not None:
         request.high_availability = high_availability
     if public is not None:
         request.public = public
+    if disk_limit is not None:
+        request.volume_auto_grow = True
+        request.volume_auto_grow_limit_gib = database_disk_gib(disk_limit)
+    elif auto_grow is not None:
+        request.volume_auto_grow = False
     return request
 
 
@@ -342,10 +360,21 @@ class ManagedDatabase:
         *,
         high_availability: bool | None = None,
         public: bool | None = None,
+        auto_grow: bool | None = None,
+        disk_limit: str | int | None = None,
         workspace: str | None = None,
     ) -> api.Database:
-        """Turn high availability on or off, or open or close the public address."""
-        request = database_update_request(high_availability=high_availability, public=public)
+        """Change high availability, the public address or disk auto growth.
+
+        ``disk_limit="200Gi"`` lets the disk grow by itself as it fills, never
+        past that size, and ``auto_grow=False`` stops that.
+        """
+        request = database_update_request(
+            high_availability=high_availability,
+            public=public,
+            auto_grow=auto_grow,
+            disk_limit=disk_limit,
+        )
         with _operation(f"update database {self.name}"):
             client = _client(workspace)
             return client.update_database(self._found(client).id, request)

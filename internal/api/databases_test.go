@@ -228,6 +228,7 @@ func TestADatabaseRequestThatCannotBeMetIsInvalid(t *testing.T) {
 		{"an update with a field the contract lacks", "PATCH", update, map[string]any{"standbys": 1}},
 		{"an update to an unknown size", "PATCH", update, map[string]any{"size": "boundless"}},
 		{"an update that shrinks the volume", "PATCH", update, map[string]any{"volume_gib": db.Volume.TargetGib - 1}},
+		{"a volume that grows by itself to no limit", "PATCH", update, map[string]any{"volume_auto_grow": true}},
 	} {
 		var refused apitypes.Error
 		if status := e.do(c.method, c.path, e.owner, c.body, &refused); status != http.StatusBadRequest || refused.Code != apitypes.InvalidRequest {
@@ -258,6 +259,14 @@ func TestACreatedDatabaseHasItsDefaultCredentialAndItsInternalSecrets(t *testing
 	db := e.createDatabase(e.postgresRequest("orders"))
 	if db.CpuMillis == 0 || db.MemoryBytes == 0 || db.Volume == nil || db.Volume.TargetGib != options.Volume.DefaultGib {
 		t.Fatalf("created database: %+v, want its size and a volume of the default %d GiB", db, options.Volume.DefaultGib)
+	}
+	limit := db.Volume.TargetGib * 2
+	var grows apitypes.Database
+	if status := e.do("PATCH", databasesPath+"/"+db.Id.String(), e.owner,
+		apitypes.UpdateDatabaseRequest{VolumeAutoGrow: new(true), VolumeAutoGrowLimitGib: new(int32(limit))}, &grows); status != 200 ||
+		grows.Volume.AutoGrowLimitGib == nil || *grows.Volume.AutoGrowLimitGib != limit || options.Volume.AutoGrow.StepMinGib <= 0 {
+		t.Fatalf("a volume told to grow by itself: %d %+v under the rule %+v, want its limit of %d GiB and a rule",
+			status, grows.Volume, options.Volume.AutoGrow, limit)
 	}
 	var page apitypes.DatabaseCredentialPage
 	if status := e.do("GET", databasesPath+"/"+db.Id.String()+"/credentials", e.owner, nil, &page); status != 200 || len(page.Credentials) != 1 ||
