@@ -213,13 +213,15 @@ func (n *engineNode) direct(role string, epoch int, primary *engineNode, standby
 	n.role, n.epoch, n.primary, n.standby = role, epoch, primary, standby
 }
 
-// run starts the node's container as the agent would, with the pod command
-// run as root as the supervisor would, and waits for status to answer.
+// run starts the node's container as the agent would, an empty read-only
+// tmpfs over each volume the image declares, with the pod command run as
+// root as the supervisor would, and waits for status to answer.
 func (n *engineNode) run() {
 	t := n.b.t
 	t.Helper()
 	n.stop()
 	command := n.b.e.start(n.durable)
+	declared := n.b.mustDocker("image", "inspect", "-f", "{{range $path, $_ := .Config.Volumes}}{{$path}} {{end}}", n.b.e.image)
 	args := []string{"run", "-d", "--name", n.name, "--network", n.b.network, "--memory", "1g",
 		"-v", n.volume + ":" + VolumeMount, "-v", n.b.passwd + ":/etc/passwd:ro", "-v", n.b.group + ":/etc/group:ro",
 		"-v", filepath.Join(n.b.dir, "tools") + ":" + toolsDir + ":ro",
@@ -227,6 +229,9 @@ func (n *engineNode) run() {
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
 	for _, capability := range hostproto.DatabaseCapabilities() {
 		args = append(args, "--cap-add", capability)
+	}
+	for _, path := range strings.Fields(declared) {
+		args = append(args, "--mount", "type=tmpfs,destination="+path+",tmpfs-size=65536,tmpfs-mode=0555,readonly")
 	}
 	secrets := filepath.Join(n.b.dir, n.name+"-secrets")
 	if err := os.WriteFile(secrets, []byte(n.secrets()), 0o644); err != nil {
@@ -368,7 +373,8 @@ func (n *engineNode) root(script string) (string, error) {
 }
 
 // The engine runs as its own uid and can neither read the platform's
-// passwords from status or apply nor write the files they rely on.
+// passwords from status or apply nor write the files they rely on, and it
+// writes nowhere but its volume and memory of a bounded size.
 func (n *engineNode) checkIdentities(enginePID string) {
 	t := n.b.t
 	t.Helper()
@@ -393,6 +399,10 @@ func (n *engineNode) checkIdentities(enginePID string) {
 		if out, err := n.execAs(engine, nil, "sh", "-c", attack); err == nil || strings.Contains(out, n.b.password) {
 			t.Errorf("the engine uid ran %q: %s", attack, out)
 		}
+	}
+	writable, err := n.execAs(engine, nil, "sh", "-c", `find / \( -path /proc -o -path /sys \) -prune -o -type d -writable -print 2> /dev/null | xargs stat -c %m | sort -u`)
+	if want := "/dev/mqueue /dev/shm /tmp " + VolumeMount; err != nil || strings.Join(strings.Fields(writable), " ") != want {
+		t.Errorf("the engine uid writes under %q (%v), want %q", writable, err, want)
 	}
 }
 

@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -20,6 +22,23 @@ func dockerExec(t *testing.T, id string, script string) (string, error) {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), "docker", "exec", dockerName(id), "sh", "-c", script).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+func asEngine(script string) string {
+	return "setpriv --reuid=engine --regid=engine --clear-groups sh -c '" + script + "'"
+}
+
+// volumeImage is the test image declaring volumes, as engine images do.
+func volumeImage(t *testing.T) string {
+	t.Helper()
+	tag := "lazycloud-agent-test-volumes:" + strconv.Itoa(os.Getpid())
+	build := exec.CommandContext(t.Context(), "docker", "build", "-q", "-t", tag, "-")
+	build.Stdin = strings.NewReader("FROM " + copyOf(t, testImage) + "\nVOLUME /declared /var/declared/\n")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the image with volumes: %v: %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rmi", "-f", tag).Run() })
+	return tag
 }
 
 // The capability mask of hostproto.DatabaseCapabilities: CHOWN, DAC_OVERRIDE,
@@ -34,8 +53,10 @@ func TestADatabaseContainersRootHoldsNoPrivilegeOverTheHostOrAnotherDatabase(t *
 	if err := os.Symlink(volumes[0].device, link); err != nil {
 		t.Fatal(err)
 	}
-	e.startAgent(func(cfg *Config) { cfg.blockDevices, cfg.DatabaseHost = volumes[1].byID, true })
+	configure := func(cfg *Config) { cfg.blockDevices, cfg.DatabaseHost = volumes[1].byID, true }
+	agent := e.startAgent(configure)
 	session := e.session()
+	image := volumeImage(t)
 
 	type database struct {
 		id, secret string
@@ -49,6 +70,7 @@ umask 077; [ -s /data/data/secret ] || echo "$0" > /data/data/secret; exec sleep
 		pod.GetDatabaseNode().EngineUid = d.engine
 		pod.GetDatabaseNode().Status = []string{"sh", "-c", `head -n 1 > /tmp/status-stdin; tr '\0' '\n' < /proc/$$/environ > /tmp/status-environ; echo role=primary`}
 		command := e.podCommand(pod)
+		command.GetStart().Image, command.GetStart().Layers = image, nil
 		command.GetStart().BlockVolume = &hostproto.BlockVolumeMount{MountPath: "/data"}
 		d.id = command.GetStart().GetContainerId()
 		e.server.grantBlockVolume(d.id, blockGrant{
@@ -90,7 +112,7 @@ umask 077; [ -s /data/data/secret ] || echo "$0" > /data/data/secret; exec sleep
 			t.Errorf("the engine of %s runs as host uid %s, want %s", d.id, got, want)
 		}
 	}
-	for _, c := range []struct {
+	rows := []struct {
 		name, script, want string
 		fails              bool
 	}{
@@ -102,14 +124,36 @@ umask 077; [ -s /data/data/secret ] || echo "$0" > /data/data/secret; exec sleep
 		{name: "the root filesystem is read-only", script: "touch /usr/planted", fails: true, want: "Read-only file system"},
 		{name: "/tmp is writable", script: "touch /tmp/written && echo ok", want: "ok"},
 		{name: "the egress filter cannot be replaced", script: containerSupervisor + ` netfilter "{\"interfaces\": [\"$(cat /sys/class/net/eth0/address)\"], \"policy\": {\"block\": false}}"`, fails: true, want: "not permitted"},
+		{name: "the engine writes only to its volume and bounded memory",
+			script: asEngine(`find / \( -path /proc -o -path /sys \) -prune -o -type d -writable -print 2> /dev/null | xargs stat -c %m | sort -u`),
+			want:   "/data /dev/mqueue /dev/shm /run/lazycloud-api /tmp"},
+		{name: "root fills the link directory only to its bound", fails: true, want: "No space left",
+			script: "dd if=/dev/zero of=/run/lazycloud/fill bs=1M count=1 2>&1; status=$?; rm -f /run/lazycloud/fill; exit $status"},
+		{name: "the engine cannot call the agent", fails: true, want: "Permission denied",
+			script: asEngine(`python3 -c "import socket; socket.socket(socket.AF_UNIX).connect(\"/run/lazycloud/agent.sock\")"`)},
 		{name: "the host's volumes are out of reach", script: "ls " + filepath.Join(e.stateDir, "block-volumes", "mounts", second.id), fails: true, want: "No such file"},
-	} {
-		out, err := dockerExec(t, first.id, c.script)
-		switch {
-		case c.fails && (err == nil || !strings.Contains(out, c.want)):
-			t.Errorf("%s: %q gave %q (%v), want a failure saying %q", c.name, c.script, out, err, c.want)
-		case !c.fails && (err != nil || strings.Join(strings.Fields(out), " ") != strings.Join(strings.Fields(c.want), " ")):
-			t.Errorf("%s: %q gave %q (%v), want %q", c.name, c.script, out, err, c.want)
+	}
+	held := func(when string) {
+		t.Helper()
+		for _, c := range rows {
+			out, err := dockerExec(t, first.id, c.script)
+			switch {
+			case c.fails && (err == nil || !strings.Contains(out, c.want)):
+				t.Errorf("%s, %s: %q gave %q (%v), want a failure saying %q", when, c.name, c.script, out, err, c.want)
+			case !c.fails && (err != nil || strings.Join(strings.Fields(out), " ") != strings.Join(strings.Fields(c.want), " ")):
+				t.Errorf("%s, %s: %q gave %q (%v), want %q", when, c.name, c.script, out, err, c.want)
+			}
+		}
+	}
+	held("once started")
+
+	inspect, err := e.docker.ContainerInspect(t.Context(), dockerName(first.id), client.ContainerInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range inspect.Container.Mounts {
+		if m.Type == mount.TypeVolume {
+			t.Errorf("Docker keeps %s of a database container in a volume on the host's disk: %s", m.Destination, m.Source)
 		}
 	}
 
@@ -149,4 +193,9 @@ umask 077; [ -s /data/data/secret ] || echo "$0" > /data/data/secret; exec sleep
 	if got, want := engineHostUID(moved), strconv.Itoa(int(hostproto.DatabaseRemapRoot+second.engine)); got != want {
 		t.Errorf("the engine on the moved volume runs as host uid %s, want %s", got, want)
 	}
+
+	agent.stop()
+	e.startAgent(configure)
+	e.session().phase(t, first.id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	held("once another agent adopted it")
 }

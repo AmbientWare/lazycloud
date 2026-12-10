@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -20,10 +21,19 @@ import (
 const (
 	maxLinkQueue       = 1024
 	anyUserLinkDirMode = os.ModeSticky | 0o777
+	anyUserSocketMode  = 0o666
+	// A link directory holds two sockets and no data.
+	databaseLinkDirBytes  = 64 << 10
+	databaseLinkDirInodes = 16
 )
 
 type linkInputs struct {
-	container   string
+	container string
+	// database marks the link of a database container, whose engine is a
+	// tenant's process. Only the supervisor, which is container root,
+	// reaches its socket or writes its directory, and the directory is a
+	// tmpfs of its own so nothing in the container can fill the host's.
+	database    bool
 	log         *slog.Logger
 	payload     hostproto.HostServiceClient
 	configure   func() *hostproto.Configure
@@ -53,7 +63,11 @@ func listenLink(ctx context.Context, dir string, inputs linkInputs) (*link, erro
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create link directory: %w", err)
 	}
-	if err := os.Chmod(dir, anyUserLinkDirMode); err != nil {
+	if inputs.database {
+		if err := mountDatabaseLinkDir(dir); err != nil {
+			return nil, err
+		}
+	} else if err := os.Chmod(dir, anyUserLinkDirMode); err != nil {
 		return nil, fmt.Errorf("chmod link directory: %w", err)
 	}
 	l := &link{linkInputs: inputs, path: filepath.Join(dir, linkSocketName), apiCalls: make(chan struct{}, maxContainerAPICalls)}
@@ -73,11 +87,60 @@ func (l *link) listen(ctx context.Context) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen on link socket: %w", err)
 	}
-	if err := chmodInside(filepath.Dir(l.path), linkSocketName, 0o666); err != nil {
+	if err := l.admit(); err != nil {
 		_ = listener.Close()
 		return nil, err
 	}
 	return listener, nil
+}
+
+func (l *link) admit() error {
+	root, err := os.OpenRoot(filepath.Dir(l.path))
+	if err != nil {
+		return fmt.Errorf("open link directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	mode := os.FileMode(anyUserSocketMode)
+	if l.database {
+		mode = 0o600
+		if err := root.Lchown(linkSocketName, int(hostproto.DatabaseRemapRoot), int(hostproto.DatabaseRemapRoot)); err != nil {
+			return fmt.Errorf("chown link socket: %w", err)
+		}
+	}
+	if err := root.Chmod(linkSocketName, mode); err != nil {
+		return fmt.Errorf("chmod link socket: %w", err)
+	}
+	return nil
+}
+
+// mountDatabaseLinkDir leaves a mount an earlier agent made in place: the
+// container it serves still binds it.
+func mountDatabaseLinkDir(dir string) error {
+	var at, parent unix.Stat_t
+	if err := unix.Stat(dir, &at); err != nil {
+		return fmt.Errorf("stat link directory: %w", err)
+	}
+	if err := unix.Stat(filepath.Dir(dir), &parent); err != nil {
+		return fmt.Errorf("stat link directory: %w", err)
+	}
+	if at.Dev != parent.Dev {
+		return nil
+	}
+	options := fmt.Sprintf("size=%d,nr_inodes=%d,mode=0755,uid=%[3]d,gid=%[3]d", databaseLinkDirBytes, databaseLinkDirInodes, hostproto.DatabaseRemapRoot)
+	if err := unix.Mount("tmpfs", dir, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, options); err != nil {
+		return fmt.Errorf("mount link directory: %w", err)
+	}
+	return nil
+}
+
+func removeLinkDir(dir string) error {
+	if err := unix.Unmount(dir, unix.MNT_DETACH); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("unmount link directory: %w", err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove link directory: %w", err)
+	}
+	return nil
 }
 
 func (l *link) newServer() *grpc.Server {
@@ -113,18 +176,6 @@ func (l *link) resume(ctx context.Context) error {
 	}
 	l.listener, l.server = listener, server
 	l.goroutines.Go(func() { _ = server.Serve(listener) })
-	return nil
-}
-
-func chmodInside(dir, name string, mode os.FileMode) error {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return fmt.Errorf("open link directory: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-	if err := root.Chmod(name, mode); err != nil {
-		return fmt.Errorf("chmod link socket: %w", err)
-	}
 	return nil
 }
 

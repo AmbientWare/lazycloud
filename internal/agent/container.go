@@ -165,6 +165,7 @@ func (c *container) dockerName() string   { return dockerName(c.id) }
 func (c *container) listenLink(ctx context.Context) (*link, error) {
 	return listenLink(ctx, c.linkDir(), linkInputs{
 		container:   c.id,
+		database:    c.pod.GetDatabaseNode() != nil,
 		log:         c.log,
 		payload:     c.a.payload,
 		configure:   c.configure,
@@ -695,10 +696,11 @@ func (c *container) cleanup(ctx context.Context) {
 		}
 	}
 	c.a.requestRelease()
-	for _, dir := range []string{c.dir, c.linkDir()} {
-		if err := os.RemoveAll(dir); err != nil {
-			c.log.Warn("removing container directory failed", "dir", dir, "error", err)
-		}
+	if err := os.RemoveAll(c.dir); err != nil {
+		c.log.Warn("removing container directory failed", "dir", c.dir, "error", err)
+	}
+	if err := removeLinkDir(c.linkDir()); err != nil {
+		c.log.Warn("removing link directory failed", "dir", c.linkDir(), "error", err)
 	}
 }
 

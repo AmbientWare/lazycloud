@@ -1,15 +1,20 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/moby/moby/api/types/mount"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
+
+const databaseImageVolumeBytes = 64 << 10
 
 var errDatabaseIdentity = errors.New("a database node needs an engine uid and a platform uid, neither zero and not the same")
 
@@ -47,4 +52,29 @@ func (c *container) databaseIdentity(node *hostproto.DatabaseNode) ([]mount.Moun
 		mounts[n] = mount.Mount{Type: mount.TypeBind, Source: source, Target: f.target, ReadOnly: true}
 	}
 	return mounts, nil
+}
+
+// databaseImageVolumes covers every volume the image declares that no mount
+// does. Docker would otherwise make each an anonymous volume on the host's
+// root disk, which the engine uid could fill. A database keeps its data on
+// its block volume and nothing in these, so each cover is empty and
+// read-only.
+func (a *Agent) databaseImageVolumes(ctx context.Context, image string, mounts []mount.Mount) ([]mount.Mount, error) {
+	inspect, err := a.docker.ImageInspect(ctx, image)
+	if err != nil {
+		return nil, fmt.Errorf("inspect image %s: %w", image, err)
+	}
+	if inspect.Config == nil {
+		return nil, nil
+	}
+	var covers []mount.Mount
+	for _, declared := range slices.Sorted(maps.Keys(inspect.Config.Volumes)) {
+		target := filepath.Clean(declared)
+		if slices.ContainsFunc(mounts, func(m mount.Mount) bool { return filepath.Clean(m.Target) == target }) {
+			continue
+		}
+		covers = append(covers, mount.Mount{Type: mount.TypeTmpfs, Target: target, ReadOnly: true,
+			TmpfsOptions: &mount.TmpfsOptions{SizeBytes: databaseImageVolumeBytes, Mode: 0o555}})
+	}
+	return covers, nil
 }

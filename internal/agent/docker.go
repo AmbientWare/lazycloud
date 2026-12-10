@@ -148,6 +148,11 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		}
 		mounts = append(mounts, identity...)
 		mounts = append(mounts, mount.Mount{Type: mount.TypeTmpfs, Target: "/tmp", TmpfsOptions: &mount.TmpfsOptions{SizeBytes: hostproto.DatabaseTmpBytes, Mode: 0o1777}})
+		covers, err := a.databaseImageVolumes(ctx, spec.GetImage(), append(slices.Clone(mounts), binds...))
+		if err != nil {
+			return err
+		}
+		mounts = append(mounts, covers...)
 		capDrop, capAdd = []string{"ALL"}, hostproto.DatabaseCapabilities()
 		securityOpt = append(securityOpt, "no-new-privileges")
 	}
