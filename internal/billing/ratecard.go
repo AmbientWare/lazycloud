@@ -192,13 +192,16 @@ type Entitlements struct {
 	// MaxMembers is how many people the plan includes across the account's
 	// workspaces, the owner among them. ExtraMembers lets the account go
 	// past it, each further member a seat billed at the seat rate.
-	MaxMembers          int
-	ExtraMembers        bool
-	ConnectedCloud      bool
-	CustomDomains       bool
-	SelfHosted          bool
-	RegionSelection     bool
-	RetentionDays       int
+	MaxMembers      int
+	ExtraMembers    bool
+	ConnectedCloud  bool
+	CustomDomains   bool
+	SelfHosted      bool
+	RegionSelection bool
+	RetentionDays   int
+	// DatabaseBackups is how many scheduled and manual backups a database
+	// keeps, the newest first.
+	DatabaseBackups     int
 	MaxWorkspaceDiskGiB int
 }
 
@@ -225,7 +228,7 @@ func Plans() []Plan {
 			Entitlements: Entitlements{
 				MaxCPUContainers: 30, MaxGPUs: 5, GPUTypes: gpuModels(),
 				MaxWorkspaces: limitOf(1), MaxMembers: 1,
-				SelfHosted: true, RetentionDays: 1,
+				SelfHosted: true, RetentionDays: 1, DatabaseBackups: 1,
 			},
 			Notes: []string{
 				"Every workload the platform runs: applications, APIs, functions, jobs, queues, schedules, and sandboxes.",
@@ -239,7 +242,7 @@ func Plans() []Plan {
 				MaxCPUContainers: 1_000, MaxGPUs: 50, GPUTypes: gpuModels(),
 				MaxWorkspaces: Limit{Unlimited: true}, MaxMembers: 3,
 				CustomDomains: true, SelfHosted: true, RegionSelection: true,
-				RetentionDays: 30, MaxWorkspaceDiskGiB: paidDiskGiB,
+				RetentionDays: 30, DatabaseBackups: 3, MaxWorkspaceDiskGiB: paidDiskGiB,
 			},
 			Notes: []string{
 				"The same workloads at the same metered rates, with higher account limits.",
@@ -255,7 +258,7 @@ func Plans() []Plan {
 				MaxCPUContainers: 4_000, MaxGPUs: 200, GPUTypes: gpuModels(),
 				MaxWorkspaces: Limit{Unlimited: true}, MaxMembers: 10, ExtraMembers: true,
 				ConnectedCloud: true, CustomDomains: true, SelfHosted: true, RegionSelection: true,
-				RetentionDays: 90, MaxWorkspaceDiskGiB: paidDiskGiB,
+				RetentionDays: 90, DatabaseBackups: 7, MaxWorkspaceDiskGiB: paidDiskGiB,
 			},
 			Notes: []string{
 				"Connect your own AWS account.",

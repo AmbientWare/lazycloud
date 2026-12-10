@@ -134,7 +134,7 @@ func entitlementsOut(e Entitlements) apitypes.PlanEntitlements {
 		MaxConcurrentCpuContainers: e.MaxCPUContainers, MaxConcurrentGpus: e.MaxGPUs, GpuTypes: gpuNames(e.GPUTypes),
 		ConnectedCloud: e.ConnectedCloud, CustomDomains: e.CustomDomains, SelfHosted: e.SelfHosted,
 		RetentionDays: e.RetentionDays, RegionSelection: e.RegionSelection, MaxWorkspaceDiskGib: e.MaxWorkspaceDiskGiB,
-		MaxMembers: e.MaxMembers, ExtraMembers: e.ExtraMembers,
+		MaxMembers: e.MaxMembers, ExtraMembers: e.ExtraMembers, DatabaseBackups: e.DatabaseBackups,
 	}
 	if !e.MaxWorkspaces.Unlimited {
 		n := e.MaxWorkspaces.Max

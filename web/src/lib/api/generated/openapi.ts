@@ -6488,6 +6488,8 @@ export interface components {
             self_hosted: boolean;
             /** @description Log and artifact retention. */
             retention_days: number;
+            /** @description Backups a database keeps, newest first. */
+            database_backups: number;
             region_selection: boolean;
             /** @description Declared disk size one workspace may hold; 0 is no disks. */
             max_workspace_disk_gib: number;

@@ -2508,6 +2508,7 @@ class PlanEntitlements(APIModel):
     custom_domains: bool
     self_hosted: bool
     retention_days: Annotated[int, Field(description="Log and artifact retention.")]
+    database_backups: Annotated[int, Field(description="Backups a database keeps, newest first.")]
     region_selection: bool
     max_workspace_disk_gib: Annotated[
         int, Field(description="Declared disk size one workspace may hold; 0 is no disks.")

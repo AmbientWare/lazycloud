@@ -975,11 +975,14 @@ func TestBackupsFollowThePrimaryAndBelongToTheDatabase(t *testing.T) {
 		second.State != storage.BlockVolumeSnapshotReady {
 		t.Fatalf("after the failover the backup %+v is not of the promoted node's volume under the database", second)
 	}
+	for range f.keptBackups() - 1 {
+		f.backUp(p.db)
+	}
 	if pass := f.takeBackups(); pass.Expired != 1 {
-		t.Fatalf("the backup pass expired %d backups, want the old primary's, which the promoted node's replaces", pass.Expired)
+		t.Fatalf("the backup pass expired %d backups, want the old primary's, which the promoted node's replace", pass.Expired)
 	}
 	if got := f.backup(first.ID); got.ExpiresAt == nil {
-		t.Fatalf("the old primary's backup %+v was kept after a newer backup of the database", got)
+		t.Fatalf("the old primary's backup %+v was kept after as many newer backups of the database as its plan keeps", got)
 	}
 	if got := f.backup(second.ID); got.ExpiresAt != nil {
 		t.Fatalf("the database's latest backup %+v was expired", got)

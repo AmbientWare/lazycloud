@@ -136,11 +136,11 @@ order by root.id
 limit @max_rows;
 
 -- name: DatabasesWithSupersededBackups :many
-select root.id
+select root.id, root.workspace_id
 from databases root
 join database_facts f on f.id = root.primary_id
 join block_volumes v on v.id = f.block_volume_id
-where root.replica_of is null and root.deleted_at is null
+where root.id > @after and root.replica_of is null and root.deleted_at is null
   and v.state <> 'lost' and v.failure_code is null and f.start_failures < @start_failure_limit::integer
   and exists (
       select 1 from block_volume_snapshots s

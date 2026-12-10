@@ -8605,6 +8605,7 @@ components:
         - custom_domains
         - self_hosted
         - retention_days
+        - database_backups
         - region_selection
         - max_workspace_disk_gib
       properties:
@@ -8628,6 +8629,9 @@ components:
         self_hosted: { type: boolean }
         retention_days:
           description: Log and artifact retention.
+          type: integer
+        database_backups:
+          description: Backups a database keeps, newest first.
           type: integer
         region_selection: { type: boolean }
         max_workspace_disk_gib:

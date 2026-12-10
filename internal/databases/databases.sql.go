@@ -470,39 +470,45 @@ func (q *Queries) DatabasesWithFullVolumes(ctx context.Context, arg DatabasesWit
 }
 
 const databasesWithSupersededBackups = `-- name: DatabasesWithSupersededBackups :many
-select root.id
+select root.id, root.workspace_id
 from databases root
 join database_facts f on f.id = root.primary_id
 join block_volumes v on v.id = f.block_volume_id
-where root.replica_of is null and root.deleted_at is null
-  and v.state <> 'lost' and v.failure_code is null and f.start_failures < $1::integer
+where root.id > $1 and root.replica_of is null and root.deleted_at is null
+  and v.state <> 'lost' and v.failure_code is null and f.start_failures < $2::integer
   and exists (
       select 1 from block_volume_snapshots s
       join block_volume_snapshots newer on newer.database_id = s.database_id and newer.id > s.id
       where s.database_id = root.id and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
         and newer.kind <> 'final' and newer.state = 'ready')
 order by root.id
-limit $2
+limit $3
 `
 
 type DatabasesWithSupersededBackupsParams struct {
+	After             uuid.UUID
 	StartFailureLimit int32
 	MaxRows           int32
 }
 
-func (q *Queries) DatabasesWithSupersededBackups(ctx context.Context, arg DatabasesWithSupersededBackupsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, databasesWithSupersededBackups, arg.StartFailureLimit, arg.MaxRows)
+type DatabasesWithSupersededBackupsRow struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+func (q *Queries) DatabasesWithSupersededBackups(ctx context.Context, arg DatabasesWithSupersededBackupsParams) ([]DatabasesWithSupersededBackupsRow, error) {
+	rows, err := q.db.Query(ctx, databasesWithSupersededBackups, arg.After, arg.StartFailureLimit, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []DatabasesWithSupersededBackupsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i DatabasesWithSupersededBackupsRow
+		if err := rows.Scan(&i.ID, &i.WorkspaceID); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -188,11 +189,13 @@ func wakeBlockVolumes(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	return database.Notify(ctx, tx, database.ChannelBlockVolume, id.String())
 }
 
-func (s *Storage) ExpireSupersededDatabaseBackups(ctx context.Context, databases []uuid.UUID) (int, error) {
+// ExpireSupersededDatabaseBackups ends each backup of the databases that has
+// keep newer ready ones, and each failed one a newer ready one follows.
+func (s *Storage) ExpireSupersededDatabaseBackups(ctx context.Context, databases []uuid.UUID, keep int) (int, error) {
 	if len(databases) == 0 {
 		return 0, nil
 	}
-	n, err := s.queries.ExpireSupersededBackups(ctx, databases)
+	n, err := s.queries.ExpireSupersededBackups(ctx, ExpireSupersededBackupsParams{Databases: databases, Keep: arith.ClampInt32(int64(keep))})
 	if err != nil {
 		return 0, fmt.Errorf("expire superseded database backups: %w", err)
 	}

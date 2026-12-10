@@ -63,10 +63,10 @@ select l.id from latest l;
 update block_volume_snapshots s set expires_at = now()
 where s.database_id = any(@databases::uuid[])
   and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
-  and exists (
-      select 1 from block_volume_snapshots newer
-      where newer.database_id = s.database_id and newer.kind <> 'final' and newer.state = 'ready'
-        and newer.id > s.id);
+  and (select count(*) from block_volume_snapshots newer
+       where newer.database_id = s.database_id and newer.kind <> 'final' and newer.state = 'ready'
+         and newer.expires_at is null and newer.id > s.id)
+      >= case when s.state = 'failed' then 1 else @keep::integer end;
 
 -- name: ExpireBlockVolumeSnapshots :exec
 -- A backup a restore holds locked is skipped until that restore commits and

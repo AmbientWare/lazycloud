@@ -5305,6 +5305,9 @@ type PlanEntitlements struct {
 	ConnectedCloud bool `json:"connected_cloud"`
 	CustomDomains  bool `json:"custom_domains"`
 
+	// DatabaseBackups Backups a database keeps, newest first.
+	DatabaseBackups int `json:"database_backups"`
+
 	// ExtraMembers Whether more people can join, each a seat billed at nanos_per_seat_month.
 	ExtraMembers bool `json:"extra_members"`
 
