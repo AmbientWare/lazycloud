@@ -136,7 +136,7 @@ select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.conne
        q.machine, q.database_id,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
-       coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
+       coalesce(dp.spot, (r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        array(select jsonb_array_elements_text(coalesce(r.spec -> 'resources' -> 'gpu', build_gpus(q.image_build_id), '[]'::jsonb)))::text[] as gpus,
        coalesce((r.spec -> 'resources' ->> 'gpu_count')::int, 0)::int as gpu_count,
        jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb))::int as disks,
@@ -178,6 +178,7 @@ from (
 left join releases r on r.id = q.release_id
 cross join lateral (select volume_read_bytes(q.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = q.workspace_id and vb.bytes is not null
+left join database_places dp on dp.database_id = q.database_id
 order by q.turn, q.created_at, q.id
 `
 
@@ -218,7 +219,8 @@ type PendingContainersRow struct {
 // else the platform; a mirror build always runs on the platform. Each row
 // carries its workspace bucket's region and the bytes of the platform
 // volumes its release mounts, whether it may pack into a fleet GPU host,
-// and the host whose frame cache likely holds one of its disks. GPU work
+// and the host whose frame cache likely holds one of its disks. A database
+// node is preemptible when its place lets it run on Spot. GPU work
 // may take room it evicts, so only CPU work must fit the largest free host.
 func (q *Queries) PendingContainers(ctx context.Context, arg PendingContainersParams) ([]PendingContainersRow, error) {
 	rows, err := q.db.Query(ctx, pendingContainers,

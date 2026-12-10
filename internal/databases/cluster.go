@@ -208,6 +208,13 @@ func (c cluster) misplaced() bool {
 		p.Running && !p.HostSilent && !c.primaryUnreachable()
 }
 
+// A primary runs on demand. One a failover left on a Spot host hands over
+// to its standby, which is placed on demand meanwhile, once that standby
+// holds every commit.
+func (c cluster) leavesSpot() bool {
+	return c.primary.OnSpot && c.switchable() && !c.standby.OnSpot
+}
+
 func (c cluster) resizeNext() (next *ClusterNodesRow, done bool) {
 	target := *c.root.ResizeTo
 	switch {
@@ -230,7 +237,8 @@ func (c cluster) due() bool {
 	if !c.root.HighAvailability {
 		return false
 	}
-	return c.unplaced() || c.misplaced() || c.primaryDown() && c.promotable() || c.sync() && c.standbyLost() || !c.readsFrom().ReadsHere
+	return c.unplaced() || c.misplaced() || c.leavesSpot() || c.primaryDown() && c.promotable() || c.sync() && c.standbyLost() ||
+		!c.readsFrom().ReadsHere
 }
 
 func (c cluster) silentIn() (time.Duration, bool) {
@@ -298,7 +306,7 @@ func (d *Databases) settleIfDue(ctx context.Context, root LockDatabaseRow) (wait
 	}
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		q := d.queries.WithTx(tx)
-		for _, step := range []func(context.Context, pgx.Tx, *Queries, cluster) (bool, error){d.replaceStandby, d.placeStandby, d.failOver, d.resize} {
+		for _, step := range []func(context.Context, pgx.Tx, *Queries, cluster) (bool, error){d.replaceStandby, d.placeStandby, d.leaveSpot, d.failOver, d.resize} {
 			root, err := q.LockDatabase(ctx, LockDatabaseParams{WorkspaceID: root.WorkspaceID, ID: root.ID})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
@@ -344,6 +352,23 @@ func (d *Databases) failOver(ctx context.Context, tx pgx.Tx, q *Queries, c clust
 	}
 	moved, err := c.routeReads(ctx, tx)
 	return alone || moved, err
+}
+
+// leaveSpot replaces the primary's container. The failover that follows its
+// stop promotes the standby, and the node comes back as the standby, which
+// may run on Spot.
+func (d *Databases) leaveSpot(ctx context.Context, tx pgx.Tx, _ *Queries, c cluster) (bool, error) {
+	if !c.root.HighAvailability || !c.leavesSpot() {
+		return false, nil
+	}
+	return true, d.replacePrimary(ctx, tx, c)
+}
+
+func (d *Databases) replacePrimary(ctx context.Context, tx pgx.Tx, c cluster) error {
+	if c.primary.ServingReleaseID == nil {
+		return nil
+	}
+	return d.execution.ReplaceContainersOfReleases(ctx, tx, []uuid.UUID{*c.primary.ServingReleaseID})
 }
 
 func (d *Databases) promote(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
@@ -498,9 +523,16 @@ func (d *Databases) turnOnHighAvailability(ctx context.Context, tx pgx.Tx, q *Qu
 	return d.openPublic(ctx, tx, q, workspace, alias)
 }
 
+// turnOffHighAvailability leaves no primary on a Spot host: with no standby
+// to hand over to, its container is replaced by one placed on demand.
 func (d *Databases) turnOffHighAvailability(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
 	if err := d.removeStandby(ctx, tx, q, c); err != nil {
 		return err
+	}
+	if c.primary.OnSpot {
+		if err := d.replacePrimary(ctx, tx, c); err != nil {
+			return err
+		}
 	}
 	if err := execution.UnpublishPodAlias(ctx, tx, c.workspace(), readAlias(c.root.Name)); err != nil {
 		return err

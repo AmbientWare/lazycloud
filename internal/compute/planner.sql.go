@@ -87,7 +87,7 @@ func (q *Queries) BatchWaits(ctx context.Context, arg BatchWaitsParams) ([]Batch
 }
 
 const databasesCoolingHosts = `-- name: DatabasesCoolingHosts :many
-select d.id as database_id, h.instance_type, h.region, h.availability_zone
+select d.id as database_id, h.instance_type, h.region, h.availability_zone, h.market::text as market
 from databases d
 join containers c on c.workload_id = d.workload_id and c.state = 'pending' and c.capacity_wait = 'cooldown'
 join hosts h on h.id = c.capacity_host_id and h.database_pool
@@ -99,6 +99,7 @@ type DatabasesCoolingHostsRow struct {
 	InstanceType     string
 	Region           string
 	AvailabilityZone string
+	Market           string
 }
 
 // The failed pool host each database's pending container waits out.
@@ -116,6 +117,7 @@ func (q *Queries) DatabasesCoolingHosts(ctx context.Context, databaseIds []uuid.
 			&i.InstanceType,
 			&i.Region,
 			&i.AvailabilityZone,
+			&i.Market,
 		); err != nil {
 			return nil, err
 		}
@@ -337,7 +339,7 @@ select ws.connection_id, b.cpu_millis, b.memory_bytes,
        coalesce(r.spec -> 'placement' ->> 'machine', '')::text as machine,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
-       coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
+       coalesce(dp.spot, (r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        coalesce(r.spec -> 'resources' -> 'gpu', build_gpus(b.image_build_id), '[]'::jsonb)::jsonb as gpus,
        coalesce((r.spec -> 'resources' ->> 'gpu_count')::int, 0)::int as gpu_count,
        jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb))::int as disks,
@@ -719,7 +721,7 @@ func (q *Queries) PoolHostsStopped(ctx context.Context) ([]PoolHostsStoppedRow, 
 }
 
 const poolLaunchFailures = `-- name: PoolLaunchFailures :many
-select h.instance_type, h.region, h.availability_zone, count(*)::int as failures,
+select h.instance_type, h.region, h.availability_zone, h.market::text as market, count(*)::int as failures,
        max(h.phase_at)::timestamptz as failed_at,
        (array_agg(h.id order by h.phase_at desc))[1]::uuid as host_id,
        (array_agg(h.failure order by h.phase_at desc))[1]::text as failure,
@@ -731,16 +733,17 @@ where h.database_pool and h.failure is not null and h.phase in ('terminating', '
   and not exists (
       select 1 from hosts g
       where g.database_pool and g.instance_type = h.instance_type and g.region = h.region
-        and g.availability_zone = h.availability_zone and g.id > h.id
+        and g.availability_zone = h.availability_zone and g.market = h.market and g.id > h.id
         and exists (select 1 from containers c where c.host_id = g.id)
   )
-group by h.instance_type, h.region, h.availability_zone
+group by h.instance_type, h.region, h.availability_zone, h.market
 `
 
 type PoolLaunchFailuresRow struct {
 	InstanceType     string
 	Region           string
 	AvailabilityZone string
+	Market           string
 	Failures         int32
 	FailedAt         time.Time
 	HostID           uuid.UUID
@@ -749,8 +752,8 @@ type PoolLaunchFailuresRow struct {
 }
 
 // Failures of pool hosts that ended before running a container, by type,
-// region and zone, within the window and since a later host of the same
-// kind last ran one.
+// region, zone and market, within the window and since a later host of the
+// same kind last ran one.
 func (q *Queries) PoolLaunchFailures(ctx context.Context, windowSeconds float64) ([]PoolLaunchFailuresRow, error) {
 	rows, err := q.db.Query(ctx, poolLaunchFailures, windowSeconds)
 	if err != nil {
@@ -764,12 +767,55 @@ func (q *Queries) PoolLaunchFailures(ctx context.Context, windowSeconds float64)
 			&i.InstanceType,
 			&i.Region,
 			&i.AvailabilityZone,
+			&i.Market,
 			&i.Failures,
 			&i.FailedAt,
 			&i.HostID,
 			&i.Failure,
 			&i.Message,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const poolSpotReclaims = `-- name: PoolSpotReclaims :many
+select h.instance_type, h.region, h.availability_zone
+from hosts h
+where h.database_pool and h.market = 'spot'
+  and h.interruption_at > now() - make_interval(secs => $1::float8)
+group by h.instance_type, h.region, h.availability_zone
+having count(*) >= $2::int
+`
+
+type PoolSpotReclaimsParams struct {
+	WindowSeconds float64
+	MinReclaims   int32
+}
+
+type PoolSpotReclaimsRow struct {
+	InstanceType     string
+	Region           string
+	AvailabilityZone string
+}
+
+// The Spot pools that took back at least min_reclaims pool hosts within
+// the window.
+func (q *Queries) PoolSpotReclaims(ctx context.Context, arg PoolSpotReclaimsParams) ([]PoolSpotReclaimsRow, error) {
+	rows, err := q.db.Query(ctx, poolSpotReclaims, arg.WindowSeconds, arg.MinReclaims)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PoolSpotReclaimsRow
+	for rows.Next() {
+		var i PoolSpotReclaimsRow
+		if err := rows.Scan(&i.InstanceType, &i.Region, &i.AvailabilityZone); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

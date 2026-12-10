@@ -414,12 +414,28 @@ func TestAPoolHostTakesOnlyTheDatabasesPackedOntoItAndADatabaseGoesNowhereElse(t
 	general := func(t *testing.T, f *fixture) { f.general = dbtest.NewHost(t, f.pool, 64000, 64*gib) }
 	own := func(t *testing.T, f *fixture) { f.bound = poolHost(t, f.pool, 2000, 4*gib) }
 	another := func(t *testing.T, f *fixture) { poolHost(t, f.pool, 64000, 64*gib) }
+	ownOnSpot := func(t *testing.T, f *fixture) {
+		own(t, f)
+		dbtest.Exec(t, f.pool, "update hosts set market = 'spot' where id = $1", f.bound)
+	}
 	cases := []struct {
 		name          string
 		hosts         []func(*testing.T, *fixture)
 		engine, other int
-		want          func(fixture) []*uuid.UUID
+		// standby makes the database a standby of another.
+		standby bool
+		want    func(fixture) []*uuid.UUID
 	}{
+		{
+			name:  "a primary's container waits when the pool host it was packed onto is a Spot host",
+			hosts: []func(*testing.T, *fixture){ownOnSpot}, engine: 1,
+			want: func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },
+		},
+		{
+			name:  "a standby's container lands on the Spot pool host it was packed onto",
+			hosts: []func(*testing.T, *fixture){ownOnSpot}, engine: 1, standby: true,
+			want: func(f fixture) []*uuid.UUID { return []*uuid.UUID{&f.bound} },
+		},
 		{
 			name:  "a database's container lands on the pool host it was packed onto though others have more room",
 			hosts: []func(*testing.T, *fixture){general, another, own}, engine: 1,
@@ -473,7 +489,12 @@ func TestAPoolHostTakesOnlyTheDatabasesPackedOntoItAndADatabaseGoesNowhereElse(t
 			engine := newRelease(t, f.pool)
 			dbtest.Exec(t, f.pool, `update releases set spec = jsonb_set(spec, '{placement}', '{"preemptible": false}') where id = $1`, engine.id)
 			workload := dbtest.One[uuid.UUID](t, f.pool, "select workload_id from releases where id = $1", engine.id)
-			f.database = dbtest.NewDatabase(t, f.pool, dbtest.Database{Workspace: engine.workspace, Name: "orders", Workload: &workload}).ID
+			node := dbtest.Database{Workspace: engine.workspace, Name: "orders", Workload: &workload}
+			if tc.standby {
+				primary := dbtest.NewDatabase(t, f.pool, dbtest.Database{Workspace: engine.workspace, Name: "orders"}).ID
+				node.Name, node.ReplicaOf = "orders_r1", &primary
+			}
+			f.database = dbtest.NewDatabase(t, f.pool, node).ID
 			for _, host := range tc.hosts {
 				host(t, &f)
 			}

@@ -58,7 +58,7 @@ select ws.connection_id, b.cpu_millis, b.memory_bytes,
        coalesce(r.spec -> 'placement' ->> 'machine', '')::text as machine,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
-       coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
+       coalesce(dp.spot, (r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        coalesce(r.spec -> 'resources' -> 'gpu', build_gpus(b.image_build_id), '[]'::jsonb)::jsonb as gpus,
        coalesce((r.spec -> 'resources' ->> 'gpu_count')::int, 0)::int as gpu_count,
        jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb))::int as disks,
@@ -102,9 +102,9 @@ where c.state = 'pending' and h.database_pool and h.phase in ('requested', 'prov
 
 -- name: PoolLaunchFailures :many
 -- Failures of pool hosts that ended before running a container, by type,
--- region and zone, within the window and since a later host of the same
--- kind last ran one.
-select h.instance_type, h.region, h.availability_zone, count(*)::int as failures,
+-- region, zone and market, within the window and since a later host of the
+-- same kind last ran one.
+select h.instance_type, h.region, h.availability_zone, h.market::text as market, count(*)::int as failures,
        max(h.phase_at)::timestamptz as failed_at,
        (array_agg(h.id order by h.phase_at desc))[1]::uuid as host_id,
        (array_agg(h.failure order by h.phase_at desc))[1]::text as failure,
@@ -116,14 +116,24 @@ where h.database_pool and h.failure is not null and h.phase in ('terminating', '
   and not exists (
       select 1 from hosts g
       where g.database_pool and g.instance_type = h.instance_type and g.region = h.region
-        and g.availability_zone = h.availability_zone and g.id > h.id
+        and g.availability_zone = h.availability_zone and g.market = h.market and g.id > h.id
         and exists (select 1 from containers c where c.host_id = g.id)
   )
-group by h.instance_type, h.region, h.availability_zone;
+group by h.instance_type, h.region, h.availability_zone, h.market;
+
+-- name: PoolSpotReclaims :many
+-- The Spot pools that took back at least min_reclaims pool hosts within
+-- the window.
+select h.instance_type, h.region, h.availability_zone
+from hosts h
+where h.database_pool and h.market = 'spot'
+  and h.interruption_at > now() - make_interval(secs => @window_seconds::float8)
+group by h.instance_type, h.region, h.availability_zone
+having count(*) >= @min_reclaims::int;
 
 -- name: DatabasesCoolingHosts :many
 -- The failed pool host each database's pending container waits out.
-select d.id as database_id, h.instance_type, h.region, h.availability_zone
+select d.id as database_id, h.instance_type, h.region, h.availability_zone, h.market::text as market
 from databases d
 join containers c on c.workload_id = d.workload_id and c.state = 'pending' and c.capacity_wait = 'cooldown'
 join hosts h on h.id = c.capacity_host_id and h.database_pool

@@ -498,7 +498,7 @@ select coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(dp.region, '')::text as database_region,
        coalesce(dp.zone, r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
        coalesce(dp.avoid_zone, '')::text as avoid_zone,
-       coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
+       coalesce(dp.spot, (r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        coalesce(jsonb_array_length(r.spec -> 'disks'), 0)::int as disks,
        sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes
 from containers c

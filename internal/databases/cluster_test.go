@@ -654,6 +654,65 @@ func TestAStandbyInItsPrimarysZoneIsReplacedByOneInAnother(t *testing.T) {
 	}
 }
 
+func TestAPrimaryAFailoverLeftOnSpotMovesToOnDemand(t *testing.T) {
+	t.Parallel()
+	promotedOnSpot := func(t *testing.T) (*fixture, pair) {
+		t.Helper()
+		f := newFixture(t)
+		p := f.streaming(apitypes.Postgres)
+		dbtest.Exec(t, f.pool, "update hosts set market = 'spot' where id = $1", uuid.UUID(p.standby.engine.Host))
+		f.StopContainer(p.primary.engine)
+		f.settle()
+		if got := f.get(p.db.ID); got.Primary != p.standby.id {
+			t.Fatalf("after its primary stopped the database's primary is %s, want its standby %s", got.Primary, p.standby.id)
+		}
+		return f, p
+	}
+	container := func(f *fixture, n *node) string {
+		return dbtest.One[string](f.t, f.pool, "select state from containers where id = $1", n.engine.Container)
+	}
+
+	t.Run("it hands over to its standby once that one holds every commit", func(t *testing.T) {
+		t.Parallel()
+		f, p := promotedOnSpot(t)
+		promoted := p.standby
+		f.End(p.primary.engine)
+		promoted.asPrimary(false, false)
+		back := f.run(p.primary.of)
+		back.asStandby(true)
+		promoted.asPrimary(true, false)
+		if f.settle(); container(f, promoted) != "ready" {
+			t.Fatalf("the primary's container is %s while its standby is not yet required for every commit, want it ready", container(f, promoted))
+		}
+		promoted.asPrimary(true, true)
+		f.settle()
+		if got := f.get(p.db.ID); container(f, promoted) != "draining" || got.Primary != promoted.id {
+			t.Fatalf("with its standby holding every commit the primary's container is %s under primary %s, want it draining and still primary",
+				container(f, promoted), got.Primary)
+		}
+		f.StopContainer(promoted.engine)
+		f.settle()
+		if got := f.get(p.db.ID); got.Primary != back.id {
+			t.Fatalf("after the Spot node stopped the database's primary is %s, want the node on demand %s", got.Primary, back.id)
+		}
+		if again := f.settle(); again.Settled != 0 || container(f, back) != "ready" {
+			t.Fatalf("a later pass settled %d databases and left the primary's container %s, want the primary kept on demand", again.Settled, container(f, back))
+		}
+	})
+
+	t.Run("its container is replaced when its standby is removed", func(t *testing.T) {
+		t.Parallel()
+		f, p := promotedOnSpot(t)
+		off := false
+		if _, err := f.databases.Update(t.Context(), f.ws, p.db.ID, databases.UpdateRequest{HighAvailability: &off}); err != nil {
+			t.Fatal(err)
+		}
+		if got := container(f, p.standby); got != "draining" {
+			t.Fatalf("with no standby to hand over to the Spot primary's container is %s, want it draining for one placed on demand", got)
+		}
+	})
+}
+
 func TestStopStopsEveryNodeAndStartRunsThemAgain(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

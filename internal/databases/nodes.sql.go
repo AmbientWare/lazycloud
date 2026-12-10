@@ -23,6 +23,8 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
                where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
        (serving.id is not null)::bool as serving,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
+       serving.release_id as serving_release_id,
+       coalesce(h.market = 'spot', false)::bool as on_spot,
        coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => $2::float8)
                 and host_silence_counts_at($3::float8, $4::float8) < now(), false)::bool as host_silent,
        coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => $2::float8),
@@ -56,30 +58,32 @@ type ClusterNodesParams struct {
 }
 
 type ClusterNodesRow struct {
-	ID              uuid.UUID
-	Name            string
-	WorkloadID      uuid.UUID
-	WorkloadName    string
-	BlockVolumeID   *uuid.UUID
-	IsPrimary       bool
-	DesiredState    string
-	Size            string
-	VolumeState     string
-	VolumeTargetGib int32
-	Region          *string
-	Zone            *string
-	Replica         bool
-	Placed          bool
-	ReadsHere       bool
-	Running         bool
-	Serving         bool
-	Current         bool
-	HostSilent      bool
-	SilentInSeconds float64
-	ReportedRole    string
-	PeerConnected   bool
-	LagBytes        int64
-	Streamed        bool
+	ID               uuid.UUID
+	Name             string
+	WorkloadID       uuid.UUID
+	WorkloadName     string
+	BlockVolumeID    *uuid.UUID
+	IsPrimary        bool
+	DesiredState     string
+	Size             string
+	VolumeState      string
+	VolumeTargetGib  int32
+	Region           *string
+	Zone             *string
+	Replica          bool
+	Placed           bool
+	ReadsHere        bool
+	Running          bool
+	Serving          bool
+	Current          bool
+	ServingReleaseID *uuid.UUID
+	OnSpot           bool
+	HostSilent       bool
+	SilentInSeconds  float64
+	ReportedRole     string
+	PeerConnected    bool
+	LagBytes         int64
+	Streamed         bool
 }
 
 func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]ClusterNodesRow, error) {
@@ -116,6 +120,8 @@ func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]C
 			&i.Running,
 			&i.Serving,
 			&i.Current,
+			&i.ServingReleaseID,
+			&i.OnSpot,
 			&i.HostSilent,
 			&i.SilentInSeconds,
 			&i.ReportedRole,
