@@ -301,40 +301,42 @@ it.each([
       }),
       reporting,
     ],
+    expand: "orders",
     reveals: ["Reveal url of orders", "Reveal public url of orders"],
-    text: ["postgres://ORDERS_URL", "postgres://ORDERS_PUBLIC_URL"],
+    held: ["postgres://ORDERS_URL", "postgres://ORDERS_PUBLIC_URL"],
+    connect: "use a credential's public URL",
   },
   {
-    name: "a private database says only listing workloads reach the credential",
+    name: "a private database says only listing workloads reach it",
     shown: () => database({ public: false }),
     credentials: [credential(), reporting],
-    select: "reporting",
+    expand: "reporting",
     reveals: [],
-    text: [
-      'databases=[orders.credential("reporting")]',
-      "LAZYCLOUD_DB_ORDERS__REPORTING_URL",
-      "Only those workloads can reach reporting",
-    ],
+    held: ["LAZYCLOUD_DB_ORDERS__REPORTING_URL"],
+    connect: "Only those workloads can reach it",
   },
-])("$name", async ({ shown, credentials, select, reveals, text }) => {
+])("$name", async ({ shown, credentials, expand, reveals, held, connect }) => {
   serve(options(), undefined, shown(), credentials);
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   const list = await screen.findByRole("list", { name: "Credentials" });
   expect(list).toHaveTextContent(/orders.*Default.*Admin.*ready/);
   expect(list).toHaveTextContent(/reporting.*Read-only.*ready/);
-  if (select) fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${select}`) }));
   expect(Boolean(screen.queryByRole("button", { name: "Copy URL of orders" }))).toBe(
     shown().public === true,
   );
-  fireEvent.mouseDown(screen.getByRole("tab", { name: "Connect" }));
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${expand}`) }));
   for (const label of reveals) {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: label })));
   }
-
-  const panel = screen.getByRole("tabpanel", { name: "Connect" });
-  for (const line of text) await waitFor(() => expect(panel).toHaveTextContent(line));
+  const secrets = screen.getByRole("list", { name: `Secrets of ${expand}` });
+  for (const line of held) await waitFor(() => expect(secrets).toHaveTextContent(line));
   expect(screen.queryByText("orders.db.example.test", { exact: false })).not.toBeInTheDocument();
+
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Connect" }));
+  const panel = screen.getByRole("tabpanel", { name: "Connect" });
+  expect(panel).toHaveTextContent("databases=[orders]");
+  expect(panel).toHaveTextContent(connect);
 });
 
 it("rotating a credential says which workloads restarted", async () => {

@@ -7,6 +7,7 @@ import { ActionError } from "@/components/shared/ActionError";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { CopyButton } from "@/components/shared/CopyButton";
+import { DisclosureChevron } from "@/components/shared/DisclosureChevron";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { LinearTab, LinearTabsList } from "@/components/shared/LinearSelect";
 import { NewButton } from "@/components/shared/NewButton";
@@ -74,11 +75,10 @@ export function DatabaseCredentials({
 }) {
   const query = useQuery(databaseCredentialsQueryOptions(workspace, database.id));
   const [view, setView] = useState("credentials");
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [rotating, setRotating] = useState<Credential | null>(null);
   const credentials = query.data ?? [];
-  const selected = credentials.find((c) => c.name === chosen) ?? credentials[0];
 
   return (
     <Tabs
@@ -98,16 +98,14 @@ export function DatabaseCredentials({
         }
       >
         <LinearTab value="credentials">Credentials</LinearTab>
-        <LinearTab value="connect" disabled={!selected}>
-          Connect
-        </LinearTab>
+        <LinearTab value="connect">Connect</LinearTab>
       </LinearTabsList>
       <TabsContent value="credentials" className="m-0 min-h-0 flex-1 overflow-y-auto">
         {query.isPending ? (
           <RowsSkeleton rows={2} height="h-9" />
         ) : query.isError ? (
           <PanelError message={query.error.message} />
-        ) : !selected ? (
+        ) : credentials.length === 0 ? (
           <PanelEmpty
             message="No credentials yet"
             detail="The database gets its default credential once it is created."
@@ -121,8 +119,8 @@ export function DatabaseCredentials({
                 workspace={workspace}
                 database={database}
                 credential={credential}
-                selected={credential.name === selected.name}
-                onSelect={() => setChosen(credential.name)}
+                open={credential.name === open}
+                onToggle={() => setOpen(credential.name === open ? null : credential.name)}
                 onRotate={() => setRotating(credential)}
               />
             ))}
@@ -130,15 +128,13 @@ export function DatabaseCredentials({
         )}
       </TabsContent>
       <TabsContent value="connect" className="m-0 min-h-0 flex-1 overflow-y-auto">
-        {selected ? (
-          <CredentialConnect workspace={workspace} database={database} credential={selected} />
-        ) : null}
+        <DatabaseConnect database={database} />
       </TabsContent>
       {creating ? (
         <CreateCredentialDialog
           workspace={workspace}
           database={database}
-          onCreated={(credential) => setChosen(credential.name)}
+          onCreated={(credential) => setOpen(credential.name)}
           onClose={() => setCreating(false)}
         />
       ) : null}
@@ -158,15 +154,15 @@ function CredentialRow({
   workspace,
   database,
   credential,
-  selected,
-  onSelect,
+  open,
+  onToggle,
   onRotate,
 }: {
   workspace: string;
   database: Database;
   credential: Credential;
-  selected: boolean;
-  onSelect: () => void;
+  open: boolean;
+  onToggle: () => void;
   onRotate: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -177,17 +173,14 @@ function CredentialRow({
   const urlSecret = database.public ? credential.url_secret : undefined;
 
   return (
-    <li
-      aria-label={`Credential ${credential.name}`}
-      data-selected={selected}
-      className={`interactive-row ${ROW_GRID}`}
-    >
+    <li aria-label={`Credential ${credential.name}`} className={`interactive-row ${ROW_GRID}`}>
       <button
         type="button"
-        aria-pressed={selected}
-        onClick={onSelect}
+        aria-expanded={open}
+        onClick={onToggle}
         className="flex min-w-0 items-baseline gap-2 text-left"
       >
+        <DisclosureChevron open={open} className="self-center" />
         <span className="font-mono truncate text-sm font-medium text-foreground">
           {credential.name}
         </span>
@@ -234,6 +227,22 @@ function CredentialRow({
           <RotateCw />
         </Button>
       </div>
+      {open ? (
+        <ul
+          aria-label={`Secrets of ${credential.name}`}
+          className="col-span-full min-w-0 space-y-2 py-2 pl-5"
+        >
+          {credential.secrets.map((secret) => (
+            <SecretValue
+              key={secret.name}
+              workspace={workspace}
+              label={HOLDS[secret.holds]}
+              secret={secret.name}
+              owner={credential.name}
+            />
+          ))}
+        </ul>
+      ) : null}
       {credential.state === "failed" && credential.message ? (
         <p className="col-span-full text-xs text-destructive">{credential.message}</p>
       ) : null}
@@ -242,43 +251,22 @@ function CredentialRow({
   );
 }
 
-function CredentialConnect({
-  workspace,
-  database,
-  credential,
-}: {
-  workspace: string;
-  database: Database;
-  credential: Credential;
-}) {
+function DatabaseConnect({ database }: { database: Database }) {
   const handle = database.name.replaceAll("-", "_");
   const kind = database.engine === "postgres" ? "Postgres" : "Valkey";
-  const listed = credential.default ? handle : `${handle}.credential("${credential.name}")`;
 
   return (
     <div className="min-w-0 space-y-3 p-3">
-      <p className="text-xs text-muted-foreground">
-        Connecting as <span className="font-mono text-foreground">{credential.name}</span>, the
-        credential selected under Credentials.
-      </p>
       <CodeBlock bodyClassName="p-3">
-        {`${handle} = ${kind}("${database.name}")\n\n@app.function(databases=[${listed}])\ndef query():\n    url = os.environ[${listed}.url_secret]`}
+        {`${handle} = ${kind}("${database.name}")\n\n@app.function(databases=[${handle}])\ndef query():\n    url = os.environ[${handle}.url_secret]`}
       </CodeBlock>
-      <ul aria-label={`Secrets of ${credential.name}`} className="min-w-0 space-y-2">
-        {credential.secrets.map((secret) => (
-          <SecretValue
-            key={secret.name}
-            workspace={workspace}
-            label={HOLDS[secret.holds]}
-            secret={secret.name}
-            owner={credential.name}
-          />
-        ))}
-      </ul>
       <p className="max-w-prose text-xs leading-5 text-muted-foreground">
+        A workload that lists the database gets its URL as an environment variable. List{" "}
+        <code className="font-mono text-foreground">{`${handle}.credential("name")`}</code> to
+        connect as another credential.{" "}
         {database.public
-          ? "A workload that lists the database gets these as environment variables. Anyone on the internet who has a public URL can connect too, over TLS only."
-          : `A workload that lists the database gets these as environment variables. Only those workloads can reach ${credential.name}; make the database public to connect from the internet.`}
+          ? "From the internet, use a credential's public URL, over TLS only."
+          : "Only those workloads can reach it; make the database public to connect from the internet."}
       </p>
     </div>
   );
