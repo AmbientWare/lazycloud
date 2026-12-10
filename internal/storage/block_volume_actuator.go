@@ -189,16 +189,6 @@ type BlockVolumePass struct {
 	More    bool
 }
 
-// ActuateBlockVolumes advances every block volume and snapshot with a step
-// due. Invariant: one scheduler runs it at a time, under the session lock
-// storage.block_volumes on a connection of session, and each EC2 result is
-// written only if the row still has the state and version the step read.
-// EC2 takes no client token for a snapshot, so two passes at once would
-// take two. Every statement of the pass runs on the connection that holds
-// the lock, so a pass never waits for a second connection while it keeps one.
-// It never calls DetachVolume: a volume leaves a host only when compute
-// confirmed the host's instance terminated and EC2 shows the volume
-// available with no attachment.
 func (s *Storage) ActuateBlockVolumes(ctx context.Context, session *pgxpool.Pool, logger *slog.Logger) (BlockVolumePass, error) {
 	if !s.config.BlockVolumes.supported() {
 		return BlockVolumePass{}, nil
@@ -208,6 +198,7 @@ func (s *Storage) ActuateBlockVolumes(ctx context.Context, session *pgxpool.Pool
 		return BlockVolumePass{}, fmt.Errorf("acquire block volume connection: %w", err)
 	}
 	defer conn.Release()
+	// EC2 takes no client token for a snapshot, so two passes at once would take two.
 	locked, err := New(conn).TryBlockVolumeLock(ctx)
 	if err != nil {
 		return BlockVolumePass{}, fmt.Errorf("try block volume lock: %w", err)
@@ -605,6 +596,8 @@ func (p *volumePass) step(ctx context.Context, r ActiveBlockVolumesRow) error {
 		return p.stepAttaching(ctx, r, v)
 	case BlockVolumeAttached, BlockVolumeReleased:
 		return p.stepAttached(ctx, r, v)
+	case BlockVolumeDetaching:
+		return p.stepDetaching(ctx, r, v)
 	case BlockVolumeDeleting:
 		return p.stepDeleting(ctx, r, v, seen)
 	case BlockVolumePending, BlockVolumeLost:
@@ -720,11 +713,23 @@ func (p *volumePass) attach(ctx context.Context, r ActiveBlockVolumesRow, v ec2t
 	return p.calm(ctx, r)
 }
 
-// freeDevice picks a name from the /dev/sd[f-p] range EC2 recommends for
-// data volumes, never /dev/sdf: the node image's own data volume is there.
+const (
+	scsiDevicePrefix = "/dev/sd"
+	xenDevicePrefix  = "/dev/xvdb"
+)
+
 func freeDevice(used map[string]bool) (string, bool) {
-	for c := 'g'; c <= 'p'; c++ {
-		if name := "/dev/sd" + string(c); !used[name] {
+	var names []string
+	for c := 'f'; c <= 'z'; c++ {
+		if name := scsiDevicePrefix + string(c); name != compute.DataVolumeDevice {
+			names = append(names, name)
+		}
+	}
+	for c := 'a'; c <= 'z'; c++ {
+		names = append(names, xenDevicePrefix+string(c))
+	}
+	for _, name := range names {
+		if !used[name] {
 			return name, true
 		}
 	}
@@ -736,20 +741,74 @@ func (p *volumePass) stepAttached(ctx context.Context, r ActiveBlockVolumesRow, 
 	if !leaving {
 		return p.grow(ctx, r, v)
 	}
-	terminated, err := compute.InstanceTerminated(ctx, p.db, compute.HostID(*r.AttachHostID))
-	if err != nil {
-		return fmt.Errorf("read attach host instance: %w", err)
+	if BlockVolumeState(r.State) != BlockVolumeReleased {
+		terminated, err := compute.InstanceTerminated(ctx, p.db, compute.HostID(*r.AttachHostID))
+		if err != nil {
+			return fmt.Errorf("read attach host instance: %w", err)
+		}
+		instance := aws.ToString(r.AttachInstanceID)
+		switch {
+		case !terminated:
+			return p.blocked(ctx, r, BlockVolumeHostNotTerminated,
+				"the volume stays on its host until its container releases it or EC2 reports instance "+instance+" terminated")
+		case !r.HolderStopped:
+			return p.blocked(ctx, r, BlockVolumeStillAttached, "instance "+instance+" is terminated and its container still runs")
+		}
 	}
-	instance := aws.ToString(r.AttachInstanceID)
+	if unattached(v) {
+		return p.move(ctx, r, BlockVolumeAvailable, blockMove{unattached: true})
+	}
+	return p.move(ctx, r, BlockVolumeDetaching, blockMove{})
+}
+
+func (p *volumePass) stepDetaching(ctx context.Context, r ActiveBlockVolumesRow, v ec2types.Volume) error {
+	a := attachment(v)
 	switch {
-	case !terminated:
-		return p.blocked(ctx, r, BlockVolumeHostNotTerminated,
-			"the volume stays on its host until EC2 reports instance "+instance+" terminated")
-	case !unattached(v) || !r.HolderStopped:
-		return p.blocked(ctx, r, BlockVolumeStillAttached,
-			"instance "+instance+" is terminated and EC2 still shows the volume attached or its container running")
+	case unattached(v):
+		return p.move(ctx, r, BlockVolumeAvailable, blockMove{unattached: true})
+	case a == nil:
+		return p.blocked(ctx, r, BlockVolumeAttachStuck, "EC2 shows the volume "+string(v.State)+" with no attachment")
+	case aws.ToString(a.InstanceId) != aws.ToString(r.AttachInstanceID):
+		return p.fail(ctx, r, BlockVolumeAttachedElsewhere, "the volume is attached to instance "+aws.ToString(a.InstanceId)+
+			", not to the host it is leaving")
 	}
-	return p.move(ctx, r, BlockVolumeAvailable, blockMove{unattached: true})
+	instance := aws.ToString(a.InstanceId)
+	force := r.DetachCalled && r.DetachingSeconds >= p.s.config.BlockVolumes.DetachForceAfter.Seconds()
+	if a.State == ec2types.VolumeAttachmentStateDetaching && !force {
+		if err := p.detachCalled(ctx, r); err != nil {
+			return err
+		}
+		return p.blocked(ctx, r, BlockVolumeStillAttached, "EC2 is still detaching the volume from instance "+instance)
+	}
+	if force {
+		p.logger.WarnContext(ctx, "forcing the detach of a released block volume", "volume", r.ID.String(),
+			"instance", instance, "attachment", string(a.State))
+	}
+	_, err := p.client.DetachVolume(ctx, &ec2.DetachVolumeInput{VolumeId: v.VolumeId, InstanceId: a.InstanceId, Force: aws.Bool(force)})
+	var api smithy.APIError
+	switch {
+	case errors.As(err, &api) && api.ErrorCode() == "IncorrectState":
+		return nil
+	case err != nil:
+		return fmt.Errorf("detach volume: %w", err)
+	case force:
+		return p.blocked(ctx, r, BlockVolumeStillAttached, "EC2 has not finished detaching the volume from instance "+instance+
+			", so the detach was forced")
+	}
+	if err := p.detachCalled(ctx, r); err != nil {
+		return err
+	}
+	return p.calm(ctx, r)
+}
+
+func (p *volumePass) detachCalled(ctx context.Context, r ActiveBlockVolumesRow) error {
+	if r.DetachCalled {
+		return nil
+	}
+	if err := p.q.NoteBlockVolumeDetachCalled(ctx, NoteBlockVolumeDetachCalledParams{ID: r.ID, Version: r.Version}); err != nil {
+		return fmt.Errorf("record block volume detach %s: %w", r.ID, err)
+	}
+	return nil
 }
 
 func (p *volumePass) grow(ctx context.Context, r ActiveBlockVolumesRow, v ec2types.Volume) error {
