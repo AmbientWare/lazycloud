@@ -62,7 +62,7 @@ func installSnapshotter(executable string, databaseHost bool, out io.Writer) err
 	remapChanged := false
 	if databaseHost {
 		var err error
-		if remapChanged, err = setRemapRange("/etc/subuid", "/etc/subgid"); err != nil {
+		if remapChanged, err = setRemapRange(); err != nil {
 			return err
 		}
 	}
@@ -196,7 +196,7 @@ func installSnapshotterCommand(args []string) error {
 // setRemapRange gives the remap user hostproto.DatabaseRemapIDs ids from
 // hostproto.DatabaseRemapRoot, and no other range: Docker maps a container
 // over every range the user holds.
-func setRemapRange(subuid, subgid string) (bool, error) {
+func setRemapRange() (bool, error) {
 	if _, err := user.Lookup(hostproto.DatabaseRemapUser); err != nil {
 		var unknown user.UnknownUserError
 		if !errors.As(err, &unknown) {
@@ -207,9 +207,15 @@ func setRemapRange(subuid, subgid string) (bool, error) {
 			return false, fmt.Errorf("create %s: %w: %s", hostproto.DatabaseRemapUser, err, out)
 		}
 	}
+	etc, err := os.OpenRoot("/etc")
+	if err != nil {
+		return false, fmt.Errorf("open /etc: %w", err)
+	}
+	defer func() { _ = etc.Close() }()
 	changed := false
-	for _, path := range []string{subuid, subgid} {
-		current, err := os.ReadFile(path) //nolint:gosec // Callers pass /etc/subuid and /etc/subgid.
+	for _, name := range []string{"subuid", "subgid"} {
+		path := filepath.Join(etc.Name(), name)
+		current, err := etc.ReadFile(name)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, fmt.Errorf("read %s: %w", path, err)
 		}

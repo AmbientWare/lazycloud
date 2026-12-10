@@ -284,9 +284,9 @@ func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.R
 		containerd.WithImageHandlerWrapper(markLayersLazy),
 	}
 	if platform != "" {
-		p, err := platforms.Parse(platform)
+		p, err := imagePlatform(platform)
 		if err != nil {
-			return false, fmt.Errorf("image platform %q: %w", platform, err)
+			return false, err
 		}
 		matcher = platforms.Only(p)
 		opts = append(opts, containerd.WithPlatform(platform))
@@ -310,12 +310,20 @@ func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.R
 	})
 }
 
+func imagePlatform(platform string) (ocispec.Platform, error) {
+	p, err := platforms.Parse(platform)
+	if err != nil {
+		return ocispec.Platform{}, fmt.Errorf("image platform %q: %w", platform, err)
+	}
+	return p, nil
+}
+
 func (c *imageCache) pullWhole(ctx context.Context, ref string, auth *hostproto.RegistryAuth, platform string) (bool, error) {
 	options := client.ImagePullOptions{}
 	if platform != "" {
-		p, err := platforms.Parse(platform)
+		p, err := imagePlatform(platform)
 		if err != nil {
-			return false, fmt.Errorf("image platform %q: %w", platform, err)
+			return false, err
 		}
 		options.Platforms = []ocispec.Platform{p}
 	}
