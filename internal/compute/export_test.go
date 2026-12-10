@@ -75,6 +75,7 @@ const (
 	DemandBatch       = demandBatch
 	LaunchBackoffMax  = launchBackoffMax
 	SpotReclaims      = spotReclaims
+	SpotReclaimWindow = spotReclaimWindow
 	ServiceLostAfter  = serviceLostAfter
 	DatabaseLostAfter = DatabaseLivenessTimeout + databaseLostGrace
 )

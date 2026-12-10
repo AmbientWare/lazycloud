@@ -134,7 +134,7 @@ having count(*) >= @min_reclaims::int;
 -- name: PoolSpotSeekers :many
 -- The database nodes that run on an on-demand pool host and may run on
 -- Spot, and those held room on a Spot host that may no longer.
-select c.id, ws.connection_id, c.created_at, coalesce(dp.spot, false)::bool as seeks,
+select c.id, ws.connection_id, c.created_at, coalesce(dp.spot, false)::bool as seeks, c.spot_held_at,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size,
        coalesce(dp.region, '')::text as database_region,
@@ -147,13 +147,17 @@ join workspaces ws on ws.id = c.workspace_id
 join databases d on d.workload_id = c.workload_id and d.deleted_at is null
 join database_places dp on dp.database_id = d.id
 where h.database_pool and h.market = 'on_demand' and h.phase = 'ready'
-  and (dp.spot or c.spot_host_id is not null);
+  and (dp.spot or c.spot_host_id is not null or c.spot_held_at is not null);
 
 -- name: SetSpotHosts :exec
+-- A held_at at or before the epoch stands for none.
 update containers c
-set spot_host_id = nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid)
-from (select unnest(@ids::uuid[]) as id, unnest(@hosts::uuid[]) as host) w
-where c.id = w.id and c.spot_host_id is distinct from nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid);
+set spot_host_id = nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid),
+    spot_held_at = case when w.held_at > 'epoch' then w.held_at end
+from (select unnest(@ids::uuid[]) as id, unnest(@hosts::uuid[]) as host, unnest(@held_at::timestamptz[]) as held_at) w
+where c.id = w.id
+  and (c.spot_host_id is distinct from nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid)
+       or c.spot_held_at is distinct from case when w.held_at > 'epoch' then w.held_at end);
 
 -- name: DatabasesCoolingHosts :many
 -- The failed pool host each database's pending container waits out.

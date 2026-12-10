@@ -18,6 +18,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -276,7 +277,7 @@ func (ps *fleetPass) decide() error {
 		}
 	}
 	for _, s := range ps.r.poolSeekers {
-		if !s.Seeks {
+		if !s.Seeks || spotHoldOf(s).backsOff(ps.r.now, ps.c.fleet.DatabasePlaceTimeout) {
 			continue
 		}
 		databases = append(databases, databaseDemand{
@@ -728,15 +729,22 @@ func (ps *fleetPass) evictPacked(ctx context.Context, tx pgx.Tx, hosts []uuid.UU
 	return ps.c.containers.EvictContainers(ctx, tx, ids)
 }
 
+func spotHoldOf(s PoolSpotSeekersRow) spotHold { return spotHold{heldAt: pick.Value(s.SpotHeldAt)} }
+
 func (ps *fleetPass) writeSpotRoom(ctx context.Context, q *Queries) error {
 	if len(ps.r.poolSeekers) == 0 {
 		return nil
 	}
-	ids, hosts := make([]uuid.UUID, len(ps.r.poolSeekers)), make([]uuid.UUID, len(ps.r.poolSeekers))
+	n := len(ps.r.poolSeekers)
+	ids, hosts, heldAt := make([]uuid.UUID, n), make([]uuid.UUID, n), make([]time.Time, n)
 	for n, s := range ps.r.poolSeekers {
-		ids[n], hosts[n] = s.ID, ps.spotRoom[s.ID]
+		host, held := ps.spotRoom[s.ID]
+		ids[n], hosts[n] = s.ID, host
+		if s.Seeks {
+			heldAt[n] = spotHoldOf(s).next(ps.r.now, ps.c.fleet.DatabasePlaceTimeout, held).heldAt
+		}
 	}
-	if err := q.SetSpotHosts(ctx, SetSpotHostsParams{Ids: ids, Hosts: hosts}); err != nil {
+	if err := q.SetSpotHosts(ctx, SetSpotHostsParams{Ids: ids, Hosts: hosts, HeldAt: heldAt}); err != nil {
 		return fmt.Errorf("record the Spot hosts that hold room for database nodes on demand: %w", err)
 	}
 	return nil

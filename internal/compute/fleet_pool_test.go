@@ -1051,8 +1051,8 @@ func TestAnEmptyPoolHostNothingPackedOntoIsPlacedOnInTimeEndsAsFailed(t *testing
 	}
 }
 
-// newStandby is the standby of primary, with its own volume in zone.
-func newStandby(t *testing.T, o owners, workspace uuid.UUID, primary managedDB, region, zone string) managedDB {
+// newStandby is the standby of primary, with its own volume in zone of us-east-2.
+func newStandby(t *testing.T, o owners, workspace uuid.UUID, primary managedDB, zone string) managedDB {
 	t.Helper()
 	rows := dbtest.NewDatabase(t, o.pool, dbtest.Database{
 		Workspace: workspace, Name: dbtest.One[string](t, o.pool, "select name from databases where id = $1", primary.id) + "_r1",
@@ -1064,7 +1064,7 @@ func newStandby(t *testing.T, o owners, workspace uuid.UUID, primary managedDB, 
 			},
 			Placement: &apitypes.Placement{Preemptible: new(false)},
 		},
-		Volume: &dbtest.BlockVolume{Region: region, Zone: zone, SizeGiB: 10}, ReplicaOf: &primary.id,
+		Volume: &dbtest.BlockVolume{Region: "us-east-2", Zone: zone, SizeGiB: 10}, ReplicaOf: &primary.id,
 	})
 	return managedDB{id: rows.ID, release: rows.Release}
 }
@@ -1155,7 +1155,7 @@ where id = $1`, uuid.UUID(spotPoolHost(t, o, typ, east2b)))
 			o := newOwners(t, fleetConfig(compute.Fleet{}))
 			n := nodes{dev: newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))}
 			n.primary = newDatabase(t, o, n.dev, size.Name, "us-east-2", east2a.zone)
-			n.standby = newStandby(t, o, n.dev, n.primary, "us-east-2", east2b.zone)
+			n.standby = newStandby(t, o, n.dev, n.primary, east2b.zone)
 			var onto *compute.HostID
 			if c.setup != nil {
 				onto = c.setup(t, o, n)
@@ -1217,7 +1217,7 @@ values ('platform', 'us-east-2', $2, $1, 'spot', now() + interval '1 day', inter
 			o := newOwners(t, fleetConfig(compute.Fleet{}))
 			dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
 			primary := newDatabase(t, o, dev, size.Name, "us-east-2", east2a.zone)
-			standby := newStandby(t, o, dev, primary, "us-east-2", east2b.zone)
+			standby := newStandby(t, o, dev, primary, east2b.zone)
 			serving := primary.running(t, o, dev, poolHost(t, o, typ, east2a, newInstance()))
 			fellBack := standby.running(t, o, dev, poolHost(t, o, typ, east2b, newInstance()))
 			var want *uuid.UUID
@@ -1242,6 +1242,49 @@ values ('platform', 'us-east-2', $2, $1, 'spot', now() + interval '1 day', inter
 	}
 }
 
+func TestRoomHeldOnSpotForAStandbyThatDoesNotMoveIsReleasedUntilItsBackoffPassesAndItsHostGoes(t *testing.T) {
+	t.Parallel()
+	const window = time.Hour
+	size := compute.DatabaseSizes()[0]
+	typ := smallestPoolType(t, size)
+	for _, c := range []struct {
+		name string
+		held time.Duration
+		kept bool
+	}{
+		{name: "held inside the window", held: window / 2, kept: true},
+		{name: "held past the window", held: window + time.Minute},
+		{name: "held past the window and the backoff", held: window + compute.SpotReclaimWindow + time.Minute, kept: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			o := newOwners(t, fleetConfig(compute.Fleet{DatabasePlaceTimeout: window}))
+			dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+			primary := newDatabase(t, o, dev, size.Name, "us-east-2", east2a.zone)
+			standby := newStandby(t, o, dev, primary, east2b.zone)
+			primary.running(t, o, dev, poolHost(t, o, typ, east2a, newInstance()))
+			stuck := standby.running(t, o, dev, poolHost(t, o, typ, east2b, newInstance()))
+			room := spotPoolHost(t, o, typ, east2b)
+			idleFor(t, o, room, c.held+2*compute.PoolIdle)
+			dbtest.Exec(t, o.pool, "update containers set spot_host_id = $2, spot_held_at = now() - make_interval(secs => $3) where id = $1",
+				stuck, uuid.UUID(room), c.held.Seconds())
+
+			spotPrices(t, o)
+			plan(t, o)
+			held := dbtest.One[*uuid.UUID](t, o.pool, "select spot_host_id from containers where id = $1", stuck)
+			phase, _ := hostPhase(t, o.pool, room)
+			bought := dbtest.One[int](t, o.pool, "select count(*)::int from hosts where database_pool and phase = 'requested'")
+			if c.kept && (held == nil || *held != uuid.UUID(room) || phase != string(compute.PhaseReady)) {
+				t.Fatalf("the standby is held room on %v and the Spot host is %s, want the room kept on the ready host", held, phase)
+			}
+			if !c.kept && (held != nil || phase != string(compute.PhaseDraining) || bought != 0) {
+				t.Fatalf("the standby is held room on %v, the Spot host is %s and %d pool hosts were requested; want the room released, the host draining and none bought",
+					held, phase, bought)
+			}
+		})
+	}
+}
+
 func TestASpotInterruptionOfAStandbysHostRebuildsTheStandbyElsewhereAndLeavesThePrimaryRunning(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -1249,7 +1292,7 @@ func TestASpotInterruptionOfAStandbysHostRebuildsTheStandbyElsewhereAndLeavesThe
 	size := compute.DatabaseSizes()[0]
 	typ := smallestPoolType(t, size)
 	primary := newDatabase(t, o, dev, size.Name, "us-east-2", east2a.zone)
-	standby := newStandby(t, o, dev, primary, "us-east-2", east2b.zone)
+	standby := newStandby(t, o, dev, primary, east2b.zone)
 	serving := primary.running(t, o, dev, poolHost(t, o, typ, east2a, newInstance()))
 	taken := spotPoolHost(t, o, typ, east2b)
 	lost := standby.running(t, o, dev, taken)

@@ -26,10 +26,40 @@ const (
 // A Spot pool that took back spotReclaims pool hosts within
 // spotReclaimWindow is bought no pool host until the window passes, so
 // standbys there run on demand instead of being rebuilt again and again.
+// Room held on Spot for a node that did not move into it is held again
+// only after the same window.
 const (
 	spotReclaims      = 2
 	spotReclaimWindow = time.Hour
 )
+
+// spotHold is where a node that runs on demand stands with the room held
+// for it on Spot: its container has placeWithin from heldAt, when a serving
+// Spot host first held room for it, to move there. After that the room is
+// released and the node waits spotReclaimWindow before it is held room
+// again, so a node that never moves keeps no Spot host up.
+type spotHold struct {
+	heldAt time.Time
+}
+
+func (h spotHold) backsOff(now time.Time, placeWithin time.Duration) bool {
+	waited := now.Sub(h.heldAt)
+	return !h.heldAt.IsZero() && waited >= placeWithin && waited < placeWithin+spotReclaimWindow
+}
+
+// next is the hold to keep after a pass that held room for the node on a
+// serving Spot host, or did not.
+func (h spotHold) next(now time.Time, placeWithin time.Duration, held bool) spotHold {
+	switch {
+	case h.backsOff(now, placeWithin):
+		return h
+	case !held:
+		return spotHold{}
+	case h.heldAt.IsZero() || now.Sub(h.heldAt) >= placeWithin:
+		return spotHold{heldAt: now}
+	}
+	return h
+}
 
 // poolKey is what a pool host is bought as.
 type poolKey struct {
@@ -226,6 +256,7 @@ type poolPlan struct {
 // room on a Spot host, one bought for it when none has room, and never in
 // a pool that keeps taking its hosts back. Its container moves only once
 // that host serves, so no node leaves on demand for Spot that never came.
+// The caller leaves out a node whose spotHold backs off.
 func planPool(p Policy, now time.Time, hosts []poolHost, demand []databaseDemand, in OfferInputs, limits poolLimits) (poolPlan, error) {
 	plan := poolPlan{spotRoom: map[uuid.UUID]uuid.UUID{}}
 	var pending, seekers []databaseDemand

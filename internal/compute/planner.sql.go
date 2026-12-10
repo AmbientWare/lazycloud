@@ -827,7 +827,7 @@ func (q *Queries) PoolSpotReclaims(ctx context.Context, arg PoolSpotReclaimsPara
 }
 
 const poolSpotSeekers = `-- name: PoolSpotSeekers :many
-select c.id, ws.connection_id, c.created_at, coalesce(dp.spot, false)::bool as seeks,
+select c.id, ws.connection_id, c.created_at, coalesce(dp.spot, false)::bool as seeks, c.spot_held_at,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size,
        coalesce(dp.region, '')::text as database_region,
@@ -840,7 +840,7 @@ join workspaces ws on ws.id = c.workspace_id
 join databases d on d.workload_id = c.workload_id and d.deleted_at is null
 join database_places dp on dp.database_id = d.id
 where h.database_pool and h.market = 'on_demand' and h.phase = 'ready'
-  and (dp.spot or c.spot_host_id is not null)
+  and (dp.spot or c.spot_host_id is not null or c.spot_held_at is not null)
 `
 
 type PoolSpotSeekersRow struct {
@@ -848,6 +848,7 @@ type PoolSpotSeekersRow struct {
 	ConnectionID      *uuid.UUID
 	CreatedAt         time.Time
 	Seeks             bool
+	SpotHeldAt        *time.Time
 	Region            string
 	Size              string
 	DatabaseRegion    string
@@ -871,6 +872,7 @@ func (q *Queries) PoolSpotSeekers(ctx context.Context) ([]PoolSpotSeekersRow, er
 			&i.ConnectionID,
 			&i.CreatedAt,
 			&i.Seeks,
+			&i.SpotHeldAt,
 			&i.Region,
 			&i.Size,
 			&i.DatabaseRegion,
@@ -1172,18 +1174,23 @@ func (q *Queries) SetHandsBack(ctx context.Context, arg SetHandsBackParams) ([]u
 
 const setSpotHosts = `-- name: SetSpotHosts :exec
 update containers c
-set spot_host_id = nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid)
-from (select unnest($1::uuid[]) as id, unnest($2::uuid[]) as host) w
-where c.id = w.id and c.spot_host_id is distinct from nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid)
+set spot_host_id = nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid),
+    spot_held_at = case when w.held_at > 'epoch' then w.held_at end
+from (select unnest($1::uuid[]) as id, unnest($2::uuid[]) as host, unnest($3::timestamptz[]) as held_at) w
+where c.id = w.id
+  and (c.spot_host_id is distinct from nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid)
+       or c.spot_held_at is distinct from case when w.held_at > 'epoch' then w.held_at end)
 `
 
 type SetSpotHostsParams struct {
-	Ids   []uuid.UUID
-	Hosts []uuid.UUID
+	Ids    []uuid.UUID
+	Hosts  []uuid.UUID
+	HeldAt []time.Time
 }
 
+// A held_at at or before the epoch stands for none.
 func (q *Queries) SetSpotHosts(ctx context.Context, arg SetSpotHostsParams) error {
-	_, err := q.db.Exec(ctx, setSpotHosts, arg.Ids, arg.Hosts)
+	_, err := q.db.Exec(ctx, setSpotHosts, arg.Ids, arg.Hosts, arg.HeldAt)
 	return err
 }
 
