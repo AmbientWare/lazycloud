@@ -1,12 +1,4 @@
 #!/bin/bash
-# The fleet node image recipe, run as root on a fresh Amazon Linux 2023
-# instance. deploy/ami/bake.sh prepends deploy/host-pins.sh and VARIANT (cpu
-# or gpu) and passes the result as user data; it images the instance once
-# the console shows LAZYCLOUD_BAKE_OK. The image carries Docker with gVisor's
-# runsc as a runtime and lazycloud-snapshotter as its storage driver, FUSE,
-# the disk engine's tools, the nbd module and the unit that mounts the disk
-# data volume; the agent release, which installs and starts the snapshotter,
-# arrives at boot through the launcher's user data.
 set -Eeuo pipefail
 
 : "${VARIANT:?}" "${GVISOR_RELEASE:?}" "${QEMU_VERSION:?}" "${NBD_VERSION:?}" "${FUSE_CHECK_IMAGE:?}"
@@ -25,7 +17,8 @@ fetch() {
 work=$(mktemp -d)
 cd "$work"
 
-dnf install -y docker e2fsprogs amazon-ssm-agent iptables-nft
+dnf install -y e2fsprogs amazon-ssm-agent iptables-nft
+install_docker
 systemctl enable docker amazon-ssm-agent
 
 # Volume mounters run GeeseFS in containers given /dev/fuse and
@@ -36,6 +29,7 @@ printf 'fuse\n' >/etc/modules-load.d/lazycloud-fuse.conf
 modprobe fuse
 test -c /dev/fuse
 systemctl start docker
+[ "$(docker version --format '{{.Server.Version}}')" = "${DOCKER_VERSION%%-*}" ]
 docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined "$FUSE_CHECK_IMAGE" sh -c \
   'mkdir /m && exec 3<>/dev/fuse && mount -t fuse -o fd=3,rootmode=40000,user_id=0,group_id=0 fuse /m && grep -q " /m fuse " /proc/mounts && umount -l /m'
 docker rmi "$FUSE_CHECK_IMAGE"
@@ -92,8 +86,13 @@ fi
 # gVisor runs every workload container. The agent serves and dials Unix
 # sockets inside bind mounts, so sandboxes need host UDS access both ways;
 # GPU sandboxes proxy the driver.
-fetch gvisor.tar.bz2 "https://storage.googleapis.com/gvisor/releases/release/${GVISOR_RELEASE}/x86_64/gvisor.tar.bz2" \
-  "$GVISOR_SHA512_X86_64" sha512sum
+arch=$(uname -m)
+case "$arch" in
+  x86_64) gvisor_sha512=$GVISOR_SHA512_X86_64 ;;
+  aarch64) gvisor_sha512=$GVISOR_SHA512_AARCH64 ;;
+esac
+fetch gvisor.tar.bz2 "https://storage.googleapis.com/gvisor/releases/release/${GVISOR_RELEASE}/${arch}/gvisor.tar.bz2" \
+  "$gvisor_sha512" sha512sum
 dest=/usr/local/lib/gvisor/$GVISOR_RELEASE
 mkdir -p "$dest"
 tar -xjf gvisor.tar.bz2 -C "$dest"
@@ -235,7 +234,7 @@ systemctl enable hibinit-agent.service acpid.service
 systemctl mask update-motd.service update-motd.timer systemd-boot-update.service
 
 cat >/etc/lazycloud-node-image.json <<MARKER
-{"variant":"$VARIANT","gvisor":"$GVISOR_RELEASE","qemu":"$QEMU_VERSION","nbd":"$NBD_VERSION","runtimes":["runsc","runsc-docker"]}
+{"variant":"$VARIANT","docker":"$DOCKER_VERSION","containerd":"$CONTAINERD_VERSION","gvisor":"$GVISOR_RELEASE","qemu":"$QEMU_VERSION","nbd":"$NBD_VERSION","runtimes":["runsc","runsc-docker"]}
 MARKER
 cd /
 rm -rf "$work"

@@ -10,7 +10,7 @@ and credentials live in `.lazycloud/`.
 ## Host VM
 
 Workloads run in a Lima VM that `deploy/local/host-vm.sh` builds from Amazon
-Linux 2023 with the node image recipe (`deploy/ami/node-setup.sh`), so it
+Linux 2023 with the node image recipe (`deploy/ami/recipe.sh`), so it
 runs the same Docker, gVisor and lazycloud-snapshotter as fleet hosts, with
 an extra disk as the data volume fleet hosts keep their frame cache and disks
 on. This machine's Docker stays as it is. The script needs KVM (the `kvm`
@@ -57,6 +57,9 @@ and reaches the compose test stack on this machine, which must be up.
   test image is converted the first time a test uses it.
 - `acceptance ARGS` runs `deploy/local/acceptance.sh`, as CI's acceptance
   job does, with ARGS added to its `go test`.
+- `role database` sets the idle VM's Docker up as a database pool host's,
+  with containers in user namespaces, which the database host tests need
+  and other hosts' tests do not expect; `role general` sets it back.
 - `down` stops the VM; `reset` deletes it.
 
 The agent suite (`./internal/agent` with the `hostruntime` tag) and

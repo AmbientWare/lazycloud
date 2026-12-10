@@ -10,15 +10,15 @@ version, Deploy records it on the `prod` branch, and Argo CD syncs the chart
 | --- | --- |
 | `gh workflow run ship.yml -f bump=patch` (or `minor`, `major`) | Tags the next version on main, pushes the server, scheduler and web images and the Python bases, publishes the CLI to PyPI, then calls Deploy |
 | `gh workflow run deploy.yml -f version=<x.y.z>` | Writes `prod` as that version's tree plus `values-deployment.yaml`; an earlier version rolls back. Migrations do not roll back. The run ends when the API serves that version, or fails after 15 minutes |
-| `gh workflow run node-images.yml` | Bakes the CPU and GPU node images into every fleet region; its summary holds the `LAZYCLOUD_FLEET_IMAGES` value for the env file |
+| `gh workflow run node-images.yml` | Bakes the CPU (amd64 and arm64) and GPU node images into every fleet region; its summary holds the `LAZYCLOUD_FLEET_IMAGES` value for the env file |
 
 Some releases need a step before Ship. New scheduler IAM applies
 `platform-deployment` first; it only adds permissions. A new release
 repository applies `platform-core`, `github` and `platform-deployment`
-first. A change to `deploy/ami` runs Node images from main and lands a PR
-updating `LAZYCLOUD_FLEET_IMAGES`. A host on an image without the
-`runsc-docker` runtime refuses `docker_enabled` containers and says so in its
-preflight checks. Database volumes and snapshots use the fleet account's
+first. A change to `deploy/ami`, `deploy/host-pins.sh` or
+`internal/compute/docker.sh` runs Node images from main and lands a PR updating `LAZYCLOUD_FLEET_IMAGES`. A host on an
+image without the `runsc-docker` runtime refuses `docker_enabled` containers
+and says so in its preflight checks. Database volumes and snapshots use the fleet account's
 default EBS key. A customer managed default key carries the tag
 `lazycloud:fleet` with the fleet name, or the scheduler cannot use it.
 
@@ -48,8 +48,9 @@ the operator writes and Terraform only reads. All variables carry the
 | `FLEET_IMAGES`, `FLEET_MAX_HOSTS`, `FLEET_MAX_DATABASE_HOSTS` (20 when unset), `LOG_FORMAT` | env file | server, scheduler |
 | `AGENT_DIST_DIR` | server image | server |
 | Agent `--server`, `--gateway`, `--cloud-host-id`, `--agent-version`, `--agent-sha256` | launcher user data | agent on fleet hosts |
-| `DATABASE_HOST=1` (agent `--database-host`) | launcher user data, on a database's host only | agent on fleet hosts |
+| Install `--database-host`, which runs the agent with `--database-host` and sets Docker to its own `overlay2` storage with `userns-remap` to `lazycloud-remap` (ids 4194304 to 6291455) | launcher user data, on a database pool host only | agent on fleet hosts |
 | `OCI_RUNTIME=runsc`, with Docker's `runsc` and `runsc-docker` runtimes | node image | agent on fleet hosts |
+| Docker Engine and containerd versions, from Docker's own packages | `internal/compute/docker.sh`, baked into the node image; launcher user data installs the same on a stock image | fleet hosts |
 
 AWS credentials come from Pod Identity, ECR logins included. `deploy/check.sh`
 fails when the chart gives a process a variable its binary does not read.
@@ -90,7 +91,9 @@ document in us-east-1 and the account's GitHub OIDC provider.
   at WorkOS without them.
 - The server reads the TCP certificate at start, so a renewal waits for the
   next release or restart.
-- Agent archives and images are linux/amd64 only.
+- Images are linux/amd64. The server image carries the agent archive of
+  each host architecture. The arm64 one holds only the agent, snapshotter
+  and supervisor: arm64 hosts are database pool hosts.
 - Real-EC2 fleet acceptance runs in `AWS_PROFILE=default` and only under the
   `cloudaccount` build tag:
   `LAZYCLOUD_EC2_ACCEPTANCE_PROFILE=default go test -tags cloudaccount -run TestRealEC2 ./internal/compute/`.

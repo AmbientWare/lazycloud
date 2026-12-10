@@ -1,8 +1,4 @@
 # shellcheck shell=sh
-# Releases and digests of what hosts carry beside the agent bundle.
-# deploy/ami/bake.sh prepends them to the node image recipe, and
-# deploy/local/host-vm.sh runs that recipe, so the local host VM and fleet
-# images run the same gVisor.
 # shellcheck disable=SC2034 # read by the scripts that source this file
 
 # gVisor: runsc, its containerd shim and gvisor-bin/, as one tarball per

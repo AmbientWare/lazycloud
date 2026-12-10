@@ -16,8 +16,6 @@ if [[ ${#versions[@]} -eq 0 ]]; then
   listed="$("$root/deploy/images/python-versions.sh")"
   read -r -a versions <<<"$listed"
 fi
-# LAZYCLOUD_RUNTIME_PLATFORM selects the wheels; the agent bundle sets it per architecture.
-platform="${LAZYCLOUD_RUNTIME_PLATFORM:-x86_64-manylinux_2_28}"
 
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
@@ -47,7 +45,7 @@ for version in "${versions[@]}"; do
   target="$work/$version"
   echo "building runtime for Python $version" >&2
   if ! "$uv" pip install --quiet --no-cache --target "$target" \
-    --python-version "$version" --python-platform "$platform" \
+    --python-version "$version" --python-platform x86_64-manylinux_2_28 \
     --only-binary :all: --require-hashes --requirements "$work/requirements.txt"; then
     failed+=("$version")
     continue
