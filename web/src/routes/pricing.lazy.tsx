@@ -22,6 +22,7 @@ import {
 } from "./-marketing/MarketingPrimitives";
 import {
   automaticPlacement,
+  databaseGroups,
   platformFleetGroups,
   RateList,
   type Meter,
@@ -131,6 +132,7 @@ function MarketingPricing() {
                 <RateList
                   groups={[
                     ...platformFleetGroups(placement, catalog.gpu_rates, meter),
+                    ...databaseGroups(catalog.database_rates, meter),
                     ...platformGroups(catalog),
                   ]}
                 />

@@ -9,7 +9,7 @@ import type { Schemas } from "@/lib/api/client";
 import { deleteDatabase, refreshDatabases, updateDatabase } from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
-import { standbyMonthlyLabel } from "./database-labels";
+import { standbyMonthlyPrice } from "./database-labels";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
 
 type Database = Schemas["Database"];
@@ -113,7 +113,9 @@ export function ResizeDatabaseDialog({
       description={
         database.status.phase === "stopped"
           ? "The database stays stopped and runs at the new size when it starts."
-          : "The engine restarts at the new size. Connections drop until it is ready again."
+          : database.high_availability
+            ? "The standby moves to the new size, then takes over. Connections drop once, when it does."
+            : "The engine restarts at the new size. Connections drop until it is ready again."
       }
       confirmLabel="Resize"
       destructive={false}
@@ -179,7 +181,7 @@ export function HighAvailabilityOnDialog({
   const { database, onClose } = props;
   const update = useUpdate(props);
   const cost = size
-    ? `about ${standbyMonthlyLabel(size)} a month for the standby`
+    ? `about ${standbyMonthlyPrice(size)} a month for the standby`
     : "half the primary's rate for the standby";
 
   return (

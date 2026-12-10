@@ -85,6 +85,7 @@ type fleetRead struct {
 	poolFailed  map[poolKey]poolFailures
 	// poolReclaimed are the Spot pools that keep taking pool hosts back.
 	poolReclaimed map[poolKey]bool
+	poolSeekers   []PoolSpotSeekersRow
 	markets       map[string]storedMarket
 	accounts      []account
 	batchWaits    map[string]time.Duration
@@ -135,6 +136,9 @@ func readMarkets(ctx context.Context, q *Queries, p Policy, now time.Time, coold
 	}
 	if r.poolReclaimed, err = readSpotReclaims(ctx, q); err != nil {
 		return r, err
+	}
+	if r.poolSeekers, err = q.PoolSpotSeekers(ctx); err != nil {
+		return r, fmt.Errorf("read the database nodes on demand that may run on Spot: %w", err)
 	}
 	waits, err := q.BatchWaits(ctx, BatchWaitsParams{
 		SampleSize: demandBatch, QuietSeconds: p.Batch.Quiet.Seconds(), MaxSeconds: p.Batch.Max.Seconds(),

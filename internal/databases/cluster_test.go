@@ -153,6 +153,16 @@ func (f *fixture) streaming(engine apitypes.DatabaseEngine) pair {
 	return p
 }
 
+func (f *fixture) mayRunOnSpot(n *node) bool {
+	f.t.Helper()
+	return dbtest.One[bool](f.t, f.pool, "select spot from database_places where database_id = $1", uuid.UUID(n.id))
+}
+
+func (f *fixture) containerState(n *node) string {
+	f.t.Helper()
+	return dbtest.One[string](f.t, f.pool, "select state from containers where id = $1", n.engine.Container)
+}
+
 func (f *fixture) routed(alias string) uuid.UUID {
 	f.t.Helper()
 	return dbtest.One[uuid.UUID](f.t, f.pool, "select workload_id from pod_addresses where workspace_id = $1 and alias = $2", uuid.UUID(f.ws), alias)
@@ -581,8 +591,8 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 				t.Fatal(err)
 			}
 			if removed.HighAvailability || removed.Primary != db.ID || removed.Workload != kept.of.Workload ||
-				state(removed) != databases.SyncSolo || removed.Status.Phase != databases.PhaseReady {
-				t.Fatalf("without its replica the database is %+v, want its own row primary, running what node %s ran, ready and committing alone", removed, kept.id)
+				state(removed) != databases.SyncSolo || (removed.Status.Phase == databases.PhaseReady) == tc.failover {
+				t.Fatalf("without its replica the database is %+v, want its own row primary, running what node %s ran and committing alone, ready unless it leaves Spot", removed, kept.id)
 			}
 			if got := f.holdings(); got != alone || len(f.nodes(db.ID)) != 1 {
 				t.Fatalf("without its replica the database holds %+v and has nodes %+v, want %+v and one node", got, f.nodes(db.ID), alone)
@@ -668,9 +678,7 @@ func TestAPrimaryAFailoverLeftOnSpotMovesToOnDemand(t *testing.T) {
 		}
 		return f, p
 	}
-	container := func(f *fixture, n *node) string {
-		return dbtest.One[string](f.t, f.pool, "select state from containers where id = $1", n.engine.Container)
-	}
+	container := (*fixture).containerState
 
 	t.Run("it hands over to its standby once that one holds every commit", func(t *testing.T) {
 		t.Parallel()
@@ -739,7 +747,7 @@ func TestStopStopsEveryNodeAndStartRunsThemAgain(t *testing.T) {
 	}
 }
 
-func TestAResizeMovesTheStandbyFirstAndSwitchesOverBeforeThePrimary(t *testing.T) {
+func TestAResizeMovesTheStandbyFirstAndSwitchesOverOnceOntoANodeOnDemand(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	p := f.streaming(apitypes.Postgres)
@@ -763,6 +771,9 @@ func TestAResizeMovesTheStandbyFirstAndSwitchesOverBeforeThePrimary(t *testing.T
 	f.End(p.standby.engine)
 	p.primary.asPrimary(false, false)
 	p.standby = f.run(p.standby.of)
+	if f.mayRunOnSpot(p.standby) {
+		t.Fatal("the standby the resize promotes may run on Spot, want it placed on demand so the database switches over once")
+	}
 	p.standby.asStandby(true)
 	p.primary.asPrimary(true, false)
 	p.primary.asPrimary(true, true)
@@ -783,6 +794,46 @@ func TestAResizeMovesTheStandbyFirstAndSwitchesOverBeforeThePrimary(t *testing.T
 	}
 	if n := f.count("databases", "id = $1 and resize_to is not null", uuid.UUID(p.db.ID)); n != 0 {
 		t.Fatal("the resize is still recorded after every node runs the size")
+	}
+	f.End(p.primary.engine)
+	p.standby.asPrimary(false, false)
+	back := f.run(p.primary.of)
+	back.asStandby(true)
+	p.standby.asPrimary(true, false)
+	p.standby.asPrimary(true, true)
+	if again := f.settle(); again.Settled != 0 || f.containerState(p.standby) != "ready" || f.get(p.db.ID).Primary != p.standby.id {
+		t.Fatalf("with both nodes at the size a later pass settled %d databases and left the promoted node's container %s under primary %s, want no second switchover",
+			again.Settled, f.containerState(p.standby), f.get(p.db.ID).Primary)
+	}
+	if !f.mayRunOnSpot(back) {
+		t.Fatal("the node that came back as the standby may not run on Spot")
+	}
+}
+
+func TestAStandbyOnDemandGoesBackToSpotOnlyOnceRoomIsHeldAndItHoldsEveryCommit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	p := f.cluster(apitypes.Postgres)
+	dbtest.Exec(t, f.pool, "update hosts set market = 'on_demand' where id = $1", uuid.UUID(p.standby.engine.Host))
+	p.standby.asStandby(true)
+	p.primary.asPrimary(true, false)
+	if again := f.settle(); again.Settled != 0 {
+		t.Fatalf("a pass settled %d databases while no Spot host holds room for the standby, want it left on demand", again.Settled)
+	}
+	dbtest.Exec(t, f.pool, `
+with room as (
+    insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_pool)
+    select 'spot-room', sha256('spot-room'), 'online', 2000, 8::bigint << 30, region, availability_zone, 'i-spotroom', 'first boot', 'spot', true
+    from hosts where id = $2 returning id)
+update containers set spot_host_id = (select id from room) where id = $1`, p.standby.engine.Container, uuid.UUID(p.standby.engine.Host))
+	if f.settle(); f.containerState(p.standby) != "ready" {
+		t.Fatalf("the standby's container is %s while it is not yet required for every commit, want it ready", f.containerState(p.standby))
+	}
+	p.primary.asPrimary(true, true)
+	f.settle()
+	if got := f.get(p.db.ID); f.containerState(p.standby) != "draining" || f.containerState(p.primary) != "ready" || got.Primary != p.db.ID {
+		t.Fatalf("with room held on Spot the standby's container is %s and the primary's %s under primary %s, want only the standby replaced",
+			f.containerState(p.standby), f.containerState(p.primary), got.Primary)
 	}
 }
 

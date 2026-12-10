@@ -135,6 +135,9 @@ type databaseDemand struct {
 	// bought is the host the planner packed the container onto, and ranOn
 	// the host its database's previous container ran on.
 	bought, ranOn *uuid.UUID
+	// seeks is set on a container that runs on demand and is only held
+	// room on Spot.
+	seeks bool
 }
 
 type databasePlace struct {
@@ -168,6 +171,7 @@ func poolRoomOf(t CatalogType, usable FleetCapacity) poolRoom {
 
 type poolHost struct {
 	id                   uuid.UUID
+	instanceType         string
 	region, zone, zoneID string
 	phase                Phase
 	market               Market
@@ -199,6 +203,9 @@ type poolPlan struct {
 	buys                      []poolBuy
 	drains, cancels, unplaced []uuid.UUID
 	waits                     []ContainerWait
+	// spotRoom is the serving Spot host that holds room for each container
+	// running on demand that may run on Spot.
+	spotRoom map[uuid.UUID]uuid.UUID
 }
 
 // planPool packs pending database containers onto pool hosts: each keeps
@@ -214,10 +221,23 @@ type poolPlan struct {
 // passes. A booted host whose container was not placed on it within
 // placeWithin ends; an empty host drains after poolIdle, and one not yet
 // launched is cancelled.
-func planPool(p Policy, now time.Time, hosts []poolHost, pending []databaseDemand, in OfferInputs, limits poolLimits) (poolPlan, error) {
-	var plan poolPlan
-	pending = slices.Clone(pending)
+//
+// After those, each node that runs on demand and may run on Spot is held
+// room on a Spot host, one bought for it when none has room, and never in
+// a pool that keeps taking its hosts back. Its container moves only once
+// that host serves, so no node leaves on demand for Spot that never came.
+func planPool(p Policy, now time.Time, hosts []poolHost, demand []databaseDemand, in OfferInputs, limits poolLimits) (poolPlan, error) {
+	plan := poolPlan{spotRoom: map[uuid.UUID]uuid.UUID{}}
+	var pending, seekers []databaseDemand
+	for _, d := range demand {
+		if d.seeks {
+			seekers = append(seekers, d)
+		} else {
+			pending = append(pending, d)
+		}
+	}
 	slices.SortStableFunc(pending, func(a, b databaseDemand) int { return a.since.Compare(b.since) })
+	slices.SortStableFunc(seekers, func(a, b databaseDemand) int { return a.since.Compare(b.since) })
 	hosts = slices.Clone(hosts)
 	byID := map[uuid.UUID]int{}
 	for i, h := range hosts {
@@ -265,7 +285,8 @@ func planPool(p Policy, now time.Time, hosts []poolHost, pending []databaseDeman
 	fullest := func(d databaseDemand, size DatabaseSize, market Market) int {
 		best := -1
 		for i, h := range hosts {
-			if h.market != market || !h.open() || !takes(h, d, size) {
+			if h.market != market || !h.open() || !takes(h, d, size) ||
+				d.seeks && limits.reclaimed[poolKey{h.instanceType, h.region, h.zone, h.market}] {
 				continue
 			}
 			if best < 0 || cmp.Or(boolOrder(h.id != pick.Value(d.ranOn), hosts[best].id != pick.Value(d.ranOn)),
@@ -283,6 +304,21 @@ func planPool(p Policy, now time.Time, hosts []poolHost, pending []databaseDeman
 			return FleetOffer{}, WaitLimit, nil
 		}
 		return poolOffer(p, now, d, size, in, limits)
+	}
+	buy := func(offer FleetOffer) (int, error) {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return 0, fmt.Errorf("name a host: %w", err)
+		}
+		in.QuotaUsed[offer.Quota] += offer.Type.VCPUs()
+		plan.buys = append(plan.buys, poolBuy{host: id, offer: offer})
+		room := poolRoomOf(offer.Type, offer.Usable)
+		hosts = append(hosts, poolHost{
+			id: id, instanceType: offer.Type.Name, region: offer.Region, zone: offer.Zone, zoneID: offer.ZoneID,
+			phase: PhaseRequested, market: offer.Market, size: room, free: room,
+		})
+		byID[id] = len(hosts) - 1
+		return len(hosts) - 1, nil
 	}
 	for n, d := range pending {
 		if settled[n] {
@@ -315,21 +351,35 @@ func planPool(p Policy, now time.Time, hosts []poolHost, pending []databaseDeman
 			waits[n].Wait, waits[n].Host = new(wait), (*HostID)(failed)
 			continue
 		}
-		id, err := uuid.NewV7()
+		i, err := buy(offer)
 		if err != nil {
-			return poolPlan{}, fmt.Errorf("name a host: %w", err)
+			return poolPlan{}, err
 		}
-		in.QuotaUsed[offer.Quota] += offer.Type.VCPUs()
-		plan.buys = append(plan.buys, poolBuy{host: id, offer: offer})
-		room := poolRoomOf(offer.Type, offer.Usable)
-		hosts = append(hosts, poolHost{
-			id: id, region: offer.Region, zone: offer.Zone, zoneID: offer.ZoneID, phase: PhaseRequested, market: offer.Market,
-			size: room, free: room,
-		})
-		byID[id] = len(hosts) - 1
-		place(n, len(hosts)-1, size)
+		place(n, i, size)
 	}
 	plan.waits = waits
+	for _, d := range seekers {
+		size, sold := DatabaseSizeNamed(d.size)
+		if !sold {
+			continue
+		}
+		i := fullest(d, size, MarketSpot)
+		if i < 0 {
+			offer, wait, _ := offerFor(d, size)
+			if wait != WaitNone || offer.Market != MarketSpot {
+				continue
+			}
+			var err error
+			if i, err = buy(offer); err != nil {
+				return poolPlan{}, err
+			}
+		}
+		hosts[i].free = hosts[i].free.less(size)
+		placed[hosts[i].id]++
+		if hosts[i].serving {
+			plan.spotRoom[d.container] = hosts[i].id
+		}
+	}
 	for _, h := range hosts[:len(hosts)-len(plan.buys)] {
 		switch {
 		case leaving[h.id] || h.containers > 0 || h.held > 0 || placed[h.id] > 0:
@@ -391,9 +441,9 @@ func poolOffer(p Policy, now time.Time, d databaseDemand, size DatabaseSize, in 
 	return FleetOffer{}, WaitNoOffer, nil
 }
 
-func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, pending []databaseDemand, in OfferInputs, others []FleetHost) (map[QuotaKey]int64, error) {
-	planned := make(map[uuid.UUID]bool, len(pending))
-	for _, d := range pending {
+func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, demand []databaseDemand, in OfferInputs, others []FleetHost) (map[QuotaKey]int64, error) {
+	planned := make(map[uuid.UUID]bool, len(demand))
+	for _, d := range demand {
 		planned[d.container] = true
 	}
 	held := make([]FleetHost, 0, len(rows))
@@ -406,7 +456,7 @@ func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, pending []databaseD
 		}
 		t, _ := CatalogTypeNamed(row.InstanceType)
 		host := poolHost{
-			id: row.ID, region: row.Region, zone: row.AvailabilityZone, zoneID: row.AvailabilityZoneID,
+			id: row.ID, instanceType: row.InstanceType, region: row.Region, zone: row.AvailabilityZone, zoneID: row.AvailabilityZoneID,
 			phase: Phase(row.Phase), market: h.Market, serving: h.State == FleetServing, containers: int(row.Containers),
 			idleSince: pick.Later(row.PhaseAt, ps.r.poolStopped[row.ID]), size: poolRoomOf(t, h.Usable),
 		}
@@ -422,7 +472,7 @@ func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, pending []databaseD
 	}
 	used := QuotaUse(held, FleetCatalog())
 	in.QuotaUsed = QuotaUse(slices.Concat(others, held), FleetCatalog())
-	plan, err := planPool(ps.p, ps.r.now, hosts, pending, in, poolLimits{
+	plan, err := planPool(ps.p, ps.r.now, hosts, demand, in, poolLimits{
 		maxHosts: ps.c.fleet.MaxDatabaseHosts, placeWithin: ps.c.fleet.DatabasePlaceTimeout, blockVolumes: a.blockVolumes,
 		failures: ps.r.poolFailed, reclaimed: ps.r.poolReclaimed,
 	})
@@ -441,6 +491,7 @@ func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, pending []databaseD
 	ps.w.unneeded = append(ps.w.unneeded, plan.drains...)
 	ps.w.unplaced = append(ps.w.unplaced, plan.unplaced...)
 	ps.settleWaits(FleetPlan{Waits: plan.waits}, nil)
+	maps.Copy(ps.spotRoom, plan.spotRoom)
 	return used, nil
 }
 
