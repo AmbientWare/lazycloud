@@ -65,6 +65,9 @@ jobs:
     if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -122,6 +125,15 @@ jobs:
             ~/.cache/go-build
             ~/.cache/golangci-lint
           key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+      # Each save is a full copy, and the repository's cache has room for few.
+      - name: Keep only the newest build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && steps.test.conclusion != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+        run: |
+          gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key go- --limit 100 --json id,key \
+            --jq '.[] | select(.key != env.KEEP) | .id' | xargs -r -n1 gh cache delete --repo "$GITHUB_REPOSITORY"
       - name: The volume cache preload
         run: bash deploy/agent/volume-cache/volume_cache_test.sh
 
@@ -135,7 +147,18 @@ jobs:
     timeout-minutes: 30
     env:
       DATABASE_HOST_TESTS: TestBlockVolumeIsFormatted|TestAnExitedContainerWhoseBlockVolume|TestAStoppedContainerReleasesItsBlockVolume|TestADatabaseHostsContainers|TestADatabaseContainersRoot
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      # The public registry refuses anonymous pulls from a runner's shared
+      # address; the token is asked for in us-east-1 wherever the images are.
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_TEST_IMAGES_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Sign in to the public registry
+        run: aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws
       - uses: actions/checkout@v7
         with:
           submodules: true
@@ -222,7 +245,18 @@ jobs:
     if: needs.changes.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      # The public registry refuses anonymous pulls from a runner's shared
+      # address; the token is asked for in us-east-1 wherever the images are.
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_TEST_IMAGES_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Sign in to the public registry
+        run: aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws
       - uses: actions/checkout@v7
         with:
           submodules: true

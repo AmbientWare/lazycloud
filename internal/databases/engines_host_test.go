@@ -69,7 +69,9 @@ func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
 	}
 	b := &engineBox{t: t, e: e, prefix: "dbpriv-" + strings.ToLower(rand.Text()[:8]), password: rand.Text()}
 	b.replication = derivedReplicationPassword([]byte(b.password))
-	testkit.HaveImage(b.t, e.image)
+	if _, err := testkit.Docker(b.t, "image", "inspect", e.image); err != nil {
+		testkit.MustDocker(b.t, "pull", e.image)
+	}
 	b.network = b.prefix + "-net"
 	testkit.MustDocker(b.t, "network", "create", b.network)
 	t.Cleanup(func() { _, _ = testkit.Docker(b.t, "network", "rm", b.network) })
