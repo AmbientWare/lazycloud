@@ -83,10 +83,12 @@ type fleetRead struct {
 	poolStopped map[uuid.UUID]time.Time
 	poolHeld    map[uuid.UUID][]PoolHostsHeldRow
 	poolFailed  map[poolKey]poolFailures
-	markets     map[string]storedMarket
-	accounts    []account
-	batchWaits  map[string]time.Duration
-	unreadable  []error
+	// poolReclaimed are the Spot pools that keep taking pool hosts back.
+	poolReclaimed map[poolKey]bool
+	markets       map[string]storedMarket
+	accounts      []account
+	batchWaits    map[string]time.Duration
+	unreadable    []error
 }
 
 func (c *Compute) readFleet(ctx context.Context, q *Queries, p Policy, now time.Time) (fleetRead, error) {
@@ -129,6 +131,9 @@ func readMarkets(ctx context.Context, q *Queries, p Policy, now time.Time, coold
 		r.poolHeld[h.HostID] = append(r.poolHeld[h.HostID], h)
 	}
 	if r.poolFailed, err = readPoolFailures(ctx, q); err != nil {
+		return r, err
+	}
+	if r.poolReclaimed, err = readSpotReclaims(ctx, q); err != nil {
 		return r, err
 	}
 	waits, err := q.BatchWaits(ctx, BatchWaitsParams{
@@ -268,6 +273,7 @@ func pendingGroups(rows []PendingDemandRow) ([]pendingGroup, []databaseDemand, e
 				d := databaseDemand{
 					connection: r.ConnectionID, container: id, size: r.DatabaseSize, since: r.Created[n],
 					region: r.Region, at: databasePlace{region: r.DatabaseRegion, zone: r.DatabaseZone, avoidZone: r.DatabaseAvoidZone},
+					spot: r.Preemptible,
 				}
 				if r.Bought[n] != uuid.Nil {
 					d.bought = &r.Bought[n]

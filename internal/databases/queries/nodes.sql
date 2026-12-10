@@ -49,6 +49,8 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
                where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
        (serving.id is not null)::bool as serving,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
+       serving.release_id as serving_release_id,
+       coalesce(h.market = 'spot', false)::bool as on_spot,
        coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => @silent_seconds::float8)
                 and host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8) < now(), false)::bool as host_silent,
        coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => @silent_seconds::float8),

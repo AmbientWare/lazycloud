@@ -74,6 +74,7 @@ const (
 	PoolIdle          = poolIdle
 	DemandBatch       = demandBatch
 	LaunchBackoffMax  = launchBackoffMax
+	SpotReclaims      = spotReclaims
 	ServiceLostAfter  = serviceLostAfter
 	DatabaseLostAfter = DatabaseLivenessTimeout + databaseLostGrace
 )

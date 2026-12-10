@@ -1078,3 +1078,165 @@ func TestAnEmptyPoolHostNothingPackedOntoIsPlacedOnInTimeEndsAsFailed(t *testing
 		}
 	}
 }
+
+// newStandby is the standby of primary, with its own volume in zone.
+func newStandby(t *testing.T, o owners, workspace uuid.UUID, primary managedDB, region, zone string) managedDB {
+	t.Helper()
+	rows := dbtest.NewDatabase(t, o.pool, dbtest.Database{
+		Workspace: workspace, Name: dbtest.One[string](t, o.pool, "select name from databases where id = $1", primary.id) + "_r1",
+		Spec: apitypes.WorkloadSpec{
+			Kind: apitypes.WorkloadKindPod,
+			Pod: &apitypes.PodSpec{
+				Kind:     apitypes.PodKindDatabase,
+				Database: &apitypes.PodDatabase{Engine: apitypes.Postgres, Size: primary.size(t, o).Name, Durable: true},
+			},
+			Placement: &apitypes.Placement{Preemptible: new(false)},
+		},
+		Volume: &dbtest.BlockVolume{Region: region, Zone: zone, SizeGiB: 10}, ReplicaOf: &primary.id,
+	})
+	return managedDB{id: rows.ID, release: rows.Release}
+}
+
+func spotPoolHost(t *testing.T, o owners, typ compute.CatalogType, at poolAt) compute.HostID {
+	t.Helper()
+	host := poolHost(t, o, typ, at, newInstance())
+	dbtest.Exec(t, o.pool, "update hosts set market = 'spot' where id = $1", uuid.UUID(host))
+	return host
+}
+
+func reclaim(t *testing.T, o owners, host compute.HostID) {
+	t.Helper()
+	if err := o.compute.ReportInterruption(t.Context(), host, "spot", time.Now().Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAStandbyRunsOnSpotAndOnDemandOnlyWhileSpotCannotHostItAndAPrimaryNeverRunsOnSpot(t *testing.T) {
+	t.Parallel()
+	size := compute.DatabaseSizes()[0]
+	typ := smallestPoolType(t, size)
+	type nodes struct {
+		dev              uuid.UUID
+		primary, standby managedDB
+	}
+	spotRefuses := func(t *testing.T, o owners) {
+		t.Helper()
+		for _, typ := range compute.Catalog(true) {
+			dbtest.Exec(t, o.pool, `
+insert into capacity_cooldowns (connection_key, region, availability_zone_id, instance_type, market, until, cooled_for, reason, walk)
+values ('platform', 'us-east-2', $2, $1, 'spot', now() + interval '1 day', interval '1 day', 'refused', gen_random_uuid())`, typ.Name, east2b.zoneID)
+		}
+	}
+	reclaimed := func(times int) func(*testing.T, owners, nodes) *compute.HostID {
+		return func(t *testing.T, o owners, _ nodes) *compute.HostID {
+			for range times {
+				reclaim(t, o, spotPoolHost(t, o, typ, east2b))
+			}
+			return nil
+		}
+	}
+	for _, c := range []struct {
+		name string
+		// setup returns the host the node must be packed onto, nil when
+		// one is bought for it.
+		setup   func(t *testing.T, o owners, n nodes) *compute.HostID
+		primary bool
+		want    compute.Market
+	}{
+		{name: "a standby is bought a Spot host", want: compute.MarketSpot},
+		{name: "a primary is bought an on-demand host", primary: true, want: compute.MarketOnDemand},
+		{name: "a standby goes to a Spot host with room before an on-demand one", setup: func(t *testing.T, o owners, _ nodes) *compute.HostID {
+			poolHost(t, o, typ, east2b, newInstance())
+			return new(spotPoolHost(t, o, typ, east2b))
+		}, want: compute.MarketSpot},
+		{name: "a standby is bought a Spot host though an on-demand host has room", setup: func(t *testing.T, o owners, _ nodes) *compute.HostID {
+			poolHost(t, o, typ, east2b, newInstance())
+			return nil
+		}, want: compute.MarketSpot},
+		{name: "a primary is bought an on-demand host though a Spot host has room", setup: func(t *testing.T, o owners, _ nodes) *compute.HostID {
+			spotPoolHost(t, o, typ, east2a)
+			return nil
+		}, primary: true, want: compute.MarketOnDemand},
+		{name: "a standby is bought an on-demand host while Spot refuses capacity in its zone", setup: func(t *testing.T, o owners, _ nodes) *compute.HostID {
+			spotRefuses(t, o)
+			return nil
+		}, want: compute.MarketOnDemand},
+		{name: "a standby goes to an on-demand host with room while Spot refuses capacity in its zone", setup: func(t *testing.T, o owners, _ nodes) *compute.HostID {
+			spotRefuses(t, o)
+			return new(poolHost(t, o, typ, east2b, newInstance()))
+		}, want: compute.MarketOnDemand},
+		{name: "a standby is bought an on-demand host at once when its Spot launch just failed", setup: func(t *testing.T, o owners, _ nodes) *compute.HostID {
+			dbtest.Exec(t, o.pool, `
+update hosts set phase = 'failed', failure = 'unknown', phase_message = 'no Spot capacity', state = 'retired', token_hash = null, phase_at = now()
+where id = $1`, uuid.UUID(spotPoolHost(t, o, typ, east2b)))
+			return nil
+		}, want: compute.MarketOnDemand},
+		{name: "a standby is bought a Spot host while Spot took back fewer hosts than its limit", setup: reclaimed(compute.SpotReclaims - 1), want: compute.MarketSpot},
+		{name: "a standby is bought an on-demand host while Spot keeps taking its hosts back", setup: reclaimed(compute.SpotReclaims), want: compute.MarketOnDemand},
+		{name: "a standby is bought an on-demand host while its primary runs on Spot", setup: func(t *testing.T, o owners, n nodes) *compute.HostID {
+			n.primary.running(t, o, n.dev, spotPoolHost(t, o, typ, east2a))
+			return nil
+		}, want: compute.MarketOnDemand},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			o := newOwners(t, fleetConfig(compute.Fleet{}))
+			n := nodes{dev: newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))}
+			n.primary = newDatabase(t, o, n.dev, size.Name, "us-east-2", east2a.zone)
+			n.standby = newStandby(t, o, n.dev, n.primary, "us-east-2", east2b.zone)
+			var onto *compute.HostID
+			if c.setup != nil {
+				onto = c.setup(t, o, n)
+			}
+			node, zone := n.standby, east2b.zone
+			if c.primary {
+				node, zone = n.primary, east2a.zone
+			}
+			container := node.pending(t, o, n.dev)
+
+			result := planCapacity(t, o)
+			h := boughtFor(t, o, container)
+			if h.market != string(c.want) || h.zone != zone || !h.pool || h.instanceType != typ.Name {
+				t.Fatalf("the node was given %+v, want a %s pool host of %s in %s", h, c.want, typ.Name, zone)
+			}
+			if got := capacityHost(t, o, container); onto != nil && (result.Requested != 0 || *got != uuid.UUID(*onto)) {
+				t.Fatalf("the node was given host %s with %d hosts requested, want the host with room %s", got, result.Requested, *onto)
+			}
+			if onto == nil && result.Requested != 1 {
+				t.Fatalf("plan %+v, want one host bought for the node", result)
+			}
+		})
+	}
+}
+
+func TestASpotInterruptionOfAStandbysHostRebuildsTheStandbyElsewhereAndLeavesThePrimaryRunning(t *testing.T) {
+	t.Parallel()
+	o := newOwners(t, fleetConfig(compute.Fleet{}))
+	dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+	size := compute.DatabaseSizes()[0]
+	typ := smallestPoolType(t, size)
+	primary := newDatabase(t, o, dev, size.Name, "us-east-2", east2a.zone)
+	standby := newStandby(t, o, dev, primary, "us-east-2", east2b.zone)
+	serving := primary.running(t, o, dev, poolHost(t, o, typ, east2a, newInstance()))
+	taken := spotPoolHost(t, o, typ, east2b)
+	lost := standby.running(t, o, dev, taken)
+	state := func(container uuid.UUID) string {
+		return dbtest.One[string](t, o.pool, "select state from containers where id = $1", container)
+	}
+
+	reclaim(t, o, taken)
+	if primary, standby := state(serving), state(lost); primary != "ready" || standby != "draining" {
+		t.Fatalf("after the notice the primary's container is %s and the standby's %s, want the primary ready and the standby draining", primary, standby)
+	}
+	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stopped_at = now() where id = $1", lost)
+	replacement := standby.pending(t, o, dev)
+	if result := planCapacity(t, o); result.Requested != 1 {
+		t.Fatalf("plan %+v, want one host for the standby's new container", result)
+	}
+	if h := boughtFor(t, o, replacement); *capacityHost(t, o, replacement) == uuid.UUID(taken) || h.zone != east2b.zone || !h.pool {
+		t.Fatalf("the standby's new container was given %+v, want another pool host in its volume's zone", h)
+	}
+	if got := state(serving); got != "ready" {
+		t.Fatalf("the primary's container is %s after its standby was rebuilt, want it ready", got)
+	}
+}
