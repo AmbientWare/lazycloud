@@ -175,11 +175,19 @@ it.each([
   {
     name: "a durable Postgres on the disk size the server suggests",
     fill: () => {},
-    body: { name: "orders", size: "small", engine: "postgres", mode: "durable", volume_gib: 25 },
+    body: {
+      name: "orders",
+      size: "small",
+      engine: "postgres",
+      mode: "durable",
+      volume_gib: 25,
+      public: true,
+    },
   },
   {
-    name: "a Valkey cache with no disk",
+    name: "a private Valkey cache with no disk",
     fill: () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: /Public address/ }));
       fireEvent.click(screen.getByRole("radio", { name: /Valkey 8/ }));
       fireEvent.click(screen.getByRole("radio", { name: /Cache/ }));
       fireEvent.click(screen.getByRole("radio", { name: /medium/ }));
@@ -187,12 +195,11 @@ it.each([
     body: { name: "orders", size: "medium", engine: "valkey", mode: "cache" },
   },
   {
-    name: "a Postgres with high availability and a public address",
+    name: "a Postgres with high availability",
     fill: () => {
       expect(screen.getByRole("radio", { name: /small/ })).toHaveTextContent("$40.00 a month");
       fireEvent.click(screen.getByRole("checkbox", { name: /High availability/ }));
       expect(screen.getByRole("radio", { name: /small/ })).toHaveTextContent("$60.00 a month");
-      fireEvent.click(screen.getByRole("checkbox", { name: /Public address/ }));
     },
     body: {
       name: "orders",

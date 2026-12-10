@@ -113,7 +113,7 @@ function DatabaseForm({
   const [cacheChosen, setCacheChosen] = useState(false);
   const [diskGib, setDiskGib] = useState(backup ? "" : String(defaultGib));
   const [highAvailability, setHighAvailability] = useState(false);
-  const [publicAddress, setPublicAddress] = useState(false);
+  const [publicAddress, setPublicAddress] = useState(true);
   const publicId = useId();
   const highAvailabilityId = useId();
 

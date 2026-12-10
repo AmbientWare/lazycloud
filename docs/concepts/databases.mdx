@@ -261,8 +261,10 @@ secrets. `default` can be rotated but not deleted. In Python,
 
 ## Public address
 
-A database has no address outside its workspace unless you ask for one.
-`public=True` puts it on the internet, behind TLS and its password:
+A database made from code or the CLI has no address outside its workspace
+unless you ask for one. The dashboard's create dialog asks for one unless you
+clear **Public address**. `public=True` puts a database on the internet,
+behind TLS and its password:
 
 ```python
 from lazycloud import Postgres
