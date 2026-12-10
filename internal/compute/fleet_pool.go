@@ -14,7 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// poolIdle is how long an empty pool host stays before it drains.
 const poolIdle = 5 * time.Minute
 
 const (
@@ -23,21 +22,11 @@ const (
 	launchMemory     = 6 * time.Hour
 )
 
-// A Spot pool that took back spotReclaims pool hosts within
-// spotReclaimWindow is bought no pool host until the window passes, so
-// standbys there run on demand instead of being rebuilt again and again.
-// Room held on Spot for a node that did not move into it is held again
-// only after the same window.
 const (
 	spotReclaims      = 2
 	spotReclaimWindow = time.Hour
 )
 
-// spotHold is where a node that runs on demand stands with the room held
-// for it on Spot: its container has placeWithin from heldAt, when a serving
-// Spot host first held room for it, to move there. After that the room is
-// released and the node waits spotReclaimWindow before it is held room
-// again, so a node that never moves keeps no Spot host up.
 type spotHold struct {
 	heldAt time.Time
 }
@@ -47,8 +36,6 @@ func (h spotHold) backsOff(now time.Time, placeWithin time.Duration) bool {
 	return !h.heldAt.IsZero() && waited >= placeWithin && waited < placeWithin+spotReclaimWindow
 }
 
-// next is the hold to keep after a pass that held room for the node on a
-// serving Spot host, or did not.
 func (h spotHold) next(now time.Time, placeWithin time.Duration, held bool) spotHold {
 	switch {
 	case h.backsOff(now, placeWithin):
@@ -61,7 +48,6 @@ func (h spotHold) next(now time.Time, placeWithin time.Duration, held bool) spot
 	return h
 }
 
-// poolKey is what a pool host is bought as.
 type poolKey struct {
 	instanceType, region, zone string
 	market                     Market
@@ -69,8 +55,6 @@ type poolKey struct {
 
 func poolKeyOf(o FleetOffer) poolKey { return poolKey{o.Type.Name, o.Region, o.Zone, o.Market} }
 
-// poolFailures are the recent pool hosts of one key that failed before
-// running a container; the latest is host.
 type poolFailures struct {
 	count   int
 	last    time.Time
@@ -154,20 +138,15 @@ type poolLimits struct {
 }
 
 type databaseDemand struct {
-	connection *uuid.UUID
-	container  uuid.UUID
-	size       string
-	since      time.Time
-	region     string
-	at         databasePlace
-	// spot is set on a node that may run on a Spot pool host.
-	spot bool
-	// bought is the host the planner packed the container onto, and ranOn
-	// the host its database's previous container ran on.
+	connection    *uuid.UUID
+	container     uuid.UUID
+	size          string
+	since         time.Time
+	region        string
+	at            databasePlace
+	spot          bool
 	bought, ranOn *uuid.UUID
-	// seeks is set on a container that runs on demand and is only held
-	// room on Spot.
-	seeks bool
+	seeks         bool
 }
 
 type databasePlace struct {
@@ -179,7 +158,6 @@ func (at databasePlace) admits(region, zone, zoneID string) bool {
 		(at.avoidZone == "" || (at.avoidZone != zone && at.avoidZone != zoneID))
 }
 
-// poolRoom is what a pool host has left for database containers.
 type poolRoom struct {
 	cpu    cpu.Millis
 	memory int64
@@ -194,7 +172,6 @@ func (r poolRoom) less(s DatabaseSize) poolRoom {
 	return poolRoom{cpu: r.cpu - s.CPUMillis, memory: r.memory - s.MemoryBytes, slots: r.slots - 1}
 }
 
-// poolRoomOf is the whole room of a pool host offering usable.
 func poolRoomOf(usable FleetCapacity) poolRoom {
 	return poolRoom{cpu: usable.CPUMillis, memory: usable.MemoryBytes, slots: BlockVolumeSlots}
 }
@@ -206,21 +183,15 @@ type poolHost struct {
 	phase                Phase
 	market               Market
 	serving              bool
-	// containers run on the host; held are packed onto it and pending
-	// outside the demand planned.
-	containers, held int
-	idleSince        time.Time
-	size, free       poolRoom
+	containers, held     int
+	idleSince            time.Time
+	size, free           poolRoom
 }
 
 func (h poolHost) key() poolKey { return poolKey{h.instanceType, h.region, h.zone, h.market} }
 
-// open is whether new containers may be packed onto the host: one that
-// booted must be serving.
 func (h poolHost) open() bool { return h.phase != PhaseReady || h.serving }
 
-// fullness ranks hosts for packing: the share of CPU and memory left free
-// after placing s, lowest first.
 func (h poolHost) fullness(s DatabaseSize) float64 {
 	after := h.free.less(s)
 	return float64(after.cpu)/float64(max(h.size.cpu, 1)) + float64(after.memory)/float64(max(h.size.memory, 1))
@@ -235,30 +206,9 @@ type poolPlan struct {
 	buys                      []poolBuy
 	drains, cancels, unplaced []uuid.UUID
 	waits                     []ContainerWait
-	// spotRoom is the serving Spot host that holds room for each container
-	// running on demand that may run on Spot.
-	spotRoom map[uuid.UUID]uuid.UUID
+	spotRoom                  map[uuid.UUID]uuid.UUID
 }
 
-// planPool packs pending database containers onto pool hosts: each keeps
-// the host it was given while that host still takes it, then goes to the
-// host its database last ran on, then to the fullest serving or coming
-// host in its zone that fits it by CPU, memory and volume slots, and
-// otherwise to a new host of the smallest pool type that fits it, which
-// later containers pack onto too. A node that may run on Spot goes to a
-// Spot host first, one bought for it when none takes it, and to an
-// on-demand host only when that smallest type cannot be bought on Spot;
-// any other node never goes to a Spot host. A type that failed to launch
-// in a zone and market is not bought there again until its backoff
-// passes. A booted host whose container was not placed on it within
-// placeWithin ends; an empty host drains after poolIdle, and one not yet
-// launched is cancelled.
-//
-// After those, each node that runs on demand and may run on Spot is held
-// room on a Spot host, one bought for it when none has room, and never in
-// a pool that keeps taking its hosts back. Its container moves only once
-// that host serves, so no node leaves on demand for Spot that never came.
-// The caller leaves out a node whose spotHold backs off.
 func planPool(p Policy, now time.Time, hosts []poolHost, demand []databaseDemand, in OfferInputs, limits poolLimits) (poolPlan, error) {
 	plan := poolPlan{spotRoom: map[uuid.UUID]uuid.UUID{}}
 	var pending, seekers []databaseDemand
@@ -427,11 +377,6 @@ func planPool(p Policy, now time.Time, hosts []poolHost, demand []databaseDemand
 	return plan, nil
 }
 
-// poolOffer is the smallest pool type that takes a container of size, in
-// a zone d admits, on Spot before on demand for a node that may run on
-// Spot and then cheapest first, leaving out a pool whose launches are
-// backing off or that keeps taking its hosts back. When only pools backing
-// off are left it is a cooldown wait on the failure that ends first.
 func poolOffer(p Policy, now time.Time, d databaseDemand, size DatabaseSize, in OfferInputs, limits poolLimits) (FleetOffer, CapacityWait, *uuid.UUID) {
 	if d.at.region != "" {
 		network, served := in.Networks[d.at.region]

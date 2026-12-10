@@ -31,8 +31,6 @@ const (
 	managedRole      = "lazycloud_credentials"
 	platformDatabase = "lazycloud"
 
-	// The start script makes stateDir for the platform uid, so the engine
-	// can write none of the files status, apply and the probe rely on.
 	stateDir         = "/tmp/lazycloud"
 	postgresSocket   = "/tmp/lazycloud-postgres"
 	valkeyUsers      = stateDir + "/valkey-users"
@@ -47,24 +45,15 @@ const (
 	standbySlot            = "lazycloud_standby"
 
 	// VolumeMount is where the host mounts a durable database's volume in
-	// its container. Its root stays root's: the start script makes the data
-	// directory under it for the engine uid and the node's marker directory
-	// for the platform uid.
+	// its container.
 	VolumeMount = "/var/lib/lazycloud/database"
 
 	// PlatformUID is the uid status and apply run as in every database
-	// container. Engine uids come from free_engine_uid, 1048577 to 2097151,
-	// above it and above every uid an image assigns.
+	// container.
 	PlatformUID uint32 = 1 << 20
 )
 
-// The start script, status and apply read the node's secrets from their
-// standard input, which the supervisor fills: the engine password, the
-// replication password, then one credential per line. Unexported, they
-// reach no process's environment but that of a tool given one for its call.
-//
-//nolint:gosec // G101: a script that reads secrets, not one.
-const readSecrets = `{ IFS= read -r password; IFS= read -r replication; credentials=$(cat); } || :
+const readStdin = `{ IFS= read -r password; IFS= read -r replication; credentials=$(cat); } || :
 exec < /dev/null
 `
 
@@ -76,12 +65,6 @@ const postgresOptions = `-c search_path=pg_catalog,pg_temp -c role=none -c local
 	`-c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0 -c idle_session_timeout=0 ` +
 	`-c idle_in_transaction_session_timeout=0 -c transaction_timeout=0 -c default_transaction_isolation=read\ committed`
 
-// Clients reach the engine through the supervisor's tunnel, so every
-// connection arrives from loopback and no TCP line of pg_hba.conf can tell
-// the platform from a client: the platform's own user signs in only over the
-// local socket, which no client reaches, and its database takes no one
-// else. The replication user signs in over TCP, from a standby, only to
-// replicate and to the platform's database.
 const postgresHBA = `local all ` + engineUser + ` scram-sha-256
 host all ` + engineUser + ` all reject
 host replication ` + replicationUser + ` 127.0.0.1/32 scram-sha-256
@@ -90,41 +73,15 @@ host all ` + replicationUser + ` all reject
 host ` + platformDatabase + ` all all reject
 host all all 127.0.0.1/32 scram-sha-256`
 
-// pg_hba.conf and pg_ident.conf live outside the volume in a directory root
-// owns, and they, the listen address and every setting that names a program
-// or a library are given on the command line, which postgresql.auto.conf
-// cannot override. The image's /dev/shm is 64 MiB, less than parallel
-// queries need, so dynamic shared memory comes from System V segments.
-// initdb runs in a directory beside the data directory and is renamed into
-// place once the platform's database and roles exist, so a host lost during
-// it leaves an empty data directory and the next start initialises again.
-// The platform's users and the default credential get their passwords on
-// every start because a restored volume carries those of the database it
-// was backed up from. Single-user mode exits 0 after an error, so its output
-// is captured, searched for errors and never printed with a password in it.
-// It runs in the platform's database, whose settings no tenant can change.
-// A run that does crash recovery leaves the engine to start from a clean
-// shutdown, so its recovery lines are printed or the log would never show
-// one.
+// Single-user mode exits 0 after an error, so its output is captured,
+// searched for errors and never printed with a password in it.
 //
 // A commit in single-user mode waits for the synchronous standby that
 // postgresql.auto.conf names and no single-user server has, so that run
 // names none on its command line.
 //
-// A directory that is past the point where the primary's timeline left its
-// own holds changes the primary never made, and one whose next write-ahead
-// log the primary has recycled can never catch up. A directory that ran as a
-// standby and may follow starts on what it holds, whether or not the primary
-// answers yet. One that ran as a primary waits for the primary to answer and
-// follows it as it is when its history is a prefix of the primary's; a
-// directory shut down as a primary ends with a checkpoint record that begins
-// at the location pg_controldata prints, so it is a prefix only when the
-// primary left its timeline after that location. Otherwise pg_rewind
-// replaces the blocks the directory changed after the two histories parted,
-// and when it cannot, or the directory can never catch up, the directory is
-// replaced by a copy of the primary once the primary answers. The copy's and
-// the rewind's connections must not carry the standby's name, or the primary
-// would count them as its synchronous standby.
+// The copy's and the rewind's connections must not carry the standby's
+// name, or the primary would count them as its synchronous standby.
 //
 // pg_rewind needs a directory that was shut down, so a primary's directory
 // that was not first recovers in single-user mode, which Postgres refuses
@@ -144,9 +101,6 @@ host all all 127.0.0.1/32 scram-sha-256`
 // once it lies more than max_slot_wal_keep_size behind and keeps serving. A
 // slot Postgres has emptied that way can never be streamed from again, so the
 // standby drops it before it copies and the primary makes a new one.
-//
-// A standby's directory that is to be a primary starts as a standby of
-// nothing and apply promotes it, which also moves it to a new timeline.
 const postgresStart = `set -euo pipefail
 mount=@MOUNT@
 data=$mount/data
@@ -154,11 +108,7 @@ init=$mount/init
 seed=$mount/seed
 marker=$mount/platform/node
 options='` + postgresOptions + `'
-# The primary ends a standby it has heard nothing from for this many
-# seconds, and a standby its primary; each asks the other at half of it.
 silent=10
-# The kernel probes a connection idle for keep_idle seconds every keep_every
-# seconds and ends it after keep_count unanswered probes: 10 s in all.
 keep_idle=4
 keep_every=2
 keep_count=3
@@ -247,7 +197,6 @@ single() {
 		-c dynamic_library_path='$libdir' "$@" "$db" 2>&1
 }
 
-# Runs the statements on its input in single-user mode, one per line.
 setup() {
 	local out status
 	set +e
@@ -493,11 +442,6 @@ exec gosu engine postgres -D "$data" \
 	-c max_slot_wal_keep_size="${keep}MB" "${recovery[@]}"
 `
 
-// The platform's user is the bootstrap superuser and owns the platform's
-// database. The default credential's role owns the postgres database and
-// may create databases and roles but holds no superuser, replication or
-// file access, so no credential can run a program or read a file the engine
-// owns. A role it creates is one it may use.
 const postgresSetup = `CREATE DATABASE ` + platformDatabase + `;
 REVOKE ALL ON DATABASE ` + platformDatabase + ` FROM PUBLIC;
 CREATE ROLE postgres LOGIN CREATEDB CREATEROLE;
@@ -508,13 +452,9 @@ GRANT pg_monitor TO ` + replicationUser + `;
 GRANT CONNECT ON DATABASE ` + platformDatabase + ` TO ` + replicationUser + `;
 CREATE ROLE ` + managedRole + ` NOLOGIN;`
 
-// pg_rewind reads the primary's files through these functions.
 const postgresRewindGrants = `GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_dir(text, boolean, boolean), pg_catalog.pg_stat_file(text, boolean), ` +
 	`pg_catalog.pg_read_binary_file(text), pg_catalog.pg_read_binary_file(text, bigint, bigint, boolean) TO ` + replicationUser + `;`
 
-// psql reads the passwords of status and apply from a file only their uid
-// reads, gone when they exit, and never from its environment, which /proc
-// shows for as long as it runs.
 const postgresPassfile = `PGPASSFILE=$(mktemp)
 export PGPASSFILE
 trap 'rm -f "$PGPASSFILE"' EXIT
@@ -550,11 +490,7 @@ const postgresLocal = `"host=` + postgresSocket + ` port=@PORT@ user=` + engineU
 	` replication=database connect_timeout=3"`
 
 // A primary waits repl-diskless-sync-delay, 5 s unless told otherwise, for
-// more replicas to share the copy it sends; a database has one. A replica
-// resolves its primary's name each time it connects, so the name can be
-// pointed at another node. A cache's files live in a /tmp far smaller than
-// its data, so a cache replica always loads the copy as it arrives, even
-// over data it already holds.
+// more replicas to share the copy it sends; a database has one.
 //
 // While a replica takes and loads a full copy, its primary queues every
 // write for it and drops the replica once the queue passes
@@ -567,9 +503,7 @@ const postgresLocal = `"host=` + postgresSocket + ` port=@PORT@ user=` + engineU
 // Valkey's default user takes every command without a password unless told
 // otherwise, so the node refuses to start without the default credential. A
 // replica copies no user from its primary, so every node is given the
-// credentials and none keeps them on its volume. A replica signs in to its
-// primary as a user that can only replicate, because its configuration,
-// which the engine holds, carries that password.
+// credentials and none keeps them on its volume.
 const valkeyStart = `set -eu
 role="${LAZYCLOUD_DATABASE_ROLE:-}"
 case "$role" in
@@ -659,10 +593,6 @@ const valkeyCache = `	echo "dir /tmp"
 // too, so every commit confirmed without the standby lies before the
 // position read after that checkpoint, the barrier, and the standby holds
 // them all once it has flushed past it.
-//
-// A standby whose slot on the primary has lost its log stops streaming and
-// never resumes, so status then asks for apply, apply asks for a restart,
-// and the start asks the server to copy the primary.
 const postgresStatus = `set -euo pipefail
 ` + postgresPassfile + `
 export PGOPTIONS='` + postgresOptions + `'
@@ -797,16 +727,6 @@ if [ "$(cat "$marker" 2> /dev/null)" != "$role $epoch" ]; then
 fi
 `
 
-// A primary holds every credential's role and a standby gets them through
-// the write-ahead log, so only a primary reconciles them, and a standby
-// promoted after it missed a change repairs it on its first apply. An
-// admin credential creates no role or database as itself: its sessions
-// act as postgres, so postgres owns and administers what they create and
-// nothing is stranded when the credential goes. A role's comment names the
-// credential it was made for, so a role whose credential is gone or was made again under its name has its sessions ended and what
-// it owns passed to postgres in every database before it goes; a database
-// that takes no connections takes them for that long. Database names are
-// read as hex because a name may hold any character.
 const postgresCredentials = `admin() {
 	local db=$1
 	shift
@@ -891,9 +811,6 @@ SQL
 }
 `
 
-// valkey-cli reads the password of status and apply from its standard
-// input, never from its environment, which /proc shows for as long as it
-// runs.
 const valkeyCLI = `cli() {
 	printf '%s\n' "$password" | valkey-cli --askpass -e --user ` + engineUser + ` -h 127.0.0.1 -p @PORT@ "$@"
 }
@@ -918,9 +835,6 @@ END {
 }'
 `
 
-// REPLICAOF answers OK to a node that already has the role it names, so
-// apply sends it whatever the engine runs as. ACL SETUSER keeps the
-// sessions of a user it changes and ACL DELUSER ends them.
 const valkeyApply = `set -eu
 : "${password:?the password the node signs in with is not set}"
 ` + valkeyCLI + valkeyPermissions + `
@@ -966,9 +880,6 @@ if [ -n "$credentials" ]; then
 fi
 `
 
-// An admin runs what client libraries and people managing data use, and
-// nothing that changes the server, reads its configuration, loads code into
-// it or reaches past it.
 const valkeyPermissions = `permissions() {
 	case "$1" in
 	admin) echo "+@all -@dangerous +flushdb +flushall +keys +info +sort +sort_ro +swapdb +lastsave +role +slowlog|get +slowlog|len +latency|latest +latency|history +client|list" ;;
@@ -999,16 +910,6 @@ func engineNames() []apitypes.DatabaseEngine {
 	return []apitypes.DatabaseEngine{apitypes.Postgres, apitypes.Valkey}
 }
 
-// Postgres stops on INT without waiting for its clients to leave, and
-// Valkey saves and stops on TERM. pg_isready exits 0 when the server accepts
-// connections, 1 while it starts up or recovers and 2 when nothing answers:
-// a Postgres that accepted connections once and now recovers is alive, a
-// standby recovers from its start, and one that copies its primary listens
-// nowhere until the copy is whole. valkey-cli exits 0 on an error reply such
-// as NOAUTH or LOADING unless -e is given, and reads its password from
-// VALKEYCLI_AUTH. Valkey answers LOADING while it reads its file at start
-// and while a replica reads its primary's copy, for as long as the data is
-// large: a node that answered once, or started as a standby, is alive.
 func engineOf(name apitypes.DatabaseEngine) (engine, error) {
 	e, err := engineNamed(name)
 	if err != nil {
@@ -1085,7 +986,7 @@ func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, engineUID ui
 	}
 	replace := strings.NewReplacer("@PORT@", strconv.Itoa(port), "@MOUNT@", VolumeMount)
 	command := func(shell, script string) []string {
-		return []string{shell, "-c", readSecrets + replace.Replace(script)}
+		return []string{shell, "-c", readStdin + replace.Replace(script)}
 	}
 	return Runtime{
 		Image: e.image, StopSignal: e.stopSignal,
@@ -1097,14 +998,14 @@ func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, engineUID ui
 func (e engine) start(durable bool) []string {
 	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port)}
 	if e.name == apitypes.Postgres {
-		return []string{e.shell, "-c", readSecrets + strings.NewReplacer(replace...).Replace(postgresStart)}
+		return []string{e.shell, "-c", readStdin + strings.NewReplacer(replace...).Replace(postgresStart)}
 	}
 	persistence, percent := valkeyCache, valkeyCacheMemoryPercent
 	if durable {
 		persistence, percent = valkeyDurable, valkeyDurableMemoryPercent
 	}
 	script := strings.Replace(valkeyStart, "@PERSISTENCE@", persistence, 1)
-	return []string{e.shell, "-c", readSecrets + strings.NewReplacer(append(replace, "@MEMORY_PERCENT@", strconv.Itoa(percent))...).Replace(script)}
+	return []string{e.shell, "-c", readStdin + strings.NewReplacer(append(replace, "@MEMORY_PERCENT@", strconv.Itoa(percent))...).Replace(script)}
 }
 
 func hostOf(alias string) (string, error) {
