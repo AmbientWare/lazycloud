@@ -6,7 +6,7 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
@@ -24,7 +24,13 @@ import { Route as DatabasesRoute } from "../index";
 import { DeleteDatabaseDialog } from "./DatabaseDialogs";
 
 const fetchMock = stubFetch();
-beforeEach(stubResizeObserver);
+beforeEach(() => {
+  stubResizeObserver();
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value: () => undefined,
+  });
+});
 
 const gib = 1024 ** 3;
 
@@ -163,11 +169,11 @@ function serve(
   return { reads, writes };
 }
 
-async function createWith(fill: () => void) {
+async function createWith(fill: () => void | Promise<void>) {
   await renderDatabases("/w/dev/databases");
   fireEvent.click(await screen.findByRole("button", { name: "New database" }));
   fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "orders" } });
-  fill();
+  await fill();
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create database" })));
 }
 
@@ -186,20 +192,29 @@ it.each([
   },
   {
     name: "a private Valkey cache with no disk",
-    fill: () => {
+    fill: async () => {
       fireEvent.click(screen.getByRole("checkbox", { name: /Public address/ }));
       fireEvent.click(screen.getByRole("radio", { name: /Valkey 8/ }));
       fireEvent.click(screen.getByRole("radio", { name: /Cache/ }));
-      fireEvent.click(screen.getByRole("radio", { name: /medium/ }));
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "Size" }), { key: "Enter" });
+      fireEvent.click(await screen.findByRole("option", { name: /medium/ }));
     },
     body: { name: "orders", size: "medium", engine: "valkey", mode: "cache" },
   },
   {
     name: "a Postgres with high availability",
-    fill: () => {
-      expect(screen.getByRole("radio", { name: /small/ })).toHaveTextContent("$40.00 a month");
+    fill: async () => {
+      const priced = async (price: string) => {
+        fireEvent.keyDown(screen.getByRole("combobox", { name: "Size" }), { key: "Enter" });
+        const small = within(await screen.findByRole("listbox")).getByRole("option", {
+          name: /small/,
+        });
+        expect(small).toHaveTextContent(price);
+        fireEvent.click(small);
+      };
+      await priced("$40.00");
       fireEvent.click(screen.getByRole("checkbox", { name: /High availability/ }));
-      expect(screen.getByRole("radio", { name: /small/ })).toHaveTextContent("$60.00 a month");
+      await priced("$60.00");
     },
     body: {
       name: "orders",
@@ -225,9 +240,9 @@ it.each(["9", "1001", "12.5"])(
   async (size) => {
     const { writes } = serve(options());
 
-    await createWith(() =>
-      fireEvent.change(screen.getByLabelText(/Disk size/), { target: { value: size } }),
-    );
+    await createWith(() => {
+      fireEvent.change(screen.getByLabelText(/Disk size/), { target: { value: size } });
+    });
 
     expect(screen.getByRole("button", { name: "Create database" })).toBeDisabled();
     expect(writes).toEqual([]);
@@ -311,9 +326,9 @@ it.each([
     shown: () => database({ public: false }),
     credentials: [credential(), reporting],
     expand: "reporting",
-    reveals: [],
-    held: ["LAZYCLOUD_DB_ORDERS__REPORTING_URL"],
-    connect: "Only those workloads can reach it",
+    reveals: ["Reveal url of reporting"],
+    held: ["Username", "reporting", "postgres://LAZYCLOUD_DB_ORDERS__REPORTING_URL"],
+    connect: "Only workloads that list it can connect",
   },
 ])("$name", async ({ shown, credentials, expand, reveals, held, connect }) => {
   serve(options(), undefined, shown(), credentials);
@@ -329,13 +344,14 @@ it.each([
   for (const label of reveals) {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: label })));
   }
-  const secrets = screen.getByRole("list", { name: `Secrets of ${expand}` });
+  const secrets = screen.getByRole("list", { name: `Connection details of ${expand}` });
   for (const line of held) await waitFor(() => expect(secrets).toHaveTextContent(line));
   expect(screen.queryByText("orders.db.example.test", { exact: false })).not.toBeInTheDocument();
 
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Connect" }));
   const panel = screen.getByRole("tabpanel", { name: "Connect" });
   expect(panel).toHaveTextContent("databases=[orders]");
+  expect(panel).toHaveTextContent("psycopg.connect(orders.url)");
   expect(panel).toHaveTextContent(connect);
 });
 

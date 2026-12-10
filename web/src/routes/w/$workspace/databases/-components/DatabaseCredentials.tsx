@@ -61,6 +61,8 @@ const HOLDS: Record<Schemas["DatabaseCredentialSecretHolds"], string> = {
   password: "Password",
 };
 
+const HOLDS_ORDER = ["password", "url", "read_url", "public_url", "public_read_url"];
+
 const ROW_GRID =
   "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-3 py-2 md:grid-cols-[minmax(0,1fr)_auto_auto_auto]";
 
@@ -127,7 +129,7 @@ export function DatabaseCredentials({
           </ul>
         )}
       </TabsContent>
-      <TabsContent value="connect" className="m-0 min-h-0 flex-1 overflow-y-auto">
+      <TabsContent value="connect" className="m-0 min-h-0 flex-1 data-[state=active]:flex">
         <DatabaseConnect database={database} />
       </TabsContent>
       {creating ? (
@@ -171,6 +173,7 @@ function CredentialRow({
     onSuccess: () => refreshDatabaseCredentials(queryClient, workspace, database.id),
   });
   const urlSecret = database.public ? credential.url_secret : undefined;
+  const urlHolder = credential.secrets.find((secret) => secret.holds === "url")?.name;
 
   return (
     <li aria-label={`Credential ${credential.name}`} className={`interactive-row ${ROW_GRID}`}>
@@ -229,18 +232,30 @@ function CredentialRow({
       </div>
       {open ? (
         <ul
-          aria-label={`Secrets of ${credential.name}`}
-          className="col-span-full min-w-0 space-y-2 py-2 pl-5"
+          aria-label={`Connection details of ${credential.name}`}
+          className="col-span-full min-w-0 space-y-1.5 py-2 pl-5"
         >
-          {credential.secrets.map((secret) => (
-            <SecretValue
-              key={secret.name}
-              workspace={workspace}
-              label={HOLDS[secret.holds]}
-              secret={secret.name}
+          <ConnectionField label="Username" owner={credential.name} value={credential.username} />
+          {credential.default || !urlHolder ? null : (
+            <ConnectionField
+              label="Password"
               owner={credential.name}
+              read={async () =>
+                decodeURIComponent(new URL(await revealSecretValue(workspace, urlHolder)).password)
+              }
             />
-          ))}
+          )}
+          {[...credential.secrets]
+            .sort((a, b) => HOLDS_ORDER.indexOf(a.holds) - HOLDS_ORDER.indexOf(b.holds))
+            .map((secret) => (
+              <ConnectionField
+                key={secret.name}
+                label={HOLDS[secret.holds]}
+                owner={credential.name}
+                secret={secret.name}
+                read={() => revealSecretValue(workspace, secret.name)}
+              />
+            ))}
         </ul>
       ) : null}
       {credential.state === "failed" && credential.message ? (
@@ -251,54 +266,138 @@ function CredentialRow({
   );
 }
 
+type ConnectClient = { name: string; packages: string; body: (handle: string) => string };
+
+const CONNECT_CLIENTS: Record<Database["engine"], ConnectClient[]> = {
+  postgres: [
+    {
+      name: "psycopg",
+      packages: '"psycopg[binary]"',
+      body: (handle) => `def query():
+    import psycopg
+
+    with psycopg.connect(${handle}.url) as connection:
+        return connection.execute("select now()").fetchone()`,
+    },
+    {
+      name: "SQLAlchemy",
+      packages: '"sqlalchemy", "psycopg2-binary"',
+      body: (handle) => `def query():
+    from sqlalchemy import create_engine, text
+
+    with create_engine(${handle}.url).connect() as connection:
+        return connection.execute(text("select now()")).scalar()`,
+    },
+    {
+      name: "asyncpg",
+      packages: '"asyncpg"',
+      body: (handle) => `async def query():
+    import asyncpg
+
+    connection = await asyncpg.connect(${handle}.url)
+    try:
+        return await connection.fetchval("select now()")
+    finally:
+        await connection.close()`,
+    },
+  ],
+  valkey: [
+    {
+      name: "valkey",
+      packages: '"valkey"',
+      body: (handle) => `def query():
+    import valkey
+
+    return valkey.Valkey.from_url(${handle}.url).ping()`,
+    },
+    {
+      name: "redis",
+      packages: '"redis"',
+      body: (handle) => `def query():
+    import redis
+
+    return redis.Redis.from_url(${handle}.url).ping()`,
+    },
+  ],
+};
+
 function DatabaseConnect({ database }: { database: Database }) {
+  const clients = CONNECT_CLIENTS[database.engine];
+  const [chosen, setChosen] = useState(clients[0].name);
+  const client = clients.find((item) => item.name === chosen) ?? clients[0];
   const handle = database.name.replaceAll("-", "_");
   const kind = database.engine === "postgres" ? "Postgres" : "Valkey";
 
   return (
-    <div className="min-w-0 space-y-3 p-3">
-      <CodeBlock bodyClassName="p-3">
-        {`${handle} = ${kind}("${database.name}")\n\n@app.function(databases=[${handle}])\ndef query():\n    url = os.environ[${handle}.url_secret]`}
-      </CodeBlock>
-      <p className="max-w-prose text-xs leading-5 text-muted-foreground">
-        A workload that lists the database gets its URL as an environment variable. List{" "}
-        <code className="font-mono text-foreground">{`${handle}.credential("name")`}</code> to
-        connect as another credential.{" "}
+    <Tabs
+      value={client.name}
+      onValueChange={setChosen}
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3"
+    >
+      <TabsContent value={client.name} className="m-0 flex min-h-0 flex-1 flex-col">
+        <CodeBlock
+          className="min-h-0 flex-1"
+          bodyClassName="p-3"
+          header={
+            <LinearTabsList ariaLabel="Client library" className="bg-card px-1">
+              {clients.map((item) => (
+                <LinearTab key={item.name} value={item.name} className="h-8 text-xs">
+                  {item.name}
+                </LinearTab>
+              ))}
+            </LinearTabsList>
+          }
+        >
+          {`from lazycloud import App, Image, ${kind}
+
+app = App("${database.name}")
+${handle} = ${kind}("${database.name}")
+
+@app.function(
+    image=Image().add_python_packages([${client.packages}]),
+    databases=[${handle}],
+)
+${client.body(handle)}`}
+        </CodeBlock>
+      </TabsContent>
+      <p className="shrink-0 text-xs leading-5 text-muted-foreground">
+        <code className="font-mono text-foreground">{`${handle}.credential("name")`}</code> connects
+        as another credential.{" "}
         {database.public
-          ? "From the internet, use a credential's public URL, over TLS only."
-          : "Only those workloads can reach it; make the database public to connect from the internet."}
+          ? "Outside a workload, use a credential's public URL."
+          : "Only workloads that list it can connect."}
       </p>
-    </div>
+    </Tabs>
   );
 }
 
-function SecretValue({
-  workspace,
+function ConnectionField({
   label,
-  secret,
   owner,
+  secret,
+  value: shown,
+  read,
 }: {
-  workspace: string;
   label: string;
-  secret: string;
   owner: string;
+  secret?: string;
+  value?: string;
+  read?: () => Promise<string>;
 }) {
-  const [value, setValue] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<string | null>(null);
   const reveal = useMutation({
-    mutationFn: () => revealSecretValue(workspace, secret),
-    onSuccess: setValue,
+    mutationFn: async () => (read ? read() : ""),
+    onSuccess: setRevealed,
   });
+  const value = shown ?? revealed;
   const name = `${label.toLowerCase()} of ${owner}`;
 
   return (
-    <li className="grid min-w-0 grid-cols-1 items-center gap-x-3 gap-y-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-      <span className="min-w-0">
-        <span className="block text-xs text-muted-foreground">{label}</span>
-        <span className="font-mono block truncate text-xs text-foreground" title={secret}>
-          {secret}
-        </span>
+    <li className="grid min-w-0 grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-x-3">
+      <span className="truncate text-xs text-muted-foreground" title={secret}>
+        {label}
       </span>
-      <div className="flex h-9 min-w-0 items-center gap-1 rounded-md border border-input bg-muted pl-3">
+      <div className="flex h-8 min-w-0 items-center gap-1 rounded-md border border-input bg-muted pl-3">
         <code
           aria-live="polite"
           className="font-mono min-w-0 flex-1 truncate text-xs text-foreground"
@@ -306,29 +405,27 @@ function SecretValue({
         >
           {value ?? "••••••••••••••••"}
         </code>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          pending={reveal.isPending}
-          icon={value === null ? <Eye /> : <EyeOff />}
-          onClick={() => {
-            if (value === null) reveal.mutate();
-            else setValue(null);
-          }}
-          aria-label={`${value === null ? "Reveal" : "Hide"} ${name}`}
-          title={value === null ? "Reveal" : "Hide"}
-        />
-        {value === null ? (
-          <CopyButton
-            value={() => revealSecretValue(workspace, secret)}
-            label={name}
+        {read ? (
+          <Button
+            type="button"
+            variant="ghost"
             size="icon-sm"
-            className="shrink-0"
+            pending={reveal.isPending}
+            icon={revealed === null ? <Eye /> : <EyeOff />}
+            onClick={() => {
+              if (revealed === null) reveal.mutate();
+              else setRevealed(null);
+            }}
+            aria-label={`${revealed === null ? "Reveal" : "Hide"} ${name}`}
+            title={revealed === null ? "Reveal" : "Hide"}
           />
-        ) : (
-          <CopyButton value={value} label={name} size="icon-sm" className="mr-1 shrink-0" />
-        )}
+        ) : null}
+        <CopyButton
+          value={value ?? read ?? ""}
+          label={name}
+          size="icon-sm"
+          className="mr-1 shrink-0"
+        />
       </div>
       <ActionError error={reveal.error} className="col-span-full text-right" />
     </li>
