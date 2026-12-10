@@ -1,15 +1,6 @@
 //go:build cloudaccount
 
-// Package databasecheck checks managed databases on a running platform
-// whose fleet is real EC2: a database reaches ready on a pool host and
-// another workload of the workspace reaches it by name, a stop is clean,
-// data outlives its host, a resize moves the volume off a host that still
-// runs, and a backup restores into a new database. It drives the public
-// API only, and ends a database's instance through EC2 as a failed
-// machine would. It creates paid hosts, volumes and
-// snapshots and deletes what it made; run it only with the owner's approval.
-//
-// It needs a platform whose presigned upload URLs and TCP edge this machine
+// Package databasecheck needs a platform whose presigned upload URLs and TCP edge this machine
 // reaches, and:
 //
 //	LAZYCLOUD_TEST_ENDPOINT, LAZYCLOUD_TEST_TOKEN, LAZYCLOUD_TEST_WORKSPACE
@@ -142,7 +133,6 @@ func (c *check) must(method, path string, body, out any) {
 	}
 }
 
-// sizes are the names of the sizes the platform sells, smallest first.
 func (c *check) sizes() []string {
 	c.t.Helper()
 	var options apitypes.DatabaseOptions
@@ -348,8 +338,6 @@ func (c *check) engineOutput(db apitypes.Database) string {
 	return out.String()
 }
 
-// instance is the running instance the database's volume is attached to.
-// Pool hosts carry no tag of the databases they run.
 func (c *check) instance(db apitypes.Database) (ec2types.Instance, bool) {
 	c.t.Helper()
 	volumes, err := c.ec2.DescribeVolumes(c.t.Context(), &ec2.DescribeVolumesInput{Filters: []ec2types.Filter{
@@ -662,7 +650,6 @@ func TestADatabaseWithoutAStandbyResizedOntoAnotherHostMovesItsVolumeWhileTheOld
 		t.Fatalf("no running instance of fleet %s holds the volume of database %s", c.fleet, db.Id)
 	}
 	oldID := aws.ToString(old.InstanceId)
-	// The host bought for the smallest size has no room for the largest.
 	sizes := c.sizes()
 	larger := sizes[len(sizes)-1]
 	moving := time.Now()

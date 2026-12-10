@@ -96,9 +96,6 @@ func podDesired(row PodReleasesRow, active int) int {
 	return min(max(want, int(row.Warm)), max(limit, 1))
 }
 
-// BillDatabaseNode runs in the transaction that changes a database node's
-// role: the node's running containers bill as that role from where their
-// metering last stopped, and its next ones from their start.
 func BillDatabaseNode(ctx context.Context, tx pgx.Tx, workload uuid.UUID, standby bool) error {
 	err := New(tx).SetServeContainersRateClass(ctx, SetServeContainersRateClassParams{
 		WorkloadID: &workload, RateClass: string(billing.DatabaseClass(standby)),

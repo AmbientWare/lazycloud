@@ -614,9 +614,6 @@ func (d *Databases) DeleteCredential(ctx context.Context, workspace identity.Wor
 	})
 }
 
-// A standby's engine holds the password it replicates with, so that
-// password is derived one way from the engine password and reveals nothing
-// of it.
 func replicationPassword(enginePassword []byte) string {
 	mac := hmac.New(sha256.New, enginePassword)
 	mac.Write([]byte("replication"))

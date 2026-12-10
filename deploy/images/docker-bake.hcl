@@ -1,12 +1,3 @@
-# Run from the repository root:
-#   docker buildx bake -f deploy/images/docker-bake.hcl
-# Ship sets REGISTRY, VERSION and SOURCE_DATE_EPOCH (the commit time) and
-# pushes the server, scheduler, web and Python base images; locally the
-# images load into Docker as lazycloud/<name>:dev. The agent image is the
-# release bundle for hosts that run the agent in a container; the server
-# image carries the same bundle as an archive, and the arm64 hosts'
-# binaries as another.
-
 variable "REGISTRY" {
   default = "lazycloud"
 }

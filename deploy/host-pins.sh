@@ -1,9 +1,4 @@
 # shellcheck shell=sh
-# Releases and digests of what hosts carry beside the agent bundle and
-# Docker, whose pins are in internal/compute/docker.sh. deploy/ami/recipe.sh
-# prepends them to the node image recipe, which deploy/ami/bake.sh bakes and
-# deploy/local/host-vm.sh runs, so the local host VM and fleet images run
-# the same gVisor.
 # shellcheck disable=SC2034 # read by the scripts that source this file
 
 # gVisor: runsc, its containerd shim and gvisor-bin/, as one tarball per

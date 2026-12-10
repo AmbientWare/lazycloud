@@ -196,10 +196,6 @@ jobs:
             echo "disk engine tests skipped" >&2
             exit 1
           fi
-      # Only a database pool host's Docker runs containers in user
-      # namespaces, so its tests run last, once Docker is set up as there.
-      # Docker then keeps its containers elsewhere, so the object store
-      # starts again.
       - name: Docker set up as on a database pool host
         id: database-host
         run: |

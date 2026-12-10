@@ -192,8 +192,7 @@ type SessionOpen struct {
 	PeerAddress string
 	// Pods is where the agent accepts pod connections from other hosts,
 	// nil when it accepts none.
-	Pods *PodListener
-	// DatabaseHost is set by an agent configured as a database pool host.
+	Pods         *PodListener
 	DatabaseHost bool
 }
 

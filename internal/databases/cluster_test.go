@@ -301,9 +301,7 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 		promoted  bool
 		waits     bool
 		stillRuns bool
-		// replaced: the old primary shares the new one's zone, so the next
-		// pass replaces it.
-		replaced bool
+		replaced  bool
 	}{
 		{name: "the primary's container stops", engine: apitypes.Postgres, fail: stopped, promoted: true},
 		{name: "a Valkey primary's container stops", engine: apitypes.Valkey, fail: stopped, promoted: true},

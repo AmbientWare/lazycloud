@@ -25,16 +25,14 @@ import (
 )
 
 const (
-	kindNetfilter      = "netfilter"
-	netfilterTimeout   = time.Minute
-	maxNetfilterRuns   = 8
-	networkPendingFile = "network.json"
-	netfilterMemory    = 64 << 20
-	netfilterPids      = 64
-	maxNetfilterOutput = 2 << 10
-	stopUnheldEvery    = 5 * time.Second
-	// adoptedFilterAttempts bounds how long a restarted agent retries an
-	// adopted container's filter before stopping the container.
+	kindNetfilter         = "netfilter"
+	netfilterTimeout      = time.Minute
+	maxNetfilterRuns      = 8
+	networkPendingFile    = "network.json"
+	netfilterMemory       = 64 << 20
+	netfilterPids         = 64
+	maxNetfilterOutput    = 2 << 10
+	stopUnheldEvery       = 5 * time.Second
 	adoptedFilterAttempts = 8
 )
 
@@ -68,16 +66,10 @@ func restricts(policy *hostproto.NetworkPolicy) bool {
 	return policy.GetBlock() || len(policy.GetAllow()) > 0
 }
 
-// databaseEgress is all a database host's containers send: connections to
-// pod addresses, which the host's pod endpoint takes and which carry a
-// standby's replication from its primary. Everything they receive arrives
-// through their link directory's sockets.
 func databaseEgress() *hostproto.NetworkPolicy {
 	return &hostproto.NetworkPolicy{Allow: []string{hostproto.PodAddresses().String()}}
 }
 
-// egress is the policy the container is held to: a database host's
-// containers keep databaseEgress whatever the server asks.
 func (c *container) egress(policy *hostproto.NetworkPolicy) *hostproto.NetworkPolicy {
 	if c.a.cfg.DatabaseHost {
 		return databaseEgress()

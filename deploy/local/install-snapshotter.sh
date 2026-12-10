@@ -1,8 +1,4 @@
 #!/bin/sh
-# Sets this machine up as a host for the agent tests, which run as root:
-# builds the agent and the snapshotter and installs the snapshotter as hosts
-# do. With LAZYCLOUD_OTLP_ENDPOINT set, the snapshotter traces there;
-# --database-host sets Docker up as on a database pool host.
 set -eu
 cd "$(dirname "$0")/../.."
 release=$(mktemp -d)

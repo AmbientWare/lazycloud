@@ -199,27 +199,16 @@ func (c cluster) unplaced() bool {
 	return s != nil && s.Replica && !s.Placed && c.primary.Region != nil && c.primary.Zone != nil
 }
 
-// A standby runs outside its primary's zone, so losing one zone leaves a
-// node. One found in its primary's zone is replaced only while the primary
-// runs and the standby reaches it, so a failover never loses its target.
 func (c cluster) misplaced() bool {
 	s, p := c.standby, c.primary
 	return s != nil && s.Zone != nil && p.Zone != nil && *s.Zone == *p.Zone &&
 		p.Running && !p.HostSilent && !c.primaryUnreachable()
 }
 
-// A primary runs on demand. One a failover left on a Spot host hands over
-// to its standby, which is placed on demand meanwhile, once that standby
-// holds every commit.
 func (c cluster) leavesSpot() bool {
 	return c.primary.OnSpot && c.switchable() && !c.standby.OnSpot
 }
 
-// A standby that fell back to on demand goes back to Spot once compute
-// holds room for it on a serving Spot host, and only while it holds every
-// commit of a primary that runs on demand, so the move leaves the database
-// a node that serves. That primary serves its current release: one that
-// drains, or that a resize is about to replace, hands over to this standby.
 func (c cluster) returnsToSpot() bool {
 	p := c.primary
 	return c.root.ResizeTo == nil && c.switchable() && c.standby.SpotReady && !c.standby.OnSpot &&
@@ -265,9 +254,6 @@ type ClusterPass struct {
 	Again   *time.Time
 }
 
-// SettleClusters reads every database with a standby without a lock and
-// takes a database's row lock only to change it, where it reads the
-// database again.
 func (d *Databases) SettleClusters(ctx context.Context, logger *slog.Logger) (ClusterPass, error) {
 	var out ClusterPass
 	var after uuid.UUID
@@ -367,9 +353,6 @@ func (d *Databases) failOver(ctx context.Context, tx pgx.Tx, q *Queries, c clust
 	return alone || moved, err
 }
 
-// leaveSpot replaces the primary's container. The failover that follows its
-// stop promotes the standby, and the node comes back as the standby, which
-// may run on Spot.
 func (d *Databases) leaveSpot(ctx context.Context, tx pgx.Tx, _ *Queries, c cluster) (bool, error) {
 	if !c.root.HighAvailability || !c.leavesSpot() {
 		return false, nil
@@ -377,8 +360,6 @@ func (d *Databases) leaveSpot(ctx context.Context, tx pgx.Tx, _ *Queries, c clus
 	return true, d.replaceContainer(ctx, tx, c.primary)
 }
 
-// returnToSpot replaces the standby's container; the primary commits alone
-// until the one placed on Spot streams again.
 func (d *Databases) returnToSpot(ctx context.Context, tx pgx.Tx, _ *Queries, c cluster) (bool, error) {
 	if !c.root.HighAvailability || !c.returnsToSpot() {
 		return false, nil
@@ -486,7 +467,6 @@ type standby struct {
 	primaryWorkloadName string
 }
 
-// addStandby gives the database a stopped, unplaced standby node.
 func (d *Databases) addStandby(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, s standby) error {
 	var volume *uuid.UUID
 	if s.durable {
@@ -518,9 +498,6 @@ func (d *Databases) addStandby(ctx context.Context, tx pgx.Tx, q *Queries, works
 	return nil
 }
 
-// turnOnHighAvailability adds the standby and the read address, which
-// serves from the primary until the standby streams and is public when the
-// database is.
 func (d *Databases) turnOnHighAvailability(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, s standby, primaryWorkload uuid.UUID) error {
 	if len(s.name) > maxReplicatedName {
 		return ErrNameTooLongForStandby
@@ -545,8 +522,6 @@ func (d *Databases) turnOnHighAvailability(ctx context.Context, tx pgx.Tx, q *Qu
 	return d.openPublic(ctx, tx, q, workspace, alias)
 }
 
-// turnOffHighAvailability leaves no primary on a Spot host: with no standby
-// to hand over to, its container is replaced by one placed on demand.
 func (d *Databases) turnOffHighAvailability(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
 	if err := d.removeStandby(ctx, tx, q, c); err != nil {
 		return err
@@ -565,8 +540,6 @@ func (d *Databases) turnOffHighAvailability(ctx context.Context, tx pgx.Tx, q *Q
 	return nil
 }
 
-// replaceStandby swaps a misplaced standby for a new one that copies the
-// primary again; the read address serves from the primary meanwhile.
 func (d *Databases) replaceStandby(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) (bool, error) {
 	if !c.misplaced() {
 		return false, nil
@@ -592,9 +565,6 @@ func (d *Databases) replaceStandby(ctx context.Context, tx pgx.Tx, q *Queries, c
 	return true, nil
 }
 
-// removeStandby runs in the caller's transaction, under the database's row
-// lock. The database's own row stays: when the standby's row is the
-// primary, the two rows first exchange their workloads, volumes and hosts.
 func (d *Databases) removeStandby(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
 	gone := c.standby
 	if gone == nil {

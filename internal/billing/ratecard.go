@@ -146,13 +146,10 @@ const (
 	ClassPinned               RateClass = "pinned"
 	ClassNonPreemptible       RateClass = "non_preemptible"
 	ClassPinnedNonPreemptible RateClass = "pinned_non_preemptible"
-	// ClassDatabase and ClassDatabaseStandby are what the nodes of a
-	// managed database bill at.
-	ClassDatabase        RateClass = "database"
-	ClassDatabaseStandby RateClass = "database_standby"
+	ClassDatabase             RateClass = "database"
+	ClassDatabaseStandby      RateClass = "database_standby"
 )
 
-// DatabaseClass is the class a database node bills at.
 func DatabaseClass(standby bool) RateClass {
 	if standby {
 		return ClassDatabaseStandby
@@ -473,9 +470,6 @@ func placementRates(auto []ComputeRate, keep func(RateClass) bool) []ComputeRate
 	return out
 }
 
-// databaseNode is one of the two rate classes a managed database's nodes
-// bill at, and its multiplier over automatic placement in tenths. The
-// multiplier applies to the platform fleet only.
 type databaseNode struct {
 	Class           RateClass
 	Standby         bool
@@ -489,8 +483,6 @@ func databaseNodes() []databaseNode {
 	}
 }
 
-// databaseRates applies each database class's multiplier to the automatic
-// rates.
 func databaseRates(auto []ComputeRate) []ComputeRate {
 	var out []ComputeRate
 	for _, n := range databaseNodes() {

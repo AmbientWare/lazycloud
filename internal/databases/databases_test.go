@@ -377,9 +377,7 @@ func TestADatabaseWithoutAStandbyMovesItsVolumeToItsNextHostOnlyOnceTheOldOneCan
 	t.Parallel()
 	bigger := largest()
 	for _, tc := range []struct {
-		name string
-		// leave ends the engine on its first host, which keeps running
-		// unless the row terminates it.
+		name       string
 		leave      func(f *fixture, e databasestest.Engine)
 		moves      bool
 		terminated bool

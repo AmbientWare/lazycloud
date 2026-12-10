@@ -65,9 +65,6 @@ func httpFromLabels(labels map[string]string) *hostproto.HttpServing {
 
 const pidsLimit = 4096
 
-// hostUserNamespace keeps a helper that changes the host's netfilter rules
-// or mounts out of the user namespace a database host's Docker puts
-// containers in, where it would hold no privilege over the host.
 const hostUserNamespace containertypes.UsernsMode = "host"
 
 const (
@@ -185,8 +182,6 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	resources := containerResources(spec.GetResources(), a.capacity, a.topology, pidsLimit, gpus)
 	resources.CgroupParent = slice
 	if database {
-		// A database's memory is a hard limit: swapping its buffers out
-		// would slow every neighbour's IO on the host.
 		resources.MemorySwap = resources.Memory
 	}
 	if limit := spec.GetBlockVolume().GetIoMax(); limit != nil && c.blockDevice != "" {
@@ -436,7 +431,6 @@ func networkMode(c *container) containertypes.NetworkMode {
 	return ""
 }
 
-// limitIO sets io.max on device, each direction alike.
 func limitIO(r *containertypes.Resources, device string, limit *hostproto.IOMax) {
 	throttle := func(rate int64) []*blkiodev.ThrottleDevice {
 		if rate <= 0 {

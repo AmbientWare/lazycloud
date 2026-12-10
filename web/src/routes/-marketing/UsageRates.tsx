@@ -96,7 +96,6 @@ function fleetShape(rate: Schemas["DatabaseRate"] | undefined) {
   return rate?.shape_rates.find((shape) => shape.billing_owner === "platform_fleet");
 }
 
-/** What a managed database's nodes bill on the platform's fleet. */
 export function databaseGroups(
   rates: readonly Schemas["DatabaseRate"][],
   meter: Meter,

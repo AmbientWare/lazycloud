@@ -13,7 +13,6 @@ export function RadioOption({
   onSelect: () => void;
   title: ReactNode;
   detail?: ReactNode;
-  /** Shown at the option's right edge, such as what it costs. */
   aside?: ReactNode;
 }) {
   return (

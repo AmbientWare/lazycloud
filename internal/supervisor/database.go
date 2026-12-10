@@ -363,10 +363,6 @@ func databaseEnvironment(directive *hostproto.DatabaseNodeDirective, rebuild boo
 	)
 }
 
-// databaseSecrets is the standard input of the pod command, status and
-// apply, so the secrets stay out of every environment: the engine password,
-// the replication password, then one "username access verifier id" line per
-// credential.
 func databaseSecrets(directive *hostproto.DatabaseNodeDirective) io.Reader {
 	held := directive.GetSecrets()
 	var b strings.Builder

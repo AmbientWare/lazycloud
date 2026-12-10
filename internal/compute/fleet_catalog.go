@@ -19,16 +19,11 @@ type CatalogType struct {
 	GPUCount      int
 	Hibernates    bool
 	InstanceStore bool
-	// DatabasePool types are bought only for database pool hosts, and pool
-	// hosts only of them.
-	DatabasePool bool
-	// EBS is the type's baseline EBS performance, set on the types database
-	// hosts run on.
-	EBS    IOLimit
-	prices [4]int64
+	DatabasePool  bool
+	EBS           IOLimit
+	prices        [4]int64
 }
 
-// IOLimit is a rate of block IO: operations and bytes per second.
 type IOLimit struct {
 	IOPS           int64
 	BytesPerSecond int64
@@ -39,8 +34,6 @@ type IOLimit struct {
 // interface take three of them.
 const nitroAttachments = 28
 
-// BlockVolumeSlots is how many database block volumes a pool host holds at
-// once.
 const BlockVolumeSlots = nitroAttachments - 3
 
 func priceRegions() []string { return []string{"us-east-2", "us-west-1", "us-east-1", "us-west-2"} }
@@ -101,8 +94,6 @@ func twoPerCore(vcpus int) cpu.Topology { return cpu.Topology{Threads: vcpus, Co
 
 func onePerCore(vcpus int) cpu.Topology { return cpu.Topology{Threads: vcpus, Cores: vcpus} }
 
-// Catalog is what work buys from: the database pool's types for the pool,
-// every other type for everything else.
 func Catalog(databasePool bool) []CatalogType {
 	return slices.DeleteFunc(FleetCatalog(), func(t CatalogType) bool { return t.DatabasePool != databasePool })
 }
@@ -117,8 +108,6 @@ func CatalogTypeNamed(name string) (CatalogType, bool) {
 	return CatalogType{}, false
 }
 
-// FleetArchitectures are the host architectures the fleet sells for general
-// work, or for the database pool when databasePool is set.
 func FleetArchitectures(databasePool bool) []string {
 	var architectures []string
 	for _, t := range Catalog(databasePool) {
@@ -204,8 +193,6 @@ func FleetCatalog() []CatalogType {
 			InstanceStore: true, prices: prices,
 		}
 	}
-	// User images are amd64, so arm64 types sell only to the database pool,
-	// whose engine images are multi-arch.
 	pool := func(name string, vcpus int, memGiB int64, ebs IOLimit, prices [4]int64) CatalogType {
 		return CatalogType{
 			Name: name, Architecture: "arm64", Topology: onePerCore(vcpus), MemoryBytes: memGiB * gib, DatabasePool: true, EBS: ebs, prices: prices,

@@ -189,20 +189,6 @@ type BlockVolumePass struct {
 	More    bool
 }
 
-// ActuateBlockVolumes advances every block volume and snapshot with a step
-// due. Invariant: one scheduler runs it at a time, under the session lock
-// storage.block_volumes on a connection of session, and each EC2 result is
-// written only if the row still has the state and version the step read.
-// EC2 takes no client token for a snapshot, so two passes at once would
-// take two. Every statement of the pass runs on the connection that holds
-// the lock, so a pass never waits for a second connection while it keeps one.
-// A volume leaves a host only after its holder released it, which the
-// host sends once the container exited and no mount of the filesystem is
-// left, or after compute confirmed the host's instance terminated. Only
-// then does it detach, by force once DetachForceAfter passed, and it is
-// attached elsewhere only once EC2 shows it available with no attachment.
-// A volume is never detached from a running host that has not released
-// it, so a silent host keeps its volumes until compute ends its instance.
 func (s *Storage) ActuateBlockVolumes(ctx context.Context, session *pgxpool.Pool, logger *slog.Logger) (BlockVolumePass, error) {
 	if !s.config.BlockVolumes.supported() {
 		return BlockVolumePass{}, nil
@@ -726,9 +712,6 @@ func (p *volumePass) attach(ctx context.Context, r ActiveBlockVolumesRow, v ec2t
 	return p.calm(ctx, r)
 }
 
-// freeDevice picks a name EC2 accepts for an EBS volume on Linux:
-// /dev/sd[g-z], then /dev/xvdb[a-z]. Never /dev/sdf, where the node image's
-// own data volume is. Placement keeps a host within its attachment limit.
 func freeDevice(used map[string]bool) (string, bool) {
 	var names []string
 	for c := 'g'; c <= 'z'; c++ {
@@ -770,8 +753,6 @@ func (p *volumePass) stepAttached(ctx context.Context, r ActiveBlockVolumesRow, 
 	return p.move(ctx, r, BlockVolumeDetaching, blockMove{})
 }
 
-// stepDetaching starts the DetachForceAfter clock at the first detach EC2
-// took, so the first detach EC2 sees is never a forced one.
 func (p *volumePass) stepDetaching(ctx context.Context, r ActiveBlockVolumesRow, v ec2types.Volume) error {
 	a := attachment(v)
 	switch {

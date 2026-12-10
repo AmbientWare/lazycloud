@@ -4,18 +4,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 )
 
-// DatabaseSize is a size a managed database is sold in. Its nodes run on
-// database pool hosts, packed by CPU, memory and volume slots.
 type DatabaseSize struct {
-	Name string
-	// CPUMillis and MemoryBytes are what each node's container reserves;
-	// memory is a hard limit, without swap.
+	Name        string
 	CPUMillis   cpu.Millis
 	MemoryBytes int64
 }
 
-// DatabaseSizes lists the sizes, smallest first. Each has a CPU for every
-// 8 GiB of memory, as the pool's hosts do.
 func DatabaseSizes() []DatabaseSize {
 	return []DatabaseSize{
 		{Name: "xsmall", CPUMillis: 250, MemoryBytes: 2 * gib},
@@ -35,12 +29,6 @@ func DatabaseSizeNamed(name string) (DatabaseSize, bool) {
 	return DatabaseSize{}, false
 }
 
-// DatabaseIOMax is the io.max of a node of the named size on a host of the
-// named type whose volume is provisioned for volume, and whether the type
-// and size are known: the fleet's oversubscription ratio times the size's
-// share of the host's memory, of the host's EBS baseline, and at most what
-// the volume is provisioned for. Packing by memory keeps a host's nodes
-// within the ratio times its baseline together.
 func (c *Compute) DatabaseIOMax(instanceType, size string, volume IOLimit) (IOLimit, bool) {
 	t, sold := CatalogTypeNamed(instanceType)
 	s, sized := DatabaseSizeNamed(size)

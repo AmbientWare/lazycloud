@@ -23,8 +23,6 @@ import (
 
 const testEngineUID = PlatformUID + 7
 
-// forwarder stands in for the supervisor's tunnel: a standby reaches its
-// primary through it, so the primary sees every connection from loopback.
 const forwarder = `use IO::Socket::INET; use IO::Select;
 my ($listen, $to) = @ARGV;
 my $l = IO::Socket::INET->new(LocalAddr => "0.0.0.0", LocalPort => $listen, Listen => 64, ReuseAddr => 1) or die "listen: $!";
@@ -172,8 +170,6 @@ func (b *engineBox) node(suffix string) *engineNode {
 	return n
 }
 
-// secrets is what the supervisor gives the start script, status and apply
-// on their standard input.
 func (n *engineNode) secrets() string {
 	lines := []string{n.b.password, n.b.replication}
 	for _, c := range n.b.credentials {
@@ -213,9 +209,6 @@ func (n *engineNode) direct(role string, epoch int, primary *engineNode, standby
 	n.role, n.epoch, n.primary, n.standby = role, epoch, primary, standby
 }
 
-// run starts the node's container as the agent would, an empty read-only
-// tmpfs over each volume the image declares, with the pod command run as
-// root as the supervisor would, and waits for status to answer.
 func (n *engineNode) run() {
 	t := n.b.t
 	t.Helper()
@@ -299,9 +292,6 @@ func (n *engineNode) platform(command []string) (string, error) {
 	return dockerRun(ctx, n.secrets(), append(args, recorded...)...)
 }
 
-// Status and apply find psql and valkey-cli in toolsDir, where each call
-// writes the tool's environment and arguments to toolCalls before running
-// the real tool, so a password a call carries there shows.
 const (
 	toolsDir     = "/lazycloud-test-tools"
 	toolCalls    = "/tmp/tool-calls"
@@ -311,8 +301,6 @@ PATH=${PATH#` + toolsDir + `:} exec "${0##*/}" "$@"
 `
 )
 
-// checkToolCalls fails the test unless status and apply ran tools and none
-// of their calls carried a password in its environment or arguments.
 func (n *engineNode) checkToolCalls() {
 	t := n.b.t
 	t.Helper()
@@ -377,9 +365,6 @@ func (n *engineNode) root(script string) (string, error) {
 	return n.execAs("0", nil, "sh", "-c", script)
 }
 
-// The engine runs as its own uid and can neither read the platform's
-// passwords from status or apply nor write the files they rely on, and it
-// writes nowhere but its volume and memory of a bounded size.
 func (n *engineNode) checkIdentities(enginePID string) {
 	t := n.b.t
 	t.Helper()
@@ -918,14 +903,11 @@ func TestValkeyCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T) 
 	second.checkToolCalls()
 }
 
-// A cache keeps its files in a small /tmp, so a replica that already holds
-// data has to load a full copy as it arrives rather than from a file first.
 func TestAValkeyCacheStandbyHoldingDataTakesAFullCopyLargerThanItsTmp(t *testing.T) {
 	t.Parallel()
 	b := newEngineBox(t, apitypes.Valkey)
 	first, second := b.node("first"), b.node("second")
 	first.durable, second.durable = false, false
-	// Random values, which a copy cannot compress.
 	fill := func(n *engineNode, prefix string, mib int) {
 		script := fmt.Sprintf(`i=1; while [ $i -le %d ]; do
 			head -c 1048576 /dev/urandom | valkey-cli -e --user default -h 127.0.0.1 -p %d -x set %s$i > /dev/null || exit 1

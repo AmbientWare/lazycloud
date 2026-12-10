@@ -160,8 +160,6 @@ func (n *node) Getattr(_ context.Context, _ gofs.FileHandle, out *fuse.AttrOut) 
 	return 0
 }
 
-// overlayControl names the overlayfs xattrs other than the opaque marker,
-// which redirect or stand in for a file's data; an image layer gets none.
 func overlayControl(attr string) bool {
 	return strings.HasPrefix(attr, "trusted.overlay.") && attr != opaqueXattr
 }

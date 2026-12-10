@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Builds the agent release archives the install script and self-update
-# download: <out_dir>/<version>/lazycloud-agent-linux-<arch>.tar.gz, each
-# holding VERSION, lazycloud-agent, lazycloud-snapshotter and supervisor at
-# its root. The amd64 archive also holds geesefs, volume-cache.so and
-# runtime/<python>: arm64 hosts are database pool hosts, which run no
-# workload, mount no volume and build no image.
-# Prints one "<arch> <sha256>" line per archive.
-#
 # Usage: deploy/agent/build-bundle.sh [--arch amd64,arm64] [--python "3.12 3.13"] <out_dir> <version>
 set -euo pipefail
 
@@ -58,8 +50,6 @@ for arch in "${arch_list[@]}"; do
   files=(VERSION lazycloud-agent lazycloud-snapshotter supervisor)
   if [[ "$arch" == amd64 ]]; then
     mkdir -p "$stage/runtime"
-    # volume-cache.so is preloaded into workload containers, so it is built
-    # against glibc 2.17, the oldest an image may run.
     docker run --rm --platform linux/amd64 -v "$root/deploy/agent/volume-cache:/src:ro" -v "$stage:/out" \
       quay.io/pypa/manylinux2014_x86_64@sha256:f6a6f153c9cf45470507ebbc27013e5db14ce21331b62fd2c540561f25e5f0a5 \
       gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out/volume-cache.so /src/volume_cache.c -ldl

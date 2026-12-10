@@ -42,15 +42,9 @@ type Fleet struct {
 	Images *NodeImages
 	// MaxHosts bounds the running and starting cloud hosts of each
 	// account, which may hold as many stopped reserves besides.
-	MaxHosts int
-	// MaxDatabaseHosts bounds the database pool hosts of each account,
-	// which MaxHosts does not count.
-	MaxDatabaseHosts int
-	// DatabasePlaceTimeout is how long a booted, empty pool host may wait
-	// for a database container packed onto it before it ends as failed.
-	DatabasePlaceTimeout time.Duration
-	// DatabaseIOOversubscription is how many times its share of its host's
-	// EBS baseline, by memory, a database node's io.max allows.
+	MaxHosts                   int
+	MaxDatabaseHosts           int
+	DatabasePlaceTimeout       time.Duration
 	DatabaseIOOversubscription int64
 	// BootTimeout is how long a launched instance may take to enroll.
 	BootTimeout time.Duration
@@ -81,7 +75,6 @@ type Network struct {
 	Subnets         []Subnet `json:"subnets"`
 }
 
-// NodeImages are the node images by region: amd64 CPU, GPU and arm64 CPU.
 type NodeImages struct {
 	CPU      map[string]string `json:"cpu"`
 	GPU      map[string]string `json:"gpu"`

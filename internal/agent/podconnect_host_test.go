@@ -1043,10 +1043,6 @@ func TestAGeneralHostsWorkloadsReachEveryTarget(t *testing.T) {
 	reachFromHost(t, false, "reach open open open open open end")
 }
 
-// reachFromHost starts a primary and, on a second host of the same kind, a
-// container that reaches it and then every target, and checks what it
-// reached. On a database host the second is a standby whose supervisor
-// reports only once its egress filter holds.
 func reachFromHost(t *testing.T, databaseHost bool, want string) {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "0.0.0.0:0")
@@ -1066,10 +1062,6 @@ func reachFromHost(t *testing.T, databaseHost bool, want string) {
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 	primaryHost := newEnv(t)
 	targets := []string{net.JoinHostPort(startTargetServer(t, primaryHost.label()), "80")}
-	// Link-local, private and public addresses the host holds on an
-	// interface of the test's own. None is the metadata service's or one
-	// another test sends to: a parallel test's packets to an address the
-	// host holds would end on the host instead of being routed out.
 	held := "lcdb" + uuid.NewString()[:8]
 	ip := func(args ...string) {
 		if out, err := exec.CommandContext(t.Context(), "ip", args...).CombinedOutput(); err != nil {
@@ -1136,8 +1128,6 @@ func reachFromHost(t *testing.T, databaseHost bool, want string) {
 	}
 }
 
-// egressFilter reads whether the container's namespace holds the netfilter
-// helper's policy table.
 func (e *env) egressFilter(container string) string {
 	inspect, err := e.docker.ContainerInspect(context.Background(), "lazycloud-"+container, client.ContainerInspectOptions{})
 	if err != nil || inspect.Container.State == nil {

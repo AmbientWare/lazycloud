@@ -19,19 +19,14 @@ import (
 )
 
 const (
-	maxLinkQueue       = 1024
-	anyUserLinkDirMode = os.ModeSticky | 0o777
-	// A link directory holds two sockets and no data.
+	maxLinkQueue          = 1024
+	anyUserLinkDirMode    = os.ModeSticky | 0o777
 	databaseLinkDirBytes  = 64 << 10
 	databaseLinkDirInodes = 16
 )
 
 type linkInputs struct {
-	container string
-	// database marks the link of a database container, whose engine is a
-	// tenant's process. Only the supervisor, which is container root,
-	// reaches its socket or writes its directory, and the directory is a
-	// tmpfs of its own so nothing in the container can fill the host's.
+	container   string
 	database    bool
 	log         *slog.Logger
 	payload     hostproto.HostServiceClient
@@ -112,8 +107,6 @@ func (l *link) admit() error {
 	return nil
 }
 
-// mountDatabaseLinkDir leaves a mount an earlier agent made in place: the
-// container it serves still binds it.
 func mountDatabaseLinkDir(dir string) error {
 	var at, parent unix.Stat_t
 	if err := unix.Stat(dir, &at); err != nil {

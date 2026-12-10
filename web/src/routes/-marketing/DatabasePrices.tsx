@@ -4,7 +4,6 @@ import { formatCostNanos } from "@/lib/money";
 
 import { MarketingCard } from "./MarketingPrimitives";
 
-/** What each database size costs for a month of running, from the pricing catalog. */
 export function DatabasePrices({
   sizes,
   monthHours,

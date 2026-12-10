@@ -202,9 +202,6 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 	}}}, exited
 }
 
-// features names database identity only on a database host. Run opens no
-// session there unless remapCheck passed, so the feature means this host's
-// Docker runs each engine as its own unprivileged host id.
 func (a *Agent) features() []hostproto.AgentFeature {
 	if !a.cfg.DatabaseHost {
 		return nil

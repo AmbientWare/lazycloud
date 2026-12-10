@@ -83,8 +83,6 @@ func (f *Fleet) Run(db databases.Database) Engine {
 	return e
 }
 
-// Place puts the database's container on a new host that holds its volume,
-// in the zone the database's place allows.
 func (f *Fleet) Place(db databases.Database) Engine {
 	f.T.Helper()
 	e, err := f.TryPlace(db)
@@ -94,9 +92,6 @@ func (f *Fleet) Place(db databases.Database) Engine {
 	return e
 }
 
-// TryPlace puts the database's container on a new host and asks storage
-// for its volume until the passes settle, and returns why storage still
-// refuses it.
 func (f *Fleet) TryPlace(db databases.Database) (Engine, error) {
 	f.T.Helper()
 	e := Engine{Instance: "i-00000000000000" + uuid.NewString()[:3], Durable: db.Volume != nil}
@@ -140,8 +135,6 @@ from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`,
 	return e, nil
 }
 
-// HoldSpotRoom records room held for the engine's container on a new
-// serving Spot pool host in its host's zone, as compute's planner does.
 func (f *Fleet) HoldSpotRoom(e Engine) {
 	f.T.Helper()
 	dbtest.Exec(f.T, f.Pool, `
@@ -168,9 +161,6 @@ func (f *Fleet) StopContainer(e Engine) {
 	dbtest.Exec(f.T, f.Pool, `update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1`, e.Container)
 }
 
-// Release stops the engine's container and releases its volume, as its
-// host does once the container exited and the filesystem is unmounted. The
-// host keeps running.
 func (f *Fleet) Release(e Engine) {
 	f.T.Helper()
 	f.StopContainer(e)
@@ -182,23 +172,17 @@ func (f *Fleet) Release(e Engine) {
 	f.Passes()
 }
 
-// Drain ends the engine's host the way compute ends one it no longer
-// needs: no longer bound to serve, its instance still running.
 func (f *Fleet) Drain(e Engine) {
 	f.T.Helper()
 	dbtest.Exec(f.T, f.Pool, `update hosts set phase = 'terminating' where id = $1`, uuid.UUID(e.Host))
 }
 
-// Lose records the engine's host lost and its container stopped by the
-// server, without a word from the host.
 func (f *Fleet) Lose(e Engine) {
 	f.T.Helper()
 	dbtest.Exec(f.T, f.Pool, `update containers set state = 'stopped', stop_reason = 'host_lost', stopped_at = now() where id = $1`, e.Container)
 	dbtest.Exec(f.T, f.Pool, `update hosts set state = 'lost', phase = 'terminating' where id = $1`, uuid.UUID(e.Host))
 }
 
-// Terminate records the engine's host instance terminated, in EC2 and as
-// compute sees it.
 func (f *Fleet) Terminate(e Engine) {
 	f.T.Helper()
 	dbtest.Exec(f.T, f.Pool, `update hosts set state = 'retired', phase = 'terminating', instance_terminated_at = now() where id = $1`, uuid.UUID(e.Host))
@@ -207,7 +191,6 @@ func (f *Fleet) Terminate(e Engine) {
 	f.Passes()
 }
 
-// End releases the engine's volume and terminates its host.
 func (f *Fleet) End(e Engine) {
 	f.T.Helper()
 	f.Release(e)

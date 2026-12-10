@@ -312,11 +312,6 @@ func formatBlockVolume(ctx context.Context, device string) error {
 	return nil
 }
 
-// ownBlockVolume gives the volume's root, and its engine directory when no
-// id inside the container owns it, to the host id container root maps to,
-// however the volume was made: a file whose owner the container does not
-// map belongs to no one in there, so its root could neither use it nor hand
-// it to the engine. Owners the container maps stay, the engine's among them.
 func ownBlockVolume(mountpoint string) error {
 	root := int(hostproto.DatabaseRemapRoot)
 	for _, dir := range []string{mountpoint, filepath.Join(mountpoint, blockDataDir)} {

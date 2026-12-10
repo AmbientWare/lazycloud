@@ -28,7 +28,6 @@ func asEngine(script string) string {
 	return "setpriv --reuid=engine --regid=engine --clear-groups sh -c '" + script + "'"
 }
 
-// volumeImage is the test image declaring volumes, as engine images do.
 func volumeImage(t *testing.T) string {
 	t.Helper()
 	tag := "lazycloud-agent-test-volumes:" + strconv.Itoa(os.Getpid())
@@ -41,8 +40,6 @@ func volumeImage(t *testing.T) string {
 	return tag
 }
 
-// The capability mask of hostproto.DatabaseCapabilities: CHOWN, DAC_OVERRIDE,
-// FOWNER, KILL, SETGID and SETUID.
 const databaseCapabilityMask = "00000000000000eb"
 
 func TestADatabaseContainersRootHoldsNoPrivilegeOverTheHostOrAnotherDatabase(t *testing.T) {

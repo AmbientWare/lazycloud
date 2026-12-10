@@ -6,9 +6,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// Catalog is the public pricing catalog in force at t: plans, the limits
-// without a saved card, and the metered rates with their placement
-// multipliers and the classes database nodes bill at.
 func (b *Billing) Catalog(t time.Time) (apitypes.PricingCatalog, error) {
 	card, err := b.rates.cardAt(t)
 	if err != nil {

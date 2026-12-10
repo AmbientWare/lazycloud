@@ -2,28 +2,18 @@ alter table databases add column high_availability boolean not null default fals
 
 update databases set high_availability = true where replicas > 0;
 
--- A standby always runs outside its primary's zone.
 update databases set avoid_zone = place_zone, place_zone = null where place_zone is not null;
 
 alter table hosts add column database_pool boolean not null default false;
 
 update hosts set database_pool = true where database_id is not null;
 
--- spot_host_id is the serving Spot pool host compute holds room on for a
--- database node that may run on Spot and runs on demand.
 alter table containers add column spot_host_id uuid references hosts (id) on delete set null;
 
--- spot_held_at is when compute first held room for the container on a
--- serving Spot host. Room a container does not move into is released after
--- a bounded wait, and held again only after a backoff from this instant.
 alter table containers add column spot_held_at timestamptz;
 
 drop view database_facts;
 
--- spot is whether the node may run on a Spot pool host: a standby may,
--- except while its primary runs on one, when the standby is the on-demand
--- node the primary hands over to, and except while a resize has yet to
--- reach its primary, when the standby is the node the resize promotes.
 create or replace view database_places as
 select d.id as database_id,
        coalesce(v.region, d.place_region) as region,
@@ -130,21 +120,11 @@ where d.deleted_at is null;
 drop index hosts_database;
 drop index hosts_database_failures;
 
--- A pool host is bought on demand or on Spot; a stopped or hibernated
--- reserve is never one.
 alter table hosts
     drop column database_id,
     add constraint hosts_database_pool_check
         check (not database_pool or (kind in ('platform', 'connection') and market is not null and reserve_mode is null));
 
--- Each database's engine runs as a uid no image assigns and no other
--- database holds while either has a container that has not stopped: a host
--- that remaps user namespaces runs the uid as the same host identity in
--- every container. A new database takes the lowest uid no live database and
--- no unstopped container of a deleted one holds, so the range only has to
--- cover the databases alive at once. The lock holds until the creating
--- transaction ends, and each statement of a volatile function sees what
--- committed before it, so two creates never take the same uid.
 create function free_engine_uid() returns integer
 language plpgsql volatile as $$
 declare
@@ -180,8 +160,6 @@ alter table databases add constraint databases_engine_uid_check check ((replica_
 
 create unique index databases_live_engine_uid on databases (engine_uid) where deleted_at is null;
 
--- A database node bills at its own rate class: database for the primary and
--- database_standby for the standby. The next migration validates the checks.
 alter table containers
     drop constraint containers_rate_class_check,
     add constraint containers_rate_class_check

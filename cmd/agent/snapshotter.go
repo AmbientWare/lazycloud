@@ -51,10 +51,6 @@ const containerdProxy = `
     root = "` + layersource.Root + `"
 `
 
-// installSnapshotter installs the snapshotter, which serves volumes, disks
-// and lazy layers, and points Docker's storage at it. On a database host
-// Docker instead keeps its own storage, the only one on which it runs
-// containers in a user namespace, and runs every container in one.
 func installSnapshotter(executable string, databaseHost bool, out io.Writer) error {
 	if err := checkDocker(); err != nil {
 		return err

@@ -65,7 +65,6 @@ update databases set place_region = nullif($2, ''), avoid_zone = nullif($3, '') 
 		db.id, at.region, at.avoidZone)
 }
 
-// running starts the database's container on host at its size.
 func (db managedDB) running(t *testing.T, o owners, workspace uuid.UUID, host compute.HostID) uuid.UUID {
 	t.Helper()
 	size := db.size(t, o)
@@ -75,8 +74,6 @@ select $1, id, workload_id, 'ready', $3, 1, $4, $5, now(), now() from releases w
 		workspace, db.release, uuid.UUID(host), int64(size.CPUMillis), size.MemoryBytes)
 }
 
-// smallestPoolType is the pool type with the fewest vCPUs whose room
-// takes one container of size.
 func smallestPoolType(t *testing.T, size compute.DatabaseSize) compute.CatalogType {
 	t.Helper()
 	types := compute.Catalog(true)
@@ -110,8 +107,6 @@ func poolHost(t *testing.T, o owners, typ compute.CatalogType, at poolAt, instan
 	return host
 }
 
-// host is a ready pool host in us-east-2a of the smallest type that takes
-// the database.
 func (db managedDB) host(t *testing.T, o owners, instance string) compute.HostID {
 	t.Helper()
 	return poolHost(t, o, smallestPoolType(t, db.size(t, o)), east2a, instance)
@@ -926,8 +921,6 @@ values ('platform', 'us-east-2', $2, $1, 'on_demand', now() + interval '1 day', 
 
 const launchFailure = "no node image"
 
-// failedPoolHost is a pool host of typ in us-east-2a whose launch failed
-// ago.
 func failedPoolHost(t *testing.T, o owners, typ compute.CatalogType, ago time.Duration) {
 	t.Helper()
 	host := poolHost(t, o, typ, east2a, newInstance())
@@ -1073,7 +1066,6 @@ func TestAnEmptyPoolHostNothingPackedOntoIsPlacedOnInTimeEndsAsFailed(t *testing
 	}
 }
 
-// newStandby is the standby of primary, with its own volume in zone of us-east-2.
 func newStandby(t *testing.T, o owners, workspace uuid.UUID, primary managedDB, zone string) managedDB {
 	t.Helper()
 	rows := dbtest.NewDatabase(t, o.pool, dbtest.Database{
@@ -1130,9 +1122,7 @@ values ('platform', 'us-east-2', $2, $1, 'spot', now() + interval '1 day', inter
 		}
 	}
 	for _, c := range []struct {
-		name string
-		// setup returns the host the node must be packed onto, nil when
-		// one is bought for it.
+		name    string
 		setup   func(t *testing.T, o owners, n nodes) *compute.HostID
 		primary bool
 		want    compute.Market
@@ -1208,8 +1198,7 @@ func TestAStandbyOnDemandIsHeldRoomOnASpotHostOnlyWhereSpotCanHostIt(t *testing.
 	size := compute.DatabaseSizes()[0]
 	typ := smallestPoolType(t, size)
 	for _, c := range []struct {
-		name string
-		// setup returns the Spot host that must hold the standby's room.
+		name   string
 		setup  func(t *testing.T, o owners) *compute.HostID
 		bought int
 	}{

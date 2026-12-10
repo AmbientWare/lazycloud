@@ -1,15 +1,4 @@
 #!/bin/bash
-# The fleet node image recipe, run as root on a fresh Amazon Linux 2023
-# instance of either architecture. deploy/ami/recipe.sh prepends
-# deploy/host-pins.sh, VARIANT (cpu, cpu-arm64 or gpu) and install_docker;
-# deploy/ami/bake.sh passes the result as user data and images the instance
-# once the console shows LAZYCLOUD_BAKE_OK. The image carries Docker with
-# gVisor's runsc as a runtime and lazycloud-snapshotter as its storage
-# driver, FUSE, the disk engine's tools, the nbd module and the unit that
-# mounts the disk data volume; the agent release, which installs and starts
-# the snapshotter, arrives at boot through the launcher's user data. On a
-# database pool host the agent then moves Docker to its own storage
-# (cmd/agent/snapshotter.go).
 set -Eeuo pipefail
 
 : "${VARIANT:?}" "${GVISOR_RELEASE:?}" "${QEMU_VERSION:?}" "${NBD_VERSION:?}" "${FUSE_CHECK_IMAGE:?}"

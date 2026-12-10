@@ -78,11 +78,8 @@ func (c RateCard) price(shape Shape, d time.Duration) (Charge, error) {
 	}, nil
 }
 
-// databaseMonth is the month a database node's published monthly price
-// covers: 730 hours, a twelfth of a year.
 const databaseMonth = 730 * time.Hour
 
-// DatabasesPriced is whether databases had their own rates at t.
 func DatabasesPriced(t time.Time) (bool, error) {
 	card, err := newRates().cardAt(t)
 	if err != nil {
@@ -92,9 +89,6 @@ func DatabasesPriced(t time.Time) (bool, error) {
 	return priced, nil
 }
 
-// DatabaseMonthNanos is what a database node of the shape costs for
-// databaseMonth of running at the rates in force at t, without its volume
-// and backups.
 func DatabaseMonthNanos(t time.Time, owner BillingOwner, standby bool, cpuMillis cpu.Millis, memoryBytes int64) (int64, error) {
 	card, err := newRates().cardAt(t)
 	if err != nil {

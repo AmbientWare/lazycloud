@@ -311,9 +311,6 @@ func TestAnExitedContainerWhoseBlockVolumeCannotBeReleasedStopsReportingReady(t 
 	}
 }
 
-// The server detaches a released volume from a running host, so the release
-// must come after the container exited and the filesystem is unmounted, and
-// before the exit report, and it must leave the data on the device.
 func TestAStoppedContainerReleasesItsBlockVolumeUnmountedBeforeItsExitIsReported(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

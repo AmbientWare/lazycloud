@@ -3,9 +3,6 @@
 select pg_try_advisory_xact_lock(hashtextextended('capacity', 0))::bool as locked, now()::timestamptz as now;
 
 -- name: PlannerHosts :many
--- block_volumes counts what holds a pool host's volume slots: every volume
--- storage keeps attached to it, a stopped database's among them, and the
--- volume of each container on it that is not attached yet.
 select h.id, h.kind, h.connection_id, h.phase, h.phase_at, h.state, h.capacity_state,
        h.last_seen_at, h.session_epoch, h.region, h.availability_zone, h.availability_zone_id, h.instance_type,
        h.market, h.gpu_type, h.gpu_count, h.cpu_millis, h.memory_bytes, h.hourly_micros,
@@ -103,7 +100,6 @@ group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
 order by 4, 5, 6, 2 desc, 3 desc;
 
 -- name: PoolHostsHeld :many
--- The pending database containers packed onto each live pool host.
 select c.capacity_host_id::uuid as host_id, c.id, coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size
 from containers c
 join hosts h on h.id = c.capacity_host_id
@@ -111,9 +107,6 @@ join releases r on r.id = c.release_id
 where c.state = 'pending' and h.database_pool and h.phase in ('requested', 'provisioning', 'booting', 'joining', 'ready');
 
 -- name: PoolLaunchFailures :many
--- Failures of pool hosts that ended before running a container, by type,
--- region, zone and market, within the window and since a later host of the
--- same kind last ran one.
 select h.instance_type, h.region, h.availability_zone, h.market::text as market, count(*)::int as failures,
        max(h.phase_at)::timestamptz as failed_at,
        (array_agg(h.id order by h.phase_at desc))[1]::uuid as host_id,
@@ -132,8 +125,6 @@ where h.database_pool and h.failure is not null and h.phase in ('terminating', '
 group by h.instance_type, h.region, h.availability_zone, h.market;
 
 -- name: PoolSpotReclaims :many
--- The Spot pools that took back at least min_reclaims pool hosts within
--- the window.
 select h.instance_type, h.region, h.availability_zone
 from hosts h
 where h.database_pool and h.market = 'spot'
@@ -142,8 +133,6 @@ group by h.instance_type, h.region, h.availability_zone
 having count(*) >= @min_reclaims::int;
 
 -- name: PoolSpotSeekers :many
--- The database nodes that run on an on-demand pool host and may run on
--- Spot, and those held room on a Spot host that may no longer.
 select c.id, ws.connection_id, c.created_at, coalesce(dp.spot, false)::bool as seeks, c.spot_held_at,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size,
@@ -160,7 +149,6 @@ where h.database_pool and h.market = 'on_demand' and h.phase = 'ready'
   and (dp.spot or c.spot_host_id is not null or c.spot_held_at is not null);
 
 -- name: SetSpotHosts :exec
--- A held_at at or before the epoch stands for none.
 update containers c
 set spot_host_id = nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid),
     spot_held_at = case when w.held_at > 'epoch' then w.held_at end
@@ -170,7 +158,6 @@ where c.id = w.id
        or c.spot_held_at is distinct from case when w.held_at > 'epoch' then w.held_at end);
 
 -- name: DatabasesCoolingHosts :many
--- The failed pool host each database's pending container waits out.
 select d.id as database_id, h.instance_type, h.region, h.availability_zone, h.market::text as market
 from databases d
 join containers c on c.workload_id = d.workload_id and c.state = 'pending' and c.capacity_wait = 'cooldown'
@@ -178,7 +165,6 @@ join hosts h on h.id = c.capacity_host_id and h.database_pool
 where d.id = any(@database_ids::uuid[]);
 
 -- name: PoolHostsStopped :many
--- When each ready database pool host's last container stopped.
 select h.id as host_id, max(c.stopped_at)::timestamptz as stopped_at
 from hosts h
 join containers c on c.host_id = h.id

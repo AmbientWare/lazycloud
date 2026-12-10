@@ -102,7 +102,6 @@ type DatabasesCoolingHostsRow struct {
 	Market           string
 }
 
-// The failed pool host each database's pending container waits out.
 func (q *Queries) DatabasesCoolingHosts(ctx context.Context, databaseIds []uuid.UUID) ([]DatabasesCoolingHostsRow, error) {
 	rows, err := q.db.Query(ctx, databasesCoolingHosts, databaseIds)
 	if err != nil {
@@ -589,9 +588,6 @@ type PlannerHostsRow struct {
 	BlockVolumes          int32
 }
 
-// block_volumes counts what holds a pool host's volume slots: every volume
-// storage keeps attached to it, a stopped database's among them, and the
-// volume of each container on it that is not attached yet.
 func (q *Queries) PlannerHosts(ctx context.Context, cooldownSeconds float64) ([]PlannerHostsRow, error) {
 	rows, err := q.db.Query(ctx, plannerHosts, cooldownSeconds)
 	if err != nil {
@@ -675,7 +671,6 @@ type PoolHostsHeldRow struct {
 	Size   string
 }
 
-// The pending database containers packed onto each live pool host.
 func (q *Queries) PoolHostsHeld(ctx context.Context) ([]PoolHostsHeldRow, error) {
 	rows, err := q.db.Query(ctx, poolHostsHeld)
 	if err != nil {
@@ -709,7 +704,6 @@ type PoolHostsStoppedRow struct {
 	StoppedAt time.Time
 }
 
-// When each ready database pool host's last container stopped.
 func (q *Queries) PoolHostsStopped(ctx context.Context) ([]PoolHostsStoppedRow, error) {
 	rows, err := q.db.Query(ctx, poolHostsStopped)
 	if err != nil {
@@ -761,9 +755,6 @@ type PoolLaunchFailuresRow struct {
 	Message          string
 }
 
-// Failures of pool hosts that ended before running a container, by type,
-// region, zone and market, within the window and since a later host of the
-// same kind last ran one.
 func (q *Queries) PoolLaunchFailures(ctx context.Context, windowSeconds float64) ([]PoolLaunchFailuresRow, error) {
 	rows, err := q.db.Query(ctx, poolLaunchFailures, windowSeconds)
 	if err != nil {
@@ -814,8 +805,6 @@ type PoolSpotReclaimsRow struct {
 	AvailabilityZone string
 }
 
-// The Spot pools that took back at least min_reclaims pool hosts within
-// the window.
 func (q *Queries) PoolSpotReclaims(ctx context.Context, arg PoolSpotReclaimsParams) ([]PoolSpotReclaimsRow, error) {
 	rows, err := q.db.Query(ctx, poolSpotReclaims, arg.WindowSeconds, arg.MinReclaims)
 	if err != nil {
@@ -866,8 +855,6 @@ type PoolSpotSeekersRow struct {
 	DatabaseAvoidZone string
 }
 
-// The database nodes that run on an on-demand pool host and may run on
-// Spot, and those held room on a Spot host that may no longer.
 func (q *Queries) PoolSpotSeekers(ctx context.Context) ([]PoolSpotSeekersRow, error) {
 	rows, err := q.db.Query(ctx, poolSpotSeekers)
 	if err != nil {
@@ -1198,7 +1185,6 @@ type SetSpotHostsParams struct {
 	HeldAt []time.Time
 }
 
-// A held_at at or before the epoch stands for none.
 func (q *Queries) SetSpotHosts(ctx context.Context, arg SetSpotHostsParams) error {
 	_, err := q.db.Exec(ctx, setSpotHosts, arg.Ids, arg.Hosts, arg.HeldAt)
 	return err

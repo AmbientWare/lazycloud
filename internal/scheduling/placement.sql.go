@@ -50,15 +50,6 @@ type AssignContainersRow struct {
 	Traceparent *string
 }
 
-// The state check loses to a planner that stopped the container meanwhile.
-// Hosts are locked FOR SHARE and must still take work, so an assignment
-// either commits before host loss, a drain or a removal touches the host's
-// containers, or skips a host that one of them changed meanwhile. A
-// database pool host takes only managed databases' containers, each only
-// on the host the fleet planner packed it onto and only once its agent
-// runs database nodes as their own uids, and those containers go nowhere
-// else. The host decides what billing prices: its GPU model and
-// whose machine it is.
 func (q *Queries) AssignContainers(ctx context.Context, arg AssignContainersParams) ([]AssignContainersRow, error) {
 	rows, err := q.db.Query(ctx, assignContainers, arg.DatabaseFeature, arg.Ids, arg.HostIds)
 	if err != nil {
@@ -212,16 +203,6 @@ type PendingContainersRow struct {
 	Packs        bool
 }
 
-// Pending containers that fit the largest free host in each resource and
-// whose target has a host, in per-workspace round robin: every workspace's
-// oldest request, then every workspace's second, and so on. A container's
-// target is its release's machine pin, else its workspace's connection,
-// else the platform; a mirror build always runs on the platform. Each row
-// carries its workspace bucket's region and the bytes of the platform
-// volumes its release mounts, whether it may pack into a fleet GPU host,
-// and the host whose frame cache likely holds one of its disks. A database
-// node is preemptible when its place lets it run on Spot. GPU work
-// may take room it evicts, so only CPU work must fit the largest free host.
 func (q *Queries) PendingContainers(ctx context.Context, arg PendingContainersParams) ([]PendingContainersRow, error) {
 	rows, err := q.db.Query(ctx, pendingContainers,
 		arg.DiskWarmSeconds,

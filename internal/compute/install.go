@@ -12,9 +12,6 @@ import (
 //go:embed install.sh
 var installScript string
 
-// dockerInstall installs the pinned Docker on Amazon Linux 2023; a host
-// launched from a stock image runs it before the agent installs.
-//
 //go:embed docker.sh
 var dockerInstall string
 

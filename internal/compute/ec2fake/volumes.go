@@ -26,9 +26,7 @@ type Volume struct {
 	Attachment  *Attachment
 	// Hidden makes DescribeVolumes answer as if the volume did not exist,
 	// which EC2 documents for a resource it just created.
-	Hidden bool
-	// Busy keeps a detach that is not forced unfinished, as EC2 does while
-	// the instance still has the device in use.
+	Hidden  bool
 	Busy    bool
 	request string
 }

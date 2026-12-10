@@ -1,17 +1,3 @@
-// Package databases owns managed databases: the databases table, what a
-// database is made of, its credentials, its backups and the status a user
-// sees. A database is a row here, a workload in the system app that runs its
-// engine, credentials whose URLs are workspace secrets and, when durable,
-// one block volume. Its name is a pod alias that routes to the workload of
-// its primary node; a standby is a second row that names the database's row
-// and has a workload and a volume of its own. A public database has its
-// aliases published on the TCP edge and each credential's URLs on them in
-// secrets of their own. The secrets are projections of the credentials and
-// the aliases, written in each transaction that changes either. Control owns the release,
-// execution the container and the alias, compute the host, storage the
-// volume and its snapshots, secrets the credentials, edge the public host
-// names and billing the admission; this package composes them and writes
-// none of their tables.
 package databases
 
 import (
@@ -186,7 +172,6 @@ type plan struct {
 	public    bool
 }
 
-// nodeCount is how many nodes, each with its own volume, a database keeps.
 func nodeCount(ha bool) int64 {
 	if ha {
 		return 2

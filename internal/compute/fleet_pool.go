@@ -96,8 +96,6 @@ func readSpotReclaims(ctx context.Context, q *Queries) (map[poolKey]bool, error)
 	return out, nil
 }
 
-// DatabaseHostFailure is why the pool host a database's start waited for
-// failed before it ran anything, and when the planner buys another.
 type DatabaseHostFailure struct {
 	Failure  Failure
 	Message  string
@@ -105,8 +103,6 @@ type DatabaseHostFailure struct {
 	RetryAt  time.Time
 }
 
-// DatabaseHostFailures reads, by database, the failed launch each
-// database's start waits out; a database not waiting on one is absent.
 func DatabaseHostFailures(ctx context.Context, db DBTX, databases []uuid.UUID) (map[uuid.UUID]DatabaseHostFailure, error) {
 	out := map[uuid.UUID]DatabaseHostFailure{}
 	if len(databases) == 0 {

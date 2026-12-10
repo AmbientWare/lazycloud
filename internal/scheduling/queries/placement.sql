@@ -4,16 +4,6 @@
 select pg_try_advisory_xact_lock(hashtextextended('placement', 0))::bool;
 
 -- name: PendingContainers :many
--- Pending containers that fit the largest free host in each resource and
--- whose target has a host, in per-workspace round robin: every workspace's
--- oldest request, then every workspace's second, and so on. A container's
--- target is its release's machine pin, else its workspace's connection,
--- else the platform; a mirror build always runs on the platform. Each row
--- carries its workspace bucket's region and the bytes of the platform
--- volumes its release mounts, whether it may pack into a fleet GPU host,
--- and the host whose frame cache likely holds one of its disks. A database
--- node is preemptible when its place lets it run on Spot. GPU work
--- may take room it evicts, so only CPU work must fit the largest free host.
 select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.connection_id,
        q.machine, q.database_id,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
@@ -77,15 +67,6 @@ where c.host_id = any(@host_ids::uuid[]) and c.state <> 'stopped' and packed(h.p
 order by c.host_id, run.started_at is not null, run.started_at desc, c.id;
 
 -- name: AssignContainers :many
--- The state check loses to a planner that stopped the container meanwhile.
--- Hosts are locked FOR SHARE and must still take work, so an assignment
--- either commits before host loss, a drain or a removal touches the host's
--- containers, or skips a host that one of them changed meanwhile. A
--- database pool host takes only managed databases' containers, each only
--- on the host the fleet planner packed it onto and only once its agent
--- runs database nodes as their own uids, and those containers go nowhere
--- else. The host decides what billing prices: its GPU model and
--- whose machine it is.
 with online as (
     select h.id, h.kind, h.gpu_type, h.database_pool, h.agent_features from hosts h
     where h.id = any(@host_ids::uuid[]) and h.state = 'online' and h.phase = 'ready'

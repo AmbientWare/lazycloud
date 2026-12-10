@@ -251,9 +251,6 @@ func extractFile(root *os.Root, name string, entry *zip.File, budget int64) (int
 	return n, nil
 }
 
-// imageCache pulls an image once for the containers that start from it:
-// into containerd with lazy layers, or, on a database host, whose remapped
-// Docker keeps images in a store of its own, through Docker whole.
 type imageCache struct {
 	containerd *containerd.Client
 	docker     *client.Client

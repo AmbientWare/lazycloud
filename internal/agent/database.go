@@ -26,10 +26,6 @@ func databaseIdentityRefusal(node *hostproto.DatabaseNode) error {
 	return nil
 }
 
-// databaseIdentity gives a database container the only users it knows: root
-// for its start script, engine for the engine and lazycloud for status and
-// apply. The files replace the image's, so no image user shares a uid with
-// the engine.
 func (c *container) databaseIdentity(node *hostproto.DatabaseNode) ([]mount.Mount, error) {
 	engine, platform := node.GetEngineUid(), node.GetPlatformUid()
 	dir := filepath.Join(c.dir, "identity")
@@ -54,11 +50,6 @@ func (c *container) databaseIdentity(node *hostproto.DatabaseNode) ([]mount.Moun
 	return mounts, nil
 }
 
-// databaseImageVolumes covers every volume the image declares that no mount
-// does. Docker would otherwise make each an anonymous volume on the host's
-// root disk, which the engine uid could fill. A database keeps its data on
-// its block volume and nothing in these, so each cover is empty and
-// read-only.
 func (a *Agent) databaseImageVolumes(ctx context.Context, image string, mounts []mount.Mount) ([]mount.Mount, error) {
 	inspect, err := a.docker.ImageInspect(ctx, image)
 	if err != nil {

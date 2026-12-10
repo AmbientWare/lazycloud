@@ -78,12 +78,11 @@ func (r offerRead) inputs(storageRegion string, a account, hosts []FleetHost) Of
 
 type fleetRead struct {
 	offerRead
-	atLossSpent int64
-	pending     []PendingDemandRow
-	poolStopped map[uuid.UUID]time.Time
-	poolHeld    map[uuid.UUID][]PoolHostsHeldRow
-	poolFailed  map[poolKey]poolFailures
-	// poolReclaimed are the Spot pools that keep taking pool hosts back.
+	atLossSpent   int64
+	pending       []PendingDemandRow
+	poolStopped   map[uuid.UUID]time.Time
+	poolHeld      map[uuid.UUID][]PoolHostsHeldRow
+	poolFailed    map[poolKey]poolFailures
 	poolReclaimed map[poolKey]bool
 	poolSeekers   []PoolSpotSeekersRow
 	markets       map[string]storedMarket

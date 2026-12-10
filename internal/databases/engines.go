@@ -44,12 +44,8 @@ const (
 	standbyApplicationName = "lazycloud_standby"
 	standbySlot            = "lazycloud_standby"
 
-	// VolumeMount is where the host mounts a durable database's volume in
-	// its container.
 	VolumeMount = "/var/lib/lazycloud/database"
 
-	// PlatformUID is the uid status and apply run as in every database
-	// container.
 	PlatformUID uint32 = 1 << 20
 )
 
@@ -967,8 +963,6 @@ esac`,
 	return engine{}, apitypes.Invalid("unknown database engine %q", name)
 }
 
-// Runtime is how a host runs one database node: the engine's image, the
-// supervisor's commands and the uids in its container.
 type Runtime struct {
 	Image       string
 	StopSignal  string

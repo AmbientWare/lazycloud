@@ -25,8 +25,6 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
         -ldflags "-s -w -X main.version=${VERSION}" -o /out/$binary ./cmd/$binary || exit 1; \
     done && printf '%s\n' "${VERSION}" >/out/VERSION
 
-# The binaries hosts run, one stage per host architecture so a target
-# compiles only the architectures it ships. They carry no version.
 FROM source AS host-amd64
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     export GOOS=linux GOARCH=amd64 && \
@@ -69,10 +67,6 @@ RUN /usr/local/bin/uv python install ${PYTHON_VERSIONS:?}
 ENV UV=/usr/local/bin/uv UV_PYTHON_DOWNLOADS=never
 RUN --mount=type=cache,target=/root/.cache/uv deploy/local/build-runtime.sh /out/runtimes ${PYTHON_VERSIONS}
 
-# The agent release archive of each host architecture, with fixed owners,
-# order and times so one commit archives the same bytes. arm64 hosts are
-# database pool hosts, which run no workload, mount no volume and build no
-# image, so their archive holds only the binaries.
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS agent-archive
 ARG VERSION=dev
 ARG SOURCE_DATE_EPOCH=0
@@ -93,8 +87,6 @@ RUN mkdir -p /out/${VERSION} && \
     archive amd64 VERSION lazycloud-agent lazycloud-snapshotter supervisor runtime geesefs volume-cache.so && \
     archive arm64 VERSION lazycloud-agent lazycloud-snapshotter supervisor
 
-# The server serves the agent archives of its own version at /install/agent;
-# the chart's post-sync Job publishes them as the hosts' target release.
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:e2e927ec666bae08560abb3c55d0659eceabb657f56b6782ab500a9fc7f555e3 AS server
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="lazycloud-server" org.opencontainers.image.version="${VERSION}"

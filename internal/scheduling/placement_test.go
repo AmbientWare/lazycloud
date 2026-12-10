@@ -422,9 +422,8 @@ func TestAPoolHostTakesOnlyTheDatabasesPackedOntoItAndADatabaseGoesNowhereElse(t
 		name          string
 		hosts         []func(*testing.T, *fixture)
 		engine, other int
-		// standby makes the database a standby of another.
-		standby bool
-		want    func(fixture) []*uuid.UUID
+		standby       bool
+		want          func(fixture) []*uuid.UUID
 	}{
 		{
 			name:  "a primary's container waits when the pool host it was packed onto is a Spot host",

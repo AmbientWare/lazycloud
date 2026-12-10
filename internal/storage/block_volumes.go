@@ -31,11 +31,7 @@ type BlockVolumeConfig struct {
 	// storage, such as its host's instance ending, before the wait is
 	// recorded as a failure. It must exceed the time compute takes to end a
 	// lost host, or every lost host shows as a failure first.
-	BlockedGrace time.Duration
-	// DetachForceAfter is how long a detach may stay unfinished before it
-	// is forced. A detach starts only once the holder released the volume
-	// or EC2 reported the instance terminated, so forcing it never cuts off
-	// a writer.
+	BlockedGrace     time.Duration
 	DetachForceAfter time.Duration
 	// LostAfter is how long EC2 must keep reporting no such volume before
 	// the volume counts as gone. EC2 does not always show a volume it just

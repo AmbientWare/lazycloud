@@ -35,8 +35,6 @@ type EngineOption struct {
 	Port         int
 }
 
-// SizeOption is a size and what the workspace pays for a database of it
-// running for a month, without its volume and backups.
 type SizeOption struct {
 	compute.DatabaseSize
 	MonthlyNanos                 int64
@@ -83,8 +81,6 @@ func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID)
 	return out, nil
 }
 
-// sizeOptions prices each size for whoever owns the hosts the workspace's
-// databases run on.
 func (d *Databases) sizeOptions(ctx context.Context, workspace identity.WorkspaceID) ([]SizeOption, error) {
 	owner := billing.OwnerPlatformFleet
 	switch connection, err := d.queries.WorkspaceConnection(ctx, uuid.UUID(workspace)); {
@@ -98,9 +94,6 @@ func (d *Databases) sizeOptions(ctx context.Context, workspace identity.Workspac
 	return SizePrices(time.Now(), owner)
 }
 
-// SizePrices prices each size, smallest first, at the rates in force at t
-// on owner's hosts. It is empty at a t before databases had their own
-// rates.
 func SizePrices(t time.Time, owner billing.BillingOwner) ([]SizeOption, error) {
 	priced, err := billing.DatabasesPriced(t)
 	if err != nil {

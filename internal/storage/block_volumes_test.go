@@ -706,21 +706,14 @@ func TestBlockVolumeThatCannotLeaveItsHostRecordsWhy(t *testing.T) {
 	}
 }
 
-// A volume moves between running hosts. EC2 attaches a gp3 volume to one
-// instance at a time, so the old host can no longer write once the detach
-// finished, and a detach, forced or not, starts only once the holder
-// released the volume or the old instance is terminated.
 func TestBlockVolumeLeavesARunningHostOnlyOnceItsHolderReleasedOrItsInstanceEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// busy keeps EC2 from finishing a detach that is not forced.
+		name       string
 		busy       bool
 		forceAfter time.Duration
-		// change ends the holder on the first host.
-		change func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant)
-		// stays is the volume's state when it is left on its first host.
-		stays BlockVolumeState
+		change     func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant)
+		stays      BlockVolumeState
 	}{
 		{name: "the holder released", forceAfter: time.Hour, change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) {
 			f.release(host, holder, grant)

@@ -45,9 +45,7 @@ type Requirement struct {
 	Read *VolumeRead
 	// Packs is set on work that may fill a fleet GPU host's spare room as
 	// CPU work (release_packs).
-	Packs bool
-	// Database is set on a managed database's container, which runs only on
-	// a database pool host.
+	Packs    bool
 	Database bool
 }
 
@@ -106,14 +104,10 @@ type HostCapacity struct {
 	HandsBack bool
 	// Packed is what CPU work reserves on a fleet GPU host; GPU work placed
 	// there evicts it for the room it lacks.
-	Packed FleetCapacity
-	// DatabasePool is set on a database pool host.
+	Packed       FleetCapacity
 	DatabasePool bool
 }
 
-// Accepts reports whether the host may run a container with r, ignoring
-// free resources. A database pool host runs managed databases' containers
-// and nothing else, and those run on no other host.
 func (h HostCapacity) Accepts(r Requirement) bool {
 	if h.DatabasePool != r.Database {
 		return false
@@ -150,8 +144,6 @@ func (h HostCapacity) packs(r Requirement) bool {
 	return r.Packs && r.GPUsNeeded() == 0 && h.fleetGPUHost() && runsGPUWork
 }
 
-// Fits reports whether the host accepts r and has room for it now, GPU
-// work counting the room packed CPU work holds.
 func (h HostCapacity) Fits(r Requirement) bool {
 	room := h.room(r)
 	return h.Accepts(r) && room.CPUMillis >= r.CPUMillis && room.MemoryBytes >= r.MemoryBytes &&

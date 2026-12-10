@@ -106,10 +106,7 @@ type Config struct {
 	SupervisorPath string
 	// OCIRuntime is the Docker runtime name, runc locally and runsc in
 	// production.
-	OCIRuntime string
-	// DatabaseHost makes this a database pool host: it runs database
-	// containers only, under runc whatever OCIRuntime says, because a
-	// database's fsync failures must reach its engine.
+	OCIRuntime   string
 	DatabaseHost bool
 	// AllowPrivilegedDocker lets docker_enabled containers run privileged
 	// under a runtime other than runsc. They hold the host kernel's full
@@ -503,9 +500,6 @@ func dockerEnabledCheck(ctx context.Context, docker *client.Client, cfg Config) 
 	return "", check("docker-enabled", true, "docker_enabled containers run here", "")
 }
 
-// snapshotterCheck requires lazycloud-snapshotter, which serves volumes,
-// disks and lazy layers, and Docker storing images on it everywhere but on a
-// database host, whose remapped Docker cannot.
 func snapshotterCheck(ctx context.Context, docker *client.Client, databaseHost bool) *hostproto.PreflightCheck {
 	const socket = layersource.Socket
 	const remediation = "run lazycloud-agent install-service as root, which installs lazycloud-snapshotter and sets Docker's storage driver"
@@ -525,12 +519,6 @@ func snapshotterCheck(ctx context.Context, docker *client.Client, databaseHost b
 	return check("snapshotter", true, "Docker stores images on lazycloud-snapshotter", "")
 }
 
-// remapCheck requires a database host's Docker to run containers in the user
-// namespace hostproto.DatabaseRemapRoot describes and to store images on
-// overlay2, as install-service --database-host sets both; Docker names its
-// data directory after the ids it maps root to. Run opens no session when
-// this fails, so an agent that updated itself on a host installed without
-// them is given no database container.
 func remapCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
 	const remediation = "run lazycloud-agent install-service --database-host as root, which sets Docker's user namespace remapping and storage driver"
 	info, err := docker.Info(ctx, client.InfoOptions{})
