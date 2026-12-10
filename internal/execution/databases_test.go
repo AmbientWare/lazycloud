@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
@@ -182,7 +183,7 @@ func TestADatabaseStartsAgainWhateverEndedItsContainer(t *testing.T) {
 		{
 			name: "its host is lost",
 			end: func(t *testing.T, e *Execution, host uuid.UUID, _ ContainerID) {
-				dbtest.Exec(t, e.pool, `update hosts set market = 'on_demand', database_id = uuidv7(),
+				dbtest.Exec(t, e.pool, `update hosts set market = 'on_demand', database_pool = true,
 last_seen_at = now() - make_interval(secs => $2) where id = $1`, host, (compute.DatabaseLivenessTimeout + time.Minute).Seconds())
 				dbtest.ServingServer(t, e.pool)
 				if err := e.ReleaseLostHosts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
@@ -315,13 +316,40 @@ func TestADatabaseWithNoContainerAtItsAccountsContainerLimitNamesTheLimit(t *tes
 	}
 }
 
-func TestADatabaseContainerIsPricedAsADatabase(t *testing.T) {
+func TestADatabaseContainerBillsAsItsNodesRole(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	f := deployedDatabase(t, pool, false)
-	planPods(t, NewExecution(pool))
-	if class := dbtest.One[string](t, pool, "select rate_class from containers where release_id = $1", f.release); class != string(billing.ClassNonPreemptible) {
-		t.Fatalf("a database's container has rate class %s, want %s", class, billing.ClassNonPreemptible)
+	e := NewExecution(pool)
+	primary := deployedDatabase(t, pool, false)
+	root := dbtest.One[uuid.UUID](t, pool, "select id from databases where workload_id = $1", primary.workload)
+	standby := dbtest.NewDatabase(t, pool, dbtest.Database{
+		Workspace: uuid.UUID(primary.workspace), Name: "orders_r1", ReplicaOf: &root,
+		Spec: apitypes.WorkloadSpec{
+			Kind: apitypes.WorkloadKindPod, Name: "orders_r1", KeepWarmSeconds: new(-1),
+			Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
+			Pod:       &apitypes.PodSpec{Kind: apitypes.PodKindDatabase, Database: &apitypes.PodDatabase{Engine: apitypes.Postgres}},
+		},
+	})
+	class := func(release uuid.UUID) billing.RateClass {
+		t.Helper()
+		return billing.RateClass(dbtest.One[string](t, pool, "select rate_class from containers where release_id = $1", release))
+	}
+
+	planPods(t, e)
+	if p, s := class(primary.release), class(standby.Release); p != billing.DatabaseClass(false) || s != billing.DatabaseClass(true) {
+		t.Fatalf("the primary's container bills as %s and the standby's as %s, want %s and %s",
+			p, s, billing.DatabaseClass(false), billing.DatabaseClass(true))
+	}
+
+	err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		return errors.Join(BillDatabaseNode(t.Context(), tx, standby.Workload, false), BillDatabaseNode(t.Context(), tx, primary.workload, true))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, s := class(primary.release), class(standby.Release); p != billing.DatabaseClass(true) || s != billing.DatabaseClass(false) {
+		t.Fatalf("after the nodes exchanged roles the old primary's container bills as %s and the new one's as %s, want %s and %s",
+			p, s, billing.DatabaseClass(true), billing.DatabaseClass(false))
 	}
 }
 
@@ -407,24 +435,25 @@ func TestADatabaseRedeployStopsTheOldContainerBeforeStartingTheNew(t *testing.T)
 	}
 }
 
-func TestADatabaseContainerStartsWithNoMoreMemoryThanItsHostHas(t *testing.T) {
+func TestADatabaseContainerStartsWithItsReservedMemoryAsAHardLimitAndItsHostsType(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	f := deployedDatabase(t, pool, false)
 	planPods(t, e)
 	reserved := dbtest.One[int64](t, pool, "select memory_bytes from containers where release_id = $1", f.release)
-	for name, hostMemory := range map[string]int64{"a host short of the size": reserved - 1<<20, "a host with room to spare": reserved + 1<<20} {
-		host := dbtest.NewHost(t, pool, 2000, hostMemory)
-		dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where release_id = $1", f.release, host)
-		commands, err := e.HostCommands(t.Context(), compute.HostID(host))
-		if err != nil || len(commands.Start) != 1 {
-			t.Fatalf("%s: start commands %+v, %v; want one", name, commands.Start, err)
-		}
-		want := min(reserved, hostMemory)
-		if start := commands.Start[0]; start.MemoryBytes != want || start.MemoryLimitBytes != want {
-			t.Errorf("%s: the start reserves %d bytes with a limit of %d, want both %d", name, start.MemoryBytes, start.MemoryLimitBytes, want)
-		}
+	host := dbtest.NewHost(t, pool, 2000, reserved-1<<20)
+	hostType := compute.Catalog(true)[0].Name
+	dbtest.Exec(t, pool, "update hosts set instance_type = $2 where id = $1", host, hostType)
+	dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where release_id = $1", f.release, host)
+	commands, err := e.HostCommands(t.Context(), compute.HostID(host))
+	if err != nil || len(commands.Start) != 1 {
+		t.Fatalf("start commands %+v, %v; want one", commands.Start, err)
+	}
+	start := commands.Start[0]
+	if start.MemoryBytes != reserved || start.MemoryLimitBytes != reserved || start.Database == nil || start.Database.HostType != hostType {
+		t.Errorf("the start reserves %d bytes with a limit of %d on %+v, want both %d on %s",
+			start.MemoryBytes, start.MemoryLimitBytes, start.Database, reserved, hostType)
 	}
 }
 

@@ -17,6 +17,8 @@ import {
 } from "@/components/ui/table";
 import type { Schemas } from "@/lib/api/client";
 import { Notice } from "@/components/shared/Notice";
+import { formatCompute } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import {
   databaseBackupsQueryOptions,
   databaseOptionsQueryOptions,
@@ -24,7 +26,7 @@ import {
 } from "@/lib/queries/databases";
 
 import { DatabaseBackupTable } from "./DatabaseBackupTable";
-import { computeLabel, diskLabel, engineLabel, statusReasonLabel } from "./database-labels";
+import { diskLabel, engineLabel, statusReasonLabel } from "./database-labels";
 
 export function DatabaseList({ workspace }: { workspace: string }) {
   const query = useQuery(databasesQueryOptions(workspace));
@@ -35,7 +37,7 @@ export function DatabaseList({ workspace }: { workspace: string }) {
   const kept = query.data ? (backups.data ?? []).filter((b) => !live.has(b.database_id)) : [];
 
   return (
-    <ContentTransition pending={query.isPending} className="flex min-h-full flex-col">
+    <ContentTransition pending={query.isPending} className="@container flex min-h-full flex-col">
       {query.isPending ? (
         <TitledRowsSkeleton />
       ) : query.isError ? (
@@ -64,25 +66,23 @@ export function DatabaseList({ workspace }: { workspace: string }) {
             />
           )}
           {query.data.length === 0 ? null : (
-            <div className="overflow-x-auto">
-              <Table className="min-w-[60rem] table-fixed text-xs">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Database</TableHead>
-                    <TableHead className="w-28">Engine</TableHead>
-                    <TableHead className="w-40">Size</TableHead>
-                    <TableHead className="w-44">Disk</TableHead>
-                    <TableHead className="w-48">Status</TableHead>
-                    <TableHead className="w-32">Created</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {query.data.map((database) => (
-                    <DatabaseRow key={database.id} workspace={workspace} database={database} />
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+            <Table className="table-fixed text-xs">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Database</TableHead>
+                  <TableHead className="hidden w-28 @xl:table-cell">Engine</TableHead>
+                  <TableHead className="w-28">Size</TableHead>
+                  <TableHead className="hidden w-28 @2xl:table-cell">Disk</TableHead>
+                  <TableHead className="w-32">Status</TableHead>
+                  <TableHead className="hidden w-28 @3xl:table-cell">Created</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {query.data.map((database) => (
+                  <DatabaseRow key={database.id} workspace={workspace} database={database} />
+                ))}
+              </TableBody>
+            </Table>
           )}
           {kept.length > 0 ? (
             <section className="border-t border-border">
@@ -117,14 +117,16 @@ function DatabaseRow({
           {database.name}
         </Link>
       </TableCell>
-      <TableCell>{engineLabel(database)}</TableCell>
+      <TableCell className="hidden @xl:table-cell">{engineLabel(database)}</TableCell>
       <TableCell>
         <span className="font-mono text-foreground">{database.size}</span>
         <span className="mt-0.5 block text-2xs text-muted-foreground">
-          {computeLabel(database)}
+          {formatCompute(database)}
         </span>
       </TableCell>
-      <TableCell className={database.volume ? undefined : "text-muted-foreground"}>
+      <TableCell
+        className={cn("hidden @2xl:table-cell", database.volume ? null : "text-muted-foreground")}
+      >
         {database.volume ? diskLabel(database.volume) : "None, cache"}
       </TableCell>
       <TableCell title={status.message}>
@@ -135,7 +137,7 @@ function DatabaseRow({
           </span>
         ) : null}
       </TableCell>
-      <TableCell className="text-muted-foreground">
+      <TableCell className="hidden text-muted-foreground @3xl:table-cell">
         <LiveRelativeTime value={database.created_at} />
       </TableCell>
     </TableRow>

@@ -78,11 +78,11 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func newEnv(t *testing.T) *env { return newEnvIn(t, false) }
+func newEnv(t *testing.T) *env { return newEnvIn(t, nil) }
 
-func newFleetEnv(t *testing.T) *env { return newEnvIn(t, true) }
+func newFleetEnv(t *testing.T) *env { return newEnvIn(t, new(databasestest.ComputeFleet())) }
 
-func newEnvIn(t *testing.T, fleet bool) *env {
+func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 	t.Helper()
 	ctx := t.Context()
 	pool := dbtest.New(t)
@@ -112,7 +112,12 @@ func newEnvIn(t *testing.T, fleet bool) *env {
 		ClientID: identitytest.ClientID, APIKey: identitytest.APIKey, APIURL: wos.URL,
 	}})
 	e := execution.NewExecution(pool)
-	comp := compute.NewCompute(pool, e, compute.Config{InstallURL: "https://install.test", ServerAddress: "hosts.test:443"})
+	computeConfig := compute.Config{InstallURL: "https://install.test", ServerAddress: "hosts.test:443"}
+	fleet := cloud != nil
+	if fleet {
+		computeConfig.Fleet = *cloud
+	}
+	comp := compute.NewCompute(pool, e, computeConfig)
 	dist := t.TempDir()
 	logger := slog.New(slog.DiscardHandler)
 	bill := billing.NewBilling(pool, billing.Config{PublicURL: dashboardURL}, logger)

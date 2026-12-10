@@ -5,9 +5,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
 import { NewButton } from "@/components/shared/NewButton";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
-import { PageFacts } from "@/components/shared/WorkspacePage/PageFacts";
-import { countLabel } from "@/lib/format";
-import { databaseOptionsQueryOptions, databasesQueryOptions } from "@/lib/queries/databases";
+import { databaseOptionsQueryOptions } from "@/lib/queries/databases";
 import { useWorkspace } from "@/lib/workspace-context";
 
 import { CreateDatabaseDialog } from "./-components/CreateDatabaseDialog";
@@ -20,18 +18,12 @@ export const Route = createFileRoute("/w/$workspace/databases/")({
 
 function DatabasesPage() {
   const { workspace } = useWorkspace();
-  const databases = useQuery(databasesQueryOptions(workspace.name));
   const options = useQuery(databaseOptionsQueryOptions(workspace.name));
   const [creating, setCreating] = useState(false);
 
   return (
     <WorkspacePage
       title="Databases"
-      description={
-        databases.data ? (
-          <PageFacts items={[countLabel(databases.data.length, "database")]} />
-        ) : null
-      }
       actions={
         options.data?.available === true ? (
           <NewButton label="New database" disabled={creating} onClick={() => setCreating(true)} />

@@ -3,9 +3,14 @@ package databases
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -32,20 +37,21 @@ type EngineOption struct {
 type Options struct {
 	// Unavailable is why the workspace cannot create a database, or nil.
 	Unavailable      *Unavailable
-	Sizes            []compute.DatabaseSize
+	Sizes            []apitypes.DatabaseSize
 	Engines          []EngineOption
 	MinVolumeGiB     int
 	MaxVolumeGiB     int
 	DefaultVolumeGiB int
-	MaxReplicas      int
-	ReplicaZones     []ReplicaZone
 }
 
 func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID) (Options, error) {
+	sizes, err := d.sizeOptions(ctx, workspace)
+	if err != nil {
+		return Options{}, err
+	}
 	out := Options{
-		Sizes:        compute.DatabaseSizes(),
+		Sizes:        sizes,
 		MinVolumeGiB: int(d.config.MinVolumeGiB), MaxVolumeGiB: int(d.config.MaxVolumeGiB), DefaultVolumeGiB: int(d.config.DefaultVolumeGiB),
-		MaxReplicas: MaxReplicas, ReplicaZones: replicaZones(),
 	}
 	for _, name := range engineNames() {
 		e, err := engineOf(name)
@@ -66,4 +72,17 @@ func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID)
 		return Options{}, err
 	}
 	return out, nil
+}
+
+func (d *Databases) sizeOptions(ctx context.Context, workspace identity.WorkspaceID) ([]apitypes.DatabaseSize, error) {
+	owner := billing.OwnerPlatformFleet
+	switch connection, err := d.queries.WorkspaceConnection(ctx, uuid.UUID(workspace)); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, ErrNotFound
+	case err != nil:
+		return nil, fmt.Errorf("read workspace connection: %w", err)
+	case connection != nil:
+		owner = billing.OwnerConnectedCloud
+	}
+	return billing.DatabaseSizePrices(time.Now(), owner)
 }

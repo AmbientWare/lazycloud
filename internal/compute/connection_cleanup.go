@@ -410,7 +410,7 @@ func (c *Compute) unshareImages(ctx context.Context, conn Connection) error {
 		return err
 	}
 	regions := map[string]bool{}
-	for _, byRegion := range []map[string]string{c.fleet.Images.CPU, c.fleet.Images.GPU} {
+	for _, byRegion := range []map[string]string{c.fleet.Images.CPU, c.fleet.Images.GPU, c.fleet.Images.CPUArm64} {
 		for region := range byRegion {
 			regions[region] = true
 		}

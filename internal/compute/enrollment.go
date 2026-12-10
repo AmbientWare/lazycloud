@@ -171,7 +171,7 @@ type SessionEpoch int64
 
 type AgentFeature string
 
-const AgentDatabaseCredentials AgentFeature = "database_credentials"
+const AgentDatabaseIdentity AgentFeature = "database_identity"
 
 // SessionOpen is what a host reports when its session opens.
 type SessionOpen struct {
@@ -192,9 +192,7 @@ type SessionOpen struct {
 	PeerAddress string
 	// Pods is where the agent accepts pod connections from other hosts,
 	// nil when it accepts none.
-	Pods *PodListener
-	// DatabaseHost is set by an agent configured to run one managed
-	// database and nothing else.
+	Pods         *PodListener
 	DatabaseHost bool
 }
 

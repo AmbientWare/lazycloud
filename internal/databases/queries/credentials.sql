@@ -51,7 +51,7 @@ update databases set engine_password = @engine_password where id = @id and repli
 select engine_password from databases where id = @id and replica_of is null;
 
 -- name: CredentialDatabase :one
-select d.id, d.name, d.engine, d.replicas,
+select d.id, d.name, d.engine, d.high_availability,
        exists (select 1 from pod_addresses a
                where a.workspace_id = d.workspace_id and a.alias = d.name and a.public_id is not null)::bool as public,
        exists (select 1 from pod_addresses a
@@ -76,14 +76,3 @@ join lateral (
 ) serving on true
 left join database_node_reports rep on rep.database_id = n.id and rep.container_id = serving.id
 where root.id = @id;
-
--- name: DatabasesWithoutCredentials :many
-select d.id, d.workspace_id
-from databases d
-where d.replica_of is null and d.deleted_at is null and d.id > @after
-  and not exists (select 1 from database_credentials c where c.database_id = d.id and c.is_default)
-  and not exists (select 1 from hosts h join databases n on n.id = h.database_id
-                  where coalesce(n.replica_of, n.id) = d.id and h.state <> 'retired'
-                    and not @feature::text = any(h.agent_features))
-order by d.id
-limit @max_rows;

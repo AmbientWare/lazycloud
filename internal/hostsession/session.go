@@ -545,6 +545,11 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		version = ""
 		if d := start.Spec.Pod.Database; d != nil && d.Durable {
 			blockVolume = &hostproto.BlockVolumeMount{MountPath: databases.VolumeMount}
+			if on := start.Database; on != nil {
+				if limit, known := s.compute.DatabaseIOMax(on.HostType, d.Size, on.Volume); known {
+					blockVolume.IoMax = &hostproto.IOMax{Iops: limit.IOPS, BytesPerSecond: limit.BytesPerSecond}
+				}
+			}
 		}
 	} else {
 		url, err := s.storage.SourceURL(ctx, start.Workspace, start.Source)

@@ -6,9 +6,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// Catalog is the public pricing catalog in force at t: plans, the limits
-// without a saved card, and the metered rates with their placement
-// multipliers.
 func (b *Billing) Catalog(t time.Time) (apitypes.PricingCatalog, error) {
 	card, err := b.rates.cardAt(t)
 	if err != nil {
@@ -29,6 +26,7 @@ func (b *Billing) Catalog(t time.Time) (apitypes.PricingCatalog, error) {
 			NanosPerSeatMonth: card.Platform.SeatMonth, StorageMonthSeconds: billingMonthSeconds,
 		},
 		CreditPurchase: apitypes.CreditPurchaseTerms{MinimumCents: MinPurchaseCents, MaximumCents: MaxPurchaseCents},
+		DatabaseRates:  []apitypes.DatabaseRate{},
 	}
 	if card.Disk != nil {
 		out.DiskRate = &apitypes.DiskRate{NanosPerStoredGibMonth: card.Disk.StoredGiBMonth, NanosPerAttachedGibMonth: card.Disk.AttachedGiBMonth}
@@ -40,15 +38,11 @@ func (b *Billing) Catalog(t time.Time) (apitypes.PricingCatalog, error) {
 			Entitlements: entitlementsOut(plan.Entitlements), Terms: plan.Notes,
 		})
 	}
-	for _, owner := range billingOwners() {
-		rate, err := card.computeRate(owner, ClassAuto, noGPU)
-		if err != nil {
-			return apitypes.PricingCatalog{}, err
-		}
-		out.ShapeRates = append(out.ShapeRates, apitypes.ShapeRate{
-			BillingOwner: apitypes.BillingOwner(owner), NanosPerContainerHour: rate.ContainerHour,
-			NanosPerCpuHour: rate.CPUHour, NanosPerMemoryGibHour: rate.MemoryGiBHour,
-		})
+	if out.ShapeRates, err = card.shapeRates(ClassAuto); err != nil {
+		return apitypes.PricingCatalog{}, err
+	}
+	if out.DatabaseSizes, err = card.databaseSizes(OwnerPlatformFleet); err != nil {
+		return apitypes.PricingCatalog{}, err
 	}
 	for _, model := range GPUModels() {
 		var cards apitypes.CardRates
@@ -97,6 +91,32 @@ func (b *Billing) Catalog(t time.Time) (apitypes.PricingCatalog, error) {
 			}
 		}
 		out.PlacementRates = append(out.PlacementRates, published)
+	}
+	for _, node := range databaseNodes() {
+		if _, ok := card.classSince[node.Class]; !ok {
+			continue
+		}
+		published := apitypes.DatabaseRate{Standby: node.Standby, MonthHours: int(databaseMonth / time.Hour)}
+		if published.ShapeRates, err = card.shapeRates(node.Class); err != nil {
+			return apitypes.PricingCatalog{}, err
+		}
+		out.DatabaseRates = append(out.DatabaseRates, published)
+	}
+	return out, nil
+}
+
+// shapeRates is what a container without a GPU bills in class, per owner.
+func (c RateCard) shapeRates(class RateClass) ([]apitypes.ShapeRate, error) {
+	var out []apitypes.ShapeRate
+	for _, owner := range billingOwners() {
+		rate, err := c.computeRate(owner, class, noGPU)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, apitypes.ShapeRate{
+			BillingOwner: apitypes.BillingOwner(owner), NanosPerContainerHour: rate.ContainerHour,
+			NanosPerCpuHour: rate.CPUHour, NanosPerMemoryGibHour: rate.MemoryGiBHour,
+		})
 	}
 	return out, nil
 }

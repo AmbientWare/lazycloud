@@ -1,5 +1,5 @@
 -- name: ContainerNode :one
-select node.id, root.id as root_id, root.workspace_id, root.name, root.engine, root.replicas,
+select node.id, root.id as root_id, root.workspace_id, root.name, root.engine, root.high_availability,
        root.primary_id::uuid as primary_id, root.sync_state, root.cluster_epoch, root.credentials_version,
        coalesce(pr.role = 'primary' and pr.peer_connected and pr.lag_bytes <= @sync_lag_bytes::bigint, false)::bool as standby_caught_up
 from containers c
@@ -49,6 +49,10 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
                where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
        (serving.id is not null)::bool as serving,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
+       serving.release_id as serving_release_id,
+       coalesce(h.market = 'spot', false)::bool as on_spot,
+       exists (select 1 from hosts s
+               where s.id = serving.spot_host_id and s.market = 'spot' and s.state = 'online' and s.phase = 'ready')::bool as spot_ready,
        coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => @silent_seconds::float8)
                 and host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8) < now(), false)::bool as host_silent,
        coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => @silent_seconds::float8),
@@ -63,7 +67,7 @@ join database_facts f on coalesce(f.replica_of, f.id) = root.id
 join databases n on n.id = f.id
 join workloads w on w.id = f.workload_id
 left join lateral (
-    select c.id, c.host_id, c.release_id from containers c
+    select c.id, c.host_id, c.release_id, c.spot_host_id from containers c
     where c.workload_id = f.workload_id and c.state in ('starting', 'ready')
     order by c.id desc limit 1
 ) serving on true
@@ -74,25 +78,25 @@ order by f.replica_of nulls first, f.id;
 
 -- name: Clusters :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > @after
-  and (d.replicas > 0 or d.resize_to is not null)
+  and (d.high_availability or d.resize_to is not null)
 order by d.id
 limit @max_rows;
 
 -- name: InsertReplica :one
-insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of)
-select root.workspace_id, @name, @workload_id, sqlc.narg(block_volume_id), root.engine, root.major_version, root.mode, root.id
+insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of, engine_uid)
+select root.workspace_id, @name, @workload_id, sqlc.narg(block_volume_id), root.engine, root.major_version, root.mode, root.id, null
 from databases root
 where root.id = @replica_of and root.replica_of is null and root.deleted_at is null
 returning id;
 
--- name: SetReplicas :exec
-update databases set replicas = @replicas, replica_zone = @replica_zone where id = @id and replica_of is null;
+-- name: SetHighAvailability :exec
+update databases set high_availability = @high_availability where id = @id and replica_of is null;
 
 -- name: PlaceNode :exec
-update databases set place_region = @region::text, place_zone = sqlc.narg(zone), avoid_zone = sqlc.narg(avoid_zone)
+update databases set place_region = @region::text, avoid_zone = @avoid_zone::text
 where id = @id and replica_of is not null;
 
 -- name: SetResize :exec

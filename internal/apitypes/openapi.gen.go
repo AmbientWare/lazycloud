@@ -874,24 +874,6 @@ func (e DatabasePhase) Valid() bool {
 	}
 }
 
-// Defines values for DatabaseReplicaZone.
-const (
-	Different DatabaseReplicaZone = "different"
-	Same      DatabaseReplicaZone = "same"
-)
-
-// Valid indicates whether the value is a known member of the DatabaseReplicaZone enum.
-func (e DatabaseReplicaZone) Valid() bool {
-	switch e {
-	case Different:
-		return true
-	case Same:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for DatabaseStatusReason.
 const (
 	DatabaseContainerLimit               DatabaseStatusReason = "container_limit"
@@ -2136,22 +2118,28 @@ func (e PreviewState) Valid() bool {
 
 // Defines values for RateClass.
 const (
-	Auto                 RateClass = "auto"
-	NonPreemptible       RateClass = "non_preemptible"
-	Pinned               RateClass = "pinned"
-	PinnedNonPreemptible RateClass = "pinned_non_preemptible"
+	RateClassAuto                 RateClass = "auto"
+	RateClassDatabase             RateClass = "database"
+	RateClassDatabaseStandby      RateClass = "database_standby"
+	RateClassNonPreemptible       RateClass = "non_preemptible"
+	RateClassPinned               RateClass = "pinned"
+	RateClassPinnedNonPreemptible RateClass = "pinned_non_preemptible"
 )
 
 // Valid indicates whether the value is a known member of the RateClass enum.
 func (e RateClass) Valid() bool {
 	switch e {
-	case Auto:
+	case RateClassAuto:
 		return true
-	case NonPreemptible:
+	case RateClassDatabase:
 		return true
-	case Pinned:
+	case RateClassDatabaseStandby:
 		return true
-	case PinnedNonPreemptible:
+	case RateClassNonPreemptible:
+		return true
+	case RateClassPinned:
+		return true
+	case RateClassPinnedNonPreemptible:
 		return true
 	default:
 		return false
@@ -3718,16 +3706,15 @@ type CreateDatabaseCredentialRequest struct {
 type CreateDatabaseRequest struct {
 	Engine *DatabaseEngine `json:"engine,omitempty"`
 
+	// HighAvailability A standby in another zone that takes over on failure and serves reads.
+	HighAvailability *bool `json:"high_availability,omitempty"`
+
 	// Mode Durable when absent. Only Valkey runs as a cache.
 	Mode *DatabaseMode `json:"mode,omitempty"`
 	Name DatabaseName  `json:"name"`
 
 	// Public An address on the internet, over TLS and behind the password.
-	Public      *bool                `json:"public,omitempty"`
-	ReplicaZone *DatabaseReplicaZone `json:"replica_zone,omitempty"`
-
-	// Replicas Standbys that take over when the primary fails and serve reads.
-	Replicas *int `json:"replicas,omitempty"`
+	Public *bool `json:"public,omitempty"`
 
 	// RestoreFrom The id of a ready backup of the workspace.
 	RestoreFrom *openapi_types.UUID `json:"restore_from,omitempty"`
@@ -3814,13 +3801,16 @@ type CreditPurchaseTerms struct {
 // Database defines model for Database.
 type Database struct {
 	// ContainerId The container that runs the engine now, for getContainerMetrics.
-	ContainerId  *openapi_types.UUID `json:"container_id,omitempty"`
-	CpuMillis    int                 `json:"cpu_millis"`
-	CreatedAt    time.Time           `json:"created_at"`
-	Engine       DatabaseEngine      `json:"engine"`
-	Id           openapi_types.UUID  `json:"id"`
-	MajorVersion int                 `json:"major_version"`
-	MemoryBytes  int64               `json:"memory_bytes"`
+	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
+	CpuMillis   int                 `json:"cpu_millis"`
+	CreatedAt   time.Time           `json:"created_at"`
+	Engine      DatabaseEngine      `json:"engine"`
+
+	// HighAvailability Whether a standby in another zone takes over on failure and serves reads.
+	HighAvailability bool               `json:"high_availability"`
+	Id               openapi_types.UUID `json:"id"`
+	MajorVersion     int                `json:"major_version"`
+	MemoryBytes      int64              `json:"memory_bytes"`
 
 	// Mode A durable database keeps its data on a volume; a cache keeps none.
 	Mode DatabaseMode `json:"mode"`
@@ -3838,14 +3828,8 @@ type Database struct {
 	// PublicPort Present when public; the port of both public hosts.
 	PublicPort *int `json:"public_port,omitempty"`
 
-	// PublicReadHost Present when public with a replica; the read address from the internet.
+	// PublicReadHost Present when public with high availability; the internet read address.
 	PublicReadHost *string `json:"public_read_host,omitempty"`
-
-	// ReplicaZone Where a replica runs: in the primary's availability zone or in another zone of the same region.
-	ReplicaZone *DatabaseReplicaZone `json:"replica_zone,omitempty"`
-
-	// Replicas How many standbys the database keeps.
-	Replicas *int `json:"replicas,omitempty"`
 
 	// RestoredFrom The backup the database was created from.
 	RestoredFrom *openapi_types.UUID `json:"restored_from,omitempty"`
@@ -3854,7 +3838,7 @@ type Database struct {
 	Size   string         `json:"size"`
 	Status DatabaseStatus `json:"status"`
 
-	// SyncState Present for Postgres with a replica.
+	// SyncState Present for Postgres with high availability.
 	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
 
 	// Volume Absent for a cache.
@@ -3895,18 +3879,18 @@ type DatabaseBackupState string
 
 // DatabaseCredential A user of the database and its password. A workload that lists the credential receives its URLs inside the workspace as secrets of its own; the secrets here hold its URLs on the internet.
 type DatabaseCredential struct {
-	// Access admin: every privilege. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
+	// Access admin: manages the data. In Postgres it acts as the postgres role, which owns the postgres database and creates databases and roles, and is no superuser; in Valkey it runs every command but those that change or read the server's configuration, load code or reach another server. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
 	Access    DatabaseCredentialAccess `json:"access"`
 	CreatedAt time.Time                `json:"created_at"`
 
-	// Default The engine's own user; it is rotated and never deleted.
+	// Default The database's first user; it is rotated and never deleted.
 	Default bool `json:"default"`
 
 	// Message Why a failed credential failed, for people.
 	Message *string                `json:"message,omitempty"`
 	Name    DatabaseCredentialName `json:"name"`
 
-	// ReadUrlSecret The secret of the read URL on the internet; also needs a replica.
+	// ReadUrlSecret The secret of the read URL on the internet; also needs high availability.
 	ReadUrlSecret *string   `json:"read_url_secret,omitempty"`
 	RotatedAt     time.Time `json:"rotated_at"`
 
@@ -3920,7 +3904,7 @@ type DatabaseCredential struct {
 	Username string `json:"username"`
 }
 
-// DatabaseCredentialAccess admin: every privilege. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
+// DatabaseCredentialAccess admin: manages the data. In Postgres it acts as the postgres role, which owns the postgres database and creates databases and roles, and is no superuser; in Valkey it runs every command but those that change or read the server's configuration, load code or reach another server. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
 type DatabaseCredentialAccess string
 
 // DatabaseCredentialName defines model for DatabaseCredentialName.
@@ -3996,12 +3980,6 @@ type DatabaseOptions struct {
 	Available bool                   `json:"available"`
 	Engines   []DatabaseEngineOption `json:"engines"`
 
-	// ReplicaCounts The replica counts a database can have, fewest first.
-	ReplicaCounts *[]int `json:"replica_counts,omitempty"`
-
-	// ReplicaZones Where a replica can run.
-	ReplicaZones *[]DatabaseReplicaZone `json:"replica_zones,omitempty"`
-
 	// Sizes Smallest first.
 	Sizes []DatabaseSize `json:"sizes"`
 
@@ -4022,14 +4000,28 @@ type DatabasePage struct {
 // DatabasePhase creating: the database has not served yet. starting: it served before and its engine is starting again. failed: it will not serve without a change; the status says why.
 type DatabasePhase string
 
-// DatabaseReplicaZone Where a replica runs: in the primary's availability zone or in another zone of the same region.
-type DatabaseReplicaZone string
+// DatabaseRate What a node of a managed database bills while it runs: its size's CPU and memory at these rates, whatever its placement.
+type DatabaseRate struct {
+	// MonthHours The hours in the month a DatabaseSize's monthly prices cover.
+	MonthHours int         `json:"month_hours"`
+	ShapeRates []ShapeRate `json:"shape_rates"`
+
+	// Standby Whether a standby bills at these rates, not a primary.
+	Standby bool `json:"standby"`
+}
 
 // DatabaseSize defines model for DatabaseSize.
 type DatabaseSize struct {
-	CpuMillis   int    `json:"cpu_millis"`
-	MemoryBytes int64  `json:"memory_bytes"`
-	Name        string `json:"name"`
+	// CpuMillis Thousandths of a CPU; a CPU is one vCPU on the hosts databases run on.
+	CpuMillis int `json:"cpu_millis"`
+
+	// HighAvailabilityMonthlyNanos The same with high availability, which adds a standby.
+	HighAvailabilityMonthlyNanos int64 `json:"high_availability_monthly_nanos"`
+	MemoryBytes                  int64 `json:"memory_bytes"`
+
+	// MonthlyNanos For a DatabaseRate month of running, without disk and backups.
+	MonthlyNanos int64  `json:"monthly_nanos"`
+	Name         string `json:"name"`
 }
 
 // DatabaseStatus defines model for DatabaseStatus.
@@ -5427,9 +5419,15 @@ type PricingCatalog struct {
 	ConnectedCloudManagementFeePercent int                 `json:"connected_cloud_management_fee_percent"`
 	CreditPurchase                     CreditPurchaseTerms `json:"credit_purchase"`
 	Currency                           string              `json:"currency"`
-	DiskRate                           *DiskRate           `json:"disk_rate,omitempty"`
-	GpuRates                           []GpuRate           `json:"gpu_rates"`
-	MeteredRatesEffectiveAt            time.Time           `json:"metered_rates_effective_at"`
+
+	// DatabaseRates Empty at an instant before databases had their own rates.
+	DatabaseRates []DatabaseRate `json:"database_rates"`
+
+	// DatabaseSizes Smallest first, on the platform's fleet; empty when database_rates is.
+	DatabaseSizes           []DatabaseSize `json:"database_sizes"`
+	DiskRate                *DiskRate      `json:"disk_rate,omitempty"`
+	GpuRates                []GpuRate      `json:"gpu_rates"`
+	MeteredRatesEffectiveAt time.Time      `json:"metered_rates_effective_at"`
 
 	// NoPaymentMethod The limits of an account without a saved card.
 	NoPaymentMethod NoPaymentMethodTerms `json:"no_payment_method"`
@@ -6133,14 +6131,11 @@ type TtlRequest struct {
 
 // UpdateDatabaseRequest defines model for UpdateDatabaseRequest.
 type UpdateDatabaseRequest struct {
+	// HighAvailability True adds a standby in another availability zone; false removes it.
+	HighAvailability *bool `json:"high_availability,omitempty"`
+
 	// Public Open or close the address on the internet.
 	Public *bool `json:"public,omitempty"`
-
-	// ReplicaZone Where an added replica runs; a replica that exists stays where it is.
-	ReplicaZone *DatabaseReplicaZone `json:"replica_zone,omitempty"`
-
-	// Replicas One adds a standby; zero removes it.
-	Replicas *int `json:"replicas,omitempty"`
 
 	// Size The name of a DatabaseSize.
 	Size *string `json:"size,omitempty"`

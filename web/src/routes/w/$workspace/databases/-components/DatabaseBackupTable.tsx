@@ -43,31 +43,29 @@ export function DatabaseBackupTable({
 
   return (
     <>
-      <div className="overflow-x-auto">
-        <Table className="min-w-[44rem] table-fixed text-xs">
-          <TableHeader>
-            <TableRow>
-              {showDatabase ? <TableHead>Database</TableHead> : null}
-              <TableHead>Taken</TableHead>
-              <TableHead className="w-24">Status</TableHead>
-              <TableHead className="w-24 text-right">Size</TableHead>
-              <TableHead className="w-32">Expires</TableHead>
-              <TableHead className="w-40" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {backups.map((backup) => (
-              <BackupRow
-                key={backup.id}
-                workspace={workspace}
-                backup={backup}
-                showDatabase={showDatabase}
-                onRestore={() => setRestoring(backup)}
-              />
-            ))}
-          </TableBody>
-        </Table>
-      </div>
+      <Table className="table-fixed text-xs">
+        <TableHeader>
+          <TableRow>
+            {showDatabase ? <TableHead>Database</TableHead> : null}
+            <TableHead>Taken</TableHead>
+            <TableHead className="w-24">Status</TableHead>
+            <TableHead className="w-24 text-right">Size</TableHead>
+            <TableHead className="w-32">Expires</TableHead>
+            <TableHead className="w-40" />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {backups.map((backup) => (
+            <BackupRow
+              key={backup.id}
+              workspace={workspace}
+              backup={backup}
+              showDatabase={showDatabase}
+              onRestore={() => setRestoring(backup)}
+            />
+          ))}
+        </TableBody>
+      </Table>
       {restoring ? (
         <CreateDatabaseDialog
           workspace={workspace}

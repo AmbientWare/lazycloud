@@ -56,9 +56,10 @@ Placement choices multiply the base compute rate:
 | Both | 4.5× | 1.5× |
 
 Pinning placement needs a plan that allows it. Storage and transfer rates never
-change with placement. A [database](/concepts/databases) bills like an always-on
-pod of its CPU and memory, plus its disk and backup storage at the storage
-rates, and its replica bills as a second pod and disk. Volume storage includes
+change with placement. A [database](/concepts/databases) bills the CPU and memory
+of its size at the base compute rate with no placement multiplier, plus its
+disk and backup storage at the storage rates. Its high-availability standby
+bills at half the base compute rate, plus its own disk. Volume storage includes
 artifacts and prorates over a 30-day month.
 
 On a connected AWS account, AWS bills the machines and LazyCloud charges a

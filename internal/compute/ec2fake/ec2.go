@@ -71,6 +71,7 @@ func New(e *Emulator) *EC2 {
 		"CreateVolume":                 f.createVolume,
 		"DescribeVolumes":              f.describeVolumes,
 		"AttachVolume":                 f.attachVolume,
+		"DetachVolume":                 f.detachVolume,
 		"DeleteVolume":                 f.deleteVolume,
 		"ModifyVolume":                 f.modifyVolume,
 		"CreateSnapshot":               f.createSnapshot,

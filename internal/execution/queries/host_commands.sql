@@ -3,14 +3,17 @@ select c.id, c.workspace_id, w.name as workspace_name, c.slots, c.cpu_millis, c.
        r.spec, release_mounters(r.spec) as mounters, r.source_sha256, c.purpose, c.command, c.block_network, c.allow_list,
        r.workload_id, wl.kind as workload_kind, c.traceparent, c.assigned_at,
        (d.id is not null)::bool as database, coalesce(d.engine, '')::text as database_engine,
-       coalesce(d.major_version, 0)::integer as database_major_version,
-       (d.block_volume_id is not null)::bool as database_volume, h.memory_bytes as host_memory_bytes
+       coalesce(d.major_version, 0)::integer as database_major_version, coalesce(root.engine_uid, 0)::integer as database_engine_uid,
+       (d.block_volume_id is not null)::bool as database_volume, coalesce(h.instance_type, '')::text as host_instance_type,
+       coalesce(v.iops, 0)::bigint as volume_iops, coalesce(v.throughput, 0)::bigint as volume_throughput
 from containers c
 join hosts h on h.id = c.host_id
 join releases r on r.id = c.release_id
 join workloads wl on wl.id = r.workload_id
 join workspaces w on w.id = c.workspace_id
 left join databases d on d.workload_id = r.workload_id
+left join databases root on root.id = coalesce(d.replica_of, d.id)
+left join block_volumes v on v.id = d.block_volume_id
 where c.host_id = @host_id and c.state = 'starting'
 order by c.id;
 
@@ -51,7 +54,7 @@ where id = @id and host_id = @host_id and state <> 'stopped' and workload_id is 
 -- name: VolumePeers :many
 select h.peer_address
 from containers c
-join hosts h on h.id = c.host_id and h.state = 'online' and h.peer_address <> '' and h.database_id is null
+join hosts h on h.id = c.host_id and h.state = 'online' and h.peer_address <> '' and not h.database_pool
   and h.region = (select me.region from hosts me where me.id = @host_id)
 where c.workspace_id = @workspace_id and c.state <> 'stopped' and c.host_id <> @host_id
 group by h.id

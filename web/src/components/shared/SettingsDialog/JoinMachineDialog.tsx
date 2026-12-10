@@ -149,7 +149,7 @@ function GenerateCommandStep({
       <div className="mt-4 border border-border bg-muted/20 p-3 text-xs">
         <p className="font-medium">Host requirements</p>
         <ul className="mt-2 list-disc space-y-1.5 pl-4 text-muted-foreground">
-          <li>Linux amd64 or arm64 with systemd and root or sudo access</li>
+          <li>Linux amd64 with systemd and root or sudo access</li>
           <li>A rootful Docker daemon</li>
           <li>Outbound DNS and TCP port 443 for HTTPS and authenticated TLS connections</li>
         </ul>

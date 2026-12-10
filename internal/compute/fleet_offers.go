@@ -56,6 +56,7 @@ type OfferInputs struct {
 	Now                    time.Time
 	Catalog                []CatalogType
 	Networks               map[string]Network
+	Images                 *NodeImages
 	Spot                   []SpotQuote
 	Cooldowns              []OfferCooldown
 	Rates                  []billing.ComputeRate
@@ -244,6 +245,9 @@ func RankOffers(p Policy, need Requirement, reserve bool, in OfferInputs) []Flee
 			}
 			for _, t := range in.Catalog {
 				onDemand, sold := t.OnDemandMicros(region)
+				if _, imaged := in.Images.of(region, t); !imaged {
+					continue
+				}
 				if zones, known := in.ZoneTypes[region]; known && !slices.Contains(zones[subnet.ZoneID], t.Name) {
 					continue
 				}

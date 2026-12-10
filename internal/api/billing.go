@@ -15,7 +15,8 @@ import (
 )
 
 func (s *server) GetPricing(_ context.Context, req GetPricingRequestObject) (GetPricingResponseObject, error) {
-	catalog, err := s.owners.Billing.Catalog(pick.Or(req.Params.At, time.Now()))
+	at := pick.Or(req.Params.At, time.Now())
+	catalog, err := s.owners.Billing.Catalog(at)
 	if err != nil {
 		return nil, err
 	}

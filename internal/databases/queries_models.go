@@ -52,8 +52,7 @@ type DatabaseFact struct {
 	VolumeFailureCode    string
 	VolumeFailureMessage string
 	ReplicaOf            *uuid.UUID
-	Replicas             int32
-	ReplicaZone          string
+	HighAvailability     bool
 	PrimaryID            *uuid.UUID
 	SyncState            *string
 	ClusterEpoch         int64

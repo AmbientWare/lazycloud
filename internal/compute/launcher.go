@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -38,12 +37,13 @@ const (
 	rootVolumeGiB     = 100
 	cpuImage          = "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 	gpuImage          = "resolve:ssm:/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-amazon-linux-2023/latest/ami-id"
+	cpuArm64Image     = "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
 )
 
 const (
-	tagFleet    = "lazycloud:fleet"
-	tagHost     = "lazycloud:host-id"
-	tagDatabase = "lazycloud:database"
+	tagFleet        = "lazycloud:fleet"
+	tagHost         = "lazycloud:host-id"
+	tagDatabasePool = "lazycloud:database-pool"
 )
 
 // Launch starts instances for requested hosts. Each launch is claimed as
@@ -193,8 +193,8 @@ func (c *Compute) poolInputs(ctx context.Context, h ClaimHostActionsRow) (*Offer
 			hosts = append(hosts, fleetHostOf(row, r.now))
 		}
 	}
-	in := r.inputs(c.fleet.StorageRegion, acct, hosts)
-	in.QuotaUsed = QuotaUse(hosts, in.Catalog)
+	in := r.inputs(c.fleet, acct, hosts)
+	in.QuotaUsed = QuotaUse(hosts, FleetCatalog())
 	return &in, nil
 }
 
@@ -223,17 +223,12 @@ func (c *Compute) nextPool(ctx context.Context, h ClaimHostActionsRow, in *Offer
 		class, _ := QuotaClassOf(t.Name)
 		in.QuotaUsed[QuotaKey{Region: h.Region, Class: class, Market: market}] -= t.VCPUs()
 	}
-	next, ok := fallbackPool(DefaultPolicy(), h, waiters, *in, c.imaged)
+	next, ok := fallbackPool(DefaultPolicy(), h, waiters, *in)
 	return next, ok, nil
 }
 
-func (c *Compute) imaged(region string, gpu bool) bool {
-	_, ok := c.nodeImage(region, gpu)
-	return ok
-}
-
-func fallbackPool(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in OfferInputs, imaged func(region string, gpu bool) bool) (FleetOffer, bool) {
-	offers := walkPools(p, h, waiters, in, imaged)
+func fallbackPool(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in OfferInputs) (FleetOffer, bool) {
+	offers := walkPools(p, h, waiters, in)
 	if len(offers) == 0 {
 		return FleetOffer{}, false
 	}
@@ -244,9 +239,12 @@ func fallbackPool(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in 
 	return slices.MinFunc(offers, func(a, b FleetOffer) int { return cmp.Compare(cost(a), cost(b)) }), true
 }
 
-func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in OfferInputs, imaged func(region string, gpu bool) bool) []FleetOffer {
+func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in OfferInputs) []FleetOffer {
 	market := Market(*h.Market)
-	need := Requirement{CPUMillis: h.CpuMillis, MemoryBytes: h.MemoryBytes, GPUCount: int(h.GpuCount), Preemptible: market == MarketSpot}
+	need := Requirement{
+		CPUMillis: h.CpuMillis, MemoryBytes: h.MemoryBytes, GPUCount: int(h.GpuCount), Preemptible: market == MarketSpot, Database: h.DatabasePool,
+	}
+	in.Catalog = Catalog(h.DatabasePool)
 	if h.HoldsCpuMillis != nil && h.HoldsMemoryBytes != nil {
 		need.CPUMillis, need.MemoryBytes = *h.HoldsCpuMillis, *h.HoldsMemoryBytes
 	}
@@ -266,22 +264,22 @@ func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in Off
 		need.Read = cmp.Or(need.Read, VolumeReadOf(w.ReadRegion, w.ReadBytes))
 	}
 	hibernate, reserve := h.ReserveMode != nil && ReserveMode(*h.ReserveMode) == ReserveHibernate, h.ReserveMode != nil
-	bound := h.DatabaseID != nil
+	pooled := h.DatabasePool
 	samePool := func(o FleetOffer) bool {
-		return o.Market == market && o.Type.GPU == h.GpuType && o.Hibernate == hibernate && (!bound || o.Type.Name == h.InstanceType)
+		return o.Market == market && o.Type.GPU == h.GpuType && o.Hibernate == hibernate && (!pooled || o.Type.Name == h.InstanceType)
 	}
 	smallestEvenCooling := fewestVCPUsOf(RankOffers(p, need, reserve, withoutCooldowns(in)), samePool)
 	reserveStepsUp := func(o FleetOffer) bool { return reserve && o.Type.VCPUs() > smallestEvenCooling }
 	walkable := func(in OfferInputs) []FleetOffer {
 		return slices.DeleteFunc(RankOffers(p, need, reserve, in), func(o FleetOffer) bool {
-			return !samePool(o) || !imaged(o.Region, o.Type.GPUCount > 0) || reserveStepsUp(o) ||
+			return !samePool(o) || reserveStepsUp(o) ||
 				slices.ContainsFunc(waiters, func(w HostWaitersRow) bool {
 					at := databasePlace{region: w.DatabaseRegion, zone: w.Zone, avoidZone: w.AvoidZone}
 					return (w.Region != "" && ProductRegion(o.Region) != w.Region) || !at.admits(o.Region, o.Zone, o.ZoneID)
 				})
 		})
 	}
-	in.WaiveMargin, in.OwnerPays = h.MarginWaived, in.OwnerPays || bound
+	in.WaiveMargin, in.OwnerPays = h.MarginWaived, in.OwnerPays || pooled
 	offers, refs := walkable(in), sizeRefs(p, need, reserve, in)
 	soon := offers
 	if refs != nil {
@@ -351,7 +349,11 @@ func (c *Compute) launchHost(ctx context.Context, logger *slog.Logger, h ClaimHo
 	if !ok {
 		return false, nil, c.failLaunch(ctx, h, FailureUnknown, fmt.Sprintf("no subnet in %s %s", h.Region, h.AvailabilityZone), nil)
 	}
-	image, ok := c.nodeImage(h.Region, h.GpuCount > 0)
+	t, sold := CatalogTypeNamed(h.InstanceType)
+	if !sold {
+		return false, nil, c.failLaunch(ctx, h, FailureUnknown, "the fleet does not sell "+h.InstanceType, nil)
+	}
+	image, ok := c.fleet.Images.of(h.Region, t)
 	if !ok {
 		return false, nil, c.failLaunch(ctx, h, FailureUnknown, "no node image for "+h.Region, nil)
 	}
@@ -367,8 +369,8 @@ func (c *Compute) launchHost(ctx context.Context, logger *slog.Logger, h ClaimHo
 		{Key: aws.String(tagHost), Value: aws.String(h.ID.String())},
 		{Key: aws.String("Name"), Value: aws.String(h.Name)},
 	}
-	if h.DatabaseID != nil {
-		tags = append(tags, ec2types.Tag{Key: aws.String(tagDatabase), Value: aws.String(h.DatabaseID.String())})
+	if h.DatabasePool {
+		tags = append(tags, ec2types.Tag{Key: aws.String(tagDatabasePool), Value: aws.String("true")})
 	}
 	input := &ec2.RunInstancesInput{
 		ClientToken:  aws.String(launchToken(h, image)),
@@ -377,7 +379,7 @@ func (c *Compute) launchHost(ctx context.Context, logger *slog.Logger, h ClaimHo
 		MinCount:     aws.Int32(1),
 		MaxCount:     aws.Int32(1),
 		SubnetId:     aws.String(subnet.ID),
-		UserData:     aws.String(base64.StdEncoding.EncodeToString([]byte(c.bootstrap(h.ID, release, h.DatabaseID != nil)))),
+		UserData:     aws.String(base64.StdEncoding.EncodeToString([]byte(c.bootstrap(h.ID, release, t.Architecture, h.DatabasePool)))),
 		MetadataOptions: &ec2types.InstanceMetadataOptionsRequest{
 			HttpTokens: ec2types.HttpTokensStateRequired, HttpPutResponseHopLimit: aws.Int32(1),
 			HttpEndpoint: ec2types.InstanceMetadataEndpointStateEnabled,
@@ -527,9 +529,9 @@ func launchOptionsFor(h ClaimHostActionsRow) launchOptions {
 	return opts
 }
 
-// dataVolumeDevice is the data volume's device name; the node image mounts
+// DataVolumeDevice is the data volume's device name; the node image mounts
 // the volume Amazon Linux links there at the disk engine's directory.
-const dataVolumeDevice = "/dev/sdf"
+const DataVolumeDevice = "/dev/sdf"
 
 func blockDevices(opts launchOptions) []ec2types.BlockDeviceMapping {
 	devices := []ec2types.BlockDeviceMapping{{
@@ -542,7 +544,7 @@ func blockDevices(opts launchOptions) []ec2types.BlockDeviceMapping {
 	}}
 	if opts.dataGiB > 0 {
 		devices = append(devices, ec2types.BlockDeviceMapping{
-			DeviceName: aws.String(dataVolumeDevice),
+			DeviceName: aws.String(DataVolumeDevice),
 			Ebs: &ec2types.EbsBlockDevice{
 				VolumeSize: aws.Int32(opts.dataGiB), VolumeType: ec2types.VolumeTypeGp3,
 				Encrypted: aws.Bool(true), DeleteOnTermination: aws.Bool(true),
@@ -562,17 +564,22 @@ func persistentRequest(opts launchOptions, instance ec2types.Instance) *string {
 	return pick.NilIfZero(aws.ToString(instance.SpotInstanceRequestId))
 }
 
-func (c *Compute) nodeImage(region string, gpu bool) (string, bool) {
-	images := c.fleet.Images
+func (images *NodeImages) of(region string, t CatalogType) (string, bool) {
 	if images == nil {
-		if gpu {
+		switch {
+		case t.GPUCount > 0:
 			return gpuImage, true
+		case t.Architecture == "arm64":
+			return cpuArm64Image, true
 		}
 		return cpuImage, true
 	}
 	byRegion := images.CPU
-	if gpu {
+	switch {
+	case t.GPUCount > 0:
 		byRegion = images.GPU
+	case t.Architecture == "arm64":
+		byRegion = images.CPUArm64
 	}
 	image, ok := byRegion[region]
 	return image, ok && image != ""
@@ -660,25 +667,22 @@ func (c *Compute) launchTarget(ctx context.Context, h ClaimHostActionsRow) (laun
 	return launchTarget{account: acct, network: network}, nil
 }
 
-const databaseHostDropIn = "/etc/systemd/system/lazycloud-agent.service.d/database-host.conf"
-
-func (c *Compute) bootstrap(host uuid.UUID, release AgentRelease, databaseHost bool) string {
+func (c *Compute) bootstrap(host uuid.UUID, release AgentRelease, architecture string, databaseHost bool) string {
 	args := append(c.installArgs(release.Version), "--cloud-host-id", hostproto.ShellQuote(host.String()), "--background")
-	if digest, ok := release.SHA256["amd64"]; ok {
+	if digest, ok := release.SHA256[architecture]; ok {
 		args = append(args, "--agent-sha256", hostproto.ShellQuote(digest))
+	}
+	if databaseHost {
+		args = append(args, "--database-host")
 	}
 	lines := []string{
 		"#!/bin/sh",
 		"set -eu",
 		"exec >>/var/log/lazycloud-bootstrap.log 2>&1",
-		"command -v docker >/dev/null 2>&1 || dnf install -y docker",
+		"if ! command -v docker >/dev/null 2>&1; then",
+		strings.TrimSpace(dockerInstall),
+		"fi",
 		"systemctl enable --now docker",
-	}
-	if databaseHost {
-		lines = append(lines,
-			"mkdir -p "+path.Dir(databaseHostDropIn),
-			`printf '[Service]\nEnvironment=LAZYCLOUD_DATABASE_HOST=1\n' >`+databaseHostDropIn,
-		)
 	}
 	return strings.Join(append(lines,
 		"curl -fsSL --retry 10 --retry-connrefused "+hostproto.ShellQuote(c.config.InstallURL+"/install/agent")+" | sh -s -- "+strings.Join(args, " "),

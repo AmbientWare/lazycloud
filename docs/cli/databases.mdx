@@ -14,21 +14,22 @@ in Python, so these commands suit one-off work, inspection, and backups.
 ```bash
 uv run lazycloud database list
 uv run lazycloud database options
-uv run lazycloud database create NAME --engine postgres|valkey [--size SIZE] [--disk SIZE] [--cache] [--replicas 0|1] [--replica-zone same|different] [--public] [--wait]
+uv run lazycloud database create NAME --engine postgres|valkey [--size SIZE] [--disk SIZE] [--cache] [--high-availability] [--public] [--wait]
 uv run lazycloud database get NAME
 uv run lazycloud database url NAME [--credential CREDENTIAL] [--read]
 uv run lazycloud database start NAME [--wait]
 uv run lazycloud database stop NAME
 uv run lazycloud database resize NAME SIZE
 uv run lazycloud database grow NAME DISK
-uv run lazycloud database update NAME [--replicas 0|1] [--replica-zone same|different] [--public|--no-public]
+uv run lazycloud database update NAME [--high-availability|--no-high-availability] [--public|--no-public]
 uv run lazycloud database logs NAME [-n LINES] [-f] [--show-timestamp] [--max-events N]
 uv run lazycloud database delete NAME [-y] [--no-final-backup]
 ```
 
-`options` prints the sizes, the engine versions and ports, the disk range and
-default, and the replica counts and zones. It also says whether the workspace
-can have a database, and `create` stops with that reason when it can't.
+`options` prints the sizes and what each costs a month, the engine versions
+and ports, the disk range and default, and how to turn on high availability.
+It also says whether the workspace can have a database, and `create` stops
+with that reason when it can't.
 
 `create` returns while the database starts, and `get` shows its status and
 its credentials. With `--wait`, `create` and `start`
@@ -42,20 +43,18 @@ uv run lazycloud database get shop
 uv run lazycloud database grow shop 100Gi
 ```
 
-`--replicas 1` adds a [standby](/concepts/databases#replicas-and-failover)
-that takes over when the primary fails and serves reads. `--replica-zone`
-says whether it runs in the primary's availability zone, which is the default,
-or a different one. `--public` gives the database a
+`--high-availability` adds a [standby](/concepts/databases#high-availability)
+in another availability zone that takes over when the primary fails and serves
+reads. `--public` gives the database a
 [public address](/concepts/databases#public-address) on the internet, behind
 TLS and its password.
 
-`update` changes those on a database that exists. `--replicas 1` adds a
-standby and `--replicas 0` removes it with its disk. `--replica-zone` applies
-when a standby is added, and one that exists stays where it is. `--public`
+`update` changes those on a database that exists. `--high-availability` adds
+the standby and `--no-high-availability` removes it with its disk. `--public`
 opens the public address and `--no-public` closes it.
 
 ```bash
-uv run lazycloud database update shop --replicas 1 --replica-zone different
+uv run lazycloud database update shop --high-availability
 uv run lazycloud database update shop --public
 uv run lazycloud database get shop
 ```
@@ -73,7 +72,7 @@ its URL as a secret and reach it inside the platform.
 `logs` prints the last 250 lines the engine wrote, `-n` changes the count, and
 `-f` follows new ones. `--max-events` stops a follow after that many.
 
-`resize` restarts the engine on a machine of the new size. `grow` enlarges the
+`resize` restarts the engine at the new size. `grow` enlarges the
 disk while the database runs. `stop` keeps the disk and the backups, and
 `start` runs the database again.
 
@@ -107,14 +106,14 @@ uv run lazycloud database credential rotate shop reports
 ```bash
 uv run lazycloud database backup list [NAME]
 uv run lazycloud database backup create NAME
-uv run lazycloud database backup restore BACKUP_ID NEW_NAME [--size SIZE] [--disk SIZE] [--replicas 0|1] [--replica-zone same|different] [--public]
+uv run lazycloud database backup restore BACKUP_ID NEW_NAME [--size SIZE] [--disk SIZE] [--high-availability] [--public]
 uv run lazycloud database backup delete BACKUP_ID [-y]
 ```
 
 `backup list` without a name includes the backups of deleted databases.
 `backup restore` creates a new database from a backup whose state is `ready`.
-Its disk is at least as large as the backup's data, and it takes the replica
-and public flags `create` does.
+Its disk is at least as large as the backup's data, and it takes the
+`--high-availability` and `--public` flags `create` does.
 
 ```bash
 uv run lazycloud database backup create shop

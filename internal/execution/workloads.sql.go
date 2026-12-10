@@ -755,6 +755,11 @@ select a.workspace_id,
        coalesce(nullif((r.spec ->> 'keep_warm_seconds')::int, -1), 600)::int as keep_warm_seconds,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        (database_of(w.id) is not null)::bool as database,
+       exists (
+           select 1 from databases node
+           join databases root on root.id = coalesce(node.replica_of, node.id)
+           where node.workload_id = w.id and node.deleted_at is null and root.primary_id <> node.id
+       )::bool as database_standby,
        (select count(*) from containers wc
         where wc.workload_id = w.id and wc.state <> 'stopped' and wc.purpose = 'serve')::int as workload_live,
        coalesce((r.spec -> 'autoscaler' ->> 'max_containers')::int, 1)::int as max_containers,
@@ -811,6 +816,7 @@ type PodReleasesRow struct {
 	KeepWarmSeconds int32
 	HasDisks        bool
 	Database        bool
+	DatabaseStandby bool
 	WorkloadLive    int32
 	MaxContainers   int32
 	ReleaseShape    ReleaseShape
@@ -845,6 +851,7 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 			&i.KeepWarmSeconds,
 			&i.HasDisks,
 			&i.Database,
+			&i.DatabaseStandby,
 			&i.WorkloadLive,
 			&i.MaxContainers,
 			&i.ReleaseShape.ID,
@@ -1085,6 +1092,21 @@ type SetPodReplicasParams struct {
 
 func (q *Queries) SetPodReplicas(ctx context.Context, arg SetPodReplicasParams) error {
 	_, err := q.db.Exec(ctx, setPodReplicas, arg.WorkloadID, arg.Replicas)
+	return err
+}
+
+const setServeContainersRateClass = `-- name: SetServeContainersRateClass :exec
+update containers set rate_class = $1
+where workload_id = $2 and state <> 'stopped' and purpose = 'serve' and rate_class <> $1
+`
+
+type SetServeContainersRateClassParams struct {
+	RateClass  string
+	WorkloadID *uuid.UUID
+}
+
+func (q *Queries) SetServeContainersRateClass(ctx context.Context, arg SetServeContainersRateClassParams) error {
+	_, err := q.db.Exec(ctx, setServeContainersRateClass, arg.RateClass, arg.WorkloadID)
 	return err
 }
 

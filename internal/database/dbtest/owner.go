@@ -169,8 +169,9 @@ values ($1, nullif($2, ''), nullif($3, ''), nullif($4, ''), $5, $5, 3000, 125, $
 	rows.ID = One[uuid.UUID](t, pool, `
 with made as (
     insert into databases (id, workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of,
-                           primary_id, sync_state)
+                           engine_uid, primary_id, sync_state)
     select fresh.id, $1, $2, $3, $4, $5, $7, $6, $8::uuid,
+           case when $8::uuid is null then free_engine_uid() end,
            case when $8::uuid is null then fresh.id end,
            case when $8::uuid is null and $5 = 'postgres' then 'solo' end
     from (select uuidv7() as id) fresh

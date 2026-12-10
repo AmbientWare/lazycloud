@@ -35,7 +35,7 @@ returning h.id, h.action_token, h.name, h.kind, h.connection_id, h.phase, h.regi
           h.instance_type, h.market, h.gpu_type, h.gpu_count, h.cpu_millis, h.memory_bytes, h.launch_attempts, h.launch_pools,
           h.reserve_mode, h.replaces, h.holds_cpu_millis, h.holds_memory_bytes, h.holds_disks, h.instance_id, h.spot_request_id,
           h.hibernation_configured, h.stop_requested_at, h.force_stop_at, h.hibernate_refused_at, h.stopped_at, h.margin_waived,
-          h.database_id;
+          h.database_pool;
 
 -- name: ReleaseHostActions :exec
 update hosts h

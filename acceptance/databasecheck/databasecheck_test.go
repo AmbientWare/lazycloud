@@ -1,14 +1,6 @@
 //go:build cloudaccount
 
-// Package databasecheck checks managed databases on a running platform
-// whose fleet is real EC2: a database reaches ready on its own host and
-// another workload of the workspace reaches it by name, a stop is clean,
-// data outlives its host, and a backup restores into a new database. It
-// drives the public API only, and ends a database's instance through EC2
-// as a failed machine would. It creates paid hosts, volumes and
-// snapshots and deletes what it made; run it only with the owner's approval.
-//
-// It needs a platform whose presigned upload URLs and TCP edge this machine
+// Package databasecheck needs a platform whose presigned upload URLs and TCP edge this machine
 // reaches, and:
 //
 //	LAZYCLOUD_TEST_ENDPOINT, LAZYCLOUD_TEST_TOKEN, LAZYCLOUD_TEST_WORKSPACE
@@ -141,10 +133,24 @@ func (c *check) must(method, path string, body, out any) {
 	}
 }
 
+func (c *check) sizes() []string {
+	c.t.Helper()
+	var options apitypes.DatabaseOptions
+	c.must(http.MethodGet, "/databases/options", nil, &options)
+	if len(options.Sizes) < 2 {
+		c.t.Fatalf("the platform sells the sizes %+v; a resize needs two", options.Sizes)
+	}
+	names := make([]string, len(options.Sizes))
+	for n, size := range options.Sizes {
+		names[n] = size.Name
+	}
+	return names
+}
+
 func (c *check) create(request apitypes.CreateDatabaseRequest) apitypes.Database {
 	c.t.Helper()
 	request.Name = request.Name + "-" + c.run
-	request.Size = "small"
+	request.Size = c.sizes()[0]
 	var db apitypes.Database
 	c.must(http.MethodPost, "/databases", request, &db)
 	c.t.Cleanup(func() {
@@ -334,9 +340,25 @@ func (c *check) engineOutput(db apitypes.Database) string {
 
 func (c *check) instance(db apitypes.Database) (ec2types.Instance, bool) {
 	c.t.Helper()
-	out, err := c.ec2.DescribeInstances(c.t.Context(), &ec2.DescribeInstancesInput{Filters: []ec2types.Filter{
+	volumes, err := c.ec2.DescribeVolumes(c.t.Context(), &ec2.DescribeVolumesInput{Filters: []ec2types.Filter{
 		{Name: aws.String("tag:lazycloud:fleet"), Values: []string{c.fleet}},
 		{Name: aws.String("tag:lazycloud:database"), Values: []string{db.Id.String()}},
+	}})
+	if err != nil {
+		c.t.Fatalf("describe the volume of %s: %v", db.Name, err)
+	}
+	var ids []string
+	for _, v := range volumes.Volumes {
+		for _, a := range v.Attachments {
+			if a.State == ec2types.VolumeAttachmentStateAttached || a.State == ec2types.VolumeAttachmentStateAttaching {
+				ids = append(ids, aws.ToString(a.InstanceId))
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return ec2types.Instance{}, false
+	}
+	out, err := c.ec2.DescribeInstances(c.t.Context(), &ec2.DescribeInstancesInput{InstanceIds: ids, Filters: []ec2types.Filter{
 		{Name: aws.String("instance-state-name"), Values: []string{"pending", "running"}},
 	}})
 	if err != nil {
@@ -432,16 +454,7 @@ func (c *check) terminate(instance ec2types.Instance) time.Time {
 		c.t.Fatalf("terminate %s: %v", id, err)
 	}
 	testkit.EventuallyWithin(c.t, hostWait, "EC2 reports "+id+" terminated", func() bool {
-		out, err := c.ec2.DescribeInstances(c.t.Context(), &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
-		if err != nil {
-			c.t.Fatalf("describe %s: %v", id, err)
-		}
-		for _, r := range out.Reservations {
-			for _, i := range r.Instances {
-				return i.State != nil && i.State.Name == ec2types.InstanceStateNameTerminated
-			}
-		}
-		return false
+		return c.instanceState(id) == ec2types.InstanceStateNameTerminated
 	})
 	return at
 }
@@ -570,7 +583,7 @@ func TestADatabaseOutlivesItsHost(t *testing.T) {
 	c.mustCall(app, functions[0], db, "kept")
 	lost, found := c.instance(db)
 	if !found {
-		t.Fatalf("no running instance of fleet %s is tagged for database %s", c.fleet, db.Id)
+		t.Fatalf("no running instance of fleet %s holds the volume of database %s", c.fleet, db.Id)
 	}
 	ended := time.Now()
 	if _, err := c.ec2.TerminateInstances(t.Context(), &ec2.TerminateInstancesInput{InstanceIds: []string{aws.ToString(lost.InstanceId)}}); err != nil {
@@ -595,10 +608,95 @@ func TestADatabaseOutlivesItsHost(t *testing.T) {
 	}
 }
 
-func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndAResize(t *testing.T) {
+func (c *check) volume(db apitypes.Database) ec2types.Volume {
+	c.t.Helper()
+	out, err := c.ec2.DescribeVolumes(c.t.Context(), &ec2.DescribeVolumesInput{Filters: []ec2types.Filter{
+		{Name: aws.String("tag:lazycloud:fleet"), Values: []string{c.fleet}},
+		{Name: aws.String("tag:lazycloud:database"), Values: []string{db.Id.String()}},
+	}})
+	if err != nil {
+		c.t.Fatalf("describe the volume of %s: %v", db.Name, err)
+	}
+	if len(out.Volumes) != 1 {
+		c.t.Fatalf("EC2 holds %d volumes tagged for %s, want one", len(out.Volumes), db.Name)
+	}
+	return out.Volumes[0]
+}
+
+func (c *check) instanceState(id string) ec2types.InstanceStateName {
+	c.t.Helper()
+	out, err := c.ec2.DescribeInstances(c.t.Context(), &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
+	if err != nil {
+		c.t.Fatalf("describe %s: %v", id, err)
+	}
+	for _, r := range out.Reservations {
+		for _, i := range r.Instances {
+			if i.State != nil {
+				return i.State.Name
+			}
+		}
+	}
+	return ""
+}
+
+func TestADatabaseWithoutAStandbyResizedOntoAnotherHostMovesItsVolumeWhileTheOldHostRuns(t *testing.T) {
 	t.Parallel()
 	c := newCheck(t)
-	db := c.synced(c.create(apitypes.CreateDatabaseRequest{Name: "pair", Engine: new(apitypes.Postgres), Replicas: new(1), Public: new(true)}).Id)
+	db := c.create(apitypes.CreateDatabaseRequest{Name: "move", Engine: new(apitypes.Postgres)})
+	app, functions := c.deploy("postgres", db)
+	c.mustCall(app, functions[0], db, "kept")
+	old, found := c.instance(db)
+	if !found {
+		t.Fatalf("no running instance of fleet %s holds the volume of database %s", c.fleet, db.Id)
+	}
+	oldID := aws.ToString(old.InstanceId)
+	sizes := c.sizes()
+	larger := sizes[len(sizes)-1]
+	moving := time.Now()
+	c.must(http.MethodPatch, "/databases/"+db.Id.String(), apitypes.UpdateDatabaseRequest{Size: &larger}, nil)
+
+	var detached time.Duration
+	testkit.EventuallyWithin(t, hostWait, "the volume leaves instance "+oldID, func() bool {
+		v := c.volume(db)
+		if slices.ContainsFunc(v.Attachments, func(a ec2types.VolumeAttachment) bool { return aws.ToString(a.InstanceId) == oldID }) {
+			return false
+		}
+		switch state := c.instanceState(oldID); state {
+		case ec2types.InstanceStateNamePending, ec2types.InstanceStateNameRunning, ec2types.InstanceStateNameStopping, ec2types.InstanceStateNameStopped:
+		default:
+			t.Fatalf("the volume left instance %s only once it was %s; want it detached while the instance still ran", oldID, state)
+		}
+		detached = time.Since(moving)
+		return true
+	})
+	var got answer
+	testkit.EventuallyWithin(t, hostWait, "the resized database answers from a new host", func() bool {
+		c.must(http.MethodGet, "/databases/"+db.Id.String(), nil, &db)
+		now, found := c.instance(db)
+		if db.Size != larger || db.Status.Phase != apitypes.DatabasePhaseReady || !found || aws.ToString(now.InstanceId) == oldID {
+			return false
+		}
+		var ok bool
+		got, ok = c.call(app, functions[0], db, "")
+		return ok
+	})
+	t.Logf("the volume left the running host %s after the resize and the database answered after %s",
+		detached.Round(time.Second), time.Since(moving).Round(time.Second))
+	if !slices.Equal(got.Notes, []string{"kept"}) {
+		t.Fatalf("on its new host the database holds %v; want the note written on the old one", got.Notes)
+	}
+	if out := c.engineOutput(db); !strings.Contains(out, cleanShutdown) || strings.Contains(out, crashRecovery) {
+		t.Fatalf("the engine did not shut down cleanly before its volume moved, or recovered from a crash after:\n%s", out)
+	}
+}
+
+func TestADatabaseWithHighAvailabilityKeepsConfirmedWritesThroughLosingEitherNodeAndAResize(t *testing.T) {
+	t.Parallel()
+	c := newCheck(t)
+	db := c.synced(c.create(apitypes.CreateDatabaseRequest{Name: "pair", Engine: new(apitypes.Postgres), HighAvailability: new(true), Public: new(true)}).Id)
+	if nodes := *db.Nodes; nodes[0].Zone == nil || nodes[1].Zone == nil || *nodes[0].Zone == *nodes[1].Zone {
+		t.Fatalf("the database's nodes are in zones %v and %v, want two different zones", nodes[0].Zone, nodes[1].Zone)
+	}
 	names := databases.SecretsOf(db.Name, databases.DefaultCredential)
 	url, readURL := names.URL, names.ReadURL
 	var owner apitypes.DatabaseCredential
@@ -624,7 +722,7 @@ func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndARes
 		}
 		instance, found := c.instance(db)
 		if !found {
-			t.Fatalf("no running instance of fleet %s is tagged for database %s", c.fleet, db.Id)
+			t.Fatalf("no running instance of fleet %s holds the volume of database %s", c.fleet, db.Id)
 		}
 		killed := c.terminate(instance)
 		mark := c.read("the database answers without its "+role+"'s instance", app, writes, anyStored).highest()
@@ -653,8 +751,9 @@ func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndARes
 	writer := c.submit(app, "writer", writes)
 	c.read("a write made before the resize is stored", app, writes, func(s stored) bool { return s.highest() > 0 })
 	primary := db.WorkloadId
-	c.must(http.MethodPatch, "/databases/"+db.Id.String(), apitypes.UpdateDatabaseRequest{Size: new("medium")}, nil)
-	db = c.syncedAnd(db.Id, " at its new size, its nodes' roles exchanged", func(d apitypes.Database) bool { return d.Size == "medium" && d.WorkloadId != primary })
+	larger := c.sizes()[1]
+	c.must(http.MethodPatch, "/databases/"+db.Id.String(), apitypes.UpdateDatabaseRequest{Size: &larger}, nil)
+	db = c.syncedAnd(db.Id, " at its new size, its nodes' roles exchanged", func(d apitypes.Database) bool { return d.Size == larger && d.WorkloadId != primary })
 	mark := c.read("the resized database answers", app, writes, anyStored).highest()
 	c.read("a write numbered after the switchover is stored", app, writes, func(s stored) bool { return s.highest() > mark })
 	c.confirmed(app, writer, writes, mark, "the database switched over to its new size")
@@ -720,7 +819,7 @@ func TestACredentialSignsInWithItsAccessUntilItIsRotatedOrDeleted(t *testing.T) 
 		t.Run(string(engine), func(t *testing.T) {
 			t.Parallel()
 			c := newCheck(t)
-			db := c.create(apitypes.CreateDatabaseRequest{Name: "creds", Engine: new(engine), Replicas: new(1)})
+			db := c.create(apitypes.CreateDatabaseRequest{Name: "creds", Engine: new(engine), HighAvailability: new(true)})
 			app := c.release(function{name: "access", handler: "access", timeout: time.Minute})
 			tries := func(what, url string, want access) {
 				t.Helper()

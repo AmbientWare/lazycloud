@@ -69,10 +69,7 @@ func (s *Server) convertPlatform(reference, architecture, traceparent string) {
 	}
 }
 
-// ConvertAtStart converts platform, the platform images agents of this
-// release name, and the managed Python image of every Python version, for
-// each of architectures, in the background. Wait waits for it.
-func (s *Server) ConvertAtStart(platform, architectures []string) {
+func (s *Server) ConvertAtStart(platform, architectures, database, databaseArchitectures []string) {
 	s.platform.wg.Go(func() {
 		references := slices.Clone(platform)
 		for _, python := range images.PythonVersions() {
@@ -86,15 +83,25 @@ func (s *Server) ConvertAtStart(platform, architectures []string) {
 			}
 			references = append(references, source)
 		}
+		type conversion struct{ reference, architecture string }
+		var conversions []conversion
 		for _, architecture := range architectures {
 			for _, reference := range references {
-				key := reference + " " + architecture
-				if s.platform.claim(s.lifetime, key, true) {
-					s.runPlatform(key, reference, architecture, "")
-				}
-				if s.lifetime.Err() != nil {
-					return
-				}
+				conversions = append(conversions, conversion{reference, architecture})
+			}
+		}
+		for _, architecture := range databaseArchitectures {
+			for _, reference := range database {
+				conversions = append(conversions, conversion{reference, architecture})
+			}
+		}
+		for _, c := range conversions {
+			key := c.reference + " " + c.architecture
+			if s.platform.claim(s.lifetime, key, true) {
+				s.runPlatform(key, c.reference, c.architecture, "")
+			}
+			if s.lifetime.Err() != nil {
+				return
 			}
 		}
 	})

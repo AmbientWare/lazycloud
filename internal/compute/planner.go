@@ -18,6 +18,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -177,6 +178,7 @@ type fleetPass struct {
 	r         fleetRead
 	rows      map[HostID]PlannerHostsRow
 	waits     map[uuid.UUID]waitRow
+	spotRoom  map[uuid.UUID]uuid.UUID
 	traces    map[uuid.UUID]pendingTrace
 	w         fleetWrites
 	reasons   map[uuid.UUID]ActionReason
@@ -237,7 +239,7 @@ type requestedHost struct {
 	HoldsMemoryBytes   *int64       `json:"holds_memory_bytes"`
 	HoldsDisks         *int         `json:"holds_disks"`
 	MarginWaived       bool         `json:"margin_waived"`
-	DatabaseID         *uuid.UUID   `json:"database_id"`
+	DatabasePool       bool         `json:"database_pool"`
 }
 
 type coolRow struct {
@@ -246,7 +248,7 @@ type coolRow struct {
 }
 
 func newFleetPass(c *Compute, p Policy, r fleetRead) *fleetPass {
-	ps := &fleetPass{c: c, p: p, r: r, rows: map[HostID]PlannerHostsRow{}, waits: map[uuid.UUID]waitRow{}, reasons: map[uuid.UUID]ActionReason{}}
+	ps := &fleetPass{c: c, p: p, r: r, rows: map[HostID]PlannerHostsRow{}, waits: map[uuid.UUID]waitRow{}, spotRoom: map[uuid.UUID]uuid.UUID{}, reasons: map[uuid.UUID]ActionReason{}}
 	for _, h := range r.hosts {
 		ps.rows[HostID(h.ID)] = h
 	}
@@ -274,6 +276,16 @@ func (ps *fleetPass) decide() error {
 			}
 		}
 	}
+	for _, s := range ps.r.poolSeekers {
+		if !s.Seeks || spotHoldOf(s).backsOff(ps.r.now, ps.c.fleet.DatabasePlaceTimeout) {
+			continue
+		}
+		databases = append(databases, databaseDemand{
+			connection: s.ConnectionID, container: s.ID, size: s.Size, since: s.CreatedAt, region: s.Region,
+			at:   databasePlace{region: s.DatabaseRegion, zone: s.DatabaseZone, avoidZone: s.DatabaseAvoidZone},
+			spot: true, seeks: true, volume: poolVolume{held: s.Volume},
+		})
+	}
 	for _, a := range ps.r.accounts {
 		if !a.hosting {
 			continue
@@ -293,7 +305,7 @@ func (ps *fleetPass) account(a account, groups []pendingGroup, databases []datab
 		if !a.owns(row.ConnectionID) {
 			continue
 		}
-		if row.DatabaseID != nil {
+		if row.DatabasePool {
 			bound = append(bound, row)
 			continue
 		}
@@ -321,12 +333,12 @@ func (ps *fleetPass) account(a account, groups []pendingGroup, databases []datab
 	if !a.inUse {
 		p, holds = unusedPolicy(p), nil
 	}
-	in := ps.r.inputs(ps.c.fleet.StorageRegion, a, hosts)
-	dedicated, err := ps.dedicated(a, bound, databases, in, hosts)
+	in := ps.r.inputs(ps.c.fleet, a, hosts)
+	pooled, err := ps.pool(a, bound, databases, in, hosts)
 	if err != nil {
 		return err
 	}
-	in.Quotas = quotasLess(in.Quotas, dedicated)
+	in.Quotas = quotasLess(in.Quotas, pooled)
 	var unproven []OfferCooldown
 	for _, row := range failed {
 		unproven = append(unproven, OfferCooldown{
@@ -637,13 +649,13 @@ func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 	}
 	if len(ps.w.unplaced) > 0 {
 		ended, err := q.EndUnplacedHosts(ctx, EndUnplacedHostsParams{
-			Ids: ps.w.unplaced, Message: fmt.Sprintf("Its database's container was not placed on it within %s", ps.c.fleet.DatabasePlaceTimeout),
+			Ids: ps.w.unplaced, Message: fmt.Sprintf("No database container packed onto it was placed on it within %s", ps.c.fleet.DatabasePlaceTimeout),
 		})
 		if err != nil {
-			return fmt.Errorf("end database hosts nothing was placed on: %w", err)
+			return fmt.Errorf("end database pool hosts nothing was placed on: %w", err)
 		}
 		for _, id := range ended {
-			ps.note("database host ended: its container was never placed on it", "host_id", id)
+			ps.note("database pool host ended: nothing packed onto it was placed on it", "host_id", id)
 		}
 		ps.result.Failed, moved = ps.result.Failed+len(ended), moved || len(ended) > 0
 	}
@@ -675,6 +687,9 @@ func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 		ps.result.Retired, moved = len(retired), moved || len(retired) > 0
 	}
 	if err := ps.writeWaits(ctx, q); err != nil {
+		return err
+	}
+	if err := ps.writeSpotRoom(ctx, q); err != nil {
 		return err
 	}
 	for _, c := range ps.w.cools {
@@ -712,6 +727,27 @@ func (ps *fleetPass) evictPacked(ctx context.Context, tx pgx.Tx, hosts []uuid.UU
 		return nil
 	}
 	return ps.c.containers.EvictContainers(ctx, tx, ids)
+}
+
+func spotHoldOf(s PoolSpotSeekersRow) spotHold { return spotHold{heldAt: pick.Value(s.SpotHeldAt)} }
+
+func (ps *fleetPass) writeSpotRoom(ctx context.Context, q *Queries) error {
+	if len(ps.r.poolSeekers) == 0 {
+		return nil
+	}
+	n := len(ps.r.poolSeekers)
+	ids, hosts, heldAt := make([]uuid.UUID, n), make([]uuid.UUID, n), make([]time.Time, n)
+	for n, s := range ps.r.poolSeekers {
+		host, held := ps.spotRoom[s.ID]
+		ids[n], hosts[n] = s.ID, host
+		if s.Seeks {
+			heldAt[n] = spotHoldOf(s).next(ps.r.now, ps.c.fleet.DatabasePlaceTimeout, held).heldAt
+		}
+	}
+	if err := q.SetSpotHosts(ctx, SetSpotHostsParams{Ids: ids, Hosts: hosts, HeldAt: heldAt}); err != nil {
+		return fmt.Errorf("record the Spot hosts that hold room for database nodes on demand: %w", err)
+	}
+	return nil
 }
 
 func (ps *fleetPass) writeWaits(ctx context.Context, q *Queries) error {

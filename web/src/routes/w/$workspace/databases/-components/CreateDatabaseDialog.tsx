@@ -26,9 +26,8 @@ import {
   refreshDatabases,
 } from "@/lib/queries/databases";
 
-import { DatabaseReplicaOptions, replicaZonesOffered } from "./DatabaseReplicaOptions";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
-import { engineLabel } from "./database-labels";
+import { engineLabel, standbyRateShare } from "./database-labels";
 
 type Options = Schemas["DatabaseOptions"];
 
@@ -113,12 +112,16 @@ function DatabaseForm({
   const [size, setSize] = useState(options.sizes[0]?.name);
   const [cacheChosen, setCacheChosen] = useState(false);
   const [diskGib, setDiskGib] = useState(backup ? "" : String(defaultGib));
-  const [replicaZone, setReplicaZone] = useState<Schemas["DatabaseReplicaZone"] | null>(null);
+  const [highAvailability, setHighAvailability] = useState(false);
   const [publicAddress, setPublicAddress] = useState(false);
   const publicId = useId();
-  const replicaZones = replicaZonesOffered(options);
+  const highAvailabilityId = useId();
 
   const cache = !backup && engine === "valkey" && cacheChosen;
+  const chosen = options.sizes.find((offered) => offered.name === size);
+  const standbyCost = chosen
+    ? `The standby bills at ${standbyRateShare(chosen)} of the primary's rate, and its disk at the full rate.`
+    : "The standby and its disk bill on top.";
   const disk = diskGib.trim() === "" ? undefined : Number(diskGib);
   const diskValid =
     disk === undefined
@@ -136,7 +139,7 @@ function DatabaseForm({
       const base = {
         name: name.trim(),
         size,
-        ...(replicaZone ? { replicas: 1, replica_zone: replicaZone } : {}),
+        ...(highAvailability ? { high_availability: true } : {}),
         ...(publicAddress ? { public: true } : {}),
       };
       if (backup) {
@@ -201,7 +204,12 @@ function DatabaseForm({
             className="font-mono mt-1"
           />
         </label>
-        <DatabaseSizeOptions sizes={options.sizes} value={size} onChange={setSize} />
+        <DatabaseSizeOptions
+          sizes={options.sizes}
+          highAvailability={highAvailability}
+          value={size}
+          onChange={setSize}
+        />
         {!backup && engine === "valkey" ? (
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-muted-foreground">Data</span>
@@ -244,14 +252,6 @@ function DatabaseForm({
             </span>
           </label>
         )}
-        {replicaZones.length > 0 ? (
-          <DatabaseReplicaOptions
-            zones={replicaZones}
-            value={replicaZone}
-            onChange={setReplicaZone}
-            none
-          />
-        ) : null}
         <div className="flex items-start gap-2.5 text-sm">
           <Checkbox
             id={publicId}
@@ -265,6 +265,22 @@ function DatabaseForm({
               {publicAddress
                 ? "Open to the internet, behind TLS and the password."
                 : "Only workloads in this workspace can connect."}
+            </span>
+          </label>
+        </div>
+        <div className="flex items-start gap-2.5 text-sm">
+          <Checkbox
+            id={highAvailabilityId}
+            className="mt-0.5"
+            checked={highAvailability}
+            onCheckedChange={(checked) => setHighAvailability(checked === true)}
+          />
+          <label htmlFor={highAvailabilityId} className="min-w-0">
+            High availability
+            <span className="block text-xs text-muted-foreground">
+              {highAvailability
+                ? `A standby in another zone takes over when the primary fails and serves reads. ${standbyCost}`
+                : "One machine. Nothing takes over if it fails."}
             </span>
           </label>
         </div>

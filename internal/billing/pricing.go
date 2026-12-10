@@ -5,6 +5,7 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 )
 
@@ -76,6 +77,67 @@ func (c RateCard) price(shape Shape, d time.Duration) (Charge, error) {
 		MemoryNanos:    cost(rate.MemoryGiBHour, shape.MemoryBytes, bytesPerGiB, micros),
 		GPUNanos:       cost(rate.GPUCardHour, int64(shape.GPUCount), 1, micros),
 	}, nil
+}
+
+const databaseMonth = 730 * time.Hour
+
+type DatabaseSize struct {
+	Name        string
+	CPUMillis   cpu.Millis
+	MemoryBytes int64
+}
+
+func DatabaseSizes() []DatabaseSize {
+	return []DatabaseSize{
+		{Name: "xsmall", CPUMillis: 250, MemoryBytes: 2 * bytesPerGiB},
+		{Name: "small", CPUMillis: 500, MemoryBytes: 4 * bytesPerGiB},
+		{Name: "medium", CPUMillis: 1000, MemoryBytes: 8 * bytesPerGiB},
+		{Name: "large", CPUMillis: 2000, MemoryBytes: 16 * bytesPerGiB},
+		{Name: "xlarge", CPUMillis: 4000, MemoryBytes: 32 * bytesPerGiB},
+	}
+}
+
+func DatabaseSizeNamed(name string) (DatabaseSize, bool) {
+	for _, s := range DatabaseSizes() {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return DatabaseSize{}, false
+}
+
+func DatabaseSizePrices(t time.Time, owner BillingOwner) ([]apitypes.DatabaseSize, error) {
+	card, err := newRates().cardAt(t)
+	if err != nil {
+		return nil, apitypes.Invalid("%s", err)
+	}
+	return card.databaseSizes(owner)
+}
+
+func (c RateCard) databaseSizes(owner BillingOwner) ([]apitypes.DatabaseSize, error) {
+	out := []apitypes.DatabaseSize{}
+	if _, priced := c.classSince[DatabaseClass(false)]; !priced {
+		return out, nil
+	}
+	for _, size := range DatabaseSizes() {
+		month := func(standby bool) (int64, error) {
+			charge, err := c.price(Shape{Owner: owner, Class: DatabaseClass(standby), CPUMillis: size.CPUMillis, MemoryBytes: size.MemoryBytes}, databaseMonth)
+			return charge.Total(), err
+		}
+		primary, err := month(false)
+		if err != nil {
+			return nil, err
+		}
+		standby, err := month(true)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, apitypes.DatabaseSize{
+			Name: size.Name, CpuMillis: int(size.CPUMillis), MemoryBytes: size.MemoryBytes,
+			MonthlyNanos: primary, HighAvailabilityMonthlyNanos: primary + standby,
+		})
+	}
+	return out, nil
 }
 
 // storageCost is bytes held for d at a GiB-month rate, a month being the

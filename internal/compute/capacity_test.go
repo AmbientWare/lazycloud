@@ -95,26 +95,16 @@ func TestMarkLostKeepsAHostThatReportedAfterTheScan(t *testing.T) {
 	}
 }
 
-func TestADatabaseHostTakesOnlyItsDatabaseAndADatabaseOnlyItsHost(t *testing.T) {
+func TestADatabasePoolHostTakesOnlyDatabasesAndADatabaseOnlyAPoolHost(t *testing.T) {
 	t.Parallel()
-	orders, billing := uuid.New(), uuid.New()
-	host := func(database *uuid.UUID) HostCapacity {
+	host := func(pool bool) HostCapacity {
 		return HostCapacity{
-			Host: HostID{1}, Kind: KindPlatform, Provider: ProviderAWS, Market: MarketOnDemand, Database: database,
+			Host: HostID{1}, Kind: KindPlatform, Provider: ProviderAWS, Market: MarketOnDemand, DatabasePool: pool,
 			CPUMillis: 4000, MemoryBytes: 16 * gib, FreeCPUMillis: 4000, FreeMemoryBytes: 16 * gib, FreeDiskSlots: 2,
 		}
 	}
-	work := func(database *uuid.UUID) Requirement {
+	work := func(database bool) Requirement {
 		return Requirement{CPUMillis: 1000, MemoryBytes: gib, Database: database}
-	}
-	sized := func(database *uuid.UUID) Requirement {
-		whole := host(database)
-		return Requirement{CPUMillis: whole.CPUMillis, MemoryBytes: whole.MemoryBytes + gib/2, Database: database}
-	}
-	busy := func(database *uuid.UUID) HostCapacity {
-		h := host(database)
-		h.FreeCPUMillis, h.FreeMemoryBytes = 0, 0
-		return h
 	}
 	for _, c := range []struct {
 		name string
@@ -122,14 +112,10 @@ func TestADatabaseHostTakesOnlyItsDatabaseAndADatabaseOnlyItsHost(t *testing.T) 
 		work Requirement
 		want bool
 	}{
-		{"a database's host takes its database", host(&orders), work(&orders), true},
-		{"a database's host refuses another database", host(&orders), work(&billing), false},
-		{"a database's host refuses other work it has room for", host(&orders), work(nil), false},
-		{"another host refuses a database it has room for", host(nil), work(&orders), false},
-		{"another host takes other work", host(nil), work(nil), true},
-		{"a database's host that reported less than the size takes its database", host(&orders), sized(&orders), true},
-		{"a database's host that runs a container takes no second one", busy(&orders), sized(&orders), false},
-		{"another host that is smaller than other work refuses it", host(nil), sized(nil), false},
+		{"a pool host takes a database", host(true), work(true), true},
+		{"a pool host refuses other work it has room for", host(true), work(false), false},
+		{"another host refuses a database it has room for", host(false), work(true), false},
+		{"another host takes other work", host(false), work(false), true},
 	} {
 		if got := c.host.Fits(c.work); got != c.want {
 			t.Errorf("%s: fits %v, want %v", c.name, got, c.want)
