@@ -3,6 +3,9 @@
 select pg_try_advisory_xact_lock(hashtextextended('capacity', 0))::bool as locked, now()::timestamptz as now;
 
 -- name: PlannerHosts :many
+-- block_volumes counts what holds a pool host's volume slots: every volume
+-- storage keeps attached to it, a stopped database's among them, and the
+-- volume of each container on it that is not attached yet.
 select h.id, h.kind, h.connection_id, h.phase, h.phase_at, h.state, h.capacity_state,
        h.last_seen_at, h.session_epoch, h.region, h.availability_zone, h.availability_zone_id, h.instance_type,
        h.market, h.gpu_type, h.gpu_count, h.cpu_millis, h.memory_bytes, h.hourly_micros,
@@ -19,7 +22,15 @@ select h.id, h.kind, h.connection_id, h.phase, h.phase_at, h.state, h.capacity_s
        coalesce(used.move_cpu, '{}')::bigint[] as move_cpu, coalesce(used.move_memory, '{}')::bigint[] as move_memory,
        coalesce(used.move_gpu_count, '{}')::int[] as move_gpu_count, coalesce(used.move_gpus, '{}')::text[] as move_gpus,
        coalesce(used.move_region, '{}')::text[] as move_region,
-       coalesce(used.databases, 0)::int as databases
+       (case when h.database_pool then (
+           select count(*) from (
+               select v.id from block_volumes v where v.attach_host_id = h.id
+               union
+               select d.block_volume_id from containers c
+               join databases d on d.workload_id = c.workload_id
+               where c.host_id = h.id and c.state <> 'stopped' and d.block_volume_id is not null
+           ) held
+       ) else 0 end)::int as block_volumes
 from hosts h
 left join lateral (
     select sum(c.cpu_millis) as cpu, sum(c.memory_bytes) as memory,
@@ -34,8 +45,7 @@ left join lateral (
                filter (where m.moves) as move_gpus,
            array_agg(coalesce(r.spec -> 'placement' ->> 'region', '')) filter (where m.moves) as move_region,
            sum(jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb))) as disks,
-           count(*) filter (where not p.packed) as containers,
-           count(*) filter (where r.spec -> 'pod' -> 'database' is not null) as databases
+           count(*) filter (where not p.packed) as containers
     from containers c
     left join releases r on r.id = c.release_id
     cross join lateral (select coalesce(c.purpose = 'serve' and release_moves(r.spec), false) as moves) m

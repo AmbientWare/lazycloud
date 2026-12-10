@@ -496,7 +496,7 @@ func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, demand []databaseDe
 		}
 		host.free = host.size
 		host.free.cpu, host.free.memory = host.size.cpu-h.Load.CPUMillis, host.size.memory-h.Load.MemoryBytes
-		host.free.slots -= int(row.Databases)
+		host.free.slots -= int(row.BlockVolumes)
 		for _, c := range ps.r.poolHeld[row.ID] {
 			if s, sold := DatabaseSizeNamed(c.Size); sold && !planned[c.ID] {
 				host.free, host.held = host.free.less(s), host.held+1

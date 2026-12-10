@@ -316,26 +316,36 @@ select $1, id, workload_id, 'pending', 1, 1000, 1 << 30, now() - interval '1 hou
 		}
 	})
 
-	t.Run("a host whose volume slots are taken takes no more", func(t *testing.T) {
-		t.Parallel()
-		o := newOwners(t, fleetConfig(compute.Fleet{}))
-		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
-		types := compute.Catalog(true)
-		typ := types[len(types)-1]
-		host := poolHost(t, o, typ, east2a, newInstance())
-		for range compute.BlockVolumeSlots {
-			db := newDatabase(t, o, dev, small.Name, "us-east-2", "us-east-2a")
+	for name, takeSlot := range map[string]func(*testing.T, owners, uuid.UUID, managedDB, compute.HostID){
+		"running databases": func(t *testing.T, o owners, dev uuid.UUID, db managedDB, host compute.HostID) {
 			dbtest.Exec(t, o.pool, "update containers set cpu_millis = 1, memory_bytes = 1 where id = $1", db.running(t, o, dev, host))
-		}
-		container := pendingSmall(t, o, dev)
+		},
+		"stopped databases whose volumes stay attached": func(t *testing.T, o owners, _ uuid.UUID, db managedDB, host compute.HostID) {
+			dbtest.Exec(t, o.pool, `
+update block_volumes set state = 'released', attach_host_id = $2
+where id = (select block_volume_id from databases where id = $1)`, db.id, uuid.UUID(host))
+		},
+	} {
+		t.Run("a host whose volume slots are taken by "+name+" takes no more", func(t *testing.T) {
+			t.Parallel()
+			o := newOwners(t, fleetConfig(compute.Fleet{}))
+			dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+			types := compute.Catalog(true)
+			typ := types[len(types)-1]
+			host := poolHost(t, o, typ, east2a, newInstance())
+			for range compute.BlockVolumeSlots {
+				takeSlot(t, o, dev, newDatabase(t, o, dev, small.Name, "us-east-2", "us-east-2a"), host)
+			}
+			container := pendingSmall(t, o, dev)
 
-		if result := planCapacity(t, o); result.Requested != 1 {
-			t.Fatalf("plan %+v, want a new host for the database the host has no volume slot for", result)
-		}
-		if got := capacityHost(t, o, container); got == nil || *got == uuid.UUID(host) {
-			t.Fatalf("the database was packed onto %v, want a new host", got)
-		}
-	})
+			if result := planCapacity(t, o); result.Requested != 1 {
+				t.Fatalf("plan %+v, want a new host for the database the host has no volume slot for", result)
+			}
+			if got := capacityHost(t, o, container); got == nil || *got == uuid.UUID(host) {
+				t.Fatalf("the database was packed onto %v, want a new host", got)
+			}
+		})
+	}
 
 	t.Run("databases nothing takes buy hosts that later ones pack onto", func(t *testing.T) {
 		t.Parallel()
