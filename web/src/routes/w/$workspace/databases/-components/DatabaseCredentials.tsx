@@ -40,8 +40,6 @@ import { revealSecretValue } from "@/lib/queries/storage";
 import { cn } from "@/lib/utils";
 import { workloadRouteParams } from "@/lib/workload-route";
 
-import { PublicAddressDialog } from "./DatabaseDialogs";
-
 type Database = Schemas["Database"];
 type Credential = Schemas["DatabaseCredential"];
 type Access = Schemas["DatabaseCredentialAccess"];
@@ -245,7 +243,6 @@ function CredentialConnect({
   database: Database;
   credential: Credential;
 }) {
-  const [opening, setOpening] = useState(false);
   const handle = database.name.replaceAll("-", "_");
   const kind = database.engine === "postgres" ? "Postgres" : "Valkey";
   const listed = credential.default ? handle : `${handle}.credential("${credential.name}")`;
@@ -285,25 +282,11 @@ function CredentialConnect({
           </p>
         </div>
       ) : (
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-          <p className="max-w-prose text-xs leading-5 text-muted-foreground">
-            Only workloads that list the database can reach {credential.name}. Make the database
-            public to connect from the internet.
-          </p>
-          {database.public === false ? (
-            <Button type="button" variant="outline" size="sm" onClick={() => setOpening(true)}>
-              Make public
-            </Button>
-          ) : null}
-        </div>
+        <p className="max-w-prose text-xs leading-5 text-muted-foreground">
+          Only workloads that list the database can reach {credential.name}. Make the database
+          public to connect from the internet.
+        </p>
       )}
-      {opening ? (
-        <PublicAddressDialog
-          workspace={workspace}
-          database={database}
-          onClose={() => setOpening(false)}
-        />
-      ) : null}
     </div>
   );
 }
