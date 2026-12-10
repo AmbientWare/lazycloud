@@ -308,16 +308,17 @@ it.each([
   expect(list).toHaveTextContent(/orders.*Default.*Admin.*ready/);
   expect(list).toHaveTextContent(/reporting.*Read-only.*ready/);
   if (select) fireEvent.click(screen.getByRole("button", { name: select }));
+  expect(Boolean(screen.queryByRole("button", { name: "Copy URL of orders" }))).toBe(
+    shown().public === true,
+  );
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Connect" }));
   for (const label of reveals) {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: label })));
   }
 
-  const panel = list.closest("section");
+  const panel = screen.getByRole("tabpanel", { name: "Connect" });
   for (const line of text) await waitFor(() => expect(panel).toHaveTextContent(line));
   expect(screen.queryByText("orders.db.example.test", { exact: false })).not.toBeInTheDocument();
-  expect(Boolean(screen.queryByRole("button", { name: "Copy URL of orders" }))).toBe(
-    shown().public === true,
-  );
 });
 
 it("rotating a credential says which workloads restarted", async () => {

@@ -4,13 +4,7 @@ import { formatCostNanos } from "@/lib/money";
 
 import { MarketingCard } from "./MarketingPrimitives";
 
-export function DatabasePrices({
-  sizes,
-  monthHours,
-}: {
-  sizes: readonly Schemas["DatabaseSize"][];
-  monthHours: number;
-}) {
+export function DatabasePrices({ sizes }: { sizes: readonly Schemas["DatabaseSize"][] }) {
   return (
     <MarketingCard surface="frame" className="p-4 sm:p-5">
       <MarketingCard surface="inset" className="px-3 py-1 [--surface-grain-blend:soft-light]">
@@ -48,10 +42,6 @@ export function DatabasePrices({
           </tbody>
         </table>
       </MarketingCard>
-      <p className="mt-3 max-w-prose text-xs leading-relaxed text-muted-foreground">
-        Per month of {monthHours} hours, billed by the second while the database runs. High
-        availability adds a standby in another zone. Disks and backups bill at the storage rates.
-      </p>
     </MarketingCard>
   );
 }

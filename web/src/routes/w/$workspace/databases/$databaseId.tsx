@@ -88,7 +88,13 @@ function DatabasePage() {
       <div className="flex min-h-full flex-col gap-3 lg:h-full lg:min-h-0">
         <StatusReason status={database.status} />
         <div className="grid shrink-0 gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(20rem,0.7fr)]">
-          <DatabaseCredentials workspace={workspace.name} database={database} />
+          <div className="relative h-80 min-w-0 lg:h-auto">
+            <DatabaseCredentials
+              workspace={workspace.name}
+              database={database}
+              className="h-full lg:absolute lg:inset-0"
+            />
+          </div>
           <div className="flex min-w-0 flex-col gap-3">
             <Panel title="Database" className="flex-1" contentClassName="px-4 py-3">
               <DatabaseFacts workspace={workspace.name} database={database} />
@@ -281,6 +287,7 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
             type="button"
             variant="outline"
             size="sm"
+            className="w-28"
             disabled={!options}
             onClick={() => setEditing("size")}
           >
@@ -299,6 +306,7 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
               type="button"
               variant="outline"
               size="sm"
+              className="w-28"
               disabled={!options}
               onClick={() => setEditing("disk")}
             >
@@ -320,6 +328,7 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
             type="button"
             variant="outline"
             size="sm"
+            className="w-28"
             onClick={() => setEditing("high-availability")}
           >
             {database.high_availability ? "Turn off" : "Turn on"}
@@ -336,7 +345,13 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
         <FactRow
           label="Public"
           action={
-            <Button type="button" variant="outline" size="sm" onClick={() => setEditing("public")}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-28"
+              onClick={() => setEditing("public")}
+            >
               {database.public ? "Make private" : "Make public"}
             </Button>
           }

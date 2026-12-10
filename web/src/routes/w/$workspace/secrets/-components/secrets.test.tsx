@@ -1,6 +1,6 @@
 import { deferred } from "@/test/deferred";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
@@ -99,8 +99,7 @@ it("clears revealed values on rotation and ignores responses for the previous ve
   expect(screen.getByRole("button", { name: "Reveal secret API_KEY" })).toBeEnabled();
 });
 
-it("offers reveal on database secrets but not rotate or delete", async () => {
-  vi.stubGlobal("fetch", () => Promise.resolve(revealed("test-only-database-url")));
+it("leaves a database's secrets to the database's own page", () => {
   const client = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(workspaceQueryKeys.storage.secrets("workspace"), [
     secret,
@@ -110,11 +109,8 @@ it("offers reveal on database secrets but not rotate or delete", async () => {
     wrapper: queryClientWrapper(client),
   });
 
-  const kept = screen.getByRole("listitem", { name: "Secret LAZYCLOUD_DB_ORDERS_URL" });
-  expect(within(kept).queryByRole("button", { name: /Rotate|Delete/ })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Rotate secret API_KEY" })).toBeVisible();
-  await act(async () =>
-    fireEvent.click(screen.getByRole("button", { name: "Reveal secret LAZYCLOUD_DB_ORDERS_URL" })),
-  );
-  expect(within(kept).getByText("test-only-database-url")).toBeVisible();
+  expect(screen.getByRole("listitem", { name: "Secret API_KEY" })).toBeVisible();
+  expect(
+    screen.queryByRole("listitem", { name: "Secret LAZYCLOUD_DB_ORDERS_URL" }),
+  ).not.toBeInTheDocument();
 });

@@ -25,10 +25,10 @@ export type NavItem = {
 export const primaryNav: NavItem[] = [
   { label: "Map", segment: "map", to: "/w/$workspace/map", icon: Network },
   { label: "Apps", segment: "apps", to: "/w/$workspace/apps", icon: LayoutGrid },
-  { label: "Tasks", segment: "tasks", to: "/w/$workspace/tasks", icon: Activity },
   { label: "Databases", segment: "databases", to: "/w/$workspace/databases", icon: Database },
   { label: "Storage", segment: "storage", to: "/w/$workspace/storage", icon: HardDrive },
   { label: "Secrets", segment: "secrets", to: "/w/$workspace/secrets", icon: KeyRound },
+  { label: "Tasks", segment: "tasks", to: "/w/$workspace/tasks", icon: Activity },
   { label: "Usage", segment: "usage", to: "/w/$workspace/usage", icon: ChartNoAxesCombined },
 ];
 

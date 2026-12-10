@@ -8,8 +8,8 @@ import { ConfirmButton } from "@/components/shared/ConfirmButton";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { CopyButton } from "@/components/shared/CopyButton";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
+import { LinearTab, LinearTabsList } from "@/components/shared/LinearSelect";
 import { NewButton } from "@/components/shared/NewButton";
-import { Panel } from "@/components/shared/Panel";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { PanelError } from "@/components/shared/PanelError";
 import { RadioOption } from "@/components/shared/RadioOption";
@@ -27,6 +27,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import type { Schemas } from "@/lib/api/client";
 import {
   createDatabaseCredential,
@@ -36,6 +37,7 @@ import {
   rotateDatabaseCredential,
 } from "@/lib/queries/databases";
 import { revealSecretValue } from "@/lib/queries/storage";
+import { cn } from "@/lib/utils";
 import { workloadRouteParams } from "@/lib/workload-route";
 
 import { PublicAddressDialog } from "./DatabaseDialogs";
@@ -58,11 +60,14 @@ const ROW_GRID =
 export function DatabaseCredentials({
   workspace,
   database,
+  className,
 }: {
   workspace: string;
   database: Database;
+  className?: string;
 }) {
   const query = useQuery(databaseCredentialsQueryOptions(workspace, database.id));
+  const [view, setView] = useState("credentials");
   const [chosen, setChosen] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [rotating, setRotating] = useState<Credential | null>(null);
@@ -70,28 +75,39 @@ export function DatabaseCredentials({
   const selected = credentials.find((c) => c.name === chosen) ?? credentials[0];
 
   return (
-    <Panel
-      title="Credentials"
-      action={
-        <NewButton
-          label="New credential"
-          disabled={!query.isSuccess}
-          onClick={() => setCreating(true)}
-        />
-      }
+    <Tabs
+      value={view}
+      onValueChange={setView}
+      className={cn("panel flex min-h-0 flex-col overflow-hidden rounded-md", className)}
     >
-      {query.isPending ? (
-        <RowsSkeleton rows={2} height="h-9" />
-      ) : query.isError ? (
-        <PanelError message={query.error.message} />
-      ) : !selected ? (
-        <PanelEmpty
-          message="No credentials yet"
-          detail="The database gets its default credential once it is created."
-          className="h-40"
-        />
-      ) : (
-        <>
+      <LinearTabsList
+        ariaLabel="Credential views"
+        className="min-h-11 shrink-0 bg-card px-2"
+        action={
+          <NewButton
+            label="New credential"
+            disabled={!query.isSuccess}
+            onClick={() => setCreating(true)}
+          />
+        }
+      >
+        <LinearTab value="credentials">Credentials</LinearTab>
+        <LinearTab value="connect" disabled={!selected}>
+          Connect
+        </LinearTab>
+      </LinearTabsList>
+      <TabsContent value="credentials" className="m-0 min-h-0 flex-1 overflow-y-auto">
+        {query.isPending ? (
+          <RowsSkeleton rows={2} height="h-9" />
+        ) : query.isError ? (
+          <PanelError message={query.error.message} />
+        ) : !selected ? (
+          <PanelEmpty
+            message="No credentials yet"
+            detail="The database gets its default credential once it is created."
+            className="h-40"
+          />
+        ) : (
           <ul aria-label="Credentials" className="divide-y divide-border/60">
             {credentials.map((credential) => (
               <CredentialRow
@@ -105,9 +121,13 @@ export function DatabaseCredentials({
               />
             ))}
           </ul>
+        )}
+      </TabsContent>
+      <TabsContent value="connect" className="m-0 min-h-0 flex-1 overflow-y-auto">
+        {selected ? (
           <CredentialConnect workspace={workspace} database={database} credential={selected} />
-        </>
-      )}
+        ) : null}
+      </TabsContent>
       {creating ? (
         <CreateCredentialDialog
           workspace={workspace}
@@ -124,7 +144,7 @@ export function DatabaseCredentials({
           onClose={() => setRotating(null)}
         />
       ) : null}
-    </Panel>
+    </Tabs>
   );
 }
 
@@ -231,7 +251,11 @@ function CredentialConnect({
   const listed = credential.default ? handle : `${handle}.credential("${credential.name}")`;
 
   return (
-    <div className="min-w-0 space-y-3 border-t border-border p-3">
+    <div className="min-w-0 space-y-3 p-3">
+      <p className="text-xs text-muted-foreground">
+        Connecting as <span className="font-mono text-foreground">{credential.name}</span>, the
+        credential selected under Credentials.
+      </p>
       <CodeBlock bodyClassName="p-3">
         {`${handle} = ${kind}("${database.name}")\n\n@app.function(databases=[${listed}])\ndef query():\n    url = os.environ[${listed}.url_secret]`}
       </CodeBlock>

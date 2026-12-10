@@ -24,15 +24,14 @@ function DatabasesPage() {
   return (
     <WorkspacePage
       title="Databases"
+      contentClassName="overflow-y-auto pr-1"
       actions={
         options.data?.available === true ? (
           <NewButton label="New database" disabled={creating} onClick={() => setCreating(true)} />
         ) : null
       }
     >
-      <section className="panel h-full min-h-0 overflow-y-auto rounded-md">
-        <DatabaseList key={workspace.name} workspace={workspace.name} />
-      </section>
+      <DatabaseList key={workspace.name} workspace={workspace.name} />
       {creating ? (
         <CreateDatabaseDialog workspace={workspace.name} onClose={() => setCreating(false)} />
       ) : null}

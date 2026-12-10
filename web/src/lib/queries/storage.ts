@@ -19,6 +19,7 @@ export function secretsQueryOptions(workspace: string) {
         );
         return { items: page.secrets, next: page.next_cursor };
       }),
+    select: (secrets) => secrets.filter((secret) => !secret.name.startsWith("LAZYCLOUD_DB_")),
     meta: criticalLiveQueryMeta,
   });
 }
