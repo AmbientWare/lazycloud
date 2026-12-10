@@ -59,7 +59,8 @@
   transform-origin: 0 0;
 }
 
-.workspace-map .map-node[data-state="stopped"] {
+.workspace-map .map-node[data-state="stopped"],
+.workspace-map .map-node[data-unused] {
   opacity: 0.45;
   transition: opacity 200ms ease;
 }
@@ -73,4 +74,23 @@
     animation: none;
     transition: none;
   }
+}
+
+.workspace-map .map-link {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.workspace-map .map-link .react-flow__edge-path {
+  stroke: var(--brand);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+
+.workspace-map .map-link.map-lit {
+  opacity: 1;
+}
+
+.workspace-map .react-flow__node.map-lit .map-node {
+  border-color: var(--brand);
 }
