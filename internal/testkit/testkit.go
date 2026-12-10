@@ -142,3 +142,29 @@ func MustDocker(t testing.TB, args ...string) string {
 	}
 	return out
 }
+
+// HaveImage pulls a public image the Docker daemon lacks. A pull the
+// registry refuses for its rate limit is tried again, because runners share
+// an address with other projects.
+func HaveImage(t testing.TB, image string) {
+	t.Helper()
+	if _, err := Docker(t, "image", "inspect", image); err == nil {
+		return
+	}
+	wait := 2 * time.Second
+	for {
+		out, err := Docker(t, "pull", image)
+		if err == nil {
+			return
+		}
+		if !strings.Contains(out, "toomanyrequests") || wait > 32*time.Second {
+			t.Fatalf("docker pull %s: %v: %s", image, err, out)
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("docker pull %s: %v: %s", image, err, out)
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
+}

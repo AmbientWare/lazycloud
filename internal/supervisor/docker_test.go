@@ -30,9 +30,7 @@ func dockerTest(t *testing.T) string {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker is not installed")
 	}
-	if _, err := testkit.Docker(t, "image", "inspect", busybox); err != nil {
-		testkit.MustDocker(t, "pull", busybox)
-	}
+	testkit.HaveImage(t, busybox)
 	bin, err := supervisortest.Build(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -128,9 +126,7 @@ for _ in range(3):
 func rawFramesAreDropped(t *testing.T, bin string) {
 	t.Helper()
 	const python = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
-	if _, err := testkit.Docker(t, "image", "inspect", python); err != nil {
-		testkit.MustDocker(t, "pull", python)
-	}
+	testkit.HaveImage(t, python)
 	target := runContainer(t, python, "python3", "-uc",
 		"import socket\ns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\ns.bind(('0.0.0.0', 9999))\nwhile True: print(s.recv(100).decode(), flush=True)")
 	subject := runContainer(t, python, "sleep", "300")
@@ -166,9 +162,7 @@ func rawFramesAreDropped(t *testing.T, bin string) {
 func TestNetfilterDropsFramesFromAnotherSender(t *testing.T) {
 	bin := dockerTest(t)
 	const python = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
-	if _, err := testkit.Docker(t, "image", "inspect", python); err != nil {
-		testkit.MustDocker(t, "pull", python)
-	}
+	testkit.HaveImage(t, python)
 	target := runContainer(t, python, "python3", "-uc", supervisortest.FrameLogger)
 	subject := runContainer(t, "--cap-add", "NET_ADMIN", python, "sleep", "300")
 	own := supervisortest.NetworkField(t, subject, "IPAddress")
