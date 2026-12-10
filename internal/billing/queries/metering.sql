@@ -94,7 +94,7 @@ with entry as (
         source_kind, source_id, started_at, ended_at, user_id, workspace_id, app_id, workload_id, category,
         billing_owner, rate_class, gpu_type, gpu_count, cpu_millis, memory_bytes, pricing_version,
         container_nanos, cpu_nanos, memory_nanos, gpu_nanos, stored_bytes, attached_bytes, storage_nanos, attached_nanos,
-        egress_bytes, egress_nanos, seats, seat_nanos, image_build_id)
+        egress_bytes, egress_nanos, seats, seat_nanos, image_build_id, database_id)
     select e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id,
            nullif(e.workspace_id, '00000000-0000-0000-0000-000000000000'::uuid),
            nullif(e.app_id, '00000000-0000-0000-0000-000000000000'::uuid),
@@ -103,7 +103,8 @@ with entry as (
            e.cpu_millis, e.memory_bytes, e.pricing_version,
            e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos,
            e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos,
-           e.seats, e.seat_nanos, nullif(e.image_build_id, '00000000-0000-0000-0000-000000000000'::uuid)
+           e.seats, e.seat_nanos, nullif(e.image_build_id, '00000000-0000-0000-0000-000000000000'::uuid),
+           (select coalesce(n.replica_of, n.id) from databases n where n.workload_id = e.workload_id)
     from (
         select unnest(@source_kinds::text[]) as source_kind, unnest(@source_ids::uuid[]) as source_id, unnest(@started_ats::timestamptz[]) as started_at,
                unnest(@ended_ats::timestamptz[]) as ended_at, unnest(@user_ids::uuid[]) as user_id,
@@ -122,9 +123,9 @@ with entry as (
                unnest(@image_build_ids::uuid[]) as image_build_id
     ) e
     on conflict (source_kind, source_id, started_at) do nothing
-    returning user_id, started_at, cost_nanos, seat_nanos, workspace_id, app_id, workload_id, source_id, image_build_id
+    returning user_id, started_at, cost_nanos, seat_nanos, workspace_id, app_id, workload_id, source_id, image_build_id, database_id
 ), billed as (
-    select distinct unnest(array[workspace_id, app_id, workload_id, source_id, image_build_id]) as id from entry
+    select distinct unnest(array[workspace_id, app_id, workload_id, source_id, image_build_id, database_id]) as id from entry
 ), named as (
     insert into billed_names (id, name, workload_kind)
     select n.id, n.name, n.workload_kind
@@ -133,12 +134,14 @@ with entry as (
         union all
         select a.id, a.name, null from billed b join apps a on a.id = b.id
         union all
-        select l.id, l.name, (case when database_of(l.id) is null then l.kind else 'database' end)
+        select l.id, l.name, l.kind
         from billed b join workloads l on l.id = b.id
         union all
         select d.id, d.name, null from billed b join disks d on d.id = b.id
         union all
         select v.id, v.name, null from billed b join volumes v on v.id = b.id
+        union all
+        select n.id, n.name, null from billed b join databases n on n.id = b.id
         union all
         select g.id, i.id, null from billed b join image_builds g on g.id = b.id join images i on i.digest = g.image_digest
     ) n
