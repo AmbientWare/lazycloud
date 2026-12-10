@@ -303,7 +303,12 @@ func (s *server) DeleteDatabaseCredential(ctx context.Context, req DeleteDatabas
 }
 
 func credentialOut(c databases.Credential) apitypes.DatabaseCredential {
+	held := make([]apitypes.DatabaseCredentialSecret, len(c.Secrets))
+	for n, secret := range c.Secrets {
+		held[n] = apitypes.DatabaseCredentialSecret{Name: secret.Name, Holds: apitypes.DatabaseCredentialSecretHolds(secret.Holds)}
+	}
 	return apitypes.DatabaseCredential{
+		Secrets: held,
 		Name: string(c.Name), Access: apitypes.DatabaseCredentialAccess(c.Access), Default: c.Default, Username: c.Username,
 		State: apitypes.DatabaseCredentialState(c.State), Message: pick.NilIfZero(c.Message),
 		UrlSecret: c.PublicURLSecret, ReadUrlSecret: c.PublicReadURLSecret, CreatedAt: c.CreatedAt, RotatedAt: c.RotatedAt,

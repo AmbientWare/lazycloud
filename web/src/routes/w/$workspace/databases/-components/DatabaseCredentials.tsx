@@ -52,8 +52,16 @@ const ACCESS: Record<Access, { label: string; detail: string }> = {
 
 const ACCESS_ORDER: Access[] = ["read_write", "read_only", "admin"];
 
+const HOLDS: Record<Schemas["DatabaseCredentialSecretHolds"], string> = {
+  url: "URL",
+  read_url: "Read URL",
+  public_url: "Public URL",
+  public_read_url: "Public read URL",
+  password: "Password",
+};
+
 const ROW_GRID =
-  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2 md:grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_7.5rem_auto]";
+  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-3 py-2 md:grid-cols-[minmax(0,1fr)_auto_auto_auto]";
 
 export function DatabaseCredentials({
   workspace,
@@ -183,19 +191,21 @@ function CredentialRow({
         <span className="font-mono truncate text-sm font-medium text-foreground">
           {credential.name}
         </span>
-        {credential.default ? (
+        {credential.default && credential.name !== "default" ? (
           <span className="shrink-0 text-2xs text-muted-foreground">Default</span>
         ) : null}
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {ACCESS[credential.access].label}
+        </span>
       </button>
       <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 md:contents">
-        <span className="text-xs text-muted-foreground">{ACCESS[credential.access].label}</span>
         <StatusChip status={credential.state} />
-        <span className="text-2xs text-muted-foreground">
+        <span className="text-2xs whitespace-nowrap text-muted-foreground">
           {credential.rotated_at === credential.created_at ? "Created" : "Rotated"}{" "}
           <LiveRelativeTime value={credential.rotated_at} />
         </span>
       </div>
-      <div className="col-start-2 row-start-1 flex items-center justify-end gap-1 md:col-start-5">
+      <div className="col-start-2 row-start-1 flex items-center justify-end gap-1 md:col-start-4">
         {urlSecret ? (
           <CopyButton
             value={() => revealSecretValue(workspace, urlSecret)}
@@ -204,6 +214,14 @@ function CredentialRow({
             className="shrink-0"
           />
         ) : null}
+        {credential.default ? null : (
+          <ConfirmButton
+            label={`Delete credential ${credential.name}`}
+            icon={Trash2}
+            pending={remove.isPending}
+            onConfirm={() => remove.mutate()}
+          />
+        )}
         <Button
           type="button"
           variant="ghost"
@@ -215,16 +233,6 @@ function CredentialRow({
         >
           <RotateCw />
         </Button>
-        {credential.default ? (
-          <span className="size-8" aria-hidden="true" />
-        ) : (
-          <ConfirmButton
-            label={`Delete credential ${credential.name}`}
-            icon={Trash2}
-            pending={remove.isPending}
-            onConfirm={() => remove.mutate()}
-          />
-        )}
       </div>
       {credential.state === "failed" && credential.message ? (
         <p className="col-span-full text-xs text-destructive">{credential.message}</p>
@@ -256,42 +264,27 @@ function CredentialConnect({
       <CodeBlock bodyClassName="p-3">
         {`${handle} = ${kind}("${database.name}")\n\n@app.function(databases=[${listed}])\ndef query():\n    url = os.environ[${listed}.url_secret]`}
       </CodeBlock>
-      {database.public ? (
-        <div className="min-w-0 space-y-2">
-          {credential.url_secret ? (
-            <SecretUrl
-              key={`${credential.name}-url`}
-              workspace={workspace}
-              label="URL"
-              secret={credential.url_secret}
-              owner={credential.name}
-            />
-          ) : null}
-          {credential.read_url_secret ? (
-            <SecretUrl
-              key={`${credential.name}-read`}
-              workspace={workspace}
-              label="Read URL"
-              secret={credential.read_url_secret}
-              owner={credential.name}
-            />
-          ) : null}
-          <p className="text-xs leading-5 text-muted-foreground">
-            Workloads that list the database connect inside the workspace. Anyone on the internet
-            who has this URL can connect too, over TLS only.
-          </p>
-        </div>
-      ) : (
-        <p className="max-w-prose text-xs leading-5 text-muted-foreground">
-          Only workloads that list the database can reach {credential.name}. Make the database
-          public to connect from the internet.
-        </p>
-      )}
+      <ul aria-label={`Secrets of ${credential.name}`} className="min-w-0 space-y-2">
+        {credential.secrets.map((secret) => (
+          <SecretValue
+            key={secret.name}
+            workspace={workspace}
+            label={HOLDS[secret.holds]}
+            secret={secret.name}
+            owner={credential.name}
+          />
+        ))}
+      </ul>
+      <p className="max-w-prose text-xs leading-5 text-muted-foreground">
+        {database.public
+          ? "A workload that lists the database gets these as environment variables. Anyone on the internet who has a public URL can connect too, over TLS only."
+          : `A workload that lists the database gets these as environment variables. Only those workloads can reach ${credential.name}; make the database public to connect from the internet.`}
+      </p>
     </div>
   );
 }
 
-function SecretUrl({
+function SecretValue({
   workspace,
   label,
   secret,
@@ -310,8 +303,13 @@ function SecretUrl({
   const name = `${label.toLowerCase()} of ${owner}`;
 
   return (
-    <div className="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-3">
-      <span className="text-xs text-muted-foreground">{label}</span>
+    <li className="grid min-w-0 grid-cols-1 items-center gap-x-3 gap-y-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <span className="min-w-0">
+        <span className="block text-xs text-muted-foreground">{label}</span>
+        <span className="font-mono block truncate text-xs text-foreground" title={secret}>
+          {secret}
+        </span>
+      </span>
       <div className="flex h-9 min-w-0 items-center gap-1 rounded-md border border-input bg-muted pl-3">
         <code
           aria-live="polite"
@@ -345,7 +343,7 @@ function SecretUrl({
         )}
       </div>
       <ActionError error={reveal.error} className="col-span-full text-right" />
-    </div>
+    </li>
   );
 }
 

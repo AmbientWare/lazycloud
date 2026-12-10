@@ -4886,6 +4886,8 @@ export interface components {
             access: components["schemas"]["DatabaseCredentialAccess"];
             /** @description The database's first user; it is rotated and never deleted. */
             default: boolean;
+            /** @description Every secret the credential has now, the URL inside the workspace first. */
+            secrets: components["schemas"]["DatabaseCredentialSecret"][];
             /** @description The user the engine knows the credential by. */
             username: string;
             state: components["schemas"]["DatabaseCredentialState"];
@@ -4900,6 +4902,15 @@ export interface components {
             /** Format: date-time */
             rotated_at: string;
         };
+        DatabaseCredentialSecret: {
+            name: components["schemas"]["SecretName"];
+            holds: components["schemas"]["DatabaseCredentialSecretHolds"];
+        };
+        /**
+         * @description url and read_url connect inside the workspace, public_url and public_read_url from the internet. The read URLs reach the standby.
+         * @enum {string}
+         */
+        DatabaseCredentialSecretHolds: "url" | "read_url" | "public_url" | "public_read_url" | "password";
         DatabaseCredentialPage: {
             credentials: components["schemas"]["DatabaseCredential"][];
             next_cursor?: string;

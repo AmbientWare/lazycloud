@@ -6312,13 +6312,17 @@ components:
         credential receives its URLs inside the workspace as secrets of its
         own; the secrets here hold its URLs on the internet.
       type: object
-      required: [name, access, default, username, state, created_at, rotated_at]
+      required: [name, access, default, username, state, secrets, created_at, rotated_at]
       properties:
         name: { $ref: "#/components/schemas/DatabaseCredentialName" }
         access: { $ref: "#/components/schemas/DatabaseCredentialAccess" }
         default:
           description: The database's first user; it is rotated and never deleted.
           type: boolean
+        secrets:
+          description: Every secret the credential has now, the URL inside the workspace first.
+          type: array
+          items: { $ref: "#/components/schemas/DatabaseCredentialSecret" }
         username:
           description: The user the engine knows the credential by.
           type: string
@@ -6334,6 +6338,20 @@ components:
           type: string
         created_at: { type: string, format: date-time }
         rotated_at: { type: string, format: date-time }
+
+    DatabaseCredentialSecret:
+      type: object
+      required: [name, holds]
+      properties:
+        name: { $ref: "#/components/schemas/SecretName" }
+        holds: { $ref: "#/components/schemas/DatabaseCredentialSecretHolds" }
+
+    DatabaseCredentialSecretHolds:
+      description: >-
+        url and read_url connect inside the workspace, public_url and
+        public_read_url from the internet. The read URLs reach the standby.
+      type: string
+      enum: [url, read_url, public_url, public_read_url, password]
 
     DatabaseCredentialPage:
       type: object

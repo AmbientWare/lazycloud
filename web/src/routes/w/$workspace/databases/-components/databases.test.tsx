@@ -101,6 +101,7 @@ function credential(
     default: true,
     username: "orders",
     state: "ready",
+    secrets: [{ name: "LAZYCLOUD_DB_ORDERS_URL", holds: "url" }],
     created_at: "2026-09-07T00:00:00Z",
     rotated_at: "2026-09-07T00:00:00Z",
     ...overrides,
@@ -112,6 +113,7 @@ const reporting = credential({
   access: "read_only",
   default: false,
   username: "reporting",
+  secrets: [{ name: "LAZYCLOUD_DB_ORDERS__REPORTING_URL", holds: "url" }],
 });
 
 function addressedByName(url: URL): boolean {
@@ -280,14 +282,20 @@ it("a database page shows each node", async () => {
 
 it.each([
   {
-    name: "a public database reveals each credential's internet URL and read URL",
+    name: "a public database reveals each of a credential's secrets",
     shown: replicated,
     credentials: [
-      credential({ url_secret: "ORDERS_URL", read_url_secret: "ORDERS_READ_URL" }),
+      credential({
+        url_secret: "ORDERS_PUBLIC_URL",
+        secrets: [
+          { name: "ORDERS_URL", holds: "url" },
+          { name: "ORDERS_PUBLIC_URL", holds: "public_url" },
+        ],
+      }),
       reporting,
     ],
-    reveals: ["Reveal url of orders", "Reveal read url of orders"],
-    text: ["postgres://ORDERS_URL", "postgres://ORDERS_READ_URL"],
+    reveals: ["Reveal url of orders", "Reveal public url of orders"],
+    text: ["postgres://ORDERS_URL", "postgres://ORDERS_PUBLIC_URL"],
   },
   {
     name: "a private database says only listing workloads reach the credential",
@@ -297,7 +305,8 @@ it.each([
     reveals: [],
     text: [
       'databases=[orders.credential("reporting")]',
-      "Only workloads that list the database can reach reporting.",
+      "LAZYCLOUD_DB_ORDERS__REPORTING_URL",
+      "Only those workloads can reach reporting",
     ],
   },
 ])("$name", async ({ shown, credentials, select, reveals, text }) => {
@@ -307,7 +316,7 @@ it.each([
   const list = await screen.findByRole("list", { name: "Credentials" });
   expect(list).toHaveTextContent(/orders.*Default.*Admin.*ready/);
   expect(list).toHaveTextContent(/reporting.*Read-only.*ready/);
-  if (select) fireEvent.click(screen.getByRole("button", { name: select }));
+  if (select) fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${select}`) }));
   expect(Boolean(screen.queryByRole("button", { name: "Copy URL of orders" }))).toBe(
     shown().public === true,
   );
