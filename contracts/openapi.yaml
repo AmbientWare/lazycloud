@@ -709,7 +709,7 @@ paths:
     get:
       operationId: listApps
       tags: [control]
-      summary: Apps with at least one deployed workload, by name
+      summary: Apps by name, whether or not anything in them is deployed
       parameters:
         - name: state
           in: query

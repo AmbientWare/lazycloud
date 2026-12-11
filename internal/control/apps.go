@@ -47,8 +47,8 @@ type AppPage struct {
 	Next string
 }
 
-// ListApps returns live apps with a deployed workload by name, narrowed by
-// the filter, starting after the cursor.
+// ListApps returns live apps by name, narrowed by the filter, starting after
+// the cursor.
 func (c *Control) ListApps(ctx context.Context, workspace identity.WorkspaceID, filter AppFilter, limit int, cursor string) (AppPage, error) {
 	after := ""
 	if err := apitypes.DecodeCursor(cursor, &after); err != nil {

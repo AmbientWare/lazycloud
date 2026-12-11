@@ -691,7 +691,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Apps with at least one deployed workload, by name */
+        /** Apps by name, whether or not anything in them is deployed */
         get: operations["listApps"];
         put?: never;
         post?: never;

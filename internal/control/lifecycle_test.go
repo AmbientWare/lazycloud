@@ -27,9 +27,6 @@ func TestAppPauseResumeAndDeleteFreeTheName(t *testing.T) {
 	if _, err := c.Deploy(t.Context(), ws, "billing", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{function("charge")}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.PrepareRelease(t.Context(), ws, "scratch", function("probe")); err != nil {
-		t.Fatal(err)
-	}
 
 	page, err := c.ListApps(t.Context(), ws, AppFilter{}, 1, "")
 	if err != nil || len(page.Apps) != 1 || page.Apps[0].Name != "billing" || page.Next == "" {
@@ -76,6 +73,46 @@ func TestAppPauseResumeAndDeleteFreeTheName(t *testing.T) {
 	}
 	if _, err := functionRelease(t, c, ws, "summarize"); err != nil {
 		t.Fatalf("function of the new app %v", err)
+	}
+}
+
+func TestAnAppWithNothingDeployedIsListed(t *testing.T) {
+	t.Parallel()
+	pool, ws := fixture(t)
+	c := NewControl(pool)
+	for app, spec := range map[string]apitypes.WorkloadSpec{
+		"audit_d_sbx": pod("box", apitypes.PodKindSandbox),
+		"scratch":     function("probe"),
+	} {
+		if _, err := c.PrepareRelease(t.Context(), ws, app, spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emptied := deploy(t, c, ws, false, function("summarize"))
+	workload, err := c.FindWorkload(t.Context(), ws, WorkloadRef{App: "reports", Kind: apitypes.WorkloadKindFunction, Name: "summarize"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DeleteWorkload(t.Context(), execution.CallerUser, ws, workload); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := c.ListApps(t.Context(), ws, AppFilter{}, 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for _, app := range page.Apps {
+		listed = append(listed, app.Name)
+		if app.Workloads != 0 {
+			t.Errorf("%s counts %d deployed workloads, want none", app.Name, app.Workloads)
+		}
+		if shown, err := c.GetApp(t.Context(), ws, app.Name); err != nil || shown.Id != app.Id {
+			t.Errorf("%s is listed as %v and shown as %v (%v)", app.Name, app.Id, shown.Id, err)
+		}
+	}
+	if want := []string{"audit_d_sbx", emptied.App.Name, "scratch"}; !slices.Equal(listed, want) {
+		t.Fatalf("listed %v, want %v: an app made by sandboxes, by working-tree runs, or left empty", listed, want)
 	}
 }
 
