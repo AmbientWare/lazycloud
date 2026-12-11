@@ -44,7 +44,8 @@ its second export line, and skip without them:
 `deploy/local/test-vm.sh` runs the tests CI runs on runners set up as
 hosts: the agent owner tests, the disk engine's root tests and acceptance.
 Its VM, `lazycloud-test`, is built like the host VM, adds the Go toolchain
-go.mod pins and installs the snapshotter with CI's script. It mounts the
+go.mod pins and the buildx plugin acceptance builds with, and installs the
+snapshotter with CI's script. It mounts the
 main checkout, worktrees included, at the same path, so edits need no copy,
 and reaches the compose test stack on this machine, which must be up.
 
@@ -76,11 +77,11 @@ acceptance each take the machine before their first test:
 - One suite runs at a time. A suite locks the marker until its process
   ends, and a second one started meanwhile fails at once.
 - The suite then resets the machine: it removes the containers the suites
-  started, the build cache, every lazily pulled layer and the images on one,
-  and restarts the snapshotter, so a run gets nothing from the one before
-  it. Other containers and their images stay. If one of them runs on a
-  lazily pulled layer, the suite names it and fails before it deletes
-  anything else.
+  started, the build cache, every lazily pulled layer and every image no
+  container uses, and restarts the snapshotter, so a run gets nothing from
+  the one before it. Other containers and their images stay. If one of them
+  runs on a lazily pulled layer, the suite names it and fails before it
+  deletes anything else.
 
 ## Services
 

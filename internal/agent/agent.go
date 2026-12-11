@@ -24,6 +24,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/google/uuid"
 	"github.com/moby/moby/client"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/trace"
@@ -287,6 +288,9 @@ func Run(ctx context.Context, cfg Config) error {
 	offered := resolveOffer(machine, cfg.Limits)
 	diskErr := diskengine.Check()
 	offered.capacity.DiskSlots = diskSlots(diskErr)
+	if err := isolateSandboxRuntime(ctx, docker, cfg.OCIRuntime); err != nil {
+		cfg.Logger.Warn("the sandbox runtime's binary has no mount of its own; a detached disk's device stays taken until the sandboxes started beside it exit", "error", err)
+	}
 	dockerRefusal, dockerEnabled := dockerEnabledCheck(ctx, docker, cfg)
 	offered.checks = append([]*hostproto.PreflightCheck{
 		dockerCheck(ctx, docker), snapshotterCheck(ctx, docker, cfg.DatabaseHost), bridgeTableCheck(ctx, docker), dockerEnabled,
@@ -534,7 +538,7 @@ func bridgeTableCheck(ctx context.Context, docker *client.Client) *hostproto.Pre
 	if err != nil {
 		return check(name, false, err.Error(), "give Docker's default bridge network an IPv4 subnet")
 	}
-	if err := probeBridgeFilter(bridge); err != nil {
+	if err := probeBridgeFilter("lazycloud-probe-"+uuid.NewString()[:8], bridge); err != nil {
 		return check(name, false, "the kernel refuses the rules that keep containers from this machine's ports: "+err.Error(),
 			"run as root on a kernel that loads nf_tables with nft_ct, nft_reject_ipv4, nft_reject_ipv6, nft_redir and nft_chain_nat")
 	}
