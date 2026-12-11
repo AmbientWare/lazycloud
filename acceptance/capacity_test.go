@@ -354,6 +354,17 @@ def total(values: list[int], scale: float = 1.0) -> float:
 	if header.Get("X-Task-Id") != out.Task.Id.String() {
 		t.Fatalf("X-Task-Id %q; want the task %s", header.Get("X-Task-Id"), out.Task.Id)
 	}
+	billed := testkit.Await(t, "the function's answer is billed", func() (int64, bool) {
+		var bytes int64
+		if err := p.pool.QueryRow(t.Context(), `
+select coalesce(sum(q.bytes), 0)::bigint from egress_quarters q join workloads w on w.id = q.workload_id where w.name = 'total'`).Scan(&bytes); err != nil {
+			t.Fatal(err)
+		}
+		return bytes, bytes > 0
+	})
+	if billed != int64(len(body)) {
+		t.Fatalf("an answer of %d bytes at the function's URL added %d bytes of egress to the function; want %d", len(body), billed, len(body))
+	}
 	if status, _, _ := p.call(http.MethodGet, url, ""); status != http.StatusMethodNotAllowed {
 		t.Fatalf("GET of a function: %d", status)
 	}

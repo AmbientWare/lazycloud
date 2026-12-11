@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -297,6 +298,60 @@ func TestEgressIsPricedOncePerClosedQuarter(t *testing.T) {
 	var pending int
 	if err := f.pool.QueryRow(t.Context(), "select count(*) from egress_quarters").Scan(&pending); err != nil || pending != 1 {
 		t.Fatalf("%d open egress quarters, want the current one: %v", pending, err)
+	}
+}
+
+func TestAPodsAndASandboxsEgressIsPricedAndShownOnTheirCostRows(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.user()
+	ws := f.workspace(owner)
+	sent := time.Now().UTC().Add(-time.Hour)
+	card, err := f.billing.rates.cardAt(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		kind  string
+		gib   float32
+		nanos int64
+	}
+	byApp, byWorkload := map[uuid.UUID]row{}, map[uuid.UUID]row{}
+	for n, kind := range []string{"pod", "sandbox"} {
+		rel := f.release(ws)
+		dbtest.Exec(t, f.pool, "update workloads set kind = $2 where id = $1", rel.workload, kind)
+		gib := int64(n + 1)
+		if err := RecordEgress(t.Context(), f.pool, Egress{Workspace: ws, App: &rel.app, Workload: &rel.workload, Bytes: gib << 30, At: sent}); err != nil {
+			t.Fatal(err)
+		}
+		byApp[rel.app] = row{gib: float32(gib), nanos: gib * card.Platform.EgressGiB}
+		byWorkload[rel.workload] = row{kind: kind, gib: float32(gib), nanos: gib * card.Platform.EgressGiB}
+	}
+	f.meter()
+	shown := func(group apitypes.UsageCostGroup) map[uuid.UUID]row {
+		t.Helper()
+		page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: sent.Add(-time.Hour), End: sent.Add(time.Hour), GroupBy: group, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[uuid.UUID]row{}
+		for _, r := range page.Rows {
+			if len(r.Components) != 1 || r.Components[0].Component != apitypes.UsageCostComponentKindEgress || r.Components[0].CostNanos != r.CostNanos {
+				t.Fatalf("a cost row by %s is %+v; want egress alone", group, r)
+			}
+			id, egress := r.AppId, row{gib: r.Components[0].Quantity, nanos: r.CostNanos}
+			if group == apitypes.UsageCostGroupWorkload {
+				id, egress.kind = r.WorkloadId, *r.WorkloadKind
+			}
+			got[*id] = egress
+		}
+		return got
+	}
+	if got := shown(apitypes.UsageCostGroupApp); !maps.Equal(got, byApp) {
+		t.Fatalf("costs by app show %+v; want each app's egress %+v", got, byApp)
+	}
+	if got := shown(apitypes.UsageCostGroupWorkload); !maps.Equal(got, byWorkload) {
+		t.Fatalf("costs by workload show %+v; want each workload's egress %+v", got, byWorkload)
 	}
 }
 

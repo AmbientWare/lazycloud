@@ -1,18 +1,11 @@
 package edge
 
 import (
-	"bufio"
-	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
-	"net"
 	"net/http"
-	"slices"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,42 +48,6 @@ type requestRecord struct {
 // ErrRequestNotFound means no such request in the workspace.
 var ErrRequestNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "request not found"}
 
-type recordingWriter struct {
-	http.ResponseWriter
-	status int
-	sent   *atomic.Int64
-}
-
-func (w *recordingWriter) WriteHeader(code int) {
-	if w.status == 0 {
-		w.status = code
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *recordingWriter) Write(p []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	n, err := w.ResponseWriter.Write(p)
-	w.sent.Add(int64(n))
-	return n, err
-}
-
-// Hijack takes over the connection of an upgraded exchange. What the
-// workload then sends the client counts as the response's bytes.
-func (w *recordingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
-	if err != nil {
-		return nil, nil, fmt.Errorf("take over the connection: %w", err)
-	}
-	w.status = http.StatusSwitchingProtocols
-	return &countedConn{Conn: conn, sent: w.sent}, rw, nil
-}
-
-// Unwrap lets http.ResponseController reach the connection.
-func (w *recordingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
 type countingBody struct {
 	io.ReadCloser
 	n int64
@@ -102,7 +59,7 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (e *Edge) serveRecorded(w http.ResponseWriter, r *http.Request, t target, serve func(http.ResponseWriter, *http.Request, *requestRecord)) {
+func (e *Edge) serveRecorded(w *meteredWriter, r *http.Request, t target, serve func(http.ResponseWriter, *http.Request, *requestRecord)) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		id = uuid.New()
@@ -115,29 +72,26 @@ func (e *Edge) serveRecorded(w http.ResponseWriter, r *http.Request, t target, s
 		id: id, workspace: uuid.UUID(t.workload.workspace), app: t.workload.appID, workload: t.workload.id, release: t.release.id,
 		method: r.Method, path: path, started: time.Now(), callback: t.release.spec.CallbackUrl != nil,
 	}
-	flow := e.flows.open(egressKey{workspace: rec.workspace, app: rec.app, workload: rec.workload})
-	rw := &recordingWriter{ResponseWriter: w, sent: &flow.sent}
-	rw.Header().Set(RequestIDHeader, id.String())
-	rw.Header().Add("Access-Control-Expose-Headers", RequestIDHeader)
+	w.Header().Set(RequestIDHeader, id.String())
+	w.Header().Add("Access-Control-Expose-Headers", RequestIDHeader)
 	var body *countingBody
 	if r.Body != nil && r.Body != http.NoBody {
 		body = &countingBody{ReadCloser: r.Body}
 		r.Body = body
 	}
 	defer func() {
-		e.flows.close(flow)
 		rec.duration = time.Since(rec.started)
-		rec.status = rw.status
+		rec.status = w.status
 		if rec.status == 0 {
 			rec.status = statusClientClosed
 		}
-		rec.responseBytes = flow.sent.Load()
+		rec.responseBytes = w.flow.sent.Load()
 		if body != nil {
 			rec.requestBytes = body.n
 		}
 		e.queueRecord(rec)
 	}()
-	serve(rw, r, &rec)
+	serve(w, r, &rec)
 }
 
 func (e *Edge) queueRecord(rec requestRecord) {
@@ -334,28 +288,6 @@ func requestOut(row ListRequestsRow) apitypes.HttpRequest {
 	if row.Version != nil {
 		v := int(*row.Version)
 		out.Version = &v
-	}
-	return out
-}
-
-type periodKey struct {
-	egressKey
-	period time.Time
-}
-
-// egressOf lists the bytes sent per workload and quarter in one order every
-// edge shares, so concurrent writers lock the quarters' rows alike.
-func egressOf(totals map[periodKey]int64) []billing.Egress {
-	keys := slices.SortedFunc(maps.Keys(totals), func(a, b periodKey) int {
-		return cmp.Or(
-			bytes.Compare(a.workspace[:], b.workspace[:]), bytes.Compare(a.app[:], b.app[:]),
-			bytes.Compare(a.workload[:], b.workload[:]), a.period.Compare(b.period),
-		)
-	})
-	out := make([]billing.Egress, 0, len(keys))
-	for _, k := range keys {
-		app, workload := k.app, k.workload
-		out = append(out, billing.Egress{Workspace: k.workspace, App: &app, Workload: &workload, Bytes: totals[k], At: k.period})
 	}
 	return out
 }
