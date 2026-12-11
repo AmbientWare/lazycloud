@@ -242,17 +242,19 @@ left join usage_cursors u on u.source_kind = 'database_volume' and u.source_id =
 where v.ec2_volume_id is not null and v.state <> 'lost' and not coalesce(u.complete, false)
 union all
 select 'database_backup', s.id, s.workspace_id,
-       (case when s.kept = 1 then coalesce(s.bytes, 0) else 0 end)::bigint,
+       least(s.held_bytes, greatest(0, s.kept_bytes - s.included_bytes))::bigint,
        s.taken_at, w.deletion_requested_at,
        d.workload_id, l.app_id, o.user_id, u.billed_through,
        exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool
 from (
-    select b.id, b.workspace_id, b.block_volume_id, b.database_id, b.database_name, b.bytes, b.taken_at,
-           row_number() over (
-               partition by b.workspace_id, coalesce(b.block_volume_id::text, b.database_name)
-               order by b.taken_at, b.id) as kept
+    select b.id, b.workspace_id, b.database_id, b.taken_at, coalesce(b.data_bytes, b.bytes, 0)::bigint as held_bytes,
+           (sum(coalesce(b.data_bytes, b.bytes, 0)) over (partition by b.database_id order by b.taken_at, b.id))::bigint as kept_bytes,
+           (sqlc.arg(included_disks)::bigint * 1073741824 * coalesce((
+               select max(v.size_gib) from databases n
+               join block_volumes v on v.id = n.block_volume_id
+               where coalesce(n.replica_of, n.id) = b.database_id and n.deleted_at is null), 0))::bigint as included_bytes
     from block_volume_snapshots b
-    where b.state = 'ready'
+    where b.state = 'ready' and (b.expires_at is null or b.expires_at > now())
 ) s
 join workspaces w on w.id = s.workspace_id
 join workspace_members o on o.workspace_id = s.workspace_id and o.role = 'owner'

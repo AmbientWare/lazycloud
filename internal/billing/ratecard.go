@@ -215,6 +215,10 @@ type Plan struct {
 	Notes []string
 }
 
+// databaseBackupDisksIncluded is how many times its disk's size a database
+// stores in backups before they bill.
+const databaseBackupDisksIncluded = 2
+
 // Plans are every plan an account can be on, cheapest first, on their
 // current terms.
 func Plans() []Plan {

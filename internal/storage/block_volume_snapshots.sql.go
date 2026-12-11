@@ -192,8 +192,8 @@ func (q *Queries) ExpireSupersededBackups(ctx context.Context, arg ExpireSuperse
 
 const finishBlockVolumeSnapshot = `-- name: FinishBlockVolumeSnapshot :exec
 with done as (
-    update block_volume_snapshots f set state = $1, bytes = $2
-    where f.id = $3 and f.state = 'creating'
+    update block_volume_snapshots f set state = $1, bytes = $2, data_bytes = $3
+    where f.id = $4 and f.state = 'creating'
     returning f.database_id, f.kind, f.state
 )
 update block_volume_snapshots s set expires_at = now()
@@ -203,13 +203,19 @@ where done.kind = 'final' and done.state = 'ready' and s.database_id = done.data
 `
 
 type FinishBlockVolumeSnapshotParams struct {
-	ToState string
-	Bytes   *int64
-	ID      uuid.UUID
+	ToState   string
+	Bytes     *int64
+	DataBytes *int64
+	ID        uuid.UUID
 }
 
 func (q *Queries) FinishBlockVolumeSnapshot(ctx context.Context, arg FinishBlockVolumeSnapshotParams) error {
-	_, err := q.db.Exec(ctx, finishBlockVolumeSnapshot, arg.ToState, arg.Bytes, arg.ID)
+	_, err := q.db.Exec(ctx, finishBlockVolumeSnapshot,
+		arg.ToState,
+		arg.Bytes,
+		arg.DataBytes,
+		arg.ID,
+	)
 	return err
 }
 

@@ -137,32 +137,38 @@ update block_volumes set connection_id = (select id from conn) where id = $3`, o
 	}
 }
 
-func TestOnlyTheOldestKeptSnapshotOfAVolumeBills(t *testing.T) {
+func TestADatabasesBackupsBillPastTheStorageItsDiskIncludes(t *testing.T) {
 	t.Parallel()
 	const gib = 40
 	f := newFixture(t)
 	ws := f.workspace(f.user())
 	d := f.database(ws, gib)
+	gone := f.database(ws, gib)
+	dbtest.Exec(t, f.pool, "update databases set deleted_at = now() where id = $1", gone.id)
 	taken := time.Now().UTC().Truncate(time.Microsecond).Add(-3 * time.Hour)
-	const provisioned = int64(gib << 30)
-	for _, c := range []struct {
-		name   string
-		volume *uuid.UUID
-		of     string
-		after  time.Duration
-		state  string
-		bytes  int64
-		bills  bool
-	}{
-		{name: "the oldest kept", volume: &d.volume, of: "main", state: "ready", bytes: provisioned, bills: true},
-		{name: "a later one", volume: &d.volume, of: "main", after: time.Minute, state: "ready", bytes: 0, bills: true},
-		{name: "one whose volume is gone", of: "gone", state: "ready", bytes: provisioned, bills: true},
-		{name: "one being deleted", of: "going", state: "deleting"},
-	} {
+	const held = int64(gib << 30)
+	type backup struct {
+		name  string
+		of    testDatabase
+		state string
+		bytes int64
+		bills bool
+	}
+	var backups []backup
+	for range databaseBackupDisksIncluded {
+		backups = append(backups, backup{name: "one its disk's size includes", of: d, state: "ready", bills: true})
+	}
+	backups = append(backups,
+		backup{name: "one past what its disk includes", of: d, state: "ready", bytes: held, bills: true},
+		backup{name: "one of a deleted database, which has no disk", of: gone, state: "ready", bytes: held, bills: true},
+		backup{name: "one being deleted", of: d, state: "deleting"},
+	)
+	for n, c := range backups {
+		at := taken.Add(time.Duration(n) * time.Minute)
 		id := dbtest.One[uuid.UUID](t, f.pool, `
 insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
-values ($1, 'us-east-1', $2, $7, $3, 'postgres', 17, 'scheduled', $4, $5, $6) returning id`,
-			ws, c.volume, c.of, c.state, taken.Add(c.after), provisioned, d.id)
+values ($1, 'us-east-1', $2, $3, $4, 'postgres', 17, 'scheduled', $5, $6, $7) returning id`,
+			ws, c.of.volume, c.of.id, c.of.name, c.state, at, held)
 		f.meter()
 		f.meter()
 		got := f.billed(kindDatabaseBackup, id, c.bytes, volumeRate)
@@ -170,8 +176,8 @@ values ($1, 'us-east-1', $2, $7, $3, 'postgres', 17, 'scheduled', $4, $5, $6) re
 		case !c.bills && got.entries != 0:
 			t.Fatalf("%s: billed %+v", c.name, got)
 		case !c.bills:
-		case !got.from.Equal(taken.Add(c.after)) || got.to.Sub(got.from) < owed || got.cost != got.want || (c.bytes > 0) != (got.cost > 0):
-			t.Fatalf("%s: billed %+v for %d bytes taken at %s", c.name, got, c.bytes, taken.Add(c.after))
+		case !got.from.Equal(at) || got.to.Sub(got.from) < owed || got.cost != got.want || (c.bytes > 0) != (got.cost > 0):
+			t.Fatalf("%s: billed %+v for %d bytes taken at %s", c.name, got, c.bytes, at)
 		}
 	}
 }
@@ -304,7 +310,7 @@ func TestADatabasesUsageIsOneRowThatSumsToItsCharges(t *testing.T) {
 	})
 	dbtest.Exec(t, f.pool, `
 insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
-values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, $4)`, ws, d.volume, stopped.Add(-3*time.Hour), int64(40<<30), d.id)
+values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, $4)`, ws, d.volume, stopped.Add(-3*time.Hour), int64(40<<30)*(databaseBackupDisksIncluded+1), d.id)
 	f.owes(kindDatabaseVolume, d.volume)
 	f.meter()
 

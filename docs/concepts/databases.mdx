@@ -367,8 +367,9 @@ would claim the same internal names.
 
 LazyCloud takes one backup of each durable database a day. A database keeps
 its newest three on Team and its newest seven on Business, manual backups
-included, so a new backup replaces the oldest once it is ready. A database's
-backups bill as one, at the storage rate for the size of its data:
+included, so a new backup replaces the oldest once it is ready. Backup
+storage up to twice the disk's size is included. Past that, each kept backup
+bills at the storage rate for the data it holds:
 
 ```bash
 uv run lazycloud database backup create shop
@@ -386,7 +387,7 @@ The new database has its own name and its own secrets, and a workload moves
 to it by listing it in `databases=`.
 
 Deleting a database takes a final backup first. `backup list` shows it after
-the database is gone, and it stays, and bills, until you delete it with
+the database is gone, and it stays, and bills for the data it holds, until you delete it with
 `backup delete`. `--no-final-backup` skips it and removes the database's
 earlier backups too. A cache has nothing to back
 up.
