@@ -100,8 +100,11 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var failed *releaseFailedError
 	var refused *apitypes.Error
 	var unread *bodyError
-	var host *hostError
 	switch {
+	case errors.As(context.Cause(r.Context()), &refused):
+		// The request was ended because the access that admitted it ended:
+		// it is answered as a new request would be.
+		apitypes.WriteJSON(w, refused.Code.HTTPStatus(), refused)
 	case errors.As(err, &unread):
 		// Before the client's leaving is looked at: a client that ended its
 		// body early may still read the answer.
@@ -131,7 +134,7 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
-	case r.Context().Err() != nil && !errors.As(err, &host):
+	case r.Context().Err() != nil && !errors.Is(err, ErrHostFailed):
 		// The server would answer an empty 200, which a client that closed
 		// only its end of the connection reads as success.
 		writeError(w, statusClientClosed, "the request ended before it was answered")
@@ -165,15 +168,11 @@ func (b *bodyError) Error() string {
 
 func (b *bodyError) Unwrap() error { return b.err }
 
-// hostError is an exchange that failed while its client was still there.
+// ErrHostFailed is the failure of an exchange whose client was still there.
 // Ending an exchange ends the reading of a body that is still being sent,
 // which the server takes for the client leaving, so the request's context
 // no longer tells that client from one that left.
-type hostError struct{ err error }
-
-func (h *hostError) Error() string { return h.err.Error() }
-
-func (h *hostError) Unwrap() error { return h.err }
+var ErrHostFailed = errors.New("the host failed the request")
 
 // hostFailed is err as the failure of an exchange whose client had left or
 // was still there.
@@ -181,7 +180,7 @@ func hostFailed(left bool, err error) error {
 	if left {
 		return err
 	}
-	return &hostError{err}
+	return fmt.Errorf("%w: %w", ErrHostFailed, err)
 }
 
 // readWhole reads a request body of at most limit bytes.

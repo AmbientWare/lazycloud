@@ -7,6 +7,8 @@ servers:
 security:
   - bearer: []
   - session: []
+# An operation with x-lazycloud-scope: account acts for the caller's account.
+# A token restricted to one workspace, or a container, is refused it.
 paths:
   # Identity: accounts, sessions, tokens, device login, workspaces, members
   # and invitations. Browser sign-in (/auth/start and
@@ -32,6 +34,7 @@ paths:
   /v1/me/sign-in-providers:
     get:
       operationId: listSignInProviders
+      x-lazycloud-scope: account
       summary: The outside accounts the caller's account signs in with
       description: >-
         Read from the sign-in service on each request. An account that signs
@@ -62,6 +65,7 @@ paths:
   /v1/tokens:
     get:
       operationId: listTokens
+      x-lazycloud-scope: account
       summary: The caller's unrevoked access tokens, newest first
       parameters:
         - name: include_device
@@ -82,6 +86,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: createToken
+      x-lazycloud-scope: account
       summary: Create an access token that reaches every workspace of the account
       requestBody:
         required: true
@@ -104,6 +109,7 @@ paths:
         schema: { type: string, format: uuid }
     delete:
       operationId: revokeToken
+      x-lazycloud-scope: account
       summary: Revoke one of the caller's tokens; a token cannot revoke itself
       responses:
         "204":
@@ -155,6 +161,7 @@ paths:
       - $ref: "#/components/parameters/UserCodePath"
     get:
       operationId: getDeviceLogin
+      x-lazycloud-scope: account
       summary: The device-code login a user code names
       responses:
         "200":
@@ -169,6 +176,7 @@ paths:
       - $ref: "#/components/parameters/UserCodePath"
     post:
       operationId: approveDeviceLogin
+      x-lazycloud-scope: account
       summary: Approve a waiting CLI for the caller's account
       responses:
         "200":
@@ -183,6 +191,7 @@ paths:
       - $ref: "#/components/parameters/UserCodePath"
     post:
       operationId: denyDeviceLogin
+      x-lazycloud-scope: account
       summary: Refuse a waiting CLI
       responses:
         "200":
@@ -195,6 +204,7 @@ paths:
   /v1/workspaces:
     post:
       operationId: createWorkspace
+      x-lazycloud-scope: account
       summary: Create a workspace owned by the caller
       description: >-
         Any account may. One past the number of workspaces the caller's plan
@@ -242,6 +252,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteWorkspace
+      x-lazycloud-scope: account
       summary: Delete a workspace, or resume an unfinished deletion; its owner only
       description: >-
         The workspace becomes `deleting` at once and refuses every other
@@ -406,6 +417,7 @@ paths:
       - $ref: "#/components/parameters/InvitationTokenPath"
     post:
       operationId: acceptInvitation
+      x-lazycloud-scope: account
       summary: Join the workspace as the signed-in account
       responses:
         "201":
@@ -434,6 +446,7 @@ paths:
       - $ref: "#/components/parameters/UserPath"
     patch:
       operationId: updateUser
+      x-lazycloud-scope: account
       tags: [admin]
       summary: Change an account's platform role or status; never your own
       description: >-
@@ -456,6 +469,7 @@ paths:
   /v1/feedback:
     get:
       operationId: listFeedback
+      x-lazycloud-scope: account
       tags: [admin]
       summary: Every account's feedback, newest first
       description: Platform administrators only.
@@ -481,6 +495,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: submitFeedback
+      x-lazycloud-scope: account
       summary: Send a feature request, bug report or support question to the platform's administrators
       description: >-
         An account sends at most 5 an hour and 20 a day; past either it gets
@@ -503,6 +518,7 @@ paths:
         schema: { type: string, format: uuid }
     delete:
       operationId: deleteFeedback
+      x-lazycloud-scope: account
       tags: [admin]
       summary: Delete a piece of feedback
       description: Platform administrators only.
@@ -2586,6 +2602,7 @@ paths:
   /v1/domains:
     get:
       operationId: listDomains
+      x-lazycloud-scope: account
       summary: Domains the caller registered, by hostname
       parameters:
         - name: after
@@ -2604,6 +2621,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: registerDomain
+      x-lazycloud-scope: account
       summary: Register a hostname the caller's workspaces may serve from
       requestBody:
         required: true
@@ -2626,6 +2644,7 @@ paths:
         schema: { type: string, maxLength: 253 }
     get:
       operationId: getDomain
+      x-lazycloud-scope: account
       summary: One registration, re-read from the provider while it is unsettled
       responses:
         "200":
@@ -2636,6 +2655,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: removeDomain
+      x-lazycloud-scope: account
       summary: Retire a registration no deployment serves from
       responses:
         "204":
@@ -3033,6 +3053,7 @@ paths:
     get:
       tags: [billing]
       operationId: getBilling
+      x-lazycloud-scope: account
       summary: The caller's plan, payment standing, credit and limits
       responses:
         "200":
@@ -3046,6 +3067,7 @@ paths:
     put:
       tags: [billing]
       operationId: setBillingPreferences
+      x-lazycloud-scope: account
       summary: Set the monthly usage limit and automatic reload
       description: >-
         Turning automatic reload on needs a saved payment method. A limit of
@@ -3067,6 +3089,7 @@ paths:
     post:
       tags: [billing]
       operationId: resumeAutomaticReload
+      x-lazycloud-scope: account
       summary: Resume automatic reload after a declined or unauthenticated payment
       responses:
         "200":
@@ -3080,6 +3103,7 @@ paths:
     put:
       tags: [billing]
       operationId: changePlan
+      x-lazycloud-scope: account
       summary: Move the account onto published plan terms
       description: >-
         A dearer plan applies at once and charges the prorated difference; a
@@ -3105,6 +3129,7 @@ paths:
     post:
       tags: [billing]
       operationId: startPaymentMethodSetup
+      x-lazycloud-scope: account
       summary: Open Stripe's page for saving a card
       requestBody:
         required: true
@@ -3123,6 +3148,7 @@ paths:
     post:
       tags: [billing]
       operationId: startBillingPortal
+      x-lazycloud-scope: account
       summary: Open Stripe's page for invoices and the saved card
       description: Responds 404 for an account with no Stripe customer yet.
       requestBody:
@@ -3142,6 +3168,7 @@ paths:
     post:
       tags: [billing]
       operationId: createCreditPurchase
+      x-lazycloud-scope: account
       summary: Buy prepaid credit through Stripe Checkout
       description: >-
         Needs a saved payment method. Repeating a request_key returns the
@@ -3163,6 +3190,7 @@ paths:
     get:
       tags: [billing]
       operationId: listCosts
+      x-lazycloud-scope: account
       summary: What the account's usage cost, grouped by app, workload or task
       description: >-
         Covers every workspace the account pays for, and its seats unless
@@ -3204,6 +3232,7 @@ paths:
     get:
       tags: [billing]
       operationId: getCostSeries
+      x-lazycloud-scope: account
       summary: The account's spend over a window, interval by interval
       description: >-
         Intervals are whole buckets from start; every interval is present,
@@ -3226,6 +3255,7 @@ paths:
     get:
       tags: [billing]
       operationId: listBillingAccounts
+      x-lazycloud-scope: account
       summary: Every user with their billing standing and recent spend
       description: >-
         Platform administrators only. Users that billing has no account for
@@ -3261,6 +3291,7 @@ paths:
     put:
       tags: [billing]
       operationId: setComplimentary
+      x-lazycloud-scope: account
       summary: Waive a user's usage charges, or stop waiving them
       description: >-
         Platform administrators only. Usage keeps its price; while waived it
@@ -3337,6 +3368,7 @@ paths:
   /v1/compute/instances:
     get:
       operationId: listComputeInstances
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Instances running in the account's connected AWS account
       parameters:
@@ -3353,6 +3385,7 @@ paths:
   /v1/aws-connection:
     get:
       operationId: getAwsConnection
+      x-lazycloud-scope: account
       tags: [compute]
       summary: The account's AWS connection
       responses:
@@ -3364,6 +3397,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: connectAws
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Connect an AWS account to back the workspaces the account owns
       description: >-
@@ -3386,6 +3420,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: disconnectAws
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Disconnect the AWS account
       description: >-
@@ -3404,6 +3439,7 @@ paths:
   /v1/aws-connection/validate:
     post:
       operationId: validateAwsConnection
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Check the pending or active authorization now
       description: >-
@@ -3420,6 +3456,7 @@ paths:
   /v1/aws-connection/reconnect:
     post:
       operationId: reconnectAws
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Start a replacement authorization while the current one keeps serving
       requestBody:
@@ -3435,6 +3472,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: cancelAwsReconnect
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Cancel a pending replacement authorization
       responses:
@@ -3448,6 +3486,7 @@ paths:
   /v1/aws-connection/retry:
     post:
       operationId: retryAwsConnection
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Retry the step the connection is waiting on
       responses:
@@ -3461,6 +3500,7 @@ paths:
   /v1/aws-connection/forget:
     post:
       operationId: forgetAwsConnection
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Remove a connection whose cleanup cannot finish
       description: >-
@@ -3478,6 +3518,7 @@ paths:
   /v1/fleet:
     get:
       operationId: getFleet
+      x-lazycloud-scope: account
       tags: [compute]
       summary: The platform fleet's capacity by market and the agent release rollout
       description: Platform administrators only.
@@ -3492,6 +3533,7 @@ paths:
   /v1/fleet/nodes:
     get:
       operationId: listFleetNodes
+      x-lazycloud-scope: account
       tags: [compute]
       summary: The platform's live hosts with their state, capacity and load
       description: Platform administrators only.
@@ -3509,6 +3551,7 @@ paths:
   /v1/fleet/spend:
     get:
       operationId: getFleetSpend
+      x-lazycloud-scope: account
       tags: [compute]
       summary: What the platform's cloud hosts cost now and over the last 24 hours
       description: >-
@@ -3525,6 +3568,7 @@ paths:
   /v1/admin-alerts:
     get:
       operationId: getAdminAlerts
+      x-lazycloud-scope: account
       tags: [admin]
       summary: Where administrator alerts go and the fleet spend that raises them
       description: Platform administrators only.
@@ -3537,6 +3581,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     put:
       operationId: setAdminAlerts
+      x-lazycloud-scope: account
       tags: [admin]
       summary: Replace the alert settings
       description: >-
@@ -3558,6 +3603,7 @@ paths:
   /v1/admin-metrics:
     get:
       operationId: getAdminMetrics
+      x-lazycloud-scope: account
       tags: [admin]
       summary: The platform's accounts and activity now and over a range
       description: >-
@@ -3579,6 +3625,7 @@ paths:
   /v1/machines:
     get:
       operationId: listMachines
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Machines the account joined
       parameters:
@@ -3597,6 +3644,7 @@ paths:
   /v1/machines/join-command:
     post:
       operationId: createMachineJoinCommand
+      x-lazycloud-scope: account
       tags: [compute]
       summary: The command that joins a host to the account as a named machine
       description: >-
@@ -3625,6 +3673,7 @@ paths:
         schema: { type: string, minLength: 1, maxLength: 64 }
     patch:
       operationId: updateMachine
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Change the workspaces a machine serves
       requestBody:
@@ -3641,6 +3690,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: removeMachine
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Remove a machine and revoke its host credential
       description: >-

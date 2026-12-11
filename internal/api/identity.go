@@ -27,16 +27,8 @@ func (s *server) principal(ctx context.Context) (identity.Principal, error) {
 	return p, nil
 }
 
-func (s *server) account(ctx context.Context, action string) (identity.Principal, error) {
-	p, err := s.principal(ctx)
-	if err == nil {
-		err = p.RequireAccount(action)
-	}
-	return p, err
-}
-
 func (s *server) admin(ctx context.Context) error {
-	p, err := s.account(ctx, "administer the platform")
+	p, err := s.principal(ctx)
 	if err == nil && !p.IsAdmin {
 		err = identity.ErrAdminRequired
 	}
@@ -60,7 +52,7 @@ func (s *server) GetMe(ctx context.Context, _ GetMeRequestObject) (GetMeResponse
 }
 
 func (s *server) ListSignInProviders(ctx context.Context, _ ListSignInProvidersRequestObject) (ListSignInProvidersResponseObject, error) {
-	p, err := s.account(ctx, "list the account's sign-in providers")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}

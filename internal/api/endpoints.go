@@ -68,7 +68,7 @@ func (s *server) InvokeFunction(ctx context.Context, req InvokeFunctionRequestOb
 }
 
 func (s *server) ListDomains(ctx context.Context, req ListDomainsRequestObject) (ListDomainsResponseObject, error) {
-	p, err := s.account(ctx, "list domains")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func (s *server) ListDomains(ctx context.Context, req ListDomainsRequestObject) 
 }
 
 func (s *server) RegisterDomain(ctx context.Context, req RegisterDomainRequestObject) (RegisterDomainResponseObject, error) {
-	p, err := s.account(ctx, "register a domain")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +96,7 @@ func (s *server) RegisterDomain(ctx context.Context, req RegisterDomainRequestOb
 }
 
 func (s *server) GetDomain(ctx context.Context, req GetDomainRequestObject) (GetDomainResponseObject, error) {
-	p, err := s.account(ctx, "read a domain")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,7 @@ func (s *server) GetDomain(ctx context.Context, req GetDomainRequestObject) (Get
 }
 
 func (s *server) RemoveDomain(ctx context.Context, req RemoveDomainRequestObject) (RemoveDomainResponseObject, error) {
-	p, err := s.account(ctx, "remove a domain")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}

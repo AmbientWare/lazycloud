@@ -184,7 +184,7 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 			s.writeError(w, r, identity.ErrUnauthenticated)
 			return
 		}
-		ctx, err := s.authorizeWorkspace(r.Context(), route.Operation.OperationID, params)
+		ctx, err := s.authorize(r.Context(), route.Operation, params)
 		if err != nil {
 			s.writeError(w, r, err)
 			return
@@ -199,17 +199,12 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 		err = openapi3filter.ValidateRequest(ctx, &openapi3filter.RequestValidationInput{
 			Request: r, PathParams: params, QueryParams: r.URL.Query(), Route: &validated,
 		})
-		var (
-			tooLarge *http.MaxBytesError
-			invalid  *openapi3filter.RequestError
-		)
+		var invalid *openapi3filter.RequestError
 		switch {
 		case err == nil:
 			next.ServeHTTP(w, r)
-		case errors.As(err, &tooLarge):
-			s.writeError(w, r, err)
 		case errors.As(err, &invalid) && invalid.Reason == "reading failed":
-			apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, "the request body could not be read")
+			s.writeError(w, r, unreadBody(err))
 		case errors.As(err, &invalid):
 			// kin-openapi puts the useful sentence on the first line.
 			message, _, _ := strings.Cut(err.Error(), "\n")
@@ -218,6 +213,15 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 			s.writeError(w, r, err)
 		}
 	})
+}
+
+// unreadBody refuses a request whose body could not be read: one past its
+// bound is too large, and any other its caller broke.
+func unreadBody(err error) *apitypes.Error {
+	if _, over := errors.AsType[*http.MaxBytesError](err); over {
+		return &apitypes.Error{Code: apitypes.PayloadTooLarge, Message: "the request or a payload in it is too large"}
+	}
+	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the request body could not be read"}
 }
 
 func nameOperation(next StrictHandlerFunc, operationID string) StrictHandlerFunc {
@@ -450,7 +454,7 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, observability.ErrTooManyStreams):
 		apitypes.WriteError(w, http.StatusTooManyRequests, apitypes.Unavailable, err.Error())
 	case errors.As(err, &owner):
-		apitypes.WriteJSON(w, errorStatus(owner.Code), owner)
+		apitypes.WriteJSON(w, owner.Code.HTTPStatus(), owner)
 	case errors.Is(err, identity.ErrExists):
 		apitypes.WriteError(w, http.StatusConflict, apitypes.Conflict, "a workspace with that name already exists")
 	case errors.Is(err, errInvalidRequest), errors.Is(err, execution.ErrInvalidFilter), errors.Is(err, execution.ErrInvalidSubmit),
@@ -474,37 +478,15 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, secretMissing.Error())
 	case errors.Is(err, edge.ErrContainerUnreachable):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the container is not running")
+	case errors.Is(err, edge.ErrHostFailed):
+		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the container")
 	case r.Context().Err() != nil:
 		apitypes.WriteError(w, statusClientClosed, apitypes.Unavailable, "the request ended before it was answered")
 	default:
 		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, "internal error")
 	}
-}
-
-func errorStatus(code apitypes.ErrorCode) int {
-	switch code {
-	case apitypes.InvalidRequest, apitypes.Unsupported:
-		return http.StatusBadRequest
-	case apitypes.Unauthenticated:
-		return http.StatusUnauthorized
-	case apitypes.PaymentRequired:
-		return http.StatusPaymentRequired
-	case apitypes.Forbidden:
-		return http.StatusForbidden
-	case apitypes.NotFound:
-		return http.StatusNotFound
-	case apitypes.Conflict, apitypes.LimitReached, apitypes.TaskNotFinished:
-		return http.StatusConflict
-	case apitypes.PayloadTooLarge:
-		return http.StatusRequestEntityTooLarge
-	case apitypes.RateLimited, apitypes.TooManyPendingTasks:
-		return http.StatusTooManyRequests
-	case apitypes.Unavailable:
-		return http.StatusServiceUnavailable
-	case apitypes.Internal:
-	}
-	return http.StatusInternalServerError
 }
 
 type refusalUrgency int

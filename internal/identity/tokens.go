@@ -46,7 +46,7 @@ type TokenPage struct {
 // CreateAccountToken mints a token that reaches every workspace the account
 // belongs to. lifetime nil means no expiry. The secret is returned once.
 func (i *Identity) CreateAccountToken(ctx context.Context, p Principal, name string, lifetime *time.Duration) (string, Token, error) {
-	if err := p.RequireAccount("create tokens"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return "", Token{}, err
 	}
 	var expires *time.Time
@@ -79,7 +79,7 @@ func mintToken(ctx context.Context, q *Queries, user UserID, name string, expire
 // ListTokens pages through the caller's unrevoked tokens, newest first.
 // Expired tokens are listed until revoked so their owner sees them lapse.
 func (i *Identity) ListTokens(ctx context.Context, p Principal, includeDevice bool, before *TokenID, limit int) (TokenPage, error) {
-	if err := p.RequireAccount("list tokens"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return TokenPage{}, err
 	}
 	size := database.PageSize[int32](limit)
@@ -106,7 +106,7 @@ func (i *Identity) ListTokens(ctx context.Context, p Principal, includeDevice bo
 // RevokeToken revokes one of the caller's tokens. The token making the
 // request cannot revoke itself; signing out ends a session.
 func (i *Identity) RevokeToken(ctx context.Context, p Principal, id TokenID) error {
-	if err := p.RequireAccount("revoke tokens"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return err
 	}
 	if p.Token != nil && *p.Token == id {

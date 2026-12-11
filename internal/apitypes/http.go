@@ -16,3 +16,29 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 func WriteError(w http.ResponseWriter, status int, code ErrorCode, message string) {
 	WriteJSON(w, status, Error{Code: code, Message: message})
 }
+
+// HTTPStatus is the status the API answers an Error of code with.
+func (code ErrorCode) HTTPStatus() int {
+	switch code {
+	case InvalidRequest, Unsupported:
+		return http.StatusBadRequest
+	case Unauthenticated:
+		return http.StatusUnauthorized
+	case PaymentRequired:
+		return http.StatusPaymentRequired
+	case Forbidden:
+		return http.StatusForbidden
+	case NotFound:
+		return http.StatusNotFound
+	case Conflict, LimitReached, TaskNotFinished:
+		return http.StatusConflict
+	case PayloadTooLarge:
+		return http.StatusRequestEntityTooLarge
+	case RateLimited, TooManyPendingTasks:
+		return http.StatusTooManyRequests
+	case Unavailable:
+		return http.StatusServiceUnavailable
+	case Internal:
+	}
+	return http.StatusInternalServerError
+}

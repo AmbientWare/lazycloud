@@ -96,7 +96,7 @@ func (i *Identity) SetUserStatus(ctx context.Context, p Principal, target UserID
 }
 
 func (i *Identity) administerAnother(ctx context.Context, p Principal, target UserID, change func(*Queries) error) (User, error) {
-	if err := requireAccountAdmin(p, "manage accounts"); err != nil {
+	if err := requireAccountAdmin(p); err != nil {
 		return User{}, err
 	}
 	if target == p.User {
@@ -143,11 +143,11 @@ func (i *Identity) administerAnother(ctx context.Context, p Principal, target Us
 	return user, nil
 }
 
-func requireAccountAdmin(p Principal, action string) error {
+func requireAccountAdmin(p Principal) error {
 	if !p.IsAdmin {
 		return ErrAdminRequired
 	}
-	return p.RequireAccount(action)
+	return p.RequireAccount()
 }
 
 func userFrom(row UserProfileRow) User {

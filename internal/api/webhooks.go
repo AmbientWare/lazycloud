@@ -22,7 +22,8 @@ func (s *server) receiveResendWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPublicRequestBytes))
 	if err != nil {
-		s.refuseResendDelivery(w, r, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the delivery is too large")
+		refusal := unreadBody(err)
+		s.refuseResendDelivery(w, r, refusal.Code.HTTPStatus(), refusal.Code, refusal.Message)
 		return
 	}
 	err = notifications.VerifyWebhook(s.cfg.ResendWebhookSecret,

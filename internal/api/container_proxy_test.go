@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,14 +13,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // controlCall is one call a container's control API was sent.
@@ -127,6 +131,59 @@ func (s *silentStream) Recv() (*hostproto.ForwardUp, error) {
 	return nil, s.ctx.Err()
 }
 
+// failingStream is a host stream that answers the call it takes with fail.
+type failingStream struct {
+	grpc.ServerStream
+	ctx   context.Context
+	taken chan struct{}
+	fail  func() (*hostproto.ForwardUp, error)
+}
+
+func (s *failingStream) Context() context.Context { return s.ctx }
+
+func (s *failingStream) Send(down *hostproto.ForwardDown) error {
+	if down.GetHead() != nil {
+		close(s.taken)
+	}
+	return nil
+}
+
+func (s *failingStream) Recv() (*hostproto.ForwardUp, error) {
+	select {
+	case <-s.taken:
+		return s.fail()
+	case <-s.ctx.Done():
+		return nil, s.ctx.Err()
+	}
+}
+
+// A call on a container that its host fails while the caller waits is a bad
+// gateway, as the edge answers it, not an error of the API.
+func TestACallOnAContainerItsHostFailsIsABadGateway(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		fail func() (*hostproto.ForwardUp, error)
+	}{
+		{"the host's stream breaks", func() (*hostproto.ForwardUp, error) { return nil, errors.New("the host's connection broke") }},
+		{"the container fails the request", func() (*hostproto.ForwardUp, error) {
+			return hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "the control API crashed"), nil
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			container := e.containerOnHost(t, func(ctx context.Context) hostStream {
+				return &failingStream{ctx: ctx, taken: make(chan struct{}), fail: c.fail}
+			})
+			var answer apitypes.Error
+			if status := e.do("GET", "/v1/workspaces/acme/containers/"+container.String()+"/processes", e.owner, nil, &answer); status != http.StatusBadGateway {
+				t.Fatalf("answered %d %+v; want 502", status, answer)
+			}
+		})
+	}
+}
+
 // A call on a container whose caller left before the container answered is
 // recorded as ended by its client, not as a failure of the API.
 func TestACallOnAContainerWhoseCallerLeftIsNotAFailure(t *testing.T) {
@@ -208,6 +265,89 @@ func TestACallOnAContainerReachesItsControlAPIWholeAndIsAnsweredByIt(t *testing.
 		}
 		if got.header.Get("Authorization") != "" {
 			t.Fatalf("for %s the container was sent the caller's credential", c.name)
+		}
+	}
+}
+
+// A request to an app through the API whose access ends while it is served
+// is answered and recorded with the refusal a new request would get, not as
+// one its client left.
+func TestAnAppRequestWhoseAccessEndsIsAnsweredItsRefusal(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.deploy()
+	admin := e.token("admin@example.com", true)
+	workspace := dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'")
+	host := dbtest.NewHost(t, e.pool, 4000, 1<<32)
+	dbtest.Exec(t, e.pool, `
+with w as (insert into workloads (app_id, kind, name, desired_state)
+           select id, 'asgi', 'web', 'active' from apps where name = 'reports' returning id),
+     route as (insert into http_routes (workload_id, subdomain) select id, $1 from w),
+     r as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+           select id, 1, '{}'::jsonb, sha256('web'), sha256('src') from w returning id, workload_id),
+     c as (insert into containers (workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes)
+           select $2, r.id, r.workload_id, 'ready', $3, now(), 1, 1000, 1 << 28 from r)
+select 1`, control.Subdomain(workspace, "reports", "web", apitypes.WorkloadKindAsgi), workspace, host)
+	dbtest.Exec(t, e.pool, "update workloads set active_release_id = (select id from releases where workload_id = workloads.id) where name = 'web'")
+	taken := make(chan struct{}, 1)
+	var running sync.WaitGroup
+	t.Cleanup(running.Wait)
+	running.Go(func() { _ = e.edge.Run(t.Context()) })
+	hosts := e.edge.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
+	running.Go(func() {
+		for t.Context().Err() == nil {
+			ctx, cancel := context.WithCancel(t.Context())
+			_ = hosts.Forward(&silentStream{ctx: ctx, taken: taken})
+			cancel()
+		}
+	})
+
+	for n, c := range []struct {
+		ending string
+		end    func(user uuid.UUID) (method, path, token string, body any)
+		want   int
+	}{
+		{"the member is removed", func(user uuid.UUID) (string, string, string, any) {
+			return "DELETE", "/v1/workspaces/acme/members/" + user.String(), e.owner, nil
+		}, http.StatusForbidden},
+		{"the account is disabled", func(user uuid.UUID) (string, string, string, any) {
+			return "PATCH", "/v1/users/" + user.String(), admin, map[string]string{"status": "disabled"}
+		}, http.StatusUnauthorized},
+	} {
+		token, user := e.member(fmt.Sprintf("member-%d@example.com", n))
+		type answer struct {
+			status  int
+			request string
+		}
+		answered := make(chan answer, 1)
+		go func() {
+			resp, err := e.send("GET", "/v1/workspaces/acme/apps/reports/workloads/asgi/web/invoke/", token, nil, nil)
+			if err != nil {
+				t.Error(err)
+				answered <- answer{}
+				return
+			}
+			_ = resp.Body.Close()
+			answered <- answer{resp.StatusCode, resp.Header.Get("X-Request-Id")}
+		}()
+		select {
+		case <-taken:
+		case <-answered:
+			t.Fatalf("when %s the request was answered before it reached the app", c.ending)
+		case <-time.After(testkit.WaitLimit):
+			t.Fatalf("when %s the request never reached the app", c.ending)
+		}
+		method, path, by, body := c.end(user)
+		if status := e.do(method, path, by, body, nil); status >= 300 {
+			t.Fatalf("%s: %s %s answered %d", c.ending, method, path, status)
+		}
+		got := <-answered
+		recorded := testkit.Await(t, "the request is recorded", func() (int, bool) {
+			status := dbtest.One[int](t, e.pool, "select coalesce(max(status), 0) from http_requests where id::text = $1", got.request)
+			return status, status != 0
+		})
+		if got.status != c.want || recorded != c.want {
+			t.Fatalf("when %s the request answered %d and was recorded %d; want %d", c.ending, got.status, recorded, c.want)
 		}
 	}
 }

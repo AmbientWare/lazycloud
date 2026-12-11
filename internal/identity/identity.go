@@ -78,9 +78,9 @@ type Principal struct {
 
 // RequireAccount refuses a token restricted to one workspace: it carries
 // no authority over the account, so it cannot act for it.
-func (p Principal) RequireAccount(action string) error {
+func (p Principal) RequireAccount() error {
 	if p.TokenWorkspace != nil {
-		return &apitypes.Error{Code: apitypes.Forbidden, Message: "a token restricted to one workspace cannot " + action}
+		return &apitypes.Error{Code: apitypes.Forbidden, Message: "a token restricted to one workspace cannot act for the account"}
 	}
 	return nil
 }

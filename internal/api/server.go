@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -70,9 +71,23 @@ func viewerAccessTo(operationID string) viewerAccess {
 
 type workspaceKey struct{}
 
-func (s *server) authorizeWorkspace(ctx context.Context, operationID string, params map[string]string) (context.Context, error) {
+// scopeExtension names the scope of an operation of the document; an
+// operation of the account scope acts for the caller's account.
+const scopeExtension = "x-lazycloud-scope"
+
+func (s *server) authorize(ctx context.Context, operation *openapi3.Operation, params map[string]string) (context.Context, error) {
+	operationID := operation.OperationID
 	if _, ok := containerFrom(ctx); ok && refusedToContainers(operationID) {
 		return nil, errFromContainer
+	}
+	if operation.Extensions[scopeExtension] == "account" {
+		p, err := s.principal(ctx)
+		if err == nil {
+			err = p.RequireAccount()
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	name := params["workspace"]
 	if name == "" || identityScoped(operationID) {
