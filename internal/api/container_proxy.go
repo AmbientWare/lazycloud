@@ -122,13 +122,8 @@ func (s *server) forward(ctx context.Context, container uuid.UUID, body any) (wr
 	}
 	return func(w http.ResponseWriter) error {
 		defer func() { _ = resp.Body.Close() }()
-		// What a container is sent stays on the platform, as when a pod
-		// reaches a pod.
-		if _, inside := containerFrom(ctx); !inside {
-			flow := s.owners.Edge.OpenFlow(route.Workspace, route.AppID, route.Workload)
-			defer flow.Close()
-			w = flow.Writer(w)
-		}
+		w, done := s.egressOf(ctx, w, route.Workspace, route.AppID, route.Workload)
+		defer done()
 		for _, name := range []string{"Content-Type", "Content-Length", "Lazycloud-Truncated", "Content-Disposition"} {
 			if v := resp.Header.Get(name); v != "" {
 				w.Header().Set(name, v)

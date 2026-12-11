@@ -131,7 +131,7 @@ func nextRead(deadline, recheckAt *time.Time) <-chan time.Time {
 // inline.
 type FinishedTask struct {
 	Task   Task
-	Result *Payload
+	Result *Result
 	// ResultOmitted means the task has a result that did not fit the inline
 	// budget; TaskResult reads it.
 	ResultOmitted bool
@@ -197,7 +197,9 @@ func (e *Execution) finishedTasks(ctx context.Context, workspace identity.Worksp
 		switch {
 		case row.Encoding == nil:
 		case row.Inline:
-			finished[n].Result = &Payload{Encoding: Encoding(*row.Encoding), Data: row.Data, Display: row.Display}
+			finished[n].Result = &Result{
+				Payload: Payload{Encoding: Encoding(*row.Encoding), Data: row.Data, Display: row.Display}, App: row.AppID, Workload: row.WorkloadID,
+			}
 		default:
 			finished[n].ResultOmitted = true
 		}
@@ -415,22 +417,31 @@ func idPrefixRange(prefix string) (uuid.UUID, uuid.UUID, bool) {
 	return low, high, true
 }
 
+// Result is the value a succeeded task returned and the function that
+// returned it.
+type Result struct {
+	Payload
+	App, Workload uuid.UUID
+}
+
 // TaskResult returns the value a succeeded task returned.
-func (e *Execution) TaskResult(ctx context.Context, workspace identity.WorkspaceID, id TaskID) (Payload, error) {
+func (e *Execution) TaskResult(ctx context.Context, workspace identity.WorkspaceID, id TaskID) (Result, error) {
 	row, err := e.queries.TaskResult(ctx, TaskResultParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Payload{}, ErrNotFound
+		return Result{}, ErrNotFound
 	}
 	if err != nil {
-		return Payload{}, fmt.Errorf("read task result: %w", err)
+		return Result{}, fmt.Errorf("read task result: %w", err)
 	}
 	if !TaskStatus(row.Status).Terminal() {
-		return Payload{}, ErrTaskNotFinished
+		return Result{}, ErrTaskNotFinished
 	}
 	if row.Encoding == nil {
-		return Payload{}, fmt.Errorf("%w: task %s", ErrNoResult, row.Status)
+		return Result{}, fmt.Errorf("%w: task %s", ErrNoResult, row.Status)
 	}
-	return Payload{Encoding: Encoding(*row.Encoding), Data: row.Data, Display: row.Display}, nil
+	return Result{
+		Payload: Payload{Encoding: Encoding(*row.Encoding), Data: row.Data, Display: row.Display}, App: row.AppID, Workload: row.WorkloadID,
+	}, nil
 }
 
 // RerunTask submits the task's input again, with the same upstream tasks, to

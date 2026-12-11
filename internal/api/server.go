@@ -248,7 +248,29 @@ func (s *server) GetTaskResult(ctx context.Context, req GetTaskResultRequestObje
 	if err != nil {
 		return nil, err
 	}
-	return GetTaskResult200JSONResponse(s.payloadOut(ctx, execution.TaskID(req.Task), result)), nil
+	payload := GetTaskResult200JSONResponse(s.payloadOut(ctx, execution.TaskID(req.Task), result.Payload))
+	return s.resultSent(ctx, ws.ID, result, payload.VisitGetTaskResultResponse), nil
+}
+
+// resultSent sends a response that carries result, counted as the egress of
+// the function that returned it.
+func (s *server) resultSent(ctx context.Context, workspace identity.WorkspaceID, result execution.Result, send written) written {
+	return func(w http.ResponseWriter) error {
+		w, done := s.egressOf(ctx, w, workspace, result.App, result.Workload)
+		defer done()
+		return send(w)
+	}
+}
+
+// egressOf returns w counting what it sends as workload's egress, and what
+// ends the count. What a container is sent stays on the platform, as when a
+// pod reaches a pod.
+func (s *server) egressOf(ctx context.Context, w http.ResponseWriter, workspace identity.WorkspaceID, app, workload uuid.UUID) (http.ResponseWriter, func()) {
+	if _, inside := containerFrom(ctx); inside {
+		return w, func() {}
+	}
+	flow := s.owners.Edge.OpenFlow(workspace, app, workload)
+	return flow.Writer(w), flow.Close
 }
 
 func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (WaitTasksResponseObject, error) {
@@ -274,34 +296,72 @@ func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (Wai
 	if err != nil {
 		return nil, err
 	}
-	out := waitTasksResponse{
-		Tasks:          make([]apitypes.FinishedTask, len(found.Finished)),
-		MissingTaskIds: append(outOfReach, database.IDs[uuid.UUID](found.Missing)...),
-	}
-	for n, f := range found.Finished {
-		out.Tasks[n] = apitypes.FinishedTask{Task: execution.APITask(f.Task), ResultOmitted: f.ResultOmitted}
-		if f.Result != nil {
-			out.Tasks[n].Result = new(s.payloadOut(ctx, f.Task.ID, *f.Result))
-		}
-	}
-	return out, nil
+	missing := append(outOfReach, database.IDs[uuid.UUID](found.Missing)...)
+	return s.finishedSent(ctx, ws.ID, found.Finished, missing), nil
 }
 
-// encoding/json escapes each <, > and & to six bytes by default, and
-// execution's inline result budget counts raw bytes.
-type waitTasksResponse apitypes.WaitTasksResponse
-
-func (r waitTasksResponse) VisitWaitTasksResponse(w http.ResponseWriter) error {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(r); err != nil {
-		return fmt.Errorf("encode finished tasks: %w", err)
+// finishedSent sends finished and missing as a WaitTasksResponse. A task
+// that carries its result is counted as the egress of the function that
+// returned it, so the body is framed here and sent task by task.
+func (s *server) finishedSent(ctx context.Context, workspace identity.WorkspaceID, finished []execution.FinishedTask, missing []uuid.UUID) written {
+	return func(w http.ResponseWriter) error {
+		var body bytes.Buffer
+		encoder := json.NewEncoder(&body)
+		// encoding/json escapes each <, > and & to six bytes by default, and
+		// execution's inline result budget counts raw bytes.
+		encoder.SetEscapeHTML(false)
+		encode := func(v any) error {
+			if err := encoder.Encode(v); err != nil {
+				return fmt.Errorf("encode finished tasks: %w", err)
+			}
+			body.Truncate(body.Len() - len("\n"))
+			return nil
+		}
+		type carried struct {
+			result     *execution.Result
+			start, end int
+		}
+		var results []carried
+		body.WriteString(`{"tasks":[`)
+		for n, f := range finished {
+			task := apitypes.FinishedTask{Task: execution.APITask(f.Task), ResultOmitted: f.ResultOmitted}
+			if f.Result != nil {
+				task.Result = new(s.payloadOut(ctx, f.Task.ID, f.Result.Payload))
+			}
+			if n > 0 {
+				body.WriteByte(',')
+			}
+			start := body.Len()
+			if err := encode(task); err != nil {
+				return err
+			}
+			if f.Result != nil {
+				results = append(results, carried{result: f.Result, start: start, end: body.Len()})
+			}
+		}
+		body.WriteString(`],"missing_task_ids":`)
+		if err := encode(missing); err != nil {
+			return err
+		}
+		body.WriteByte('}')
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		payload, at := body.Bytes(), 0
+		for _, r := range results {
+			if _, err := w.Write(payload[at:r.start]); err != nil {
+				return err
+			}
+			counted, done := s.egressOf(ctx, w, workspace, r.result.App, r.result.Workload)
+			_, err := counted.Write(payload[r.start:r.end])
+			done()
+			if err != nil {
+				return err
+			}
+			at = r.end
+		}
+		_, err := w.Write(payload[at:])
+		return err
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, err := buf.WriteTo(w)
-	return err //nolint:wrapcheck // The client went away.
 }
 
 func (s *server) CancelTask(ctx context.Context, req CancelTaskRequestObject) (CancelTaskResponseObject, error) {
@@ -338,6 +398,9 @@ func (s *server) logStream(ctx context.Context, ws identity.Workspace, source ex
 
 type written func(http.ResponseWriter) error
 
+func (f written) VisitInvokeFunctionResponse(w http.ResponseWriter) error       { return f(w) }
+func (f written) VisitGetTaskResultResponse(w http.ResponseWriter) error        { return f(w) }
+func (f written) VisitWaitTasksResponse(w http.ResponseWriter) error            { return f(w) }
 func (f written) VisitStreamTaskLogsResponse(w http.ResponseWriter) error       { return f(w) }
 func (f written) VisitStreamWorkloadLogsResponse(w http.ResponseWriter) error   { return f(w) }
 func (f written) VisitStreamWorkloadOutputResponse(w http.ResponseWriter) error { return f(w) }

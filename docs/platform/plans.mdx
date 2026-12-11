@@ -13,12 +13,13 @@ Compute bills per second from the moment a container is ready until it stops,
 including warm idle time; pulling its image and importing its code are free. Volumes bill per GiB-month, and internet
 egress is metered: what workloads send their callers through LazyCloud, and
 what containers on LazyCloud's fleet send to the internet themselves. That
-includes responses from endpoints, ASGI apps and function URLs, what a pod or
-sandbox sends from its ports or over SSH, and a container's shell output and
-file reads. An artifact a container saves or a volume file it uploads goes to
-LazyCloud's own storage and isn't egress; what it sends to a bucket of your
-own is. Traffic between your pods and a database's own replication are
-free. A [disk](/concepts/disks#pricing) bills per
+includes responses from endpoints, ASGI apps and function URLs, a function's
+result when it is fetched from outside LazyCloud, what a pod or sandbox sends
+from its ports or over SSH, and a container's shell output and file reads.
+An artifact a container saves or a volume file it uploads goes to LazyCloud's
+own storage and isn't egress; what it sends to a bucket of your own is.
+Traffic between your pods, results your own containers fetch, and a
+database's own replication are free. A [disk](/concepts/disks#pricing) bills per
 GiB-month for what it stores, plus its declared size while a container holds
 it, and shows as one line. Direct downloads through signed object-storage
 URLs are free. Members past the number your plan includes bill per seat, for
