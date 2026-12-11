@@ -117,6 +117,10 @@ const (
 	webhookTolerance       = 5 * time.Minute
 )
 
+// DetailDelayed is the detail of a sent message whose recipient's server has
+// deferred it; Resend keeps trying.
+const DetailDelayed = "delivery delayed by the recipient's server"
+
 // ErrBadSignature means a webhook delivery is not provably from Resend.
 var ErrBadSignature = errors.New("webhook signature does not verify")
 
@@ -150,7 +154,8 @@ func VerifyWebhook(secret, id, timestamp, signatures string, body []byte, now ti
 
 // ParseWebhook reads a verified delivery. It returns nil for event types
 // delivery records do not follow, which the endpoint acknowledges so Resend
-// does not retry them.
+// does not retry them. A delay leaves the message sent and is its detail
+// until a later event replaces it.
 func ParseWebhook(body []byte) (*DeliveryEvent, error) {
 	var delivery struct {
 		Type      string    `json:"type"`
@@ -166,8 +171,10 @@ func ParseWebhook(body []byte) (*DeliveryEvent, error) {
 	if err := json.Unmarshal(body, &delivery); err != nil {
 		return nil, fmt.Errorf("decode resend event: %w", err)
 	}
+	const delayed = "email.delivery_delayed"
 	state, ok := map[string]DeliveryState{
 		"email.sent":       StateSent,
+		delayed:            StateSent,
 		"email.delivered":  StateDelivered,
 		"email.bounced":    StateBounced,
 		"email.complained": StateComplained,
@@ -176,6 +183,9 @@ func ParseWebhook(body []byte) (*DeliveryEvent, error) {
 		return nil, nil // An event nobody follows is not an error.
 	}
 	detail := strings.TrimSpace(delivery.Data.Bounce.SubType + " " + delivery.Data.Bounce.Message)
+	if delivery.Type == delayed {
+		detail = DetailDelayed
+	}
 	return &DeliveryEvent{
 		ProviderMessageID: delivery.Data.EmailID, State: state, OccurredAt: delivery.CreatedAt.UTC(), Detail: detail,
 	}, nil
