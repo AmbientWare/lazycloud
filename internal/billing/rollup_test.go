@@ -10,20 +10,35 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// usage meters one stopped container of owner that cost about nanos and
-// returns its exact cost.
-func (f *fixture) usage(owner uuid.UUID, ready time.Time, d time.Duration, cpuMillis int64) int64 {
+// ran adds a container of owner that ran for d from ready. A pass meters a
+// container that stopped long ago only if no earlier pass came first.
+func (f *fixture) ran(owner uuid.UUID, ready time.Time, d time.Duration, cpuMillis int64) uuid.UUID {
 	f.t.Helper()
 	ws := f.workspace(owner)
 	rel := f.release(ws)
 	stopped := ready.Add(d)
-	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: cpuMillis, memoryBytes: 1 << 30})
-	f.meter()
+	return f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: cpuMillis, memoryBytes: 1 << 30})
+}
+
+// cost is what the ledger holds for a metered container.
+func (f *fixture) cost(container uuid.UUID) int64 {
+	f.t.Helper()
 	var cost int64
-	for _, e := range f.ledger(c) {
+	for _, e := range f.ledger(container) {
 		cost += e.cost
 	}
+	if cost == 0 {
+		f.t.Fatalf("container %s was not metered", container)
+	}
 	return cost
+}
+
+// usage meters one stopped container of owner and returns its cost.
+func (f *fixture) usage(owner uuid.UUID, ready time.Time, d time.Duration, cpuMillis int64) int64 {
+	f.t.Helper()
+	c := f.ran(owner, ready, d, cpuMillis)
+	f.meter()
+	return f.cost(c)
 }
 
 func (f *fixture) account(user uuid.UUID) {
@@ -101,8 +116,9 @@ func TestSubscriptionCreditIsSpentBeforePurchasedCredit(t *testing.T) {
 	periodEnd := now.Add(20 * 24 * time.Hour)
 	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 10 * NanosPerUSD, effective: now.Add(-48 * time.Hour)})
 	f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:1", amount: 25 * NanosPerUSD, effective: now.Add(-48 * time.Hour), expires: &periodEnd})
-	before := f.usage(owner, early, 10*time.Minute, 1000)
-	cost := f.usage(owner, early.Add(3*time.Hour), time.Hour, 8000)
+	first, second := f.ran(owner, early, 10*time.Minute, 1000), f.ran(owner, early.Add(3*time.Hour), time.Hour, 8000)
+	f.meter()
+	before, cost := f.cost(first), f.cost(second)
 	f.rollup()
 	var trial, subscription, purchased int64
 	if err := f.pool.QueryRow(t.Context(), `
@@ -225,24 +241,11 @@ func TestAnExpiredLotPaysNothingForUsageAfterItExpired(t *testing.T) {
 	expired := hour.Add(29*time.Minute + 19*time.Second)
 	const amount = 5_000_000
 	lot := f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:1", amount: amount, effective: hour.Add(-24 * time.Hour), expires: &expired})
-	ws := f.workspace(owner)
-	rel := f.release(ws)
-	host := f.host(time.Now())
-	run := func(ready time.Time, d time.Duration) uuid.UUID {
-		stopped := ready.Add(d)
-		return f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 250, memoryBytes: 1 << 30})
-	}
-	early, late := run(hour.Add(15*time.Minute), 10*time.Minute), run(hour.Add(32*time.Minute+50*time.Second), 55*time.Second)
+	early, late := f.ran(owner, hour.Add(15*time.Minute), 10*time.Minute, 250), f.ran(owner, hour.Add(32*time.Minute+50*time.Second), 55*time.Second, 250)
 	f.meter()
-	cost := func(container uuid.UUID) (total int64) {
-		for _, e := range f.ledger(container) {
-			total += e.cost
-		}
-		return total
-	}
-	before, after := cost(early), cost(late)
-	if before == 0 || before > amount || after == 0 {
-		t.Fatalf("usage of %d before the lot's %d expired and %d after", before, amount, after)
+	before, after := f.cost(early), f.cost(late)
+	if before > amount {
+		t.Fatalf("usage of %d before the lot expired is more than its %d", before, amount)
 	}
 	f.rollup()
 	spent := dbtest.One[int64](t, f.pool, "select spent_nanos from credit_lots where id = $1", lot)
