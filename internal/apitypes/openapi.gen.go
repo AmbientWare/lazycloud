@@ -4350,7 +4350,7 @@ type Devbox struct {
 
 // DevboxDisk defines model for DevboxDisk.
 type DevboxDisk struct {
-	// Failure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving.
+	// Failure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving. A release that lost the disk's last writes, because its machine stopped serving the disk, says so here until the disk's next start.
 	Failure     *DiskFailure `json:"failure,omitempty"`
 	Generation  int64        `json:"generation"`
 	Name        DiskName     `json:"name"`
@@ -4420,7 +4420,7 @@ type DeviceTokenStatus string
 type Disk struct {
 	CreatedAt time.Time `json:"created_at"`
 
-	// Failure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving.
+	// Failure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving. A release that lost the disk's last writes, because its machine stopped serving the disk, says so here until the disk's next start.
 	Failure *DiskFailure `json:"failure,omitempty"`
 
 	// Generation The newest published generation; 0 before the first.
@@ -4441,7 +4441,7 @@ type Disk struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// DiskFailure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving.
+// DiskFailure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving. A release that lost the disk's last writes, because its machine stopped serving the disk, says so here until the disk's next start.
 type DiskFailure struct {
 	FailedAt time.Time `json:"failed_at"`
 	Message  string    `json:"message"`

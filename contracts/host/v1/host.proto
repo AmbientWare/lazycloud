@@ -1167,6 +1167,10 @@ message ReleaseDiskRequest {
   string container_id = 1;
   string disk_id = 2;
   bytes lease_token = 3;
+  // Why the host stopped serving the disk before it released it, which lost
+  // the writes that had not reached the disk; empty when it served it to the
+  // end.
+  string lost = 4;
 }
 
 message ReleaseDiskResponse {}

@@ -14,11 +14,12 @@ import (
 // Seal makes everything written to an attached disk so far part of a sealed
 // layer, which Publish then uploads. It flushes the filesystem and freezes
 // it only when the head took writes. An attachment whose daemon, device,
-// mount or served base is gone is released and its head sealed with the
-// writes that reached it; Seal then returns ErrAttachmentLost, saying what
-// went, and the disk is detached. A detached disk whose head may hold
-// unsealed writes is sealed without a daemon. Sealing a disk with nothing
-// new succeeds without change.
+// mount or served base is gone, before the seal or during it, or whose
+// daemon answers nothing for the silence limit and is killed, is released
+// and its head sealed with the writes that reached it; Seal then returns
+// ErrAttachmentLost, saying what went, and the disk is detached. A detached
+// disk whose head may hold unsealed writes is sealed without a daemon.
+// Sealing a disk with nothing new succeeds without change.
 func (e *Engine) Seal(ctx context.Context, diskID string) error {
 	return e.withDisk(ctx, diskID, requireState, func(p diskPaths, state *diskState) error {
 		if state.Attachment == nil {
@@ -27,15 +28,26 @@ func (e *Engine) Seal(ctx context.Context, diskID string) error {
 			}
 			return sealOrphanedHead(ctx, p, state)
 		}
-		if lost := attachmentLost(p, state); lost != nil {
-			mountpoint := state.Attachment.Mountpoint
-			if err := e.releaseAttachment(ctx, p, state); err != nil {
-				return errors.Join(lost, err)
+		lost := attachmentLost(p, state)
+		if lost == nil {
+			err := telemetry.Step(ctx, "diskengine.seal", func(ctx context.Context) error { return e.seal(ctx, p, state) })
+			if err == nil {
+				return nil
 			}
-			e.log.WarnContext(ctx, "disk attachment lost; sealed what reached it", "disk_id", p.id, "cause", lost)
-			return fmt.Errorf("disk %s at %s: %w", p.id, mountpoint, lost)
+			if lost = attachmentLost(p, state); lost == nil {
+				return err
+			}
+			if errors.Is(err, errSilent) {
+				lost = fmt.Errorf("%w: %w", ErrAttachmentLost, err)
+			}
 		}
-		return telemetry.Step(ctx, "diskengine.seal", func(ctx context.Context) error { return e.seal(ctx, p, state) })
+		mountpoint := state.Attachment.Mountpoint
+		state.Lost = lost.Error()
+		if err := e.releaseAttachment(ctx, p, state); err != nil {
+			return fmt.Errorf("release disk %s, whose attachment was lost (%s): %w", p.id, lost.Error(), err)
+		}
+		e.log.WarnContext(ctx, "disk attachment lost; sealed what reached it", "disk_id", p.id, "cause", lost)
+		return fmt.Errorf("disk %s at %s: %w", p.id, mountpoint, lost)
 	})
 }
 
@@ -104,11 +116,11 @@ func (e *Engine) Stall(ctx context.Context, diskID string, stall bool) error {
 }
 
 func (e *Engine) seal(ctx context.Context, p diskPaths, state *diskState) error {
-	return withMonitor(ctx, p, state, func(client *qmpClient) error {
+	d := e.served(p, state.Attachment)
+	return d.monitor(ctx, state, func(client *qmpClient) error {
 		if state.Stalled {
 			return sealFrozen(ctx, p, state, client)
 		}
-		d := e.served(p, state.Attachment)
 		if err := d.sync(ctx); err != nil {
 			return err
 		}
@@ -279,7 +291,11 @@ func (e *Engine) List(ctx context.Context) ([]LocalDisk, error) {
 		if err != nil {
 			return nil, fmt.Errorf("describe disk %s: %w", entry.Name(), err)
 		}
-		disks = append(disks, LocalDisk{DiskID: entry.Name(), Attached: state != nil && state.Attachment != nil})
+		disk := LocalDisk{DiskID: entry.Name()}
+		if state != nil {
+			disk.Attached, disk.Lost = state.Attachment != nil, state.Lost
+		}
+		disks = append(disks, disk)
 	}
 	return disks, nil
 }

@@ -117,6 +117,9 @@ type diskState struct {
 	Pending        *pendingPublish `json:"pending_publish,omitempty"`
 	Collect        *collection     `json:"collect,omitempty"`
 	Attachment     *attachment     `json:"attachment,omitempty"`
+	// Lost is why the disk's last attachment stopped working before it was
+	// released, which the disk's last writes may not have survived.
+	Lost string `json:"lost,omitempty"`
 }
 
 type headContents bool

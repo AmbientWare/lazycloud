@@ -40,9 +40,9 @@ var (
 	// failed attach: it holds nothing to publish.
 	ErrNoLocalState = errors.New("disk has no local state")
 	// ErrAttachmentLost marks an attached disk whose daemon, device, mount
-	// or served generation had gone. Seal releases what remained and seals
-	// what had reached the head, so the disk is detached and its writes
-	// publish.
+	// or served generation had gone, or whose daemon answered nothing and
+	// was killed. Seal releases what remained and seals what had reached the
+	// head, so the disk is detached and its writes publish.
 	ErrAttachmentLost = errors.New("disk attachment lost")
 )
 
@@ -77,6 +77,10 @@ type Published struct {
 type LocalDisk struct {
 	DiskID   string
 	Attached bool
+	// Lost is why the disk's last attachment stopped working before it was
+	// released, and empty when it was released whole or is still attached.
+	// The disk holds what had reached it.
+	Lost string
 }
 
 // Engine operates the disks under one root directory.

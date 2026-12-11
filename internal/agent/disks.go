@@ -287,12 +287,18 @@ func (c *container) publishLoop(ctx context.Context) {
 	}
 }
 
+// lostDisk tells the disk's owner that its attachment stopped working for
+// cause before the disk was released.
+func lostDisk(d *heldDisk, cause string) string {
+	return "disk " + d.Name + " stopped being served (" + cause + "); what reached it is saved"
+}
+
 func (c *container) tendDisk(ctx context.Context, d *heldDisk, now bool) bool {
 	dirty, stalled, err := c.a.diskEngine.Status(ctx, d.ID)
 	lost := errors.Is(err, diskengine.ErrAttachmentLost)
 	switch {
 	case lost:
-		c.fail(ctx, "disk "+d.Name+" stopped being served ("+err.Error()+"); what reached it is saved")
+		c.fail(ctx, lostDisk(d, err.Error()))
 	case err != nil:
 		c.log.Warn("reading a disk's status failed", "disk", d.Name, "error", err)
 		return true
@@ -306,7 +312,7 @@ func (c *container) tendDisk(ctx context.Context, d *heldDisk, now bool) bool {
 			c.log.Warn("publishing disk failed; retrying next round", "disk", d.Name, "error", err)
 		}
 		if errors.Is(err, diskengine.ErrAttachmentLost) {
-			c.fail(ctx, "disk "+d.Name+" stopped being served ("+err.Error()+"); what reached it is saved")
+			c.fail(ctx, lostDisk(d, err.Error()))
 		}
 		c.a.reportDisk(ctx, c.id, d, hostproto.DiskOperation_DISK_OPERATION_PUBLISH, err)
 		if dirty, stalled, err = c.a.diskEngine.Status(ctx, d.ID); err != nil {
@@ -375,13 +381,13 @@ func nothingLeftToPublish(err error) bool {
 }
 
 func (a *Agent) release(ctx context.Context, container string, d *heldDisk) error {
-	local := false
+	var local *diskengine.LocalDisk
 	if a.diskErr == nil {
 		var err error
-		if local, err = a.hasLocalDisk(ctx, d.ID); err != nil {
+		if local, err = a.localDisk(ctx, d.ID); err != nil {
 			return err
 		}
-		if local {
+		if local != nil {
 			if err = a.publish(ctx, container, d, true); nothingLeftToPublish(err) {
 				err = nil
 			}
@@ -392,12 +398,20 @@ func (a *Agent) release(ctx context.Context, container string, d *heldDisk) erro
 		if err != nil {
 			return err
 		}
+		// The publish or the detach may be what found the attachment lost.
+		if local, err = a.localDisk(ctx, d.ID); err != nil {
+			return err
+		}
 	}
-	_, err := a.payload.ReleaseDisk(ctx, &hostproto.ReleaseDiskRequest{ContainerId: container, DiskId: d.ID, LeaseToken: d.Token})
+	req := &hostproto.ReleaseDiskRequest{ContainerId: container, DiskId: d.ID, LeaseToken: d.Token}
+	if local != nil && local.Lost != "" {
+		req.Lost = lostDisk(d, local.Lost)
+	}
+	_, err := a.payload.ReleaseDisk(ctx, req)
 	if err != nil && !fenced(err) {
 		return fmt.Errorf("release: %w", err)
 	}
-	if local {
+	if local != nil {
 		if err := a.diskEngine.Evict(d.ID); err != nil { //nolint:contextcheck // A local file removal.
 			return fmt.Errorf("delete the local copy: %w", err)
 		}
@@ -420,17 +434,18 @@ func (a *Agent) reportDisk(ctx context.Context, container string, d *heldDisk, o
 	d.reported = failure == nil
 }
 
-func (a *Agent) hasLocalDisk(ctx context.Context, disk string) (bool, error) {
+// localDisk describes the disk's local copy, nil when the host keeps none.
+func (a *Agent) localDisk(ctx context.Context, disk string) (*diskengine.LocalDisk, error) {
 	disks, err := a.diskEngine.List(ctx)
 	if err != nil {
-		return false, fmt.Errorf("list local disks: %w", err)
+		return nil, fmt.Errorf("list local disks: %w", err)
 	}
 	for _, d := range disks {
 		if d.DiskID == disk {
-			return true, nil
+			return &d, nil
 		}
 	}
-	return false, nil
+	return nil, nil
 }
 
 func (a *Agent) releaseLeases(ctx context.Context) {

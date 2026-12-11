@@ -7380,10 +7380,14 @@ func (x *GrantDiskReadResponse) GetGrant() *imagefsproto.BucketGrant {
 }
 
 type ReleaseDiskRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
-	DiskId        string                 `protobuf:"bytes,2,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
-	LeaseToken    []byte                 `protobuf:"bytes,3,opt,name=lease_token,json=leaseToken,proto3" json:"lease_token,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	DiskId      string                 `protobuf:"bytes,2,opt,name=disk_id,json=diskId,proto3" json:"disk_id,omitempty"`
+	LeaseToken  []byte                 `protobuf:"bytes,3,opt,name=lease_token,json=leaseToken,proto3" json:"lease_token,omitempty"`
+	// Why the host stopped serving the disk before it released it, which lost
+	// the writes that had not reached the disk; empty when it served it to the
+	// end.
+	Lost          string `protobuf:"bytes,4,opt,name=lost,proto3" json:"lost,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -7437,6 +7441,13 @@ func (x *ReleaseDiskRequest) GetLeaseToken() []byte {
 		return x.LeaseToken
 	}
 	return nil
+}
+
+func (x *ReleaseDiskRequest) GetLost() string {
+	if x != nil {
+		return x.Lost
+	}
+	return ""
 }
 
 type ReleaseDiskResponse struct {
@@ -9523,12 +9534,13 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\vlease_token\x18\x03 \x01(\fR\n" +
 	"leaseToken\"P\n" +
 	"\x15GrantDiskReadResponse\x127\n" +
-	"\x05grant\x18\x01 \x01(\v2!.lazycloud.imagefs.v1.BucketGrantR\x05grant\"q\n" +
+	"\x05grant\x18\x01 \x01(\v2!.lazycloud.imagefs.v1.BucketGrantR\x05grant\"\x85\x01\n" +
 	"\x12ReleaseDiskRequest\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x17\n" +
 	"\adisk_id\x18\x02 \x01(\tR\x06diskId\x12\x1f\n" +
 	"\vlease_token\x18\x03 \x01(\fR\n" +
-	"leaseToken\"\x15\n" +
+	"leaseToken\x12\x12\n" +
+	"\x04lost\x18\x04 \x01(\tR\x04lost\"\x15\n" +
 	"\x13ReleaseDiskResponse\"g\n" +
 	"\vDiskFailure\x12>\n" +
 	"\toperation\x18\x01 \x01(\x0e2 .lazycloud.host.v1.DiskOperationR\toperation\x12\x18\n" +

@@ -53,7 +53,9 @@ parts the disk read in its last start and the ones its last session read most
 recently arrive ahead of time. The first read of a part nobody has touched in
 a while waits for storage. A start soon after a stop goes back to the same
 machine when it has room, and reads what it already has there. If the machine
-stops serving the disk, the container stops and says why.
+stops serving the disk, the container stops and says why, and the disk shows
+the same reason until its next start. Writes the disk had not yet taken by
+then are lost.
 
 One container writes a disk at a time. A pod with a disk runs one container,
 and a redeploy's new container waits for the old one to hand the disk over.
