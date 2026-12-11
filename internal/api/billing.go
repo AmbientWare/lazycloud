@@ -168,7 +168,7 @@ func (s *server) SetComplimentary(ctx context.Context, req SetComplimentaryReque
 
 // Stripe holds no token: its signature stands in for one.
 func (s *server) receiveStripeWebhook(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPublicRequestBytes))
 	if err != nil {
 		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the delivery is too large")
 		return

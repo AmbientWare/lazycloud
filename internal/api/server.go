@@ -70,30 +70,28 @@ func viewerAccessTo(operationID string) viewerAccess {
 
 type workspaceKey struct{}
 
-func (s *server) authorizeWorkspace(next StrictHandlerFunc, operationID string) StrictHandlerFunc {
-	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		if _, ok := containerFrom(ctx); ok && refusedToContainers(operationID) {
-			return nil, errFromContainer
-		}
-		name := r.PathValue("workspace")
-		if name == "" || identityScoped(operationID) {
-			return next(ctx, w, r, request)
-		}
-		access := viewerAccessTo(operationID)
-		required := identity.RoleMember
-		if access != viewerRefused {
-			required = identity.RoleViewer
-		}
-		var apps []string
-		if access == viewerAppInPath {
-			apps = []string{r.PathValue("app")}
-		}
-		ws, err := s.admit(ctx, name, required, apps...)
-		if err != nil {
-			return nil, err
-		}
-		return next(context.WithValue(ctx, workspaceKey{}, ws), w, r, request)
+func (s *server) authorizeWorkspace(ctx context.Context, operationID string, params map[string]string) (context.Context, error) {
+	if _, ok := containerFrom(ctx); ok && refusedToContainers(operationID) {
+		return nil, errFromContainer
 	}
+	name := params["workspace"]
+	if name == "" || identityScoped(operationID) {
+		return ctx, nil
+	}
+	access := viewerAccessTo(operationID)
+	required := identity.RoleMember
+	if access != viewerRefused {
+		required = identity.RoleViewer
+	}
+	var apps []string
+	if access == viewerAppInPath {
+		apps = []string{params["app"]}
+	}
+	ws, err := s.admit(ctx, name, required, apps...)
+	if err != nil {
+		return nil, err
+	}
+	return context.WithValue(ctx, workspaceKey{}, ws), nil
 }
 
 func workspaceFrom(ctx context.Context) identity.Workspace {
