@@ -9,6 +9,9 @@ from rich.table import Table
 from lazycloud._terminal import formatting, theme
 from lazycloud._terminal.cards import empty_state
 
+# What a person copies into the next command is never split across lines.
+_WHOLE_COLUMNS = frozenset({"id", "name"})
+
 
 def resource_table(
     columns: Sequence[str],
@@ -34,7 +37,7 @@ def resource_table(
         output.add_column(
             formatting.label(column),
             overflow="fold",
-            no_wrap=column.strip().lower() == "id",
+            no_wrap=column.strip().lower() in _WHOLE_COLUMNS,
         )
     for row in rows:
         output.add_row(

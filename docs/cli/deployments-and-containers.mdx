@@ -33,11 +33,13 @@ the Python definition, and each deploy applies them.
 
 ```bash
 uv run lazycloud deployment list [--app <name>] [--limit <n>]
-uv run lazycloud deployment stop IDS_OR_NAMES...        # stop serving; keep the definition
-uv run lazycloud deployment start ID_OR_NAME
-uv run lazycloud deployment scale ID_OR_NAME --containers <n>
-uv run lazycloud deployment delete ID_OR_NAME
+uv run lazycloud deployment stop IDS_OR_NAMES... [--app <name>]   # stop serving; keep the definition
+uv run lazycloud deployment start ID_OR_NAME [--app <name>]
+uv run lazycloud deployment scale ID_OR_NAME --containers <n> [--app <name>]
+uv run lazycloud deployment delete ID_OR_NAME [--app <name>]
 ```
+
+When several apps have a deployment of the same name, `--app` says which one.
 
 ```bash
 uv run lazycloud deployment list --app tools

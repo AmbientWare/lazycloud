@@ -4,10 +4,10 @@ import json
 from pathlib import Path
 
 import pytest
-from lazycloud import Volume
 from lazycloud.abstractions.volume import MULTIPART_THRESHOLD_BYTES
 from lazycloud.cli.main import start
 
+from lazycloud import Volume
 from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, StreamAborted, json_reply
 from tests.records import NOW
 
@@ -24,8 +24,8 @@ def test_a_part_whose_connection_drops_is_sent_again_and_the_upload_completes(
     @fake_api.route("POST", f"{TEAM}/volumes/files/uploads")
     def create(request: ApiRequest) -> Reply:
         body = request.json()
-        size, part = body["size_bytes"], body["part_size_bytes"]
-        parts = [
+        size, part = int(body["size_bytes"]), int(body["part_size_bytes"])
+        parts: list[dict[str, object]] = [
             {
                 "number": number,
                 "offset": offset,

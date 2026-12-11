@@ -54,6 +54,11 @@ from lazycloud.terminal_shell import InteractiveShell
 
 deployment_app = typer.Typer(help="Manage deployments.")
 
+DeploymentAppOption = Annotated[
+    str | None,
+    typer.Option("--app", help="App the deployment belongs to; needed when several apps share it."),
+]
+
 
 @runtime_checkable
 class RunWorkflow(Protocol):
@@ -247,11 +252,13 @@ def deployment_list(
 def deployment_stop(
     ctx: typer.Context,
     deployment_ids_or_names: Annotated[list[str], typer.Argument()],
+    app: DeploymentAppOption = None,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
     deployments = DeploymentClient(workspace=workspace)
     responses: list[JsonValue] = [
-        deployments.stop(reference).model_dump(mode="json") for reference in deployment_ids_or_names
+        deployments.stop(reference, app=app).model_dump(mode="json")
+        for reference in deployment_ids_or_names
     ]
     emit(
         ctx,
@@ -267,9 +274,10 @@ def deployment_stop(
 def deployment_start(
     ctx: typer.Context,
     deployment_id_or_name: str,
+    app: DeploymentAppOption = None,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
-    response = DeploymentClient(workspace=workspace).start(deployment_id_or_name)
+    response = DeploymentClient(workspace=workspace).start(deployment_id_or_name, app=app)
     emit(
         ctx,
         payload=response.model_dump(mode="json"),
@@ -282,9 +290,12 @@ def deployment_scale(
     ctx: typer.Context,
     deployment_id_or_name: str,
     containers: Annotated[int, typer.Option("--containers", min=0)],
+    app: DeploymentAppOption = None,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
-    response = DeploymentClient(workspace=workspace).scale(deployment_id_or_name, containers)
+    response = DeploymentClient(workspace=workspace).scale(
+        deployment_id_or_name, containers, app=app
+    )
     emit(
         ctx,
         payload=response.model_dump(mode="json"),
@@ -296,9 +307,10 @@ def deployment_scale(
 def deployment_delete(
     ctx: typer.Context,
     deployment_id_or_name: str,
+    app: DeploymentAppOption = None,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
-    DeploymentClient(workspace=workspace).delete(deployment_id_or_name)
+    DeploymentClient(workspace=workspace).delete(deployment_id_or_name, app=app)
     emit(
         ctx,
         payload={"deployment_id": deployment_id_or_name, "deleted": True},

@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from lazycloud.cli.components.errors import ClientError
+from lazycloud.self_update import installed_version
 
 from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, json_reply
 from tests.cli import invoke_cli
@@ -187,6 +190,12 @@ COMMANDS = [
         body={"task_ids": [TASK_ID]},
     ),
     Command(
+        ("task", "rerun", TASK_ID),
+        "POST",
+        f"{TEAM}/tasks/{TASK_ID}/rerun",
+        task_record(record_id(9)),
+    ),
+    Command(
         ("task", "logs", TASK_ID, "--limit", "2"),
         "GET",
         f"{TEAM}/tasks/{TASK_ID}/logs",
@@ -335,6 +344,112 @@ def test_a_command_sends_the_request_it_names(fake_api: FakeApi, command: Comman
     else:
         assert request.json() == command.body
     assert {name: request.query[name] for name in command.query} == command.query
+
+
+@pytest.mark.parametrize(
+    "command",
+    [("stop",), ("start",), ("scale", "--containers", "2"), ("delete",)],
+    ids=lambda command: command[0],
+)
+def test_a_deployment_command_takes_the_app_when_several_apps_share_the_name(
+    fake_api: FakeApi, command: tuple[str, ...]
+) -> None:
+    pods = [WEB_POD, workload_record(record_id(9), "web", app="site", kind="pod")]
+
+    @fake_api.route("GET", f"{TEAM}/workloads")
+    def listing(request: ApiRequest) -> Reply:
+        apps = request.query.get("app")
+        return json_reply({"workloads": [pod for pod in pods if not apps or pod["app"] in apps]})
+
+    fake_api.route("POST", f"{WEB}/(stop|start|scale)")(lambda _: json_reply(WEB_POD))
+    fake_api.route("DELETE", WEB)(lambda _: json_reply(WEB_POD))
+
+    ambiguous = invoke_cli("--json", "deployment", command[0], "web", *command[1:])
+    named = invoke_cli("--json", "deployment", command[0], "web", "--app", "tools", *command[1:])
+
+    assert ambiguous.exit_code != 0
+    assert named.exit_code == 0, named.output
+    assert len(fake_api.calls("POST", f"{WEB}/.*") + fake_api.calls("DELETE", WEB)) == 1
+
+
+def test_version_prints_the_installed_version() -> None:
+    result = invoke_cli("--version")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == f"lazycloud {installed_version()}"
+
+
+def test_rm_fails_when_nothing_is_at_the_path(fake_api: FakeApi) -> None:
+    fake_api.route("DELETE", f"{TEAM}/volumes/myvol/files")(
+        lambda request: json_reply({"removed": []})
+    )
+
+    result = invoke_cli("--json", "rm", "lazycloud://myvol/missing.txt")
+
+    assert isinstance(result.exception, ClientError)
+    assert result.exception.details.type == "not_found"
+
+
+def test_machine_list_shows_a_ready_machine_that_went_quiet_as_offline(fake_api: FakeApi) -> None:
+    quiet: dict[str, object] = {
+        **_machine("audit-j-1"),
+        "connected": False,
+        "schedulable": False,
+        "lifecycle_message": "Ready for workloads",
+        "last_seen_at": (datetime.now(UTC) - timedelta(seconds=46)).isoformat(),
+    }
+    fake_api.route("GET", f"{TEAM}/machines")(
+        lambda request: json_reply({"machines": [quiet, _machine("gpu-1")]})
+    )
+
+    rows = invoke_cli("machine", "list").stdout.splitlines()
+
+    assert any("audit-j-1" in row and "offline" in row and "ready" not in row for row in rows)
+    assert any("gpu-1" in row and "ready" in row and "offline" not in row for row in rows)
+
+
+@pytest.mark.parametrize("command", ["status", "start", "stop"])
+def test_a_devbox_command_on_a_stopped_deployment_says_it_is_stopped(
+    fake_api: FakeApi, command: str
+) -> None:
+    fake_api.route("GET", f"{TEAM}/ssh/hosts")(lambda request: json_reply({"hosts": []}))
+    stopped = workload_record(WORKLOAD_ID, "box", app="tools", kind="pod", state="stopped")
+    fake_api.route("GET", f"{TEAM}/workloads")(lambda request: json_reply({"workloads": [stopped]}))
+
+    result = invoke_cli("devbox", "box", command)
+
+    assert isinstance(result.exception, ClientError)
+    assert result.exception.details.type == "pod_stopped"
+
+
+def test_disk_list_prints_every_name_whole_in_a_narrow_terminal(fake_api: FakeApi) -> None:
+    def disk(index: int, name: str) -> dict[str, object]:
+        return {
+            "id": record_id(index),
+            "name": name,
+            "size_bytes": 10 * 1024**3,
+            "stored_bytes": 1024**3,
+            "generation": 3,
+            "status": "detached",
+            "failure": {
+                "operation": "release",
+                "message": "the host went away before the disk was saved",
+                "failed_at": NOW,
+            },
+            "created_at": NOW,
+            "updated_at": NOW,
+        }
+
+    names = ["audit-d-box", "audit-d-box2", "audit-d-box3"]
+    fake_api.route("GET", f"{TEAM}/disks")(
+        lambda request: json_reply(
+            {"disks": [disk(index, name) for index, name in enumerate(names)]}
+        )
+    )
+
+    rows = invoke_cli("disk", "list").stdout.splitlines()
+
+    assert [name for name in names if any(name in row.split() for row in rows)] == names
 
 
 @pytest.mark.parametrize(

@@ -482,7 +482,7 @@ def _client_operation_classifier(
             type="ambiguous_deployment",
             title="Deployment name is ambiguous",
             message=message,
-            hint="Pass the deployment id from `lazycloud deployment list --json`.",
+            hint="Pass --app, or the deployment id from `lazycloud deployment list --json`.",
         )
     if isinstance(exc, DeploymentOperationError):
         return ClientErrorDetails(

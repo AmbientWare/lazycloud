@@ -158,6 +158,12 @@ def normalize_global_flags(args: list[str]) -> list[str]:
     return [*promoted, *remaining]
 
 
+def _print_version(requested: bool) -> None:
+    if requested:
+        typer.echo(f"lazycloud {installed_version()}")
+        raise typer.Exit
+
+
 def _public_cli_callback(
     ctx: typer.Context,
     json_output: Annotated[
@@ -167,6 +173,15 @@ def _public_cli_callback(
     debug: Annotated[
         bool,
         typer.Option("--debug", help="Show full tracebacks for execution errors."),
+    ] = False,
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            help="Print the installed version.",
+            callback=_print_version,
+            is_eager=True,
+        ),
     ] = False,
 ) -> None:
     ctx.obj = CliContextState(json=json_output, debug=debug)

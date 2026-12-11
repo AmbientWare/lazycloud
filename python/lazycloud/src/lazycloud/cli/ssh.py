@@ -235,7 +235,7 @@ def _one_host(
     client: WorkloadsClient, hosts: list[SshPodHost], pod: str, *, app: str | None
 ) -> SshPodHost:
     if not hosts:
-        raise _unreachable(client, pod, app=app)
+        raise unreachable_pod(client, pod, app=app)
     if len(hosts) > 1:
         raise ClientError(
             f"{pod!r} is deployed in several apps: {', '.join(host.app for host in hosts)}",
@@ -245,7 +245,7 @@ def _one_host(
     return hosts[0]
 
 
-def _unreachable(client: WorkloadsClient, pod: str, *, app: str | None) -> ClientError:
+def unreachable_pod(client: WorkloadsClient, pod: str, *, app: str | None) -> ClientError:
     deployments = client.api.list_workloads(
         client.workspace, app=app, kind=WorkloadKind.pod, name=pod
     ).workloads
@@ -277,4 +277,12 @@ def _setup_errors() -> Iterator[None]:
         raise ClientError(str(exc), type="ssh_setup_failed") from exc
 
 
-__all__ = ["cancel_devbox_start", "ssh", "ssh_cert", "ssh_config", "ssh_connection", "ssh_proxy"]
+__all__ = [
+    "cancel_devbox_start",
+    "ssh",
+    "ssh_cert",
+    "ssh_config",
+    "ssh_connection",
+    "ssh_proxy",
+    "unreachable_pod",
+]

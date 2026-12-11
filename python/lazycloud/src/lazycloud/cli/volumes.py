@@ -11,6 +11,7 @@ from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud._terminal.streams import console
 from lazycloud.abstractions.volume import Volume, VolumeOperationError, VolumePathInfo
+from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_storage
@@ -156,6 +157,13 @@ def volume_rm(
 ) -> None:
     selected = parse_remote_path(remote_path)
     deleted = Volume(selected.volume_name, workspace=workspace).remove(selected.relative_path)
+    if not deleted:
+        raise ClientError(
+            f"no file or directory at {selected.full_path}",
+            type="not_found",
+            title="Path not found",
+            hint=f"`lazycloud ls {selected.volume_name}` lists the volume's files.",
+        )
     emit(
         ctx,
         payload={"deleted": list(deleted)},
