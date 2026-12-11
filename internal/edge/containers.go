@@ -153,6 +153,11 @@ type lease struct {
 // refused this request: the request gives it up and joins the line in one
 // step, so the demand the edge publishes never drops it. It was let in
 // before, so max_pending_tasks does not turn it away now.
+//
+// A request that has to wait is let into the line by what waits at every
+// edge, read at that moment: the line can pass max_pending_tasks only by
+// what arrives at the other edges before they next publish. A request that
+// finds a free slot here reads nothing.
 func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, refused *lease) (*lease, error) {
 	e.mu.Lock()
 	ws := e.stateLocked(t.workload.id)
@@ -165,6 +170,7 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, refuse
 	}
 	var load *releaseLoad
 	waiting, cold := false, false
+	elsewhere, counted := 0, false
 	defer func() {
 		if waiting {
 			e.mu.Lock()
@@ -202,7 +208,16 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, refuse
 			return &lease{e: e, ws: ws, slot: s, load: load, cold: cold}, nil
 		}
 		if !waiting {
-			if e.overPendingLocked(t.release) {
+			if !counted {
+				e.mu.Unlock()
+				var err error
+				if elsewhere, err = e.execution.WaitingAtOtherEdges(ctx, e.id, t.release.id); err != nil {
+					return nil, err
+				}
+				counted = true
+				continue
+			}
+			if e.lineFullLocked(t.release, elsewhere) {
 				e.mu.Unlock()
 				return nil, errTooManyWait
 			}

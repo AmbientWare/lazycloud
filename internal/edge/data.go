@@ -34,6 +34,9 @@ type hostPool struct {
 	waiting int
 	opened  chan struct{}
 	demand  chan int32
+	// admits is what the agent's open Listen call said: it answers a held
+	// request before the body is sent.
+	admits bool
 }
 
 type parkedStream struct {
@@ -43,6 +46,9 @@ type parkedStream struct {
 	once     sync.Once
 	onFinish func(error)
 	relayed  bool
+	// admits is whether the stream's agent answers a held request before
+	// the body is sent.
+	admits bool
 }
 
 func (p *parkedStream) sendData(data []byte) (int, error) {
@@ -65,16 +71,17 @@ func (p *parkedStream) finish(err error) {
 	})
 }
 
-func (h *hostStreams) listening() []uuid.UUID {
+// listening returns the hosts whose Listen calls are open and whether each
+// one's agent admits.
+func (h *hostStreams) listening() (hosts []uuid.UUID, admits []bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	var hosts []uuid.UUID
 	for id, pool := range h.hosts {
 		if pool.demand != nil {
-			hosts = append(hosts, id)
+			hosts, admits = append(hosts, id), append(admits, pool.admits)
 		}
 	}
-	return hosts
+	return hosts, admits
 }
 
 func (h *hostStreams) connected(host uuid.UUID) bool {
@@ -116,7 +123,7 @@ func (s *Server) host(ctx context.Context) (uuid.UUID, error) {
 }
 
 // Listen tells the agent when the edge needs more idle streams.
-func (s *Server) Listen(_ *hostproto.ListenRequest, stream grpc.ServerStreamingServer[hostproto.ListenEvent]) error {
+func (s *Server) Listen(req *hostproto.ListenRequest, stream grpc.ServerStreamingServer[hostproto.ListenEvent]) error {
 	id, err := s.host(stream.Context())
 	if err != nil {
 		return err
@@ -125,14 +132,16 @@ func (s *Server) Listen(_ *hostproto.ListenRequest, stream grpc.ServerStreamingS
 	demand := make(chan int32, 1)
 	h.mu.Lock()
 	pool := h.poolLocked(id)
-	pool.demand = demand
+	pool.demand, pool.admits = demand, req.GetAdmits()
 	h.mu.Unlock()
-	s.edge.linkHost(stream.Context(), id)
+	s.edge.linkHost(stream.Context(), id, req.GetAdmits())
 	defer func() {
 		h.mu.Lock()
 		current := pool.demand == demand
 		if current {
-			pool.demand = nil
+			// The next agent's streams may park before its Listen says
+			// whether it admits.
+			pool.demand, pool.admits = nil, false
 		}
 		h.mu.Unlock()
 		if current {
@@ -226,6 +235,7 @@ func (h *hostStreams) take(ctx context.Context, host uuid.UUID) (*parkedStream, 
 		if n := len(pool.idle); n > 0 {
 			p := pool.idle[n-1]
 			pool.idle = pool.idle[:n-1]
+			p.admits = pool.admits
 			if asked {
 				pool.waiting--
 				asked = false

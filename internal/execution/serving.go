@@ -68,19 +68,15 @@ func (e *Execution) PublishEndpointLoads(ctx context.Context, edge uuid.UUID, lo
 	return nil
 }
 
-// WaitingAtOtherEdges returns, by release, the requests every edge but edge
-// published as waiting. max_pending_tasks bounds them together with edge's
-// own.
-func (e *Execution) WaitingAtOtherEdges(ctx context.Context, edge uuid.UUID) (map[uuid.UUID]int, error) {
-	rows, err := e.queries.WaitingAtOtherEdges(ctx, edge)
+// WaitingAtOtherEdges returns the requests for release that every edge but
+// edge last published as waiting. max_pending_tasks bounds them together
+// with edge's own.
+func (e *Execution) WaitingAtOtherEdges(ctx context.Context, edge, release uuid.UUID) (int, error) {
+	waiting, err := e.queries.WaitingAtOtherEdges(ctx, WaitingAtOtherEdgesParams{ReleaseID: release, EdgeID: edge})
 	if err != nil {
-		return nil, fmt.Errorf("read the other edges' waiting requests: %w", err)
+		return 0, fmt.Errorf("read the other edges' waiting requests: %w", err)
 	}
-	waiting := make(map[uuid.UUID]int, len(rows))
-	for _, row := range rows {
-		waiting[row.ReleaseID] = int(row.Waiting)
-	}
-	return waiting, nil
+	return int(waiting), nil
 }
 
 // ReadyContainer is a ready serve container of an HTTP workload or pod.

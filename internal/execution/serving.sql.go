@@ -240,34 +240,20 @@ func (q *Queries) UpsertEndpointLoads(ctx context.Context, arg UpsertEndpointLoa
 	return err
 }
 
-const waitingAtOtherEdges = `-- name: WaitingAtOtherEdges :many
-select release_id, sum(waiting)::int as waiting
+const waitingAtOtherEdges = `-- name: WaitingAtOtherEdges :one
+select coalesce(sum(waiting), 0)::int
 from endpoint_loads
-where edge_id <> $1 and waiting > 0 and expires_at > now()
-group by release_id
+where release_id = $1 and edge_id <> $2 and expires_at > now()
 `
 
-type WaitingAtOtherEdgesRow struct {
+type WaitingAtOtherEdgesParams struct {
 	ReleaseID uuid.UUID
-	Waiting   int32
+	EdgeID    uuid.UUID
 }
 
-func (q *Queries) WaitingAtOtherEdges(ctx context.Context, edgeID uuid.UUID) ([]WaitingAtOtherEdgesRow, error) {
-	rows, err := q.db.Query(ctx, waitingAtOtherEdges, edgeID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []WaitingAtOtherEdgesRow
-	for rows.Next() {
-		var i WaitingAtOtherEdgesRow
-		if err := rows.Scan(&i.ReleaseID, &i.Waiting); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) WaitingAtOtherEdges(ctx context.Context, arg WaitingAtOtherEdgesParams) (int32, error) {
+	row := q.db.QueryRow(ctx, waitingAtOtherEdges, arg.ReleaseID, arg.EdgeID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }

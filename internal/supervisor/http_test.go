@@ -6,11 +6,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -31,6 +35,18 @@ def held(word: str = "", gate: str = ""):
     while gate and not os.path.exists(gate):
         time.sleep(0.01)
     return {"word": word}
+
+
+async def sized(scope, receive, send):
+    size = 0
+    while True:
+        message = await receive()
+        size += len(message.get("body", b""))
+        if not message.get("more_body"):
+            break
+    asked = any(name == b"lazycloud-admit" for name, _ in scope["headers"])
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"%d bytes, asked %d" % (size, asked)})
 `
 
 type httpHarness struct {
@@ -170,5 +186,84 @@ func TestSupervisorAdmitsWorkersTimesConcurrencyAndAnswersBusy(t *testing.T) {
 	}
 	if err := h.exitResult(t); err != nil {
 		t.Fatalf("drain returned %v", err)
+	}
+}
+
+// asking is a request that asked to be told when a worker has it, its body
+// not yet sent.
+type asking struct {
+	body   *io.PipeWriter
+	told   chan struct{}
+	answer chan error
+	status int
+	busy   string
+	text   string
+}
+
+func (h *httpHarness) ask(t *testing.T) *asking {
+	t.Helper()
+	reader, writer := io.Pipe()
+	a := &asking{body: writer, told: make(chan struct{}), answer: make(chan error, 1)}
+	var once sync.Once
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{Got1xxResponse: func(code int, _ textproto.MIMEHeader) error {
+		if code == http.StatusContinue {
+			once.Do(func() { close(a.told) })
+		}
+		return nil
+	}})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://container/", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(AdmitHeader, "1")
+	go func() {
+		resp, err := h.client.Do(req)
+		if err != nil {
+			a.answer <- err
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		text, err := io.ReadAll(resp.Body)
+		a.status, a.busy, a.text = resp.StatusCode, resp.Header.Get(BusyHeader), string(text)
+		a.answer <- err
+	}()
+	return a
+}
+
+// The agent holds a request's body until it is told a worker has the
+// request. A request that asks is told before any of its body is sent, and
+// the workload does not see that it asked; one the container has no room
+// for is refused as busy and told nothing.
+func TestARequestThatAsksIsToldAWorkerHasItBeforeItsBodyIsSent(t *testing.T) {
+	h := startHTTP(t, "app:sized", hostproto.HttpKind_HTTP_KIND_ASGI, 1, 1)
+	const size = 256 << 10
+	first := h.ask(t)
+	select {
+	case <-first.told:
+	case err := <-first.answer:
+		t.Fatalf("a request that asked was answered %d %q (%v) with none of its body sent; want it told a worker has it", first.status, first.text, err)
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("a request that asked was told nothing with none of its body sent; want it told a worker has it")
+	}
+
+	second := h.ask(t)
+	select {
+	case <-second.told:
+		t.Fatal("a request to a container whose only worker has a request was told a worker has it; want it refused as busy")
+	case err := <-second.answer:
+		if err != nil || second.status != http.StatusServiceUnavailable || second.busy != BusyFull {
+			t.Fatalf("a request to a container whose only worker has a request: %d busy=%q %v; want 503 full", second.status, second.busy, err)
+		}
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("no answer to a request to a container whose only worker has a request; want it refused as busy")
+	}
+	_ = second.body.Close()
+
+	if _, err := first.body.Write(make([]byte, size)); err != nil {
+		t.Fatal(err)
+	}
+	_ = first.body.Close()
+	if err := <-first.answer; err != nil || first.status != http.StatusOK || first.text != fmt.Sprintf("%d bytes, asked 0", size) {
+		t.Fatalf("the request a worker had was answered %d %q (%v); want 200 with its %d bytes read and nothing of its asking", first.status, first.text, err, size)
 	}
 }

@@ -53,15 +53,18 @@ func runtimeOf(spec *hostproto.StartContainer) containerRuntime {
 }
 
 type container struct {
-	a              *Agent
-	log            *slog.Logger
-	id             string
-	dir            string
-	handler        string
-	runtime        containerRuntime
-	logs           *logBatcher[*hostproto.LogLine]
-	http           *hostproto.HttpServing
-	requests       *http.Transport
+	a        *Agent
+	log      *slog.Logger
+	id       string
+	dir      string
+	handler  string
+	runtime  containerRuntime
+	logs     *logBatcher[*hostproto.LogLine]
+	http     *hostproto.HttpServing
+	requests *http.Transport
+	// admits means the container's supervisor says when a worker has a held
+	// request. One started by an agent from before admission does not.
+	admits         bool
 	pod            *hostproto.PodProcess
 	docker         bool
 	checkpointable bool

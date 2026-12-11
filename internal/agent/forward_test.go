@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,10 +24,17 @@ import (
 
 func newForwardingAgent(t *testing.T) (*dataServer, *container) {
 	t.Helper()
+	return forwardingAgent(t, nil)
+}
+
+// forwardingAgent is an agent with one ready container, which serves HTTP
+// when serving is set.
+func forwardingAgent(t *testing.T, serving *hostproto.HttpServing) (*dataServer, *container) {
+	t.Helper()
 	server := newHostServer()
 	a, conn := newTestAgent(t, server)
-	c := a.newContainer(uuid.NewString(), "", 1, nil, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	c.started = true
+	c := a.newContainer(uuid.NewString(), "", 1, serving, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	c.started, c.admits = true, true
 	a.containers[c.id] = c
 	data := &dataLink{a: a, client: hostproto.NewHostDataClient(conn)}
 	a.goOwned(data.run)
@@ -38,7 +46,12 @@ func newForwardingAgent(t *testing.T) (*dataServer, *container) {
 
 func serveControl(t *testing.T, c *container, handler http.Handler) {
 	t.Helper()
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(c.linkDir(), controlSocketName))
+	serveSocket(t, c, controlSocketName, handler)
+}
+
+func serveSocket(t *testing.T, c *container, socket string, handler http.Handler) {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(c.linkDir(), socket))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,5 +258,150 @@ func TestPortTunnelKeepsBytesSentWithTheUpgrade(t *testing.T) {
 	got, _ := io.ReadAll(conn)
 	if string(got) != "early" {
 		t.Fatalf("read %q after the upgrade", got)
+	}
+}
+
+// supervisorFront answers on the container's HTTP socket as the supervisor
+// does: while full it refuses as busy without reading the body, otherwise
+// it says that a worker has the request when asked, reads the body and
+// answers with its length. One from before admission is never heard to say.
+func supervisorFront(t *testing.T, c *container, beforeAdmission bool) (full *atomic.Bool) {
+	t.Helper()
+	full = &atomic.Bool{}
+	serveSocket(t, c, httpSocketName, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		if full.Load() {
+			w.Header().Set(supervisor.BusyHeader, supervisor.BusyFull)
+			http.Error(w, "every worker of the container is busy", http.StatusServiceUnavailable)
+			return
+		}
+		if r.Header.Get(supervisor.AdmitHeader) != "" && !beforeAdmission {
+			w.WriteHeader(http.StatusContinue)
+		}
+		n, _ := io.Copy(io.Discard, r.Body)
+		_, _ = fmt.Fprintf(w, "read %d", n)
+	}))
+	return full
+}
+
+// postedBytes is the length of the body the posts below carry: more than the
+// edge keeps to send again.
+const postedBytes = 256 << 10
+
+// postHead is the head of a POST with a body of postedBytes to the
+// container's workload, held by the edge or not.
+func postHead(container string, held bool) *hostproto.RequestHead {
+	return &hostproto.RequestHead{ContainerId: container, Held: held, Kind: &hostproto.RequestHead_Http{Http: &hostproto.HttpRequest{
+		Method: http.MethodPost, Uri: "/upload", Host: "app.example",
+		Headers: []*hostproto.Header{{Name: "Content-Length", Value: strconv.Itoa(postedBytes)}},
+	}}}
+}
+
+// next returns the agent's next message on the call.
+func (c *forwardCall) next(t *testing.T) *hostproto.ForwardUp {
+	t.Helper()
+	type received struct {
+		m   *hostproto.ForwardUp
+		err error
+	}
+	got := make(chan received, 1)
+	go func() {
+		m, err := c.stream.Recv()
+		got <- received{m, err}
+	}()
+	select {
+	case r := <-got:
+		if r.err != nil {
+			t.Fatalf("receive from the agent: %v", r.err)
+		}
+		return r.m
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the agent sent nothing")
+		return nil
+	}
+}
+
+// sendBody sends the call a body of size bytes and its end.
+func (c *forwardCall) sendBody(t *testing.T, size int) {
+	t.Helper()
+	for sent := 0; sent < size; sent += hostproto.ForwardChunk {
+		chunk := make([]byte, min(hostproto.ForwardChunk, size-sent))
+		if err := c.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Data{Data: chunk}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_End{End: &hostproto.End{}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The edge holds a request's body until the agent says the container took
+// the request, so that a refused request is still whole. The agent answers
+// with nothing of the body sent: busy for a full container, admitted for
+// one with room, and only then is it sent the body.
+func TestAHeldRequestIsRefusedOrAdmittedBeforeItsBodyIsSent(t *testing.T) {
+	t.Parallel()
+	data, c := forwardingAgent(t, &hostproto.HttpServing{})
+	full := supervisorFront(t, c, false)
+	const size = postedBytes
+
+	full.Store(true)
+	refused := data.assign(t, postHead(c.id, true))
+	if first := refused.next(t); first.GetError().GetKind() != hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_BUSY {
+		t.Fatalf("a held request to a full container was answered %v with none of its body sent; want it refused as busy", first)
+	}
+	close(refused.done)
+
+	full.Store(false)
+	call := data.assign(t, postHead(c.id, true))
+	defer close(call.done)
+	if first := call.next(t); first.GetAdmitted() == nil || first.GetAdmitted().GetUnconfirmed() {
+		t.Fatalf("a held request to a container with room was answered %v with none of its body sent; want admitted", first)
+	}
+	call.sendBody(t, size)
+	if got := call.answer(t); got.status != http.StatusOK || got.body != fmt.Sprintf("read %d", size) {
+		t.Fatalf("the admitted request was answered %+v; want 200 with all %d bytes of its body read", got, size)
+	}
+}
+
+// An edge from before admission sends the body with the head and takes the
+// first message as the response: the agent reads the body at once and never
+// says admitted.
+func TestARequestThatIsNotHeldIsAnsweredWithItsResponseFirst(t *testing.T) {
+	t.Parallel()
+	data, c := forwardingAgent(t, &hostproto.HttpServing{})
+	supervisorFront(t, c, false)
+	const size = postedBytes
+	call := data.assign(t, postHead(c.id, false))
+	defer close(call.done)
+	call.sendBody(t, size)
+	first := call.next(t)
+	if first.GetHead().GetStatus() != http.StatusOK {
+		t.Fatalf("a request that was not held was first answered %v; want its response head", first)
+	}
+	if got := call.answer(t); got.body != fmt.Sprintf("read %d", size) {
+		t.Fatalf("the request was answered %q; want all %d bytes of its body read", got.body, size)
+	}
+}
+
+// A container started by an agent from before admission outlives that
+// agent's update, and its supervisor cannot say that a worker has a request.
+// The agent tells the edge to send a held request's body without that
+// promise, so the edge treats the request as it treats one to an older
+// agent.
+func TestAHeldRequestToAContainerFromBeforeAdmissionIsAdmittedUnconfirmed(t *testing.T) {
+	t.Parallel()
+	data, c := forwardingAgent(t, &hostproto.HttpServing{})
+	c.admits = false
+	supervisorFront(t, c, true)
+	const size = postedBytes
+	call := data.assign(t, postHead(c.id, true))
+	defer close(call.done)
+	if first := call.next(t); !first.GetAdmitted().GetUnconfirmed() {
+		t.Fatalf("a held request to a container from before admission was answered %v; want admitted, unconfirmed", first)
+	}
+	call.sendBody(t, size)
+	if got := call.answer(t); got.status != http.StatusOK || got.body != fmt.Sprintf("read %d", size) {
+		t.Fatalf("the request was answered %+v; want 200 with all %d bytes of its body read", got, size)
 	}
 }

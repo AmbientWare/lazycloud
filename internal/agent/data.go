@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/textproto"
 	"strconv"
 	"sync"
 	"time"
@@ -89,7 +90,7 @@ func (d *dataLink) run(ctx context.Context) {
 func (d *dataLink) listen(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	events, err := d.client.Listen(ctx, &hostproto.ListenRequest{})
+	events, err := d.client.Listen(ctx, &hostproto.ListenRequest{Admits: true})
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
@@ -195,14 +196,21 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not serve HTTP on this host"))
 			break
 		}
-		forwardHTTP(ctx, stream, in, c.requests, "http://container", kind.Http, true)
+		held := head.GetHeld()
+		if held && !c.admits {
+			held = false
+			if stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Admitted{Admitted: &hostproto.Admitted{Unconfirmed: true}}}) != nil {
+				break
+			}
+		}
+		forwardHTTP(ctx, stream, in, c.requests, "http://container", kind.Http, true, held)
 		c.served()
 	case *hostproto.RequestHead_Control:
 		if c == nil || !c.reachable() {
 			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
 			break
 		}
-		forwardHTTP(ctx, stream, in, c.control, "http://container", kind.Control, false)
+		forwardHTTP(ctx, stream, in, c.control, "http://container", kind.Control, false, false)
 	case *hostproto.RequestHead_Port:
 		port := kind.Port.GetPort()
 		if port < 1 || port > 65535 {
@@ -213,7 +221,7 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
 			break
 		}
-		forwardHTTP(ctx, stream, in, c.ports, "http://127.0.0.1:"+strconv.Itoa(int(port)), kind.Port.GetHttp(), false)
+		forwardHTTP(ctx, stream, in, c.ports, "http://127.0.0.1:"+strconv.Itoa(int(port)), kind.Port.GetHttp(), false, false)
 		c.served()
 	case *hostproto.RequestHead_Sync:
 		d.serveSync(stream, in, c)
@@ -222,7 +230,11 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 	}
 }
 
-func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transport http.RoundTripper, origin string, head *hostproto.HttpRequest, busy bool) {
+// forwardHTTP sends the edge's request to the container and its answer
+// back. busy means the supervisor's own refusal is passed on as one. held
+// means the edge keeps the body until it is told a worker has the request:
+// the supervisor is asked to say so, and refuses without reading a body.
+func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transport http.RoundTripper, origin string, head *hostproto.HttpRequest, busy, held bool) {
 	req, err := http.NewRequestWithContext(ctx, head.GetMethod(), origin+head.GetUri(), in)
 	if err != nil {
 		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "invalid request: "+err.Error()))
@@ -242,9 +254,19 @@ func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transpo
 	}
 	// An upgraded response's body does not half-close; its connection does.
 	var dialed net.Conn
-	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(got httptrace.GotConnInfo) { dialed = got.Conn },
-	}))
+	trace := &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) { dialed = got.Conn }}
+	if held {
+		req.Header.Set(supervisor.AdmitHeader, "1")
+		admitted := false
+		trace.Got1xxResponse = func(code int, _ textproto.MIMEHeader) error {
+			if code == http.StatusContinue && !admitted {
+				admitted = true
+				_ = stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Admitted{Admitted: &hostproto.Admitted{}}})
+			}
+			return nil
+		}
+	}
+	req = req.WithContext(httptrace.WithClientTrace(ctx, trace))
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		kind := hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED
