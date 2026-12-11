@@ -100,9 +100,13 @@ func (q *Queries) LockAccountPlanLimitedAdditions(ctx context.Context, userID uu
 }
 
 const ownedWorkspaceCount = `-- name: OwnedWorkspaceCount :one
-select count(*)::int from workspace_members where user_id = $1 and role = 'owner'
+select count(*)::int
+from workspace_members m
+join workspaces w on w.id = m.workspace_id
+where m.user_id = $1 and m.role = 'owner' and w.state = 'active'
 `
 
+// A workspace being deleted is no longer one the account owns.
 func (q *Queries) OwnedWorkspaceCount(ctx context.Context, userID uuid.UUID) (int32, error) {
 	row := q.db.QueryRow(ctx, ownedWorkspaceCount, userID)
 	var column_1 int32

@@ -32,7 +32,11 @@ left join image_builds b on b.id = c.image_build_id
 where o.user_id = @user_id and o.role = 'owner' and c.state <> 'stopped' and b.mirror is not true;
 
 -- name: OwnedWorkspaceCount :one
-select count(*)::int from workspace_members where user_id = @user_id and role = 'owner';
+-- A workspace being deleted is no longer one the account owns.
+select count(*)::int
+from workspace_members m
+join workspaces w on w.id = m.workspace_id
+where m.user_id = @user_id and m.role = 'owner' and w.state = 'active';
 
 -- name: ConnectedCloudCount :one
 -- The cloud accounts the account has connected, set up or not.

@@ -230,7 +230,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a workspace, or resume an unfinished deletion; its owner only
-         * @description The workspace becomes `deleting` at once and refuses every other request. Its tasks are cancelled, its containers stopped and its data removed in the background, after which it disappears. An owner's last active workspace is refused with `conflict`. A platform administrator may delete any workspace.
+         * @description The workspace becomes `deleting` at once and refuses every other request. Its tasks are cancelled, its containers stopped and its data removed in the background, after which it disappears. A platform administrator may delete any workspace. Whoever asks, an owner's last active workspace is refused with `conflict`.
          */
         delete: operations["deleteWorkspace"];
         options?: never;

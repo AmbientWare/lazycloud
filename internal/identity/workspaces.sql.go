@@ -12,28 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const countOtherActiveWorkspaces = `-- name: CountOtherActiveWorkspaces :one
-select count(*)::int
-from workspaces w
-where w.state = 'active' and w.id <> $1
-  and ($2::uuid is null or exists (
-      select 1 from workspace_members m
-      where m.workspace_id = w.id and m.user_id = $2::uuid and m.role = 'owner'))
-`
-
-type CountOtherActiveWorkspacesParams struct {
-	ID      uuid.UUID
-	OwnedBy *uuid.UUID
-}
-
-// The other active workspaces owned_by owns, or all of them when it is null.
-func (q *Queries) CountOtherActiveWorkspaces(ctx context.Context, arg CountOtherActiveWorkspacesParams) (int32, error) {
-	row := q.db.QueryRow(ctx, countOtherActiveWorkspaces, arg.ID, arg.OwnedBy)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const deleteDeletingWorkspace = `-- name: DeleteDeletingWorkspace :execrows
 delete from workspaces w
 where w.id = $1 and w.state = 'deleting'
@@ -228,6 +206,24 @@ func (q *Queries) MemberWorkspaces(ctx context.Context, arg MemberWorkspacesPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const ownerKeepsAnotherWorkspace = `-- name: OwnerKeepsAnotherWorkspace :one
+select not exists (
+    select 1 from workspace_members o
+    where o.workspace_id = $1 and o.role = 'owner'
+      and not exists (
+          select 1 from workspace_members m
+          join workspaces w on w.id = m.workspace_id
+          where m.user_id = o.user_id and m.role = 'owner' and w.state = 'active' and w.id <> $1))
+`
+
+// Whether the workspace's owner owns another active workspace.
+func (q *Queries) OwnerKeepsAnotherWorkspace(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, ownerKeepsAnotherWorkspace, id)
+	var not_exists bool
+	err := row.Scan(&not_exists)
+	return not_exists, err
 }
 
 const renameWorkspace = `-- name: RenameWorkspace :one

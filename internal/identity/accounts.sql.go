@@ -188,7 +188,7 @@ const ownedWorkspace = `-- name: OwnedWorkspace :one
 select w.id, w.name
 from workspace_members m
 join workspaces w on w.id = m.workspace_id
-where m.user_id = $1 and m.role = 'owner'
+where m.user_id = $1 and m.role = 'owner' and w.state = 'active'
 order by m.created_at
 limit 1
 `
@@ -198,6 +198,7 @@ type OwnedWorkspaceRow struct {
 	Name string
 }
 
+// A workspace still being deleted is not one its owner can use.
 func (q *Queries) OwnedWorkspace(ctx context.Context, userID uuid.UUID) (OwnedWorkspaceRow, error) {
 	row := q.db.QueryRow(ctx, ownedWorkspace, userID)
 	var i OwnedWorkspaceRow
