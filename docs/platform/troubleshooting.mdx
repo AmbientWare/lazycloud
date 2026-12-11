@@ -59,6 +59,13 @@ means no slot came free within `timeout_seconds`.
 `min_containers` and `keep_warm` avoid the start. See
 [Cold starts](/concepts/cold-starts).
 
+## the request body could not be read
+
+An endpoint or a pod's port answered `400`: the body broke its framing, ended
+before its declared length, or its connection failed mid-upload. A request
+sent with `Expect: 100-continue` that the app answers before it reads the
+body gets that answer, and the upload ends there.
+
 ## payload exceeds 16 MiB
 
 Function arguments and results cap at 16 MiB each, and an endpoint rejects a

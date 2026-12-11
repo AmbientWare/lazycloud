@@ -102,7 +102,6 @@ func connectHost(t *testing.T, e *Edge, host uuid.UUID) <-chan string {
 	return heads
 }
 
-// parkStreams keeps one stream of host from next parked at the edge.
 // parkStreams keeps one stream of host parked at e, each made by next. A
 // stream's context ends when the edge ends its call, as a gRPC stream's
 // does.
@@ -272,7 +271,7 @@ func TestBufferedBodiesStayWithinTheEdgeBudget(t *testing.T) {
 	}
 	read := func(bytes int) (*requestBody, error) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(strings.Repeat("x", bytes)))
-		return e.readBody(req, http.NewResponseController(httptest.NewRecorder()), true)
+		return e.readBody(req, http.NewResponseController(httptest.NewRecorder()), true, func() {})
 	}
 	if _, err := read(64); !errors.Is(err, errBufferFull) {
 		t.Fatalf("read past the budget: %v; want errBufferFull", err)

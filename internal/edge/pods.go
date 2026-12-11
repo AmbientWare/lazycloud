@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -272,65 +273,42 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	flow := e.OpenFlow(t.workspace, t.appID, t.workload)
 	defer flow.Close()
 	w = flow.meter(w)
+	ctx, left := context.WithCancel(ctx)
+	defer left()
+	r = r.WithContext(ctx)
+	rc := http.NewResponseController(w)
+	body, err := e.readBody(r, rc, false, left)
+	if err != nil {
+		e.failPod(w, r, err)
+		return
+	}
+	defer body.release()
+	body.upgrade = r.Header.Get("Upgrade") != ""
 	container, host, err := e.podContainer(ctx, t, time.Now().Add(PodConnectTimeout))
 	if err != nil {
 		e.failPod(w, r, err)
 		return
 	}
 	defer e.holds.hold(uuid.UUID(container))()
-	out := r.Clone(ctx)
-	upgrade := r.Header.Get("Upgrade") != ""
-	header := e.requestHead(r, platformTokenConsumed, upgrade, &requestBody{stream: r.Body}, uuid.New())
-	out.Header = http.Header{}
-	hostproto.HeadersIn(out.Header, header.GetHeaders())
-	out.Header.Del(RequestIDHeader)
-	if upgrade {
-		out.Body = http.NoBody
-	}
-	resp, err := e.RoundTrip(ctx, host, uuid.UUID(container), Target{Port: port}, out)
+	// A pod's request has no deadline: its port answers when it answers.
+	ex, err := e.exchange(ctx, host, &hostproto.RequestHead{ContainerId: container.String(), Kind: &hostproto.RequestHead_Port{Port: &hostproto.PortRequest{
+		Port: arith.ClampInt32(port), Http: e.requestHead(r, platformTokenConsumed, body, ""),
+	}}}, rc, body, time.Time{})
 	if err != nil {
 		e.failPod(w, r, err)
 		return
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusSwitchingProtocols {
-		tunnel, ok := resp.Body.(io.ReadWriteCloser)
-		if !ok {
-			writeError(w, http.StatusBadGateway, "the upgrade did not open a tunnel")
-			return
+	if refusal := ex.first.GetError(); refusal != nil {
+		ex.close()
+		if refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING {
+			err = fmt.Errorf("%w: %s", ErrContainerUnreachable, refusal.GetMessage())
+		} else {
+			err = fmt.Errorf("the container failed the request: %s", refusal.GetMessage())
 		}
-		switchProtocols(w, resp.Header, tunnel)
+		e.failPod(w, r, err)
 		return
 	}
-	for name, values := range resp.Header {
-		if hostproto.IsHopHeader(name) {
-			continue
-		}
-		for _, v := range values {
-			w.Header().Add(name, v)
-		}
-	}
-	w.WriteHeader(resp.StatusCode)
-	rc := http.NewResponseController(w)
-	buf := make([]byte, bodyChunk)
-	for {
-		n, err := resp.Body.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
-			}
-			_ = rc.Flush()
-		}
-		if errors.Is(err, io.EOF) {
-			return
-		}
-		if err != nil {
-			if ctx.Err() == nil {
-				panic(http.ErrAbortHandler)
-			}
-			return
-		}
-	}
+	e.respond(w, r, ex)
 }
 
 func switchProtocols(w http.ResponseWriter, header http.Header, tunnel io.ReadWriteCloser) {

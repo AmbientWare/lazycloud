@@ -52,7 +52,8 @@ func servingEdge(t *testing.T, pool *pgxpool.Pool) *Edge {
 }
 
 // boundedHost is a host whose containers each serve one request at a time
-// and refuse the rest as busy, as a supervisor does. A request to /hold
+// and refuse the rest as busy, as a supervisor does, whether the request is
+// for a workload or for a port. A request to /hold
 // keeps its slot until release is closed; one to /early is answered 401
 // once release is closed, with none of its body read, and one to
 // /early-open the same with a response that never ends. A container is
@@ -173,12 +174,16 @@ func (s *boundedStream) Send(down *hostproto.ForwardDown) error {
 	defer s.host.mu.Unlock()
 	switch body := down.GetBody().(type) {
 	case *hostproto.ForwardDown_Head:
-		uri := body.Head.GetHttp().GetUri()
+		request := body.Head.GetHttp()
+		if port := body.Head.GetPort(); port != nil {
+			request = port.GetHttp()
+		}
+		uri := request.GetUri()
 		s.container, s.held = body.Head.GetContainerId(), body.Head.GetHeld()
 		s.hold, s.open = uri == "/hold", uri == "/early-open"
 		s.early = s.open || uri == "/early"
 		headers := http.Header{}
-		hostproto.HeadersIn(headers, body.Head.GetHttp().GetHeaders())
+		hostproto.HeadersIn(headers, request.GetHeaders())
 		s.host.heads = append(s.host.heads, headers)
 		if s.held && !s.host.admits {
 			s.host.breakLocked("it held the body of a request to an agent that does not admit")
