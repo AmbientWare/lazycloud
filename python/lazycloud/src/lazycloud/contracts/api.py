@@ -2033,6 +2033,12 @@ class Machine(APIModel):
     memory: Annotated[int, Field(description="Offered memory in MiB.")]
     gpu: str
     gpu_count: int
+    architecture: Annotated[
+        ImageArchitecture | None,
+        Field(
+            description="The CPU architecture the machine joined with; absent until it has joined."
+        ),
+    ] = None
     connected: Annotated[
         bool,
         Field(description="The agent's session is open and reported within the liveness timeout."),

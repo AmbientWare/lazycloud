@@ -412,6 +412,7 @@ function SelfHostedPanel({
                 <CapacityBadge capacityState={machine.capacity_state} />
               </span>
               <p className="font-mono text-2xs text-muted-foreground sm:text-right">
+                {machine.architecture ? `${machine.architecture} · ` : ""}
                 {formatCpu(machine.cpu)} · {formatMemoryMib(machine.memory)}
               </p>
               <span className="flex flex-wrap items-center gap-2">

@@ -86,7 +86,7 @@ Any Linux server you own can join your account and run workloads for the
 workspaces you choose, with no compute charge. Volumes and egress through
 LazyCloud's edge still bill.
 
-The host needs Linux on amd64 with systemd and root access, a rootful
+The host needs Linux on amd64 or arm64 with systemd and root access, a rootful
 Docker 25 or later on the system containerd, and outbound DNS and TCP 443. No
 inbound port or static IP.
 
@@ -125,6 +125,11 @@ from lazycloud import GpuType
 def train() -> None:
     ...
 ```
+
+`machine list` shows each machine's architecture. An image that sets no
+`architecture` builds for the machine its workload is pinned to, so an arm64
+machine needs nothing extra. An image built for the other architecture is
+refused at deploy.
 
 A deployment stays on its machine. If the machine leaves, the deployment waits
 until one joins under that name again, then serves without a redeploy. Runs

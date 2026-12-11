@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import fnmatch
 import hashlib
 import io
@@ -121,6 +122,9 @@ class ImageBuildContext:
 @dataclass(init=False)
 class Image:
     architecture: LinuxArchitecture = LinuxArchitecture.Amd64
+    follows_machine: bool = True
+    """No architecture was chosen: the image is built for the joined machine
+    its workload is pinned to, and for amd64 where it is pinned to none."""
     base: str | None = None
     python_version: str = DEFAULT_PYTHON_VERSION
     packages: tuple[str, ...] = field(default_factory=tuple)
@@ -149,9 +153,10 @@ class Image:
         base_image_creds: ImageCredentialInput = None,
         env_vars: Mapping[str, str] | Sequence[str] | str | None = None,
         image_id: str | None = None,
-        architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
+        architecture: LinuxArchitecture | str | None = None,
     ) -> None:
-        self.architecture = LinuxArchitecture(architecture)
+        self.architecture = LinuxArchitecture(architecture or LinuxArchitecture.Amd64)
+        self.follows_machine = architecture is None and image_id is None
         self.python_version = normalize_python_version(str(python_version))
         self.base = base_image or None
         self.packages = tuple(_constructor_python_packages(python_packages))
@@ -202,7 +207,7 @@ class Image:
         groups: Sequence[str] = (),
         base_image: str | None = None,
         base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
+        architecture: LinuxArchitecture | str | None = None,
     ) -> Self:
         return cls._from_python_project(
             ImageBuildStepKind.UvProject,
@@ -225,7 +230,7 @@ class Image:
         groups: Sequence[str] = (),
         base_image: str | None = None,
         base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
+        architecture: LinuxArchitecture | str | None = None,
     ) -> Self:
         return cls._from_python_project(
             ImageBuildStepKind.PoetryProject,
@@ -248,7 +253,7 @@ class Image:
         groups: Sequence[str] = (),
         base_image: str | None = None,
         base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
+        architecture: LinuxArchitecture | str | None = None,
     ) -> Self:
         return cls._from_python_project(
             ImageBuildStepKind.Pyproject,
@@ -269,7 +274,7 @@ class Image:
         python_version: str | None = None,
         base_image: str | None = None,
         base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
+        architecture: LinuxArchitecture | str | None = None,
     ) -> Self:
         from lazycloud.abstractions.image_project import load_conda_environment
 
@@ -291,7 +296,7 @@ class Image:
         groups: Sequence[str],
         base_image: str | None,
         base_image_creds: ImageCredentialInput,
-        architecture: LinuxArchitecture | str,
+        architecture: LinuxArchitecture | str | None,
     ) -> Self:
         from lazycloud.abstractions.image_project import load_python_project
 
@@ -311,7 +316,7 @@ class Image:
         *,
         base_image: str | None,
         base_image_creds: ImageCredentialInput,
-        architecture: LinuxArchitecture | str,
+        architecture: LinuxArchitecture | str | None,
     ) -> Self:
         from lazycloud.abstractions.image_project import project_context_files
 
@@ -528,6 +533,18 @@ class Image:
         ) as operation:
             operation.verify()
             return operation.finish()
+
+    def on(self, architecture: LinuxArchitecture) -> Image:
+        """This image for a machine of `architecture`.
+
+        An image that names its architecture, or an image ID, is returned as
+        it is; the server refuses it on a machine of another architecture.
+        """
+        if not self.follows_machine or architecture is self.architecture:
+            return self
+        image = copy.copy(self)
+        image.architecture = architecture
+        return image
 
     def spec(self) -> ImageSpec:
         return ImageSpec(

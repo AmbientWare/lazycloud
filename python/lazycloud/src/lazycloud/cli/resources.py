@@ -612,14 +612,25 @@ def machine_list(
     client, selected = api_session(workspace=workspace)
     machines = ComputeApi(client).machines(selected)
     rows: list[list[str]] = [
-        [item.name, ", ".join(item.workspaces), _machine_phase(item), item.gpu, str(item.id)]
+        [
+            item.name,
+            ", ".join(item.workspaces),
+            _machine_phase(item),
+            _machine_hardware(item),
+            str(item.id),
+        ]
         for item in machines
     ]
     emit(
         ctx,
         payload=[item.model_dump(mode="json") for item in machines],
-        view=table("Machines", ["name", "workspaces", "lifecycle", "gpu", "id"], rows),
+        view=table("Machines", ["name", "workspaces", "lifecycle", "type", "id"], rows),
     )
+
+
+def _machine_hardware(machine: Machine) -> str:
+    architecture = machine.architecture.value if machine.architecture else ""
+    return " ".join(part for part in (architecture, machine.gpu) if part)
 
 
 def _machine_phase(machine: Machine) -> str:

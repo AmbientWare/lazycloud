@@ -163,6 +163,7 @@ def serve_deployment(api: FakeApi, stored: set[str]) -> None:
             {"image": image_record(ready=True, python_version=request.json()["python_version"])}
         )
     )
+    api.route("GET", f"{TEAM}/machines")(lambda request: json_reply({"machines": []}))
 
     serve_sources(api, stored)
 

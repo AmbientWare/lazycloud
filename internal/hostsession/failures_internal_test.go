@@ -8,6 +8,7 @@ import (
 
 	"github.com/aws/smithy-go"
 
+	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 )
 
@@ -18,6 +19,7 @@ func TestOnlyStartErrorsOfTheContainerFailIt(t *testing.T) {
 		failed bool
 	}{
 		{fmt.Errorf("resolve: %w", &secrets.NotFoundError{Name: "API_KEY"}), true},
+		{&images.ArchitectureError{Image: "amd64", Host: "arm64"}, true},
 		{refusal("volumes", errors.New("lock volume data: database is restarting")), false},
 		{refusal("storage grant", &smithy.GenericAPIError{Code: "SlowDown"}), false},
 		{refusal("volumes", context.Canceled), false},

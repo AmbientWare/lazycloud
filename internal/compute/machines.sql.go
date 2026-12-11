@@ -16,7 +16,7 @@ import (
 const accountMachines = `-- name: AccountMachines :many
 select h.id, h.name, h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at,
        h.cpu_millis, h.memory_bytes, h.gpu_type, h.gpu_count, h.capacity_state, h.capacity_reason,
-       h.preflight, h.agent_version, h.created_at, h.updated_at,
+       h.preflight, h.agent_version, h.created_at, h.updated_at, joined_architecture(h) as architecture,
        array(select w.name from host_workspaces hw join workspaces w on w.id = hw.workspace_id
              where hw.host_id = h.id order by w.name)::text[] as workspaces
 from hosts h
@@ -51,6 +51,7 @@ type AccountMachinesRow struct {
 	AgentVersion   string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	Architecture   string
 	Workspaces     []string
 }
 
@@ -82,6 +83,7 @@ func (q *Queries) AccountMachines(ctx context.Context, arg AccountMachinesParams
 			&i.AgentVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Architecture,
 			&i.Workspaces,
 		); err != nil {
 			return nil, err
@@ -92,6 +94,17 @@ func (q *Queries) AccountMachines(ctx context.Context, arg AccountMachinesParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const imageArchitecture = `-- name: ImageArchitecture :one
+select architecture from images where id = $1
+`
+
+func (q *Queries) ImageArchitecture(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, imageArchitecture, id)
+	var architecture string
+	err := row.Scan(&architecture)
+	return architecture, err
 }
 
 const insertMachine = `-- name: InsertMachine :one
@@ -182,7 +195,7 @@ func (q *Queries) LockMachineByName(ctx context.Context, arg LockMachineByNamePa
 const machineByID = `-- name: MachineByID :one
 select h.id, h.name, h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at,
        h.cpu_millis, h.memory_bytes, h.gpu_type, h.gpu_count, h.capacity_state, h.capacity_reason,
-       h.preflight, h.agent_version, h.created_at, h.updated_at,
+       h.preflight, h.agent_version, h.created_at, h.updated_at, joined_architecture(h) as architecture,
        array(select w.name from host_workspaces hw join workspaces w on w.id = hw.workspace_id
              where hw.host_id = h.id order by w.name)::text[] as workspaces
 from hosts h
@@ -208,6 +221,7 @@ type MachineByIDRow struct {
 	AgentVersion   string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	Architecture   string
 	Workspaces     []string
 }
 
@@ -233,6 +247,7 @@ func (q *Queries) MachineByID(ctx context.Context, id uuid.UUID) (MachineByIDRow
 		&i.AgentVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Architecture,
 		&i.Workspaces,
 	)
 	return i, err
@@ -325,29 +340,34 @@ func (q *Queries) PinnedDeployments(ctx context.Context, arg PinnedDeploymentsPa
 }
 
 const pinnedMachine = `-- name: PinnedMachine :one
-select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at, h.runs_docker
+select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at, h.runs_docker,
+       joined_architecture(h) as architecture,
+       coalesce((select i.architecture from images i where i.id = $1), '')::text as image_architecture
 from hosts h
-join host_workspaces hw on hw.host_id = h.id and hw.workspace_id = $1
-where h.kind = 'machine' and h.name = $2 and h.phase <> 'deleted'
+join host_workspaces hw on hw.host_id = h.id and hw.workspace_id = $2
+where h.kind = 'machine' and h.name = $3 and h.phase <> 'deleted'
 limit 1
 `
 
 type PinnedMachineParams struct {
+	ImageID     string
 	WorkspaceID uuid.UUID
 	Name        string
 }
 
 type PinnedMachineRow struct {
-	ID            uuid.UUID
-	Phase         string
-	State         string
-	CapacityState string
-	LastSeenAt    *time.Time
-	RunsDocker    *bool
+	ID                uuid.UUID
+	Phase             string
+	State             string
+	CapacityState     string
+	LastSeenAt        *time.Time
+	RunsDocker        *bool
+	Architecture      string
+	ImageArchitecture string
 }
 
 func (q *Queries) PinnedMachine(ctx context.Context, arg PinnedMachineParams) (PinnedMachineRow, error) {
-	row := q.db.QueryRow(ctx, pinnedMachine, arg.WorkspaceID, arg.Name)
+	row := q.db.QueryRow(ctx, pinnedMachine, arg.ImageID, arg.WorkspaceID, arg.Name)
 	var i PinnedMachineRow
 	err := row.Scan(
 		&i.ID,
@@ -356,6 +376,8 @@ func (q *Queries) PinnedMachine(ctx context.Context, arg PinnedMachineParams) (P
 		&i.CapacityState,
 		&i.LastSeenAt,
 		&i.RunsDocker,
+		&i.Architecture,
+		&i.ImageArchitecture,
 	)
 	return i, err
 }
@@ -426,7 +448,7 @@ func (q *Queries) RevokeMachineJoinTokens(ctx context.Context, hostID *uuid.UUID
 const workspaceMachines = `-- name: WorkspaceMachines :many
 select h.id, h.name, h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at,
        h.cpu_millis, h.memory_bytes, h.gpu_type, h.gpu_count, h.capacity_state, h.capacity_reason,
-       h.preflight, h.agent_version, h.created_at, h.updated_at,
+       h.preflight, h.agent_version, h.created_at, h.updated_at, joined_architecture(h) as architecture,
        array(select w.name from host_workspaces hw2 join workspaces w on w.id = hw2.workspace_id
              where hw2.host_id = h.id order by w.name)::text[] as workspaces
 from host_workspaces hw
@@ -462,6 +484,7 @@ type WorkspaceMachinesRow struct {
 	AgentVersion   string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	Architecture   string
 	Workspaces     []string
 }
 
@@ -493,6 +516,7 @@ func (q *Queries) WorkspaceMachines(ctx context.Context, arg WorkspaceMachinesPa
 			&i.AgentVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Architecture,
 			&i.Workspaces,
 		); err != nil {
 			return nil, err

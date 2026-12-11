@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,17 +15,32 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// CheckMachineServes refuses a spec pinned to a machine that does not exist,
-// does not serve the workspace, or said it cannot run the spec. A machine
-// that has not said, as one that has yet to connect, is not refused. A
-// deployment pinned to a machine that exists waits for it while it is
-// offline.
-func CheckMachineServes(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec) error {
-	_, _, err := machinePin(ctx, db, workspace, spec)
-	return err
+// CheckPlacement refuses a spec no host it may be placed on can run. One
+// pinned to a machine is refused when the machine does not exist, does not
+// serve the workspace, said it cannot run the spec, or joined with another
+// architecture than the spec's image is built for. A machine that has not
+// said, as one that has yet to connect, is not refused, and a deployment
+// pinned to a machine that exists waits for it while it is offline. A spec
+// pinned to no machine is refused when its image is built for an
+// architecture only joined machines have.
+func CheckPlacement(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec) error {
+	machine, _, err := machinePin(ctx, db, workspace, spec)
+	if err != nil || machine != "" || spec.Image.ImageId == nil {
+		return err
+	}
+	architecture, err := New(db).ImageArchitecture(ctx, *spec.Image.ImageId)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("read image architecture: %w", err)
+	}
+	if architecture != "" && !slices.Contains(FleetArchitectures(false), architecture) {
+		return apitypes.Invalid(
+			"%s has an image built for %s, which only a joined %s machine runs; pin it to one with machine=",
+			spec.Name, architecture, architecture)
+	}
+	return nil
 }
 
-// CheckMachineRuns refuses a run pinned to a machine CheckMachineServes
+// CheckMachineRuns refuses a run pinned to a machine CheckPlacement
 // refuses or that cannot take work now: a run fails at once rather than
 // waiting for the machine, and never falls back to other capacity. A run
 // admitted just before the machine stops serving its workspace fails with
@@ -52,7 +68,9 @@ func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes
 		return "", PinnedMachineRow{}, nil
 	}
 	machine := *spec.Placement.Machine
-	row, err := New(db).PinnedMachine(ctx, PinnedMachineParams{WorkspaceID: workspace, Name: machine})
+	row, err := New(db).PinnedMachine(ctx, PinnedMachineParams{
+		WorkspaceID: workspace, Name: machine, ImageID: pick.Value(spec.Image.ImageId),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		name, err := New(db).WorkspaceName(ctx, workspace)
 		if err != nil {
@@ -68,6 +86,11 @@ func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes
 		return "", row, apitypes.Invalid(
 			"machine %q cannot run docker_enabled workloads; remove docker_enabled or the machine pin", machine)
 	}
+	if row.Architecture != "" && row.ImageArchitecture != "" && row.Architecture != row.ImageArchitecture {
+		return "", row, apitypes.Invalid(
+			"machine %q is %s and the image is built for %s; build the image with architecture=%q or pin a %s machine",
+			machine, row.Architecture, row.ImageArchitecture, row.Architecture, row.ImageArchitecture)
+	}
 	return machine, row, nil
 }
 
@@ -81,7 +104,7 @@ func notTakingWork[S ~string](machine string, state S) string {
 	return fmt.Sprintf("machine %q is %s and takes no work; runs pinned to it fail until it is ready", machine, state)
 }
 
-// CheckMachineServes is CheckMachineServes over the owner's pool.
-func (c *Compute) CheckMachineServes(ctx context.Context, workspace identity.WorkspaceID, spec apitypes.WorkloadSpec) error {
-	return CheckMachineServes(ctx, c.pool, uuid.UUID(workspace), spec)
+// CheckPlacement is CheckPlacement over the owner's pool.
+func (c *Compute) CheckPlacement(ctx context.Context, workspace identity.WorkspaceID, spec apitypes.WorkloadSpec) error {
+	return CheckPlacement(ctx, c.pool, uuid.UUID(workspace), spec)
 }
