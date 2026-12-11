@@ -6,15 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/moby/moby/api/pkg/authconfig"
+	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
@@ -98,11 +102,7 @@ func (a *Agent) pushFilesystem(ctx context.Context, request *hostproto.PublishFi
 
 	tag := request.GetRepository() + ":fs-" + request.GetRequestId()
 	began := time.Now()
-	var storage map[string]string
-	if inspect.Container.HostConfig != nil {
-		storage = inspect.Container.HostConfig.StorageOpt
-	}
-	archive := &countingReader{r: response.Body, max: c.archiveBound(storage)}
+	archive := &countingReader{r: response.Body, max: c.archiveBound(inspect.Container.HostConfig)}
 	imported, err := a.docker.ImageImport(ctx, client.ImageImportSource{Source: archive, SourceName: "-"}, tag, client.ImageImportOptions{
 		Changes:  changes,
 		Message:  "lazycloud filesystem of container " + c.id,
@@ -167,10 +167,20 @@ func encodeLogin(auth *hostproto.RegistryAuth) (string, error) {
 	return encoded, nil
 }
 
-func (c *container) archiveBound(storage map[string]string) int64 {
+// archiveBound is the most a container's filesystem archive may hold: its
+// disk limit, its disks, and its workspace where the host keeps that, which
+// the disk limit does not count.
+func (c *container) archiveBound(host *containertypes.HostConfig) int64 {
 	bound := int64(unlimitedDiskArchiveBytes)
-	if size, err := strconv.ParseInt(storage["size"], 10, 64); err == nil && size > 0 {
-		bound = size
+	if host != nil {
+		if size, err := strconv.ParseInt(host.StorageOpt["size"], 10, 64); err == nil && size > 0 {
+			bound = size
+		}
+		for _, m := range host.Mounts {
+			if m.Target == containerWorkspace {
+				bound += archivedBytes(m.Source)
+			}
+		}
 	}
 	c.disks.mu.Lock()
 	defer c.disks.mu.Unlock()
@@ -183,7 +193,30 @@ func (c *container) archiveBound(storage map[string]string) int64 {
 	return bound
 }
 
-var errArchiveTooLarge = errors.New("the filesystem archive is larger than the container's disks")
+// archiveEntryBytes allows for an entry's header, its padding and a long
+// name's or an attribute's extended record.
+const archiveEntryBytes = 4 << 10
+
+// archivedBytes is the room a directory takes in an archive, counted by what
+// each entry stores, so a sparse file adds what it holds and not its length.
+func archivedBytes(dir string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // what cannot be read is not archived either
+		}
+		total += archiveEntryBytes
+		if info, err := entry.Info(); err == nil {
+			if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+				total += stat.Blocks * 512
+			}
+		}
+		return nil
+	})
+	return total
+}
+
+var errArchiveTooLarge =errors.New("the filesystem archive is larger than the container's disks")
 
 type countingReader struct {
 	r   io.Reader
