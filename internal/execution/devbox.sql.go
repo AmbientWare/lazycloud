@@ -13,7 +13,7 @@ import (
 )
 
 const devboxContainer = `-- name: DevboxContainer :one
-select c.id, c.state, c.host_id, c.keep_warm_seconds, c.active_until,
+select c.id, c.state, c.host_id, c.keep_warm_seconds, c.active_until, scale_holds(c) as held,
        coalesce(array(select st.stage from container_startup_stages st where st.container_id = c.id), '{}')::text[] as stages,
        (select count(*) from container_leases l where l.container_id = c.id and l.expires_at > now())::int as connections,
        coalesce((select max(l.expires_at) from container_leases l where l.container_id = c.id), c.created_at)::timestamptz
@@ -30,6 +30,7 @@ type DevboxContainerRow struct {
 	HostID          *uuid.UUID
 	KeepWarmSeconds *int32
 	ActiveUntil     *time.Time
+	Held            bool
 	Stages          []string
 	Connections     int32
 	LastConnection  time.Time
@@ -44,6 +45,7 @@ func (q *Queries) DevboxContainer(ctx context.Context, workloadID uuid.UUID) (De
 		&i.HostID,
 		&i.KeepWarmSeconds,
 		&i.ActiveUntil,
+		&i.Held,
 		&i.Stages,
 		&i.Connections,
 		&i.LastConnection,

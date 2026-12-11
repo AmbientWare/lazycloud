@@ -62,15 +62,17 @@ type InstanceRequest struct {
 
 // Instance is a container started on request, as its caller sees it.
 type Instance struct {
-	ID          ContainerID
-	Release     uuid.UUID
-	App         string
-	Name        string
-	Kind        apitypes.WorkloadKind
-	State       ContainerState
-	Purpose     ContainerPurpose
-	KeepWarm    *int
-	ActiveUntil *time.Time
+	ID       ContainerID
+	Release  uuid.UUID
+	App      string
+	Name     string
+	Kind     apitypes.WorkloadKind
+	State    ContainerState
+	Purpose  ContainerPurpose
+	KeepWarm *int
+	// ExpiresAt is when the instance stops unless it is used again; nil
+	// with no timeout or while its pod's scale holds it.
+	ExpiresAt   *time.Time
 	StopReason  *StopReason
 	ExitMessage *string
 	ExitCode    *int
@@ -213,8 +215,9 @@ func (e *Execution) Instance(ctx context.Context, workspace identity.WorkspaceID
 	out := Instance{
 		ID: ContainerID(row.ID), Release: row.ReleaseID, App: row.AppName, Name: row.WorkloadName,
 		Kind: apitypes.WorkloadKind(row.Kind), State: ContainerState(row.State), Purpose: ContainerPurpose(row.Purpose),
-		KeepWarm: database.IntOf(row.KeepWarmSeconds), ActiveUntil: row.ActiveUntil, ExitMessage: row.ExitMessage,
+		KeepWarm: database.IntOf(row.KeepWarmSeconds), ExitMessage: row.ExitMessage,
 		ExitCode: database.IntOf(row.ExitCode), CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt, Host: row.HostID,
+		ExpiresAt: idleStop(row.KeepWarmSeconds, row.ActiveUntil, row.Held),
 	}
 	if row.StopReason != nil {
 		reason := StopReason(*row.StopReason)

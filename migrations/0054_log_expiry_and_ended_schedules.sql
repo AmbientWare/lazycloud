@@ -28,3 +28,11 @@ create index container_logs_workload on container_logs (workload_id, id) where w
 alter table http_requests add column expires_at timestamptz not null default now() + interval '90 days';
 alter table http_requests alter column expires_at drop default;
 create index http_requests_expiry on http_requests (expires_at);
+
+-- A pod scaled to a count holds its serving containers: they stop when the
+-- count changes, not when their timeout passes.
+create function scale_holds(c containers) returns boolean
+language sql stable parallel safe
+return c.purpose = 'serve' and exists (
+    select 1 from pod_states s where s.workload_id = c.workload_id and s.replicas is not null
+);

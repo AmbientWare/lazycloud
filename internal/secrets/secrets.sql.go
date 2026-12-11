@@ -220,7 +220,14 @@ select s.name::text as secret, a.name as app, w.kind, w.name as workload, r.id a
 from apps a
 join workloads w on w.app_id = a.id
 join releases r on r.id = w.active_release_id
-cross join lateral jsonb_array_elements_text(coalesce(r.spec -> 'secrets', '[]'::jsonb)) as s(name)
+cross join lateral (
+    select jsonb_array_elements_text(coalesce(r.spec -> 'secrets', '[]'::jsonb))
+    union
+    select key.name
+    from jsonb_array_elements(coalesce(r.spec -> 'volumes', '[]'::jsonb)) as v(spec)
+    cross join lateral (values (v.spec -> 'cloud_bucket' ->> 'access_key_secret'),
+                               (v.spec -> 'cloud_bucket' ->> 'secret_key_secret')) as key(name)
+) as s(name)
 where a.workspace_id = $1 and a.state <> 'deleted' and not a.system and w.desired_state = 'active'
   and s.name = any($2::text[])
 order by a.name, w.kind, w.name
@@ -239,7 +246,8 @@ type SecretUsersRow struct {
 	ReleaseID uuid.UUID
 }
 
-// Workloads whose active release receives one of the named secrets.
+// Workloads whose active release receives one of the named secrets, in its
+// environment or as a key of a cloud bucket it mounts.
 func (q *Queries) SecretUsers(ctx context.Context, arg SecretUsersParams) ([]SecretUsersRow, error) {
 	rows, err := q.db.Query(ctx, secretUsers, arg.WorkspaceID, arg.Names)
 	if err != nil {

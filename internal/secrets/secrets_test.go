@@ -3,6 +3,7 @@ package secrets_test
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 
@@ -97,6 +98,50 @@ func TestSecretLifecycle(t *testing.T) {
 	}
 	if values, err := s.Resolve(ctx, other, []string{"API_TOKEN"}); !errors.As(err, &missing) || len(values) != 0 {
 		t.Fatalf("cross-workspace resolve = %v, %v", values, err)
+	}
+}
+
+func TestASecretListsEveryWorkloadThatReceivesIt(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	ctx := t.Context()
+	s := secretstest.New(t, pool)
+	ws := identity.WorkspaceID(dbtest.NewWorkspace(t, pool, "acme"))
+	for _, name := range []string{"BUCKET_KEY", "BUCKET_SECRET", "API_TOKEN", "UNUSED"} {
+		if _, err := s.Create(ctx, ws, name, "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dbtest.Exec(t, pool, `
+with app as (insert into apps (workspace_id, name, state) values ($1, 'media', 'active') returning id),
+     wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'transcode', 'active' from app returning id),
+     rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+             select id, 1, $2::jsonb, sha256('spec'), sha256('src') from wl)
+select 1`, ws, `{
+  "secrets": ["API_TOKEN", "BUCKET_KEY"],
+  "volumes": [
+    {"name": "scratch", "mount_path": "/scratch"},
+    {"name": "videos", "mount_path": "/videos", "cloud_bucket": {
+      "bucket": "videos", "access_key_secret": "BUCKET_KEY", "secret_key_secret": "BUCKET_SECRET"}}
+  ]}`)
+	dbtest.Exec(t, pool, "update workloads w set active_release_id = r.id from releases r where r.workload_id = w.id")
+
+	uses := map[string]int{}
+	page, _, err := s.List(ctx, ws, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range page {
+		uses[secret.Name] = len(secret.UsedBy)
+		for _, use := range secret.UsedBy {
+			if use != (secrets.Use{App: "media", Kind: "function", Workload: "transcode"}) {
+				t.Fatalf("%s is used by %+v; want media's transcode function", secret.Name, use)
+			}
+		}
+	}
+	want := map[string]int{"API_TOKEN": 1, "BUCKET_KEY": 1, "BUCKET_SECRET": 1, "UNUSED": 0}
+	if !maps.Equal(uses, want) {
+		t.Fatalf("workloads using each secret = %v; want %v: a bucket's keys are used by the workload that mounts it", uses, want)
 	}
 }
 

@@ -42,6 +42,16 @@ func (e *Execution) AppendContainerLogs(ctx context.Context, host compute.HostID
 	if len(lines) == 0 {
 		return nil
 	}
+	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		return e.appendContainerLogs(ctx, tx, host, container, lines)
+	})
+	if err != nil {
+		return fmt.Errorf("append container logs: %w", err)
+	}
+	return nil
+}
+
+func (e *Execution) appendContainerLogs(ctx context.Context, tx pgx.Tx, host compute.HostID, container ContainerID, lines []ContainerLogLine) error {
 	params := InsertContainerLogsParams{
 		ContainerID: uuid.UUID(container),
 		HostID:      host.Ref(),
@@ -59,28 +69,22 @@ func (e *Execution) AppendContainerLogs(ctx context.Context, host compute.HostID
 			params.Requests[n] = *line.Request
 		}
 	}
-	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
-		retention, err := logRetention(ctx, tx, container)
-		if err != nil {
+	retention, err := logRetention(ctx, tx, container)
+	if err != nil {
+		return err
+	}
+	params.RetentionSeconds = retention.Seconds()
+	written, err := e.queries.WithTx(tx).InsertContainerLogs(ctx, params)
+	if err != nil {
+		return fmt.Errorf("insert container logs: %w", err)
+	}
+	for _, w := range written {
+		if err := database.Notify(ctx, tx, ChannelContainerLog, w.ReleaseID.String()); err != nil {
 			return err
 		}
-		params.RetentionSeconds = retention.Seconds()
-		written, err := e.queries.WithTx(tx).InsertContainerLogs(ctx, params)
-		if err != nil {
-			return fmt.Errorf("insert container logs: %w", err)
+		if err := database.NotifyAll(ctx, tx, database.ChannelLogs, []string{container.String(), w.WorkloadID.String()}); err != nil {
+			return err
 		}
-		for _, w := range written {
-			if err := database.Notify(ctx, tx, ChannelContainerLog, w.ReleaseID.String()); err != nil {
-				return err
-			}
-			if err := database.NotifyAll(ctx, tx, database.ChannelLogs, []string{container.String(), w.WorkloadID.String()}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("append container logs: %w", err)
 	}
 	return nil
 }

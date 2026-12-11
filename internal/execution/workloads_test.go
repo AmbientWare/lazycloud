@@ -168,6 +168,52 @@ func TestInstancesNeedAPodOrAShell(t *testing.T) {
 	}
 }
 
+func TestAContainerHeldByItsPodsScaleShowsNoExpiry(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	logger := slog.New(slog.DiscardHandler)
+	f := deployedPod(t, pool, "pod", 300)
+	if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.PlanPods(t.Context(), logger); err != nil {
+		t.Fatal(err)
+	}
+	container := ContainerID(dbtest.One[uuid.UUID](t, pool, "select id from containers where workload_id = $1", f.workload))
+	readyOnHost(t, pool, e, container)
+	expiries := func() (listed, instance, pod *time.Time) {
+		t.Helper()
+		c, err := e.GetContainer(t.Context(), f.workspace, container)
+		if err != nil || c.State != ContainerReady {
+			t.Fatalf("container %+v, %v; want it ready", c, err)
+		}
+		i, err := e.Instance(t.Context(), f.workspace, container)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.ExpiresAt, i.ExpiresAt, view.IdleDeadline
+	}
+	if c, i, pod := expiries(); c == nil || i == nil || pod == nil || !c.After(time.Now()) {
+		t.Fatalf("a pod's container with a timeout expires at %v, %v and %v; want its idle deadline ahead", c, i, pod)
+	}
+
+	if err := e.ScalePod(t.Context(), f.workspace, f.workload, 1); err != nil {
+		t.Fatal(err)
+	}
+	age(t, pool, container, 390*time.Second)
+	if _, err := e.PlanPods(t.Context(), logger); err != nil {
+		t.Fatal(err)
+	}
+	if c, i, pod := expiries(); c != nil || i != nil || pod != nil {
+		t.Fatalf("a container its pod's scale holds past its timeout expires at %v, %v and %v; want no expiry", c, i, pod)
+	}
+}
+
 func TestPodsFollowConnectionsScalesAndParks(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

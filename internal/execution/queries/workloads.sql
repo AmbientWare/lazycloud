@@ -23,7 +23,7 @@ returning id, created_at;
 
 -- name: InstanceView :one
 select c.id, c.release_id::uuid as release_id, a.name as app_name, w.name as workload_name, w.kind, c.state,
-       c.purpose, c.keep_warm_seconds, c.active_until, c.stop_reason, c.exit_message, c.exit_code,
+       c.purpose, c.keep_warm_seconds, c.active_until, scale_holds(c) as held, c.stop_reason, c.exit_message, c.exit_code,
        c.created_at, c.ready_at, c.host_id, c.exposed_ports, r.spec
 from containers c
 join releases r on r.id = c.release_id

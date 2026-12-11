@@ -29,6 +29,9 @@ func (s *server) GetHttpRequest(ctx context.Context, req GetHttpRequestRequestOb
 
 func (s *server) ListHttpRequestLogs(ctx context.Context, req ListHttpRequestLogsRequestObject) (ListHttpRequestLogsResponseObject, error) {
 	ws := workspaceFrom(ctx)
+	if _, err := s.owners.Edge.Request(ctx, ws.ID, req.HttpRequest); err != nil {
+		return nil, err
+	}
 	entries, err := s.owners.Execution.RequestLogs(ctx, uuid.UUID(ws.ID), req.HttpRequest, pick.Value(req.Params.After), pick.Or(req.Params.Limit, 1000))
 	if err != nil {
 		return nil, err

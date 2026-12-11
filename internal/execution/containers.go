@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
@@ -61,6 +63,14 @@ func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container Co
 		failQueued = exit.LoadError
 		if failQueued == nil {
 			failQueued = &Failure{Kind: FailureLoadError, Message: exit.Message}
+		}
+		// A workload that runs no task has no failed task to carry the
+		// traceback, so the container's output ends with it.
+		if failQueued.Traceback != "" && row.HostID != nil {
+			trace := ContainerLogLine{LogLine: LogLine{Stream: LogStderr, Data: failQueued.Traceback, Time: time.Now()}}
+			if err := e.appendContainerLogs(ctx, tx, compute.HostID(*row.HostID), container, []ContainerLogLine{trace}); err != nil {
+				return fmt.Errorf("record the load error's traceback: %w", err)
+			}
 		}
 		first, err := q.RecordLoadError(ctx, RecordLoadErrorParams{ID: release, LoadError: &failQueued.Message})
 		if err != nil {

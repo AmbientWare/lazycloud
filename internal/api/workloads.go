@@ -191,12 +191,11 @@ func (s *server) instanceOut(i execution.Instance) apitypes.Instance {
 	out := apitypes.Instance{
 		Id: uuid.UUID(i.ID), ReleaseId: i.Release, App: i.App, Name: i.Name, Kind: i.Kind,
 		State: apitypes.ContainerState(i.State), ExitMessage: i.ExitMessage, ExitCode: i.ExitCode,
-		CreatedAt: i.CreatedAt, ReadyAt: i.ReadyAt,
+		CreatedAt: i.CreatedAt, ReadyAt: i.ReadyAt, ExpiresAt: i.ExpiresAt,
 	}
 	timeout := -1
 	if i.KeepWarm != nil {
 		timeout = *i.KeepWarm
-		out.ExpiresAt = i.ActiveUntil
 	}
 	out.TimeoutSeconds = &timeout
 	if len(i.Ports) > 0 {

@@ -40,8 +40,8 @@ type Container struct {
 	GPUCount     int
 	// Host is the name of the host the container was placed on.
 	Host *string
-	// ExpiresAt is when an instance with a timeout stops unless it is used
-	// again.
+	// ExpiresAt is when a container with a timeout stops unless it is used
+	// again; nil while its pod's scale holds it.
 	ExpiresAt *time.Time
 	// Image is the image reference the release runs, empty when the
 	// release names none.
@@ -138,15 +138,22 @@ func containerFrom(row ContainerViewsRow) Container {
 		CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt, StoppedAt: row.StoppedAt,
 		Kind: apitypes.WorkloadKind(row.Kind), Purpose: ContainerPurpose(row.Purpose), ExitCode: database.IntOf(row.ExitCode),
 		GPUCount: int(row.GpuCount), Host: row.HostName, Image: row.Image,
+		ExpiresAt: idleStop(row.KeepWarmSeconds, row.ActiveUntil, row.Held),
 	}
 	if row.StopReason != nil {
 		r := StopReason(*row.StopReason)
 		c.StopReason = &r
 	}
-	if row.KeepWarmSeconds != nil {
-		c.ExpiresAt = row.ActiveUntil
-	}
 	return c
+}
+
+// idleStop is when a container with a timeout stops unless it is used again:
+// nil with no timeout and while its pod's scale holds it.
+func idleStop(keepWarm *int32, activeUntil *time.Time, held bool) *time.Time {
+	if keepWarm == nil || held {
+		return nil
+	}
+	return activeUntil
 }
 
 // StopContainer stops a container now. A pending one stops at once. A

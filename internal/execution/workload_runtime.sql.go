@@ -74,7 +74,8 @@ select lc_webhook_event(t.workspace_id, a.name, $1::text, jsonb_build_object(
     'task_id', t.id, 'root_task_id', coalesce(t.root_task_id, t.id), 'status', t.status,
     'app', a.name, 'workload', jsonb_build_object('kind', w.kind, 'name', w.name, 'version', r.version),
     'attempt_number', t.attempt_count, 'max_attempts', t.max_attempts,
-    'error', t.failure, 'finished_at', t.finished_at))
+    'error', t.failure,
+    'finished_at', rtrim(rtrim(to_char(t.finished_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), '0'), '.') || 'Z'))
 from tasks t
 join releases r on r.id = t.release_id
 join workloads w on w.id = t.workload_id
@@ -88,6 +89,8 @@ type EnqueueTaskWebhooksParams struct {
 	TaskIds []uuid.UUID
 }
 
+// finished_at is written as the API and the event's own created_at write a
+// time: UTC ending in Z, with no trailing zeros in the fraction.
 func (q *Queries) EnqueueTaskWebhooks(ctx context.Context, arg EnqueueTaskWebhooksParams) error {
 	_, err := q.db.Exec(ctx, enqueueTaskWebhooks, arg.Event, arg.TaskIds)
 	return err
