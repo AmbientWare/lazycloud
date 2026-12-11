@@ -203,7 +203,7 @@ func TestARequestOutlastsAContainerBrieflyNotRunningOnItsRestartingHost(t *testi
 	host := dbtest.NewHost(t, pool, 4000, 1<<32)
 	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
 	go func() { _ = e.Run(t.Context()) }()
-	heads := make(chan string, 2*maxForwardTries)
+	heads := make(chan string, 64)
 	back := time.Now().Add(time.Second)
 	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
 		return &restartingStream{answeringStream: answeringStream{ctx: t.Context(), heads: heads}, back: back}

@@ -20,7 +20,6 @@ type releaseLoad struct {
 	inFlight   int
 	waiting    int
 	window     windowMax
-	served     int64
 	wake       bool
 	published  execution.EndpointLoad
 	renewedAt  time.Time

@@ -75,8 +75,9 @@ func (c Config) validate() error {
 	return nil
 }
 
-// Edge routes workload traffic. One edge runs in each server process; each
-// publishes its own demand under its own id.
+// Edge routes workload traffic. One edge runs in each server process; the
+// lead among them keeps every release's waiting line and publishes its
+// demand.
 type Edge struct {
 	id           uuid.UUID
 	pool         *pgxpool.Pool
@@ -176,6 +177,9 @@ const refreshQueue = 1024
 // publishes demand, until ctx ends.
 func (e *Edge) Run(ctx context.Context) error {
 	if err := e.registerOnce(ctx); err != nil {
+		return err
+	}
+	if _, err := e.readLead(ctx); err != nil {
 		return err
 	}
 	routes, err := e.loadRoutes(ctx)

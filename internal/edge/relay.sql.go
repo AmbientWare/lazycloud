@@ -66,6 +66,30 @@ func (q *Queries) HostEdge(ctx context.Context, hostID uuid.UUID) (HostEdgeRow, 
 	return i, err
 }
 
+const leadEdge = `-- name: LeadEdge :one
+with lead as (
+    insert into edge_lead (edge_id) select registered.id from edges registered where registered.id = $1
+    on conflict (sole) do update set edge_id = edge_lead.edge_id
+    returning edge_id
+)
+select e.id, e.relay_address
+from edges e
+where e.id = coalesce((select edge_id from lead), (select edge_id from edge_lead))
+`
+
+type LeadEdgeRow struct {
+	ID           uuid.UUID
+	RelayAddress string
+}
+
+// The lead, which @edge_id becomes when it is registered and there is none.
+func (q *Queries) LeadEdge(ctx context.Context, edgeID uuid.UUID) (LeadEdgeRow, error) {
+	row := q.db.QueryRow(ctx, leadEdge, edgeID)
+	var i LeadEdgeRow
+	err := row.Scan(&i.ID, &i.RelayAddress)
+	return i, err
+}
+
 const linkHosts = `-- name: LinkHosts :exec
 insert into host_data_links (host_id, edge_id)
 select h.id, $1 from hosts h where h.id = any($2::uuid[])
@@ -104,6 +128,21 @@ func (q *Queries) RegisterEdge(ctx context.Context, arg RegisterEdgeParams) erro
 		arg.TokenSha256,
 		arg.ExpiresAt,
 	)
+	return err
+}
+
+const takeLead = `-- name: TakeLead :exec
+update edge_lead set edge_id = $1 where edge_id = $2
+`
+
+type TakeLeadParams struct {
+	EdgeID uuid.UUID
+	Silent uuid.UUID
+}
+
+// From a lead whose relay does not answer.
+func (q *Queries) TakeLead(ctx context.Context, arg TakeLeadParams) error {
+	_, err := q.db.Exec(ctx, takeLead, arg.EdgeID, arg.Silent)
 	return err
 }
 
