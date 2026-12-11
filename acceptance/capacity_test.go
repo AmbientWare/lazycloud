@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -183,7 +185,8 @@ func (p *platform) burst(url string, slots, maxPending, rejected int) {
 // Requests past a workload's capacity wait, up to max_pending, and are all
 // served once slots free; those past max_pending get 429. With two
 // containers allowed the waiting requests bring up the second, and none is
-// lost across them.
+// lost across them. The same holds when the requests arrive at two servers'
+// edges.
 func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
@@ -200,9 +203,19 @@ func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 		specs[i] = holdSpec(source, row.name, row.concurrency, row.containers, row.maxPending)
 	}
 	p.deploy("load", specs...)
-	for _, row := range rows {
-		p.burst(p.describe("load", apitypes.WorkloadKindAsgi, row.name).Url, row.concurrency*row.containers, row.maxPending, row.rejected)
+	burst := func() {
+		for _, row := range rows {
+			p.burst(p.describe("load", apitypes.WorkloadKindAsgi, row.name).Url, row.concurrency*row.containers, row.maxPending, row.rejected)
+		}
 	}
+	burst()
+
+	edges := []string{p.edgeAddr, p.startEdge()}
+	var dialed atomic.Int64
+	p.client = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, edges[dialed.Add(1)%2])
+	}}}
+	burst()
 }
 
 func TestRedeployKeepsServingUntilTheNewReleaseIsReadyThenDrains(t *testing.T) {
