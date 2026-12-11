@@ -408,6 +408,9 @@ func (i *Images) SweepLayers(ctx context.Context, logger *slog.Logger) error {
 			logger.WarnContext(ctx, "retiring an unreferenced layer failed", "layer", id.String(), "error", err)
 		}
 	}
+	if err := i.collectUnheld(ctx, logger); err != nil {
+		return err
+	}
 	if err := i.deleteReferences(ctx, logger); err != nil {
 		return err
 	}

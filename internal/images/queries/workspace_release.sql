@@ -5,6 +5,16 @@ select id, image_digest from image_builds
 where workspace_id = @workspace_id and state = 'building'
 order by id;
 
+-- name: WorkspaceCopies :many
+-- What each image of the workspace published for it alone, and the
+-- Dockerfile that names the filesystem a filesystem image was published
+-- from.
+select w.reference, w.kind, i.dockerfile
+from workspace_images w
+join images i on i.digest = w.image_digest
+where w.workspace_id = @workspace_id
+order by w.image_digest;
+
 -- name: HandOffWorkspaceBuilds :exec
 -- Finished builds pass to another active workspace that resolved the same
 -- image, so its build history survives the starting workspace's deletion.

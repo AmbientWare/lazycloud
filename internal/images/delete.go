@@ -64,7 +64,7 @@ func (i *Images) List(ctx context.Context, workspace identity.WorkspaceID, curso
 // published filesystem, goes to the layer sweep to delete from the registry;
 // the sweep retires converted layers no other image uses. An image built
 // once for every workspace that resolves its definition stays for the
-// others.
+// others, and the sweep takes its shared copy once nobody holds the image.
 func (i *Images) Delete(ctx context.Context, workspace identity.WorkspaceID, id string) error {
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
@@ -142,44 +142,156 @@ func (c Config) storedFor(workspace identity.WorkspaceID, reference string) bool
 		strings.HasPrefix(repository, c.Repository+"/workspace-images/"+uuid.UUID(workspace).String()+"/"))
 }
 
+// collectUnheld takes the shared registry copy from each published image
+// that stayed unheld through the grace period: no workspace holds the
+// image, no build of it runs, no held release pins it, nothing live runs
+// the copy, and it was not published or started within the period before.
+// The first sweep that sees an image unheld only starts its grace period,
+// and logs it. A collected image builds again when a workspace next
+// resolves its definition.
+func (i *Images) collectUnheld(ctx context.Context, logger *slog.Logger) error {
+	grace := layerGrace.Seconds()
+	marked, err := i.queries.MarkUnheldImages(ctx, MarkUnheldImagesParams{GraceSeconds: grace})
+	if err != nil {
+		return fmt.Errorf("mark unheld images: %w", err)
+	}
+	if len(marked) > 0 {
+		logger.InfoContext(ctx, "unheld images start their grace period", "count", len(marked), "images", marked, "grace", layerGrace.String())
+	}
+	unheld, err := i.queries.UnheldImages(ctx, UnheldImagesParams{GraceSeconds: grace, BatchSize: layerSweepBatch})
+	if err != nil {
+		return fmt.Errorf("read unheld images: %w", err)
+	}
+	for _, image := range unheld {
+		reference, err := i.takeUnheld(ctx, image.Digest, grace)
+		switch {
+		case err != nil:
+			logger.WarnContext(ctx, "collecting an unheld image failed", "image", image.ID, "error", err)
+		case reference != "":
+			logger.InfoContext(ctx, "queued an unheld image's shared registry copy for deletion", "image", image.ID, "reference", reference)
+		}
+	}
+	return nil
+}
+
+// takeUnheld returns no reference when the image came to be held before it
+// was locked.
+func (i *Images) takeUnheld(ctx context.Context, digest []byte, grace float64) (string, error) {
+	var reference string
+	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
+		q := i.queries.WithTx(tx)
+		if _, err := q.LockImage(ctx, digest); err != nil {
+			return fmt.Errorf("lock image: %w", err)
+		}
+		if _, err := q.MarkUnheldImages(ctx, MarkUnheldImagesParams{GraceSeconds: grace, Digest: digest}); err != nil {
+			return fmt.Errorf("mark image: %w", err)
+		}
+		var err error
+		reference, err = q.TakeUnheldReference(ctx, TakeUnheldReferenceParams{Digest: digest, GraceSeconds: grace})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("take shared reference: %w", err)
+		}
+		if err := q.QueueReferenceDeletions(ctx, []string{reference}); err != nil {
+			return fmt.Errorf("queue shared reference: %w", err)
+		}
+		return nil
+	})
+	return reference, err
+}
+
+// deleteReferences deletes the queued references nothing live uses from the
+// registry. Each is deleted with its queue row held, so a build that pushed
+// the reference again either keeps it first or finds it gone when it reads
+// the registry afterwards.
 func (i *Images) deleteReferences(ctx context.Context, logger *slog.Logger) error {
 	references, err := i.queries.ReferencesToDelete(ctx, layerSweepBatch)
 	if err != nil {
 		return fmt.Errorf("read references to delete: %w", err)
 	}
-	gone := make([]string, 0, len(references))
-	for _, reference := range references {
-		if err := i.deleteStored(ctx, reference); err != nil {
-			logger.WarnContext(ctx, "deleting a deleted image from the registry failed", "reference", reference, "error", err)
-			continue
-		}
-		gone = append(gone, reference)
+	if len(references) > 0 {
+		logger.InfoContext(ctx, "deleting queued image references from the registry", "count", len(references))
 	}
-	if err := i.queries.ForgetReferenceDeletions(ctx, gone); err != nil {
-		return fmt.Errorf("forget deleted references: %w", err)
+	for _, reference := range references {
+		err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
+			claimed, err := i.queries.WithTx(tx).ClaimReferenceDeletion(ctx, reference)
+			if err != nil {
+				return fmt.Errorf("claim reference: %w", err)
+			}
+			if claimed == 0 {
+				return nil
+			}
+			return i.deleteStored(ctx, reference)
+		})
+		if err != nil {
+			logger.WarnContext(ctx, "deleting a queued image reference from the registry failed", "reference", reference, "error", err)
+		}
 	}
 	return nil
 }
 
-func (i *Images) deleteStored(ctx context.Context, reference string) error {
+// deleteStored deletes stored, a reference by digest or a whole repository,
+// from the platform registry. What the registry no longer holds is deleted.
+func (i *Images) deleteStored(ctx context.Context, stored string) error {
 	ctx, cancel := context.WithTimeout(ctx, registryTimeout)
 	defer cancel()
-	if i.login.ecr != nil {
-		repository, _, digest := splitReference(strings.TrimPrefix(reference, i.config.Registry+"/"))
-		return i.login.deleteImage(ctx, repository, digest)
+	path, _, digest := splitReference(strings.TrimPrefix(stored, i.config.Registry+"/"))
+	switch {
+	case i.login.ecr != nil && digest == "":
+		return i.login.deleteRepository(ctx, path)
+	case i.login.ecr != nil:
+		return i.login.deleteImage(ctx, path, digest)
 	}
 	options := []name.Option{name.WeakValidation}
 	if i.config.Insecure {
 		options = append(options, name.Insecure)
 	}
-	parsed, err := name.NewDigest(reference, options...)
-	if err != nil {
-		return fmt.Errorf("image reference %q is invalid: %w", reference, err)
+	access := []remote.Option{remote.WithContext(ctx), remote.WithAuth(i.config.Auth.authenticator()), remote.WithTransport(i.resolver.transport)}
+	if digest != "" {
+		parsed, err := name.NewDigest(stored, options...)
+		if err != nil {
+			return fmt.Errorf("image reference %q is invalid: %w", stored, err)
+		}
+		return deleteManifest(parsed, access)
 	}
-	err = remote.Delete(parsed, remote.WithContext(ctx), remote.WithAuth(i.config.Auth.authenticator()), remote.WithTransport(i.resolver.transport))
-	var refused *transport.Error
-	if err == nil || errors.As(err, &refused) && refused.StatusCode == http.StatusNotFound {
+	repository, err := name.NewRepository(stored, options...)
+	if err != nil {
+		return fmt.Errorf("image repository %q is invalid: %w", stored, err)
+	}
+	// A registry lists a repository's manifests only by tag. The build cache
+	// is tagged; images pushed by digest alone are queued by reference.
+	tags, err := remote.List(repository, access...)
+	if notInRegistry(err) {
 		return nil
 	}
-	return fmt.Errorf("delete %s from the registry: %w", reference, err)
+	if err != nil {
+		return fmt.Errorf("list the tags of %s: %w", stored, err)
+	}
+	for _, tag := range tags {
+		head, err := remote.Head(repository.Tag(tag), access...)
+		if notInRegistry(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read %s:%s: %w", stored, tag, err)
+		}
+		if err := deleteManifest(repository.Digest(head.Digest.String()), access); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteManifest(reference name.Digest, access []remote.Option) error {
+	if err := remote.Delete(reference, access...); err != nil && !notInRegistry(err) {
+		return fmt.Errorf("delete %s from the registry: %w", reference, err)
+	}
+	return nil
+}
+
+func notInRegistry(err error) bool {
+	var refused *transport.Error
+	return errors.As(err, &refused) && refused.StatusCode == http.StatusNotFound
 }

@@ -181,13 +181,61 @@ select id, upload_id from image_layer_uploads where expires_at < now() order by 
 -- name: DeleteUploads :exec
 delete from image_layer_uploads where id = any(@ids::uuid[]) and expires_at < now();
 
+-- name: MarkUnheldImages :many
+-- Starts the grace period of published images nobody holds and ends it for
+-- images held again, for one image or for all, and returns the images whose
+-- grace period started. Held is held_images, and an image whose shared copy
+-- was published or started within the grace period.
+with held as (
+    select h.digest from (
+        select digest from held_images
+        union
+        select i.digest from images i
+        join image_reference_uses u on u.reference = i.reference
+        where u.used_at > now() - make_interval(secs => @grace_seconds::float8)
+    ) h
+    where sqlc.narg(digest)::bytea is null or h.digest = sqlc.narg(digest)::bytea
+), marked as (
+    update images
+    set unheld_since = case when digest in (select digest from held) then null else now() end
+    where (reference is not null and digest not in (select digest from held)) <> (unheld_since is not null)
+      and (sqlc.narg(digest)::bytea is null or digest = sqlc.narg(digest)::bytea)
+    returning id, unheld_since
+)
+select id from marked where unheld_since is not null order by id;
+
+-- name: UnheldImages :many
+-- The images unheld through the grace period, longest first.
+select digest, id from images
+where unheld_since < now() - make_interval(secs => @grace_seconds::float8)
+order by unheld_since, digest
+limit @batch_size;
+
+-- name: TakeUnheldReference :one
+-- Takes the shared copy from an image unheld through the grace period and
+-- returns its reference. The caller holds the image locked and has marked
+-- it again, so no workspace resolves the image in between.
+with unheld as (
+    select i.digest, i.reference from images i
+    where i.digest = @digest and i.unheld_since < now() - make_interval(secs => @grace_seconds::float8)
+), taken as (
+    update images set reference = null, ready_at = null, unheld_since = null
+    from unheld where images.digest = unheld.digest
+)
+select reference::text from unheld;
+
 -- name: ReferencesToDelete :many
--- The references of deleted images that nothing live uses, oldest first. One
--- a deploy pinned as its image was deleted waits until that release ends.
+-- The queued references that nothing live uses, oldest first. One a deploy
+-- pinned as its image was deleted waits until that release ends.
 select d.reference from image_reference_deletions d
 where not exists (select 1 from live_image_references l where l.reference = d.reference)
 order by d.created_at, d.reference
 limit @batch_size;
 
--- name: ForgetReferenceDeletions :exec
-delete from image_reference_deletions where reference = any(@refs::text[]);
+-- name: ClaimReferenceDeletion :execrows
+-- Takes a queued reference to delete it from the registry within the
+-- caller's transaction, unless it was pushed again or something live came
+-- to use it since it was listed.
+delete from image_reference_deletions d
+where d.reference = @reference
+  and not exists (select 1 from live_image_references l where l.reference = d.reference);

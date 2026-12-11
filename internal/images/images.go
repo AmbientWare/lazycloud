@@ -876,6 +876,9 @@ func (i *Images) CompleteBuild(ctx context.Context, host compute.HostID, contain
 	if target.scoped {
 		pushed.scope = &started.WorkspaceID
 	}
+	if err := i.queries.KeepReference(ctx, pushed.reference); err != nil {
+		return nil, fmt.Errorf("keep pushed image: %w", err)
+	}
 	pushed.layers, err = i.layersOf(ctx, pushed.reference, started.Architecture)
 	var rejected *apitypes.Error
 	if errors.As(err, &rejected) && rejected.Code == apitypes.InvalidRequest {

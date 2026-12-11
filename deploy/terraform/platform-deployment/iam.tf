@@ -178,11 +178,21 @@ data "aws_iam_policy_document" "control_plane" {
   }
 
   # The layer sweep deletes what a deleted image stored for its workspace
-  # alone.
+  # alone and the shared copy of an image nobody holds.
   statement {
     sid       = "DeleteWorkloadImages"
     actions   = ["ecr:BatchDeleteImage"]
     resources = [local.workload_arn]
+  }
+
+  # The layer sweep deletes a deleted workspace's repositories whole.
+  statement {
+    sid     = "DeleteWorkspaceRepositories"
+    actions = ["ecr:DeleteRepository"]
+    resources = [
+      for path in ["cache", "filesystems", "workspace-images"] :
+      "${local.arn_prefix}:ecr:${var.region}:${local.account_id}:repository/${local.core.workload_image_repository}/${path}/*"
+    ]
   }
 
   # The server copies the images agents run on their own (the builder, the

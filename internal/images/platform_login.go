@@ -93,6 +93,17 @@ func ecrLogin(ctx context.Context, client *ecr.Client) (*Auth, time.Time, error)
 	return &Auth{Username: user, Password: password}, aws.ToTime(data.ExpiresAt), nil
 }
 
+// deleteRepository removes repository and every image in it. One ECR no
+// longer holds is deleted.
+func (l *platformLogin) deleteRepository(ctx context.Context, repository string) error {
+	_, err := l.ecr.DeleteRepository(ctx, &ecr.DeleteRepositoryInput{RepositoryName: aws.String(repository), Force: true})
+	var gone *ecrtypes.RepositoryNotFoundException
+	if err != nil && !errors.As(err, &gone) {
+		return fmt.Errorf("delete repository %s from ECR: %w", repository, err)
+	}
+	return nil
+}
+
 // deleteImage removes the image with digest from repository. One ECR no
 // longer holds is deleted.
 func (l *platformLogin) deleteImage(ctx context.Context, repository, digest string) error {

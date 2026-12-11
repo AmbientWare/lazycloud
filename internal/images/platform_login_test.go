@@ -132,3 +132,64 @@ func TestADeletedImagesCopyIsRemovedFromECR(t *testing.T) {
 		t.Fatalf("ECR was asked to delete %v, want %s first", asked, want)
 	}
 }
+
+func TestADeletedWorkspacesRepositoryIsRemovedFromECR(t *testing.T) {
+	t.Parallel()
+	const registry = "123456789012.dkr.ecr.us-east-2.amazonaws.com"
+	// The request and error shapes of ECR DeleteRepository in the AWS API
+	// reference. A repository that holds images is deleted only with force.
+	var mu sync.Mutex
+	var asked []string
+	ecr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RepositoryName string `json:"repositoryName"`
+			Force          bool   `json:"force"`
+		}
+		if r.Header.Get("X-Amz-Target") != "AmazonEC2ContainerRegistry_V20150921.DeleteRepository" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			http.Error(w, "unexpected call", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		asked = append(asked, body.RepositoryName)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		switch {
+		case path.Base(body.RepositoryName) == "never-pushed":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"__type":"RepositoryNotFoundException","message":"no such repository"}`)
+		case path.Base(body.RepositoryName) == "refused":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"__type":"KmsException","message":"refused"}`)
+		case !body.Force:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"__type":"RepositoryNotEmptyException","message":"the repository holds images"}`)
+		default:
+			_, _ = fmt.Fprintf(w, `{"repository":{"repositoryName":%q}}`, body.RepositoryName)
+		}
+	}))
+	defer ecr.Close()
+	config := Config{
+		Registry: registry, Repository: "lazycloud/workload-images",
+		ECR: &aws.Config{
+			BaseEndpoint: aws.String(ecr.URL),
+			Credentials:  credentials.NewStaticCredentialsProvider("AKIA", "secret", ""),
+			Retryer:      func() aws.Retryer { return aws.NopRetryer{} },
+		},
+	}
+	i := &Images{config: config, login: newPlatformLogin(config)}
+	stored := func(name string) string { return registry + "/lazycloud/workload-images/cache/" + name }
+
+	for _, name := range []string{"held", "never-pushed"} {
+		if err := i.deleteStored(t.Context(), stored(name)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if err := i.deleteStored(t.Context(), stored("refused")); err == nil || !strings.Contains(err.Error(), "KmsException") {
+		t.Fatalf("a repository ECR refused to delete counts as deleted: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := "lazycloud/workload-images/cache/held"; len(asked) != 3 || asked[0] != want {
+		t.Fatalf("ECR was asked to delete %v, want %s first", asked, want)
+	}
+}
