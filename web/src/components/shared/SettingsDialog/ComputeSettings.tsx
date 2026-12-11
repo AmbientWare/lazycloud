@@ -326,11 +326,7 @@ function CloudInstances({ instances }: { instances: ComputeInstance[] }) {
               </div>
               <span className="flex flex-wrap items-center gap-1.5">
                 <LifecycleChip lifecycle={instance.lifecycle} />
-                <CapacityBadge
-                  lifecycle={instance.lifecycle}
-                  connected={instance.connected}
-                  capacityState={instance.capacity_state}
-                />
+                <CapacityBadge capacityState={instance.capacity_state} />
               </span>
               <div className="text-left text-2xs text-muted-foreground sm:text-right">
                 <p className="font-mono text-foreground">
@@ -413,11 +409,7 @@ function SelfHostedPanel({
               </div>
               <span className="flex flex-wrap items-center gap-1.5">
                 <LifecycleChip lifecycle={machine.lifecycle} />
-                <CapacityBadge
-                  lifecycle={machine.lifecycle}
-                  connected={machine.connected}
-                  capacityState={machine.capacity_state}
-                />
+                <CapacityBadge capacityState={machine.capacity_state} />
               </span>
               <p className="font-mono text-2xs text-muted-foreground sm:text-right">
                 {formatCpu(machine.cpu)} · {formatMemoryMib(machine.memory)}

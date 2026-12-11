@@ -7932,8 +7932,11 @@ components:
           default: true
 
     MachineLifecycle:
+      description: >-
+        `offline` is a machine that became ready and is not reporting; it
+        takes no work until its agent reconnects.
       type: string
-      enum: [requested, provisioning, booting, joining, ready, draining, stopping, stopped, resuming, terminating, deleted, failed]
+      enum: [requested, provisioning, booting, joining, ready, offline, draining, stopping, stopped, resuming, terminating, deleted, failed]
 
     MachineFailure:
       type: string
@@ -8129,13 +8132,20 @@ components:
           description: The connected account the workspace lives in; absent on platform compute.
           allOf: [{ $ref: "#/components/schemas/ComputeConnection" }]
         instances:
+          description: Counts over the instances /v1/compute/instances lists.
           type: object
           required: [total, ready, pending, degraded]
           properties:
-            total: { type: integer }
+            total:
+              description: Listed instances that are not deleted.
+              type: integer
             ready: { type: integer }
-            pending: { type: integer }
-            degraded: { type: integer }
+            pending:
+              description: Requested, provisioning, booting or joining.
+              type: integer
+            degraded:
+              description: Failed or offline.
+              type: integer
         cost:
           type: object
           required: [currency, estimated]

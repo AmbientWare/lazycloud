@@ -1913,6 +1913,7 @@ const (
 	MachineLifecycleDraining     MachineLifecycle = "draining"
 	MachineLifecycleFailed       MachineLifecycle = "failed"
 	MachineLifecycleJoining      MachineLifecycle = "joining"
+	MachineLifecycleOffline      MachineLifecycle = "offline"
 	MachineLifecycleProvisioning MachineLifecycle = "provisioning"
 	MachineLifecycleReady        MachineLifecycle = "ready"
 	MachineLifecycleRequested    MachineLifecycle = "requested"
@@ -1934,6 +1935,8 @@ func (e MachineLifecycle) Valid() bool {
 	case MachineLifecycleFailed:
 		return true
 	case MachineLifecycleJoining:
+		return true
+	case MachineLifecycleOffline:
 		return true
 	case MachineLifecycleProvisioning:
 		return true
@@ -3460,25 +3463,27 @@ type ComputeInstance struct {
 	AvailabilityZone string `json:"availability_zone"`
 
 	// BootedTemplateVersion The agent release the instance runs.
-	BootedTemplateVersion string                 `json:"booted_template_version"`
-	CapacityReason        string                 `json:"capacity_reason"`
-	CapacityState         CapacityState          `json:"capacity_state"`
-	Connected             bool                   `json:"connected"`
-	CpuMillicores         int64                  `json:"cpu_millicores"`
-	CreatedAt             time.Time              `json:"created_at"`
-	Gpu                   *string                `json:"gpu,omitempty"`
-	GpuCount              int                    `json:"gpu_count"`
-	Id                    openapi_types.UUID     `json:"id"`
-	InstanceId            string                 `json:"instance_id"`
-	InstanceType          string                 `json:"instance_type"`
-	LaunchAttempt         int                    `json:"launch_attempt"`
-	LaunchedAt            *time.Time             `json:"launched_at,omitempty"`
-	Lifecycle             MachineLifecycle       `json:"lifecycle"`
-	LifecycleAt           time.Time              `json:"lifecycle_at"`
-	LifecycleFailure      *MachineFailure        `json:"lifecycle_failure,omitempty"`
-	LifecycleMessage      string                 `json:"lifecycle_message"`
-	Market                *ComputeInstanceMarket `json:"market,omitempty"`
-	MemoryMb              int64                  `json:"memory_mb"`
+	BootedTemplateVersion string             `json:"booted_template_version"`
+	CapacityReason        string             `json:"capacity_reason"`
+	CapacityState         CapacityState      `json:"capacity_state"`
+	Connected             bool               `json:"connected"`
+	CpuMillicores         int64              `json:"cpu_millicores"`
+	CreatedAt             time.Time          `json:"created_at"`
+	Gpu                   *string            `json:"gpu,omitempty"`
+	GpuCount              int                `json:"gpu_count"`
+	Id                    openapi_types.UUID `json:"id"`
+	InstanceId            string             `json:"instance_id"`
+	InstanceType          string             `json:"instance_type"`
+	LaunchAttempt         int                `json:"launch_attempt"`
+	LaunchedAt            *time.Time         `json:"launched_at,omitempty"`
+
+	// Lifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects.
+	Lifecycle        MachineLifecycle       `json:"lifecycle"`
+	LifecycleAt      time.Time              `json:"lifecycle_at"`
+	LifecycleFailure *MachineFailure        `json:"lifecycle_failure,omitempty"`
+	LifecycleMessage string                 `json:"lifecycle_message"`
+	Market           *ComputeInstanceMarket `json:"market,omitempty"`
+	MemoryMb         int64                  `json:"memory_mb"`
 
 	// Placement connection:<id>
 	Placement string                  `json:"placement"`
@@ -3521,11 +3526,18 @@ type ComputeSummary struct {
 		Estimated    bool                       `json:"estimated"`
 		HourlyMicros *int64                     `json:"hourly_micros,omitempty"`
 	} `json:"cost"`
+
+	// Instances Counts over the instances /v1/compute/instances lists.
 	Instances struct {
+		// Degraded Failed or offline.
 		Degraded int `json:"degraded"`
-		Pending  int `json:"pending"`
-		Ready    int `json:"ready"`
-		Total    int `json:"total"`
+
+		// Pending Requested, provisioning, booting or joining.
+		Pending int `json:"pending"`
+		Ready   int `json:"ready"`
+
+		// Total Listed instances that are not deleted.
+		Total int `json:"total"`
 	} `json:"instances"`
 	WorkloadCount int `json:"workload_count"`
 }
@@ -5090,16 +5102,18 @@ type Machine struct {
 	Connected bool `json:"connected"`
 
 	// Cpu Offered CPU in millicores.
-	Cpu              int64              `json:"cpu"`
-	CreatedAt        time.Time          `json:"created_at"`
-	Gpu              string             `json:"gpu"`
-	GpuCount         int                `json:"gpu_count"`
-	Id               openapi_types.UUID `json:"id"`
-	LastSeenAt       *time.Time         `json:"last_seen_at,omitempty"`
-	Lifecycle        MachineLifecycle   `json:"lifecycle"`
-	LifecycleAt      time.Time          `json:"lifecycle_at"`
-	LifecycleFailure *MachineFailure    `json:"lifecycle_failure,omitempty"`
-	LifecycleMessage string             `json:"lifecycle_message"`
+	Cpu        int64              `json:"cpu"`
+	CreatedAt  time.Time          `json:"created_at"`
+	Gpu        string             `json:"gpu"`
+	GpuCount   int                `json:"gpu_count"`
+	Id         openapi_types.UUID `json:"id"`
+	LastSeenAt *time.Time         `json:"last_seen_at,omitempty"`
+
+	// Lifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects.
+	Lifecycle        MachineLifecycle `json:"lifecycle"`
+	LifecycleAt      time.Time        `json:"lifecycle_at"`
+	LifecycleFailure *MachineFailure  `json:"lifecycle_failure,omitempty"`
+	LifecycleMessage string           `json:"lifecycle_message"`
 
 	// Memory Offered memory in MiB.
 	Memory int64  `json:"memory"`
@@ -5142,7 +5156,7 @@ type MachineJoinRequest struct {
 	Workspaces []Name `json:"workspaces"`
 }
 
-// MachineLifecycle defines model for MachineLifecycle.
+// MachineLifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects.
 type MachineLifecycle string
 
 // MachinePage defines model for MachinePage.

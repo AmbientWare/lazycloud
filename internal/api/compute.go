@@ -60,10 +60,11 @@ func (s *server) ListComputeWorkloads(ctx context.Context, req ListComputeWorklo
 }
 
 func machineOut(m compute.Machine) apitypes.Machine {
+	lifecycle, message := m.Lifecycle()
 	out := apitypes.Machine{
 		Id: uuid.UUID(m.ID), Name: m.Name, Workspaces: m.Workspaces, Placement: "machine:" + m.ID.String(),
-		Provider: apitypes.MachineAgent, Lifecycle: apitypes.MachineLifecycle(m.Phase),
-		LifecycleMessage: m.PhaseMessage, LifecycleAt: m.PhaseAt, Cpu: int64(m.CPUMillis), Memory: m.MemoryBytes >> 20,
+		Provider: apitypes.MachineAgent, Lifecycle: apitypes.MachineLifecycle(lifecycle),
+		LifecycleMessage: message, LifecycleAt: m.PhaseAt, Cpu: int64(m.CPUMillis), Memory: m.MemoryBytes >> 20,
 		Gpu: m.GPUType, GpuCount: m.GPUCount, Connected: m.Connected, Schedulable: m.Schedulable(),
 		CapacityState: apitypes.CapacityState(m.CapacityState), CapacityReason: m.CapacityReason,
 		PreflightChecks: []apitypes.PreflightCheck{}, Remediation: m.Remediation(), AgentVersion: m.AgentVersion,
@@ -212,10 +213,11 @@ func (s *server) ListComputeInstances(ctx context.Context, req ListComputeInstan
 	out := ListComputeInstances200JSONResponse{Instances: []apitypes.ComputeInstance{}}
 	rows, out.NextCursor = pageOf(rows, limit, func(i compute.Instance) any { return uuid.UUID(i.ID) })
 	for _, i := range rows {
+		lifecycle, message := i.Lifecycle()
 		item := apitypes.ComputeInstance{
 			Id: uuid.UUID(i.ID), Placement: "connection:" + i.Connection.String(), Provider: apitypes.InstanceAws,
 			Region: i.Region, AvailabilityZone: i.Zone, InstanceId: i.InstanceID, InstanceType: i.InstanceType,
-			Lifecycle: apitypes.MachineLifecycle(i.Phase), LifecycleMessage: i.PhaseMessage, LifecycleAt: i.PhaseAt,
+			Lifecycle: apitypes.MachineLifecycle(lifecycle), LifecycleMessage: message, LifecycleAt: i.PhaseAt,
 			Connected: i.Connected, CapacityState: apitypes.CapacityState(i.CapacityState), CapacityReason: i.CapacityReason,
 			GpuCount: i.GPUCount, CpuMillicores: int64(i.CPUMillis), MemoryMb: i.MemoryBytes >> 20, LaunchAttempt: i.LaunchAttempts,
 			BootedTemplateVersion: i.AgentVersion, LaunchedAt: i.LaunchedAt, CreatedAt: i.CreatedAt,

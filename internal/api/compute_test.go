@@ -5,14 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func (e *env) get(path string) (int, []byte, http.Header) {
@@ -130,5 +133,105 @@ func TestAccountComputeRefusesWorkspaceTokensAndForeignWorkspaces(t *testing.T) 
 	}
 	if status := e.do("POST", "/v1/machines/join-command", e.owner, join, nil); status != 201 {
 		t.Fatalf("owner's join command: %d", status)
+	}
+}
+
+func TestComputeStatusCountsTheInstancesTheListShows(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.deploy()
+	read := func() (apitypes.ComputeSummary, map[apitypes.MachineLifecycle]int) {
+		t.Helper()
+		var status apitypes.ComputeSummary
+		var page apitypes.ComputeInstancePage
+		if code := e.do("GET", "/v1/workspaces/acme/compute", e.owner, nil, &status); code != 200 {
+			t.Fatalf("compute status: %d", code)
+		}
+		if code := e.do("GET", "/v1/compute/instances", e.owner, nil, &page); code != 200 || page.NextCursor != nil {
+			t.Fatalf("compute instances: %d %+v", code, page)
+		}
+		listed := map[apitypes.MachineLifecycle]int{}
+		for _, i := range page.Instances {
+			listed[i.Lifecycle]++
+		}
+		return status, listed
+	}
+
+	dbtest.Exec(t, e.pool, `
+with host as (insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes)
+              values ('platform', sha256('platform'), 'online', now(), 4000, 1 << 32) returning id)
+insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
+select w.id, r.id, r.workload_id, 'ready', host.id, 1, 1000, 1 << 28 from workspaces w, releases r, host where w.name = 'acme'`)
+	if status, listed := read(); status.Instances.Total != 0 || status.Instances.Ready != 0 || len(listed) != 0 {
+		t.Fatalf("on platform compute the status counts %+v and the list shows %v, want neither to name the platform's hosts", status.Instances, listed)
+	}
+
+	e.connectAccount()
+	for _, h := range []struct {
+		phase, state string
+		silent       time.Duration
+		failure      *string
+	}{
+		{phase: "ready", state: "online"},
+		{phase: "ready", state: "online", silent: 46 * time.Second},
+		{phase: "provisioning", state: "offline"},
+		{phase: "failed", state: "offline", failure: new("service_lost")},
+		{phase: "failed", state: "offline", failure: new("no_capacity")},
+		{phase: "deleted", state: "retired"},
+	} {
+		dbtest.Exec(t, e.pool, `
+insert into hosts (name, state, last_seen_at, cpu_millis, memory_bytes, kind, provider, connection_id, phase, failure,
+                   region, instance_type, market)
+select 'lazycloud-m7i.xlarge', $1, now() - make_interval(secs => $2::float8), 4000, 16::bigint << 30, 'connection', 'aws', id, $3, $4,
+       'us-east-2', 'm7i.xlarge', 'on_demand'
+from cloud_connections`, h.state, h.silent.Seconds(), h.phase, h.failure)
+	}
+	status, listed := read()
+	want := map[apitypes.MachineLifecycle]int{
+		apitypes.MachineLifecycleReady: 1, apitypes.MachineLifecycleOffline: 1, apitypes.MachineLifecycleProvisioning: 1,
+		apitypes.MachineLifecycleFailed: 1, apitypes.MachineLifecycleDeleted: 1,
+	}
+	if !maps.Equal(listed, want) {
+		t.Fatalf("listed instances by lifecycle %v, want %v", listed, want)
+	}
+	counts := status.Instances
+	if counts.Ready != listed[apitypes.MachineLifecycleReady] || counts.Pending != listed[apitypes.MachineLifecycleProvisioning] ||
+		counts.Degraded != listed[apitypes.MachineLifecycleOffline]+listed[apitypes.MachineLifecycleFailed] ||
+		counts.Total != len(want)-listed[apitypes.MachineLifecycleDeleted] {
+		t.Fatalf("status counts %+v for the listed instances %v", counts, listed)
+	}
+}
+
+func TestAMachineThatStoppedReportingIsListedOffline(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for name, h := range map[string]struct {
+		state  string
+		silent time.Duration
+	}{
+		"serving": {"online", 0},
+		"stopped": {"offline", 5 * time.Second},
+		"silent":  {"online", 46 * time.Second},
+		"lost":    {"lost", 46 * time.Second},
+	} {
+		dbtest.Exec(t, e.pool, `
+insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id, phase, phase_message)
+values ($1::text, sha256($1::text::bytea), $2, now() - make_interval(secs => $3::float8), 4000, 8::bigint << 30, 'machine',
+        (select id from users where email = 'owner@example.com'), 'ready', $4)`, name, h.state, h.silent.Seconds(), compute.PhaseReady.Message())
+	}
+	var page apitypes.MachinePage
+	if status := e.do("GET", "/v1/machines", e.owner, nil, &page); status != 200 || len(page.Machines) != 4 {
+		t.Fatalf("list machines: %d %+v", status, page)
+	}
+	for _, m := range page.Machines {
+		serving := m.Name == "serving"
+		want := apitypes.MachineLifecycleOffline
+		if serving {
+			want = apitypes.MachineLifecycleReady
+		}
+		if m.Lifecycle != want || m.Connected != serving || m.Schedulable != serving ||
+			(m.LifecycleMessage == compute.PhaseReady.Message()) != serving {
+			t.Errorf("machine %s is listed %s (%q), connected %v, schedulable %v; want %s", m.Name, m.Lifecycle, m.LifecycleMessage, m.Connected, m.Schedulable, want)
+		}
 	}
 }

@@ -144,6 +144,7 @@ each machine's phase:
 | `booting` | Installing the agent. |
 | `joining` | Enrolled, waiting for the first heartbeat or updating its agent. |
 | `ready` | Taking workloads. |
+| `offline` | Was ready and stopped sending heartbeats. Takes no work until its agent reconnects. |
 | `draining` | No new work, running work finishes. |
 | `stopping` | Stopping into the reserve. |
 | `stopped` | Stopped in the reserve. |
@@ -152,5 +153,4 @@ each machine's phase:
 | `deleted` | Gone. Leaves the list. |
 | `failed` | Never became ready, or stopped serving. The chip names the reason. |
 
-A `ready` machine that stops sending heartbeats shows an offline badge with how
-long it has been quiet.
+`machine list` shows how long an offline machine has been quiet.
