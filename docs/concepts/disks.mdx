@@ -25,9 +25,9 @@ box = app.pod(
 )
 ```
 
-The first deploy creates the disk, and every later deploy that names it gets
-the same files. A disk name means the same disk anywhere in the workspace.
-`size` takes the units memory does, from `1Gi` to `1Ti`. Deploying a larger
+The pod's first container creates the disk, so `disk list` shows it once the
+pod has started, and every later deploy that names it gets the same files. A
+disk name means the same disk anywhere in the workspace. `size` takes the units memory does, from `1Gi` to `1Ti`. Deploying a larger
 size restarts the pod with the disk grown to it. A deploy with a smaller size
 leaves the disk as it is, because a disk never shrinks.
 

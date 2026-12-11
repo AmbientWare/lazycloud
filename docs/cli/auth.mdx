@@ -31,9 +31,14 @@ uv run lazycloud login --token "$LAZYCLOUD_TOKEN" --workspace <name>
 
 ```bash
 uv run lazycloud workspace list
-uv run lazycloud workspace use NAME        # the workspace later commands act in
-uv run lazycloud workspace rename NAME     # renames the current workspace
+uv run lazycloud workspace create NAME [--cloud aws]   # creates and selects it
+uv run lazycloud workspace use NAME                    # the workspace later commands act in
+uv run lazycloud workspace rename NAME                 # renames the current workspace
+uv run lazycloud workspace delete NAME [-y]            # deletes everything in it; -y skips the prompt
 ```
+
+[Compute](/platform/compute#where-a-workload-runs) covers where a new
+workspace runs and the plan limit on how many you own.
 
 `LAZYCLOUD_WORKSPACE` overrides the stored choice for every command, and
 `--workspace <name>` overrides it for one.
