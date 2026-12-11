@@ -122,6 +122,13 @@ func (s *server) forward(ctx context.Context, container uuid.UUID, body any) (wr
 	}
 	return func(w http.ResponseWriter) error {
 		defer func() { _ = resp.Body.Close() }()
+		// What a container is sent stays on the platform, as when a pod
+		// reaches a pod.
+		if _, inside := containerFrom(ctx); !inside {
+			flow := s.owners.Edge.OpenFlow(route.Workspace, route.AppID, route.Workload)
+			defer flow.Close()
+			w = flow.Writer(w)
+		}
 		for _, name := range []string{"Content-Type", "Content-Length", "Lazycloud-Truncated", "Content-Disposition"} {
 			if v := resp.Header.Get(name); v != "" {
 				w.Header().Set(name, v)
@@ -295,7 +302,9 @@ func (sh shellSocket) VisitOpenContainerShellResponse(w http.ResponseWriter) err
 	}
 	defer func() { _ = upstream.CloseNow() }()
 	upstream.SetReadLimit(maxSocketMessage)
-	relaySockets(ctx, client, upstream)
+	flow := s.owners.Edge.OpenFlow(route.Workspace, route.AppID, route.Workload)
+	defer flow.Close()
+	relaySockets(ctx, client, upstream, flow)
 	return nil
 }
 
@@ -331,10 +340,10 @@ func (s *server) waitReady(ctx context.Context, container execution.ContainerID)
 	}
 }
 
-func relaySockets(ctx context.Context, client, upstream *websocket.Conn) {
+func relaySockets(ctx context.Context, client, upstream *websocket.Conn, flow *edge.Flow) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	copyMessages := func(from, to *websocket.Conn) {
+	copyMessages := func(from, to *websocket.Conn, sent func(int)) {
 		defer cancel()
 		for {
 			kind, data, err := from.Read(ctx)
@@ -349,14 +358,15 @@ func relaySockets(ctx context.Context, client, upstream *websocket.Conn) {
 			if err := to.Write(ctx, kind, data); err != nil {
 				return
 			}
+			sent(len(data))
 		}
 	}
 	done := make(chan struct{})
 	go func() { // waited for below
 		defer close(done)
-		copyMessages(upstream, client)
+		copyMessages(upstream, client, flow.Sent)
 	}()
-	copyMessages(client, upstream)
+	copyMessages(client, upstream, func(int) {})
 	<-done
 }
 
@@ -428,11 +438,13 @@ func (t sshTunnel) VisitOpenSshTunnelResponse(w http.ResponseWriter) error {
 		_ = client.Close(websocket.StatusInternalError, "the pod's SSH server refused the connection ("+strconv.Itoa(resp.StatusCode)+")")
 		return nil
 	}
-	bridgeTunnel(ctx, client, tunnel)
+	flow := s.owners.Edge.OpenFlow(t.workspace, pod.App, pod.Workload)
+	defer flow.Close()
+	bridgeTunnel(ctx, client, tunnel, flow)
 	return nil
 }
 
-func bridgeTunnel(ctx context.Context, client *websocket.Conn, tunnel io.ReadWriter) {
+func bridgeTunnel(ctx context.Context, client *websocket.Conn, tunnel io.ReadWriter, flow *edge.Flow) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
@@ -446,6 +458,7 @@ func bridgeTunnel(ctx context.Context, client *websocket.Conn, tunnel io.ReadWri
 				if werr := client.Write(ctx, websocket.MessageBinary, buf[:n]); werr != nil {
 					return
 				}
+				flow.Sent(n)
 			}
 			if err != nil {
 				_ = client.Close(websocket.StatusNormalClosure, "")

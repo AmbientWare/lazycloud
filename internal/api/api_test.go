@@ -61,6 +61,7 @@ type env struct {
 	pool         *pgxpool.Pool
 	url          string
 	execution    *execution.Execution
+	edge         *edge.Edge
 	compute      *compute.Compute
 	identity     *identity.Identity
 	workos       *identitytest.WorkOS
@@ -206,7 +207,7 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 		t.Fatal(err)
 	}
 	return &env{
-		t: t, pool: pool, url: server.URL, execution: e, compute: comp, identity: id, workos: wos, owner: owner, outsider: outsider,
+		t: t, pool: pool, url: server.URL, execution: e, edge: edges, compute: comp, identity: id, workos: wos, owner: owner, outsider: outsider,
 		distDir: dist, containerAPI: containerAPI, secrets: secretStore, engines: engines, warnings: logged,
 	}
 }

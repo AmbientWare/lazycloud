@@ -923,13 +923,12 @@ func (s *upgradingStream) Recv() (*hostproto.ForwardUp, error) {
 	}
 }
 
-// upgradedConnection serves a workload on host that upgrades its
-// connections, opens one through e, and returns a func that has the
-// workload send size bytes and reads them; a size of zero closes.
-func upgradedConnection(t *testing.T, pool *pgxpool.Pool, e *Edge) (receive func(size int)) {
+// upgradedConnection has host's containers upgrade their connections, opens
+// one through e to the workload answering at address, and returns a func
+// that has the workload send size bytes and reads them; a size of zero
+// closes.
+func upgradedConnection(t *testing.T, e *Edge, host uuid.UUID, address string) (receive func(size int)) {
 	t.Helper()
-	host := dbtest.NewHost(t, pool, 4000, 1<<32)
-	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
 	frames := make(chan int)
 	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
 		return &upgradingStream{ctx: t.Context(), frames: frames}
@@ -941,7 +940,7 @@ func upgradedConnection(t *testing.T, pool *pgxpool.Pool, e *Edge) (receive func
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: web-0123abcd.lazycloud.localhost:8082\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: "+address+"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	reader := bufio.NewReader(conn)
@@ -960,6 +959,29 @@ func upgradedConnection(t *testing.T, pool *pgxpool.Pool, e *Edge) (receive func
 			t.Fatalf("read %d bytes of the upgraded connection: %v", size, err)
 		}
 	}
+}
+
+const routedAddress = "web-0123abcd.lazycloud.localhost:8082"
+
+// routedHost inserts a workload answering at routedAddress with one ready
+// container on a new host, and returns the host.
+func routedHost(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
+	t.Helper()
+	host := dbtest.NewHost(t, pool, 4000, 1<<32)
+	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
+	return host
+}
+
+// writingRequests has e write its request records and egress until the
+// test ends.
+func writingRequests(t *testing.T, e *Edge) {
+	t.Helper()
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		e.writeRequests(t.Context())
+	}()
+	t.Cleanup(func() { <-written })
 }
 
 type bookedConnection struct {
@@ -987,13 +1009,8 @@ func TestAnUpgradedConnectionsBytesAreBilledWhileItIsOpen(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := newTestEdge(t, pool)
-	written := make(chan struct{})
-	go func() {
-		defer close(written)
-		e.writeRequests(t.Context())
-	}()
-	t.Cleanup(func() { <-written })
-	receive := upgradedConnection(t, pool, e)
+	writingRequests(t, e)
+	receive := upgradedConnection(t, e, routedHost(t, pool), routedAddress)
 
 	const frame = 1 << 20
 	receive(frame)
@@ -1028,7 +1045,7 @@ func TestAnOpenConnectionsBytesAreBilledWhenTheServerStops(t *testing.T) {
 		e.writeRequests(running)
 	}()
 	t.Cleanup(stop)
-	receive := upgradedConnection(t, pool, e)
+	receive := upgradedConnection(t, e, routedHost(t, pool), routedAddress)
 
 	const frame = 1 << 20
 	receive(frame)

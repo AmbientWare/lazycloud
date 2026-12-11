@@ -246,6 +246,7 @@ func SSHAlias(workspace, app, pod string) string {
 
 // SSHPod is a pod a tunnel connects to.
 type SSHPod struct {
+	App      uuid.UUID
 	Workload uuid.UUID
 	Spec     apitypes.WorkloadSpec
 }
@@ -272,7 +273,7 @@ func (e *Execution) PodForSSH(ctx context.Context, workspace identity.WorkspaceI
 	if !row.Released {
 		return SSHPod{}, ErrPodStopped
 	}
-	out := SSHPod{Workload: row.ID}
+	out := SSHPod{App: row.AppID, Workload: row.ID}
 	if err := json.Unmarshal(row.Spec, &out.Spec); err != nil {
 		return SSHPod{}, fmt.Errorf("decode release spec: %w", err)
 	}

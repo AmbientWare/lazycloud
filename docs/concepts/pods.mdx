@@ -25,7 +25,8 @@ uv run lazycloud deploy tools:web
 
 The deploy runs the pod in the cloud and prints the HTTPS URL of its `http`
 port. Pods are public by default; `authorized=True` makes the URL take the
-same bearer token as an [endpoint](/concepts/endpoints#require-a-token). A pod
+same bearer token as an [endpoint](/concepts/endpoints#require-a-token). What
+a pod sends its callers bills as [egress](/platform/plans#what-you-pay-for). A pod
 fits when you already have a command or image to run, as the
 [LoRA fine-tuning example](/examples/lora-fine-tune) does for vLLM. For Python
 you want to call as a function or serve over HTTP, an
