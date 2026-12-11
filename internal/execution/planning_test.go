@@ -389,16 +389,26 @@ from tasks where release_id = $1`, f.release).Scan(&queued, &cancelled); err != 
 		t.Parallel()
 		pool := dbtest.New(t)
 		e := NewExecution(pool)
-		f := deployedFunction(t, pool, `{}`)
+		f := deployedFunction(t, pool, `{"autoscaler": {"max_containers": 2}}`)
 		busy := readyContainer(t, pool, f, newHost(t, pool), time.Minute)
 		attemptOn(t, pool, f, busy, 0)
+		idle := readyContainer(t, pool, f, newHost(t, pool), time.Minute)
 		dbtest.Exec(t, pool, "update apps set state = 'paused' where id = $1", f.app)
 		plan(t, e)
+		if states := containerStates(t, pool, f.release); states[ContainerDraining] != 2 {
+			t.Fatalf("a paused app has containers %v; want both draining", states)
+		}
 		dbtest.Exec(t, pool, "update apps set state = 'active' where id = $1", f.app)
 		queueTasks(t, pool, f, 1, 0)
 		plan(t, e)
-		if states := containerStates(t, pool, f.release); states[ContainerDraining] != 1 || states[ContainerPending] != 1 {
-			t.Fatalf("a call after the resume has containers %v; want one starting beside the one still draining", states)
+		if got := containerState(t, pool, busy); got != ContainerReady {
+			t.Fatalf("after the resume the container that still runs a task is %s; want it back in service", got)
+		}
+		if got := containerState(t, pool, idle); got != ContainerDraining {
+			t.Fatalf("after the resume the idle container is %s; want it draining, as its host was told to stop it", got)
+		}
+		if states := containerStates(t, pool, f.release); states[ContainerPending] != 0 {
+			t.Fatalf("a call after the resume has containers %v; want none started past max_containers 2", states)
 		}
 	})
 	t.Run("instances of a paused app", func(t *testing.T) {

@@ -153,8 +153,9 @@ func decideInSavepoint(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rele
 
 // Plan decides how many containers each function release with demand or
 // live containers needs, creates pending containers for placement and
-// drains the ones no longer needed. A draining container finishes what it
-// runs and takes nothing new, so neither it nor its tasks count.
+// drains the ones no longer needed. max_containers counts every live
+// container, draining ones included. A release that is active again takes
+// back the drain its stop caused from each container that still runs a task.
 func (e *Execution) Plan(ctx context.Context, logger *slog.Logger) (PlanResult, error) {
 	return planReleases(ctx, e, logger,
 		func(ctx context.Context, q *Queries, after uuid.UUID) ([]PlanningReleasesRow, error) {
@@ -171,6 +172,20 @@ func (e *Execution) planRelease(ctx context.Context, tx pgx.Tx, release Planning
 	if shape.CpuMillis <= 0 || shape.MemoryBytes <= 0 {
 		return errors.New("release spec has no resources")
 	}
+	if release.Active && release.Draining > 0 {
+		resumed, err := e.queries.WithTx(tx).ResumeDrainedContainers(ctx, ResumeDrainedContainersParams{
+			ReleaseID: plan.release, ExitMessage: new(drainedWithWorkload),
+		})
+		if err != nil {
+			return fmt.Errorf("resume drained containers: %w", err)
+		}
+		if n := arith.ClampInt32(len(resumed)); n > 0 {
+			release.Ready, release.Draining = release.Ready+n, release.Draining-n
+			if err := database.Notify(ctx, tx, database.ChannelClaim, plan.release.String()); err != nil {
+				return err
+			}
+		}
+	}
 	leave, err := e.leaving(ctx, tx, plan, release.Leaving)
 	if err != nil {
 		return err
@@ -185,7 +200,7 @@ func (e *Execution) planRelease(ctx context.Context, tx pgx.Tx, release Planning
 	)
 	active, live := leave.counts(release.Pending, release.Starting, release.Ready, release.Draining)
 
-	pairs, grow := leave.starts(active, desired)
+	pairs, grow := leave.starts(active, desired, int(release.MaxContainers)-live)
 	if pairs+grow > 0 {
 		return e.start(ctx, tx, plan, shape, shape.create(release.WorkspaceID, release.Slots),
 			leave.unpaired[:pairs], pairs+grow, scaleUpFor(live == 0 && release.QueuedAvailable+release.Running == 0))
@@ -268,9 +283,9 @@ func (l leaving) counts(pending, starting, ready, draining int32) (active, live 
 	return n - l.drainedNow - l.replacementsStarting, n + int(draining) - l.replacementsStarting
 }
 
-func (l leaving) starts(active, desired int) (pairs, grow int) {
+func (l leaving) starts(active, desired, room int) (pairs, grow int) {
 	pairs = min(len(l.unpaired), max(desired-active+len(l.unpaired), 0))
-	return pairs, max(desired-active, 0)
+	return pairs, max(min(desired-active, room), 0)
 }
 
 func (e *Execution) start(ctx context.Context, tx pgx.Tx, plan *releasePlan, shape ReleaseShape,
@@ -366,15 +381,19 @@ func (e *Execution) drainIdle(ctx context.Context, tx pgx.Tx, plan *releasePlan,
 	return plan.record(ctx, tx, len(rows), func(n int) drainedContainer { return drainedContainer{rows[n].ID, rows[n].HostID} })
 }
 
+// drainedWithWorkload is the cause a container records when its release
+// stops with its workload or app.
+const drainedWithWorkload = "workload stopped"
+
 func (e *Execution) stopRelease(ctx context.Context, tx pgx.Tx, retiring bool, plan *releasePlan) error {
 	q := e.queries.WithTx(tx)
 	release := plan.release
-	stopped, err := q.StopAllPendingContainers(ctx, release)
+	stopped, err := q.StopAllPendingContainers(ctx, StopAllPendingContainersParams{ReleaseID: release, ExitMessage: new(drainedWithWorkload)})
 	if err != nil {
 		return fmt.Errorf("stop pending containers: %w", err)
 	}
 	plan.stopped = stopped
-	drained, err := q.DrainAllContainers(ctx, release)
+	drained, err := q.DrainAllContainers(ctx, DrainAllContainersParams{ReleaseID: release, ExitMessage: new(drainedWithWorkload)})
 	if err != nil {
 		return fmt.Errorf("drain containers: %w", err)
 	}
