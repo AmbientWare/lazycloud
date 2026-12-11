@@ -72,6 +72,10 @@ type source struct {
 	price      pricer
 	// shape is what a container prices; storage sources leave it zero.
 	shape Shape
+	// expired is when credit the owner has not spent expired inside the time
+	// the pass bills. Entries end there, so none holds usage from both sides
+	// of an expiry.
+	expired []time.Time
 }
 
 // pricer prices holding a source for d under card.
@@ -119,6 +123,7 @@ type meteredContainer struct {
 	// attempts that ended after it.
 	heldFrom, preemptedFrom *time.Time
 	kept                    []span
+	expired                 []time.Time
 }
 
 type span struct{ start, end time.Time }
@@ -190,8 +195,17 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 		}
 		return nil
 	}
+	bills := billedTime{until: now}
+	for _, c := range containers {
+		bills.add(c.owner, c.readyAt, c.billedThrough)
+	}
+	expired, err := b.lotExpiries(ctx, bills)
+	if err != nil {
+		return result, err
+	}
 	plans := make([]sourcePlan, 0, len(containers))
 	for _, c := range containers {
+		c.expired = expired[c.owner]
 		p, err := b.planContainer(c, now, measured)
 		if err != nil {
 			result.Failed++
@@ -227,7 +241,16 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	if err != nil {
 		return result, err
 	}
-	for _, s := range slices.Concat(storage, seats) {
+	stored := slices.Concat(storage, seats)
+	bills = billedTime{until: now}
+	for _, s := range stored {
+		bills.add(s.src.owner, s.from, s.cursor)
+	}
+	if expired, err = b.lotExpiries(ctx, bills); err != nil {
+		return result, err
+	}
+	for _, s := range stored {
+		s.src.expired = expired[s.src.owner]
 		p, err := b.planStored(s, now)
 		if err != nil {
 			result.Failed++
@@ -318,6 +341,37 @@ func Billed(ctx context.Context, db DBTX, kind StoredSource, id uuid.UUID) (bool
 	return billed, nil
 }
 
+// billedTime is whose usage a pass bills and over what time.
+type billedTime struct {
+	owners       []uuid.UUID
+	since, until time.Time
+}
+
+// add counts a source of owner billed from start, or from where its cursor
+// stands.
+func (b *billedTime) add(owner uuid.UUID, start time.Time, cursor *time.Time) {
+	from := pick.Later(start, pick.Value(cursor))
+	if len(b.owners) == 0 || from.Before(b.since) {
+		b.since = from
+	}
+	b.owners = append(b.owners, owner)
+}
+
+func (b *Billing) lotExpiries(ctx context.Context, bills billedTime) (map[uuid.UUID][]time.Time, error) {
+	if len(bills.owners) == 0 {
+		return nil, nil
+	}
+	rows, err := b.queries.LotExpiries(ctx, LotExpiriesParams{Owners: bills.owners, Since: bills.since, Until: bills.until})
+	if err != nil {
+		return nil, fmt.Errorf("read credit expiries: %w", err)
+	}
+	out := map[uuid.UUID][]time.Time{}
+	for _, r := range rows {
+		out[r.UserID] = append(out[r.UserID], r.ExpiresAt)
+	}
+	return out, nil
+}
+
 func stoppedLookBack(clock MeteringClockRow) time.Time {
 	return pick.Earlier(clock.StoppedSince, clock.MeasuredThrough).Add(-maxStopCommitLag)
 }
@@ -361,7 +415,7 @@ func (b *Billing) planContainer(c meteredContainer, now, measured time.Time) (so
 		shape.MemoryBytes, category = min(shape.MemoryBytes, buildBilledMemoryBytes), categoryImageBuild
 	}
 	src := source{
-		kind: kindContainer, id: c.id, owner: c.owner, workspace: &c.workspace, app: c.app, workload: c.workload, shape: shape,
+		kind: kindContainer, id: c.id, owner: c.owner, workspace: &c.workspace, app: c.app, workload: c.workload, shape: shape, expired: c.expired,
 		category: category, imageBuild: c.imageBuild, price: func(card RateCard, d time.Duration) (Charge, error) { return card.price(shape, d) },
 	}
 	start := c.readyAt
@@ -689,10 +743,11 @@ func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) 
 }
 
 // entries prices [start, end) of src in pieces that end on the metering
-// grid and on published rate changes.
+// grid, on published rate changes and where the owner's credit expired.
 func (b *Billing) entries(src source, start, end time.Time) ([]entry, error) {
 	var out []entry
-	cuts := b.rates.changesBetween(start, end)
+	cuts := slices.Concat(b.rates.changesBetween(start, end), src.expired)
+	slices.SortFunc(cuts, time.Time.Compare)
 	for from := start; from.Before(end); {
 		to := pick.Earlier(from.Truncate(MeteringPeriod).Add(MeteringPeriod), end)
 		for len(cuts) > 0 && !cuts[0].After(from) {

@@ -230,28 +230,107 @@ from credit_lots where user_id = $1`, owner).Scan(&expiring, &purchased); err !=
 	}
 }
 
-// A lot pays for usage up to the instant it expires and none after it, in
-// the hour it expires in too, however late the rollup runs.
+// A lot pays for usage up to the instant it expires and none after it,
+// whatever else the hour holds, however the usage reaches the ledger and
+// however late the rollup runs.
 func TestAnExpiredLotPaysNothingForUsageAfterItExpired(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	f.account(owner)
 	hour := time.Now().UTC().Truncate(time.Hour).Add(-3 * time.Hour)
 	expired := hour.Add(29*time.Minute + 19*time.Second)
-	const amount = 5_000_000
-	lot := f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:1", amount: amount, effective: hour.Add(-24 * time.Hour), expires: &expired})
-	early, late := f.ran(owner, hour.Add(15*time.Minute), 10*time.Minute, 250), f.ran(owner, hour.Add(32*time.Minute+50*time.Second), 55*time.Second, 250)
-	f.meter()
-	before, after := f.cost(early), f.cost(late)
-	if before > amount {
-		t.Fatalf("usage of %d before the lot expired is more than its %d", before, amount)
+	subscription := func(f *fixture, owner uuid.UUID, invoice string, expires time.Time) uuid.UUID {
+		return f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:" + invoice, amount: 25 * NanosPerUSD, effective: hour.Add(-24 * time.Hour), expires: &expires})
 	}
-	f.rollup()
-	spent := dbtest.One[int64](t, f.pool, "select spent_nanos from credit_lots where id = $1", lot)
-	trial := dbtest.One[int64](t, f.pool, "select spent_nanos from credit_lots where user_id = $1 and kind = 'trial'", owner)
-	if spent != before || trial != after {
-		t.Fatalf("the expired lot paid %d and the trial %d, want %d and %d", spent, trial, before, after)
+	early := func(f *fixture, owner uuid.UUID) uuid.UUID { return f.ran(owner, hour.Add(15*time.Minute), 10*time.Minute, 250) }
+	late := func(f *fixture, owner uuid.UUID) uuid.UUID {
+		return f.ran(owner, hour.Add(32*time.Minute+50*time.Second), 55*time.Second, 250)
+	}
+	// paid is what each expiring lot should have paid, and the trial, which
+	// outlives them all.
+	type paid struct {
+		owner uuid.UUID
+		lots  map[uuid.UUID]int64
+		trial int64
+	}
+	for name, usage := range map[string]func(*testing.T, *fixture) paid{
+		"usage on both sides of the expiry": func(_ *testing.T, f *fixture) paid {
+			owner := f.user()
+			f.account(owner)
+			lot := subscription(f, owner, "1", expired)
+			before, after := early(f, owner), late(f, owner)
+			f.meter()
+			return paid{owner: owner, lots: map[uuid.UUID]int64{lot: f.cost(before)}, trial: f.cost(after)}
+		},
+		"a container that ran across the expiry": func(t *testing.T, f *fixture) paid {
+			owner := f.user()
+			f.account(owner)
+			lot := subscription(f, owner, "1", expired)
+			across := f.ran(owner, hour.Add(20*time.Minute), 20*time.Minute, 250)
+			f.meter()
+			var before, after int64
+			for _, e := range f.ledger(across) {
+				switch {
+				case !e.end.After(expired):
+					before += e.cost
+				case !e.start.Before(expired):
+					after += e.cost
+				default:
+					t.Fatalf("the entry from %s to %s holds usage from both sides of the expiry at %s", e.start, e.end, expired)
+				}
+			}
+			if before == 0 || after == 0 {
+				t.Fatalf("the container cost %d before the expiry and %d after it, want some of each", before, after)
+			}
+			return paid{owner: owner, lots: map[uuid.UUID]int64{lot: before}, trial: after}
+		},
+		"two lots that expired in the same hour": func(_ *testing.T, f *fixture) paid {
+			owner := f.user()
+			f.account(owner)
+			later := hour.Add(44*time.Minute + 10*time.Second)
+			first, second := subscription(f, owner, "1", expired), subscription(f, owner, "2", later)
+			before, between, after := early(f, owner), late(f, owner), f.ran(owner, hour.Add(50*time.Minute), 5*time.Minute, 250)
+			f.meter()
+			return paid{owner: owner, lots: map[uuid.UUID]int64{first: f.cost(before), second: f.cost(between)}, trial: f.cost(after)}
+		},
+		"seats before the expiry that it may not pay": func(t *testing.T, f *fixture) paid {
+			f.seatRate(hour.Add(-48 * time.Hour))
+			owner, _, _ := f.seatAccount(2)
+			dbtest.Exec(t, f.pool, "insert into usage_cursors (source_kind, source_id, billed_through, held) values ($1, $2, $3, 2)", kindSeats, owner, hour)
+			lot := subscription(f, owner, "1", expired)
+			after := late(f, owner)
+			f.meter()
+			seats := dbtest.One[int64](t, f.pool, "select coalesce(sum(seat_nanos), 0)::bigint from ledger_entries where user_id = $1 and started_at < $2", owner, expired)
+			if seats == 0 {
+				t.Fatal("the seats cost nothing before the expiry")
+			}
+			return paid{owner: owner, lots: map[uuid.UUID]int64{lot: 0}, trial: f.cost(after)}
+		},
+		"usage from before the expiry that reaches the ledger after later usage was paid": func(t *testing.T, f *fixture) paid {
+			owner := f.user()
+			f.account(owner)
+			lot := subscription(f, owner, "1", expired)
+			after := late(f, owner)
+			f.meter()
+			f.rollup()
+			dbtest.Exec(t, f.pool, "update metering_state set stopped_since = 'epoch'")
+			before := early(f, owner)
+			f.meter()
+			return paid{owner: owner, lots: map[uuid.UUID]int64{lot: f.cost(before)}, trial: f.cost(after)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			want := usage(t, f)
+			f.rollup()
+			for lot, nanos := range want.lots {
+				if spent := dbtest.One[int64](t, f.pool, "select spent_nanos from credit_lots where id = $1", lot); spent != nanos {
+					t.Errorf("the lot that expired at %s paid %d, want %d", dbtest.One[time.Time](t, f.pool, "select expires_at from credit_lots where id = $1", lot), spent, nanos)
+				}
+			}
+			if trial := dbtest.One[int64](t, f.pool, "select spent_nanos from credit_lots where user_id = $1 and kind = 'trial'", want.owner); trial != want.trial {
+				t.Errorf("the trial paid %d, want %d", trial, want.trial)
+			}
+		})
 	}
 }
 

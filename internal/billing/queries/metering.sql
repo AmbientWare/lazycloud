@@ -88,7 +88,9 @@ from created;
 
 -- name: InsertLedgerEntries :exec
 -- Entries already written are skipped, so a repeated batch adds nothing to
--- the hourly totals. Accounts with new cost become due for a rollup.
+-- the hourly totals. An hour's total is split where credit the account has
+-- not spent expired inside it, so every total is of usage that credit either
+-- may pay all of or none of. Accounts with new cost become due for a rollup.
 with entry as (
     insert into ledger_entries (
         source_kind, source_id, started_at, ended_at, user_id, workspace_id, app_id, workload_id, category,
@@ -149,8 +151,13 @@ with entry as (
     where billed_names.name <> excluded.name
 ), hour as (
     insert into billing_hours (user_id, hour, cost_nanos, seat_nanos)
-    select user_id, date_trunc('hour', started_at, 'UTC'), sum(cost_nanos)::bigint, sum(seat_nanos)::bigint
-    from entry
+    select e.user_id,
+           greatest(date_trunc('hour', e.started_at, 'UTC'),
+                    (select max(l.expires_at) from credit_lots l
+                     where l.user_id = e.user_id and l.expires_at <= e.started_at
+                       and l.spent_nanos <> l.amount_nanos - l.reversed_nanos)),
+           sum(e.cost_nanos)::bigint, sum(e.seat_nanos)::bigint
+    from entry e
     group by 1, 2
     on conflict (user_id, hour) do update
     set cost_nanos = billing_hours.cost_nanos + excluded.cost_nanos,
@@ -159,6 +166,15 @@ with entry as (
 )
 update billing_balances set due = true
 where user_id in (select user_id from hour);
+
+-- name: LotExpiries :many
+-- When credit the owners have not spent expired inside the time a pass
+-- bills, in order for each owner.
+select user_id, expires_at::timestamptz as expires_at
+from credit_lots
+where user_id = any(@owners::uuid[]) and expires_at > @since::timestamptz and expires_at < @until::timestamptz
+  and spent_nanos <> amount_nanos - reversed_nanos
+order by user_id, expires_at;
 
 -- name: AdvanceCursors :exec
 insert into usage_cursors (source_kind, source_id, billed_through, complete, held, updated_at)

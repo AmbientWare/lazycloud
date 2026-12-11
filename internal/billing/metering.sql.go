@@ -290,8 +290,13 @@ with entry as (
     where billed_names.name <> excluded.name
 ), hour as (
     insert into billing_hours (user_id, hour, cost_nanos, seat_nanos)
-    select user_id, date_trunc('hour', started_at, 'UTC'), sum(cost_nanos)::bigint, sum(seat_nanos)::bigint
-    from entry
+    select e.user_id,
+           greatest(date_trunc('hour', e.started_at, 'UTC'),
+                    (select max(l.expires_at) from credit_lots l
+                     where l.user_id = e.user_id and l.expires_at <= e.started_at
+                       and l.spent_nanos <> l.amount_nanos - l.reversed_nanos)),
+           sum(e.cost_nanos)::bigint, sum(e.seat_nanos)::bigint
+    from entry e
     group by 1, 2
     on conflict (user_id, hour) do update
     set cost_nanos = billing_hours.cost_nanos + excluded.cost_nanos,
@@ -335,7 +340,9 @@ type InsertLedgerEntriesParams struct {
 }
 
 // Entries already written are skipped, so a repeated batch adds nothing to
-// the hourly totals. Accounts with new cost become due for a rollup.
+// the hourly totals. An hour's total is split where credit the account has
+// not spent expired inside it, so every total is of usage that credit either
+// may pay all of or none of. Accounts with new cost become due for a rollup.
 func (q *Queries) InsertLedgerEntries(ctx context.Context, arg InsertLedgerEntriesParams) error {
 	_, err := q.db.Exec(ctx, insertLedgerEntries,
 		arg.SourceKinds,
@@ -369,6 +376,47 @@ func (q *Queries) InsertLedgerEntries(ctx context.Context, arg InsertLedgerEntri
 		arg.ImageBuildIds,
 	)
 	return err
+}
+
+const lotExpiries = `-- name: LotExpiries :many
+select user_id, expires_at::timestamptz as expires_at
+from credit_lots
+where user_id = any($1::uuid[]) and expires_at > $2::timestamptz and expires_at < $3::timestamptz
+  and spent_nanos <> amount_nanos - reversed_nanos
+order by user_id, expires_at
+`
+
+type LotExpiriesParams struct {
+	Owners []uuid.UUID
+	Since  time.Time
+	Until  time.Time
+}
+
+type LotExpiriesRow struct {
+	UserID    uuid.UUID
+	ExpiresAt time.Time
+}
+
+// When credit the owners have not spent expired inside the time a pass
+// bills, in order for each owner.
+func (q *Queries) LotExpiries(ctx context.Context, arg LotExpiriesParams) ([]LotExpiriesRow, error) {
+	rows, err := q.db.Query(ctx, lotExpiries, arg.Owners, arg.Since, arg.Until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LotExpiriesRow
+	for rows.Next() {
+		var i LotExpiriesRow
+		if err := rows.Scan(&i.UserID, &i.ExpiresAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const measuredContainerUse = `-- name: MeasuredContainerUse :many
