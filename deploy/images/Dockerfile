@@ -40,19 +40,26 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -buildvcs=false -ldflags "-s -w" -o /out/lazycloud-snapshotter ./cmd/snapshotter
 
 # The preload library workloads open cached volume objects through, built
-# against glibc 2.17 so every image from CentOS 7 on loads it.
-FROM --platform=$BUILDPLATFORM quay.io/pypa/manylinux2014_x86_64@sha256:f6a6f153c9cf45470507ebbc27013e5db14ce21331b62fd2c540561f25e5f0a5 AS volume-cache
+# against glibc 2.17 so every image from CentOS 7 on loads it. Each
+# architecture's is compiled in its own image, which BuildKit emulates on a
+# builder of the other.
+FROM --platform=linux/amd64 quay.io/pypa/manylinux2014_x86_64@sha256:f6a6f153c9cf45470507ebbc27013e5db14ce21331b62fd2c540561f25e5f0a5 AS volume-cache-amd64
 COPY deploy/agent/volume-cache/volume_cache.c /src/volume_cache.c
 RUN gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out-volume-cache.so /src/volume_cache.c -ldl
 
-# GeeseFS mounts volumes on hosts; the script pins its release and digest.
+FROM --platform=linux/arm64 quay.io/pypa/manylinux2014_aarch64@sha256:0cc97fd7dd03b7cc3165d195da5740db842514d4759238b9c33bafefd27529f5 AS volume-cache-arm64
+COPY deploy/agent/volume-cache/volume_cache.c /src/volume_cache.c
+RUN gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out-volume-cache.so /src/volume_cache.c -ldl
+
+# GeeseFS mounts volumes on hosts; the script pins its release and digests.
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS geesefs
 WORKDIR /src
 COPY deploy/local/fetch-geesefs.sh deploy/local/fetch-geesefs.sh
-RUN deploy/local/fetch-geesefs.sh
+RUN deploy/local/fetch-geesefs.sh amd64 && deploy/local/fetch-geesefs.sh arm64
 
-# Managed Python runtimes of PYTHON_VERSIONS, which the agent bind-mounts
-# into workload containers. Dependency versions come from uv.lock.
+# Managed Python runtimes of PYTHON_VERSIONS for each host architecture,
+# which the agent bind-mounts into workload containers. Dependency versions
+# come from uv.lock.
 FROM --platform=$BUILDPLATFORM docker.io/library/python:3.12-slim-trixie@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f AS runtimes
 COPY --from=ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c /uv /usr/local/bin/uv
 WORKDIR /src
@@ -65,7 +72,10 @@ ARG PYTHON_VERSIONS
 # release pins the managed builds it installs.
 RUN /usr/local/bin/uv python install ${PYTHON_VERSIONS:?}
 ENV UV=/usr/local/bin/uv UV_PYTHON_DOWNLOADS=never
-RUN --mount=type=cache,target=/root/.cache/uv deploy/local/build-runtime.sh /out/runtimes ${PYTHON_VERSIONS}
+RUN --mount=type=cache,target=/root/.cache/uv \
+    for arch in amd64 arm64; do \
+      deploy/local/build-runtime.sh --arch $arch /out/runtimes/$arch ${PYTHON_VERSIONS} || exit 1; \
+    done
 
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS agent-archive
 ARG VERSION=dev
@@ -73,19 +83,20 @@ ARG SOURCE_DATE_EPOCH=0
 COPY --from=host-amd64 /out /stage/amd64
 COPY --from=host-arm64 /out /stage/arm64
 COPY --from=geesefs /src/bin/geesefs /stage/amd64/geesefs
-COPY --from=runtimes /out/runtimes /stage/amd64/runtime
-COPY --from=volume-cache /out-volume-cache.so /stage/amd64/volume-cache.so
+COPY --from=geesefs /src/bin/geesefs-arm64 /stage/arm64/geesefs
+COPY --from=runtimes /out/runtimes/amd64 /stage/amd64/runtime
+COPY --from=runtimes /out/runtimes/arm64 /stage/arm64/runtime
+COPY --from=volume-cache-amd64 /out-volume-cache.so /stage/amd64/volume-cache.so
+COPY --from=volume-cache-arm64 /out-volume-cache.so /stage/arm64/volume-cache.so
 COPY --from=go /out/VERSION /stage/amd64/VERSION
 COPY --from=go /out/VERSION /stage/arm64/VERSION
 RUN mkdir -p /out/${VERSION} && \
-    archive() { \
-      arch=$1; shift; \
+    for arch in amd64 arm64; do \
       tar -C /stage/$arch --sort=name --mtime=@${SOURCE_DATE_EPOCH} --owner=0 --group=0 --numeric-owner \
         --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
-        -cf - "$@" | gzip -n -9 >/out/${VERSION}/lazycloud-agent-linux-$arch.tar.gz; \
-    } && \
-    archive amd64 VERSION lazycloud-agent lazycloud-snapshotter supervisor runtime geesefs volume-cache.so && \
-    archive arm64 VERSION lazycloud-agent lazycloud-snapshotter supervisor
+        -cf - VERSION lazycloud-agent lazycloud-snapshotter supervisor runtime geesefs volume-cache.so | \
+        gzip -n -9 >/out/${VERSION}/lazycloud-agent-linux-$arch.tar.gz || exit 1; \
+    done
 
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:e2e927ec666bae08560abb3c55d0659eceabb657f56b6782ab500a9fc7f555e3 AS server
 ARG VERSION=dev
@@ -134,5 +145,5 @@ COPY --from=host-amd64 /out/lazycloud-agent /opt/lazycloud/bin/agent
 COPY --from=host-amd64 /out/supervisor /out/lazycloud-snapshotter /opt/lazycloud/bin/
 COPY --from=go /out/VERSION /opt/lazycloud/bin/VERSION
 COPY --from=geesefs /src/bin/geesefs /opt/lazycloud/bin/geesefs
-COPY --from=runtimes /out/runtimes /opt/lazycloud/runtimes
+COPY --from=runtimes /out/runtimes/amd64 /opt/lazycloud/runtimes
 ENTRYPOINT ["/opt/lazycloud/bin/agent"]

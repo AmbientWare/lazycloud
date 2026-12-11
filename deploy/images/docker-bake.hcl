@@ -87,13 +87,15 @@ target "agent" {
 # provenance, whose build times would change the pushed digest, so a
 # release that leaves them alone builds the same digests and image
 # identities stay. A Docker Engine with the containerd image store would
-# otherwise unpack the image, which rewritten timestamps rule out.
+# otherwise unpack the image, which rewritten timestamps rule out. Each is
+# built for both host architectures: fleet hosts are amd64, and a joined
+# machine may be either.
 target "python" {
   name      = "python-${replace(minor(release), ".", "")}"
   matrix    = { release = PYTHON_RELEASES }
   inherits  = ["_labels"]
   context   = "deploy/images/python"
-  platforms = ["linux/amd64"]
+  platforms = ["linux/amd64", "linux/arm64"]
   args = {
     PYTHON_VERSION    = release
     SOURCE_DATE_EPOCH = "0"
