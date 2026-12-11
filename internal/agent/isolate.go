@@ -45,7 +45,7 @@ func (c *container) endpoint(ctx context.Context) (*containerEndpoint, error) {
 			found.addresses = append(found.addresses, endpoint.GlobalIPv6Address)
 		}
 	}
-	if len(found.hardware) == 0 || !found.address.Is4() || found.namespace == "" || found.hosts == "" {
+	if len(found.hardware) != len(hardwareAddress{}) || !found.address.Is4() || found.namespace == "" || found.hosts == "" {
 		return nil, fmt.Errorf("container %s has no hardware address, IPv4 address, network namespace or hosts file", name)
 	}
 	c.networkEndpoint.Store(found)

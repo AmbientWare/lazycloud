@@ -22,8 +22,6 @@ import (
 const (
 	egressPrefix         = "egress-"
 	shortestHostNetwork  = 8
-	egressCounterSetID   = 2
-	storageSetID         = 3
 	maxFinalEgressCounts = 4096
 	maxStorageHosts      = 16
 	maxStorageAddresses  = 1 << 16
@@ -53,7 +51,8 @@ type egressCounter struct {
 type egressCounters struct {
 	set     *nftables.Set
 	storage *nftables.Set
-	// excluded is storage's elements. Only the storage watcher touches it.
+	// excluded is storage's elements, read and written under the filter's
+	// installs.
 	excluded map[netip.Addr]struct{}
 	named    chan struct{}
 
@@ -90,17 +89,21 @@ func privateDestinations(bridges []containerBridge) ([]netip.Prefix, error) {
 // hook before Docker masquerades it, so its source is still the
 // container's address; what a container sends the host itself, such as pod
 // connections and the edge's tunnels, does not pass it.
-func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads containerBridge, private []netip.Prefix) (counted, storage *nftables.Set, err error) {
-	counted = &nftables.Set{
+func (f *bridgeFilter) queueEgressCount(conn *nftables.Conn, table *nftables.Table, private []netip.Prefix) error {
+	counted := &nftables.Set{
 		Table: table, Name: "egress", ID: egressCounterSetID,
 		KeyType: nftables.TypeIPAddr, DataType: nftables.TypeVerdict, IsMap: true,
 	}
 	if err := conn.AddSet(counted, nil); err != nil {
-		return nil, nil, fmt.Errorf("add the egress counter map: %w", err)
+		return fmt.Errorf("add the egress counter map: %w", err)
 	}
-	storage = &nftables.Set{Table: table, Name: "storage", ID: storageSetID, KeyType: nftables.TypeIPAddr}
-	if err := conn.AddSet(storage, nil); err != nil {
-		return nil, nil, fmt.Errorf("add the storage address set: %w", err)
+	storage := &nftables.Set{Table: table, Name: "storage", ID: storageSetID, KeyType: nftables.TypeIPAddr}
+	excluded := make([]nftables.SetElement, 0, len(f.egress.excluded))
+	for address := range f.egress.excluded {
+		excluded = append(excluded, nftables.SetElement{Key: address.AsSlice()})
+	}
+	if err := conn.AddSet(storage, excluded); err != nil {
+		return fmt.Errorf("add the storage address set: %w", err)
 	}
 	accept := nftables.ChainPolicyAccept
 	chain := conn.AddChain(&nftables.Chain{
@@ -108,7 +111,7 @@ func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads contai
 		Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter, Policy: &accept,
 	})
 	back := []expr.Any{&expr.Verdict{Kind: expr.VerdictReturn}}
-	addRule(conn, chain, inputDevice(expr.CmpOpNeq, workloads.device), back)
+	addRule(conn, chain, inputDevice(expr.CmpOpNeq, f.workloads.device), back)
 	for _, prefix := range private {
 		addRule(conn, chain, in(ipv4DestinationOffset, prefix), back)
 	}
@@ -120,7 +123,8 @@ func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads contai
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: ipv4SourceOffset, Len: 4},
 		&expr.Lookup{SourceRegister: 1, SetName: counted.Name, SetID: counted.ID, IsDestRegSet: true},
 	})
-	return counted, storage, nil
+	f.egress.set, f.egress.storage = counted, storage
+	return nil
 }
 
 // excludeStorage stops counting what containers send to addresses, which
@@ -128,6 +132,8 @@ func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads contai
 // the agent runs: a name's addresses rotate, and a container may still hold
 // one the name no longer gives.
 func (f *bridgeFilter) excludeStorage(addresses []netip.Addr) error {
+	f.installs.Lock()
+	defer f.installs.Unlock()
 	e := &f.egress
 	var added []nftables.SetElement
 	for _, address := range addresses {
@@ -156,10 +162,14 @@ func (f *bridgeFilter) excludeStorage(addresses []netip.Addr) error {
 }
 
 // nameStorage replaces the host names the platform's storage answers at.
-func (f *bridgeFilter) nameStorage(hosts []string) {
+func (a *Agent) nameStorage(hosts []string) {
+	filter := a.pods.filter
+	if filter == nil {
+		return
+	}
 	hosts = slices.Compact(slices.Sorted(slices.Values(hosts)))
 	hosts = hosts[:min(len(hosts), maxStorageHosts)]
-	e := &f.egress
+	e := &filter.egress
 	e.mu.Lock()
 	changed := !slices.Equal(e.storageHosts, hosts)
 	e.storageHosts = hosts

@@ -799,7 +799,7 @@ func (a *Agent) ensureBuildNetwork(ctx context.Context) ([]containerBridge, erro
 			return nil, fmt.Errorf("create the image build network: %w", err)
 		}
 	}
-	bridge, err := a.bridge(ctx, a.buildNetwork)
+	bridge, err := bridgeOf(ctx, a.docker, a.buildNetwork)
 	if err != nil {
 		return nil, err
 	}

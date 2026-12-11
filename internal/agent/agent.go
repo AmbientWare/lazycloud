@@ -285,7 +285,9 @@ func Run(ctx context.Context, cfg Config) error {
 	diskErr := diskengine.Check()
 	offered.capacity.DiskSlots = diskSlots(diskErr)
 	dockerRefusal, dockerEnabled := dockerEnabledCheck(ctx, docker, cfg)
-	offered.checks = append([]*hostproto.PreflightCheck{dockerCheck(ctx, docker), snapshotterCheck(ctx, docker, cfg.DatabaseHost), dockerEnabled}, offered.checks...)
+	offered.checks = append([]*hostproto.PreflightCheck{
+		dockerCheck(ctx, docker), snapshotterCheck(ctx, docker, cfg.DatabaseHost), bridgeTableCheck(ctx, docker), dockerEnabled,
+	}, offered.checks...)
 	if cfg.DatabaseHost {
 		offered.checks = append(offered.checks, remapCheck(ctx, docker))
 	}
@@ -413,10 +415,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	if err := a.pods.open(ctx, builds, route, cfg.CloudHostID != ""); err != nil {
-		if cfg.CloudHostID != "" {
-			return fmt.Errorf("take the containers' pod connections: %w", err)
-		}
-		a.log.Warn("this host's containers reach no pods by name and are not kept from its ports", "error", err)
+		return fmt.Errorf("take the containers' pod connections: %w", err)
 	}
 	a.goOwned(a.pods.reconcile)
 	a.goOwned(a.pods.keepUsed)
@@ -459,6 +458,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if rmErr := a.removeHostContainers(cleanup); rmErr != nil {
 			a.log.Error("remove containers of a revoked host", "error", rmErr)
 		}
+		a.pods.removed.Store(true)
 	}
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 		return fmt.Errorf("agent stopped: %w", cause)
@@ -520,6 +520,21 @@ func snapshotterCheck(ctx context.Context, docker *client.Client, databaseHost b
 		return check("snapshotter", false, fmt.Sprintf("Docker's storage driver is %q, not %q", driver, layersource.Snapshotter), remediation)
 	}
 	return check("snapshotter", true, "Docker stores images on lazycloud-snapshotter", "")
+}
+
+// bridgeTableCheck finds out before the host is offered work whether the
+// kernel takes the tables that keep containers from the host.
+func bridgeTableCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
+	const name = "container-network"
+	bridge, err := bridgeOf(ctx, docker, dockerBridge)
+	if err != nil {
+		return check(name, false, err.Error(), "give Docker's default bridge network an IPv4 subnet")
+	}
+	if err := probeBridgeFilter(bridge); err != nil {
+		return check(name, false, "the kernel refuses the rules that keep containers from this machine's ports: "+err.Error(),
+			"run as root on a kernel that loads nf_tables with nft_ct, nft_reject_ipv4, nft_reject_ipv6, nft_redir and nft_chain_nat")
+	}
+	return check(name, true, "containers are kept from this machine's ports", "")
 }
 
 func remapCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {

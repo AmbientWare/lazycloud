@@ -3,7 +3,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +30,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
@@ -543,62 +543,14 @@ func TestAnAddressReusedByANewContainerBelongsToTheNewOne(t *testing.T) { //noli
 	}
 }
 
-// tableHolds reports whether a bridge table's set holds an element that
-// starts with the container's address: "pods" for the pod addresses redirected
-// for it, "containers" for the containers kept from the host.
-func tableHolds(t *testing.T, name string, address netip.Addr) bool {
-	t.Helper()
-	conn, err := nftables.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tables, err := conn.ListTablesOfFamily(nftables.TableFamilyIPv4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range tables {
-		if !strings.HasPrefix(table.Name, bridgeTablePrefix) {
-			continue
-		}
-		set, err := conn.GetSetByName(table, name)
-		if err != nil {
-			continue
-		}
-		elements, err := conn.GetSetElements(set)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if slices.ContainsFunc(elements, func(e nftables.SetElement) bool { return bytes.HasPrefix(e.Key, address.AsSlice()) }) {
-			return true
-		}
-	}
-	return false
-}
-
 func TestAnAgentReplacesTheTableOfOneThatIsGoneAndRedirectsNothingOnceItStops(t *testing.T) {
 	t.Parallel()
-	gone := exec.CommandContext(t.Context(), "true")
-	if err := gone.Run(); err != nil {
-		t.Fatal(err)
-	}
-	stale := fmt.Sprintf("%s%d-0-%s", bridgeTablePrefix, gone.Process.Pid, uuid.NewString()[:8])
-	conn, err := nftables.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.AddTable(&nftables.Table{Family: nftables.TableFamilyIPv4, Name: stale})
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
+	stale := staleTable(t)
 	e := newEnv(t)
 	agent := e.startAgent()
 	session := e.session()
 	testkit.Eventually(t, "the table whose agent is gone goes once the next agent has adopted its containers", func() bool {
-		tables, err := conn.ListTablesOfFamily(nftables.TableFamilyIPv4)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return !slices.ContainsFunc(tables, func(table *nftables.Table) bool { return table.Name == stale })
+		return !slices.Contains(bridgeTables(t, nftables.TableFamilyIPv4, bridgeTablePrefix), stale)
 	})
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000}})
 	id := start.GetStart().GetContainerId()
@@ -1070,7 +1022,47 @@ func TestADatabaseHostsContainersSendOnlyToPods(t *testing.T) {
 
 func TestAGeneralHostsWorkloadsReachATargetThatIsNotTheirHost(t *testing.T) {
 	t.Parallel()
-	reachFromHost(t, false, "reach open ConnectionRefusedError ConnectionRefusedError ConnectionRefusedError ConnectionRefusedError end")
+	reachFromHost(t, false, "reach open open open open ConnectionRefusedError end")
+}
+
+// awayTargets serves port 80 at a link-local, a private and a public address
+// the host routes to and does not hold: they are a network namespace's, behind
+// an interface of the host.
+func awayTargets(t *testing.T, label string) []string {
+	t.Helper()
+	run := func(name string, args ...string) {
+		if out, err := exec.CommandContext(t.Context(), name, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s %v: %v: %s", name, args, err, out)
+		}
+	}
+	server := strings.TrimSpace(testkit.MustDocker(t, "run", "-d", "--rm", "--network", "none", "--label", label,
+		copyOf(t, platformimages.Mount), "httpd", "-f", "-p", "80"))
+	t.Cleanup(func() { _, _ = testkit.Docker(t, "rm", "-f", server) })
+	namespace := strings.TrimSpace(testkit.MustDocker(t, "inspect", "-f", "{{.State.Pid}}", server))
+	inside := func(args ...string) { run("nsenter", append([]string{"-t", namespace, "-n", "ip"}, args...)...) }
+	// Two tests hold these routes at once, so each takes addresses of its own.
+	id := uuid.New()
+	near, far := "lcn"+id.String()[:8], "lcf"+id.String()[:8]
+	run("ip", "link", "add", near, "type", "veth", "peer", "name", far)
+	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "ip", "link", "del", near).Run() })
+	run("ip", "link", "set", far, "netns", namespace)
+	run("ip", "link", "set", near, "up")
+	inside("link", "set", far, "up")
+	// What the host forwards leaves from this address, which the namespace
+	// answers by way of the interface.
+	run("ip", "addr", "add", fmt.Sprintf("192.0.2.%d/32", 1+id[0]%250), "dev", near)
+	inside("route", "add", "default", "dev", far)
+	var targets []string
+	for _, address := range []string{
+		fmt.Sprintf("169.254.%d.%d", 1+id[1]%250, 1+id[2]%250),
+		fmt.Sprintf("10.255.%d.%d", id[3], 1+id[4]%250),
+		fmt.Sprintf("198.51.100.%d", 1+id[5]%250),
+	} {
+		inside("addr", "add", address+"/32", "dev", far)
+		run("ip", "route", "add", address+"/32", "dev", near)
+		targets = append(targets, net.JoinHostPort(address, "80"))
+	}
+	return targets
 }
 
 func reachFromHost(t *testing.T, databaseHost bool, want string) {
@@ -1092,19 +1084,7 @@ func reachFromHost(t *testing.T, databaseHost bool, want string) {
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 	primaryHost := newEnv(t)
 	targets := []string{net.JoinHostPort(startTargetServer(t, primaryHost.label()), "80")}
-	held := "lcdb" + uuid.NewString()[:8]
-	ip := func(args ...string) {
-		if out, err := exec.CommandContext(t.Context(), "ip", args...).CombinedOutput(); err != nil {
-			t.Fatalf("ip %v: %v: %s", args, err, out)
-		}
-	}
-	ip("link", "add", held, "type", "dummy")
-	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "ip", "link", "del", held).Run() })
-	ip("link", "set", held, "up")
-	for _, address := range []string{"169.254.0.1", "10.255.0.7", "198.51.100.7"} {
-		ip("addr", "add", address+"/32", "dev", held)
-		targets = append(targets, net.JoinHostPort(address, port))
-	}
+	targets = append(targets, awayTargets(t, primaryHost.label())...)
 	targets = append(targets, net.JoinHostPort(primaryHost.bridgeGateway(t).String(), port))
 
 	primaryHost.startAgent(func(cfg *Config) { cfg.DatabaseHost = databaseHost })
