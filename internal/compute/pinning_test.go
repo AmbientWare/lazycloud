@@ -41,14 +41,24 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		t.Fatalf("deploy pinned to a machine that never joined: %v, want Invalid", err)
 	}
 
+	instance := func() error {
+		_, err := o.execution.CreateInstance(ctx, identity.WorkspaceID(dev), execution.InstanceRequest{Release: &runRelease, Shell: true})
+		return err
+	}
 	host, _ := joinMachine(t, o, alice, dev)
 	if err := submit(&runRelease); err != nil {
 		t.Fatalf("run pinned to a ready machine: %v", err)
+	}
+	if err := instance(); err != nil {
+		t.Fatalf("instance pinned to a ready machine: %v", err)
 	}
 
 	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(host))
 	if err := submit(&runRelease); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("run pinned to an offline machine: %v, want Conflict", err)
+	}
+	if err := instance(); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("instance pinned to an offline machine: %v, want Conflict", err)
 	}
 	if err := submit(nil); err != nil {
 		t.Fatalf("deployed call pinned to an offline machine: %v, want it admitted to wait", err)

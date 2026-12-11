@@ -120,6 +120,9 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "the workload is deleted or its app is paused"}
 		}
 		spec := row.Spec
+		if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(workspace), spec); err != nil {
+			return err
+		}
 		if req.Snapshot != nil && DockerEnabled(spec) {
 			return apitypes.Invalid("a snapshot of a container with docker_enabled cannot be restored: %s", DockerNotCheckpointable)
 		}
