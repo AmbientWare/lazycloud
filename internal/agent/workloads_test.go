@@ -630,11 +630,14 @@ func TestPublishFilesystemPushesAnImage(t *testing.T) {
 	e := newEnv(t)
 	e.startAgent()
 	session := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "echo published > /tmp/proof && exec sleep 600"}})
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{
+		"sh", "-c", "echo published > /tmp/proof && echo kept > /workspace/marker && echo written && exec sleep 600",
+	}})
 	start.GetStart().Image = readableImage(t, e.label())
 	id := start.GetStart().GetContainerId()
 	session.send(t, start)
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	waitLog(t, e.server, id, "written")
 	requestID := uuid.NewString()
 	repository := registry + "/lazycloud/filesystems"
 	began := time.Now()
@@ -662,6 +665,20 @@ func TestPublishFilesystemPushesAnImage(t *testing.T) {
 	config, err := exec.CommandContext(t.Context(), "docker", "image", "inspect", "-f", "{{json .Config.Cmd}} {{.Config.WorkingDir}}", result.GetReference()).Output()
 	if err != nil || !strings.Contains(string(config), `["sh"] /srv`) {
 		t.Fatalf("published image config %s: %v", config, err)
+	}
+	// The first container's workspace was a mount holding its source. One
+	// started from the image without a source finds what was written there.
+	from := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "echo workspace holds $(cat /workspace/marker); exec sleep 600"}})
+	from.GetStart().Image, from.GetStart().Source = result.GetReference(), nil
+	next := from.GetStart().GetContainerId()
+	// Docker keeps an image a container still uses, so the container goes
+	// before the cleanup above removes the image.
+	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", "lazycloud-"+next).Run() })
+	session.send(t, from)
+	session.phase(t, next, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	waitLog(t, e.server, next, "workspace holds")
+	if log := e.server.containerLog(next); !strings.Contains(log, "workspace holds kept") {
+		t.Fatalf("a container started from the filesystem image logged %q", log)
 	}
 }
 

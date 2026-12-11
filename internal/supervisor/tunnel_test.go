@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -191,6 +192,12 @@ func TestSSHAcceptsOnlyAuthorityCertificatesForRoot(t *testing.T) {
 	}
 }
 
+// endOfInput ends what a client sends and leaves the channel open for the
+// exit status, as an scp client does.
+type endOfInput struct{ ssh.Channel }
+
+func (e endOfInput) Close() error { return e.CloseWrite() }
+
 func TestSSHSessionsExecShellSignalSFTPAndForwarding(t *testing.T) {
 	keys := newSSHKeys(t)
 	h := startControl(t, keys.identity)
@@ -252,11 +259,17 @@ func TestSSHSessionsExecShellSignalSFTPAndForwarding(t *testing.T) {
 		t.Fatalf("signalled session: %v", err)
 	}
 
-	files, err := sftp.NewClient(client)
+	channel, requests, err := client.OpenChannel("session", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = files.Close() }()
+	if ok, err := channel.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"})); err != nil || !ok {
+		t.Fatalf("the sftp subsystem was not started: %v", err)
+	}
+	files, err := sftp.NewClientPipe(channel, endOfInput{channel})
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(h.workspace, "via-sftp.txt")
 	f, err := files.Create(path)
 	if err != nil {
@@ -270,6 +283,16 @@ func TestSSHSessionsExecShellSignalSFTPAndForwarding(t *testing.T) {
 	h.do(http.MethodGet, "/files/content?path=via-sftp.txt", nil, &got)
 	if string(got) != "over sftp" {
 		t.Fatalf("sftp upload %q", got)
+	}
+	_ = files.Close()
+	status := "none"
+	for request := range requests {
+		if request.Type == "exit-status" && len(request.Payload) == 4 {
+			status = strconv.Itoa(int(binary.BigEndian.Uint32(request.Payload)))
+		}
+	}
+	if status != "0" {
+		t.Fatalf("the sftp session that copied the file ended with exit status %s, want 0", status)
 	}
 
 	listener := testkit.Listen(t)

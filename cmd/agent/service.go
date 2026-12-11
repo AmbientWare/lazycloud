@@ -139,6 +139,7 @@ func renderUnit(root, state, wrapper string, args []string) string {
 		// ExecStart expands $NAME; Environment= does not.
 		quoted[i] = strings.ReplaceAll(systemdQuote(arg), "$", "$$")
 	}
+	removed := strconv.Itoa(exitRemoved)
 	return strings.Join([]string{
 		"[Unit]",
 		"Description=LazyCloud agent",
@@ -152,6 +153,9 @@ func renderUnit(root, state, wrapper string, args []string) string {
 		"ExecStart=" + strings.Join(quoted, " "),
 		"Restart=on-failure",
 		"RestartPreventExitStatus=" + strconv.Itoa(exitStopped),
+		"SuccessExitStatus=" + removed,
+		// The shell reads the status; systemd expands a single $ itself.
+		`ExecStopPost=/bin/sh -c 'if [ "$$EXIT_STATUS" = ` + removed + ` ]; then systemctl disable %n; fi'`,
 		"RestartSec=15",
 		"KillSignal=SIGINT",
 		"TimeoutStopSec=" + strconv.Itoa(int(agent.StopTimeout/time.Second)),

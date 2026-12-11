@@ -74,9 +74,13 @@ type podEndpoint struct {
 	address   string
 	ticketKey ed25519.PublicKey
 	reached   map[string]*podReach
-	sources   map[netip.Addr]*container
-	uses      map[string]int
-	down      map[string]time.Time
+	reaches   int
+	// named is the reach the bridge table redirects, so a container's hosts
+	// file never names a pod whose address is still refused.
+	named   map[string]*podReach
+	sources map[netip.Addr]*container
+	uses    map[string]int
+	down    map[string]time.Time
 }
 
 type podReach struct {
@@ -281,7 +285,7 @@ func (p *podEndpoint) update(networks *hostproto.InternalNetworks) {
 	for _, network := range networks.GetNetworks() {
 		reach := &podReach{pods: network.GetPods(), addresses: map[netip.Addr]struct{}{}}
 		for _, pod := range network.GetPods() {
-			if address, err := netip.ParseAddr(pod.GetAddress()); err == nil {
+			if address, err := netip.ParseAddr(pod.GetAddress()); err == nil && address.Is4() {
 				reach.addresses[address] = struct{}{}
 			}
 		}
@@ -291,13 +295,10 @@ func (p *podEndpoint) update(networks *hostproto.InternalNetworks) {
 	}
 	p.mu.Lock()
 	p.reached = next
+	p.reaches++
 	p.ticketKey = networks.GetTicketKey()
 	p.mu.Unlock()
-	for _, c := range p.a.trackedContainers() {
-		if network := c.podNetwork.Load(); network != nil {
-			signal(network.renamed)
-		}
-	}
+	signal(p.wake)
 }
 
 func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwork) {
@@ -306,7 +307,7 @@ func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwor
 	failure := ""
 	for first := true; ; first = false {
 		p.mu.Lock()
-		reached, known := p.reached[c.id], p.reached != nil
+		reached, known := p.named[c.id], p.named != nil
 		p.mu.Unlock()
 		if known {
 			var pods []*hostproto.InternalPod
@@ -335,6 +336,7 @@ func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwor
 }
 
 func (p *podEndpoint) reconcile(ctx context.Context) {
+	named := 0
 	for {
 		var redirected chan error
 		select {
@@ -348,6 +350,9 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		case <-p.wake:
 		case redirected = <-p.rounds:
 		}
+		p.mu.Lock()
+		reached, reaches := p.reached, p.reaches
+		p.mu.Unlock()
 		sources := map[netip.Addr]*container{}
 		latest := map[netip.Addr]*podNetwork{}
 		for _, c := range p.a.trackedContainers() {
@@ -360,9 +365,18 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 			}
 			sources[network.address], latest[network.address] = c, network
 		}
+		pods, containers := map[podPair]struct{}{}, map[netip.Addr]struct{}{}
+		for address, c := range sources {
+			containers[address] = struct{}{}
+			if reach := reached[c.id]; reach != nil {
+				for pod := range reach.addresses {
+					pods[podPair{container: address, pod: pod}] = struct{}{}
+				}
+			}
+		}
 		var err error
 		if p.filter != nil {
-			if err = p.filter.redirect(latest); err != nil {
+			if err = p.filter.redirect(pods, containers); err != nil {
 				p.a.log.Error("updating the bridge table failed", "error", err)
 			}
 			if err := p.filter.count(sources); err != nil {
@@ -371,7 +385,16 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		}
 		p.mu.Lock()
 		p.sources = sources
+		if err == nil {
+			p.named = reached
+		}
 		p.mu.Unlock()
+		if err == nil && reaches != named {
+			named = reaches
+			for _, network := range latest {
+				signal(network.renamed)
+			}
+		}
 		if redirected != nil {
 			redirected <- err
 		}

@@ -3,11 +3,16 @@
 package agent
 
 import (
+	"bytes"
 	"net"
+	"net/netip"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/nftables"
 	"github.com/google/uuid"
 	"github.com/vishvananda/netlink"
 
@@ -24,11 +29,46 @@ for address in ("10.1.2.3", "100.64.1.1", "169.254.169.254", "172.16.5.5", "192.
         udp.sendto(b"p" * 1000, (address, 9))
 for _ in range(10):
     udp.sendto(b"x" * 1000, ("203.0.113.7", 9))
+for _ in range(10):
+    udp.sendto(b"s" * 1000, ("203.0.113.9", 9))
 print("sent", flush=True)
 `
 
-// A datagram of 1000 bytes is 1028 on the wire: IPv4 and UDP headers.
-const publicEgressBytes = 10 * 1028
+const (
+	// A datagram of 1000 bytes is 1028 on the wire: IPv4 and UDP headers.
+	publicEgressBytes = 10 * 1028
+	storageAddress    = "203.0.113.9"
+)
+
+// storageExcluded reports whether an agent of this process leaves address
+// out of its egress count.
+func storageExcluded(t *testing.T, address netip.Addr) bool {
+	t.Helper()
+	conn, err := nftables.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := conn.ListTablesOfFamily(nftables.TableFamilyIPv4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		if !strings.HasPrefix(table.Name, bridgeTablePrefix+strconv.Itoa(os.Getpid())+"-") {
+			continue
+		}
+		set, err := conn.GetSetByName(table, "storage")
+		if err != nil {
+			continue
+		}
+		elements, _ := conn.GetSetElements(set)
+		for _, element := range elements {
+			if bytes.Equal(element.Key, address.AsSlice()) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	t.Parallel()
@@ -67,6 +107,12 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	testkit.Eventually(t, "the agent reports a counter for "+exitedID, func() bool { _, ok := counted(exitedID); return ok })
 	s.send(t, stopCommand(exitedID, 0))
 	s.phase(t, exitedID, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+	// The host is granted the platform's storage at an address of the
+	// documentation range; what a container sends there is not egress.
+	s.send(t, testStore{endpoint: "http://" + storageAddress + ":9000", region: "us-east-1", bucket: "platform", accessKey: "k", secretKey: "s"}.grant(uuid.NewString()))
+	testkit.Eventually(t, "the egress count leaves out the granted storage", func() bool {
+		return storageExcluded(t, netip.MustParseAddr(storageAddress))
+	})
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", egressSender}})
 	id := start.GetStart().GetContainerId()
 	s.send(t, start)
@@ -90,6 +136,52 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	})
 	if c, _ := counted(id); uuid.MustParse(c.GetCounterId()).Version() != 7 {
 		t.Fatalf("the counter id %s is not time-ordered", c.GetCounterId())
+	}
+}
+
+const (
+	heldMemoryBytes = 128 << 20
+	memoryHolder    = `
+import os, time
+block = os.urandom(1 << 20)
+in_the_process = bytearray(block * 96)
+with open("/dev/shm/held", "wb") as shared:
+    shared.write(block * 32)
+if os.fork() == 0:
+    time.sleep(600)
+print("forked", flush=True)
+time.sleep(600)
+`
+)
+
+func TestAContainersMemorySampleHoldsWhatItHoldsAfterAFork(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.metricsInterval = 200 * time.Millisecond
+	e.startAgent()
+	s := e.session()
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", memoryHolder}})
+	id := start.GetStart().GetContainerId()
+	s.send(t, start)
+	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	waitLog(t, e.server, id, "forked")
+	// The kernel's memory counters trail the fork by a few seconds.
+	const settled = 25
+	forkedAt := len(s.messages())
+	var last *hostproto.ContainerSample
+	testkit.Eventually(t, "samples of "+id+" taken after it forked", func() bool {
+		taken := 0
+		for _, m := range s.messages()[forkedAt:] {
+			for _, sample := range m.GetMetrics().GetSamples() {
+				if sample.GetContainerId() == id {
+					taken, last = taken+1, sample
+				}
+			}
+		}
+		return taken >= settled
+	})
+	if last.GetMemoryRssBytes() < heldMemoryBytes {
+		t.Fatalf("a container holding %d bytes after a fork is sampled at %d", heldMemoryBytes, last.GetMemoryRssBytes())
 	}
 }
 

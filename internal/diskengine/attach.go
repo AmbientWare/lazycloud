@@ -292,6 +292,10 @@ func teardown(ctx context.Context, p diskPaths, state *diskState) error {
 			if err := thawIfFrozen(a.Mountpoint); err != nil {
 				return err
 			}
+			// Unmounting flushes a filesystem only when it removes its last
+			// mount, which a copy kept in another mount namespace is not. As
+			// with that flush, what a failed one leaves unwritten is lost.
+			_ = syncFilesystem(a.Mountpoint)
 			if err := unmount(a.Mountpoint); err != nil {
 				return err
 			}

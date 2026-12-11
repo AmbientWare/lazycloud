@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"sync"
 	"time"
@@ -239,6 +240,11 @@ func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transpo
 	if req.ContentLength == 0 || upgrade {
 		req.Body = http.NoBody
 	}
+	// An upgraded response's body does not half-close; its connection does.
+	var dialed net.Conn
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(got httptrace.GotConnInfo) { dialed = got.Conn },
+	}))
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		kind := hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED
@@ -262,7 +268,16 @@ func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transpo
 	var tunnel sync.WaitGroup
 	if conn, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
 		tunnel.Go(func() {
-			_, _ = io.Copy(conn, in)
+			_, err := io.Copy(conn, in)
+			// A caller that ends what it sends still reads the reply, for
+			// as long as its stream lasts.
+			if half, ok := dialed.(interface{ CloseWrite() error }); ok && err == nil && half.CloseWrite() == nil {
+				select {
+				case <-in.stopped:
+					return
+				case <-in.ended:
+				}
+			}
 			_ = conn.Close()
 		})
 	}

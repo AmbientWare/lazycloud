@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,6 +82,10 @@ type volumes struct {
 	mounts  map[string][]*mounter
 	peers   map[string][]string
 	bus     *systemd.Conn
+	// storage is the names the granted buckets are reached at, which the
+	// egress count leaves out.
+	storage      map[string]struct{}
+	storageNamed chan struct{}
 }
 
 type mounter struct {
@@ -93,7 +99,28 @@ type mounter struct {
 }
 
 func newVolumes(a *Agent) *volumes {
-	return &volumes{a: a, granted: map[string]chan struct{}{}, mounts: map[string][]*mounter{}, peers: map[string][]string{}}
+	return &volumes{
+		a: a, granted: map[string]chan struct{}{}, mounts: map[string][]*mounter{}, peers: map[string][]string{},
+		storage: map[string]struct{}{}, storageNamed: make(chan struct{}, 1),
+	}
+}
+
+// storageHost is the name a grant's bucket is reached at.
+func storageHost(g *hostproto.StorageGrant) (string, error) {
+	endpoint, err := url.Parse(g.GetEndpoint())
+	if err != nil || endpoint.Hostname() == "" {
+		return "", fmt.Errorf("storage endpoint %q names no host", g.GetEndpoint())
+	}
+	if g.GetForcePathStyle() {
+		return endpoint.Hostname(), nil
+	}
+	return g.GetBucket() + "." + endpoint.Hostname(), nil
+}
+
+func (v *volumes) storageHosts() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Sorted(maps.Keys(v.storage))
 }
 
 func (v *volumes) storageDir(workspace string) string {
@@ -174,6 +201,10 @@ func (v *volumes) grant(g *hostproto.StorageGrant) error {
 	if g.GetEndpoint() == "" || g.GetBucket() == "" {
 		return fmt.Errorf("storage grant for %s names no endpoint or bucket", workspace)
 	}
+	host, err := storageHost(g)
+	if err != nil {
+		return fmt.Errorf("storage grant for %s: %w", workspace, err)
+	}
 	dir := v.storageDir(workspace)
 	if err := writeCredentials(dir, processCredentials{
 		Version: 1, AccessKeyID: g.GetAccessKeyId(), SecretAccessKey: g.GetSecretAccessKey(),
@@ -192,7 +223,9 @@ func (v *volumes) grant(g *hostproto.StorageGrant) error {
 	}
 	v.mu.Lock()
 	v.markGrantedLocked(workspace)
+	v.storage[host] = struct{}{}
 	v.mu.Unlock()
+	signal(v.storageNamed)
 	return nil
 }
 

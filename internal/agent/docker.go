@@ -160,7 +160,8 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		workingDir, user = "/", "0"
 		capAdd = append(capAdd, "SYS_ADMIN")
 		securityOpt = append(securityOpt, "apparmor=unconfined")
-	} else {
+	}
+	if mountsWorkspace(spec) {
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: c.workspaceDir(), Target: containerWorkspace})
 	}
 	privileged := false
@@ -312,6 +313,7 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 	}
 	var holders []containertypes.Summary
 	var adopted []*container
+	var attached sync.WaitGroup
 	for _, summary := range list {
 		switch summary.Labels[hostproto.KindLabel] {
 		case hostproto.MountKind:
@@ -358,7 +360,9 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			adopted = append(adopted, c)
 			c.watchUsage(ctx)
 			a.track(c)
+			attached.Add(1)
 			a.goOwned(func(ctx context.Context) {
+				defer attached.Done()
 				if err := a.pods.attach(ctx, c); err != nil {
 					c.log.Error("an adopted container reaches no pods", "error", err)
 				}
@@ -387,8 +391,16 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			held.Go(func() { c.holdAdopted(c.work) })
 		}
 		held.Wait()
-		if ctx.Err() == nil {
-			close(a.pods.adoptedHeld)
+		if ctx.Err() != nil {
+			return
+		}
+		close(a.pods.adoptedHeld)
+		attached.Wait()
+		if a.pods.filter == nil || ctx.Err() != nil {
+			return
+		}
+		if err := removeStaleTables(); err != nil {
+			a.log.Error("the bridge tables of agents that are gone remain", "error", err)
 		}
 	})
 	for _, h := range holders {
