@@ -87,6 +87,43 @@ func claimedDevices(root string) (map[string]bool, error) {
 	return claimed, nil
 }
 
+// DeviceUse counts the host's nbd devices. A held one is the device of a
+// detached disk: a container started while the disk was mounted keeps a copy
+// of that mount until it exits, and no attach takes the device meanwhile.
+type DeviceUse struct{ All, Attached, Held int }
+
+// DeviceUse reports how the host's nbd devices are used.
+func (e *Engine) DeviceUse() (DeviceUse, error) {
+	claimed, err := claimedDevices(e.root)
+	if errors.Is(err, os.ErrNotExist) {
+		claimed, err = map[string]bool{}, nil
+	}
+	if err != nil {
+		return DeviceUse{}, err
+	}
+	names, err := nbdDevices()
+	if err != nil {
+		return DeviceUse{}, err
+	}
+	use := DeviceUse{All: len(names)}
+	for _, name := range names {
+		switch {
+		case claimed[name]:
+			use.Attached++
+		case nbdInUse("/dev/" + name):
+			use.Held++
+		}
+	}
+	return use, nil
+}
+
+// nbdInUse reports whether the kernel still holds a device no attachment
+// claims.
+func nbdInUse(device string) bool {
+	size, err := nbdSizeBytes(device)
+	return nbdConnected(device) || err != nil || size != 0
+}
+
 func connectNBD(ctx context.Context, p diskPaths, sizeBytes int64, record func(device string) error) (string, error) {
 	lock, err := lockFile(ctx, p.nbdLockPath())
 	if err != nil {
@@ -105,12 +142,14 @@ func connectNBD(ctx context.Context, p diskPaths, sizeBytes int64, record func(d
 	if len(names) == 0 {
 		return "", fmt.Errorf("no nbd devices under %s; the nbd module was loaded with nbds_max=0", sysBlock)
 	}
+	held := 0
 	for _, name := range names {
 		device := "/dev/" + name
-		if claimed[name] || nbdConnected(device) {
+		if claimed[name] {
 			continue
 		}
-		if size, err := nbdSizeBytes(device); err != nil || size != 0 {
+		if nbdInUse(device) {
+			held++
 			continue
 		}
 		if _, err := os.Stat(device); err != nil {
@@ -133,7 +172,7 @@ func connectNBD(ctx context.Context, p diskPaths, sizeBytes int64, record func(d
 		}
 		return device, nil
 	}
-	return "", fmt.Errorf("device busy: all %d nbd devices are connected or claimed", len(names))
+	return "", fmt.Errorf("device busy: all %d nbd devices are taken, %d of them by detached disks whose mount a running container still holds", len(names), held)
 }
 
 // disconnectNBD ends the device's connection and does not wait for the kernel

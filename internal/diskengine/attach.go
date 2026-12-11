@@ -47,7 +47,7 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 				}
 				return nil
 			}
-			if err := teardown(ctx, p, state); err != nil {
+			if err := e.teardown(ctx, p, state); err != nil {
 				return fmt.Errorf("release the previous attachment: %w", err)
 			}
 		}
@@ -63,7 +63,7 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 		err = telemetry.Step(ctx, "diskengine.connect_and_mount", func(ctx context.Context) error { return connectAndMount(ctx, p, state) },
 			attribute.Bool("lazycloud.format", formats))
 		if err != nil {
-			return errors.Join(err, teardown(context.WithoutCancel(ctx), p, state))
+			return errors.Join(err, e.teardown(context.WithoutCancel(ctx), p, state))
 		}
 		e.log.InfoContext(ctx, "disk attached", "disk_id", p.id, "generation", generationOf(state.Base),
 			"formatted", formats, "device", state.Attachment.Device)
@@ -278,7 +278,7 @@ func baseLost(a *attachment) error {
 	return nil
 }
 
-func teardown(ctx context.Context, p diskPaths, state *diskState) error {
+func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) error {
 	a := state.Attachment
 	if a == nil {
 		return nil
@@ -293,9 +293,17 @@ func teardown(ctx context.Context, p diskPaths, state *diskState) error {
 				return err
 			}
 			// Unmounting flushes a filesystem only when it removes its last
-			// mount, which a copy kept in another mount namespace is not. As
-			// with that flush, what a failed one leaves unwritten is lost.
-			_ = syncFilesystem(a.Mountpoint)
+			// mount, which a copy kept in another mount namespace is not, so
+			// the flush is asked for here. While the attachment works, one
+			// that fails leaves the disk attached for the caller to try
+			// again. A lost attachment has nothing left to write to.
+			lost := attachmentLost(p, state)
+			if err := syncFilesystem(a.Mountpoint); err != nil {
+				if lost == nil {
+					return fmt.Errorf("the disk's last writes did not reach it: %w", err)
+				}
+				e.log.WarnContext(ctx, "a lost disk attachment's last writes did not reach the disk", "disk_id", p.id, "cause", lost, "error", err)
+			}
 			if err := unmount(a.Mountpoint); err != nil {
 				return err
 			}

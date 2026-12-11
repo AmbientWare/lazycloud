@@ -29,7 +29,7 @@ func (e *Engine) Seal(ctx context.Context, diskID string) error {
 		}
 		if lost := attachmentLost(p, state); lost != nil {
 			mountpoint := state.Attachment.Mountpoint
-			if err := releaseAttachment(ctx, p, state); err != nil {
+			if err := e.releaseAttachment(ctx, p, state); err != nil {
 				return errors.Join(lost, err)
 			}
 			e.log.WarnContext(ctx, "disk attachment lost; sealed what reached it", "disk_id", p.id, "cause", lost)
@@ -175,7 +175,7 @@ func sealFrozen(ctx context.Context, p diskPaths, state *diskState, client *qmpC
 func (e *Engine) Detach(ctx context.Context, diskID string) error {
 	return e.withDisk(ctx, diskID, loadState, func(p diskPaths, state *diskState) error {
 		if state != nil {
-			if err := teardown(ctx, p, state); err != nil {
+			if err := e.teardown(ctx, p, state); err != nil {
 				return err
 			}
 		}
@@ -199,7 +199,7 @@ func (e *Engine) Recover(ctx context.Context, diskID string) error {
 			return nil
 		}
 		if state.Attachment != nil {
-			if err := releaseAttachment(ctx, p, state); err != nil {
+			if err := e.releaseAttachment(ctx, p, state); err != nil {
 				return err
 			}
 		} else if err := sealOrphanedHead(ctx, p, state); err != nil {
@@ -210,9 +210,9 @@ func (e *Engine) Recover(ctx context.Context, diskID string) error {
 	})
 }
 
-func releaseAttachment(ctx context.Context, p diskPaths, state *diskState) error {
+func (e *Engine) releaseAttachment(ctx context.Context, p diskPaths, state *diskState) error {
 	state.Head = headMayHoldWrites
-	if err := teardown(ctx, p, state); err != nil {
+	if err := e.teardown(ctx, p, state); err != nil {
 		return err
 	}
 	return sealOrphanedHead(ctx, p, state)

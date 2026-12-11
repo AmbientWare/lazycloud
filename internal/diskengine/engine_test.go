@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -219,9 +221,8 @@ func TestAttachMountsAndRestores(t *testing.T) {
 
 func TestDetachReleasesADiskAnotherMountNamespaceStillHolds(t *testing.T) {
 	if err := Check(); err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
-	requireTools(t, "unshare")
 	ctx := t.Context()
 	store := testStore(t)
 	diskID := uuid.NewString()
@@ -254,8 +255,15 @@ func TestDetachReleasesADiskAnotherMountNamespaceStillHolds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(mountpoint, "data"), content, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	before, err := h.engine.DeviceUse()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := h.engine.Detach(ctx, diskID); err != nil {
 		t.Fatalf("detaching a disk another mount namespace still holds: %v", err)
+	}
+	if use, err := h.engine.DeviceUse(); err != nil || use.Held != before.Held+1 || use.Attached != before.Attached-1 {
+		t.Fatalf("after the detach the engine counts %+v, %v; before it %+v, and the disk's device is now held", use, err, before)
 	}
 
 	h.grant(t, store, diskID)
@@ -268,6 +276,72 @@ func TestDetachReleasesADiskAnotherMountNamespaceStillHolds(t *testing.T) {
 	}
 	if sha256.Sum256(got) != sha256.Sum256(content) {
 		t.Fatal("the file written before the detach did not reach the disk")
+	}
+	_ = holder.Process.Kill()
+	_ = holder.Wait()
+	testkit.Eventually(t, "the device is free once nothing holds the disk's old mount", func() bool {
+		use, err := h.engine.DeviceUse()
+		return err == nil && use.Held == before.Held
+	})
+}
+
+func TestDetachFailsWhileADisksLastWritesCannotReachIt(t *testing.T) {
+	if err := Check(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	store := testStore(t)
+	diskID := uuid.NewString()
+	h := newHost(t, 64*frame)
+	// The engine keeps the disk's writes on a filesystem with little room,
+	// so the daemon's writes fail while the daemon, the device and the mount
+	// all stay as they are.
+	dir := testkit.ShortDir(t)
+	image, root := filepath.Join(dir, "small.img"), filepath.Join(dir, "d")
+	run(t, "truncate", "-s", "96M", image)
+	run(t, toolMkfs, "-q", image)
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run(t, "mount", "-o", "loop", image, root)
+	t.Cleanup(func() { _ = unix.Unmount(root, unix.MNT_DETACH) })
+	// Room the engine gets back to record the disk's release.
+	reserve := filepath.Join(root, "reserve")
+	if err := os.WriteFile(reserve, make([]byte, 4<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine := New(root, h.bases, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	mountpoint := filepath.Join(t.TempDir(), "mnt")
+	h.grant(t, store, diskID)
+	if err := engine.Attach(ctx, AttachRequest{DiskID: diskID, SizeBytes: 1 << 30, Mountpoint: mountpoint}); err != nil {
+		t.Fatal(err)
+	}
+	p := diskPaths{root: root, id: diskID}
+	attached := reload(t, p).Attachment
+	daemon := attached.DaemonPID
+	t.Cleanup(func() {
+		// Without its daemon the attachment is lost, and a lost one is
+		// released whatever it could not write. The kernel fails a request
+		// the daemon died holding only when the device is disconnected.
+		_ = syscall.Kill(daemon, syscall.SIGKILL)
+		testkit.Eventually(t, "the killed daemon exits", func() bool { return !daemonAlive(p, daemon) })
+		if err := os.Remove(reserve); err != nil {
+			t.Error(err)
+		}
+		if err := disconnectNBD(context.Background(), attached.Device); err != nil {
+			t.Errorf("disconnecting the lost disk's device: %v", err)
+		}
+		if err := engine.Detach(context.Background(), diskID); err != nil {
+			t.Errorf("detaching the disk once its attachment is lost: %v", err)
+		}
+	})
+	// The write itself may fail once the filesystem has met the errors.
+	_ = os.WriteFile(filepath.Join(mountpoint, "data"), bytes.Repeat([]byte("lazycloud"), 24_000_000), 0o600)
+	if err := engine.Detach(ctx, diskID); err == nil {
+		t.Fatal("the detach reported success though the disk's last writes could not reach it")
+	}
+	if reload(t, p).Attachment == nil {
+		t.Fatal("the disk whose last writes could not reach it is no longer attached")
 	}
 }
 
