@@ -213,7 +213,7 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	}
 	flow := e.tcpFlows.open(egressKey{workspace: uuid.UUID(t.workspace), app: t.appID, workload: t.workload})
 	defer e.tcpFlows.close(flow)
-	pipe(&countedConn{Conn: conn, sent: &flow.sent}, conn, tunnel)
+	pipe(&countedConn{Conn: conn, sent: &flow.sent}, conn, tunnel, endedTunnelQuiet)
 }
 
 type egressKey struct {
