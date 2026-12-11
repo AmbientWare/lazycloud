@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 // Grouping by task gives each run the share of its container's cost that it
@@ -72,5 +73,63 @@ select t.id, 1, $4, 'succeeded', $5, $3, $3 from t returning task_id`,
 	})
 	if err != nil || len(none.Rows) != 0 || none.CostNanos != 0 {
 		t.Fatalf("another workload's runs %+v %v, want none", none, err)
+	}
+}
+
+// The usage page answers for an account with thousands of entries whichever
+// plan PostgreSQL keeps for the query: an entry is split among its
+// container's runs by reading that container's attempts, never by matching
+// every entry against every other.
+func TestCostsByTaskAnswerOverThousandsOfEntriesOnAGenericPlan(t *testing.T) {
+	t.Parallel()
+	const containers = 3000
+	f := newFixture(t)
+	owner := f.user()
+	ws := f.workspace(owner)
+	rel := f.release(ws)
+	host := f.host(time.Now())
+	stopped := time.Now().UTC().Truncate(time.Microsecond)
+	ready := stopped.Truncate(MeteringPeriod).Add(-3*MeteringPeriod - time.Minute)
+	dbtest.Exec(t, f.pool, `
+with c as (
+    insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes,
+                            assigned_at, ready_at, stopped_at, stop_reason)
+    select $1, $2, (select workload_id from releases where id = $2), 'stopped', $3, 1, 250, 1 << 30, $4, $4, $5, 'stopped'
+    from generate_series(1, $6::int) returning id
+), t as (
+    insert into tasks (workspace_id, workload_id, release_id, status, max_attempts, finished_at)
+    select $1, (select workload_id from releases where id = $2), $2, 'succeeded', 1, $5 from c returning id
+)
+insert into attempts (task_id, number, container_id, state, started_at, deadline_at, finished_at)
+select t.id, 1, c.id, 'succeeded', $4, $5, $5
+from (select id, row_number() over () as n from t) t join (select id, row_number() over () as n from c) c using (n)`,
+		ws, rel.id, host, ready, stopped, containers)
+	f.meter()
+	entries := dbtest.One[int](t, f.pool, "select count(*)::int from ledger_entries where user_id = $1", owner)
+	if entries < 11866 {
+		t.Fatalf("%d entries, want the audit account's 11866", entries)
+	}
+	dbtest.Exec(t, f.pool, "alter database "+dbtest.One[string](t, f.pool, "select quote_ident(current_database())")+" set plan_cache_mode = force_generic_plan")
+	f.pool.Reset()
+
+	var rows int
+	var cost int64
+	for cursor := ""; ; {
+		page, err := f.billing.Costs(t.Context(), owner, CostQuery{
+			Start: ready.Add(-time.Hour), End: stopped.Add(time.Hour), GroupBy: apitypes.UsageCostGroupTask, Cursor: cursor, Limit: 200,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range page.Rows {
+			cost += r.CostNanos
+		}
+		if rows += len(page.Rows); page.NextCursor == nil {
+			if rows != containers || abs(cost-page.CostNanos) > int64(rows) {
+				t.Fatalf("%d rows costing %d, want each of %d containers' runs and the window's %d", rows, cost, containers, page.CostNanos)
+			}
+			return
+		}
+		cursor = *page.NextCursor
 	}
 }
