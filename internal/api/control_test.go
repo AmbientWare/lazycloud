@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -161,5 +162,32 @@ func TestRefusedDeploysAnswerWithTheirGatesCode(t *testing.T) {
 	}
 	if status != http.StatusPaymentRequired || apiErr.Code != apitypes.PaymentRequired || !maps.Equal(got, want) {
 		t.Fatalf("a deploy the plan and the workspace refuse: %d %s %v, want 402 with %v", status, apiErr.Code, got, want)
+	}
+}
+
+func TestOnlyAContainerThatCanStillStartInvitesARetry(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	release := e.deploy().Releases[0]
+	container := dbtest.One[uuid.UUID](t, e.pool, `
+insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
+select w.id, r.id, r.workload_id, 'pending', 1, 1000, 1 << 28 from releases r, workspaces w
+where r.id = $1 and w.name = 'acme' returning id`, release.Id)
+	processes := "/v1/workspaces/acme/containers/" + container.String() + "/processes"
+	for _, c := range []struct {
+		state  string
+		status int
+		code   apitypes.ErrorCode
+	}{
+		{"pending", http.StatusServiceUnavailable, apitypes.Unavailable},
+		{"stopped", http.StatusConflict, apitypes.Conflict},
+	} {
+		if _, err := e.pool.Exec(t.Context(), "update containers set state = $2 where id = $1", container, c.state); err != nil {
+			t.Fatal(err)
+		}
+		var apiErr apitypes.Error
+		if status := e.do("GET", processes, e.owner, nil, &apiErr); status != c.status || apiErr.Code != c.code {
+			t.Errorf("a process call on a %s container: %d %+v, want %d %s", c.state, status, apiErr, c.status, c.code)
+		}
 	}
 }

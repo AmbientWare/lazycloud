@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -252,7 +251,7 @@ func (s *server) ConnectContainer(ctx context.Context, req ConnectContainerReque
 			}
 			return ConnectContainer200JSONResponse(s.instanceOut(i)), nil
 		case execution.ContainerStopped, execution.ContainerDraining:
-			return nil, &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("the container is %s", i.State)}
+			return nil, notReady(i.State)
 		case execution.ContainerPending, execution.ContainerStarting:
 		}
 		if !time.Now().Before(deadline) {

@@ -25,6 +25,19 @@ import (
 
 var errContainerNotRunning error = &apitypes.Error{Code: apitypes.Unavailable, Message: "the container is not running"}
 
+// notReady answers a call that needs a ready container. Unavailable invites
+// a retry, so only a container that can still become ready answers it.
+func notReady(state execution.ContainerState) error {
+	switch state {
+	case execution.ContainerStopped, execution.ContainerDraining:
+		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("the container is %s", state)}
+	case execution.ContainerPending, execution.ContainerStarting:
+		return errStillStarting
+	case execution.ContainerReady:
+	}
+	return errContainerNotRunning
+}
+
 const (
 	shellReadyWait   = 5 * time.Minute
 	maxSocketMessage = 1<<20 + 64
@@ -58,7 +71,7 @@ func (s *server) liveContainer(ctx context.Context, container uuid.UUID) (execut
 		return execution.ContainerRoute{}, err
 	}
 	if route.State != execution.ContainerReady || route.Host == nil {
-		return execution.ContainerRoute{}, errContainerNotRunning
+		return execution.ContainerRoute{}, notReady(route.State)
 	}
 	return route, s.owners.Execution.Touch(ctx, route.ID)
 }
