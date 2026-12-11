@@ -77,11 +77,11 @@ acceptance each take the machine before their first test:
 - One suite runs at a time. A suite locks the marker until its process
   ends, and a second one started meanwhile fails at once.
 - The suite then resets the machine: it removes the containers the suites
-  started, the build cache, every lazily pulled layer and the images on one,
-  and restarts the snapshotter, so a run gets nothing from the one before
-  it. Other containers and their images stay. If one of them runs on a
-  lazily pulled layer, the suite names it and fails before it deletes
-  anything else.
+  started, the build cache, every lazily pulled layer and every image no
+  container uses, and restarts the snapshotter, so a run gets nothing from
+  the one before it. Other containers and their images stay. If one of them
+  runs on a lazily pulled layer, the suite names it and fails before it
+  deletes anything else.
 
 ## Services
 

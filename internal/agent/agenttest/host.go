@@ -56,9 +56,9 @@ type Suite struct {
 // another suite is running on, and one where a container no suite started
 // runs on a lazily pulled layer. Otherwise it leaves nothing an earlier run
 // can pass to this one: no suite container, no build cache, no lazily pulled
-// layer and no image on one, under a snapshotter that holds no grant. Other
-// containers and the images they run stay, such as the test stack's
-// services.
+// layer, no image on one and no image no container runs, under a
+// snapshotter that holds no grant. Other containers and the images they run
+// stay, such as the test stack's services.
 func StartSuite(ctx context.Context, repository string) (_ *Suite, err error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("the host suites run as root")
@@ -145,7 +145,7 @@ func removeBridgeTables() error {
 func lockMarker() (*os.File, error) {
 	marker, err := os.Open(Marker)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("this machine is not marked for the host suites, which delete its build cache and every lazily pulled image: `sudo touch %s` marks it, as deploy/local/test-vm.sh and CI do", Marker)
+		return nil, fmt.Errorf("this machine is not marked for the host suites, which delete its build cache and every image no container uses: `sudo touch %s` marks it, as deploy/local/test-vm.sh and CI do", Marker)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open the host-test marker: %w", err)
@@ -175,7 +175,7 @@ func reset(ctx context.Context, docker *client.Client) error {
 	if _, err := docker.BuildCachePrune(ctx, client.BuildCachePruneOptions{All: true}); err != nil {
 		return fmt.Errorf("prune the build cache: %w", err)
 	}
-	if err := removeLazyLayers(ctx, ctrd); err != nil {
+	if err := removeImages(ctx, docker, ctrd); err != nil {
 		return err
 	}
 	return forgetGrants(ctx)
@@ -272,13 +272,22 @@ func refuseStrangers(ctx context.Context, docker *client.Client, ctrd *container
 	return nil
 }
 
-func removeLazyLayers(ctx context.Context, ctrd *containerd.Client) error {
+// removeImages removes every image on a lazily pulled layer and every image
+// no container uses, with the snapshots only they held. A layer an earlier
+// run left, however it was pulled, is one this run would find where it
+// expects to pull its own.
+func removeImages(ctx context.Context, docker *client.Client, ctrd *containerd.Client) error {
 	lazy, err := onLazyLayers(ctx, ctrd)
 	if err != nil {
 		return err
 	}
-	if len(lazy) == 0 {
-		return nil
+	list, err := docker.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		return fmt.Errorf("list containers: %w", err)
+	}
+	used := map[string]bool{}
+	for _, c := range list.Items {
+		used[c.Image], used[c.ImageID] = true, true
 	}
 	images, err := ctrd.ListImages(ctx)
 	if err != nil {
@@ -288,17 +297,14 @@ func removeLazyLayers(ctx context.Context, ctrd *containerd.Client) error {
 		// An image whose config is not here was never unpacked, so it
 		// holds no layer.
 		layers, err := image.RootFS(ctx)
-		if cerrdefs.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
+		if err != nil && !cerrdefs.IsNotFound(err) {
 			return fmt.Errorf("read the layers of image %s: %w", image.Name(), err)
 		}
 		held := slices.ContainsFunc(identity.ChainIDs(layers), func(chain digest.Digest) bool {
 			_, ok := lazy[chain.String()]
 			return ok
 		})
-		if !held {
+		if !held && (used[image.Name()] || used[image.Target().Digest.String()]) {
 			continue
 		}
 		if err := ctrd.ImageService().Delete(ctx, image.Name()); err != nil && !cerrdefs.IsNotFound(err) {
