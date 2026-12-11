@@ -5037,9 +5037,14 @@ export interface components {
             expires_at?: string;
             /**
              * Format: int64
-             * @description Present once the backup is ready.
+             * @description The disk size the backup restores to. Present once the backup is ready.
              */
             bytes?: number;
+            /**
+             * Format: int64
+             * @description What the backup holds, which is what bills. Present once it is ready.
+             */
+            billed_bytes?: number;
         };
         DatabaseBackupPage: {
             backups: components["schemas"]["DatabaseBackup"][];

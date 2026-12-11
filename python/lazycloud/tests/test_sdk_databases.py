@@ -167,7 +167,8 @@ def _backup(index: int, database: dict[str, Any], kind: str) -> dict[str, Any]:
         "kind": kind,
         "state": "ready",
         "taken_at": NOW,
-        "bytes": 3 * 1024**3,
+        "bytes": 15 * 1024**3,
+        "billed_bytes": 10493624320,
     }
 
 
@@ -810,6 +811,7 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
     assert [row["id"] for row in invoke_json("database", "backup", "list", "orders")] == [
         backup["id"]
     ]
+    assert "9.8 GiB" in invoke_cli("database", "backup", "list", "orders").stdout
     assert invoke_json("database", "backup", "list", "cache") == []
     restored = invoke_json("database", "backup", "restore", backup["id"], "orders-copy")
     assert restored["restored_from"] == backup["id"]

@@ -1093,7 +1093,16 @@ class DatabaseBackup(APIModel):
     state: DatabaseBackupState
     taken_at: AwareDatetime
     expires_at: AwareDatetime | None = None
-    bytes: Annotated[int | None, Field(description="Present once the backup is ready.")] = None
+    bytes: Annotated[
+        int | None,
+        Field(
+            description="The disk size the backup restores to. Present once the backup is ready."
+        ),
+    ] = None
+    billed_bytes: Annotated[
+        int | None,
+        Field(description="What the backup holds, which is what bills. Present once it is ready."),
+    ] = None
 
 
 class DatabaseBackupPage(APIModel):

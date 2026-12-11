@@ -3880,7 +3880,10 @@ type Database struct {
 
 // DatabaseBackup A backup outlives its database until it expires or is deleted.
 type DatabaseBackup struct {
-	// Bytes Present once the backup is ready.
+	// BilledBytes What the backup holds, which is what bills. Present once it is ready.
+	BilledBytes *int64 `json:"billed_bytes,omitempty"`
+
+	// Bytes The disk size the backup restores to. Present once the backup is ready.
 	Bytes        *int64             `json:"bytes,omitempty"`
 	DatabaseId   openapi_types.UUID `json:"database_id"`
 	DatabaseName DatabaseName       `json:"database_name"`

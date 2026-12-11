@@ -113,8 +113,9 @@ uv run lazycloud database backup restore BACKUP_ID NEW_NAME [--size SIZE] [--dis
 uv run lazycloud database backup delete BACKUP_ID [-y]
 ```
 
-`backup list` without a name includes the backups of deleted databases.
-`backup restore` creates a new database from a backup whose state is `ready`.
+`backup list` without a name includes the backups of deleted databases. Its
+`size` is the data each backup holds, which is what counts toward backup
+storage. `backup restore` creates a new database from a backup whose state is `ready`.
 Its disk is at least as large as the backup's data, and it takes the
 `--high-availability` and `--public` flags `create` does.
 

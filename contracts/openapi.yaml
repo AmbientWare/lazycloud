@@ -6531,7 +6531,11 @@ components:
         taken_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }
         bytes:
-          description: Present once the backup is ready.
+          description: The disk size the backup restores to. Present once the backup is ready.
+          type: integer
+          format: int64
+        billed_bytes:
+          description: What the backup holds, which is what bills. Present once it is ready.
           type: integer
           format: int64
 

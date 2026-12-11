@@ -328,6 +328,6 @@ func backupOut(b databases.Backup) apitypes.DatabaseBackup {
 	return apitypes.DatabaseBackup{
 		Id: b.ID, DatabaseId: b.Database, DatabaseName: b.DatabaseName, Engine: apitypes.DatabaseEngine(b.Engine),
 		MajorVersion: int(b.MajorVersion), Kind: apitypes.DatabaseBackupKind(b.Kind), State: apitypes.DatabaseBackupState(b.State),
-		TakenAt: b.TakenAt, ExpiresAt: b.ExpiresAt, Bytes: b.Bytes,
+		TakenAt: b.TakenAt, ExpiresAt: b.ExpiresAt, Bytes: b.Bytes, BilledBytes: b.BilledBytes,
 	}
 }

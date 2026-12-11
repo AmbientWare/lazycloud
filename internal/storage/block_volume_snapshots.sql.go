@@ -272,7 +272,7 @@ func (q *Queries) KnownBlockVolumeSnapshots(ctx context.Context, ids []uuid.UUID
 
 const listBlockVolumeSnapshots = `-- name: ListBlockVolumeSnapshots :many
 select s.id, s.block_volume_id, s.database_id, s.database_name, s.engine, s.major_version, s.kind, s.state, s.taken_at,
-       s.expires_at, s.bytes
+       s.expires_at, s.bytes, coalesce(s.data_bytes, s.bytes) as billed_bytes
 from block_volume_snapshots s
 where s.workspace_id = $1 and s.state <> 'deleting'
   and ($2::uuid is null or s.id < $2::uuid)
@@ -302,6 +302,7 @@ type ListBlockVolumeSnapshotsRow struct {
 	TakenAt       time.Time
 	ExpiresAt     *time.Time
 	Bytes         *int64
+	BilledBytes   *int64
 }
 
 func (q *Queries) ListBlockVolumeSnapshots(ctx context.Context, arg ListBlockVolumeSnapshotsParams) ([]ListBlockVolumeSnapshotsRow, error) {
@@ -331,6 +332,7 @@ func (q *Queries) ListBlockVolumeSnapshots(ctx context.Context, arg ListBlockVol
 			&i.TakenAt,
 			&i.ExpiresAt,
 			&i.Bytes,
+			&i.BilledBytes,
 		); err != nil {
 			return nil, err
 		}
