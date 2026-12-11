@@ -95,12 +95,13 @@ func TestSnapshotterSettingsKeepTheHostsConfiguration(t *testing.T) {
 		Features      map[string]bool
 		StorageDriver string `json:"storage-driver"`
 		LiveRestore   bool   `json:"live-restore"`
+		Experimental  bool
 	}
 	if err := json.Unmarshal(raw, &d); err != nil {
 		t.Fatal(err)
 	}
 	if d.Runtimes["runsc"].Path != "/usr/local/bin/runsc" || !d.Features["cdi"] || !d.Features["containerd-snapshotter"] ||
-		d.StorageDriver != layersource.Snapshotter || !d.LiveRestore {
+		d.StorageDriver != layersource.Snapshotter || !d.LiveRestore || !d.Experimental {
 		t.Fatalf("Docker configuration is %s", raw)
 	}
 }
