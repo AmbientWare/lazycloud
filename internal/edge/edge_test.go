@@ -1,11 +1,13 @@
 package edge
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -812,5 +814,90 @@ from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`, p
 		}
 	case <-time.After(testkit.WaitLimit):
 		t.Fatal("the held request was not served once the container was ready")
+	}
+}
+
+// upgradingStream is one host stream whose container accepts an upgrade,
+// sends frames of size bytes and closes.
+type upgradingStream struct {
+	grpc.ServerStream
+	ctx                    context.Context
+	frames, size, answered int
+}
+
+func (s *upgradingStream) Context() context.Context { return s.ctx }
+
+func (s *upgradingStream) Send(*hostproto.ForwardDown) error { return nil }
+
+func (s *upgradingStream) Recv() (*hostproto.ForwardUp, error) {
+	s.answered++
+	switch {
+	case s.answered == 1:
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{
+			Status: http.StatusSwitchingProtocols, Headers: []*hostproto.Header{{Name: "Connection", Value: "Upgrade"}, {Name: "Upgrade", Value: "websocket"}},
+		}}}, nil
+	case s.answered <= 1+s.frames:
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: make([]byte, s.size)}}, nil
+	case s.answered == 2+s.frames:
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil
+	}
+	return nil, io.EOF
+}
+
+func TestAnUpgradedConnectionsBytesAreRecordedAndBilledAsItsResponse(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := newTestEdge(t, pool)
+	host := dbtest.NewHost(t, pool, 4000, 1<<32)
+	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
+	const frames, frame = 80, 65536
+	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
+		return &upgradingStream{ctx: t.Context(), frames: frames, size: frame}
+	})
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		e.writeRequests(t.Context())
+	}()
+	t.Cleanup(func() { <-written })
+	server := httptest.NewServer(e)
+	t.Cleanup(server.Close)
+
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: web-0123abcd.lazycloud.localhost:8082\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	received, err := io.Copy(io.Discard, reader)
+	if resp.StatusCode != http.StatusSwitchingProtocols || err != nil || received != frames*frame {
+		t.Fatalf("the upgrade answered %d and carried %d bytes (%v); want 101 and %d", resp.StatusCode, received, err, frames*frame)
+	}
+
+	type recorded struct {
+		Requests      int
+		Status        int
+		ResponseBytes int64
+		Egress        int64
+	}
+	got := testkit.Await(t, "the connection's request is recorded", func() (recorded, bool) {
+		var r recorded
+		if err := pool.QueryRow(t.Context(), `
+select count(*), coalesce(max(status), 0), coalesce(max(response_bytes), 0), (select coalesce(sum(bytes), 0) from egress_quarters)
+from http_requests`).Scan(&r.Requests, &r.Status, &r.ResponseBytes, &r.Egress); err != nil {
+			t.Fatal(err)
+		}
+		return r, r.Requests == 1
+	})
+	if got.Status != http.StatusSwitchingProtocols || got.ResponseBytes != frames*frame || got.Egress != frames*frame {
+		t.Fatalf("the upgraded connection is recorded as %+v; want status 101 and %d bytes, recorded and billed as egress", got, frames*frame)
 	}
 }
