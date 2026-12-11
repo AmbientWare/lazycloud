@@ -251,15 +251,23 @@ export function callGraphQueryOptions(workspace: string, rootTaskId: string) {
   });
 }
 
-export function taskMetricsQueryOptions(workspace: string, hours = 24, app?: string) {
+export function taskMetricsQueryOptions(
+  workspace: string,
+  hours = 24,
+  { app, function: fn }: Pick<TaskFilter, "app" | "function"> = {},
+) {
   return queryOptions({
-    queryKey: workspaceQueryKeys.tasks.metrics(workspace, hours, app ?? null),
+    queryKey: workspaceQueryKeys.tasks.metrics(workspace, hours, app ?? null, fn ?? null),
     queryFn: ({ signal }) =>
       ok(
         api.GET("/v1/workspaces/{workspace}/metrics/tasks", {
           params: {
             path: { workspace },
-            query: { start: new Date(Date.now() - hours * HOUR_MS).toISOString(), app },
+            query: {
+              start: new Date(Date.now() - hours * HOUR_MS).toISOString(),
+              app,
+              function: fn,
+            },
           },
           signal,
         }),

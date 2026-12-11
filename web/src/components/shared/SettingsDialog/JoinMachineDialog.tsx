@@ -13,23 +13,13 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Schemas } from "@/lib/api/client";
 import { createMachineJoinCommand, machinesQueryOptions } from "@/lib/queries/compute";
+import { resourceNameError } from "@/lib/resource-name";
 import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-context";
 
 import { NameChecklist } from "@/components/shared/NameChecklist";
 
 type Machine = Schemas["Machine"];
-
-const MACHINE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
-
-function machineNameError(name: string): string | null {
-  if (name.length === 0) return "Enter a name.";
-  if (name.length > 63) return "Use at most 63 characters.";
-  if (!MACHINE_NAME_PATTERN.test(name)) {
-    return "Use lowercase letters, digits, and hyphens, starting and ending with a letter or digit.";
-  }
-  return null;
-}
 
 export function JoinMachineDialog({
   open,
@@ -102,7 +92,7 @@ function GenerateCommandStep({
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set([workspace.name]));
-  const nameError = machineNameError(name);
+  const nameError = resourceNameError(name);
   const canGenerate = nameError === null && selected.size > 0 && !pending;
 
   return (
@@ -194,7 +184,7 @@ function JoinProgress({
               Run on the host
             </h3>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Credential expires <LiveRelativeTime value={expiresAt} />
+              Credential expires <LiveRelativeTime value={expiresAt} upcoming />
             </p>
           </div>
           <StatusChip status={ready ? "Ready" : blocked ? "Failed" : "Pending"} live={ready} />

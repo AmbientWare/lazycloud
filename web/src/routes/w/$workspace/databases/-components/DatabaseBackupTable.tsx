@@ -118,7 +118,7 @@ function BackupRow({
         {backup.bytes === undefined ? "None" : formatBytes(backup.bytes)}
       </TableCell>
       <TableCell className="text-muted-foreground">
-        {backup.expires_at ? <LiveRelativeTime value={backup.expires_at} /> : "Never"}
+        {backup.expires_at ? <LiveRelativeTime value={backup.expires_at} upcoming /> : "Never"}
       </TableCell>
       <TableCell>
         <span className="flex items-center justify-end gap-1">

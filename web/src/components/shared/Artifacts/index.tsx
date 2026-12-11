@@ -326,8 +326,13 @@ export function Artifacts({ taskId }: { taskId?: string }) {
           {summary.data ? (
             <>
               <span>
-                {countLabel(summary.data.count, "file")}
-                <span className="ml-3 tabular-nums">{formatBytes(summary.data.size_bytes)}</span>
+                {hasFilters && !query.isPending
+                  ? `${rows.length.toLocaleString()}${nextCursor ? "+" : ""} of ${countLabel(summary.data.count, "file")} match`
+                  : countLabel(summary.data.count, "file")}
+                <span className="ml-3 tabular-nums">
+                  {formatBytes(summary.data.size_bytes)}
+                  {hasFilters ? " in the workspace" : ""}
+                </span>
               </span>
               <span
                 title={`Billed as volume storage. ${formatCostNanos(summary.data.accrued_nanos)} accrued since ${new Date(summary.data.accrued_since).toLocaleDateString()}.`}

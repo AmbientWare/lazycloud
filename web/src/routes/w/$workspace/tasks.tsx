@@ -83,7 +83,11 @@ function TasksPage() {
         .filter((workload) => workload.kind === "function")
         .map((workload) => workload.name)
     : [];
-  const metrics = useQuery(taskMetricsQueryOptions(workspace.name));
+  // The metrics cannot be narrowed to one version, so that filter shows no totals.
+  const metrics = useQuery({
+    ...taskMetricsQueryOptions(workspace.name, 24, { app: search.app, function: search.workload }),
+    enabled: search.version === undefined,
+  });
   const taskList = selectTaskList(tasks.data, tasks.hasNextPage);
 
   const setSearch = (patch: Partial<TasksSearch>) => {
@@ -98,8 +102,14 @@ function TasksPage() {
           metrics.data ? (
             <PageFacts
               items={[
-                countLabel(metrics.data.total, "task"),
-                countLabel(metrics.data.status_counts.failed, "failed", "failed"),
+                ...(search.status
+                  ? [
+                      `${metrics.data.status_counts[search.status].toLocaleString()} ${search.status}`,
+                    ]
+                  : [
+                      countLabel(metrics.data.total, "task"),
+                      countLabel(metrics.data.status_counts.failed, "failed", "failed"),
+                    ]),
                 "last 24 hours",
               ]}
             />

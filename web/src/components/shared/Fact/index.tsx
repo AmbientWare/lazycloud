@@ -14,10 +14,10 @@ export function Fact({
   title?: string;
 }) {
   return (
-    <div className="min-w-0">
-      <dt className="micro-label mb-1 truncate">{label}</dt>
+    <div className="flex min-w-0 flex-col">
+      <dt className="micro-label mb-1">{label}</dt>
       <dd
-        className={cn("truncate tabular-nums", mono && "font-mono")}
+        className={cn("mt-auto truncate tabular-nums", mono && "font-mono")}
         title={title ?? (typeof value === "string" ? value : undefined)}
       >
         {value}

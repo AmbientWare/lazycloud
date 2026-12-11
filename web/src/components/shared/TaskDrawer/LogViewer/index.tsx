@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useReconnectingStream, type EventStreamStatus } from "@/hooks/useEventStream";
 import { followLogs, type LogLine, type LogSource } from "@/lib/api/logs";
 import { downloadBlob } from "@/lib/files";
+import { formatTimestamp } from "@/lib/format";
 import { logHistoryQueryOptions } from "@/lib/queries/logs";
 import { cn } from "@/lib/utils";
 
@@ -180,7 +181,7 @@ function LogLineRow({ line, showDate }: { line: LogLine; showDate: boolean }) {
     <div role="listitem">
       {showDate ? (
         <div className="flex items-center gap-2 px-3 py-1.5 text-2xs text-muted-foreground">
-          <span className="shrink-0">{formatLogDate(line.time)}</span>
+          <span className="shrink-0">{formatTimestamp(line.time, "MMM d, yyyy")}</span>
           <span className="h-px min-w-4 flex-1 bg-border/70" aria-hidden="true" />
         </div>
       ) : null}
@@ -197,7 +198,7 @@ function LogLineRow({ line, showDate }: { line: LogLine; showDate: boolean }) {
           aria-label={`Log timestamp ${line.time}`}
           className="shrink-0 tabular-nums text-muted-foreground"
         >
-          {formatLogClock(line.time)}
+          {formatTimestamp(line.time, "HH:mm:ss")}
         </time>
         <span className="min-w-0">
           {showStream ? (
@@ -218,29 +219,8 @@ function LogLineRow({ line, showDate }: { line: LogLine; showDate: boolean }) {
   );
 }
 
-function formatLogClock(timestamp: string): string {
-  const parsed = new Date(timestamp);
-  if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(11, 19);
-  return timestamp.includes("T") ? timestamp.split("T", 2)[1].slice(0, 8) : timestamp;
-}
-
-function formatLogDate(timestamp: string): string {
-  const parsed = new Date(timestamp);
-  if (Number.isNaN(parsed.getTime())) return timestamp.split("T", 1)[0];
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(parsed);
-}
-
 function dateKey(line: LogLine | undefined): string {
-  if (!line) return "";
-  const parsed = new Date(line.time);
-  return Number.isNaN(parsed.getTime())
-    ? line.time.split("T", 1)[0]
-    : parsed.toISOString().slice(0, 10);
+  return line ? formatTimestamp(line.time, "yyyy-MM-dd") : "";
 }
 
 function searchText(line: LogLine): string {

@@ -139,7 +139,7 @@ function PodInstanceDrawerBody({
             <Fact label="Placement" value={podInstancePlacement(record)} title={record.host} />
             <Fact label="Uptime" value={podInstanceUptime(record)} mono />
             <Fact label="CPU allocation" value={cpuAllocation(resources)} mono />
-            <Fact label="Memory allocation" value={memoryAllocation(resources, "MiB")} mono />
+            <Fact label="Memory allocation" value={memoryAllocation(resources)} mono />
             {gpus.length > 0 ? (
               <Fact
                 label="GPU allocation"

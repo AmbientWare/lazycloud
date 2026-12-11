@@ -12,10 +12,20 @@ export function displayValue(value: RowValue): string {
   return value;
 }
 
-export function relativeTime(value: string | undefined, now = Date.now()): string {
+/**
+ * How far a moment is from now. One that has happened reads "just now" when
+ * a clock ahead of this one stamped it; `upcoming` marks one that is due.
+ */
+export function relativeTime(
+  value: string | undefined,
+  now = Date.now(),
+  { upcoming = false }: { upcoming?: boolean } = {},
+): string {
   if (!value) return "None";
   try {
-    return formatDistanceStrict(parseISO(value), now, { addSuffix: true });
+    const moment = parseISO(value);
+    if (!upcoming && moment.getTime() > now) return "just now";
+    return formatDistanceStrict(moment, now, { addSuffix: true });
   } catch {
     return value;
   }
@@ -175,11 +185,10 @@ export function formatShare(part: number, whole: number): string {
 export function resourceAllocation(
   request: number,
   limit: number | null | undefined,
-  unit = "",
+  unit: string,
 ): string {
-  const suffix = unit ? ` ${unit}` : "";
-  if (!limit) return `${request}${suffix}`;
-  return `${request}${suffix} (limit ${limit}${suffix})`;
+  if (!limit) return `${request} ${unit}`;
+  return `${request} ${unit} (limit ${limit} ${unit})`;
 }
 
 const DISK_STATUS_LABELS: Record<Schemas["DiskStatus"], string> = {
