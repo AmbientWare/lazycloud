@@ -225,8 +225,9 @@ func (q *Queries) RunningAttemptsOnContainer(ctx context.Context, containerID uu
 
 const stopContainer = `-- name: StopContainer :exec
 update containers
-set state = 'stopped', stop_reason = $1, exit_message = $2, exit_code = $3,
-    stopped_at = now()
+set state = 'stopped', stop_reason = $1,
+    exit_message = case when $1::text = 'stopped' then coalesce(exit_message, $2) else $2 end,
+    exit_code = $3, stopped_at = now()
 where id = $4
 `
 
@@ -237,6 +238,8 @@ type StopContainerParams struct {
 	ID          uuid.UUID
 }
 
+// A drain records why the platform stops the container, and the host's
+// report of that stop keeps it.
 func (q *Queries) StopContainer(ctx context.Context, arg StopContainerParams) error {
 	_, err := q.db.Exec(ctx, stopContainer,
 		arg.StopReason,

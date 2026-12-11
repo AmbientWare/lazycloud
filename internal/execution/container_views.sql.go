@@ -106,12 +106,17 @@ func (q *Queries) ContainerViews(ctx context.Context, arg ContainerViewsParams) 
 }
 
 const drainContainer = `-- name: DrainContainer :exec
-update containers set state = 'draining', drain_started_at = now()
-where id = $1 and state in ('starting', 'ready')
+update containers set state = 'draining', drain_started_at = now(), exit_message = $1
+where id = $2 and state in ('starting', 'ready')
 `
 
-func (q *Queries) DrainContainer(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, drainContainer, id)
+type DrainContainerParams struct {
+	ExitMessage *string
+	ID          uuid.UUID
+}
+
+func (q *Queries) DrainContainer(ctx context.Context, arg DrainContainerParams) error {
+	_, err := q.db.Exec(ctx, drainContainer, arg.ExitMessage, arg.ID)
 	return err
 }
 

@@ -152,7 +152,7 @@ func (q *Queries) DeleteOldContainerLeases(ctx context.Context) error {
 
 const drainExcessContainers = `-- name: DrainExcessContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'demand ended'
 where id in (
     select d.id from containers d
     where d.release_id = $1::uuid and d.purpose = 'serve' and d.state in ('starting', 'ready')
@@ -201,7 +201,7 @@ func (q *Queries) DrainExcessContainers(ctx context.Context, arg DrainExcessCont
 
 const drainIdleInstances = `-- name: DrainIdleInstances :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'idle past its timeout'
 where c.id in (
     select i.id from containers i
     where i.purpose <> 'serve' and i.state = 'ready'
@@ -245,7 +245,7 @@ func (q *Queries) DrainIdleInstances(ctx context.Context, batchSize int32) ([]Dr
 
 const drainServeContainersOfWorkload = `-- name: DrainServeContainersOfWorkload :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'stopped by request'
 where workload_id = $1::uuid and purpose = 'serve' and state in ('starting', 'ready')
 returning id, host_id
 `
@@ -277,7 +277,7 @@ func (q *Queries) DrainServeContainersOfWorkload(ctx context.Context, workloadID
 
 const drainUnservedInstances = `-- name: DrainUnservedInstances :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'the workload stopped'
 from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id

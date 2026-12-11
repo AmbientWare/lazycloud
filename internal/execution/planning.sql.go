@@ -149,7 +149,7 @@ func (q *Queries) CreatePendingContainers(ctx context.Context, arg CreatePending
 
 const drainAllContainers = `-- name: DrainAllContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'workload stopped'
 where release_id = $1::uuid and state in ('starting', 'ready')
 returning id, host_id
 `
@@ -181,7 +181,7 @@ func (q *Queries) DrainAllContainers(ctx context.Context, releaseID uuid.UUID) (
 
 const drainIdleContainers = `-- name: DrainIdleContainers :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'demand ended'
 where c.id = any($1::uuid[])
   and c.state = 'ready'
   and not exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running')
@@ -224,7 +224,7 @@ func (q *Queries) DrainIdleContainers(ctx context.Context, arg DrainIdleContaine
 
 const drainLeavingContainers = `-- name: DrainLeavingContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'its host stopped serving'
 where id in (
     select d.id from containers d
     where d.id = any($1::uuid[]) and d.state in ('starting', 'ready')

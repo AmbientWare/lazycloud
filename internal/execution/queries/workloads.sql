@@ -62,7 +62,7 @@ returning keep_warm_seconds, active_until;
 
 -- name: DrainIdleInstances :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'idle past its timeout'
 where c.id in (
     select i.id from containers i
     where i.purpose <> 'serve' and i.state = 'ready'
@@ -155,7 +155,7 @@ order by r.id;
 
 -- name: DrainExcessContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'demand ended'
 where id in (
     select d.id from containers d
     where d.release_id = @release_id::uuid and d.purpose = 'serve' and d.state in ('starting', 'ready')
@@ -214,7 +214,7 @@ select replicas, woken_at, parked from pod_states where workload_id = @workload_
 
 -- name: DrainServeContainersOfWorkload :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'stopped by request'
 where workload_id = @workload_id::uuid and purpose = 'serve' and state in ('starting', 'ready')
 returning id, host_id;
 
@@ -336,7 +336,7 @@ returning c.id;
 
 -- name: DrainUnservedInstances :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'the workload stopped'
 from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id

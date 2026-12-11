@@ -70,7 +70,7 @@ where id = @id and workspace_id = @workspace_id and release_id is not null
 for update;
 
 -- name: DrainContainer :exec
-update containers set state = 'draining', drain_started_at = now()
+update containers set state = 'draining', drain_started_at = now(), exit_message = @exit_message
 where id = @id and state in ('starting', 'ready');
 
 -- name: LiveFunctionContainers :many

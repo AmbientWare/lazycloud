@@ -13,7 +13,7 @@ update containers set volume_ready_at = now() where id = @id and volume_wait_at 
 
 -- name: DrainUnhealthyDatabaseContainer :one
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'the database failed its health check'
 where id = @id and state in ('starting', 'ready') and database_of(workload_id) is not null
 returning host_id;
 

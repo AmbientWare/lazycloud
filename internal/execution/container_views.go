@@ -184,7 +184,7 @@ func (e *Execution) stopContainer(ctx context.Context, tx pgx.Tx, workspace iden
 		return e.containerExited(ctx, tx, id, ContainerExit{Reason: StopRequested, Message: cause.exit})
 	case ContainerStarting, ContainerReady, ContainerDraining:
 	}
-	if err := q.DrainContainer(ctx, row.ID); err != nil {
+	if err := q.DrainContainer(ctx, DrainContainerParams{ID: row.ID, ExitMessage: &cause.exit}); err != nil {
 		return fmt.Errorf("drain container: %w", err)
 	}
 	attempts, err := q.RunningAttemptsOnContainer(ctx, row.ID)
