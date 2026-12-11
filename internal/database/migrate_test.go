@@ -13,8 +13,8 @@ import (
 )
 
 // An online migration runs statement by statement outside a transaction, so
-// nothing rolls a half-applied one back: every index it names must be there
-// and usable.
+// nothing rolls a half-applied one back: applied again, as after a build that
+// failed, it must leave every index it names there and usable.
 func TestOnlineMigrationsBuildTheirIndexes(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -23,7 +23,7 @@ func TestOnlineMigrationsBuildTheirIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	built := regexp.MustCompile(`(?m)^create index concurrently (\w+)`)
-	var want []string
+	var online, want []string
 	for _, name := range files {
 		body, err := fs.ReadFile(migrations.Files, name)
 		if err != nil {
@@ -32,12 +32,17 @@ func TestOnlineMigrationsBuildTheirIndexes(t *testing.T) {
 		if !strings.HasPrefix(string(body), database.Online) {
 			continue
 		}
+		online = append(online, name)
 		for _, match := range built.FindAllStringSubmatch(string(body), -1) {
 			want = append(want, match[1])
 		}
 	}
 	if len(want) == 0 {
 		t.Fatal("no online migration builds an index; want the ones the log retention indexes are in")
+	}
+	dbtest.Exec(t, pool, "delete from schema_migrations where name = any($1::text[])", online)
+	if err := database.Migrate(t.Context(), pool); err != nil {
+		t.Fatalf("apply the online migrations again: %v", err)
 	}
 	valid := dbtest.One[int](t, pool, `
 select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
