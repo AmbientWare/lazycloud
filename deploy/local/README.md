@@ -87,8 +87,9 @@ acceptance each take the machine before their first test:
 `docker compose up -d --wait postgres object-store` starts PostgreSQL on
 127.0.0.1:25432 and Garage's S3 API on 127.0.0.1:23900 and on the Docker
 bridge gateway (`LAZYCLOUD_DOCKER_BRIDGE_IP`, 172.17.0.1 by default). The
-platform presigns URLs for the gateway address, which workload containers can
-reach.
+platform presigns URLs for the gateway address. A workload container reaches
+no port of its host, so the host's agent carries its connections to that
+address and port.
 `docker compose run --rm object-store-bootstrap` creates the `lazycloud` and
 `lazycloud-layers` buckets and the development key. Both steps are idempotent.
 run.sh also starts the image registry on 127.0.0.1:25000 and Jaeger.

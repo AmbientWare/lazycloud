@@ -3,16 +3,12 @@
 package agent
 
 import (
-	"bytes"
 	"net"
-	"net/netip"
-	"os"
+	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/nftables"
 	"github.com/google/uuid"
 	"github.com/vishvananda/netlink"
 
@@ -29,45 +25,24 @@ for address in ("10.1.2.3", "100.64.1.1", "169.254.169.254", "172.16.5.5", "192.
         udp.sendto(b"p" * 1000, (address, 9))
 for _ in range(10):
     udp.sendto(b"x" * 1000, ("203.0.113.7", 9))
-for _ in range(10):
-    udp.sendto(b"s" * 1000, ("203.0.113.9", 9))
 print("sent", flush=True)
 `
 
-const (
-	// A datagram of 1000 bytes is 1028 on the wire: IPv4 and UDP headers.
-	publicEgressBytes = 10 * 1028
-	storageAddress    = "203.0.113.9"
-)
+// A datagram of 1000 bytes is 1028 on the wire: IPv4 and UDP headers.
+const publicEgressBytes = 10 * 1028
 
-// storageExcluded reports whether an agent of this process leaves address
-// out of its egress count.
-func storageExcluded(t *testing.T, address netip.Addr) bool {
-	t.Helper()
-	conn, err := nftables.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tables, err := conn.ListTablesOfFamily(nftables.TableFamilyIPv4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range tables {
-		if !strings.HasPrefix(table.Name, bridgeTablePrefix+strconv.Itoa(os.Getpid())+"-") {
-			continue
-		}
-		set, err := conn.GetSetByName(table, "storage")
-		if err != nil {
-			continue
-		}
-		elements, _ := conn.GetSetElements(set)
-		for _, element := range elements {
-			if bytes.Equal(element.Key, address.AsSlice()) {
-				return true
+// egress is the last count the agent reported of what the container sent
+// past the private networks.
+func (s *serverSession) egress(container string) (*hostproto.EgressCounter, bool) {
+	var last *hostproto.EgressCounter
+	for _, m := range s.messages() {
+		for _, c := range m.GetMetrics().GetEgress() {
+			if c.GetContainerId() == container {
+				last = c
 			}
 		}
 	}
-	return false
+	return last, last != nil
 }
 
 func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
@@ -90,37 +65,17 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	e.metricsInterval = 200 * time.Millisecond
 	e.startAgent()
 	s := e.session()
-	counted := func(id string) (*hostproto.EgressCounter, bool) {
-		var last *hostproto.EgressCounter
-		for _, m := range s.messages() {
-			for _, c := range m.GetMetrics().GetEgress() {
-				if c.GetContainerId() == id {
-					last = c
-				}
-			}
-		}
-		return last, last != nil
-	}
 	exited := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "300"}})
 	exitedID := exited.GetStart().GetContainerId()
 	s.send(t, exited)
-	testkit.Eventually(t, "the agent reports a counter for "+exitedID, func() bool { _, ok := counted(exitedID); return ok })
+	testkit.Eventually(t, "the agent reports a counter for "+exitedID, func() bool { _, ok := s.egress(exitedID); return ok })
 	s.send(t, stopCommand(exitedID, 0))
 	s.phase(t, exitedID, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	// The server names the platform's storage at an address of the
-	// documentation range, and the host holds no storage grant. What a
-	// container sends there is not egress.
-	s.send(t, &hostproto.ServerMessage{Body: &hostproto.ServerMessage_InternalNetworks{InternalNetworks: &hostproto.InternalNetworks{
-		StorageHosts: []string{storageAddress},
-	}}})
-	testkit.Eventually(t, "the egress count leaves out the platform's storage", func() bool {
-		return storageExcluded(t, netip.MustParseAddr(storageAddress))
-	})
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", egressSender}})
 	id := start.GetStart().GetContainerId()
 	s.send(t, start)
 	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	testkit.Eventually(t, "the agent reports a counter for "+id, func() bool { _, ok := counted(id); return ok })
+	testkit.Eventually(t, "the agent reports a counter for "+id, func() bool { _, ok := s.egress(id); return ok })
 	sender := net.JoinHostPort(e.bridgeAddress(t, id).String(), strconv.Itoa(8000))
 	testkit.Eventually(t, "the container's sender listens on "+sender, func() bool {
 		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", sender)
@@ -131,13 +86,13 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	})
 	waitLog(t, e.server, id, "sent")
 	testkit.Eventually(t, "the counter of "+id+" holds what it sent past the private networks", func() bool {
-		c, _ := counted(id)
+		c, _ := s.egress(id)
 		if c.GetBytes() > publicEgressBytes {
 			t.Fatalf("the container's counter holds %d bytes; it sent %d past the private networks", c.GetBytes(), publicEgressBytes)
 		}
 		return c.GetBytes() == publicEgressBytes
 	})
-	if c, _ := counted(id); uuid.MustParse(c.GetCounterId()).Version() != 7 {
+	if c, _ := s.egress(id); uuid.MustParse(c.GetCounterId()).Version() != 7 {
 		t.Fatalf("the counter id %s is not time-ordered", c.GetCounterId())
 	}
 }
@@ -168,23 +123,75 @@ func TestAContainersMemorySampleHoldsWhatItHoldsAfterAFork(t *testing.T) {
 	s.send(t, start)
 	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	waitLog(t, e.server, id, "forked")
-	// The kernel's memory counters trail the fork by a few seconds.
-	const settled = 25
-	forkedAt := len(s.messages())
+	// The kernel's counters trail the fork. Once they have settled, the
+	// container's processes map less than it holds.
+	stat := filepath.Join(e.cgroupOf("lazycloud-"+id), "memory.stat")
+	testkit.Eventually(t, "the processes of "+id+" map less than it holds", func() bool {
+		mem := readKeyed(stat)
+		return mem["anon"] > 0 && mem["anon"]+mem["file_mapped"] < heldMemoryBytes
+	})
+	// The interpreter and, under a sandbox, the sandbox's own memory come
+	// on top of what the workload holds.
+	if got := nextMemorySample(t, s, id); got < heldMemoryBytes || got > heldMemoryBytes*3/2 {
+		t.Fatalf("a container holding %d bytes after a fork is sampled at %d", heldMemoryBytes, got)
+	}
+}
+
+// nextMemorySample is the memory of a sample the agent took of the container
+// wholly after the call.
+func nextMemorySample(t *testing.T, s *serverSession, id string) uint64 {
+	t.Helper()
+	from := len(s.messages())
 	var last *hostproto.ContainerSample
-	testkit.Eventually(t, "samples of "+id+" taken after it forked", func() bool {
+	testkit.Eventually(t, "two more samples of "+id, func() bool {
 		taken := 0
-		for _, m := range s.messages()[forkedAt:] {
+		for _, m := range s.messages()[from:] {
 			for _, sample := range m.GetMetrics().GetSamples() {
 				if sample.GetContainerId() == id {
 					taken, last = taken+1, sample
 				}
 			}
 		}
-		return taken >= settled
+		return taken >= 2
 	})
-	if last.GetMemoryRssBytes() < heldMemoryBytes {
-		t.Fatalf("a container holding %d bytes after a fork is sampled at %d", heldMemoryBytes, last.GetMemoryRssBytes())
+	return last.GetMemoryRssBytes()
+}
+
+const (
+	cachedFileBytes = 96 << 20
+	fileReader      = `
+import os, time
+block = os.urandom(1 << 20)
+with open("/var/tmp/written", "wb") as written:
+    for _ in range(96):
+        written.write(block)
+with open("/var/tmp/written", "rb") as written:
+    while written.read(1 << 20):
+        pass
+print("read", flush=True)
+time.sleep(600)
+`
+)
+
+func TestAContainersMemorySampleLeavesOutTheFilesItReadAndWrote(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.metricsInterval = 200 * time.Millisecond
+	e.startAgent()
+	s := e.session()
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", fileReader}})
+	id := start.GetStart().GetContainerId()
+	s.send(t, start)
+	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	waitLog(t, e.server, id, "read")
+	// The host keeps the file's data in memory it can drop, under a sandbox
+	// too, and charges the container for it.
+	mem := readKeyed(filepath.Join(e.cgroupOf("lazycloud-"+id), "memory.stat"))
+	if cached := mem["file"] - mem["shmem"]; cached < cachedFileBytes/2 {
+		t.Fatalf("the host caches %d bytes of the %d the container wrote and read; the check needs them cached", cached, cachedFileBytes)
+	}
+	if got := nextMemorySample(t, s, id); got > cachedFileBytes/2 {
+		t.Fatalf("a container that holds an interpreter and read a file of %d bytes is sampled at %d", cachedFileBytes, got)
 	}
 }
 

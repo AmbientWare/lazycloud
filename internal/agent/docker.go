@@ -121,6 +121,9 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		return err
 	}
 	labels[labelRuntime] = string(runtimeLabel)
+	if len(c.storage) > 0 {
+		labels[labelStorage] = strings.Join(c.storage.endpoints(), ",")
+	}
 	if len(gpus) > 0 {
 		labels[labelGPUs] = strings.Join(gpus, ",")
 	}
@@ -198,9 +201,14 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 			Labels:     labels,
 			WorkingDir: workingDir,
 			User:       user,
+			// The supervisor runs everything an image runs. Docker would
+			// run an image's health check beside it, from the moment the
+			// container starts.
+			Healthcheck: &containertypes.HealthConfig{Test: []string{"NONE"}},
 		},
 		HostConfig: &containertypes.HostConfig{
 			NetworkMode:    networkMode(c),
+			ExtraHosts:     extraHosts(c),
 			Runtime:        a.ociRuntimeOf(c),
 			Privileged:     privileged,
 			CapAdd:         capAdd,
@@ -340,6 +348,11 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			if err := c.podFromLabels(summary.Labels); err != nil {
 				c.log.Error("container has no readable pod configuration", "error", err)
 			}
+			if endpoints := summary.Labels[labelStorage]; endpoints != "" {
+				if c.storage, err = parseStorageForwards(strings.Split(endpoints, ",")); err != nil {
+					c.log.Error("the container reaches the platform's storage through no forward", "error", err)
+				}
+			}
 			l, err := c.listenLink(ctx)
 			if err != nil {
 				return nil, err
@@ -361,11 +374,9 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			c.watchUsage(ctx)
 			a.track(c)
 			attached.Add(1)
-			a.goOwned(func(ctx context.Context) {
+			a.goOwned(func(context.Context) {
 				defer attached.Done()
-				if err := a.pods.attach(ctx, c); err != nil {
-					c.log.Error("an adopted container reaches no pods", "error", err)
-				}
+				c.keepAdopted(c.work, func(ctx context.Context) error { return a.pods.attach(ctx, c) }) //nolint:contextcheck // attaching lasts as long as the container's work
 			})
 			a.goOwned(c.watch)
 			continue
@@ -388,13 +399,16 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 	a.goOwned(func(ctx context.Context) {
 		var held sync.WaitGroup
 		for _, c := range adopted {
-			held.Go(func() { c.holdAdopted(c.work) })
+			held.Go(func() { c.keepAdopted(c.work, c.reapplyFilter) })
 		}
 		held.Wait()
 		if ctx.Err() != nil {
 			return
 		}
 		close(a.pods.adoptedHeld)
+		// A stale table is all that keeps an adopted container from the
+		// host until this agent's own holds it, so it stays until each
+		// one is attached or has exited.
 		attached.Wait()
 		if a.pods.filter == nil || ctx.Err() != nil {
 			return
@@ -434,6 +448,14 @@ func awaitRelinked(ctx context.Context, adopted []*container) {
 	defer cancel()
 	for slices.ContainsFunc(adopted, (*container).relinking) && hostproto.Sleep(ctx, relinkPoll) {
 	}
+}
+
+// A container on its holder's network has the holder's hosts file.
+func extraHosts(c *container) []string {
+	if c.checkpointable {
+		return nil
+	}
+	return c.storage.hosts()
 }
 
 func networkMode(c *container) containertypes.NetworkMode {

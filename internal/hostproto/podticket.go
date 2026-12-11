@@ -29,6 +29,13 @@ func PodAddresses() netip.Prefix {
 	return netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 18, 0, 0}), 15)
 }
 
+// StorageForwardAddress is the address a container reaches the platform's
+// own object storage at, on every host. It is the last of PodAddresses,
+// which no pod is given: a workspace's pod indexes end one short of it.
+func StorageForwardAddress() netip.Addr {
+	return netip.AddrFrom4([4]byte{198, 19, 255, 255})
+}
+
 const (
 	// PodTicketSize is the size of every pod ticket.
 	PodTicketSize = podSigned + ed25519.SignatureSize

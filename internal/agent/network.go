@@ -197,10 +197,13 @@ func (c *container) resumeNetwork() {
 
 func (c *container) holdsRawSockets() bool { return c.docker }
 
-func (c *container) holdAdopted(ctx context.Context) {
+// keepAdopted holds a container the agent adopted to its network again, and
+// stops one it cannot hold: it would run on reaching what it must not. It
+// returns once the container is held or its work has ended.
+func (c *container) keepAdopted(ctx context.Context, hold func(context.Context) error) {
 	retry := hostproto.NewBackoff(callRetryFirst, callRetryLimit)
 	for attempt := 1; ; attempt++ {
-		err := c.reapplyFilter(ctx)
+		err := hold(ctx)
 		switch {
 		case err == nil, c.hasExited(), ctx.Err() != nil:
 			return
@@ -208,7 +211,7 @@ func (c *container) holdAdopted(ctx context.Context) {
 			c.failUnheld(ctx, err)
 			return
 		}
-		c.log.Warn("re-applying an adopted container's network filter failed; trying again", "error", err)
+		c.log.Warn("holding an adopted container to its network failed; trying again", "error", err)
 		if !hostproto.Sleep(ctx, retry.Next()) {
 			return
 		}
@@ -229,7 +232,7 @@ func (c *container) reapplyFilter(ctx context.Context) error {
 }
 
 func (c *container) failUnheld(ctx context.Context, err error) {
-	c.log.Error("an adopted container could not be isolated and held to its network filter; stopping it", "error", err)
+	c.log.Error("an adopted container could not be held to its network; stopping it", "error", err)
 	retry := time.NewTicker(stopUnheldEvery)
 	defer retry.Stop()
 	for {

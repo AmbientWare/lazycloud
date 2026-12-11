@@ -15,7 +15,9 @@ egress is metered: what workloads send their callers through LazyCloud, and
 what containers on LazyCloud's fleet send to the internet themselves. That
 includes responses from endpoints, ASGI apps and function URLs, what a pod or
 sandbox sends from its ports or over SSH, and a container's shell output and
-file reads. Traffic between your pods and a database's own replication are
+file reads. An artifact a container saves or a volume file it uploads goes to
+LazyCloud's own storage and isn't egress; what it sends to a bucket of your
+own is. Traffic between your pods and a database's own replication are
 free. A [disk](/concepts/disks#pricing) bills per
 GiB-month for what it stores, plus its declared size while a container holds
 it, and shows as one line. Direct downloads through signed object-storage

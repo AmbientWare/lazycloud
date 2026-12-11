@@ -60,10 +60,10 @@ func unitState(t *testing.T, unit string) map[string]string {
 
 func TestARemovedMachinesAgentServiceEndsCleanAndDisabled(t *testing.T) {
 	if os.Geteuid() != 0 {
-		t.Skip("installing a unit needs root")
+		t.Fatal("installing a unit needs root")
 	}
 	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {
-		t.Skip("systemd does not run here")
+		t.Fatal("systemd does not run here")
 	}
 	for name, c := range map[string]struct {
 		exit                 int

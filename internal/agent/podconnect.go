@@ -61,14 +61,17 @@ type podEndpoint struct {
 	admissions  chan struct{}
 	filter      *bridgeFilter
 	adoptedHeld chan struct{}
-	dialing     atomic.Bool
-	attaches    atomic.Int64
-	wake        chan struct{}
-	rounds      chan chan error
-	used        chan struct{}
-	sessions    chan struct{}
-	nonces      podNonces
-	admits      hostproto.Shares[uuid.UUID]
+	// removed: the server no longer knows the host, and no agent follows
+	// this one to keep its containers.
+	removed  atomic.Bool
+	dialing  atomic.Bool
+	attaches atomic.Int64
+	wake     chan struct{}
+	rounds   chan chan error
+	used     chan struct{}
+	sessions chan struct{}
+	nonces   podNonces
+	admits   hostproto.Shares[uuid.UUID]
 
 	mu        sync.Mutex
 	address   string
@@ -90,12 +93,15 @@ type podReach struct {
 
 type podNetwork struct {
 	address  netip.Addr
+	hardware hardwareAddress
 	hosts    string
+	storage  storageForwards
 	attached int64
 	renamed  chan struct{}
 	named    chan struct{}
 
 	open     int
+	forwards int
 	tokens   float64
 	refilled time.Time
 }
@@ -134,7 +140,7 @@ func newPodEndpoint(a *Agent, client hostproto.HostDataClient) (*podEndpoint, er
 }
 
 func (p *podEndpoint) open(ctx context.Context, builds []containerBridge, route string, fleet bool) error {
-	workloads, err := p.a.bridge(ctx, dockerBridge)
+	workloads, err := bridgeOf(ctx, p.a.docker, dockerBridge)
 	if err != nil {
 		return err
 	}
@@ -159,7 +165,7 @@ func (p *podEndpoint) open(ctx context.Context, builds []containerBridge, route 
 				return
 			}
 			if err := p.dial(ctx, conn); err != nil {
-				p.a.log.Debug("a pod connection was not opened", "error", err)
+				p.a.log.Debug("a container's connection was not opened", "error", err)
 			}
 		})
 	})
@@ -181,8 +187,8 @@ type containerBridge struct {
 	gateway netip.Addr
 }
 
-func (a *Agent) bridge(ctx context.Context, name string) (containerBridge, error) {
-	inspect, err := a.docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
+func bridgeOf(ctx context.Context, docker *client.Client, name string) (containerBridge, error) {
+	inspect, err := docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
 	if err != nil {
 		return containerBridge{}, fmt.Errorf("inspect the %s network: %w", name, err)
 	}
@@ -238,7 +244,7 @@ func (p *podEndpoint) attach(ctx context.Context, c *container) error {
 		return errors.New("the container is not on the container bridge")
 	}
 	network := &podNetwork{
-		address: endpoint.address, hosts: endpoint.hosts, attached: p.attaches.Add(1),
+		address: endpoint.address, hardware: hardwareAddress(endpoint.hardware), hosts: endpoint.hosts, storage: c.storage, attached: p.attaches.Add(1),
 		renamed: make(chan struct{}, 1), named: make(chan struct{}),
 		tokens: podDialBurst, refilled: time.Now(),
 	}
@@ -298,9 +304,6 @@ func (p *podEndpoint) update(networks *hostproto.InternalNetworks) {
 	p.reaches++
 	p.ticketKey = networks.GetTicketKey()
 	p.mu.Unlock()
-	if p.filter != nil {
-		p.filter.nameStorage(networks.GetStorageHosts())
-	}
 	signal(p.wake)
 }
 
@@ -340,18 +343,54 @@ func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwor
 
 func (p *podEndpoint) reconcile(ctx context.Context) {
 	named := 0
+	// The tables are a projection of what the agent holds: one that is
+	// behind, or was removed under the agent, is brought back without
+	// waiting for a container to change.
+	watch := time.NewTicker(bridgeTableWatch)
+	defer watch.Stop()
+	behind := false
+	// A failure that lasts is tried again at every watch and logged once.
+	failures := map[string]string{}
+	failed := func(what string, err error) bool {
+		text := ""
+		if err != nil {
+			text = err.Error()
+		}
+		if text != "" && text != failures[what] {
+			p.a.log.Error(what, "error", err)
+		}
+		failures[what] = text
+		return err != nil
+	}
 	for {
 		var redirected chan error
+		watched := false
 		select {
 		case <-ctx.Done():
 			if p.filter != nil {
-				if err := p.filter.redirectNothing(); err != nil {
-					p.a.log.Error("emptying the bridge table failed", "error", err)
+				leave := p.filter.redirectNothing
+				if p.removed.Load() {
+					leave = p.filter.remove
+				}
+				if err := leave(); err != nil {
+					p.a.log.Error("leaving the bridge table failed", "error", err)
 				}
 			}
 			return
 		case <-p.wake:
 		case redirected = <-p.rounds:
+		case <-watch.C:
+			watched = true
+		}
+		if p.filter != nil {
+			restored, err := p.filter.restore()
+			if !failed("the bridge table is gone and was not installed again", err) && restored {
+				p.a.log.Warn("the bridge table was removed under the agent and is installed again")
+			}
+			behind = behind || restored
+		}
+		if watched && !behind {
+			continue
 		}
 		p.mu.Lock()
 		reached, reaches := p.reached, p.reaches
@@ -368,9 +407,13 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 			}
 			sources[network.address], latest[network.address] = c, network
 		}
-		pods, containers := map[podPair]struct{}{}, map[netip.Addr]struct{}{}
+		pods, containers, hardware := map[podPair]struct{}{}, map[netip.Addr]struct{}{}, map[hardwareAddress]struct{}{}
+		storage := map[storageForward]struct{}{}
 		for address, c := range sources {
-			containers[address] = struct{}{}
+			containers[address], hardware[latest[address].hardware] = struct{}{}, struct{}{}
+			for destination := range latest[address].storage {
+				storage[storageForward{container: address, destination: destination}] = struct{}{}
+			}
 			if reach := reached[c.id]; reach != nil {
 				for pod := range reach.addresses {
 					pods[podPair{container: address, pod: pod}] = struct{}{}
@@ -379,12 +422,9 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		}
 		var err error
 		if p.filter != nil {
-			if err = p.filter.redirect(pods, containers); err != nil {
-				p.a.log.Error("updating the bridge table failed", "error", err)
-			}
-			if err := p.filter.count(sources); err != nil {
-				p.a.log.Error("updating the egress counters failed", "error", err)
-			}
+			err = p.filter.redirect(pods, storage, containers, hardware)
+			behind = failed("updating the bridge table failed", err)
+			behind = failed("updating the egress counters failed", p.filter.count(sources)) || behind
 		}
 		p.mu.Lock()
 		p.sources = sources
@@ -435,7 +475,15 @@ func (p *podEndpoint) dial(ctx context.Context, conn *net.TCPConn) error {
 	if !ok {
 		return errors.New("the connection has no TCP source")
 	}
-	container, done, err := p.dialer(remote.AddrPort().Addr().Unmap(), pod.Addr())
+	source := remote.AddrPort().Addr().Unmap()
+	if names, done, storage, err := p.forwarder(source, pod); storage {
+		if err != nil {
+			return err
+		}
+		defer done()
+		return forwardStorage(ctx, p.a.cfg.storageResolver, conn, pod, names)
+	}
+	container, done, err := p.dialer(source, pod.Addr())
 	if err != nil {
 		return err
 	}

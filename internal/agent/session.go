@@ -32,8 +32,7 @@ func (a *Agent) sessions(ctx context.Context) error {
 	return a.reconnect(ctx, "session", a.reconnectNow, func(ctx context.Context) error {
 		err := a.runSession(ctx)
 		if status.Code(err) == codes.Unauthenticated && ctx.Err() == nil {
-			a.log.Error("host credential revoked; the machine was removed or its token replaced", "error", err)
-			return errors.Join(ErrCredentialRevoked, forgetIdentity(a.cfg.StateDir))
+			return errors.Join(fmt.Errorf("%w: %w", ErrCredentialRevoked, err), forgetIdentity(a.cfg.StateDir))
 		}
 		return err
 	})

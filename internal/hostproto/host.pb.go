@@ -2064,9 +2064,11 @@ func (x *ContainerMetrics) GetEgress() []*EgressCounter {
 }
 
 // EgressCounter is the running total of bytes a container sent to
-// addresses outside the fleet's private networks and the platform's own
-// storage, as one counter counted them. The host starts a new counter, with a later UUIDv7 id, whenever a
-// count starts again from zero, such as after the agent restarts.
+// addresses outside the fleet's private networks, as one counter counted
+// them. What its host carries to the platform's own storage for it, at
+// StartContainer.storage_endpoints, is not among them. The host starts a
+// new counter, with a later UUIDv7 id, whenever a count starts again from
+// zero, such as after the agent restarts.
 type EgressCounter struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
@@ -2830,11 +2832,7 @@ type InternalNetworks struct {
 	Networks []*InternalNetwork     `protobuf:"bytes,1,rep,name=networks,proto3" json:"networks,omitempty"`
 	// The Ed25519 public key that verifies the tickets of pod connections
 	// other hosts' agents open to this one.
-	TicketKey []byte `protobuf:"bytes,2,opt,name=ticket_key,json=ticketKey,proto3" json:"ticket_key,omitempty"`
-	// The host names the platform's own object storage answers at, where
-	// containers send artifacts. The host leaves what a container sends there
-	// out of EgressCounter.
-	StorageHosts  []string `protobuf:"bytes,3,rep,name=storage_hosts,json=storageHosts,proto3" json:"storage_hosts,omitempty"`
+	TicketKey     []byte `protobuf:"bytes,2,opt,name=ticket_key,json=ticketKey,proto3" json:"ticket_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2879,13 +2877,6 @@ func (x *InternalNetworks) GetNetworks() []*InternalNetwork {
 func (x *InternalNetworks) GetTicketKey() []byte {
 	if x != nil {
 		return x.TicketKey
-	}
-	return nil
-}
-
-func (x *InternalNetworks) GetStorageHosts() []string {
-	if x != nil {
-		return x.StorageHosts
 	}
 	return nil
 }
@@ -3651,6 +3642,13 @@ type StartContainer struct {
 	// Peer addresses of the region's hosts that hold the workspace's grant,
 	// whose volume caches a frame is asked of before the store.
 	VolumePeers []string `protobuf:"bytes,124,rep,name=volume_peers,json=volumePeers,proto3" json:"volume_peers,omitempty"`
+	// Where the platform's own object storage answers the container, each a
+	// host:port: the platform's bucket, which holds artifacts, and the
+	// workspace's, which holds volume files. The host forwards the
+	// container's connections there itself and counts none of them in
+	// EgressCounter. A host name is reached over TLS that names it; an
+	// address is reached as it is.
+	StorageEndpoints []string `protobuf:"bytes,125,rep,name=storage_endpoints,json=storageEndpoints,proto3" json:"storage_endpoints,omitempty"`
 	// The W3C traceparent of the server's span that sent the start, when it
 	// was sampled. The host's spans of the start are its children.
 	Traceparent   string `protobuf:"bytes,130,opt,name=traceparent,proto3" json:"traceparent,omitempty"`
@@ -3859,6 +3857,13 @@ func (x *StartContainer) GetVolumeTrace() *VolumeTrace {
 func (x *StartContainer) GetVolumePeers() []string {
 	if x != nil {
 		return x.VolumePeers
+	}
+	return nil
+}
+
+func (x *StartContainer) GetStorageEndpoints() []string {
+	if x != nil {
+		return x.StorageEndpoints
 	}
 	return nil
 }
@@ -9129,12 +9134,11 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\rUpdateNetwork\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x128\n" +
 	"\x06policy\x18\x02 \x01(\v2 .lazycloud.host.v1.NetworkPolicyR\x06policy\x12\x18\n" +
-	"\aversion\x18Z \x01(\x05R\aversion\"\x96\x01\n" +
+	"\aversion\x18Z \x01(\x05R\aversion\"q\n" +
 	"\x10InternalNetworks\x12>\n" +
 	"\bnetworks\x18\x01 \x03(\v2\".lazycloud.host.v1.InternalNetworkR\bnetworks\x12\x1d\n" +
 	"\n" +
-	"ticket_key\x18\x02 \x01(\fR\tticketKey\x12#\n" +
-	"\rstorage_hosts\x18\x03 \x03(\tR\fstorageHosts\"j\n" +
+	"ticket_key\x18\x02 \x01(\fR\tticketKey\"j\n" +
 	"\x0fInternalNetwork\x12#\n" +
 	"\rcontainer_ids\x18\x01 \x03(\tR\fcontainerIds\x122\n" +
 	"\x04pods\x18\x02 \x03(\v2\x1e.lazycloud.host.v1.InternalPodR\x04pods\";\n" +
@@ -9197,7 +9201,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\ragent_version\x18\x04 \x01(\tR\fagentVersion\x12\x12\n" +
 	"\x04gpus\x18\x05 \x01(\x05R\x04gpus\x12\x18\n" +
 	"\arefused\x18\x06 \x01(\tR\arefused\x12\x1a\n" +
-	"\bupdating\x18\a \x01(\bR\bupdating\"\xbc\v\n" +
+	"\bupdating\x18\a \x01(\bR\bupdating\"\xe9\v\n" +
 	"\x0eStartContainer\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x14\n" +
 	"\x05image\x18\x02 \x01(\tR\x05image\x12%\n" +
@@ -9225,7 +9229,8 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\bprefetch\x18x \x01(\v2\x1d.lazycloud.host.v1.ImageTraceR\bprefetch\x12!\n" +
 	"\frecord_trace\x18y \x01(\bR\vrecordTrace\x12A\n" +
 	"\fvolume_trace\x18z \x01(\v2\x1e.lazycloud.host.v1.VolumeTraceR\vvolumeTrace\x12!\n" +
-	"\fvolume_peers\x18| \x03(\tR\vvolumePeers\x12!\n" +
+	"\fvolume_peers\x18| \x03(\tR\vvolumePeers\x12+\n" +
+	"\x11storage_endpoints\x18} \x03(\tR\x10storageEndpoints\x12!\n" +
 	"\vtraceparent\x18\x82\x01 \x01(\tR\vtraceparent\x1a>\n" +
 	"\x10EnvironmentEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
