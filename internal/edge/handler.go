@@ -102,6 +102,10 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var unread *bodyError
 	var host *hostError
 	switch {
+	case errors.As(context.Cause(r.Context()), &refused):
+		// The request was ended because the access that admitted it ended:
+		// it is answered as a new request would be.
+		apitypes.WriteJSON(w, refused.Code.HTTPStatus(), refused)
 	case errors.As(err, &unread):
 		// Before the client's leaving is looked at: a client that ended its
 		// body early may still read the answer.

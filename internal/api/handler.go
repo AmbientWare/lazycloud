@@ -450,7 +450,7 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, observability.ErrTooManyStreams):
 		apitypes.WriteError(w, http.StatusTooManyRequests, apitypes.Unavailable, err.Error())
 	case errors.As(err, &owner):
-		apitypes.WriteJSON(w, errorStatus(owner.Code), owner)
+		apitypes.WriteJSON(w, owner.Code.HTTPStatus(), owner)
 	case errors.Is(err, identity.ErrExists):
 		apitypes.WriteError(w, http.StatusConflict, apitypes.Conflict, "a workspace with that name already exists")
 	case errors.Is(err, errInvalidRequest), errors.Is(err, execution.ErrInvalidFilter), errors.Is(err, execution.ErrInvalidSubmit),
@@ -480,31 +480,6 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, "internal error")
 	}
-}
-
-func errorStatus(code apitypes.ErrorCode) int {
-	switch code {
-	case apitypes.InvalidRequest, apitypes.Unsupported:
-		return http.StatusBadRequest
-	case apitypes.Unauthenticated:
-		return http.StatusUnauthorized
-	case apitypes.PaymentRequired:
-		return http.StatusPaymentRequired
-	case apitypes.Forbidden:
-		return http.StatusForbidden
-	case apitypes.NotFound:
-		return http.StatusNotFound
-	case apitypes.Conflict, apitypes.LimitReached, apitypes.TaskNotFinished:
-		return http.StatusConflict
-	case apitypes.PayloadTooLarge:
-		return http.StatusRequestEntityTooLarge
-	case apitypes.RateLimited, apitypes.TooManyPendingTasks:
-		return http.StatusTooManyRequests
-	case apitypes.Unavailable:
-		return http.StatusServiceUnavailable
-	case apitypes.Internal:
-	}
-	return http.StatusInternalServerError
 }
 
 type refusalUrgency int
