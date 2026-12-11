@@ -453,6 +453,58 @@ func TestARequestIsRefusedBeforeABodyItsCallerMayNotSend(t *testing.T) {
 	}
 }
 
+// A token restricted to one workspace carries no authority over its account:
+// every operation that acts for the account refuses it before any of its body
+// is read, an administrator's included.
+func TestATokenRestrictedToOneWorkspaceIsRefusedEveryAccountOperationBeforeItsBody(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.token("admin@example.com", true)
+	restricted, err := e.identity.CreateToken(t.Context(), "admin@example.com", "acme", "ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	someone, code := uuid.NewString(), "ABCD-EFGH"
+	for _, op := range []string{
+		"GET /v1/me/sign-in-providers",
+		"GET /v1/tokens", "POST /v1/tokens", "DELETE /v1/tokens/" + someone,
+		"GET /v1/device-codes/" + code, "POST /v1/device-codes/" + code + "/approve", "POST /v1/device-codes/" + code + "/deny",
+		"POST /v1/workspaces", "DELETE /v1/workspaces/acme",
+		"POST /v1/invitations/" + someone + "/accept",
+		"PATCH /v1/users/" + someone,
+		"GET /v1/feedback", "POST /v1/feedback", "DELETE /v1/feedback/" + someone,
+		"GET /v1/domains", "POST /v1/domains", "GET /v1/domains/api.example.com", "DELETE /v1/domains/api.example.com",
+		"GET /v1/billing", "PUT /v1/billing/preferences", "POST /v1/billing/automatic-reload/resume", "PUT /v1/billing/plan",
+		"POST /v1/billing/payment-method-sessions", "POST /v1/billing/portal-sessions", "POST /v1/billing/credit-purchases",
+		"GET /v1/billing/costs", "GET /v1/billing/cost-series", "GET /v1/billing/accounts", "PUT /v1/billing/accounts/" + someone + "/complimentary",
+		"GET /v1/compute/instances",
+		"GET /v1/aws-connection", "POST /v1/aws-connection", "DELETE /v1/aws-connection", "POST /v1/aws-connection/validate",
+		"POST /v1/aws-connection/reconnect", "DELETE /v1/aws-connection/reconnect", "POST /v1/aws-connection/retry", "POST /v1/aws-connection/forget",
+		"GET /v1/fleet", "GET /v1/fleet/nodes", "GET /v1/fleet/spend",
+		"GET /v1/admin-alerts", "PUT /v1/admin-alerts", "GET /v1/admin-metrics",
+		"GET /v1/machines", "POST /v1/machines/join-command", "PATCH /v1/machines/gpu-1", "DELETE /v1/machines/gpu-1",
+	} {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+			conn := e.dial(t)
+			if _, err := fmt.Fprintf(conn, "%s HTTP/1.1\r\nHost: api.test\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n{",
+				op, restricted, 4<<20); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatalf("no answer before the rest of the body: %v", err)
+			}
+			var answer apitypes.Error
+			err = json.NewDecoder(resp.Body).Decode(&answer)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusForbidden || answer.Code != apitypes.Forbidden {
+				t.Fatalf("answered %d %+v (%v) before the rest of the body; want 403 forbidden", resp.StatusCode, answer, err)
+			}
+		})
+	}
+}
+
 // A body its caller breaks is a bad request, not a lost sign-in.
 func TestABodyItsCallerBreaksIsABadRequest(t *testing.T) {
 	t.Parallel()

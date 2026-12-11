@@ -29,7 +29,7 @@ type PlaceWorkspace func(ctx context.Context, tx pgx.Tx) (uuid.UUID, error)
 // is nil. Any account may, with an account credential, up to the number of
 // workspaces its plan allows.
 func (i *Identity) CreateOwnedWorkspace(ctx context.Context, p Principal, name string, place PlaceWorkspace) (Workspace, error) {
-	if err := p.RequireAccount("create workspaces"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return Workspace{}, err
 	}
 	var ws Workspace
@@ -89,7 +89,7 @@ func (i *Identity) RenameWorkspace(ctx context.Context, p Principal, name, newNa
 // deletes it, with an account credential, and whoever asks, its owner keeps
 // one active workspace.
 func (i *Identity) DeleteWorkspace(ctx context.Context, p Principal, name string) (Workspace, error) {
-	if err := p.RequireAccount("delete workspaces"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return Workspace{}, err
 	}
 	ws, err := i.reachWorkspace(ctx, p, name)

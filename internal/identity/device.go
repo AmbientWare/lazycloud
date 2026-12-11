@@ -132,7 +132,7 @@ type DeviceCode struct {
 // DeviceLogin reads the login a user code names for the person deciding
 // it, which takes an account credential as deciding does.
 func (i *Identity) DeviceLogin(ctx context.Context, p Principal, userCode string) (DeviceCode, error) {
-	if err := p.RequireAccount("read a device sign-in"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return DeviceCode{}, err
 	}
 	return i.deviceLogin(ctx, userCode)
@@ -168,7 +168,7 @@ func deviceCodeOut(row DeviceCodeByUserCodeRow) DeviceCode {
 // account. A token restricted to one workspace cannot approve, because the
 // device token reaches every workspace of the account.
 func (i *Identity) ApproveDeviceLogin(ctx context.Context, p Principal, userCode string) (DeviceCode, error) {
-	if err := p.RequireAccount("approve a device sign-in"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return DeviceCode{}, err
 	}
 	user := uuid.UUID(p.User)
@@ -179,7 +179,7 @@ func (i *Identity) ApproveDeviceLogin(ctx context.Context, p Principal, userCode
 // account credential, so a workspace-restricted token cannot decide the
 // sign-in of the account.
 func (i *Identity) DenyDeviceLogin(ctx context.Context, p Principal, userCode string) (DeviceCode, error) {
-	if err := p.RequireAccount("deny a device sign-in"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return DeviceCode{}, err
 	}
 	return i.decideDeviceLogin(ctx, userCode, DeviceDenied, nil)

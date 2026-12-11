@@ -184,7 +184,7 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 			s.writeError(w, r, identity.ErrUnauthenticated)
 			return
 		}
-		ctx, err := s.authorizeWorkspace(r.Context(), route.Operation.OperationID, params)
+		ctx, err := s.authorize(r.Context(), route.Operation, params)
 		if err != nil {
 			s.writeError(w, r, err)
 			return

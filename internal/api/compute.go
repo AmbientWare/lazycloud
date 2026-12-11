@@ -112,7 +112,7 @@ func (s *server) ListWorkspaceMachines(ctx context.Context, req ListWorkspaceMac
 }
 
 func (s *server) ListMachines(ctx context.Context, req ListMachinesRequestObject) (ListMachinesResponseObject, error) {
-	p, err := s.account(ctx, "list machines")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +150,7 @@ func (s *server) ownedWorkspaces(ctx context.Context, p identity.Principal, name
 }
 
 func (s *server) CreateMachineJoinCommand(ctx context.Context, req CreateMachineJoinCommandRequestObject) (CreateMachineJoinCommandResponseObject, error) {
-	p, err := s.account(ctx, "join machines")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +173,7 @@ func (s *server) CreateMachineJoinCommand(ctx context.Context, req CreateMachine
 }
 
 func (s *server) UpdateMachine(ctx context.Context, req UpdateMachineRequestObject) (UpdateMachineResponseObject, error) {
-	p, err := s.account(ctx, "update machines")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +189,7 @@ func (s *server) UpdateMachine(ctx context.Context, req UpdateMachineRequestObje
 }
 
 func (s *server) RemoveMachine(ctx context.Context, req RemoveMachineRequestObject) (RemoveMachineResponseObject, error) {
-	p, err := s.account(ctx, "remove machines")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +200,7 @@ func (s *server) RemoveMachine(ctx context.Context, req RemoveMachineRequestObje
 }
 
 func (s *server) ListComputeInstances(ctx context.Context, req ListComputeInstancesRequestObject) (ListComputeInstancesResponseObject, error) {
-	p, err := s.account(ctx, "list compute instances")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +307,7 @@ func (s *server) authorizationResponse(conn compute.Connection) apitypes.AwsConn
 }
 
 func (s *server) GetAwsConnection(ctx context.Context, _ GetAwsConnectionRequestObject) (GetAwsConnectionResponseObject, error) {
-	p, err := s.account(ctx, "read the AWS connection")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +336,7 @@ func (s *server) GetAwsConnection(ctx context.Context, _ GetAwsConnectionRequest
 }
 
 func (s *server) ConnectAws(ctx context.Context, req ConnectAwsRequestObject) (ConnectAwsResponseObject, error) {
-	p, err := s.account(ctx, "connect an AWS account")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +355,7 @@ func (s *server) ConnectAws(ctx context.Context, req ConnectAwsRequestObject) (C
 }
 
 func (s *server) DisconnectAws(ctx context.Context, _ DisconnectAwsRequestObject) (DisconnectAwsResponseObject, error) {
-	p, err := s.account(ctx, "disconnect the AWS account")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -372,7 +372,7 @@ func (s *server) DisconnectAws(ctx context.Context, _ DisconnectAwsRequestObject
 }
 
 func (s *server) ValidateAwsConnection(ctx context.Context, _ ValidateAwsConnectionRequestObject) (ValidateAwsConnectionResponseObject, error) {
-	p, err := s.account(ctx, "validate the AWS connection")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +384,7 @@ func (s *server) ValidateAwsConnection(ctx context.Context, _ ValidateAwsConnect
 }
 
 func (s *server) ReconnectAws(ctx context.Context, req ReconnectAwsRequestObject) (ReconnectAwsResponseObject, error) {
-	p, err := s.account(ctx, "reconnect the AWS account")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +400,7 @@ func (s *server) ReconnectAws(ctx context.Context, req ReconnectAwsRequestObject
 }
 
 func (s *server) CancelAwsReconnect(ctx context.Context, _ CancelAwsReconnectRequestObject) (CancelAwsReconnectResponseObject, error) {
-	p, err := s.account(ctx, "reconnect the AWS account")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +412,7 @@ func (s *server) CancelAwsReconnect(ctx context.Context, _ CancelAwsReconnectReq
 }
 
 func (s *server) RetryAwsConnection(ctx context.Context, _ RetryAwsConnectionRequestObject) (RetryAwsConnectionResponseObject, error) {
-	p, err := s.account(ctx, "retry the AWS connection")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +424,7 @@ func (s *server) RetryAwsConnection(ctx context.Context, _ RetryAwsConnectionReq
 }
 
 func (s *server) ForgetAwsConnection(ctx context.Context, _ ForgetAwsConnectionRequestObject) (ForgetAwsConnectionResponseObject, error) {
-	p, err := s.account(ctx, "forget the AWS connection")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
