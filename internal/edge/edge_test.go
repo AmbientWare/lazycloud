@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,11 +16,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/callbacks"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -425,17 +428,16 @@ func TestRetentionPassDeletesEveryExpiredBatch(t *testing.T) {
 	e := newTestEdge(t, pool)
 	ctx := t.Context()
 	ws, wl, rel, c, _ := releaseFixture(t, pool)
-	old := time.Now().Add(-requestRetention - time.Hour)
 	rows := pruneBatch*2 + 5
 	if _, err := pool.Exec(ctx, `
-insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
-select gen_random_uuid(), $1, $2, $3, 'GET', '/', 200, $4, 1, 0, 0 from generate_series(1, $5)`, ws, wl, rel, old, rows); err != nil {
+insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes, expires_at)
+select gen_random_uuid(), $1, $2, $3, 'GET', '/', 200, now(), 1, 0, 0, now() from generate_series(1, $4)`, ws, wl, rel, rows); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
-insert into container_logs (container_id, stream, data, logged_at)
-select $1::uuid, 'stdout', 'old', $2::timestamptz from generate_series(1, $3::int)
-union all select $1::uuid, 'stdout', 'new', now()`, c, old, rows); err != nil {
+insert into container_logs (container_id, stream, data, logged_at, expires_at)
+select $1::uuid, 'stdout', 'old', now(), now() from generate_series(1, $2::int)
+union all select $1::uuid, 'stdout', 'new', now(), now() + interval '1 hour'`, c, rows); err != nil {
 		t.Fatal(err)
 	}
 	e.prune(ctx)
@@ -444,7 +446,62 @@ union all select $1::uuid, 'stdout', 'new', now()`, c, old, rows); err != nil {
 		t.Fatal(err)
 	}
 	if requests != 0 || logs != 1 {
-		t.Fatalf("after one pass %d records and %d log lines remain; want 0 and the 1 recent line", requests, logs)
+		t.Fatalf("after one pass %d records and %d log lines remain; want 0 and the 1 line still kept", requests, logs)
+	}
+}
+
+func TestRequestRecordsAreKeptForThePlansRetention(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := newTestEdge(t, pool)
+	ws, wl, rel, _, app := releaseFixture(t, pool)
+	dbtest.OwnWorkspaces(t, pool)
+	record := func() (id uuid.UUID, kept time.Duration) {
+		t.Helper()
+		kept, err := billing.Retention(t.Context(), pool, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := requestRecord{id: uuid.New(), workspace: ws, app: app, workload: wl, release: rel, method: "GET", path: "/", status: 200, started: time.Now()}
+		if err := e.insertRequests(t.Context(), []requestRecord{rec}, nil); err != nil {
+			t.Fatal(err)
+		}
+		return rec.id, kept
+	}
+	longer, long := record()
+	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = null")
+	shorter, short := record()
+	if short >= long {
+		t.Fatalf("the account's own plan keeps %s and a complimentary one %s; want the complimentary one longer", short, long)
+	}
+	remaining := func() []uuid.UUID {
+		t.Helper()
+		rows, err := pool.Query(t.Context(), "select id from http_requests order by expires_at")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	elapse := func(d time.Duration) {
+		t.Helper()
+		dbtest.Exec(t, pool, "update http_requests set expires_at = expires_at - make_interval(secs => $1)", d.Seconds())
+		e.prune(t.Context())
+	}
+	elapse(short - time.Minute)
+	if got := remaining(); !slices.Equal(got, []uuid.UUID{shorter, longer}) {
+		t.Fatalf("within the shorter retention %v remain; want both records", got)
+	}
+	elapse(2 * time.Minute)
+	if got := remaining(); !slices.Equal(got, []uuid.UUID{longer}) {
+		t.Fatalf("past the shorter retention %v remain; want only the record written under the longer one", got)
+	}
+	elapse(long - short)
+	if got := remaining(); len(got) != 0 {
+		t.Fatalf("past the longer retention %v remain; want none", got)
 	}
 }
 

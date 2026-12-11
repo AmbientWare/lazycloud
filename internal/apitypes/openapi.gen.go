@@ -5024,16 +5024,16 @@ type LifecycleStageKind string
 // LiveAppState defines model for LiveAppState.
 type LiveAppState string
 
-// LogEntry defines model for LogEntry.
+// LogEntry A line of a task carries task_id and attempt. A line a container wrote outside a task, as an HTTP workload's and a pod's are, carries neither.
 type LogEntry struct {
-	Attempt int `json:"attempt"`
+	Attempt *int `json:"attempt,omitempty"`
 
 	// Data One line of output without its trailing newline.
-	Data   string             `json:"data"`
-	Id     int64              `json:"id"`
-	Stream LogEntryStream     `json:"stream"`
-	TaskId openapi_types.UUID `json:"task_id"`
-	Time   time.Time          `json:"time"`
+	Data   string              `json:"data"`
+	Id     int64               `json:"id"`
+	Stream LogEntryStream      `json:"stream"`
+	TaskId *openapi_types.UUID `json:"task_id,omitempty"`
+	Time   time.Time           `json:"time"`
 }
 
 // LogEntryStream defines model for LogEntry.Stream.
@@ -6120,6 +6120,7 @@ type TaskPendingReason string
 
 // TaskRunEvent One line of a runTask stream. The first carries the admitted task, the middle ones log entries, and the last the task when it finishes or the wait passes, with `result` if it succeeded.
 type TaskRunEvent struct {
+	// Log A line of a task carries task_id and attempt. A line a container wrote outside a task, as an HTTP workload's and a pod's are, carries neither.
 	Log *LogEntry `json:"log,omitempty"`
 
 	// Result A task argument or return value. `json` carries `value`; `cloudpickle` carries base64 `data`. Arguments encode `{"args": [...], "kwargs": {...}}`.

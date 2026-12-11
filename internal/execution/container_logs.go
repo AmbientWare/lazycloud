@@ -36,7 +36,8 @@ type ContainerLogLine struct {
 }
 
 // AppendContainerLogs stores output a container wrote outside attempts, in
-// order. Lines of a container not assigned to host are dropped.
+// order. Lines of a container not assigned to host are dropped. Followers of
+// the release, of the workload and of the container wake on commit.
 func (e *Execution) AppendContainerLogs(ctx context.Context, host compute.HostID, container ContainerID, lines []ContainerLogLine) error {
 	if len(lines) == 0 {
 		return nil
@@ -59,26 +60,29 @@ func (e *Execution) AppendContainerLogs(ctx context.Context, host compute.HostID
 		}
 	}
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
-		releases, err := e.queries.WithTx(tx).InsertContainerLogs(ctx, params)
+		retention, err := logRetention(ctx, tx, container)
+		if err != nil {
+			return err
+		}
+		params.RetentionSeconds = retention.Seconds()
+		written, err := e.queries.WithTx(tx).InsertContainerLogs(ctx, params)
 		if err != nil {
 			return fmt.Errorf("insert container logs: %w", err)
 		}
-		return database.NotifyAll(ctx, tx, ChannelContainerLog, uuidStrings(releases))
+		for _, w := range written {
+			if err := database.Notify(ctx, tx, ChannelContainerLog, w.ReleaseID.String()); err != nil {
+				return err
+			}
+			if err := database.NotifyAll(ctx, tx, database.ChannelLogs, []string{container.String(), w.WorkloadID.String()}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("append container logs: %w", err)
 	}
 	return nil
-}
-
-// PruneContainerLogs deletes up to limit lines written before before, the
-// oldest first, and returns how many it deleted.
-func (e *Execution) PruneContainerLogs(ctx context.Context, before time.Time, limit int) (int, error) {
-	n, err := e.queries.PruneContainerLogs(ctx, PruneContainerLogsParams{Before: before, MaxRows: arith.ClampInt32(limit)})
-	if err != nil {
-		return 0, fmt.Errorf("prune container logs: %w", err)
-	}
-	return int(n), nil
 }
 
 // RequestLogs returns what was written while serving an HTTP request of the

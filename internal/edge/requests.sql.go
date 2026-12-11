@@ -123,13 +123,14 @@ func (q *Queries) InsertRequestCallbacks(ctx context.Context, arg InsertRequestC
 
 const insertRequests = `-- name: InsertRequests :exec
 insert into http_requests (id, workspace_id, workload_id, release_id, container_id, method, path, status,
-                           started_at, duration_ms, request_bytes, response_bytes)
+                           started_at, duration_ms, request_bytes, response_bytes, expires_at)
 select ($1::uuid[])[i], ($2::uuid[])[i], ($3::uuid[])[i], r.id,
        nullif(($4::uuid[])[i], '00000000-0000-0000-0000-000000000000'::uuid),
        ($5::text[])[i], ($6::text[])[i], ($7::int[])[i], ($8::timestamptz[])[i],
-       ($9::bigint[])[i], ($10::bigint[])[i], ($11::bigint[])[i]
+       ($9::bigint[])[i], ($10::bigint[])[i], ($11::bigint[])[i],
+       ($12::timestamptz[])[i]
 from generate_subscripts($1::uuid[], 1) as i
-join releases r on r.id = ($12::uuid[])[i]
+join releases r on r.id = ($13::uuid[])[i]
 on conflict (id) do nothing
 `
 
@@ -145,6 +146,7 @@ type InsertRequestsParams struct {
 	Durations     []int64
 	RequestBytes  []int64
 	ResponseBytes []int64
+	ExpiresAts    []time.Time
 	ReleaseIds    []uuid.UUID
 }
 
@@ -163,6 +165,7 @@ func (q *Queries) InsertRequests(ctx context.Context, arg InsertRequestsParams) 
 		arg.Durations,
 		arg.RequestBytes,
 		arg.ResponseBytes,
+		arg.ExpiresAts,
 		arg.ReleaseIds,
 	)
 	return err
@@ -250,21 +253,17 @@ func (q *Queries) ListRequests(ctx context.Context, arg ListRequestsParams) ([]L
 
 const pruneRequests = `-- name: PruneRequests :execrows
 delete from http_requests where id in (
-    select old.id from http_requests old where old.started_at < $1
-    order by old.started_at
-    limit $2
+    select old.id from http_requests old where old.expires_at <= now()
+    order by old.expires_at
+    limit $1
     for update skip locked
 )
 `
 
-type PruneRequestsParams struct {
-	Before  time.Time
-	MaxRows int32
-}
-
-// The oldest requests past the retention, a bounded batch at a time.
-func (q *Queries) PruneRequests(ctx context.Context, arg PruneRequestsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneRequests, arg.Before, arg.MaxRows)
+// The requests whose retention has ended, the earliest first, a bounded
+// batch at a time.
+func (q *Queries) PruneRequests(ctx context.Context, maxRows int32) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneRequests, maxRows)
 	if err != nil {
 		return 0, err
 	}

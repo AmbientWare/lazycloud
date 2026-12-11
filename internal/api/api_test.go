@@ -506,7 +506,7 @@ func TestSubmitWaitFollowLogsAndResult(t *testing.T) {
 		}
 		lines = append(lines, entry)
 	}
-	if len(lines) != 1 || lines[0].Data != "summing\n" || lines[0].Attempt != 1 {
+	if len(lines) != 1 || lines[0].Data != "summing\n" || lines[0].Attempt == nil || *lines[0].Attempt != 1 {
 		t.Fatalf("log lines %+v", lines)
 	}
 	select {
@@ -612,7 +612,7 @@ func TestRunTaskStreamsTheTaskItsLogsAndResult(t *testing.T) {
 	}
 	go e.runOnHost("5500")
 	logged, ok := next()
-	if !ok || logged.Log == nil || logged.Log.Data != "summing\n" || logged.Log.TaskId != admitted.Task.Id {
+	if !ok || logged.Log == nil || logged.Log.Data != "summing\n" || logged.Log.TaskId == nil || *logged.Log.TaskId != admitted.Task.Id {
 		t.Fatalf("log event %+v", logged)
 	}
 	final, ok := next()

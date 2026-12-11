@@ -988,9 +988,11 @@ paths:
     get:
       operationId: streamWorkloadLogs
       tags: [control]
-      summary: Log lines of every task of the workload, one JSON LogEntry per line
+      summary: Log lines of the workload, one JSON LogEntry per line
       description: >-
-        A followed stream stays open until the client closes it and writes a
+        A function's lines are its tasks'. An HTTP workload, a pod and a
+        sandbox run no task, so theirs are their containers' output. A
+        followed stream stays open until the client closes it and writes a
         blank line after 15 seconds without entries.
       parameters:
         - $ref: "#/components/parameters/LogAfter"
@@ -1179,10 +1181,12 @@ paths:
     get:
       operationId: streamContainerLogs
       tags: [control]
-      summary: Log lines of the tasks the container ran, one JSON LogEntry per line
+      summary: Log lines of the container, one JSON LogEntry per line
       description: >-
-        A followed stream ends once the container has stopped and its lines
-        are drained, and writes a blank line after 15 seconds without entries.
+        A function's container gives the lines of the tasks it ran; any other
+        container gives its output. A followed stream ends once the container
+        has stopped and its lines are drained, and writes a blank line after
+        15 seconds without entries.
       parameters:
         - $ref: "#/components/parameters/LogAfter"
         - $ref: "#/components/parameters/LogTail"
@@ -5472,8 +5476,12 @@ components:
           format: byte
 
     LogEntry:
+      description: >-
+        A line of a task carries task_id and attempt. A line a container
+        wrote outside a task, as an HTTP workload's and a pod's are, carries
+        neither.
       type: object
-      required: [id, task_id, attempt, stream, data, time]
+      required: [id, stream, data, time]
       properties:
         id: { type: integer, format: int64 }
         task_id: { type: string, format: uuid }

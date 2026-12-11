@@ -99,7 +99,10 @@ func (q *Queries) ContainerLogsAfter(ctx context.Context, arg ContainerLogsAfter
 }
 
 const containerStateInWorkspace = `-- name: ContainerStateInWorkspace :one
-select state from containers where id = $1 and workspace_id = $2
+select c.state, (w.kind is distinct from 'function')::bool as output
+from containers c
+left join workloads w on w.id = c.workload_id
+where c.id = $1 and c.workspace_id = $2
 `
 
 type ContainerStateInWorkspaceParams struct {
@@ -107,11 +110,27 @@ type ContainerStateInWorkspaceParams struct {
 	WorkspaceID uuid.UUID
 }
 
-func (q *Queries) ContainerStateInWorkspace(ctx context.Context, arg ContainerStateInWorkspaceParams) (string, error) {
+type ContainerStateInWorkspaceRow struct {
+	State  string
+	Output bool
+}
+
+func (q *Queries) ContainerStateInWorkspace(ctx context.Context, arg ContainerStateInWorkspaceParams) (ContainerStateInWorkspaceRow, error) {
 	row := q.db.QueryRow(ctx, containerStateInWorkspace, arg.ID, arg.WorkspaceID)
-	var state string
-	err := row.Scan(&state)
-	return state, err
+	var i ContainerStateInWorkspaceRow
+	err := row.Scan(&i.State, &i.Output)
+	return i, err
+}
+
+const containerWorkspace = `-- name: ContainerWorkspace :one
+select workspace_id from containers where id = $1
+`
+
+func (q *Queries) ContainerWorkspace(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, containerWorkspace, id)
+	var workspace_id uuid.UUID
+	err := row.Scan(&workspace_id)
+	return workspace_id, err
 }
 
 const insertLogs = `-- name: InsertLogs :many
@@ -120,13 +139,14 @@ with line as (
            ($3::text[])[i] as data, ($4::timestamptz[])[i] as logged_at
     from generate_subscripts($1::uuid[], 1) as i
 ), inserted as (
-    insert into task_logs (task_id, attempt, stream, data, logged_at, workload_id, container_id)
-    select a.task_id, a.number, line.stream, line.data, line.logged_at, r.workload_id, c.id
+    insert into task_logs (task_id, attempt, stream, data, logged_at, workload_id, container_id, expires_at)
+    select a.task_id, a.number, line.stream, line.data, line.logged_at, r.workload_id, c.id,
+           line.logged_at + make_interval(secs => $5::float8)
     from line
     join attempts a on a.id = line.attempt_id
     join containers c on c.id = a.container_id
     join releases r on r.id = c.release_id
-    where c.id = $5 and c.host_id = $6
+    where c.id = $6 and c.host_id = $7
     order by line.ord
     returning task_id, workload_id
 )
@@ -134,12 +154,13 @@ select distinct task_id, workload_id from inserted
 `
 
 type InsertLogsParams struct {
-	AttemptIds  []uuid.UUID
-	Streams     []string
-	Data        []string
-	LoggedAt    []time.Time
-	ContainerID uuid.UUID
-	HostID      *uuid.UUID
+	AttemptIds       []uuid.UUID
+	Streams          []string
+	Data             []string
+	LoggedAt         []time.Time
+	RetentionSeconds float64
+	ContainerID      uuid.UUID
+	HostID           *uuid.UUID
 }
 
 type InsertLogsRow struct {
@@ -153,6 +174,7 @@ func (q *Queries) InsertLogs(ctx context.Context, arg InsertLogsParams) ([]Inser
 		arg.Streams,
 		arg.Data,
 		arg.LoggedAt,
+		arg.RetentionSeconds,
 		arg.ContainerID,
 		arg.HostID,
 	)
@@ -187,6 +209,23 @@ func (q *Queries) LogCursor(ctx context.Context, id int64) (int64, error) {
 	var writer int64
 	err := row.Scan(&writer)
 	return writer, err
+}
+
+const pruneTaskLogs = `-- name: PruneTaskLogs :execrows
+delete from task_logs where id in (
+    select old.id from task_logs old where old.expires_at <= now()
+    order by old.expires_at
+    limit $1
+    for update skip locked
+)
+`
+
+func (q *Queries) PruneTaskLogs(ctx context.Context, maxRows int32) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneTaskLogs, maxRows)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const taskLogTail = `-- name: TaskLogTail :one
@@ -292,7 +331,8 @@ func (q *Queries) TaskStatus(ctx context.Context, arg TaskStatusParams) (string,
 }
 
 const workloadInWorkspace = `-- name: WorkloadInWorkspace :one
-select w.id from workloads w join apps a on a.id = w.app_id
+
+select (w.kind <> 'function')::bool as output from workloads w join apps a on a.id = w.app_id
 where w.id = $1 and a.workspace_id = $2
 `
 
@@ -301,11 +341,13 @@ type WorkloadInWorkspaceParams struct {
 	WorkspaceID uuid.UUID
 }
 
-func (q *Queries) WorkloadInWorkspace(ctx context.Context, arg WorkloadInWorkspaceParams) (uuid.UUID, error) {
+// A function's lines are its tasks'. Every other workload runs no task, so
+// its lines are its containers' output.
+func (q *Queries) WorkloadInWorkspace(ctx context.Context, arg WorkloadInWorkspaceParams) (bool, error) {
 	row := q.db.QueryRow(ctx, workloadInWorkspace, arg.ID, arg.WorkspaceID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	var output bool
+	err := row.Scan(&output)
+	return output, err
 }
 
 const workloadLogTail = `-- name: WorkloadLogTail :one
