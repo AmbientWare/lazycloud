@@ -104,6 +104,8 @@ class Shell(ControlClientBinding[WorkloadsClient]):
         finally:
             if syncer is not None:
                 syncer.stop()
+        if session.standalone:
+            client.api.stop_container(client.workspace, container_id)
         if syncer is not None:
             syncer.raise_if_failed()
         return result
