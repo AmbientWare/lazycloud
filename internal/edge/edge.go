@@ -103,7 +103,7 @@ type Edge struct {
 	relay          *relaying
 	tcp            TCPAddress
 	tcpTargets     tcpTargets
-	tcpFlows       tcpFlows
+	flows          egressFlows
 	podTicketKey   ed25519.PrivateKey
 	podRelays      hostproto.Shares[identity.WorkspaceID]
 	podWaits       podWaits

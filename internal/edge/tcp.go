@@ -211,8 +211,8 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	if err != nil {
 		return
 	}
-	flow := e.tcpFlows.open(egressKey{workspace: uuid.UUID(t.workspace), app: t.appID, workload: t.workload})
-	defer e.tcpFlows.close(flow)
+	flow := e.flows.open(egressKey{workspace: uuid.UUID(t.workspace), app: t.appID, workload: t.workload})
+	defer e.flows.close(flow)
 	pipe(&countedConn{Conn: conn, sent: &flow.sent}, conn, tunnel)
 }
 
@@ -220,9 +220,22 @@ type egressKey struct {
 	workspace, app, workload uuid.UUID
 }
 
-type tcpFlow struct {
+// egressFlow counts the bytes one response or connection sends its client.
+// They are booked while it is open, into the quarter they are sent in: a
+// long one outlives the quarters metering has already priced.
+type egressFlow struct {
 	key  egressKey
 	sent atomic.Int64
+	// booked is how much of sent a drain has returned; egressFlows.mu
+	// guards it.
+	booked int64
+}
+
+func (f *egressFlow) unbookedLocked() int64 {
+	sent := f.sent.Load()
+	unbooked := sent - f.booked
+	f.booked = sent
+	return unbooked
 }
 
 // countedConn adds the bytes written to the client to sent.
@@ -237,28 +250,28 @@ func (c *countedConn) Write(p []byte) (int, error) {
 	return n, err //nolint:wrapcheck // io.Copy passes the connection's own error on.
 }
 
-type tcpFlows struct {
+type egressFlows struct {
 	mu     sync.Mutex
-	live   map[*tcpFlow]struct{}
+	live   map[*egressFlow]struct{}
 	closed map[egressKey]int64
 }
 
-func (f *tcpFlows) open(key egressKey) *tcpFlow {
-	flow := &tcpFlow{key: key}
+func (f *egressFlows) open(key egressKey) *egressFlow {
+	flow := &egressFlow{key: key}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.live == nil {
-		f.live = map[*tcpFlow]struct{}{}
+		f.live = map[*egressFlow]struct{}{}
 	}
 	f.live[flow] = struct{}{}
 	return flow
 }
 
-func (f *tcpFlows) close(flow *tcpFlow) {
+func (f *egressFlows) close(flow *egressFlow) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.live, flow)
-	if sent := flow.sent.Swap(0); sent > 0 {
+	if sent := flow.unbookedLocked(); sent > 0 {
 		if f.closed == nil {
 			f.closed = map[egressKey]int64{}
 		}
@@ -266,7 +279,8 @@ func (f *tcpFlows) close(flow *tcpFlow) {
 	}
 }
 
-func (f *tcpFlows) drain() map[egressKey]int64 {
+// drain returns the bytes sent since the last drain, by workload.
+func (f *egressFlows) drain() map[egressKey]int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := f.closed
@@ -275,7 +289,7 @@ func (f *tcpFlows) drain() map[egressKey]int64 {
 		out = map[egressKey]int64{}
 	}
 	for flow := range f.live {
-		if sent := flow.sent.Swap(0); sent > 0 {
+		if sent := flow.unbookedLocked(); sent > 0 {
 			out[flow.key] += sent
 		}
 	}
