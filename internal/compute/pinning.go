@@ -34,9 +34,8 @@ func CheckMachineRuns(ctx context.Context, db DBTX, workspace uuid.UUID, spec ap
 	if err != nil || machine == "" {
 		return err
 	}
-	fresh := row.LastSeenAt != nil && time.Since(*row.LastSeenAt) < LivenessTimeout
 	switch {
-	case HostState(row.State) != HostOnline || !fresh:
+	case !connected(row.State, row.LastSeenAt, time.Now()):
 		return &apitypes.Error{Code: apitypes.Conflict, Message: machineOffline(machine)}
 	case Phase(row.Phase) != PhaseReady:
 		return &apitypes.Error{Code: apitypes.Conflict, Message: notTakingWork(machine, row.Phase)}

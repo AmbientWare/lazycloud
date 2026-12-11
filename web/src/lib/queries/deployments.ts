@@ -50,7 +50,7 @@ export function newestFirst(workloads: Schemas["Workload"][]): Schemas["Workload
 }
 
 export function workloadRunning(workload: Schemas["Workload"]): boolean {
-  return workload.state === "active" && workload.app_state !== "paused";
+  return workload.state === "active";
 }
 
 const WORKLOAD_KINDS = {

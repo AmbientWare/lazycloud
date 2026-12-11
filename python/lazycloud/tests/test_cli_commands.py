@@ -414,13 +414,13 @@ def test_rm_fails_when_nothing_is_at_the_path(fake_api: FakeApi) -> None:
     assert result.exception.details.type == "not_found"
 
 
-def test_machine_list_shows_a_ready_machine_that_went_quiet_as_offline(fake_api: FakeApi) -> None:
+def test_machine_list_says_how_long_an_offline_machine_has_been_quiet(fake_api: FakeApi) -> None:
     quiet: dict[str, object] = {
         **_machine("audit-j-1"),
+        "lifecycle": "offline",
         "connected": False,
         "schedulable": False,
-        "lifecycle_message": "Ready for workloads",
-        "last_seen_at": (datetime.now(UTC) - timedelta(seconds=46)).isoformat(),
+        "last_seen_at": (datetime.now(UTC) - timedelta(minutes=2, seconds=5)).isoformat(),
     }
     fake_api.route("GET", f"{TEAM}/machines")(
         lambda request: json_reply({"machines": [quiet, _machine("gpu-1")]})
@@ -428,7 +428,7 @@ def test_machine_list_shows_a_ready_machine_that_went_quiet_as_offline(fake_api:
 
     rows = invoke_cli("machine", "list").stdout.splitlines()
 
-    assert any("audit-j-1" in row and "offline" in row and "ready" not in row for row in rows)
+    assert any("audit-j-1" in row and "offline 2m" in row for row in rows)
     assert any("gpu-1" in row and "ready" in row and "offline" not in row for row in rows)
 
 

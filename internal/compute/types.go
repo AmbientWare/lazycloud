@@ -73,6 +73,23 @@ const (
 	PhaseFailed       Phase = "failed"
 )
 
+// Lifecycle is a host's phase as its account is shown it: every Phase, and
+// offline for a ready host that is not reporting.
+type Lifecycle string
+
+const LifecycleOffline Lifecycle = "offline"
+
+func offline(phase Phase, connected bool) bool {
+	return phase == PhaseReady && !connected
+}
+
+func lifecycleOf(phase Phase, message string, connected bool) (Lifecycle, string) {
+	if offline(phase, connected) {
+		return LifecycleOffline, "Offline; the agent stopped reporting"
+	}
+	return Lifecycle(phase), message
+}
+
 func (p Phase) Message() string {
 	switch p {
 	case PhaseRequested:

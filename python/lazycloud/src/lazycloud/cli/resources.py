@@ -623,10 +623,8 @@ def machine_list(
 
 
 def _machine_phase(machine: Machine) -> str:
-    if machine.lifecycle is not MachineLifecycle.ready or machine.connected:
+    if machine.lifecycle is not MachineLifecycle.offline or machine.last_seen_at is None:
         return machine.lifecycle.value
-    if machine.last_seen_at is None:
-        return "offline"
     return f"offline {duration((utc_now() - machine.last_seen_at).total_seconds())}"
 
 

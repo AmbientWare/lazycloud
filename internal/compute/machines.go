@@ -49,6 +49,11 @@ func (m Machine) Schedulable() bool {
 	return m.Phase == PhaseReady && m.Connected && m.CapacityState == CapacityAvailable
 }
 
+// Lifecycle is the phase the machine's account is shown, and what it means.
+func (m Machine) Lifecycle() (Lifecycle, string) {
+	return lifecycleOf(m.Phase, m.PhaseMessage, m.Connected)
+}
+
 // Remediation lists what the host owner must fix: the remediation of every
 // failed check.
 func (m Machine) Remediation() []string {

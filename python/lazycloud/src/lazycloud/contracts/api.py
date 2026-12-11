@@ -1300,6 +1300,7 @@ class LiveAppState(StrEnum):
 
 class WorkloadState(StrEnum):
     active = "active"
+    paused = "paused"
     stopped = "stopped"
     deleted = "deleted"
 
@@ -1965,6 +1966,7 @@ class MachineLifecycle(StrEnum):
     booting = "booting"
     joining = "joining"
     ready = "ready"
+    offline = "offline"
     draining = "draining"
     stopping = "stopping"
     stopped = "stopped"
@@ -2126,10 +2128,10 @@ class ComputeInstancePage(APIModel):
 
 
 class Instances(APIModel):
-    total: int
+    total: Annotated[int, Field(description="Listed instances that are not deleted.")]
     ready: int
-    pending: int
-    degraded: int
+    pending: Annotated[int, Field(description="Requested, provisioning, booting or joining.")]
+    degraded: Annotated[int, Field(description="Failed or offline.")]
 
 
 class Cost(APIModel):
@@ -4189,7 +4191,9 @@ class ComputeSummary(APIModel):
             description="The connected account the workspace lives in; absent on platform compute."
         ),
     ] = None
-    instances: Instances
+    instances: Annotated[
+        Instances, Field(description="Counts over the instances /v1/compute/instances lists.")
+    ]
     cost: Cost
     workload_count: int
 

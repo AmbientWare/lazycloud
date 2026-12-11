@@ -709,7 +709,7 @@ paths:
     get:
       operationId: listApps
       tags: [control]
-      summary: Apps with at least one deployed workload, by name
+      summary: Apps by name, whether or not anything in them is deployed
       parameters:
         - name: state
           in: query
@@ -6836,9 +6836,12 @@ components:
       enum: [active, paused]
 
     WorkloadState:
-      description: Desired state. A paused app stops its active workloads too.
+      description: >-
+        `paused` is an active workload whose app is paused; it is active
+        again when the app resumes. Every workload of a deleted app is
+        `deleted`.
       type: string
-      enum: [active, stopped, deleted]
+      enum: [active, paused, stopped, deleted]
 
     DeploymentPlanAction:
       description: >-
@@ -7950,8 +7953,11 @@ components:
           default: true
 
     MachineLifecycle:
+      description: >-
+        `offline` is a machine that became ready and is not reporting; it
+        takes no work until its agent reconnects.
       type: string
-      enum: [requested, provisioning, booting, joining, ready, draining, stopping, stopped, resuming, terminating, deleted, failed]
+      enum: [requested, provisioning, booting, joining, ready, offline, draining, stopping, stopped, resuming, terminating, deleted, failed]
 
     MachineFailure:
       type: string
@@ -8147,13 +8153,20 @@ components:
           description: The connected account the workspace lives in; absent on platform compute.
           allOf: [{ $ref: "#/components/schemas/ComputeConnection" }]
         instances:
+          description: Counts over the instances /v1/compute/instances lists.
           type: object
           required: [total, ready, pending, degraded]
           properties:
-            total: { type: integer }
+            total:
+              description: Listed instances that are not deleted.
+              type: integer
             ready: { type: integer }
-            pending: { type: integer }
-            degraded: { type: integer }
+            pending:
+              description: Requested, provisioning, booting or joining.
+              type: integer
+            degraded:
+              description: Failed or offline.
+              type: integer
         cost:
           type: object
           required: [currency, estimated]

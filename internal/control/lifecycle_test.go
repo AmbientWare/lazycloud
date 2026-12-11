@@ -2,6 +2,7 @@ package control
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 
@@ -25,9 +26,6 @@ func TestAppPauseResumeAndDeleteFreeTheName(t *testing.T) {
 	c := NewControl(pool)
 	first := deploy(t, c, ws, false, function("summarize"))
 	if _, err := c.Deploy(t.Context(), ws, "billing", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{function("charge")}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.PrepareRelease(t.Context(), ws, "scratch", function("probe")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,6 +74,97 @@ func TestAppPauseResumeAndDeleteFreeTheName(t *testing.T) {
 	}
 	if _, err := functionRelease(t, c, ws, "summarize"); err != nil {
 		t.Fatalf("function of the new app %v", err)
+	}
+}
+
+func TestAnAppWithNothingDeployedIsListed(t *testing.T) {
+	t.Parallel()
+	pool, ws := fixture(t)
+	c := NewControl(pool)
+	for app, spec := range map[string]apitypes.WorkloadSpec{
+		"audit_d_sbx": pod("box", apitypes.PodKindSandbox),
+		"scratch":     function("probe"),
+	} {
+		if _, err := c.PrepareRelease(t.Context(), ws, app, spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emptied := deploy(t, c, ws, false, function("summarize"))
+	workload, err := c.FindWorkload(t.Context(), ws, WorkloadRef{App: "reports", Kind: apitypes.WorkloadKindFunction, Name: "summarize"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DeleteWorkload(t.Context(), execution.CallerUser, ws, workload); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := c.ListApps(t.Context(), ws, AppFilter{}, 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for _, app := range page.Apps {
+		listed = append(listed, app.Name)
+		if app.Workloads != 0 {
+			t.Errorf("%s counts %d deployed workloads, want none", app.Name, app.Workloads)
+		}
+		if shown, err := c.GetApp(t.Context(), ws, app.Name); err != nil || shown.Id != app.Id {
+			t.Errorf("%s is listed as %v and shown as %v (%v)", app.Name, app.Id, shown.Id, err)
+		}
+	}
+	if want := []string{"audit_d_sbx", emptied.App.Name, "scratch"}; !slices.Equal(listed, want) {
+		t.Fatalf("listed %v, want %v: an app made by sandboxes, by working-tree runs, or left empty", listed, want)
+	}
+}
+
+func TestAWorkloadIsListedInTheStateItsAppHoldsItIn(t *testing.T) {
+	t.Parallel()
+	pool, ws := fixture(t)
+	c := NewControl(pool)
+	deployed := deploy(t, c, ws, false, function("total"), function("count_words"), function("idle"))
+	states := func() map[string]apitypes.WorkloadState {
+		t.Helper()
+		page, err := c.ListWorkloads(t.Context(), ws, WorkloadFilter{}, 10, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]apitypes.WorkloadState{}
+		for _, w := range page.Workloads {
+			out[w.Name] = w.State
+		}
+		return out
+	}
+	idle, err := c.FindWorkload(t.Context(), ws, WorkloadRef{App: "reports", Kind: apitypes.WorkloadKindFunction, Name: "idle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.StopWorkload(t.Context(), execution.CallerUser, ws, idle); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		name   string
+		change func() (apitypes.App, error)
+		want   map[string]apitypes.WorkloadState
+	}{
+		{"paused", func() (apitypes.App, error) { return c.PauseApp(t.Context(), ws, "reports") }, map[string]apitypes.WorkloadState{
+			"total": apitypes.WorkloadStatePaused, "count_words": apitypes.WorkloadStatePaused, "idle": apitypes.WorkloadStateStopped,
+		}},
+		{"resumed", func() (apitypes.App, error) { return c.ResumeApp(t.Context(), ws, "reports") }, map[string]apitypes.WorkloadState{
+			"total": apitypes.WorkloadStateActive, "count_words": apitypes.WorkloadStateActive, "idle": apitypes.WorkloadStateStopped,
+		}},
+	} {
+		if _, err := step.change(); err != nil {
+			t.Fatal(err)
+		}
+		if got := states(); !maps.Equal(got, step.want) {
+			t.Fatalf("workloads of a %s app are listed %v, want %v", step.name, got, step.want)
+		}
+	}
+	if _, err := c.DeleteApp(t.Context(), ws, deployed.App.Id.String()); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := c.GetWorkload(t.Context(), ws, idle); err != nil || w.State != apitypes.WorkloadStateDeleted {
+		t.Fatalf("a workload of a deleted app reads %s (%v), want deleted", w.State, err)
 	}
 }
 

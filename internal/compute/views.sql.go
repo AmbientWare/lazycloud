@@ -72,13 +72,12 @@ func (q *Queries) ComputeWorkloads(ctx context.Context, arg ComputeWorkloadsPara
 }
 
 const connectionInstances = `-- name: ConnectionInstances :many
-select h.id, h.connection_id, h.region, h.availability_zone, h.instance_id, h.instance_type, h.market,
+select h.id, h.region, h.availability_zone, h.instance_id, h.instance_type, h.market,
        h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at, h.capacity_state,
        h.capacity_reason, h.gpu_type, h.gpu_count, h.cpu_millis, h.memory_bytes, h.launch_attempts,
-       h.agent_version, h.launched_at, h.created_at
+       h.agent_version, h.launched_at, h.created_at, coalesce(h.hourly_micros, 0)::bigint as hourly_micros
 from hosts h
-join cloud_connections cc on cc.id = h.connection_id
-where cc.account_id = $1 and h.kind = 'connection'
+where h.connection_id = $1::uuid and h.kind = 'connection'
   and (h.phase not in ('deleted', 'failed') or h.phase_at > now() - interval '1 day')
   and h.failure is distinct from 'no_capacity'
   and h.id < $2
@@ -87,14 +86,13 @@ limit $3
 `
 
 type ConnectionInstancesParams struct {
-	AccountID uuid.UUID
-	BeforeID  uuid.UUID
-	MaxRows   int32
+	ConnectionID uuid.UUID
+	BeforeID     uuid.UUID
+	MaxRows      int32
 }
 
 type ConnectionInstancesRow struct {
 	ID               uuid.UUID
-	ConnectionID     *uuid.UUID
 	Region           string
 	AvailabilityZone string
 	InstanceID       *string
@@ -116,10 +114,14 @@ type ConnectionInstancesRow struct {
 	AgentVersion     string
 	LaunchedAt       *time.Time
 	CreatedAt        time.Time
+	HourlyMicros     int64
 }
 
+// The cloud hosts a connection's account is shown, newest first: live ones,
+// and those that ended in the last day other than launches refused for
+// capacity.
 func (q *Queries) ConnectionInstances(ctx context.Context, arg ConnectionInstancesParams) ([]ConnectionInstancesRow, error) {
-	rows, err := q.db.Query(ctx, connectionInstances, arg.AccountID, arg.BeforeID, arg.MaxRows)
+	rows, err := q.db.Query(ctx, connectionInstances, arg.ConnectionID, arg.BeforeID, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +131,6 @@ func (q *Queries) ConnectionInstances(ctx context.Context, arg ConnectionInstanc
 		var i ConnectionInstancesRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.ConnectionID,
 			&i.Region,
 			&i.AvailabilityZone,
 			&i.InstanceID,
@@ -151,6 +152,7 @@ func (q *Queries) ConnectionInstances(ctx context.Context, arg ConnectionInstanc
 			&i.AgentVersion,
 			&i.LaunchedAt,
 			&i.CreatedAt,
+			&i.HourlyMicros,
 		); err != nil {
 			return nil, err
 		}
@@ -162,71 +164,33 @@ func (q *Queries) ConnectionInstances(ctx context.Context, arg ConnectionInstanc
 	return items, nil
 }
 
-const workspaceComputeSummary = `-- name: WorkspaceComputeSummary :one
-with counted as (
-    select h.phase, h.state, h.last_seen_at, h.hourly_micros
-    from hosts h
-    join workspaces w on w.connection_id = h.connection_id
-    where w.id = $2 and h.kind = 'connection'
-      and (h.phase not in ('deleted', 'failed') or h.phase_at > now() - interval '1 day')
-    union all
-    select h.phase, h.state, h.last_seen_at, null::bigint
-    from hosts h
-    join workspaces w on w.id = $2 and w.connection_id is null
-    where h.id in (select c.host_id from containers c where c.workspace_id = $2 and c.state <> 'stopped')
-)
-select cc.aws_account_id, cc.phase as connection_phase,
-       hosts.total, hosts.ready, hosts.pending, hosts.degraded, hosts.hourly_micros,
-       served.workload_count
+const workspaceCompute = `-- name: WorkspaceCompute :one
+select cc.id as connection_id, cc.aws_account_id, cc.phase as connection_phase,
+       (select count(*)
+        from workloads wl join apps a on a.id = wl.app_id
+        where a.workspace_id = w.id and wl.desired_state = 'active' and a.state = 'active'
+          and wl.active_release_id is not null)::int as workload_count
 from workspaces w
 left join cloud_connections cc on cc.id = w.connection_id
-cross join (
-    select count(*) filter (where phase not in ('deleted'))::int as total,
-           count(*) filter (where phase = 'ready' and state = 'online'
-               and last_seen_at >= now() - make_interval(secs => $1::float8))::int as ready,
-           count(*) filter (where phase in ('requested', 'provisioning', 'booting', 'joining'))::int as pending,
-           count(*) filter (where phase = 'failed'
-               or (phase = 'ready' and (state <> 'online'
-                   or last_seen_at < now() - make_interval(secs => $1::float8))))::int as degraded,
-           coalesce(sum(hourly_micros) filter (where phase not in ('deleted', 'failed')), 0)::bigint as hourly_micros
-    from counted
-) hosts
-cross join (
-    select count(*)::int as workload_count
-    from workloads wl join apps a on a.id = wl.app_id
-    where a.workspace_id = $2 and wl.desired_state = 'active' and a.state = 'active'
-      and wl.active_release_id is not null
-) served
-where w.id = $2
+where w.id = $1
 `
 
-type WorkspaceComputeSummaryParams struct {
-	TimeoutSeconds float64
-	WorkspaceID    uuid.UUID
-}
-
-type WorkspaceComputeSummaryRow struct {
+type WorkspaceComputeRow struct {
+	ConnectionID    *uuid.UUID
 	AwsAccountID    *string
 	ConnectionPhase *string
-	Total           int32
-	Ready           int32
-	Pending         int32
-	Degraded        int32
-	HourlyMicros    int64
 	WorkloadCount   int32
 }
 
-func (q *Queries) WorkspaceComputeSummary(ctx context.Context, arg WorkspaceComputeSummaryParams) (WorkspaceComputeSummaryRow, error) {
-	row := q.db.QueryRow(ctx, workspaceComputeSummary, arg.TimeoutSeconds, arg.WorkspaceID)
-	var i WorkspaceComputeSummaryRow
+// The connection a workspace lives in, if any, and how many of its workloads
+// are deployed and accepting work.
+func (q *Queries) WorkspaceCompute(ctx context.Context, workspaceID uuid.UUID) (WorkspaceComputeRow, error) {
+	row := q.db.QueryRow(ctx, workspaceCompute, workspaceID)
+	var i WorkspaceComputeRow
 	err := row.Scan(
+		&i.ConnectionID,
 		&i.AwsAccountID,
 		&i.ConnectionPhase,
-		&i.Total,
-		&i.Ready,
-		&i.Pending,
-		&i.Degraded,
-		&i.HourlyMicros,
 		&i.WorkloadCount,
 	)
 	return i, err

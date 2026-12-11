@@ -271,11 +271,23 @@ func (c *Control) workloadView(ctx context.Context, q *Queries, workspace identi
 	return workloadOut(row), nil
 }
 
+// shownState is the state a workload is in: deleted with its app, paused
+// while it is active in a paused app, and otherwise its own.
+func shownState(workload WorkloadState, app AppState) apitypes.WorkloadState {
+	switch {
+	case app == AppDeleted:
+		return apitypes.WorkloadStateDeleted
+	case app == AppPaused && workload == WorkloadActive:
+		return apitypes.WorkloadStatePaused
+	}
+	return apitypes.WorkloadState(workload)
+}
+
 func workloadOut(row WorkloadViewRow) apitypes.Workload {
 	appState := apitypes.AppState(row.AppState)
 	return apitypes.Workload{
 		Id: row.ID, App: row.AppName, Name: row.Name, Kind: apitypes.WorkloadKind(row.Kind),
-		State: apitypes.WorkloadState(row.DesiredState), AppState: &appState,
+		State: shownState(WorkloadState(row.DesiredState), AppState(row.AppState)), AppState: &appState,
 		Version: database.IntOf(row.Version), ReleaseId: row.ReleaseID,
 		RunningContainers: int(row.RunningContainers), CreatedAt: row.CreatedAt, DeployedAt: row.DeployedAt,
 	}
