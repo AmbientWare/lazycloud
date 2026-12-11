@@ -121,9 +121,9 @@ type span struct{ start, end time.Time }
 // Meter advances every metered source's cursor: stopped containers get
 // their last entries, live ones the entries up to their host's last report
 // on the metering grid, and stored volumes, artifacts, disks and seats the
-// quarter-hours that closed. The open remainder of live containers is
-// written as accrued cost per account. Batches commit separately, so a
-// failure keeps the batches before it.
+// quarter-hours that closed. What containers have used and no entry holds
+// yet is written as accrued cost per account. Batches commit separately, so
+// a failure keeps the batches before it.
 func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	conn, err := b.session.Acquire(ctx)
 	if err != nil {

@@ -968,17 +968,17 @@ func (q *Queries) RenameBilledWorkspaces(ctx context.Context) error {
 }
 
 const setAccrued = `-- name: SetAccrued :exec
-with live as (
+with metered as (
     select a.user_id, a.accrued, a.live
     from (select unnest($1::uuid[]) as user_id, unnest($2::bigint[]) as accrued,
                  unnest($3::int[]) as live) a
 ), zeroed as (
     update billing_balances b set accrued_nanos = 0, live_containers = 0
-    where b.live_containers > 0 and b.user_id not in (select user_id from live)
+    where (b.accrued_nanos <> 0 or b.live_containers > 0) and b.user_id not in (select user_id from metered)
 )
-update billing_balances b set accrued_nanos = live.accrued, live_containers = live.live
-from live
-where b.user_id = live.user_id and (b.accrued_nanos <> live.accrued or b.live_containers <> live.live)
+update billing_balances b set accrued_nanos = metered.accrued, live_containers = metered.live
+from metered
+where b.user_id = metered.user_id and (b.accrued_nanos <> metered.accrued or b.live_containers <> metered.live)
 `
 
 type SetAccruedParams struct {
@@ -987,8 +987,8 @@ type SetAccruedParams struct {
 	Live    []int32
 }
 
-// The open-interval cost and live container count of every account with
-// live containers; every other account's are zeroed.
+// The unwritten cost and live container count of every account the pass
+// metered a container for; every other account's are zeroed.
 func (q *Queries) SetAccrued(ctx context.Context, arg SetAccruedParams) error {
 	_, err := q.db.Exec(ctx, setAccrued, arg.UserIds, arg.Accrued, arg.Live)
 	return err
