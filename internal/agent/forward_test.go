@@ -143,6 +143,49 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	}
 }
 
+func TestATunnelsCallerReadsTheReplyAfterItEndsWhatItSends(t *testing.T) {
+	t.Parallel()
+	data, c := newForwardingAgent(t)
+	app := testkit.Listen(t)
+	go func() {
+		conn, err := app.Accept()
+		if err != nil {
+			return
+		}
+		asked, _ := io.ReadAll(conn)
+		_, _ = conn.Write(append([]byte("answer to "), asked...))
+		_ = conn.Close()
+	}()
+	serveControl(t, c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tunnelTo(t, w, r, app.Addr().String())
+	}))
+	head := controlHead(c.id, http.MethodGet, "/ports/8000")
+	head.GetControl().Headers = []*hostproto.Header{{Name: "Connection", Value: "Upgrade"}, {Name: "Upgrade", Value: supervisor.TunnelProtocol}}
+	call := data.tunnel(t, head)
+	for _, m := range []*hostproto.ForwardDown{
+		{Body: &hostproto.ForwardDown_Data{Data: []byte("the question")}},
+		{Body: &hostproto.ForwardDown_End{End: &hostproto.End{}}},
+	} {
+		if err := call.stream.Send(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var reply strings.Builder
+	for {
+		m, err := call.stream.Recv()
+		if err != nil {
+			t.Fatalf("the tunnel ended with %v after the reply %q", err, reply.String())
+		}
+		if m.GetEnd() != nil {
+			break
+		}
+		reply.Write(m.GetData())
+	}
+	if reply.String() != "answer to the question" {
+		t.Fatalf("a caller that ended what it sent read %q", reply.String())
+	}
+}
+
 func TestSupervisorSocketsAreNeverReachedThroughALink(t *testing.T) {
 	t.Parallel()
 	data, c := newForwardingAgent(t)
