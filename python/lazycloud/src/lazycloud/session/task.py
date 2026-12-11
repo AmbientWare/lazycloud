@@ -14,8 +14,7 @@ import cloudpickle
 from pydantic import JsonValue
 
 from lazycloud._shared.task_context import current_task_id
-from lazycloud.clients.api import ApiClient, ApiError, is_transient
-from lazycloud.config import settings
+from lazycloud.clients.api import ApiClient, ApiError, is_transient, retry_backoff
 from lazycloud.contracts.api import (
     ContainerLogEntry,
     Encoding,
@@ -363,7 +362,7 @@ def follow_log_stream(
                 failing_since = time.monotonic()
             if not is_transient(exc) or _retry_budget_spent(failing_since):
                 raise
-            _retry_backoff(failures)
+            retry_backoff(failures)
 
 
 def retry_transient(
@@ -382,7 +381,7 @@ def retry_transient(
                 failing_since = time.monotonic()
             if not is_transient(exc) or _retry_budget_spent(failing_since):
                 raise
-        _retry_backoff(failures)
+        retry_backoff(failures)
 
 
 def wait_in_order(
@@ -550,10 +549,6 @@ def raise_task_failure(view: TaskView) -> None:
 
 def _retry_budget_spent(failing_since: float) -> bool:
     return time.monotonic() - failing_since >= _TRANSIENT_BUDGET_SECONDS
-
-
-def _retry_backoff(failures: int) -> None:
-    time.sleep(min(settings().retry_delay_seconds * 2 ** (failures - 1), 8.0))
 
 
 __all__ = [

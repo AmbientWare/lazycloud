@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +17,7 @@ from lazycloud._shared.client_version import (
     report_client_version,
 )
 from lazycloud._shared.task_context import current_task_id
+from lazycloud.config import settings
 from lazycloud.contracts.api import (
     App,
     AppPage,
@@ -879,6 +881,10 @@ def is_transient(error: Exception) -> bool:
     return isinstance(error, ApiError) and error.status_code in {502, 503, 504}
 
 
+def retry_backoff(failures: int) -> None:
+    time.sleep(min(settings().retry_delay_seconds * 2 ** (failures - 1), 8.0))
+
+
 def _api_error(response: httpx.Response) -> ApiError:
     try:
         error = Error.model_validate_json(response.content)
@@ -920,4 +926,5 @@ __all__ = [
     "ApiError",
     "is_transient",
     "pages",
+    "retry_backoff",
 ]

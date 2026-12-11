@@ -24,6 +24,7 @@ from lazycloud._terminal.streams import error_console
 from lazycloud.abstractions.function import FunctionOperationError
 from lazycloud.cli.components.output import print_json_line
 from lazycloud.clients.api import ApiConnectionError, ApiError
+from lazycloud.clients.storage import StorageTransferError
 from lazycloud.exceptions import (
     AmbiguousDeploymentError,
     ConfigurationError,
@@ -158,6 +159,14 @@ def normalize_exception(
             title="Authentication failed",
             message=_clean_auth_message(message),
             hint=selected_policy.auth_hint,
+        )
+
+    if any(isinstance(item, StorageTransferError) for item in exception_chain(exc)):
+        return ClientErrorDetails(
+            type="storage_transfer_failed",
+            title="Storage transfer failed",
+            message=message,
+            hint="The connection to object storage dropped. Run the command again.",
         )
 
     if _is_timeout_error(exc, combined):
