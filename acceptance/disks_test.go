@@ -5,6 +5,7 @@ package acceptance
 import (
 	"encoding/json"
 	"net/http"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -37,37 +38,7 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 	ctx := t.Context()
 	p.startHostAgent(p.installRelease(old))
 	p.awaitHost()
-	var owner uuid.UUID
-	if err := p.pool.QueryRow(ctx, "select id from users limit 1").Scan(&owner); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := billing.NewBilling(p.pool, billing.Config{}, p.logger).SetComplimentary(ctx, owner, true); err != nil {
-		t.Fatal(err)
-	}
-	box := spec("box", "", p.upload(map[string]string{"app.py": ""}), nil)
-	box.Kind, box.Handler = apitypes.WorkloadKindPod, nil
-	box.Pod = &apitypes.PodSpec{Kind: apitypes.PodKindDevbox}
-	box.Disks = &[]apitypes.DiskMountSpec{{Name: "box", SizeBytes: 10 << 30, MountPath: "/"}}
-	p.deploy("dev", box)
-	start := func() {
-		t.Helper()
-		if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/dev/workloads/pod/box/devbox/start", nil, nil); status != http.StatusOK {
-			t.Fatalf("start the devbox: %d", status)
-		}
-	}
-	stop := func() {
-		t.Helper()
-		if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/dev/workloads/pod/box/devbox/stop", nil, nil); status != http.StatusOK {
-			t.Fatalf("stop the devbox: %d", status)
-		}
-		testkit.Eventually(t, "the stopped devbox to save and release its disk", func() bool {
-			var released bool
-			if err := p.pool.QueryRow(t.Context(), "select released_at is not null from disks where name = 'box'").Scan(&released); err != nil {
-				t.Fatal(err)
-			}
-			return released
-		})
-	}
+	start, stop := p.deployDevbox()
 	start()
 
 	first, firstHost := p.readyDevbox(uuid.Nil)
@@ -103,6 +74,136 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 		t.Fatalf("the moved disk holds %s, written %s", read, written)
 	}
 	stop()
+}
+
+// A machine that stops serving a devbox's disk loses the writes that had not
+// reached the disk. A devbox running then stops and says why. One that had
+// stopped has nothing left to say it, so the disk does, in both cases, until
+// its next start, which reads what had reached the disk.
+func TestADiskThatStoppedBeingServedSaysSoAndKeepsWhatReachedIt(t *testing.T) {
+	if err := diskengine.Check(); err != nil {
+		t.Skip(err)
+	}
+	p := startPlatform(t)
+	start, stop := p.deployDevbox()
+	const why = "stopped being served"
+	container := func(id uuid.UUID) apitypes.Container {
+		t.Helper()
+		var c apitypes.Container
+		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/containers/"+id.String(), nil, &c); status != http.StatusOK {
+			t.Fatalf("read the devbox's container: %d", status)
+		}
+		return c
+	}
+	disk := func() apitypes.Disk {
+		t.Helper()
+		var page apitypes.DiskPage
+		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/disks", nil, &page); status != http.StatusOK || len(page.Disks) != 1 {
+			t.Fatalf("list the workspace's disks: %d %+v", status, page.Disks)
+		}
+		return page.Disks[0]
+	}
+	signalDaemon := func(signal string) {
+		t.Helper()
+		out, err := exec.CommandContext(t.Context(), "pkill", "-"+signal, "-f", "qemu-storage-daemon.*"+disk().Id.String()).CombinedOutput()
+		if err != nil {
+			t.Fatalf("signal the disk's daemon: %v: %s", err, out)
+		}
+	}
+	// restarted starts the devbox on its released disk, which must say why it
+	// stopped being served until then and hold what had reached it.
+	restarted := func(written string) uuid.UUID {
+		t.Helper()
+		testkit.Eventually(t, "the disk to be released saying it stopped being served", func() bool {
+			d := disk()
+			return d.Status == apitypes.Detached && d.Failure != nil && d.Failure.Operation == apitypes.DiskOperationRelease &&
+				strings.Contains(d.Failure.Message, why)
+		})
+		start()
+		running, _ := p.readyDevbox(uuid.Nil)
+		if read := p.shell(running, "sha256sum /root/moved"); read != written {
+			t.Fatalf("the disk that stopped being served holds %s, written %s", read, written)
+		}
+		if failure := disk().Failure; failure != nil {
+			t.Fatalf("the disk started again still says %+v", failure)
+		}
+		return running
+	}
+	// write writes a file in the devbox and has the host write its filesystems
+	// out, as a publish does the disk's, so the file has reached the disk.
+	write := func(running uuid.UUID) string {
+		t.Helper()
+		written := p.shell(running, "head -c 1048576 /dev/urandom > /root/moved && sha256sum /root/moved")
+		if out, err := exec.CommandContext(t.Context(), "sync").CombinedOutput(); err != nil {
+			t.Fatalf("write the host's filesystems out: %v: %s", err, out)
+		}
+		return written
+	}
+
+	start()
+	running, _ := p.readyDevbox(uuid.Nil)
+	written := write(running)
+	signalDaemon("KILL")
+	testkit.Eventually(t, "the running devbox to stop and say its disk stopped being served", func() bool {
+		c := container(running)
+		return c.State == apitypes.ContainerStateStopped && c.ExitMessage != nil && strings.Contains(*c.ExitMessage, why)
+	})
+	running = restarted(written)
+
+	// The daemon answers nothing while the stopped devbox's disk is saved,
+	// then dies.
+	written = write(running)
+	signalDaemon("STOP")
+	if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/dev/workloads/pod/box/devbox/stop", nil, nil); status != http.StatusOK {
+		t.Fatalf("stop the devbox: %d", status)
+	}
+	testkit.Eventually(t, "the devbox to stop", func() bool { return container(running).State == apitypes.ContainerStateStopped })
+	if c := container(running); c.ExitMessage != nil && strings.Contains(*c.ExitMessage, why) {
+		t.Fatalf("the devbox stopped saying %q before its disk stopped being served", *c.ExitMessage)
+	}
+	signalDaemon("KILL")
+	restarted(written)
+	stop()
+}
+
+// deployDevbox deploys a devbox on the disk box for an owner who is not
+// billed. start starts it; stop stops it and waits for its disk's release.
+func (p *platform) deployDevbox() (start, stop func()) {
+	t := p.t
+	t.Helper()
+	ctx := t.Context()
+	var owner uuid.UUID
+	if err := p.pool.QueryRow(ctx, "select id from users limit 1").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := billing.NewBilling(p.pool, billing.Config{}, p.logger).SetComplimentary(ctx, owner, true); err != nil {
+		t.Fatal(err)
+	}
+	box := spec("box", "", p.upload(map[string]string{"app.py": ""}), nil)
+	box.Kind, box.Handler = apitypes.WorkloadKindPod, nil
+	box.Pod = &apitypes.PodSpec{Kind: apitypes.PodKindDevbox}
+	box.Disks = &[]apitypes.DiskMountSpec{{Name: "box", SizeBytes: 10 << 30, MountPath: "/"}}
+	p.deploy("dev", box)
+	start = func() {
+		t.Helper()
+		if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/dev/workloads/pod/box/devbox/start", nil, nil); status != http.StatusOK {
+			t.Fatalf("start the devbox: %d", status)
+		}
+	}
+	stop = func() {
+		t.Helper()
+		if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/dev/workloads/pod/box/devbox/stop", nil, nil); status != http.StatusOK {
+			t.Fatalf("stop the devbox: %d", status)
+		}
+		testkit.Eventually(t, "the stopped devbox to save and release its disk", func() bool {
+			var released bool
+			if err := p.pool.QueryRow(t.Context(), "select released_at is not null from disks where name = 'box'").Scan(&released); err != nil {
+				t.Fatal(err)
+			}
+			return released
+		})
+	}
+	return start, stop
 }
 
 func (p *platform) readyDevbox(not uuid.UUID) (uuid.UUID, uuid.UUID) {

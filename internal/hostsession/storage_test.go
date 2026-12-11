@@ -179,8 +179,12 @@ returning id`, container)
 	if _, err := h.client.ReleaseDisk(ctx, &hostproto.ReleaseDiskRequest{ContainerId: container.String(), DiskId: lease.GetDiskId(), LeaseToken: []byte("x")}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("release with a forged token: %v", err)
 	}
-	if _, err := h.client.ReleaseDisk(ctx, &hostproto.ReleaseDiskRequest{ContainerId: container.String(), DiskId: lease.GetDiskId(), LeaseToken: lease.GetLeaseToken()}); err != nil {
+	const lost = "disk root stopped being served; what reached it is saved"
+	if _, err := h.client.ReleaseDisk(ctx, &hostproto.ReleaseDiskRequest{ContainerId: container.String(), DiskId: lease.GetDiskId(), LeaseToken: lease.GetLeaseToken(), Lost: lost}); err != nil {
 		t.Fatal(err)
+	}
+	if got := dbtest.One[string](t, h.pool, "select failed_operation || ': ' || failure_message from disks where id = $1", lease.GetDiskId()); got != "release: "+lost {
+		t.Fatalf("a release that lost writes recorded %q", got)
 	}
 
 	pastPlan, limited := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},

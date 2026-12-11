@@ -4714,7 +4714,7 @@ export interface components {
          * @enum {string}
          */
         DiskOperation: "publish" | "release";
-        /** @description Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving. */
+        /** @description Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving. A release that lost the disk's last writes, because its machine stopped serving the disk, says so here until the disk's next start. */
         DiskFailure: {
             operation: components["schemas"]["DiskOperation"];
             message: string;

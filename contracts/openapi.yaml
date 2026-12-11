@@ -6079,7 +6079,9 @@ components:
     DiskFailure:
       description: >-
         Why the holder's last publish or release failed. It clears once a later
-        one succeeds; until a release succeeds the disk stays saving.
+        one succeeds; until a release succeeds the disk stays saving. A release
+        that lost the disk's last writes, because its machine stopped serving
+        the disk, says so here until the disk's next start.
       type: object
       required: [operation, message, failed_at]
       properties:

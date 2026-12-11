@@ -310,7 +310,7 @@ func (s *Server) ReleaseDisk(ctx context.Context, req *hostproto.ReleaseDiskRequ
 	if err != nil {
 		return nil, err
 	}
-	if err := s.storage.ReleaseDisk(ctx, container, disk, req.GetLeaseToken()); err != nil {
+	if err := s.storage.ReleaseDisk(ctx, container, disk, req.GetLeaseToken(), req.GetLost()); err != nil {
 		return nil, s.diskError(ctx, err)
 	}
 	return &hostproto.ReleaseDiskResponse{}, nil

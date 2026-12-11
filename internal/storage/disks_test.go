@@ -92,7 +92,7 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(3), 100); err != nil {
 		t.Fatalf("final publish after stop: %v", err)
 	}
-	if err := s.ReleaseDisk(ctx, first, lease.Disk, lease.Token); err != nil {
+	if err := s.ReleaseDisk(ctx, first, lease.Disk, lease.Token, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(4), 100); !errors.Is(err, ErrStaleLease) {
@@ -103,7 +103,7 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	if err != nil || string(next.Token) == string(lease.Token) || next.Newest == nil || *next.Newest != generation(3) {
 		t.Fatalf("lease after release: %+v err=%v", next, err)
 	}
-	if err := s.ReleaseDisk(ctx, first, lease.Disk, lease.Token); !errors.Is(err, ErrStaleLease) {
+	if err := s.ReleaseDisk(ctx, first, lease.Disk, lease.Token, ""); !errors.Is(err, ErrStaleLease) {
 		t.Fatalf("release by a replaced holder: %v", err)
 	}
 
@@ -127,6 +127,50 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	page, err := s.ListDisks(ctx, f.ws, "", 100)
 	if err != nil || len(page.Disks) != 0 {
 		t.Fatalf("disks after delete: %+v err=%v", page, err)
+	}
+}
+
+func TestAReleaseThatLostTheDisksLastWritesSaysSoUntilTheNextLease(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t, diskSpec)
+	s := f.storage
+	first := f.container()
+	lease, err := s.AcquireDisk(ctx, f.host, first, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordDiskFailure(ctx, first, lease.Disk, lease.Token, &DiskFailure{Operation: apitypes.DiskOperationPublish, Message: "upload refused"}); err != nil {
+		t.Fatal(err)
+	}
+	f.stop(first, "stopped")
+	const lost = "disk root stopped being served; what reached it is saved"
+	if err := s.ReleaseDisk(ctx, first, lease.Disk, lease.Token, lost); err != nil {
+		t.Fatal(err)
+	}
+	disk, err := s.GetDisk(ctx, f.ws, "root")
+	if err != nil || disk.Status != apitypes.Detached || disk.Failure == nil ||
+		disk.Failure.Operation != apitypes.DiskOperationRelease || disk.Failure.Message != lost {
+		t.Fatalf("disk after a release that lost writes: %s %+v err=%v, want it detached and saying so", disk.Status, disk.Failure, err)
+	}
+
+	second := f.container()
+	next, err := s.AcquireDisk(ctx, f.host, second, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk, _ := s.GetDisk(ctx, f.ws, "root"); disk.Failure != nil {
+		t.Fatalf("a new holder shows the last release's loss %+v", disk.Failure)
+	}
+	if err := s.RecordDiskFailure(ctx, second, next.Disk, next.Token, &DiskFailure{Operation: apitypes.DiskOperationRelease, Message: "upload refused"}); err != nil {
+		t.Fatal(err)
+	}
+	f.stop(second, "stopped")
+	if err := s.ReleaseDisk(ctx, second, next.Disk, next.Token, ""); err != nil {
+		t.Fatal(err)
+	}
+	if disk, _ := s.GetDisk(ctx, f.ws, "root"); disk.Failure != nil {
+		t.Fatalf("a release that lost nothing left the failure %+v", disk.Failure)
 	}
 }
 
