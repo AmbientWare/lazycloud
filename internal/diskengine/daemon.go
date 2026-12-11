@@ -251,9 +251,13 @@ func readPID(path string) (int, error) {
 
 // daemonAlive reports whether pid is this disk's daemon. After a restart the
 // kernel may have handed the pid to another process, so its command line must
-// name this disk's monitor socket.
+// name this disk's monitor socket. A process whose command line cannot be
+// read is taken to be the daemon: a device is disconnected under its
+// filesystem once its daemon is gone, and a process out of file descriptors
+// must not take a working disk for one.
 func daemonAlive(p diskPaths, pid int) bool {
-	return slices.ContainsFunc(processArgs(pid), func(arg string) bool { return strings.Contains(arg, p.qmpSocket()) })
+	args, err := processArgs(pid)
+	return err != nil || slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, p.qmpSocket()) })
 }
 
 func stopDaemon(ctx context.Context, p diskPaths, pid int) error {
