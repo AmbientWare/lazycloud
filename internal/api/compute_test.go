@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -232,6 +233,28 @@ values ($1::text, sha256($1::text::bytea), $2, now() - make_interval(secs => $3:
 		if m.Lifecycle != want || m.Connected != serving || m.Schedulable != serving ||
 			(m.LifecycleMessage == compute.PhaseReady.Message()) != serving {
 			t.Errorf("machine %s is listed %s (%q), connected %v, schedulable %v; want %s", m.Name, m.Lifecycle, m.LifecycleMessage, m.Connected, m.Schedulable, want)
+		}
+	}
+}
+
+func TestAMachineInEveryPhaseIsListedInALifecycleTheContractNames(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	check := dbtest.One[string](t, e.pool, `select pg_get_constraintdef(oid) from pg_constraint where conname = 'hosts_phase_check'`)
+	phases := regexp.MustCompile(`'(\w+)'`).FindAllStringSubmatch(check, -1)
+	for _, phase := range phases {
+		dbtest.Exec(t, e.pool, `
+insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id, phase)
+values ($1::text, sha256($1::text::bytea), 'online', now(), 4000, 8::bigint << 30, 'machine',
+        (select id from users where email = 'owner@example.com'), $1)`, phase[1])
+	}
+	var page apitypes.MachinePage
+	if status := e.do("GET", "/v1/machines", e.owner, nil, &page); status != 200 || len(page.Machines) != len(phases)-1 {
+		t.Fatalf("list machines in %d phases, the deleted one unlisted: %d %+v", len(phases), status, page)
+	}
+	for _, m := range page.Machines {
+		if !m.Lifecycle.Valid() {
+			t.Errorf("a machine in phase %s is listed as %q, which the contract does not name", m.Name, m.Lifecycle)
 		}
 	}
 }

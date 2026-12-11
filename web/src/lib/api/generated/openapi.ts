@@ -6015,10 +6015,10 @@ export interface components {
             preemptible?: boolean;
         };
         /**
-         * @description `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects.
+         * @description `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects. `preparing` is a machine about to stop into the reserve.
          * @enum {string}
          */
-        MachineLifecycle: "requested" | "provisioning" | "booting" | "joining" | "ready" | "offline" | "draining" | "stopping" | "stopped" | "resuming" | "terminating" | "deleted" | "failed";
+        MachineLifecycle: "requested" | "provisioning" | "booting" | "joining" | "ready" | "offline" | "draining" | "preparing" | "stopping" | "stopped" | "resuming" | "terminating" | "deleted" | "failed";
         /** @enum {string} */
         MachineFailure: "agent_download_failed" | "runtime_install_failed" | "network_join_failed" | "provider_identity_failed" | "agent_enrollment_failed" | "worker_image_pull_failed" | "worker_start_failed" | "worker_readiness_failed" | "bootstrap_timed_out" | "host_preflight_failed" | "service_lost" | "machine_record_deleted" | "provider_stopped" | "provider_terminated" | "no_capacity" | "unknown";
         /** @enum {string} */

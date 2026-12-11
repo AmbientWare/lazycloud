@@ -1914,6 +1914,7 @@ const (
 	MachineLifecycleFailed       MachineLifecycle = "failed"
 	MachineLifecycleJoining      MachineLifecycle = "joining"
 	MachineLifecycleOffline      MachineLifecycle = "offline"
+	MachineLifecyclePreparing    MachineLifecycle = "preparing"
 	MachineLifecycleProvisioning MachineLifecycle = "provisioning"
 	MachineLifecycleReady        MachineLifecycle = "ready"
 	MachineLifecycleRequested    MachineLifecycle = "requested"
@@ -1937,6 +1938,8 @@ func (e MachineLifecycle) Valid() bool {
 	case MachineLifecycleJoining:
 		return true
 	case MachineLifecycleOffline:
+		return true
+	case MachineLifecyclePreparing:
 		return true
 	case MachineLifecycleProvisioning:
 		return true
@@ -3477,7 +3480,7 @@ type ComputeInstance struct {
 	LaunchAttempt         int                `json:"launch_attempt"`
 	LaunchedAt            *time.Time         `json:"launched_at,omitempty"`
 
-	// Lifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects.
+	// Lifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects. `preparing` is a machine about to stop into the reserve.
 	Lifecycle        MachineLifecycle       `json:"lifecycle"`
 	LifecycleAt      time.Time              `json:"lifecycle_at"`
 	LifecycleFailure *MachineFailure        `json:"lifecycle_failure,omitempty"`
@@ -5109,7 +5112,7 @@ type Machine struct {
 	Id         openapi_types.UUID `json:"id"`
 	LastSeenAt *time.Time         `json:"last_seen_at,omitempty"`
 
-	// Lifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects.
+	// Lifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects. `preparing` is a machine about to stop into the reserve.
 	Lifecycle        MachineLifecycle `json:"lifecycle"`
 	LifecycleAt      time.Time        `json:"lifecycle_at"`
 	LifecycleFailure *MachineFailure  `json:"lifecycle_failure,omitempty"`
@@ -5156,7 +5159,7 @@ type MachineJoinRequest struct {
 	Workspaces []Name `json:"workspaces"`
 }
 
-// MachineLifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects.
+// MachineLifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects. `preparing` is a machine about to stop into the reserve.
 type MachineLifecycle string
 
 // MachinePage defines model for MachinePage.

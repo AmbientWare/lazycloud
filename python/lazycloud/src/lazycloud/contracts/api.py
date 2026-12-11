@@ -1968,6 +1968,7 @@ class MachineLifecycle(StrEnum):
     ready = "ready"
     offline = "offline"
     draining = "draining"
+    preparing = "preparing"
     stopping = "stopping"
     stopped = "stopped"
     resuming = "resuming"

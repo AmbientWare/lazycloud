@@ -146,6 +146,7 @@ each machine's phase:
 | `ready` | Taking workloads. |
 | `offline` | Was ready and stopped sending heartbeats. Takes no work until its agent reconnects. |
 | `draining` | No new work, running work finishes. |
+| `preparing` | About to stop into the reserve. |
 | `stopping` | Stopping into the reserve. |
 | `stopped` | Stopped in the reserve. |
 | `resuming` | Starting from the reserve. |

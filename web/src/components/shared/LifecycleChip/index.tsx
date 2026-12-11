@@ -13,6 +13,7 @@ const tones: Record<MachineLifecycle, BadgeTone> = {
   ready: "success",
   offline: "danger",
   draining: "muted",
+  preparing: "muted",
   stopping: "muted",
   stopped: "muted",
   resuming: "warning",
