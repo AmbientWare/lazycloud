@@ -1,18 +1,12 @@
 -- name: TaskStatus :one
 select status from tasks where id = @id and workspace_id = @workspace_id;
 
--- A function's lines are its tasks'. Every other workload runs no task, so
--- its lines are its containers' output.
-
 -- name: WorkloadInWorkspace :one
-select (w.kind <> 'function')::bool as output from workloads w join apps a on a.id = w.app_id
+select w.id from workloads w join apps a on a.id = w.app_id
 where w.id = @id and a.workspace_id = @workspace_id;
 
 -- name: ContainerStateInWorkspace :one
-select c.state, (w.kind is distinct from 'function')::bool as output
-from containers c
-left join workloads w on w.id = c.workload_id
-where c.id = @id and c.workspace_id = @workspace_id;
+select state from containers where id = @id and workspace_id = @workspace_id;
 
 -- Readers page by (writer, id) and stop at the first unsettled line: one
 -- whose writer is not below the oldest running transaction, so an earlier
@@ -72,9 +66,8 @@ with line as (
            (@data::text[])[i] as data, (@logged_at::timestamptz[])[i] as logged_at
     from generate_subscripts(@attempt_ids::uuid[], 1) as i
 ), inserted as (
-    insert into task_logs (task_id, attempt, stream, data, logged_at, workload_id, container_id, expires_at)
-    select a.task_id, a.number, line.stream, line.data, line.logged_at, r.workload_id, c.id,
-           line.logged_at + make_interval(secs => @retention_seconds::float8)
+    insert into task_logs (task_id, attempt, stream, data, logged_at, workload_id, container_id)
+    select a.task_id, a.number, line.stream, line.data, line.logged_at, r.workload_id, c.id
     from line
     join attempts a on a.id = line.attempt_id
     join containers c on c.id = a.container_id
@@ -85,13 +78,17 @@ with line as (
 )
 select distinct task_id, workload_id from inserted;
 
--- name: ContainerWorkspace :one
-select workspace_id from containers where id = @id;
-
 -- name: PruneTaskLogs :execrows
-delete from task_logs where id in (
-    select old.id from task_logs old where old.expires_at <= now()
-    order by old.expires_at
-    limit @max_rows
+-- Deletes the lines of up to max_tasks tasks of the workspaces that ended
+-- longer ago than the retention, and marks the tasks so they are not
+-- visited again.
+with due as (
+    select t.id from tasks t
+    where t.workspace_id = any(@workspace_ids::uuid[]) and not t.logs_pruned
+      and t.finished_at < now() - make_interval(secs => @retention_seconds::float8)
+    limit @max_tasks
     for update skip locked
-);
+), gone as (
+    delete from task_logs l using due where l.task_id = due.id
+)
+update tasks t set logs_pruned = true from due where t.id = due.id;

@@ -198,9 +198,11 @@ func (s *server) StreamContainerOutput(ctx context.Context, req StreamContainerO
 	if _, err := s.userContainer(ctx, execution.ContainerID(req.Container)); err != nil {
 		return nil, err
 	}
-	after, follow := pick.Value(req.Params.After), pick.Value(req.Params.Follow)
+	query := execution.LogQuery{
+		After: pick.Value(req.Params.After), Tail: pick.Value(req.Params.Tail), Follow: pick.Value(req.Params.Follow), Heartbeat: logHeartbeat,
+	}
 	return ndjson(s, ctx, containerLogOut, func(emit func([]execution.ContainerLogEntry) error) error {
-		return s.owners.Execution.StreamContainerOutput(ctx, s.owners.Listener, execution.CallerUser, ws.ID, execution.ContainerID(req.Container), after, follow, logHeartbeat, emit)
+		return s.owners.Execution.StreamContainerOutput(ctx, s.owners.Listener, execution.CallerUser, ws.ID, execution.ContainerID(req.Container), query, emit)
 	}, "container output stream", "container", req.Container.String()), nil
 }
 

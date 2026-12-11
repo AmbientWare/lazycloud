@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -574,7 +575,7 @@ func TestSubmitWaitFollowLogsAndResult(t *testing.T) {
 		}
 		lines = append(lines, entry)
 	}
-	if len(lines) != 1 || lines[0].Data != "summing\n" || lines[0].Attempt == nil || *lines[0].Attempt != 1 {
+	if len(lines) != 1 || lines[0].Data != "summing\n" || lines[0].Attempt != 1 {
 		t.Fatalf("log lines %+v", lines)
 	}
 	select {
@@ -680,7 +681,7 @@ func TestRunTaskStreamsTheTaskItsLogsAndResult(t *testing.T) {
 	}
 	go e.runOnHost("5500")
 	logged, ok := next()
-	if !ok || logged.Log == nil || logged.Log.Data != "summing\n" || logged.Log.TaskId == nil || *logged.Log.TaskId != admitted.Task.Id {
+	if !ok || logged.Log == nil || logged.Log.Data != "summing\n" || logged.Log.TaskId != admitted.Task.Id {
 		t.Fatalf("log event %+v", logged)
 	}
 	final, ok := next()
@@ -734,19 +735,36 @@ func TestEveryReadOfAnEmptyWorkspaceAnswersWithinTheContract(t *testing.T) {
 	}
 }
 
-func TestLogsOfARequestTheWorkspaceDidNotServeAreNotFound(t *testing.T) {
+// A request has a record once it ends. Until then it is known by the lines
+// it wrote, so a stream or a socket that is still open has readable logs.
+func TestRequestLogsAreKnownByTheRecordOrTheLines(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.deploy()
 	served := dbtest.One[uuid.UUID](t, e.pool, `
-insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes, expires_at)
-select uuidv7(), a.workspace_id, w.id, w.active_release_id, 'GET', '/', 200, now(), 1, 0, 0, now() + interval '1 day'
+insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
+select uuidv7(), a.workspace_id, w.id, w.active_release_id, 'GET', '/', 200, now(), 1, 0, 0
 from workloads w join apps a on a.id = w.app_id
 limit 1
 returning id`)
 	var logs apitypes.ContainerLogList
 	if status := e.do("GET", "/v1/workspaces/acme/requests/"+served.String()+"/logs", e.owner, nil, &logs); status != 200 || len(logs.Data) != 0 {
 		t.Fatalf("logs of a request that wrote nothing: %d %+v; want 200 and no lines", status, logs)
+	}
+	open := uuid.New()
+	dbtest.Exec(t, e.pool, `
+with c as (insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
+           select a.workspace_id, w.active_release_id, w.id, 'stopped', 1, 1000, 1 << 28
+           from workloads w join apps a on a.id = w.app_id limit 1
+           returning id)
+insert into container_logs (container_id, stream, data, logged_at, request_id)
+select id, 'stdout', 'streaming', now(), $1 from c`, open)
+	if status := e.do("GET", "/v1/workspaces/acme/requests/"+open.String()+"/logs", e.owner, nil, &logs); status != 200 || len(logs.Data) != 1 || logs.Data[0].Data != "streaming" {
+		t.Fatalf("logs of a request still being served: %d %+v; want 200 and the line it wrote", status, logs)
+	}
+	after := "/v1/workspaces/acme/requests/" + open.String() + "/logs?after=" + strconv.FormatInt(logs.Data[0].Id, 10)
+	if status := e.do("GET", after, e.owner, nil, &logs); status != 200 || len(logs.Data) != 0 {
+		t.Fatalf("logs after the last line of a request still being served: %d %+v; want 200 and no lines", status, logs)
 	}
 	for _, read := range []string{"", "/logs"} {
 		var apiErr apitypes.Error

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io/fs"
 	"sort"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/migrations"
@@ -20,8 +22,15 @@ const migrationLock = 7_302_114_001
 // digest recorded when it was applied. Deployed revisions are frozen.
 var ErrMigrationChanged = errors.New("applied migration changed")
 
+// Online starts a migration that builds or drops indexes concurrently, so
+// writers are not blocked. It runs outside a transaction, one statement at a
+// time, split where a line ends in a semicolon. A failed apply is not
+// recorded and runs whole again, so each statement must be safe to repeat: a
+// failed build leaves an invalid index that the file drops before it builds.
+const Online = "-- online\n"
+
 // Migrate applies every migration in migrations.Files that has not run yet,
-// each in its own transaction.
+// each in its own transaction unless it is Online.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -76,15 +85,24 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 			}
 			continue
 		}
-		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, string(body)); err != nil {
-				return fmt.Errorf("apply: %w", err)
+		apply := func(db interface {
+			Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+		}, statements ...string) error {
+			for _, statement := range statements {
+				if _, err := db.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("apply: %w", err)
+				}
 			}
-			if _, err := tx.Exec(ctx, "insert into schema_migrations (name, sha256) values ($1, $2)", name, digest[:]); err != nil {
+			if _, err := db.Exec(ctx, "insert into schema_migrations (name, sha256) values ($1, $2)", name, digest[:]); err != nil {
 				return fmt.Errorf("record: %w", err)
 			}
 			return nil
-		})
+		}
+		if online, ok := strings.CutPrefix(string(body), Online); ok {
+			err = apply(conn, strings.SplitAfter(strings.TrimSpace(online), ";\n")...)
+		} else {
+			err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return apply(tx, string(body)) })
+		}
 		if err != nil {
 			return fmt.Errorf("migration %s: %w", name, err)
 		}

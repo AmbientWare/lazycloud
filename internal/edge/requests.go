@@ -192,29 +192,42 @@ func (e *Edge) writeRequests(ctx context.Context) {
 	batch.Run(ctx, e.records, e.requestFlush, finalFlush, take, write)
 }
 
+// prune deletes the request records and logs the workspaces' plans no
+// longer keep. The plans are read once a pass, so a plan change applies to
+// what is already stored, and a workspace with no owner keeps everything.
 func (e *Edge) prune(ctx context.Context) {
-	stop := time.Now().Add(pruneBudget)
-	for time.Now().Before(stop) {
-		n, err := e.queries.PruneRequests(ctx, pruneBatch)
-		if err != nil {
-			if ctx.Err() == nil {
-				e.logger.WarnContext(ctx, "prune request records", "error", err)
-			}
-			return
+	failed := func(what string, err error) {
+		if ctx.Err() == nil {
+			e.logger.WarnContext(ctx, what, "error", err)
 		}
-		if n < pruneBatch {
-			break
+	}
+	kept, err := billing.Retentions(ctx, e.pool)
+	if err != nil {
+		failed("read plan retentions", err)
+		return
+	}
+	stop := time.Now().Add(pruneBudget)
+	for retention, workspaces := range kept {
+		for time.Now().Before(stop) {
+			n, err := e.queries.PruneRequests(ctx, PruneRequestsParams{
+				WorkspaceIds: workspaces, RetentionSeconds: retention.Seconds(), MaxRows: pruneBatch,
+			})
+			if err != nil {
+				failed("prune request records", err)
+				return
+			}
+			if n < pruneBatch {
+				break
+			}
 		}
 	}
 	for time.Now().Before(stop) {
-		n, err := e.execution.PruneLogs(ctx, pruneBatch)
+		more, err := e.execution.PruneLogs(ctx, kept)
 		if err != nil {
-			if ctx.Err() == nil {
-				e.logger.WarnContext(ctx, "prune logs", "error", err)
-			}
+			failed("prune logs", err)
 			return
 		}
-		if n < pruneBatch {
+		if !more {
 			return
 		}
 	}
@@ -241,10 +254,6 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, tcp ma
 	// failure never counts its bytes twice or calls back twice.
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		if len(batch) > 0 {
-			var err error
-			if p.ExpiresAts, err = expiries(ctx, tx, batch); err != nil {
-				return err
-			}
 			if err := e.insertRecords(ctx, tx, p); err != nil {
 				return err
 			}
@@ -260,27 +269,6 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, tcp ma
 		return fmt.Errorf("write request records: %w", err)
 	}
 	return nil
-}
-
-// expiries are when each record's retention ends, by its workspace's plan. A
-// workspace deleted since has no plan; its records are skipped with its
-// releases.
-func expiries(ctx context.Context, tx pgx.Tx, batch []requestRecord) ([]time.Time, error) {
-	kept := map[uuid.UUID]time.Duration{}
-	out := make([]time.Time, len(batch))
-	for n, rec := range batch {
-		retention, known := kept[rec.workspace]
-		if !known {
-			var err error
-			retention, err = billing.Retention(ctx, tx, rec.workspace)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return nil, fmt.Errorf("read request retention: %w", err)
-			}
-			kept[rec.workspace] = retention
-		}
-		out[n] = rec.started.Add(retention)
-	}
-	return out, nil
 }
 
 func (e *Edge) insertRecords(ctx context.Context, tx pgx.Tx, p InsertRequestsParams) error {

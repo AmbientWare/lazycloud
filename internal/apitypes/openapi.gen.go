@@ -5062,16 +5062,16 @@ type LifecycleStageKind string
 // LiveAppState defines model for LiveAppState.
 type LiveAppState string
 
-// LogEntry A line of a task carries task_id and attempt. A line a container wrote outside a task, as an HTTP workload's and a pod's are, carries neither.
+// LogEntry defines model for LogEntry.
 type LogEntry struct {
-	Attempt *int `json:"attempt,omitempty"`
+	Attempt int `json:"attempt"`
 
 	// Data One line of output without its trailing newline.
-	Data   string              `json:"data"`
-	Id     int64               `json:"id"`
-	Stream LogEntryStream      `json:"stream"`
-	TaskId *openapi_types.UUID `json:"task_id,omitempty"`
-	Time   time.Time           `json:"time"`
+	Data   string             `json:"data"`
+	Id     int64              `json:"id"`
+	Stream LogEntryStream     `json:"stream"`
+	TaskId openapi_types.UUID `json:"task_id"`
+	Time   time.Time          `json:"time"`
 }
 
 // LogEntryStream defines model for LogEntry.Stream.
@@ -6158,7 +6158,6 @@ type TaskPendingReason string
 
 // TaskRunEvent One line of a runTask stream. The first carries the admitted task, the middle ones log entries, and the last the task when it finishes or the wait passes, with `result` if it succeeded.
 type TaskRunEvent struct {
-	// Log A line of a task carries task_id and attempt. A line a container wrote outside a task, as an HTTP workload's and a pod's are, carries neither.
 	Log *LogEntry `json:"log,omitempty"`
 
 	// Result A task argument or return value. `json` carries `value`; `cloudpickle` carries base64 `data`. Arguments encode `{"args": [...], "kwargs": {...}}`.
@@ -7097,6 +7096,16 @@ type StreamWorkloadLogsParams struct {
 	Follow *bool    `form:"follow,omitempty" json:"follow,omitempty"`
 }
 
+// StreamWorkloadOutputParams defines parameters for StreamWorkloadOutput.
+type StreamWorkloadOutputParams struct {
+	// After Return entries with an id greater than this.
+	After *LogAfter `form:"after,omitempty" json:"after,omitempty"`
+
+	// Tail Start with only the last this many stored entries.
+	Tail   *LogTail `form:"tail,omitempty" json:"tail,omitempty"`
+	Follow *bool    `form:"follow,omitempty" json:"follow,omitempty"`
+}
+
 // GetWorkloadPerformanceParams defines parameters for GetWorkloadPerformance.
 type GetWorkloadPerformanceParams struct {
 	// WindowSeconds Seconds per bucket. A range holds at most 500 buckets and 31 days.
@@ -7250,8 +7259,11 @@ type GetContainerMetricsParams struct {
 // StreamContainerOutputParams defines parameters for StreamContainerOutput.
 type StreamContainerOutputParams struct {
 	// After Return entries with an id greater than this.
-	After  *LogAfter `form:"after,omitempty" json:"after,omitempty"`
-	Follow *bool     `form:"follow,omitempty" json:"follow,omitempty"`
+	After *LogAfter `form:"after,omitempty" json:"after,omitempty"`
+
+	// Tail Start with only the last this many stored entries.
+	Tail   *LogTail `form:"tail,omitempty" json:"tail,omitempty"`
+	Follow *bool    `form:"follow,omitempty" json:"follow,omitempty"`
 }
 
 // GetProcessParams defines parameters for GetProcess.

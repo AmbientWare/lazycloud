@@ -23,8 +23,8 @@ with a as (insert into apps (workspace_id, name, state) values ($1, 'busy', 'act
 select w.id, r.id from w, r`, ws).Scan(&other, &otherRelease); err != nil {
 		t.Fatal(err)
 	}
-	insert := `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes, expires_at)
-select uuidv7(), $1, $2, $3, 'GET', '/', 200, now(), 1, 0, 0, now() + interval '1 day' from generate_series(1, $4)`
+	insert := `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
+select uuidv7(), $1, $2, $3, 'GET', '/', 200, now(), 1, 0, 0 from generate_series(1, $4)`
 	exec := func(workload, release uuid.UUID, n int) {
 		if _, err := pool.Exec(t.Context(), insert, ws, workload, release, n); err != nil {
 			t.Fatal(err)

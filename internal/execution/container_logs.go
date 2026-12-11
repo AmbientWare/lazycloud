@@ -37,7 +37,7 @@ type ContainerLogLine struct {
 
 // AppendContainerLogs stores output a container wrote outside attempts, in
 // order. Lines of a container not assigned to host are dropped. Followers of
-// the release, of the workload and of the container wake on commit.
+// the release and of the workload wake on commit.
 func (e *Execution) AppendContainerLogs(ctx context.Context, host compute.HostID, container ContainerID, lines []ContainerLogLine) error {
 	if len(lines) == 0 {
 		return nil
@@ -69,11 +69,6 @@ func (e *Execution) appendContainerLogs(ctx context.Context, tx pgx.Tx, host com
 			params.Requests[n] = *line.Request
 		}
 	}
-	retention, err := logRetention(ctx, tx, container)
-	if err != nil {
-		return err
-	}
-	params.RetentionSeconds = retention.Seconds()
 	written, err := e.queries.WithTx(tx).InsertContainerLogs(ctx, params)
 	if err != nil {
 		return fmt.Errorf("insert container logs: %w", err)
@@ -82,7 +77,7 @@ func (e *Execution) appendContainerLogs(ctx context.Context, tx pgx.Tx, host com
 		if err := database.Notify(ctx, tx, ChannelContainerLog, w.ReleaseID.String()); err != nil {
 			return err
 		}
-		if err := database.NotifyAll(ctx, tx, database.ChannelLogs, []string{container.String(), w.WorkloadID.String()}); err != nil {
+		if err := database.Notify(ctx, tx, database.ChannelLogs, w.WorkloadID.String()); err != nil {
 			return err
 		}
 	}
@@ -99,6 +94,16 @@ func (e *Execution) RequestLogs(ctx context.Context, workspace uuid.UUID, reques
 		return nil, fmt.Errorf("read request logs: %w", err)
 	}
 	return containerLogEntries(rows), nil
+}
+
+// RequestWrote reports whether anything was written while serving the
+// request in the workspace.
+func (e *Execution) RequestWrote(ctx context.Context, workspace uuid.UUID, request uuid.UUID) (bool, error) {
+	wrote, err := e.queries.RequestHasLogs(ctx, RequestHasLogsParams{RequestID: &request, WorkspaceID: workspace})
+	if err != nil {
+		return false, fmt.Errorf("read request logs: %w", err)
+	}
+	return wrote, nil
 }
 
 func containerLogEntries(rows []ContainerLog) []ContainerLogEntry {
@@ -153,13 +158,23 @@ func (e *Execution) StreamReleaseLogs(ctx context.Context, listener *database.Li
 		}, emit)
 }
 
-// StreamContainerOutput passes what a container wrote outside attempts
-// after the cursor to emit in batches. With follow it waits for more until
+// StreamContainerOutput passes what a container wrote outside attempts from
+// where query starts to emit in batches. With follow it waits for more until
 // the container has stopped and its output is drained, or ctx ends, and
-// emits an empty batch whenever heartbeat passes without one.
-func (e *Execution) StreamContainerOutput(ctx context.Context, listener *database.Listener, caller Caller, workspace identity.WorkspaceID, container ContainerID, after int64, follow bool, heartbeat time.Duration, emit func([]ContainerLogEntry) error) error {
+// emits an empty batch whenever the heartbeat passes without one.
+func (e *Execution) StreamContainerOutput(ctx context.Context, listener *database.Listener, caller Caller, workspace identity.WorkspaceID, container ContainerID, query LogQuery, emit func([]ContainerLogEntry) error) error {
 	if _, err := e.RouteFor(ctx, caller, workspace, container); err != nil {
 		return err
+	}
+	after := query.After
+	if query.Tail > 0 {
+		first, err := e.queries.ContainerOutputTail(ctx, ContainerOutputTailParams{
+			ContainerID: uuid.UUID(container), Tail: arith.ClampInt32(min(query.Tail, database.MaxPage)),
+		})
+		if err != nil {
+			return fmt.Errorf("read container output tail: %w", err)
+		}
+		after = max(after, first-1)
 	}
 	release, err := e.queries.ContainerReleaseOf(ctx, uuid.UUID(container))
 	if err != nil {
@@ -174,7 +189,7 @@ func (e *Execution) StreamContainerOutput(ctx context.Context, listener *databas
 	}
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
-	return streamContainerLogs(ctx, listener, release, after, follow, heartbeat, poll.C, done,
+	return streamContainerLogs(ctx, listener, release, after, query.Follow, query.Heartbeat, poll.C, done,
 		func(after int64) ([]ContainerLogEntry, error) {
 			rows, err := e.queries.ContainerOutputAfter(ctx, ContainerOutputAfterParams{ContainerID: uuid.UUID(container), After: after, MaxEntries: logBatch})
 			if err != nil {

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
-	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -35,20 +34,14 @@ type LogLine struct {
 	Time    time.Time
 }
 
-// LogEntry is a stored log line. Task is nil for a line a container wrote
-// outside a task.
+// LogEntry is a stored log line.
 type LogEntry struct {
-	ID     int64
-	Task   *LogTask
-	Stream LogStream
-	Data   string
-	Time   time.Time
-}
-
-// LogTask names the task attempt that wrote a line.
-type LogTask struct {
-	ID      TaskID
+	ID      int64
+	Task    TaskID
 	Attempt int
+	Stream  LogStream
+	Data    string
+	Time    time.Time
 }
 
 // AppendLogs stores lines in order in one statement. Lines for attempts that
@@ -75,11 +68,6 @@ func (e *Execution) AppendLogs(ctx context.Context, host compute.HostID, contain
 		params.LoggedAt[n] = line.Time
 	}
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
-		retention, err := logRetention(ctx, tx, container)
-		if err != nil {
-			return err
-		}
-		params.RetentionSeconds = retention.Seconds()
 		rows, err := e.queries.WithTx(tx).InsertLogs(ctx, params)
 		if err != nil {
 			return fmt.Errorf("insert logs: %w", err)
@@ -106,33 +94,38 @@ func (e *Execution) AppendLogs(ctx context.Context, host compute.HostID, contain
 	return nil
 }
 
-// logRetention is how long a line the container writes now is kept: the
-// retention of its workspace's plan. A container that is gone has none, and
-// its lines are dropped.
-func logRetention(ctx context.Context, tx pgx.Tx, container ContainerID) (time.Duration, error) {
-	workspace, err := New(tx).ContainerWorkspace(ctx, uuid.UUID(container))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("read the container's workspace: %w", err)
-	}
-	return billing.Retention(ctx, tx, workspace)
-}
+const (
+	pruneTasks = 1000
+	pruneLines = 10_000
+)
 
-// PruneLogs deletes up to limit task log lines and limit container output
-// lines whose retention has ended, the earliest first, and returns the
-// larger count.
-func (e *Execution) PruneLogs(ctx context.Context, limit int) (int, error) {
-	tasks, err := e.queries.PruneTaskLogs(ctx, arith.ClampInt32(limit))
-	if err != nil {
-		return 0, fmt.Errorf("prune task logs: %w", err)
+// PruneLogs deletes the task log lines and container output the workspaces'
+// plans no longer keep, a bounded batch of each per retention: kept groups
+// the workspaces by retention. A task's lines go together once the task
+// ended longer ago than the retention; an output line goes once it was
+// written longer ago. more reports that a batch was full, so another call
+// has work.
+func (e *Execution) PruneLogs(ctx context.Context, kept map[time.Duration][]uuid.UUID) (more bool, err error) {
+	for retention, workspaces := range kept {
+		tasks, err := e.queries.PruneTaskLogs(ctx, PruneTaskLogsParams{
+			WorkspaceIds: workspaces, RetentionSeconds: retention.Seconds(), MaxTasks: pruneTasks,
+		})
+		if err != nil {
+			return false, fmt.Errorf("prune task logs: %w", err)
+		}
+		lines, err := e.queries.PruneContainerLogs(ctx, PruneContainerLogsParams{
+			WorkspaceIds: workspaces, RetentionSeconds: retention.Seconds(), MaxRows: pruneLines,
+		})
+		if err != nil {
+			return false, fmt.Errorf("prune container output: %w", err)
+		}
+		more = more || tasks == pruneTasks || lines == pruneLines
 	}
-	output, err := e.queries.PruneContainerLogs(ctx, arith.ClampInt32(limit))
+	unowned, err := e.queries.PruneUnownedContainerLogs(ctx, pruneLines)
 	if err != nil {
-		return 0, fmt.Errorf("prune container output: %w", err)
+		return false, fmt.Errorf("prune container output: %w", err)
 	}
-	return int(max(tasks, output)), nil
+	return more || unowned == pruneLines, nil
 }
 
 // LogSourceKind selects whose lines a log stream reads.
@@ -144,14 +137,10 @@ const (
 	LogsOfContainer LogSourceKind = "container"
 )
 
-// LogSource names the task, workload or container whose lines to stream. A
-// function's lines are its tasks'; any other workload runs no task, so its
-// lines, and its containers', are their output.
+// LogSource names the task, workload or container whose lines to stream.
 type LogSource struct {
 	Kind LogSourceKind
 	ID   uuid.UUID
-	// output is resolved by StreamLogs.
-	output bool
 }
 
 // LogQuery is where a log stream starts and whether it follows.
@@ -191,29 +180,101 @@ func (c logPosition) less(o logPosition) bool {
 // workload stream only when ctx ends. It returns ErrNotFound before
 // emitting anything for a source outside the workspace.
 func (e *Execution) StreamLogs(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, source LogSource, query LogQuery, emit func([]LogEntry) error) error {
+	channel := database.ChannelLogs
+	if source.Kind == LogsOfTask {
+		channel = database.ChannelTask
+	}
+	return streamLines(ctx, listener, e.LogSettle, query, lineReader[LogEntry]{
+		channel: channel,
+		key:     source.ID,
+		finished: func(ctx context.Context) (bool, error) {
+			return e.logSourceFinished(ctx, workspace, source)
+		},
+		writerOf: e.queries.LogCursor,
+		tail: func(ctx context.Context, n int32) (logPosition, error) {
+			return e.logTail(ctx, source, n)
+		},
+		after: func(ctx context.Context, cursor logPosition) ([]storedLine[LogEntry], error) {
+			return e.logLines(ctx, source, cursor)
+		},
+	}, emit)
+}
+
+// StreamWorkloadOutput passes what the workload's containers wrote outside
+// task attempts to emit in batches, in commit order, as StreamLogs does a
+// workload's task lines: each container writes its own batches, so two of
+// them commit out of id order.
+func (e *Execution) StreamWorkloadOutput(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, workload uuid.UUID, query LogQuery, emit func([]ContainerLogEntry) error) error {
+	return streamLines(ctx, listener, e.LogSettle, query, lineReader[ContainerLogEntry]{
+		channel: database.ChannelLogs,
+		key:     workload,
+		finished: func(ctx context.Context) (bool, error) {
+			return e.logSourceFinished(ctx, workspace, LogSource{Kind: LogsOfWorkload, ID: workload})
+		},
+		writerOf: e.queries.OutputCursor,
+		tail: func(ctx context.Context, n int32) (logPosition, error) {
+			row, err := e.queries.WorkloadOutputTail(ctx, WorkloadOutputTailParams{WorkloadID: &workload, Tail: n})
+			return logPosition{writer: row.Writer, id: row.ID}, err
+		},
+		after: func(ctx context.Context, cursor logPosition) ([]storedLine[ContainerLogEntry], error) {
+			rows, err := e.queries.WorkloadOutputAfter(ctx, WorkloadOutputAfterParams{
+				WorkloadID: &workload, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: logBatch,
+			})
+			lines := make([]storedLine[ContainerLogEntry], len(rows))
+			for n, row := range rows {
+				lines[n] = storedLine[ContainerLogEntry]{
+					entry: ContainerLogEntry{ID: row.ID, Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt},
+					at:    logPosition{writer: row.Writer, id: row.ID}, settled: row.Settled,
+				}
+			}
+			return lines, err
+		},
+	}, emit)
+}
+
+// storedLine is an entry at its position in its source's (writer, id) order.
+// Readers stop at the first unsettled line: its writer is not below the
+// oldest running transaction, so an earlier line may still commit.
+type storedLine[E any] struct {
+	entry   E
+	at      logPosition
+	settled bool
+}
+
+// lineReader reads the lines stored under key, whose followers wake on
+// channel.
+type lineReader[E any] struct {
+	channel database.Channel
+	key     uuid.UUID
+	// finished reports whether no more lines will be written, and
+	// ErrNotFound for a key outside the caller's workspace.
+	finished func(context.Context) (bool, error)
+	// writerOf is the writer of the line with an id, or pgx.ErrNoRows.
+	writerOf func(ctx context.Context, id int64) (int64, error)
+	// tail is the position of the nth line from the end, or pgx.ErrNoRows.
+	tail  func(ctx context.Context, n int32) (logPosition, error)
+	after func(context.Context, logPosition) ([]storedLine[E], error)
+}
+
+func streamLines[E any](ctx context.Context, listener *database.Listener, settle time.Duration, query LogQuery, r lineReader[E], emit func([]E) error) error {
 	var wake <-chan struct{}
 	var idle *time.Timer
 	if query.Follow {
-		channel := database.ChannelLogs
-		if source.Kind == LogsOfTask {
-			channel = database.ChannelTask
-		}
 		var cancel func()
-		wake, cancel = listener.Subscribe(channel, source.ID.String())
+		wake, cancel = listener.Subscribe(r.channel, r.key.String())
 		defer cancel()
 		idle = time.NewTimer(query.Heartbeat)
 		defer idle.Stop()
 	}
-	finishedBeforeRead, output, err := e.logSourceState(ctx, workspace, source)
+	finishedBeforeRead, err := r.finished(ctx)
 	if err != nil {
 		return err
 	}
-	source.output = output
-	cursor, err := e.startCursor(ctx, source, query)
+	cursor, err := r.start(ctx, query)
 	if err != nil {
 		return err
 	}
-	send := func(batch []LogEntry) error {
+	send := func(batch []E) error {
 		if err := emit(batch); err != nil {
 			return err
 		}
@@ -222,15 +283,14 @@ func (e *Execution) StreamLogs(ctx context.Context, listener *database.Listener,
 		}
 		return nil
 	}
-	settleBy := time.Now().Add(e.LogSettle)
+	settleBy := time.Now().Add(settle)
 	for {
-		page, err := e.drainLogs(ctx, source, cursor, send)
-		if err != nil {
+		var unsettled bool
+		if cursor, unsettled, err = r.drain(ctx, cursor, send); err != nil {
 			return err
 		}
-		cursor = page.cursor
 		if !query.Follow {
-			if !page.unsettled || time.Now().After(settleBy) {
+			if !unsettled || time.Now().After(settleBy) {
 				return nil
 			}
 			if !hostproto.Sleep(ctx, rereadUnsettledAfter) {
@@ -238,11 +298,11 @@ func (e *Execution) StreamLogs(ctx context.Context, listener *database.Listener,
 			}
 			continue
 		}
-		if finishedBeforeRead && !page.unsettled {
+		if finishedBeforeRead && !unsettled {
 			return nil
 		}
 		var retry <-chan time.Time
-		if page.unsettled {
+		if unsettled {
 			retry = time.After(rereadUnsettledAfter)
 		}
 		select {
@@ -255,48 +315,43 @@ func (e *Execution) StreamLogs(ctx context.Context, listener *database.Listener,
 		case <-ctx.Done():
 			return nil
 		}
-		if finishedBeforeRead, _, err = e.logSourceState(ctx, workspace, source); err != nil {
+		if finishedBeforeRead, err = r.finished(ctx); err != nil {
 			return err
 		}
 	}
 }
 
-type logPage struct {
-	cursor    logPosition
-	unsettled bool
-}
-
-func (e *Execution) drainLogs(ctx context.Context, source LogSource, cursor logPosition, send func([]LogEntry) error) (logPage, error) {
-	page := logPage{cursor: cursor}
+func (r lineReader[E]) drain(ctx context.Context, cursor logPosition, send func([]E) error) (logPosition, bool, error) {
 	for {
-		rows, err := e.logRows(ctx, source, page.cursor)
+		lines, err := r.after(ctx, cursor)
 		if err != nil {
-			return page, err
+			return cursor, false, fmt.Errorf("read logs: %w", err)
 		}
-		batch := make([]LogEntry, 0, len(rows))
-		for _, row := range rows {
-			if !row.settled {
-				page.unsettled = true
+		unsettled := false
+		batch := make([]E, 0, len(lines))
+		for _, l := range lines {
+			if !l.settled {
+				unsettled = true
 				break
 			}
-			batch = append(batch, row.entry)
-			page.cursor = logPosition{writer: row.writer, id: row.entry.ID}
+			batch = append(batch, l.entry)
+			cursor = l.at
 		}
 		if len(batch) > 0 {
 			if err := send(batch); err != nil {
-				return page, err
+				return cursor, unsettled, err
 			}
 		}
-		if page.unsettled || len(rows) < logBatch {
-			return page, nil
+		if unsettled || len(lines) < logBatch {
+			return cursor, unsettled, nil
 		}
 	}
 }
 
-func (e *Execution) startCursor(ctx context.Context, source LogSource, query LogQuery) (logPosition, error) {
+func (r lineReader[E]) start(ctx context.Context, query LogQuery) (logPosition, error) {
 	cursor := logPosition{id: query.After}
-	if query.After > 0 && !source.output {
-		writer, err := e.queries.LogCursor(ctx, query.After)
+	if query.After > 0 {
+		writer, err := r.writerOf(ctx, query.After)
 		switch {
 		case err == nil:
 			cursor.writer = writer
@@ -307,27 +362,7 @@ func (e *Execution) startCursor(ctx context.Context, source LogSource, query Log
 	if query.Tail <= 0 {
 		return cursor, nil
 	}
-	n := arith.ClampInt32(min(query.Tail, database.MaxPage))
-	var tail logPosition
-	var err error
-	switch {
-	case source.output && source.Kind == LogsOfWorkload:
-		tail.id, err = e.queries.WorkloadOutputTail(ctx, WorkloadOutputTailParams{WorkloadID: &source.ID, Tail: n})
-	case source.output:
-		tail.id, err = e.queries.ContainerOutputTail(ctx, ContainerOutputTailParams{ContainerID: source.ID, Tail: n})
-	case source.Kind == LogsOfTask:
-		var row TaskLogTailRow
-		row, err = e.queries.TaskLogTail(ctx, TaskLogTailParams{Key: source.ID, Tail: n})
-		tail = logPosition{writer: row.Writer, id: row.ID}
-	case source.Kind == LogsOfWorkload:
-		var row WorkloadLogTailRow
-		row, err = e.queries.WorkloadLogTail(ctx, WorkloadLogTailParams{Key: source.ID, Tail: n})
-		tail = logPosition{writer: row.Writer, id: row.ID}
-	default:
-		var row ContainerLogTailRow
-		row, err = e.queries.ContainerLogTail(ctx, ContainerLogTailParams{Key: source.ID, Tail: n})
-		tail = logPosition{writer: row.Writer, id: row.ID}
-	}
+	tail, err := r.tail(ctx, arith.ClampInt32(min(query.Tail, database.MaxPage)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cursor, nil
 	}
@@ -341,107 +376,88 @@ func (e *Execution) startCursor(ctx context.Context, source LogSource, query Log
 	return cursor, nil
 }
 
-// logRow is a line in a source's (writer, id) order. Container output has
-// one writer per container and is always settled.
-type logRow struct {
-	entry   LogEntry
-	writer  int64
-	settled bool
-}
-
-func taskLogRow(row TaskLogsAfterRow) logRow {
-	return logRow{
-		entry: LogEntry{
-			ID: row.ID, Task: &LogTask{ID: TaskID(row.TaskID), Attempt: int(row.Attempt)},
-			Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt,
-		},
-		writer: row.Writer, settled: row.Settled,
+func (e *Execution) logTail(ctx context.Context, source LogSource, n int32) (logPosition, error) {
+	switch source.Kind {
+	case LogsOfTask:
+		row, err := e.queries.TaskLogTail(ctx, TaskLogTailParams{Key: source.ID, Tail: n})
+		return logPosition{writer: row.Writer, id: row.ID}, err
+	case LogsOfWorkload:
+		row, err := e.queries.WorkloadLogTail(ctx, WorkloadLogTailParams{Key: source.ID, Tail: n})
+		return logPosition{writer: row.Writer, id: row.ID}, err
+	case LogsOfContainer:
+		row, err := e.queries.ContainerLogTail(ctx, ContainerLogTailParams{Key: source.ID, Tail: n})
+		return logPosition{writer: row.Writer, id: row.ID}, err
 	}
+	return logPosition{}, fmt.Errorf("unknown log source %q", source.Kind)
 }
 
-func outputRows(lines []ContainerLog, err error) ([]logRow, error) {
-	rows := make([]logRow, len(lines))
-	for n, line := range lines {
-		rows[n] = logRow{
-			entry:   LogEntry{ID: line.ID, Stream: LogStream(line.Stream), Data: line.Data, Time: line.LoggedAt},
-			settled: true,
-		}
-	}
-	return rows, err
-}
-
-func (e *Execution) logRows(ctx context.Context, source LogSource, cursor logPosition) ([]logRow, error) {
-	var rows []logRow
+func (e *Execution) logLines(ctx context.Context, source LogSource, cursor logPosition) ([]storedLine[LogEntry], error) {
+	var rows []TaskLogsAfterRow
 	var err error
-	switch {
-	case source.output && source.Kind == LogsOfWorkload:
-		rows, err = outputRows(e.queries.WorkloadOutputAfter(ctx, WorkloadOutputAfterParams{
-			WorkloadID: &source.ID, After: cursor.id, MaxEntries: logBatch,
-		}))
-	case source.output:
-		rows, err = outputRows(e.queries.ContainerOutputAfter(ctx, ContainerOutputAfterParams{
-			ContainerID: source.ID, After: cursor.id, MaxEntries: logBatch,
-		}))
-	case source.Kind == LogsOfTask:
-		var r []TaskLogsAfterRow
-		r, err = e.queries.TaskLogsAfter(ctx, TaskLogsAfterParams{
+	switch source.Kind {
+	case LogsOfTask:
+		rows, err = e.queries.TaskLogsAfter(ctx, TaskLogsAfterParams{
 			Key: source.ID, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: logBatch,
 		})
-		for _, row := range r {
-			rows = append(rows, taskLogRow(row))
-		}
-	case source.Kind == LogsOfWorkload:
+	case LogsOfWorkload:
 		var r []WorkloadLogsAfterRow
 		r, err = e.queries.WorkloadLogsAfter(ctx, WorkloadLogsAfterParams{
 			Key: source.ID, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: logBatch,
 		})
 		for _, row := range r {
-			rows = append(rows, taskLogRow(TaskLogsAfterRow(row)))
+			rows = append(rows, TaskLogsAfterRow(row))
 		}
-	default:
+	case LogsOfContainer:
 		var r []ContainerLogsAfterRow
 		r, err = e.queries.ContainerLogsAfter(ctx, ContainerLogsAfterParams{
 			Key: source.ID, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: logBatch,
 		})
 		for _, row := range r {
-			rows = append(rows, taskLogRow(TaskLogsAfterRow(row)))
+			rows = append(rows, TaskLogsAfterRow(row))
 		}
 	}
-	if err != nil {
-		return nil, fmt.Errorf("read logs: %w", err)
+	lines := make([]storedLine[LogEntry], len(rows))
+	for n, row := range rows {
+		lines[n] = storedLine[LogEntry]{
+			entry: LogEntry{
+				ID: row.ID, Task: TaskID(row.TaskID), Attempt: int(row.Attempt), Stream: LogStream(row.Stream),
+				Data: row.Data, Time: row.LoggedAt,
+			},
+			at: logPosition{writer: row.Writer, id: row.ID}, settled: row.Settled,
+		}
 	}
-	return rows, nil
+	return lines, err
 }
 
 // CheckLogSource returns ErrNotFound unless the source belongs to the
 // workspace.
 func (e *Execution) CheckLogSource(ctx context.Context, workspace identity.WorkspaceID, source LogSource) error {
-	_, _, err := e.logSourceState(ctx, workspace, source)
+	_, err := e.logSourceFinished(ctx, workspace, source)
 	return err
 }
 
-// logSourceState reports whether the source will write no more lines and
-// whether its lines are container output.
-func (e *Execution) logSourceState(ctx context.Context, workspace identity.WorkspaceID, source LogSource) (finished, output bool, err error) {
+func (e *Execution) logSourceFinished(ctx context.Context, workspace identity.WorkspaceID, source LogSource) (bool, error) {
+	var finished bool
+	var err error
 	switch source.Kind {
 	case LogsOfTask:
 		var status string
 		status, err = e.queries.TaskStatus(ctx, TaskStatusParams{ID: source.ID, WorkspaceID: uuid.UUID(workspace)})
 		finished = TaskStatus(status).Terminal()
 	case LogsOfWorkload:
-		output, err = e.queries.WorkloadInWorkspace(ctx, WorkloadInWorkspaceParams{ID: source.ID, WorkspaceID: uuid.UUID(workspace)})
+		_, err = e.queries.WorkloadInWorkspace(ctx, WorkloadInWorkspaceParams{ID: source.ID, WorkspaceID: uuid.UUID(workspace)})
 	case LogsOfContainer:
-		var row ContainerStateInWorkspaceRow
-		row, err = e.queries.ContainerStateInWorkspace(ctx, ContainerStateInWorkspaceParams{ID: source.ID, WorkspaceID: uuid.UUID(workspace)})
-		finished, output = ContainerState(row.State) == ContainerStopped, row.Output
+		var state string
+		state, err = e.queries.ContainerStateInWorkspace(ctx, ContainerStateInWorkspaceParams{ID: source.ID, WorkspaceID: uuid.UUID(workspace)})
+		finished = ContainerState(state) == ContainerStopped
 	default:
-		return false, false, fmt.Errorf("unknown log source %q", source.Kind)
+		return false, fmt.Errorf("unknown log source %q", source.Kind)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, ErrNotFound
+		return false, ErrNotFound
 	}
 	if err != nil {
-		return false, false, fmt.Errorf("read log source: %w", err)
+		return false, fmt.Errorf("read log source: %w", err)
 	}
-	return finished, output, nil
+	return finished, nil
 }

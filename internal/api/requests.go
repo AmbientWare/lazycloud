@@ -29,12 +29,22 @@ func (s *server) GetHttpRequest(ctx context.Context, req GetHttpRequestRequestOb
 
 func (s *server) ListHttpRequestLogs(ctx context.Context, req ListHttpRequestLogsRequestObject) (ListHttpRequestLogsResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	if _, err := s.owners.Edge.Request(ctx, ws.ID, req.HttpRequest); err != nil {
-		return nil, err
-	}
 	entries, err := s.owners.Execution.RequestLogs(ctx, uuid.UUID(ws.ID), req.HttpRequest, pick.Value(req.Params.After), pick.Or(req.Params.Limit, 1000))
 	if err != nil {
 		return nil, err
+	}
+	if len(entries) == 0 {
+		// A request has no record until it ends, so one still being served
+		// is known by the lines it wrote.
+		wrote, err := s.owners.Execution.RequestWrote(ctx, uuid.UUID(ws.ID), req.HttpRequest)
+		if err != nil {
+			return nil, err
+		}
+		if !wrote {
+			if _, err := s.owners.Edge.Request(ctx, ws.ID, req.HttpRequest); err != nil {
+				return nil, err
+			}
+		}
 	}
 	out := ListHttpRequestLogs200JSONResponse{Data: make([]apitypes.ContainerLogEntry, len(entries))}
 	for n, e := range entries {

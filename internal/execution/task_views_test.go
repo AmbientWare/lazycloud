@@ -295,7 +295,7 @@ func TestLogsByWorkloadAndContainerWithTail(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), "select workload_id from releases where id = $1", f.release).Scan(&workload); err != nil {
 		t.Fatal(err)
 	}
-	read := func(f releaseFixture, source LogSource, tail int) string {
+	read := func(source LogSource, tail int) string {
 		var out string
 		err := e.StreamLogs(t.Context(), l, f.workspace, source, LogQuery{Tail: tail}, func(batch []LogEntry) error {
 			for _, entry := range batch {
@@ -308,39 +308,159 @@ func TestLogsByWorkloadAndContainerWithTail(t *testing.T) {
 		}
 		return out
 	}
-	if got := read(f, LogSource{Kind: LogsOfWorkload, ID: workload}, 0); got != "abcde" {
+	if got := read(LogSource{Kind: LogsOfWorkload, ID: workload}, 0); got != "abcde" {
 		t.Fatalf("workload logs %q", got)
 	}
-	if got := read(f, LogSource{Kind: LogsOfContainer, ID: uuid.UUID(container)}, 2); got != "de" {
+	if got := read(LogSource{Kind: LogsOfContainer, ID: uuid.UUID(container)}, 2); got != "de" {
 		t.Fatalf("container tail %q", got)
 	}
-	if got := read(f, LogSource{Kind: LogsOfTask, ID: uuid.UUID(claimed[0].Task)}, 0); got != "ace" {
+	if got := read(LogSource{Kind: LogsOfTask, ID: uuid.UUID(claimed[0].Task)}, 0); got != "ace" {
 		t.Fatalf("task logs %q", got)
 	}
 	err = e.CheckLogSource(t.Context(), f.workspace, LogSource{Kind: LogsOfContainer, ID: uuid.New()})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown container logs %v", err)
 	}
+}
 
+func printed(data ...string) []ContainerLogLine {
+	lines := make([]ContainerLogLine, len(data))
+	for n, d := range data {
+		lines[n] = ContainerLogLine{LogLine: LogLine{Stream: LogStdout, Data: d, Time: time.Now()}}
+	}
+	return lines
+}
+
+// An HTTP workload and a pod run no task: what they print is read as the
+// workload's output.
+func TestAWorkloadsOutputIsWhatItsContainersPrint(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	e.LogSettle = time.Minute
+	l := listen(t, pool)
 	for _, kind := range []string{"endpoint", "asgi", "pod"} {
-		served := deployedWorkload(t, pool, "tools", kind, "web", `{}`)
-		host, container := placedContainer(t, pool, served, ContainerReady, 1)
-		var printed []ContainerLogLine
-		for _, n := range "123" {
-			printed = append(printed, ContainerLogLine{LogLine: LogLine{Stream: LogStdout, Data: string(n), Time: time.Now()}})
-		}
-		if err := e.AppendContainerLogs(t.Context(), host, container, printed); err != nil {
+		f := deployedWorkload(t, pool, "tools", kind, "web", `{}`)
+		host, container := placedContainer(t, pool, f, ContainerReady, 1)
+		if err := e.AppendContainerLogs(t.Context(), host, container, printed("1", "2", "3")); err != nil {
 			t.Fatal(err)
 		}
-		if got := read(served, LogSource{Kind: LogsOfWorkload, ID: served.workload}, 0); got != "123" {
-			t.Fatalf("logs of a %s workload %q; want the three lines its container printed", kind, got)
+		output := func(tail int) string {
+			t.Helper()
+			var out string
+			err := e.StreamWorkloadOutput(t.Context(), l, f.workspace, f.workload, LogQuery{Tail: tail}, func(batch []ContainerLogEntry) error {
+				for _, entry := range batch {
+					out += entry.Data
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
 		}
-		if got := read(served, LogSource{Kind: LogsOfContainer, ID: uuid.UUID(container)}, 2); got != "23" {
-			t.Fatalf("tail of a %s container's logs %q; want the last two lines it printed", kind, got)
+		if got := output(0); got != "123" {
+			t.Fatalf("output of a %s workload %q; want the three lines its container printed", kind, got)
+		}
+		if got := output(2); got != "23" {
+			t.Fatalf("tail of a %s workload's output %q; want the last two lines", kind, got)
+		}
+		var last string
+		err := e.StreamContainerOutput(t.Context(), l, CallerUser, f.workspace, container, LogQuery{Tail: 1}, func(batch []ContainerLogEntry) error {
+			for _, entry := range batch {
+				last += entry.Data
+			}
+			return nil
+		})
+		if err != nil || last != "3" {
+			t.Fatalf("tail of a %s container's output %q, %v; want the last line", kind, last, err)
+		}
+		other := deployedFunction(t, pool, `{}`)
+		err = e.StreamWorkloadOutput(t.Context(), l, other.workspace, f.workload, LogQuery{}, func([]ContainerLogEntry) error { return nil })
+		if !errors.Is(err, ErrNotFound) {
+			t.Fatalf("output of a %s workload read from another workspace: %v; want not found", kind, err)
 		}
 	}
 }
 
+// Servers of the previous release keep writing while this one rolls out,
+// with statements that name none of the columns added since.
+func TestThePreviousReleasesLogWritesStillWork(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	_, container := placedContainer(t, pool, f, ContainerReady, 1)
+	task := submit(t, e, f, 1)[0]
+	dbtest.Exec(t, pool, `
+insert into task_logs (task_id, attempt, stream, data, logged_at, workload_id, container_id)
+values ($1, 1, 'stdout', 'line', now(), $2, $3)`, uuid.UUID(task.ID), f.workload, uuid.UUID(container))
+	dbtest.Exec(t, pool, `
+insert into container_logs (container_id, stream, data, logged_at, request_id)
+values ($1, 'stdout', 'line', now(), null)`, uuid.UUID(container))
+	dbtest.Exec(t, pool, `
+insert into http_requests (id, workspace_id, workload_id, release_id, container_id, method, path, status,
+                           started_at, duration_ms, request_bytes, response_bytes)
+values (uuidv7(), $1, $2, $3, $4, 'GET', '/', 200, now(), 1, 0, 0)`, uuid.UUID(f.workspace), f.workload, f.release, uuid.UUID(container))
+}
+
+// Each container of a workload writes its own batches, so one container's
+// lines can take their ids first and commit second.
+func TestWorkloadOutputNeverSkipsLinesThatCommitOutOfOrder(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	l := listen(t, pool)
+	f := deployedWorkload(t, pool, "tools", "endpoint", "web", `{}`)
+	slowHost, slowContainer := placedContainer(t, pool, f, ContainerReady, 1)
+	host, container := placedContainer(t, pool, f, ContainerReady, 1)
+	read := func(after int64) []ContainerLogEntry {
+		t.Helper()
+		var out []ContainerLogEntry
+		err := e.StreamWorkloadOutput(t.Context(), l, f.workspace, f.workload, LogQuery{After: after}, func(batch []ContainerLogEntry) error {
+			out = append(out, batch...)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	slow, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = slow.Rollback(t.Context()) }()
+	if err := e.appendContainerLogs(t.Context(), slow, slowHost, slowContainer, printed("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AppendContainerLogs(t.Context(), host, container, printed("second")); err != nil {
+		t.Fatal(err)
+	}
+	e.LogSettle = 100 * time.Millisecond
+	if got := read(0); len(got) != 0 {
+		t.Fatalf("read while the other container's batch is uncommitted returned %+v; want nothing yet", got)
+	}
+	e.LogSettle = time.Minute
+	if err := slow.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	both := read(0)
+	if len(both) != 2 || both[0].Data != "first" || both[1].Data != "second" {
+		t.Fatalf("lines after both commit %+v; want first then second", both)
+	}
+	if err := e.AppendContainerLogs(t.Context(), slowHost, slowContainer, printed("third")); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(both[1].ID); len(got) != 1 || got[0].Data != "third" {
+		t.Fatalf("lines after the cursor %+v; want third", got)
+	}
+}
+
+// A task's lines are kept for the plan's retention after the task ends,
+// however long ago they were written, and output for the retention after it
+// was written. A workspace with no owner has no plan and keeps everything.
 func TestLogsAreKeptForThePlansRetention(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -348,6 +468,7 @@ func TestLogsAreKeptForThePlansRetention(t *testing.T) {
 	l := listen(t, pool)
 	longer := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
 	shorter := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	ownerless := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
 	unwaive(t, pool, shorter, billing.NanosPerUSD)
 	kept := func(f releaseFixture) time.Duration {
 		t.Helper()
@@ -361,45 +482,71 @@ func TestLogsAreKeptForThePlansRetention(t *testing.T) {
 	if short >= long {
 		t.Fatalf("the account's own plan keeps %s and a complimentary one %s; want the complimentary one longer", short, long)
 	}
-	for _, f := range []releaseFixture{longer, shorter} {
+	all := []releaseFixture{longer, shorter, ownerless}
+	for _, f := range all {
 		host, container := placedContainer(t, pool, f, ContainerReady, 1)
 		submit(t, e, f, 1)
 		claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0)
 		if err != nil || len(claimed) != 1 {
 			t.Fatalf("claim %v %v", claimed, err)
 		}
-		line := LogLine{Attempt: claimed[0].Attempt, Stream: LogStdout, Data: "task", Time: time.Now()}
-		if err := e.AppendLogs(t.Context(), host, container, []LogLine{line}); err != nil {
+		early := LogLine{Attempt: claimed[0].Attempt, Stream: LogStdout, Data: "task", Time: time.Now().Add(-long - time.Hour)}
+		if err := e.AppendLogs(t.Context(), host, container, []LogLine{early}); err != nil {
 			t.Fatal(err)
 		}
-		output := ContainerLogLine{LogLine: LogLine{Stream: LogStdout, Data: "output", Time: time.Now()}}
-		if err := e.AppendContainerLogs(t.Context(), host, container, []ContainerLogLine{output}); err != nil {
+		if err := e.AppendContainerLogs(t.Context(), host, container, printed("output")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	lines := func(f releaseFixture) int {
+	dbtest.Exec(t, pool, "delete from workspace_members where workspace_id = $1", uuid.UUID(ownerless.workspace))
+	lines := func(f releaseFixture) [2]int {
 		t.Helper()
-		return dbtest.One[int](t, pool, `
-select (select count(*) from task_logs where workload_id = $1) + (select count(*) from container_logs where workload_id = $1)`, f.workload)
+		return [2]int{
+			dbtest.One[int](t, pool, "select count(*) from task_logs where workload_id = $1", f.workload),
+			dbtest.One[int](t, pool, "select count(*) from container_logs where workload_id = $1", f.workload),
+		}
 	}
-	elapse := func(d time.Duration) {
+	// after puts every task's end and every output line that long ago, then prunes.
+	after := func(ago time.Duration) {
 		t.Helper()
-		dbtest.Exec(t, pool, "update task_logs set expires_at = expires_at - make_interval(secs => $1)", d.Seconds())
-		dbtest.Exec(t, pool, "update container_logs set expires_at = expires_at - make_interval(secs => $1)", d.Seconds())
-		if _, err := e.PruneLogs(t.Context(), 100); err != nil {
+		dbtest.Exec(t, pool, "update tasks set status = 'succeeded', finished_at = now() - make_interval(secs => $1)", ago.Seconds())
+		dbtest.Exec(t, pool, "update container_logs set logged_at = now() - make_interval(secs => $1)", ago.Seconds())
+		retentions, err := billing.Retentions(t.Context(), pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.PruneLogs(t.Context(), retentions); err != nil {
 			t.Fatal(err)
 		}
 	}
-	elapse(short - time.Minute)
-	if a, b := lines(shorter), lines(longer); a != 2 || b != 2 {
-		t.Fatalf("within the shorter retention %d and %d lines remain; want both workspaces' task and output lines", a, b)
+
+	retentions, err := billing.Retentions(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
 	}
-	elapse(2 * time.Minute)
-	if a, b := lines(shorter), lines(longer); a != 0 || b != 2 {
-		t.Fatalf("past the shorter retention %d and %d lines remain; want none and the 2 kept under the longer one", a, b)
+	if _, err := e.PruneLogs(t.Context(), retentions); err != nil {
+		t.Fatal(err)
 	}
-	elapse(long - short)
-	if n := lines(longer); n != 0 {
-		t.Fatalf("past the longer retention %d lines remain; want none", n)
+	for _, f := range all {
+		if got := lines(f); got != [2]int{1, 1} {
+			t.Fatalf("a running task's early line and its container's output are %v after a prune; want both kept", got)
+		}
+	}
+	after(short - time.Minute)
+	for _, f := range all {
+		if got := lines(f); got != [2]int{1, 1} {
+			t.Fatalf("within the shorter retention %v task and output lines remain; want both", got)
+		}
+	}
+	after(short + time.Minute)
+	if a, b := lines(shorter), lines(longer); a != [2]int{0, 0} || b != [2]int{1, 1} {
+		t.Fatalf("past the shorter retention %v and %v remain; want none and the 2 kept under the longer one", a, b)
+	}
+	after(long + time.Minute)
+	if got := lines(longer); got != [2]int{0, 0} {
+		t.Fatalf("past the longer retention %v remain; want none", got)
+	}
+	if got := lines(ownerless); got != [2]int{1, 1} {
+		t.Fatalf("a workspace with no owner has %v lines after every prune; want both kept", got)
 	}
 }

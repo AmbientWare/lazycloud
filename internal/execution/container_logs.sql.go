@@ -13,7 +13,7 @@ import (
 )
 
 const containerOutputAfter = `-- name: ContainerOutputAfter :many
-select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id, l.expires_at, l.workload_id
+select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id, l.workspace_id, l.workload_id, l.writer
 from container_logs l
 where l.container_id = $1 and l.id > $2
 order by l.id
@@ -42,8 +42,9 @@ func (q *Queries) ContainerOutputAfter(ctx context.Context, arg ContainerOutputA
 			&i.Data,
 			&i.LoggedAt,
 			&i.RequestID,
-			&i.ExpiresAt,
+			&i.WorkspaceID,
 			&i.WorkloadID,
+			&i.Writer,
 		); err != nil {
 			return nil, err
 		}
@@ -56,11 +57,13 @@ func (q *Queries) ContainerOutputAfter(ctx context.Context, arg ContainerOutputA
 }
 
 const containerOutputTail = `-- name: ContainerOutputTail :one
-select id from container_logs
-where container_id = $1
-order by id desc
-offset $2- 1
-limit 1
+select coalesce(min(t.id), 0)::bigint as first
+from (
+    select l.id from container_logs l
+    where l.container_id = $1
+    order by l.id desc
+    limit $2
+) t
 `
 
 type ContainerOutputTailParams struct {
@@ -70,9 +73,9 @@ type ContainerOutputTailParams struct {
 
 func (q *Queries) ContainerOutputTail(ctx context.Context, arg ContainerOutputTailParams) (int64, error) {
 	row := q.db.QueryRow(ctx, containerOutputTail, arg.ContainerID, arg.Tail)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
+	var first int64
+	err := row.Scan(&first)
+	return first, err
 }
 
 const insertContainerLogs = `-- name: InsertContainerLogs :many
@@ -82,11 +85,10 @@ with line as (
            nullif(($4::uuid[])[i], '00000000-0000-0000-0000-000000000000'::uuid) as request_id
     from generate_subscripts($1::text[], 1) as i
 ), inserted as (
-    insert into container_logs (container_id, workload_id, stream, data, logged_at, request_id, expires_at)
-    select c.id, c.workload_id, line.stream, line.data, line.logged_at, line.request_id,
-           line.logged_at + make_interval(secs => $5::float8)
+    insert into container_logs (container_id, workspace_id, workload_id, stream, data, logged_at, request_id)
+    select c.id, c.workspace_id, c.workload_id, line.stream, line.data, line.logged_at, line.request_id
     from line
-    join containers c on c.id = $6 and c.host_id = $7
+    join containers c on c.id = $5 and c.host_id = $6
     order by line.ord
     returning container_id
 )
@@ -95,13 +97,12 @@ from inserted join containers c on c.id = inserted.container_id where c.release_
 `
 
 type InsertContainerLogsParams struct {
-	Streams          []string
-	Data             []string
-	LoggedAt         []time.Time
-	Requests         []uuid.UUID
-	RetentionSeconds float64
-	ContainerID      uuid.UUID
-	HostID           *uuid.UUID
+	Streams     []string
+	Data        []string
+	LoggedAt    []time.Time
+	Requests    []uuid.UUID
+	ContainerID uuid.UUID
+	HostID      *uuid.UUID
 }
 
 type InsertContainerLogsRow struct {
@@ -115,7 +116,6 @@ func (q *Queries) InsertContainerLogs(ctx context.Context, arg InsertContainerLo
 		arg.Data,
 		arg.LoggedAt,
 		arg.Requests,
-		arg.RetentionSeconds,
 		arg.ContainerID,
 		arg.HostID,
 	)
@@ -137,17 +137,58 @@ func (q *Queries) InsertContainerLogs(ctx context.Context, arg InsertContainerLo
 	return items, nil
 }
 
+const outputCursor = `-- name: OutputCursor :one
+
+select writer::text::bigint as writer from container_logs where id = $1 and writer is not null
+`
+
+// A workload's lines come from several containers, each writing its own
+// batches, so they are paged by (writer, id) as task logs are.
+func (q *Queries) OutputCursor(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, outputCursor, id)
+	var writer int64
+	err := row.Scan(&writer)
+	return writer, err
+}
+
 const pruneContainerLogs = `-- name: PruneContainerLogs :execrows
 delete from container_logs where id in (
-    select old.id from container_logs old where old.expires_at <= now()
-    order by old.expires_at
+    select old.id from container_logs old
+    where old.workspace_id = any($1::uuid[])
+      and old.logged_at < now() - make_interval(secs => $2::float8)
+    limit $3
+    for update skip locked
+)
+`
+
+type PruneContainerLogsParams struct {
+	WorkspaceIds     []uuid.UUID
+	RetentionSeconds float64
+	MaxRows          int32
+}
+
+// A container can run for months, so its output is a rolling window: a line
+// goes once it was written longer ago than the retention.
+func (q *Queries) PruneContainerLogs(ctx context.Context, arg PruneContainerLogsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneContainerLogs, arg.WorkspaceIds, arg.RetentionSeconds, arg.MaxRows)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const pruneUnownedContainerLogs = `-- name: PruneUnownedContainerLogs :execrows
+delete from container_logs where id in (
+    select old.id from container_logs old
+    where old.workspace_id is null and old.logged_at < now() - interval '7 days'
     limit $1
     for update skip locked
 )
 `
 
-func (q *Queries) PruneContainerLogs(ctx context.Context, maxRows int32) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneContainerLogs, maxRows)
+// Lines written before a line carried its workspace are kept seven days.
+func (q *Queries) PruneUnownedContainerLogs(ctx context.Context, maxRows int32) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneUnownedContainerLogs, maxRows)
 	if err != nil {
 		return 0, err
 	}
@@ -198,7 +239,7 @@ func (q *Queries) ReleaseLogTail(ctx context.Context, arg ReleaseLogTailParams) 
 }
 
 const releaseLogsAfter = `-- name: ReleaseLogsAfter :many
-select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id, l.expires_at, l.workload_id
+select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id, l.workspace_id, l.workload_id, l.writer
 from containers c
 join container_logs l on l.container_id = c.id
 where c.release_id = $1::uuid and l.id > $2
@@ -228,8 +269,9 @@ func (q *Queries) ReleaseLogsAfter(ctx context.Context, arg ReleaseLogsAfterPara
 			&i.Data,
 			&i.LoggedAt,
 			&i.RequestID,
-			&i.ExpiresAt,
+			&i.WorkspaceID,
 			&i.WorkloadID,
+			&i.Writer,
 		); err != nil {
 			return nil, err
 		}
@@ -241,8 +283,28 @@ func (q *Queries) ReleaseLogsAfter(ctx context.Context, arg ReleaseLogsAfterPara
 	return items, nil
 }
 
+const requestHasLogs = `-- name: RequestHasLogs :one
+select exists (
+    select 1 from container_logs l
+    join containers c on c.id = l.container_id
+    where l.request_id = $1 and c.workspace_id = $2
+)::bool
+`
+
+type RequestHasLogsParams struct {
+	RequestID   *uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+func (q *Queries) RequestHasLogs(ctx context.Context, arg RequestHasLogsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, requestHasLogs, arg.RequestID, arg.WorkspaceID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const requestLogsAfter = `-- name: RequestLogsAfter :many
-select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id, l.expires_at, l.workload_id
+select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id, l.workspace_id, l.workload_id, l.writer
 from container_logs l
 join containers c on c.id = l.container_id
 where l.request_id = $1 and c.workspace_id = $2 and l.id > $3
@@ -278,8 +340,9 @@ func (q *Queries) RequestLogsAfter(ctx context.Context, arg RequestLogsAfterPara
 			&i.Data,
 			&i.LoggedAt,
 			&i.RequestID,
-			&i.ExpiresAt,
+			&i.WorkspaceID,
 			&i.WorkloadID,
+			&i.Writer,
 		); err != nil {
 			return nil, err
 		}
@@ -292,37 +355,51 @@ func (q *Queries) RequestLogsAfter(ctx context.Context, arg RequestLogsAfterPara
 }
 
 const workloadOutputAfter = `-- name: WorkloadOutputAfter :many
-select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id, l.expires_at, l.workload_id
-from container_logs l
-where l.workload_id = $1 and l.id > $2
-order by l.id
-limit $3
+select id, stream, data, logged_at, writer::text::bigint as writer,
+       (writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
+from container_logs
+where workload_id = $1 and (writer, id) > (($2::bigint)::text::xid8, $3::bigint)
+order by writer, id
+limit $4
 `
 
 type WorkloadOutputAfterParams struct {
-	WorkloadID *uuid.UUID
-	After      int64
-	MaxEntries int32
+	WorkloadID  *uuid.UUID
+	AfterWriter int64
+	AfterID     int64
+	MaxEntries  int32
 }
 
-func (q *Queries) WorkloadOutputAfter(ctx context.Context, arg WorkloadOutputAfterParams) ([]ContainerLog, error) {
-	rows, err := q.db.Query(ctx, workloadOutputAfter, arg.WorkloadID, arg.After, arg.MaxEntries)
+type WorkloadOutputAfterRow struct {
+	ID       int64
+	Stream   string
+	Data     string
+	LoggedAt time.Time
+	Writer   int64
+	Settled  bool
+}
+
+func (q *Queries) WorkloadOutputAfter(ctx context.Context, arg WorkloadOutputAfterParams) ([]WorkloadOutputAfterRow, error) {
+	rows, err := q.db.Query(ctx, workloadOutputAfter,
+		arg.WorkloadID,
+		arg.AfterWriter,
+		arg.AfterID,
+		arg.MaxEntries,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ContainerLog
+	var items []WorkloadOutputAfterRow
 	for rows.Next() {
-		var i ContainerLog
+		var i WorkloadOutputAfterRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.ContainerID,
 			&i.Stream,
 			&i.Data,
 			&i.LoggedAt,
-			&i.RequestID,
-			&i.ExpiresAt,
-			&i.WorkloadID,
+			&i.Writer,
+			&i.Settled,
 		); err != nil {
 			return nil, err
 		}
@@ -335,9 +412,9 @@ func (q *Queries) WorkloadOutputAfter(ctx context.Context, arg WorkloadOutputAft
 }
 
 const workloadOutputTail = `-- name: WorkloadOutputTail :one
-select id from container_logs
+select writer::text::bigint as writer, id from container_logs
 where workload_id = $1
-order by id desc
+order by writer desc, id desc
 offset $2- 1
 limit 1
 `
@@ -347,9 +424,14 @@ type WorkloadOutputTailParams struct {
 	Tail       int32
 }
 
-func (q *Queries) WorkloadOutputTail(ctx context.Context, arg WorkloadOutputTailParams) (int64, error) {
+type WorkloadOutputTailRow struct {
+	Writer int64
+	ID     int64
+}
+
+func (q *Queries) WorkloadOutputTail(ctx context.Context, arg WorkloadOutputTailParams) (WorkloadOutputTailRow, error) {
 	row := q.db.QueryRow(ctx, workloadOutputTail, arg.WorkloadID, arg.Tail)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
+	var i WorkloadOutputTailRow
+	err := row.Scan(&i.Writer, &i.ID)
+	return i, err
 }

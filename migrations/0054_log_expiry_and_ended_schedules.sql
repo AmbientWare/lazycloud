@@ -5,29 +5,25 @@ using workloads w, apps a
 where w.id = s.workload_id and a.id = w.app_id
   and (w.desired_state = 'deleted' or a.state = 'deleted');
 
--- A task log line, a container output line and a request record expire when
--- the retention of their workspace's plan ends, stamped when written as an
--- artifact's is. Rows written before the stamp keep the longest window from
--- now: the default is evaluated once, so adding the column rewrites nothing.
-alter table task_logs add column expires_at timestamptz not null default now() + interval '90 days';
-alter table task_logs alter column expires_at drop default;
-create index task_logs_expiry on task_logs (expires_at);
+-- Logs and request records are kept for the retention of their workspace's
+-- plan, read when they are pruned. Every column here is nullable or has a
+-- constant default, so no table is rewritten and a server of the previous
+-- release, which names none of them, keeps writing. 0060 builds the indexes.
 
-alter table container_logs add column expires_at timestamptz not null default now() + interval '90 days';
-alter table container_logs alter column expires_at drop default;
-create index container_logs_expiry on container_logs (expires_at);
-drop index container_logs_logged;
+-- A task's lines go together once the task ended longer ago than the
+-- retention. logs_pruned marks a task whose lines are gone, so pruning
+-- visits each ended task once.
+alter table tasks add column logs_pruned boolean not null default false;
 
--- A container output line carries its workload, as a task log line does, so
--- a workload's lines are read without walking its containers. A build
--- container has none.
+-- A container output line carries its workspace, whose plan decides how
+-- long it is kept, and its workload, so a workload's lines are read without
+-- walking its containers. writer orders the lines of a workload's
+-- containers as a task log line's does. Lines without a workspace were
+-- written before it was recorded and are kept seven days.
+alter table container_logs add column workspace_id uuid;
 alter table container_logs add column workload_id uuid;
-update container_logs l set workload_id = c.workload_id from containers c where c.id = l.container_id;
-create index container_logs_workload on container_logs (workload_id, id) where workload_id is not null;
-
-alter table http_requests add column expires_at timestamptz not null default now() + interval '90 days';
-alter table http_requests alter column expires_at drop default;
-create index http_requests_expiry on http_requests (expires_at);
+alter table container_logs add column writer xid8;
+alter table container_logs alter column writer set default pg_current_xact_id();
 
 -- When storage first refused a starting container a disk another container
 -- holds: the container is placed, has its image and waits only for the disk.

@@ -21,8 +21,8 @@ func TestPlatformMetricsCountDailyActivityAcrossWorkspaces(t *testing.T) {
 	f.task(otherWS, otherWL, otherRel, "succeeded", today, 0, time.Second)
 	f.task(f.workspace, f.workload, f.release, "succeeded", today.Add(-72*time.Hour), 0, time.Second)
 	for _, status := range []int{200, 503} {
-		dbtest.Exec(t, f.pool, `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes, expires_at)
-values (uuidv7($4::timestamptz - now()), $1, $2, $3, 'GET', '/', $5, $4, 1, 0, 0, now() + interval '1 day')`,
+		dbtest.Exec(t, f.pool, `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
+values (uuidv7($4::timestamptz - now()), $1, $2, $3, 'GET', '/', $5, $4, 1, 0, 0)`,
 			uuid.UUID(otherWS), otherWL, otherRel, yesterday.Add(2*time.Hour), status)
 	}
 	created := yesterday.Add(3 * time.Hour)

@@ -18,7 +18,7 @@ from lazycloud.cli.components.output import (
     write_stream,
 )
 from lazycloud.cli.control import api_session
-from lazycloud.contracts.api import ContainerLogEntry, LogEntry
+from lazycloud.contracts.api import ContainerLogEntry, LogEntry, WorkloadKind
 from lazycloud.session.deployment import resolve_deployment
 from lazycloud.session.task import follow_log_stream
 
@@ -55,31 +55,35 @@ def logs(
         msg = "supply exactly one of --deployment, --task-id, or --container-id"
         raise typer.BadParameter(msg)
     client, selected_workspace = api_session(workspace=workspace)
-    open_stream: Callable[..., Iterator[LogEntry]]
+
+    def show(open_stream: Callable[..., Iterator[EntryT]]) -> None:
+        print_logs(
+            ctx,
+            open_stream,
+            lines=lines,
+            show_timestamp=show_timestamp,
+            follow=follow,
+            max_events=max_events,
+        )
+
+    # Only a function runs tasks. What any other workload prints is its
+    # containers' output.
     if deployment is not None:
         found = resolve_deployment(client, selected_workspace, deployment).deployment
-        open_stream = partial(
-            client.stream_workload_logs, selected_workspace, found.app, found.kind, found.name
-        )
+        target = (selected_workspace, found.app, found.kind, found.name)
+        if found.kind is WorkloadKind.function:
+            show(partial(client.stream_workload_logs, *target))
+        else:
+            show(partial(client.stream_workload_output, *target))
     elif task_id is not None:
-        open_stream = partial(
-            client.stream_task_logs, selected_workspace, parse_id(task_id, "--task-id")
-        )
+        show(partial(client.stream_task_logs, selected_workspace, parse_id(task_id, "--task-id")))
     else:
         assert container_id is not None
-        open_stream = partial(
-            client.stream_container_logs,
-            selected_workspace,
-            parse_id(container_id, "--container-id"),
-        )
-    print_logs(
-        ctx,
-        open_stream,
-        lines=lines,
-        show_timestamp=show_timestamp,
-        follow=follow,
-        max_events=max_events,
-    )
+        container = parse_id(container_id, "--container-id")
+        if client.get_container(selected_workspace, container).kind is WorkloadKind.function:
+            show(partial(client.stream_container_logs, selected_workspace, container))
+        else:
+            show(partial(client.stream_container_output, selected_workspace, container))
 
 
 def print_logs(

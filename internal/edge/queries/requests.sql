@@ -2,12 +2,11 @@
 -- One batch of finished requests. A release deleted since is skipped, so
 -- the rest of the batch is kept.
 insert into http_requests (id, workspace_id, workload_id, release_id, container_id, method, path, status,
-                           started_at, duration_ms, request_bytes, response_bytes, expires_at)
+                           started_at, duration_ms, request_bytes, response_bytes)
 select (@ids::uuid[])[i], (@workspace_ids::uuid[])[i], (@workload_ids::uuid[])[i], r.id,
        nullif((@container_ids::uuid[])[i], '00000000-0000-0000-0000-000000000000'::uuid),
        (@methods::text[])[i], (@paths::text[])[i], (@statuses::int[])[i], (@started_ats::timestamptz[])[i],
-       (@durations::bigint[])[i], (@request_bytes::bigint[])[i], (@response_bytes::bigint[])[i],
-       (@expires_ats::timestamptz[])[i]
+       (@durations::bigint[])[i], (@request_bytes::bigint[])[i], (@response_bytes::bigint[])[i]
 from generate_subscripts(@ids::uuid[], 1) as i
 join releases r on r.id = (@release_ids::uuid[])[i]
 on conflict (id) do nothing;
@@ -50,11 +49,14 @@ select count(*) filter (where state = 'pending')::int as queued,
 from inserted;
 
 -- name: PruneRequests :execrows
--- The requests whose retention has ended, the earliest first, a bounded
--- batch at a time.
+-- The workspaces' requests that ended longer ago than the retention, a
+-- bounded batch at a time.
 delete from http_requests where id in (
-    select old.id from http_requests old where old.expires_at <= now()
-    order by old.expires_at
+    select old.id from http_requests old
+    where old.workspace_id = any(@workspace_ids::uuid[])
+      and old.started_at < now() - make_interval(secs => @retention_seconds::float8)
+      and old.started_at + make_interval(secs => old.duration_ms / 1000.0)
+          < now() - make_interval(secs => @retention_seconds::float8)
     limit @max_rows
     for update skip locked
 );
