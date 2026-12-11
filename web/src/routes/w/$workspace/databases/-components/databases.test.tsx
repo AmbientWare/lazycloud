@@ -311,20 +311,26 @@ it("a database page reads, follows and changes the database by its id", async ()
 it("a backup shows the size of what it holds, not of the disk it restores to", async () => {
   const disk = 15 * gib;
   const held = 9.8 * gib;
-  serve(options(), undefined, database(), [], [
-    {
-      id: "22222222-2222-4222-8222-222222222222",
-      database_id: databaseId,
-      database_name: "orders",
-      engine: "postgres",
-      major_version: 17,
-      kind: "manual",
-      state: "ready",
-      taken_at: "2026-05-01T00:00:00Z",
-      bytes: disk,
-      data_bytes: held,
-    },
-  ]);
+  serve(
+    options(),
+    undefined,
+    database(),
+    [],
+    [
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        database_id: databaseId,
+        database_name: "orders",
+        engine: "postgres",
+        major_version: 17,
+        kind: "manual",
+        state: "ready",
+        taken_at: "2026-05-01T00:00:00Z",
+        bytes: disk,
+        data_bytes: held,
+      },
+    ],
+  );
   await renderDatabases(`/w/dev/databases/${databaseId}`);
   fireEvent.mouseDown(await screen.findByRole("tab", { name: "Backups" }));
 
