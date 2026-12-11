@@ -133,17 +133,11 @@ func (p *platform) get(ctx context.Context, url string) answered {
 	return answered{status: resp.StatusCode, body: string(body), err: err}
 }
 
-// burst holds every slot of the workload, which takes all of its
-// containers, sends maxPending+rejected more requests, releases the held
-// ones once the rejections are in, and expects every other request served.
-func (p *platform) burst(url string, slots, maxPending, rejected int) {
+// holdSlots holds every slot of the workload at once, which takes all of its
+// containers.
+func (p *platform) holdSlots(ctx context.Context, url string, slots int) []*heldRequest {
 	t := p.t
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	var requests sync.WaitGroup
-	defer requests.Wait()
-	defer cancel()
-
 	held, failed := make([]*heldRequest, slots), make([]error, slots)
 	var holding sync.WaitGroup
 	for i := range slots {
@@ -153,7 +147,21 @@ func (p *platform) burst(url string, slots, maxPending, rejected int) {
 	if err := errors.Join(failed...); err != nil {
 		t.Fatalf("hold %d requests at once: %v", slots, err)
 	}
+	return held
+}
 
+// burst holds every slot of the workload, sends maxPending+rejected more
+// requests, releases the held ones once the rejections are in, and expects
+// every other request served.
+func (p *platform) burst(url string, slots, maxPending, rejected int) {
+	t := p.t
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var requests sync.WaitGroup
+	defer requests.Wait()
+	defer cancel()
+
+	held := p.holdSlots(ctx, url, slots)
 	answers := make(chan answered, maxPending+rejected)
 	for range maxPending + rejected {
 		requests.Go(func() { answers <- p.get(ctx, url) })
@@ -182,6 +190,78 @@ func (p *platform) burst(url string, slots, maxPending, rejected int) {
 	}
 }
 
+const edgesInTurn = 2
+
+// queueAcrossEdges holds every slot of the workload through one edge, then
+// sends maxPending more requests through both in turn. An edge counts only
+// its own requests on a container, so the other edge sends its requests to
+// full containers: each still waits in the one line and counts in the
+// demand the edges publish, both edges turn a further request away, and
+// every waiting one is served once the held are released.
+func (p *platform) queueAcrossEdges(name, url string, slots, maxPending int, both *http.Client) {
+	t := p.t
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var requests sync.WaitGroup
+	defer requests.Wait()
+	defer cancel()
+
+	held := p.holdSlots(ctx, url, slots)
+	one := p.client
+	p.client = both
+	defer func() { p.client = one }()
+	answers := make(chan answered, maxPending)
+	for range maxPending {
+		requests.Go(func() { answers <- p.get(ctx, url) })
+	}
+	testkit.Eventually(t, "the edges publish every held and waiting request as demand", func() bool {
+		select {
+		case a := <-answers:
+			t.Fatalf("a request past capacity answered %d %q, %v while every slot was held; want it to wait", a.status, a.body, a.err)
+		default:
+		}
+		var demand int
+		if err := p.pool.QueryRow(ctx, `
+select coalesce(sum(l.in_flight + l.waiting), 0)
+from endpoint_loads l join releases r on r.id = l.release_id join workloads w on w.id = r.workload_id
+where w.name = $1 and l.expires_at > now()`, name).Scan(&demand); err != nil {
+			t.Fatal(err)
+		}
+		return demand == slots+maxPending
+	})
+	testkit.Eventually(t, "both edges turn a request past max_pending away", func() bool {
+		// Two requests in a row reach both edges. One an edge lets wait is
+		// withdrawn, so it holds no place in the line for the next try.
+		for range edgesInTurn {
+			tryCtx, cancel := context.WithTimeout(ctx, time.Second)
+			a := p.get(tryCtx, url)
+			cancel()
+			if a.err != nil {
+				return false
+			}
+			if a.status != http.StatusTooManyRequests {
+				t.Fatalf("a request past max_pending answered %d %q; want 429", a.status, a.body)
+			}
+		}
+		return true
+	})
+	for _, h := range held {
+		if err := h.release(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range maxPending {
+		select {
+		case a := <-answers:
+			if a.err != nil || a.status != http.StatusOK {
+				t.Fatalf("a request that waited for a slot answered %d %q, %v; want 200", a.status, a.body, a.err)
+			}
+		case <-time.After(testkit.WaitLimit):
+			t.Fatal("no answer to a request that waited for a slot")
+		}
+	}
+}
+
 // Requests past a workload's capacity wait, up to max_pending, and are all
 // served once slots free; those past max_pending get 429. With two
 // containers allowed the waiting requests bring up the second, and none is
@@ -203,19 +283,18 @@ func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 		specs[i] = holdSpec(source, row.name, row.concurrency, row.containers, row.maxPending)
 	}
 	p.deploy("load", specs...)
-	burst := func() {
-		for _, row := range rows {
-			p.burst(p.describe("load", apitypes.WorkloadKindAsgi, row.name).Url, row.concurrency*row.containers, row.maxPending, row.rejected)
-		}
+	for _, row := range rows {
+		p.burst(p.describe("load", apitypes.WorkloadKindAsgi, row.name).Url, row.concurrency*row.containers, row.maxPending, row.rejected)
 	}
-	burst()
 
-	edges := []string{p.edgeAddr, p.startEdge()}
+	edges := [edgesInTurn]string{p.edgeAddr, p.startEdge()}
 	var dialed atomic.Int64
-	p.client = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, edges[dialed.Add(1)%2])
+	both := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, edges[dialed.Add(1)%edgesInTurn])
 	}}}
-	burst()
+	for _, row := range rows {
+		p.queueAcrossEdges(row.name, p.describe("load", apitypes.WorkloadKindAsgi, row.name).Url, row.concurrency*row.containers, row.maxPending, both)
+	}
 }
 
 func TestRedeployKeepsServingUntilTheNewReleaseIsReadyThenDrains(t *testing.T) {

@@ -206,7 +206,7 @@ func TestARequestOutlastsAContainerBrieflyNotRunningOnItsRestartingHost(t *testi
 	host := dbtest.NewHost(t, pool, 4000, 1<<32)
 	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
 	go func() { _ = e.Run(t.Context()) }()
-	heads := make(chan string, 64)
+	heads := make(chan string, 2*maxNotRunningTries)
 	back := time.Now().Add(time.Second)
 	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
 		return &restartingStream{answeringStream: answeringStream{ctx: t.Context(), heads: heads}, back: back}
@@ -703,7 +703,7 @@ func acquiring(t *testing.T, e *Edge, ws, wl, rel uuid.UUID) (target, <-chan err
 	target := target{workload: &workload{id: wl, workspace: identity.WorkspaceID(ws)}, release: r}
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second))
+		_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second), nil)
 		done <- err
 	}()
 	waitForKick(t, e)
@@ -771,7 +771,7 @@ update releases set load_error = $2 where id = $1`, rel, message); err != nil {
 				t.Fatal("the waiting request did not fail once the release could not start")
 			}
 			if c.oldFailure {
-				_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second))
+				_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second), nil)
 				if !errors.As(err, &failed) || !strings.Contains(failed.reason, c.cause) {
 					t.Fatalf("a request within the backoff ended with %v; want the cause", err)
 				}

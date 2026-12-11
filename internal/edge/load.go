@@ -33,9 +33,15 @@ func (e *Edge) overPending(r *release) bool {
 	return e.overPendingLocked(r)
 }
 
+// overPendingLocked reports whether the release's line is full. The line is
+// one across edges: the requests waiting here and those the other edges
+// last published.
 func (e *Edge) overPendingLocked(r *release) bool {
-	l := e.loads[r.id]
-	return l != nil && l.waiting >= r.maxPending
+	waiting := e.elsewhere[r.id]
+	if l := e.loads[r.id]; l != nil {
+		waiting += l.waiting
+	}
+	return waiting >= r.maxPending
 }
 
 func (e *Edge) countLocked(r *release, count func(*releaseLoad)) *releaseLoad {
@@ -77,6 +83,7 @@ func (e *Edge) publishLoads(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			e.readWaitingElsewhere(ctx)
 		case <-e.publish:
 		}
 		loads, wake := e.collectLoads(time.Now())
@@ -96,6 +103,19 @@ func (e *Edge) publishLoads(ctx context.Context) {
 			e.mu.Unlock()
 		}
 	}
+}
+
+func (e *Edge) readWaitingElsewhere(ctx context.Context) {
+	waiting, err := e.execution.WaitingAtOtherEdges(ctx, e.id)
+	if err != nil {
+		if ctx.Err() == nil {
+			e.logger.WarnContext(ctx, "read the other edges' waiting requests", "error", err)
+		}
+		return
+	}
+	e.mu.Lock()
+	e.elsewhere = waiting
+	e.mu.Unlock()
 }
 
 func (e *Edge) collectLoads(now time.Time) ([]execution.EndpointLoad, []uuid.UUID) {

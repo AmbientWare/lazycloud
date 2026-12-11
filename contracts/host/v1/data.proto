@@ -27,83 +27,12 @@ service HostData {
   rpc ConnectPod(stream PodConnectUp) returns (stream PodConnectDown);
 }
 
-// EdgeRelay is what one server's edge asks of another's; every call
-// authenticates with the calling edge's id and token.
+// EdgeRelay lets an edge reach a host whose data connection another server
+// holds. Forward carries one request as HostData.Forward does, in the
+// edge's direction; the call names the host in its `lazycloud-host`
+// metadata and authenticates with the calling edge's id and token.
 service EdgeRelay {
-  // Forward reaches a host whose data connection the called edge holds. It
-  // carries one request as HostData.Forward does, in the edge's direction,
-  // and names the host in its `lazycloud-host` metadata.
   rpc Forward(stream ForwardDown) returns (stream ForwardUp);
-  // Lease takes one request slot of a release's containers from the lead
-  // edge, which keeps every release's waiting line and counts what each
-  // container serves, so both hold across edges. The lead answers once a
-  // slot is free and counts it taken until the call ends. An edge that does
-  // not lead fails the call with FAILED_PRECONDITION.
-  rpc Lease(stream LeaseUp) returns (stream LeaseDown);
-}
-
-// LeaseUp flows from the edge carrying a request to the lead: the request,
-// then refused if the container turned the request away.
-message LeaseUp {
-  oneof body {
-    LeaseRequest request = 1;
-    LeaseRefused refused = 2;
-  }
-}
-
-message LeaseRequest {
-  string workspace_id = 1;
-  string release_id = 2;
-  // Set when the request addresses one container.
-  string container_id = 3;
-  // The request addresses the workload's active release, so the release it
-  // replaced serves it until the active one has a container.
-  bool latest = 4;
-  // How long the request may wait for a slot.
-  int64 wait_millis = 5;
-}
-
-// LeaseRefused tells the lead the container refused the request, so it
-// sends the next ones elsewhere for a moment.
-message LeaseRefused {
-  // The container does not run on its host, so the lead reads the
-  // workload's containers again.
-  bool gone = 1;
-}
-
-message LeaseDown {
-  oneof body {
-    LeaseGrant grant = 1;
-    LeaseDenial denial = 2;
-  }
-}
-
-message LeaseGrant {
-  string container_id = 1;
-  string host_id = 2;
-  // The trace context of the container's start, for a request that waited
-  // for it.
-  string traceparent = 3;
-  // The request waited for a container to start.
-  bool cold = 4;
-}
-
-enum LeaseDenialKind {
-  LEASE_DENIAL_KIND_UNSPECIFIED = 0;
-  // As many requests as max_pending_tasks already wait.
-  LEASE_DENIAL_KIND_LINE_FULL = 1;
-  // No slot came free within the wait.
-  LEASE_DENIAL_KIND_TIMED_OUT = 2;
-  // The release cannot start; message is the cause.
-  LEASE_DENIAL_KIND_RELEASE_FAILED = 3;
-  // The workspace may not start a container; code is the API error code.
-  LEASE_DENIAL_KIND_NOT_ADMITTED = 4;
-}
-
-message LeaseDenial {
-  LeaseDenialKind kind = 1;
-  string code = 2;
-  string message = 3;
 }
 
 message PodConnectUp {

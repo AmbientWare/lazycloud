@@ -30,6 +30,11 @@ import (
 const (
 	replayBytes = 64 << 10
 	bodyChunk   = 32 << 10
+	// maxNotRunningTries bounds how often one request is sent again after a
+	// host said the container does not run there. Unlike a busy container,
+	// that is PostgreSQL and the host disagreeing, which waiting in line
+	// does not settle.
+	maxNotRunningTries = 16
 )
 
 // ServeHTTP serves workload traffic: it resolves the host, authenticates,
@@ -227,21 +232,22 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 		attempts = t.release.attempts
 	}
 	policy := execution.RetryPolicyOf(t.release.spec)
-	var held *lease
+	var held, refused *lease
 	defer func() {
 		if held != nil {
 			held.end()
 		}
 	}()
-	for attempt, tries := 1, 0; ; tries++ {
-		var err error
-		if held, err = e.tracedAcquire(ctx, t, deadline); err != nil {
+	for attempt, tries, notRunning := 1, 0, 0; ; tries++ {
+		next, err := e.tracedAcquire(ctx, t, deadline, refused)
+		if err != nil {
 			e.fail(w, r, err)
 			return
 		}
-		rec.container = held.container
+		held, refused = next, nil
+		rec.container = held.slot.id
 		forwardCtx, forward := telemetry.Start(ctx, "edge.forward", trace.WithAttributes(
-			telemetry.Container(held.container.String()), attribute.Int("lazycloud.try", tries+1)))
+			telemetry.Container(held.slot.id.String()), attribute.Int("lazycloud.try", tries+1)))
 		ex, err := e.exchange(forwardCtx, held, rc, head, body, deadline)
 		if err == nil {
 			forward.SetAttributes(attribute.Int("http.response.status_code", int(ex.first.GetHead().GetStatus())))
@@ -255,21 +261,24 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 			return
 		}
 		if refusal := ex.first.GetError(); refusal != nil {
-			refused := refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_BUSY ||
-				refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING
-			if refused {
-				held.refused(refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING)
-			}
 			ex.close()
-			if refused && body.replayable() {
-				continue
-			}
-			if refused {
-				e.fail(w, r, errBusy)
+			busy := refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_BUSY
+			gone := refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING
+			if !busy && !gone {
+				e.logger.WarnContext(ctx, "forward failed", "container_id", held.slot.id, "message", refusal.GetMessage())
+				writeError(w, http.StatusBadGateway, "the workload's container failed: "+refusal.GetMessage())
 				return
 			}
-			e.logger.WarnContext(ctx, "forward failed", "container_id", held.container, "message", refusal.GetMessage())
-			writeError(w, http.StatusBadGateway, "the workload's container failed: "+refusal.GetMessage())
+			if gone {
+				notRunning++
+				e.markChanged(t.workload.id)
+			}
+			if body.replayable() && notRunning <= maxNotRunningTries {
+				refused = held
+				continue
+			}
+			held.turnedAway()
+			e.fail(w, r, errBusy)
 			return
 		}
 		status := int(ex.first.GetHead().GetStatus())
@@ -288,13 +297,13 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 	}
 }
 
-func (e *Edge) tracedAcquire(ctx context.Context, t target, deadline time.Time) (*lease, error) {
+func (e *Edge) tracedAcquire(ctx context.Context, t target, deadline time.Time, refused *lease) (*lease, error) {
 	ctx, span := telemetry.Start(ctx, "edge.acquire", trace.WithAttributes(attribute.String(telemetry.AttrRelease, t.release.id.String())))
-	l, err := e.acquire(ctx, t, deadline)
+	l, err := e.acquire(ctx, t, deadline, refused)
 	if err == nil {
-		span.SetAttributes(telemetry.Container(l.container.String()), attribute.Bool("lazycloud.cold", l.cold))
+		span.SetAttributes(telemetry.Container(l.slot.id.String()), attribute.Bool("lazycloud.cold", l.cold))
 		if l.cold {
-			span.AddLink(trace.Link{SpanContext: telemetry.SpanContextOf(l.traceparent)})
+			span.AddLink(trace.Link{SpanContext: telemetry.SpanContextOf(l.slot.traceparent)})
 		}
 	}
 	telemetry.Fail(span, err)
@@ -352,14 +361,14 @@ type exchangeState struct {
 }
 
 func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseController, head *hostproto.HttpRequest, body *requestBody, deadline time.Time) (*exchangeState, error) {
-	p, err := e.stream(ctx, l.host)
+	p, err := e.stream(ctx, l.slot.host)
 	if err != nil {
 		return nil, err
 	}
 	ex := &exchangeState{stream: p, body: body, rc: rc, sending: make(chan struct{})}
 	ex.stop = context.AfterFunc(ctx, func() { p.finish(status.Error(codes.Canceled, "the client left")) })
 	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: &hostproto.RequestHead{
-		ContainerId: l.container.String(), Kind: &hostproto.RequestHead_Http{Http: head},
+		ContainerId: l.slot.id.String(), Kind: &hostproto.RequestHead_Http{Http: head},
 	}}}); err != nil {
 		ex.close()
 		return nil, fmt.Errorf("send request head: %w", err)
@@ -378,7 +387,7 @@ func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseControll
 			return nil, errNoCapacity
 		}
 		if p.relayed && status.Code(err) == codes.Unavailable {
-			e.forgetPeer(l.host)
+			e.forgetPeer(l.slot.host)
 			ex.first = hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, err.Error())
 			return ex, nil
 		}

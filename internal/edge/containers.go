@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -139,50 +138,22 @@ type releaseFailedError struct{ reason string }
 
 func (e *releaseFailedError) Error() string { return e.reason }
 
-// lease is one request slot of a container, counted taken by the lead edge
-// until it ends.
 type lease struct {
-	container, host uuid.UUID
-	traceparent     string
-	cold            bool
-	once            sync.Once
-	done            func(refused, gone bool)
+	e     *Edge
+	ws    *workloadState
+	slot  *slot
+	load  *releaseLoad
+	ended bool
+	cold  bool
 }
 
-func (l *lease) end() { l.once.Do(func() { l.done(false, false) }) }
-
-// refused ends the lease of a request the container turned away; gone says
-// the container does not run on its host.
-func (l *lease) refused(gone bool) { l.once.Do(func() { l.done(true, gone) }) }
-
-// acquire waits until deadline for a slot of a container that serves t.
-// The lead edge keeps every release's line and its containers' counts, so
-// both hold across edges; any other edge takes the slot from it.
-func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time) (*lease, error) {
-	for {
-		lead, err := e.lead(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if lead.id == e.id {
-			return e.acquireHere(ctx, t, deadline)
-		}
-		l, err := e.leaseFrom(ctx, lead, t, deadline)
-		switch {
-		case errors.Is(err, errLeadSilent):
-			err = e.takeLead(ctx, lead.id)
-		case errors.Is(err, errNotLead):
-			_, err = e.readLead(ctx)
-		default:
-			return l, err
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-}
-
-func (e *Edge) acquireHere(ctx context.Context, t target, deadline time.Time) (*lease, error) {
+// acquire waits until deadline for a slot of a container that serves t. The
+// edge counts only its own requests on a container, so a slot it grants is a
+// guess the container's host may refuse. refused is the slot a host just
+// refused this request: the request gives it up and joins the line in one
+// step, so the demand the edge publishes never drops it. It was let in
+// before, so max_pending_tasks does not turn it away now.
+func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, refused *lease) (*lease, error) {
 	e.mu.Lock()
 	ws := e.stateLocked(t.workload.id)
 	loaded := ws.loaded
@@ -213,6 +184,12 @@ func (e *Edge) acquireHere(ctx context.Context, t target, deadline time.Time) (*
 			}
 			continue
 		}
+		if refused != nil {
+			refused.endLocked(time.Now().Add(avoidFor))
+			refused = nil
+			load = e.countLocked(t.release, func(l *releaseLoad) { l.waiting++ })
+			waiting = true
+		}
 		s, any := e.pickLocked(ws, t)
 		if s != nil {
 			s.inflight++
@@ -222,9 +199,7 @@ func (e *Edge) acquireHere(ctx context.Context, t target, deadline time.Time) (*
 			}
 			load = e.countLocked(t.release, func(l *releaseLoad) { l.inFlight++ })
 			e.mu.Unlock()
-			return &lease{container: s.id, host: s.host, traceparent: s.traceparent, cold: cold, done: func(refused, gone bool) {
-				e.endLease(ws, s, load, refused, gone)
-			}}, nil
+			return &lease{e: e, ws: ws, slot: s, load: load, cold: cold}, nil
 		}
 		if !waiting {
 			if e.overPendingLocked(t.release) {
@@ -337,19 +312,34 @@ func (e *Edge) capacityLocked(s *slot) int {
 	return 1
 }
 
-func (e *Edge) endLease(ws *workloadState, s *slot, load *releaseLoad, refused, gone bool) {
-	e.mu.Lock()
-	if refused {
-		s.avoid = time.Now().Add(avoidFor)
+// end gives the slot back once the request is over. One of this edge's own
+// requests leaving the container frees a slot whatever its host refused
+// before.
+func (l *lease) end() {
+	l.e.mu.Lock()
+	defer l.e.mu.Unlock()
+	l.endLocked(time.Time{})
+}
+
+// turnedAway gives back a slot the container's host refused.
+func (l *lease) turnedAway() {
+	l.e.mu.Lock()
+	defer l.e.mu.Unlock()
+	l.endLocked(time.Now().Add(avoidFor))
+}
+
+// endLocked gives the slot back; the edge takes the container as full until
+// avoid.
+func (l *lease) endLocked(avoid time.Time) {
+	if l.ended {
+		return
 	}
-	s.inflight--
-	load.inFlight--
-	load.sampleLocked(time.Now())
-	ws.wake()
-	e.mu.Unlock()
-	if gone {
-		e.markChanged(ws.id)
-	}
+	l.ended = true
+	l.slot.inflight--
+	l.slot.avoid = avoid
+	l.load.inFlight--
+	l.load.sampleLocked(time.Now())
+	l.ws.wake()
 }
 
 func (e *Edge) checkFailure(ctx context.Context, t target) error {

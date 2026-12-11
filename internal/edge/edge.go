@@ -75,9 +75,8 @@ func (c Config) validate() error {
 	return nil
 }
 
-// Edge routes workload traffic. One edge runs in each server process; the
-// lead among them keeps every release's waiting line and publishes its
-// demand.
+// Edge routes workload traffic. One edge runs in each server process; each
+// publishes its own demand under its own id.
 type Edge struct {
 	id           uuid.UUID
 	pool         *pgxpool.Pool
@@ -111,13 +110,16 @@ type Edge struct {
 	records        chan requestRecord
 	droppedRecords atomic.Int64
 
-	// mu guards releases, versions, workloads, loads and misses, and is held
-	// only for map and counter updates, never across I/O.
+	// mu guards releases, versions, workloads, loads, elsewhere and misses,
+	// and is held only for map and counter updates, never across I/O.
 	mu        sync.Mutex
 	releases  map[uuid.UUID]*release
 	versions  map[versionKey]uuid.UUID
 	workloads map[uuid.UUID]*workloadState
 	loads     map[uuid.UUID]*releaseLoad
+	// elsewhere is the requests waiting at the other edges, by release, as
+	// they last published them.
+	elsewhere map[uuid.UUID]int
 	misses    map[uuid.UUID]time.Time
 	refresh   chan uuid.UUID
 	publish   chan struct{}
@@ -177,9 +179,6 @@ const refreshQueue = 1024
 // publishes demand, until ctx ends.
 func (e *Edge) Run(ctx context.Context) error {
 	if err := e.registerOnce(ctx); err != nil {
-		return err
-	}
-	if _, err := e.readLead(ctx); err != nil {
 		return err
 	}
 	routes, err := e.loadRoutes(ctx)
