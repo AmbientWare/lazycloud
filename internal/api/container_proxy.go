@@ -116,26 +116,10 @@ func (s *server) forward(ctx context.Context, container uuid.UUID, body any) (wr
 			out.Header.Set("Content-Type", "application/json")
 		}
 	}
-	resp, err := s.owners.Edge.RoundTrip(ctx, *route.Host, container, edge.ControlAPI, out) //nolint:bodyclose // The response closes it.
-	if err != nil {
-		return nil, err
-	}
 	return func(w http.ResponseWriter) error {
-		defer func() { _ = resp.Body.Close() }()
 		w, done := s.egressOf(ctx, w, route.Workspace, route.AppID, route.Workload)
 		defer done()
-		for _, name := range []string{"Content-Type", "Content-Length", "Lazycloud-Truncated", "Content-Disposition"} {
-			if v := resp.Header.Get(name); v != "" {
-				w.Header().Set(name, v)
-			}
-		}
-		w.WriteHeader(resp.StatusCode)
-		if _, err := io.Copy(w, resp.Body); err != nil && ctx.Err() == nil {
-			// The status is sent; dropping the connection tells the client
-			// the body is incomplete.
-			panic(http.ErrAbortHandler)
-		}
-		return nil
+		return s.owners.Edge.Relay(w, r, *route.Host, container, out, "Content-Type", "Content-Length", "Lazycloud-Truncated", "Content-Disposition")
 	}, nil
 }
 
@@ -377,7 +361,7 @@ type containerTransport struct {
 }
 
 func (t containerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return t.edge.RoundTrip(r.Context(), t.host, t.container, edge.ControlAPI, r)
+	return t.edge.RoundTrip(r.Context(), t.host, t.container, r)
 }
 
 func (s *server) OpenSshTunnel(ctx context.Context, req OpenSshTunnelRequestObject) (OpenSshTunnelResponseObject, error) {
@@ -422,7 +406,7 @@ func (t sshTunnel) VisitOpenSshTunnelResponse(w http.ResponseWriter) error {
 	}
 	out.Header.Set("Connection", "Upgrade")
 	out.Header.Set("Upgrade", edge.TunnelProtocol)
-	resp, err := s.owners.Edge.RoundTrip(ctx, host, uuid.UUID(container), edge.ControlAPI, out)
+	resp, err := s.owners.Edge.RoundTrip(ctx, host, uuid.UUID(container), out)
 	if err != nil {
 		_ = client.Close(websocket.StatusTryAgainLater, database.Truncate(err.Error(), 120))
 		return nil

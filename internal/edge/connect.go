@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
-	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
@@ -21,103 +20,92 @@ import (
 // no data connection here, or the agent does not run it.
 var ErrContainerUnreachable = errors.New("the container cannot be reached")
 
-// Target is where in the container an exchange goes.
-type Target struct {
-	// Port is a port the container listens on; zero is the supervisor's
-	// control API.
-	Port int
+// reach is exchange for a request that is sent to its container once and
+// has no deadline: a refusal is its error.
+func (e *Edge) reach(ctx context.Context, host uuid.UUID, head *hostproto.RequestHead, rc *http.ResponseController, body *requestBody) (*exchangeState, error) {
+	ex, err := e.exchange(ctx, host, head, rc, body, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	refusal := ex.first.GetError()
+	if refusal == nil {
+		return ex, nil
+	}
+	left := ex.close()
+	if refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING {
+		return nil, fmt.Errorf("%w: %s", ErrContainerUnreachable, refusal.GetMessage())
+	}
+	return nil, hostFailed(left, fmt.Errorf("the container failed the request: %s", refusal.GetMessage()))
 }
 
-// ControlAPI is the supervisor's control API.
-var ControlAPI = Target{} //nolint:gochecknoglobals // a constant value
-
-// RoundTrip sends req to the container on host and returns its response.
-// The request body streams to the container and the response body streams
-// back; closing the response body ends the exchange. An upgrade request
-// sends no body: after a 101 the response body is the tunnel.
-func (e *Edge) RoundTrip(ctx context.Context, host, container uuid.UUID, target Target, req *http.Request) (*http.Response, error) {
-	p, err := e.stream(ctx, host)
-	if err != nil {
-		if errors.Is(err, errNoStream) {
-			return nil, fmt.Errorf("%w: %w", ErrContainerUnreachable, err)
-		}
-		return nil, err
+// call sends req to the control API of the container on host and returns
+// the exchange once the container answered. An upgrade request sends no
+// body.
+func (e *Edge) call(ctx context.Context, host, container uuid.UUID, req *http.Request, rc *http.ResponseController) (*exchangeState, error) {
+	body := &requestBody{
+		upgrade: strings.EqualFold(req.Header.Get("Connection"), "upgrade") || req.Header.Get("Upgrade") != "",
+		release: func() {},
 	}
-	stop := context.AfterFunc(ctx, func() { p.finish(status.Error(codes.Canceled, "the caller left")) })
-	fail := func(err error) (*http.Response, error) {
-		stop()
-		p.finish(nil)
-		return nil, err
-	}
-	upgrade := strings.EqualFold(req.Header.Get("Connection"), "upgrade") || req.Header.Get("Upgrade") != ""
 	header := req.Header.Clone()
 	for name := range header {
-		if hostproto.IsHopHeader(name) && (!upgrade || (name != "Connection" && name != "Upgrade")) {
+		if hostproto.IsHopHeader(name) && (!body.upgrade || (name != "Connection" && name != "Upgrade")) {
 			header.Del(name)
 		}
 	}
 	header.Del("Content-Length")
-	if req.ContentLength > 0 && !upgrade {
-		header.Set("Content-Length", fmt.Sprint(req.ContentLength))
-	}
-	head := &hostproto.HttpRequest{Method: req.Method, Uri: req.URL.RequestURI(), Host: req.Host, Headers: hostproto.HeadersOut(header)}
-	rh := &hostproto.RequestHead{ContainerId: container.String()}
-	if target.Port == 0 {
-		rh.Kind = &hostproto.RequestHead_Control{Control: head}
-	} else {
-		rh.Kind = &hostproto.RequestHead_Port{Port: &hostproto.PortRequest{Port: arith.ClampInt32(target.Port), Http: head}}
-	}
-	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: rh}}); err != nil {
-		return fail(fmt.Errorf("send request head: %w", err))
-	}
-	sending := make(chan error, 1)
-	if upgrade || req.Body == nil || req.Body == http.NoBody {
-		if !upgrade {
-			if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_End{End: &hostproto.End{}}}); err != nil {
-				return fail(fmt.Errorf("send end: %w", err))
-			}
+	if !body.upgrade && req.Body != nil && req.Body != http.NoBody {
+		body.stream = req.Body
+		if req.ContentLength > 0 {
+			header.Set("Content-Length", fmt.Sprint(req.ContentLength))
 		}
-		sending <- nil
-	} else {
-		go func() { // the response body's Close waits for it
-			sending <- sendRequestBody(p, &requestBody{stream: req.Body})
-		}()
 	}
-	first, err := p.stream.Recv()
+	ex, err := e.reach(ctx, host, &hostproto.RequestHead{ContainerId: container.String(), Kind: &hostproto.RequestHead_Control{Control: &hostproto.HttpRequest{
+		Method: req.Method, Uri: req.URL.RequestURI(), Host: req.Host, Headers: hostproto.HeadersOut(header),
+	}}}, rc, body)
+	if errors.Is(err, errNoStream) {
+		return nil, fmt.Errorf("%w: %w", ErrContainerUnreachable, err)
+	}
+	return ex, err
+}
+
+// Relay sends call to the control API of the container on host and answers
+// r with what the container answers, of whose headers the caller is sent
+// those named. call's body does not read r's connection: nothing here ends
+// such a read when the answer comes first. An error means w was written
+// nothing.
+func (e *Edge) Relay(w http.ResponseWriter, r *http.Request, host, container uuid.UUID, call *http.Request, headers ...string) error {
+	ex, err := e.call(r.Context(), host, container, call, http.NewResponseController(w))
 	if err != nil {
-		stop()
-		p.finish(nil)
-		if p.relayed && status.Code(err) == codes.Unavailable {
-			e.forgetPeer(host)
-			return nil, fmt.Errorf("%w: %w", ErrContainerUnreachable, err)
-		}
-		return nil, fmt.Errorf("receive response head: %w", err)
+		return err
 	}
-	if refusal := first.GetError(); refusal != nil {
-		stop()
-		p.finish(nil)
-		if refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING {
-			return nil, fmt.Errorf("%w: %s", ErrContainerUnreachable, refusal.GetMessage())
-		}
-		return nil, fmt.Errorf("the container failed the request: %s", refusal.GetMessage())
+	head := ex.first.GetHead()
+	head.Headers = slices.DeleteFunc(head.GetHeaders(), func(h *hostproto.Header) bool {
+		return !slices.Contains(headers, http.CanonicalHeaderKey(h.GetName()))
+	})
+	e.respond(w, r, ex)
+	return nil
+}
+
+// RoundTrip sends req to the control API of the container on host and
+// returns its response, whose body streams back; closing it ends the
+// exchange. After a 101 the response body is the tunnel.
+func (e *Edge) RoundTrip(ctx context.Context, host, container uuid.UUID, req *http.Request) (*http.Response, error) {
+	ex, err := e.call(ctx, host, container, req, nil)
+	if err != nil {
+		return nil, err
 	}
-	h := first.GetHead()
-	if h == nil {
-		return fail(errors.New("the agent answered without a response head"))
-	}
+	h := ex.first.GetHead()
 	resp := &http.Response{
 		StatusCode: int(h.GetStatus()), Status: fmt.Sprintf("%d %s", h.GetStatus(), http.StatusText(int(h.GetStatus()))),
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{}, Request: req, ContentLength: -1,
 	}
 	hostproto.HeadersIn(resp.Header, h.GetHeaders())
-	body := &containerBody{p: p, stop: stop, tunnel: resp.StatusCode == http.StatusSwitchingProtocols}
-	resp.Body = body
+	resp.Body = &containerBody{ex: ex, tunnel: resp.StatusCode == http.StatusSwitchingProtocols}
 	return resp, nil
 }
 
 type containerBody struct {
-	p      *parkedStream
-	stop   func() bool
+	ex     *exchangeState
 	tunnel bool
 
 	pending []byte
@@ -132,7 +120,7 @@ func (b *containerBody) Read(out []byte) (int, error) {
 		if b.done {
 			return 0, io.EOF
 		}
-		msg, err := b.p.stream.Recv()
+		msg, err := b.ex.stream.stream.Recv()
 		if err != nil {
 			b.done = true
 			if errors.Is(err, io.EOF) {
@@ -164,22 +152,19 @@ func (b *containerBody) Write(data []byte) (int, error) {
 	}
 	b.writeMu.Lock()
 	defer b.writeMu.Unlock()
-	return b.p.sendData(data)
+	return b.ex.stream.sendData(data)
 }
 
 func (b *containerBody) CloseWrite() error {
 	b.writeMu.Lock()
 	defer b.writeMu.Unlock()
-	if err := b.p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_End{End: &hostproto.End{}}}); err != nil {
+	if err := b.ex.stream.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_End{End: &hostproto.End{}}}); err != nil {
 		return fmt.Errorf("send end: %w", err)
 	}
 	return nil
 }
 
 func (b *containerBody) Close() error {
-	b.closed.Do(func() {
-		b.stop()
-		b.p.finish(nil)
-	})
+	b.closed.Do(func() { b.ex.close() })
 	return nil
 }

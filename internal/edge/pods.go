@@ -291,20 +291,10 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	}
 	defer e.holds.hold(uuid.UUID(container))()
 	// A pod's request has no deadline: its port answers when it answers.
-	ex, err := e.exchange(ctx, host, &hostproto.RequestHead{ContainerId: container.String(), Kind: &hostproto.RequestHead_Port{Port: &hostproto.PortRequest{
+	ex, err := e.reach(ctx, host, &hostproto.RequestHead{ContainerId: container.String(), Kind: &hostproto.RequestHead_Port{Port: &hostproto.PortRequest{
 		Port: arith.ClampInt32(port), Http: e.requestHead(r, platformTokenConsumed, body, ""),
-	}}}, rc, body, time.Time{})
+	}}}, rc, body)
 	if err != nil {
-		e.failPod(w, r, err)
-		return
-	}
-	if refusal := ex.first.GetError(); refusal != nil {
-		ex.close()
-		if refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING {
-			err = fmt.Errorf("%w: %s", ErrContainerUnreachable, refusal.GetMessage())
-		} else {
-			err = fmt.Errorf("the container failed the request: %s", refusal.GetMessage())
-		}
 		e.failPod(w, r, err)
 		return
 	}
