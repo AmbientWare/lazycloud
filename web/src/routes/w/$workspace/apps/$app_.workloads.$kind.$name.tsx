@@ -12,15 +12,10 @@ import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { PageFacts } from "@/components/shared/WorkspacePage/PageFacts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
-import type { Schemas } from "@/lib/api/client";
+import { notFound, type Schemas } from "@/lib/api/client";
 import { countLabel, workloadKindLabel } from "@/lib/format";
 import { containersQueryOptions, selectContainerList } from "@/lib/queries/containers";
-import {
-  isWorkloadKind,
-  workloadNotFound,
-  workloadQueryOptions,
-  workloadRunning,
-} from "@/lib/queries/deployments";
+import { isWorkloadKind, workloadQueryOptions, workloadRunning } from "@/lib/queries/deployments";
 import type { WorkloadRef } from "@/lib/queries/workspace-keys";
 import { useWorkspace } from "@/lib/workspace-context";
 
@@ -81,7 +76,7 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
   );
 
   if (query.isPending) return <WorkloadSkeleton />;
-  if (workloadNotFound(query.error)) return <WorkloadNotFound name={name} />;
+  if (notFound(query.error)) return <WorkloadNotFound name={name} />;
   if (query.isError) return <PanelError message={query.error.message} />;
 
   const detail = query.data;

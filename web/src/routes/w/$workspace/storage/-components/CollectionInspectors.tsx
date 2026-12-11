@@ -21,6 +21,7 @@ import {
   queueHeadQueryOptions,
   queueQueryOptions,
   deleteMapKey,
+  forgetMapKey,
   popQueueMessage,
   refreshCollection,
 } from "@/lib/queries/collections";
@@ -256,6 +257,15 @@ function MapEntryInspector({
   if (value.isPending) return <PreviewSkeleton />;
   if (value.isError) return <PanelError message={value.error.message} />;
   const current = value.data;
+  if (current === null) {
+    return (
+      <PanelEmpty
+        message="This key is gone"
+        detail="It was deleted or it expired."
+        className="p-3"
+      />
+    );
+  }
   const editable = editableJson(current) !== null;
   return (
     <div className="content-transition min-w-0">
@@ -286,8 +296,9 @@ function MapEntryInspector({
           description={`Delete key "${entryKey}" from "${name}"? This cannot be undone.`}
           action={async () => {
             await deleteMapKey(workspace, name, entryKey, current.revision);
-            await refreshCollection(client, workspace, "maps", name);
             onDeleted();
+            forgetMapKey(client, workspace, name, entryKey);
+            await refreshCollection(client, workspace, "maps", name);
           }}
         />
       </div>

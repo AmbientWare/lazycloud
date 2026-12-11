@@ -2,10 +2,11 @@ import {
   infiniteQueryOptions,
   queryOptions,
   skipToken,
+  type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
 
-import { api, ok } from "@/lib/api/client";
+import { api, notFound, ok } from "@/lib/api/client";
 import { fileBase64 } from "@/lib/files";
 
 import { allPages, nextListCursor } from "./infinite-list";
@@ -105,20 +106,27 @@ export function mapKeysQueryOptions(workspace: string, name: string, prefix = ""
   });
 }
 
+/** A key's entry, or null once the key is gone: deleted or expired. A gone key is not read again. */
 export function mapValueQueryOptions(workspace: string, name: string, key: string | null) {
   return queryOptions({
     queryKey: workspaceQueryKeys.collections.mapValue(workspace, name, key),
     queryFn:
       key === null
         ? skipToken
-        : () =>
-            ok(
-              api.GET(
-                "/v1/workspaces/{workspace}/maps/{map}/entries/{key}",
-                entryPath(workspace, name, key),
-              ),
-            ),
-    refetchInterval: LIVE_INTERVAL_MS,
+        : async () => {
+            try {
+              return await ok(
+                api.GET(
+                  "/v1/workspaces/{workspace}/maps/{map}/entries/{key}",
+                  entryPath(workspace, name, key),
+                ),
+              );
+            } catch (error) {
+              if (notFound(error)) return null;
+              throw error;
+            }
+          },
+    refetchInterval: (query) => (query.state.data === null ? false : LIVE_INTERVAL_MS),
   });
 }
 
@@ -181,6 +189,49 @@ export async function deleteCollection(workspace: string, kind: CollectionKind, 
   } else {
     await ok(api.DELETE("/v1/workspaces/{workspace}/queues/{queue}", queuePath(workspace, name)));
   }
+}
+
+type MapKeyPages = InfiniteData<{ data: string[]; next: string }>;
+
+/** Takes a deleted key out of the map's cached keys and value, so nothing reads it again. */
+export function forgetMapKey(client: QueryClient, workspace: string, name: string, key: string) {
+  client.setQueriesData<MapKeyPages>(
+    { queryKey: workspaceQueryKeys.collections.mapKeys(workspace, name) },
+    (keys) =>
+      keys && {
+        ...keys,
+        pages: keys.pages.map((page) => ({
+          ...page,
+          data: page.data.filter((entry) => entry !== key),
+        })),
+      },
+  );
+  client.removeQueries({
+    queryKey: workspaceQueryKeys.collections.mapValue(workspace, name, key),
+  });
+}
+
+/** Takes a deleted collection out of the cached list and drops its queries, so nothing reads it again. */
+export function forgetCollection(
+  client: QueryClient,
+  workspace: string,
+  kind: CollectionKind,
+  name: string,
+) {
+  client.setQueryData<{ name: string }[]>(
+    workspaceQueryKeys.collections.list(workspace, kind),
+    (collections) => collections?.filter((collection) => collection.name !== name),
+  );
+  client.removeQueries({
+    queryKey: workspaceQueryKeys.collections.resource(
+      workspace,
+      kind === "maps" ? "map" : "queue",
+      name,
+    ),
+  });
+  return client.invalidateQueries({
+    queryKey: workspaceQueryKeys.collections.list(workspace, kind),
+  });
 }
 
 export async function refreshCollection(
