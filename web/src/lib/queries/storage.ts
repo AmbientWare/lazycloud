@@ -80,6 +80,34 @@ export function deleteDisk(workspace: string, disk: string) {
   );
 }
 
+export function imagesQueryOptions(workspace: string) {
+  return infiniteQueryOptions({
+    queryKey: workspaceQueryKeys.storage.images(workspace),
+    initialPageParam: "",
+    queryFn: async ({ pageParam }) => {
+      const page = await ok(
+        api.GET("/v1/workspaces/{workspace}/images", {
+          params: {
+            path: { workspace },
+            query: { limit: LIST_PAGE_SIZE, cursor: pageParam || undefined },
+          },
+        }),
+      );
+      return { data: page.images, next: page.next_cursor ?? "" };
+    },
+    getNextPageParam: nextListCursor,
+    meta: criticalLiveQueryMeta,
+  });
+}
+
+export function deleteImage(workspace: string, image: string) {
+  return ok(
+    api.DELETE("/v1/workspaces/{workspace}/images/{image}", {
+      params: { path: { workspace, image } },
+    }),
+  );
+}
+
 const volumePath = (workspace: string, volume: string) => ({
   params: { path: { workspace, volume } },
 });
