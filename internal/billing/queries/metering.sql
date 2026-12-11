@@ -161,13 +161,14 @@ update billing_balances set due = true
 where user_id in (select user_id from hour);
 
 -- name: AdvanceCursors :exec
-insert into usage_cursors (source_kind, source_id, billed_through, complete, updated_at)
-select c.kind, c.id, c.through, c.complete, now()
+insert into usage_cursors (source_kind, source_id, billed_through, complete, held, updated_at)
+select c.kind, c.id, c.through, c.complete, case when c.stepped then c.held end, now()
 from (select unnest(@kinds::text[]) as kind, unnest(@ids::uuid[]) as id, unnest(@through::timestamptz[]) as through,
-             unnest(@complete::bool[]) as complete) c
+             unnest(@complete::bool[]) as complete, unnest(@stepped::bool[]) as stepped, unnest(@held::bigint[]) as held) c
 on conflict (source_kind, source_id) do update
 set billed_through = greatest(usage_cursors.billed_through, excluded.billed_through),
     complete = usage_cursors.complete or excluded.complete,
+    held = excluded.held,
     updated_at = now();
 
 -- name: SetAccrued :exec
@@ -205,7 +206,10 @@ using (
 where u.source_kind = old.source_kind and u.source_id = old.source_id;
 
 -- name: MeteredVolumes :many
+-- measured_at is when storage last measured size_bytes; a volume never
+-- measured has no known size after its creation.
 select v.id, v.workspace_id, v.size_bytes, v.created_at,
+       coalesce(v.size_measured_at, v.created_at)::timestamptz as measured_at,
        coalesce(v.deleted_at, w.deletion_requested_at) as billing_ends_at,
        o.user_id as owner_id,
        u.billed_through, exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
@@ -216,22 +220,29 @@ left join usage_cursors u on u.source_kind = 'volume' and u.source_id = v.id
 where not coalesce(u.complete, false);
 
 -- name: MeteredDisks :many
-select d.id, d.workspace_id, d.stored_bytes, d.size_bytes, d.created_at,
+-- attached_bytes is the declared size while a container holds the disk: it
+-- took the lease, has not released it and has not stopped.
+select d.id, d.workspace_id, d.stored_bytes, d.created_at,
        coalesce(d.deleted_at, w.deletion_requested_at) as billing_ends_at,
-       coalesce(d.holder_container_id is not null or d.released_at > u.billed_through, false)::bool as held,
-       o.user_id as owner_id, u.billed_through,
+       (case when d.released_at is null and c.state <> 'stopped' then d.size_bytes else 0 end)::bigint as attached_bytes,
+       o.user_id as owner_id, u.billed_through, u.held,
        exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
 from disks d
 join workspaces w on w.id = d.workspace_id
 join workspace_members o on o.workspace_id = d.workspace_id and o.role = 'owner'
+left join containers c on c.id = d.holder_container_id
 left join usage_cursors u on u.source_kind = 'disk' and u.source_id = d.id
 where not coalesce(u.complete, false);
 
 -- name: MeteredDatabaseStorage :many
+-- A backup is kept while it is ready and has not expired. One no longer
+-- kept ended when it expired, which deleting it makes now, and stays here
+-- until its last entry is written, counted with the kept backups taken
+-- before it.
 select 'database_volume'::text as kind, v.id, v.workspace_id, (v.size_gib::bigint * 1073741824)::bigint as bytes,
-       null::timestamptz as billed_from,
+       v.created_at::timestamptz as billed_from,
        coalesce(v.delete_requested_at, w.deletion_requested_at) as billing_ends_at,
-       d.workload_id, l.app_id, o.user_id as owner_id, u.billed_through,
+       d.workload_id, l.app_id, o.user_id as owner_id, u.billed_through, u.held,
        exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
 from block_volumes v
 join workspaces w on w.id = v.workspace_id
@@ -243,26 +254,33 @@ where v.ec2_volume_id is not null and v.state <> 'lost' and not coalesce(u.compl
 union all
 select 'database_backup', s.id, s.workspace_id,
        least(s.held_bytes, greatest(0, s.kept_bytes - s.included_bytes))::bigint,
-       s.taken_at, w.deletion_requested_at,
-       d.workload_id, l.app_id, o.user_id, u.billed_through,
+       s.taken_at, least(s.ended_at, w.deletion_requested_at),
+       d.workload_id, l.app_id, o.user_id, s.billed_through, null::bigint,
        exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool
 from (
-    select b.id, b.workspace_id, b.database_id, b.taken_at, coalesce(b.data_bytes, b.bytes, 0)::bigint as held_bytes,
-           (sum(coalesce(b.data_bytes, b.bytes, 0)) over (partition by b.database_id order by b.taken_at, b.id))::bigint as kept_bytes,
+    select b.id, b.workspace_id, b.database_id, b.taken_at, u.billed_through, u.complete, b.held_bytes,
+           case when not b.kept then least(b.expires_at, now()) end as ended_at,
+           (coalesce(sum(b.held_bytes) filter (where b.kept) over (partition by b.database_id order by b.taken_at, b.id), 0)
+            + case when b.kept then 0 else b.held_bytes end)::bigint as kept_bytes,
            (sqlc.arg(included_disks)::bigint * 1073741824 * coalesce((
                select max(v.size_gib) from databases n
                join block_volumes v on v.id = n.block_volume_id
                where coalesce(n.replica_of, n.id) = b.database_id and n.deleted_at is null), 0))::bigint as included_bytes
-    from block_volume_snapshots b
-    where b.state = 'ready' and (b.expires_at is null or b.expires_at > now())
+    from (
+        select k.id, k.workspace_id, k.database_id, k.taken_at, k.expires_at,
+               coalesce(k.data_bytes, k.bytes, 0)::bigint as held_bytes,
+               (k.state = 'ready' and (k.expires_at is null or k.expires_at > now())) as kept
+        from block_volume_snapshots k
+    ) b
+    left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = b.id
+    where b.kept or not u.complete
 ) s
 join workspaces w on w.id = s.workspace_id
 join workspace_members o on o.workspace_id = s.workspace_id and o.role = 'owner'
 left join databases n on n.id = s.database_id
 left join databases d on d.id = coalesce(n.replica_of, n.id)
 left join workloads l on l.id = d.workload_id
-left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = s.id
-where not coalesce(u.complete, false);
+where not coalesce(s.complete, false);
 
 -- name: MeteredArtifacts :many
 select a.workspace_id, a.app_id, coalesce(a.app_id, a.workspace_id)::uuid as source_id,
@@ -305,28 +323,29 @@ select (exists (
 ) or exists (
     select 1 from block_volume_snapshots s
     left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = s.id
-    where s.workspace_id = @workspace_id and s.state = 'ready' and not coalesce(u.complete, false)
+    where s.workspace_id = @workspace_id and not coalesce(u.complete, false)
+      and ((s.state = 'ready' and (s.expires_at is null or s.expires_at > now())) or u.source_id is not null)
 ) or exists (
     select 1 from egress_quarters q where q.workspace_id = @workspace_id
 ))::bool;
 
 -- name: MeteredSeats :many
 -- Every account with more members than the smallest plan includes, counted
--- in distinct people across the workspaces it owns, with its seat cursor.
+-- in distinct people across the workspaces it owns, or whose seat cursor
+-- still holds seats, with that cursor.
 select a.user_id, a.terms_version, (a.complimentary_since is not null)::bool as complimentary,
-       count(distinct m.user_id)::int as members, u.billed_through
+       count(distinct m.user_id)::int as members, u.billed_through, u.held
 from billing_accounts a
-join workspace_members o on o.user_id = a.user_id and o.role = 'owner'
-join workspace_members m on m.workspace_id = o.workspace_id
+left join workspace_members o on o.user_id = a.user_id and o.role = 'owner'
+left join workspace_members m on m.workspace_id = o.workspace_id
 left join usage_cursors u on u.source_kind = 'seats' and u.source_id = a.user_id
-group by a.user_id, u.billed_through
-having count(distinct m.user_id) > @least_included::int;
+group by a.user_id, u.billed_through, u.held
+having count(distinct m.user_id) > @least_included::int or u.held > 0;
 
--- name: DropSeatCursors :exec
--- An account keeps its seat cursor only while it holds seats, so seats it
--- takes later start at their own quarter and the time between is never
--- billed.
-delete from usage_cursors where source_kind = 'seats' and source_id <> all(@held::uuid[]);
+-- name: SourceOwesEntries :one
+select exists (
+    select 1 from usage_cursors where source_kind = @source_kind and source_id = @source_id and not complete
+)::bool;
 
 -- name: RecordEgress :exec
 insert into egress_quarters (workspace_id, app_id, workload_id, quarter, bytes)

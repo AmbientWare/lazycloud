@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
@@ -82,6 +83,35 @@ func TestSweepDeletesLargePrefixesInChunks(t *testing.T) {
 	}
 	if err := f.pool.QueryRow(ctx, `select count(*) from volumes where id = $1`, volume.Id).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("row after the prefix emptied: %d err=%v", rows, err)
+	}
+}
+
+func TestSweepKeepsADeletedVolumesRowUntilItsLastUsageIsBilled(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t, volumeSpec)
+	s := f.storage
+	volume, err := s.CreateVolume(ctx, f.ws, "data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, f.pool, "insert into usage_cursors (source_kind, source_id, billed_through) values ('volume', $1, now())", volume.Id)
+	if err := s.DeleteVolume(ctx, f.ws, "data"); err != nil {
+		t.Fatal(err)
+	}
+	rows := func() int {
+		t.Helper()
+		if _, err := s.Sweep(ctx, slog.Default()); err != nil {
+			t.Fatal(err)
+		}
+		return dbtest.One[int](t, f.pool, "select count(*)::int from volumes where id = $1", volume.Id)
+	}
+	if rows() != 1 {
+		t.Fatal("the row went while metering still owed the volume's last entry")
+	}
+	dbtest.Exec(t, f.pool, "update usage_cursors set complete = true where source_id = $1", volume.Id)
+	if rows() != 0 {
+		t.Fatal("the row stayed after the volume's last entry was written")
 	}
 }
 

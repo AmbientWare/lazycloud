@@ -38,12 +38,13 @@ func (f *fixture) databaseNode(workspace uuid.UUID, name string, replicaOf *uuid
 
 const owed = 2 * time.Hour
 
-func (f *fixture) owes(kind string, id uuid.UUID) time.Time {
+// aged makes the database's volume one created owed ago, 8 minutes and a
+// second into a quarter-hour, and returns when.
+func (f *fixture) aged(d testDatabase) time.Time {
 	f.t.Helper()
-	f.meter()
-	return dbtest.One[time.Time](f.t, f.pool, `
-update usage_cursors set billed_through = billed_through - make_interval(secs => $3)
-where source_kind = $1 and source_id = $2 returning billed_through`, kind, id, owed.Seconds())
+	created := time.Now().UTC().Truncate(MeteringPeriod).Add(-owed + 8*time.Minute + time.Second)
+	dbtest.Exec(f.t, f.pool, "update block_volumes set created_at = $2 where id = $1", d.volume, created)
+	return created
 }
 
 type billed struct {
@@ -91,6 +92,9 @@ func attachedRate(c RateCard) int64 { return c.Disk.AttachedGiBMonth }
 
 func volumeRate(c RateCard) int64 { return c.Platform.VolumeGiBMonth }
 
+// A database volume bills from the instant it was created, not from the
+// quarter-hour a pass first saw it in, to the instant its deletion was asked
+// for.
 func TestADatabaseVolumeBillsItsProvisionedSizeWhileNoContainerHoldsIt(t *testing.T) {
 	t.Parallel()
 	const gib = 40
@@ -116,7 +120,7 @@ with conn as (insert into cloud_connections (account_id, aws_account_id, phase) 
      moved as (update workspaces set connection_id = (select id from conn) where id = $2)
 update block_volumes set connection_id = (select id from conn) where id = $3`, owner, ws, d.volume)
 			}
-			from := f.owes(kindDatabaseVolume, d.volume)
+			from := f.aged(d)
 			end := from.Add(owed / 2)
 			if c.end != "" {
 				dbtest.Exec(t, f.pool, c.end, d.volume, end)
@@ -126,7 +130,7 @@ update block_volumes set connection_id = (select id from conn) where id = $3`, o
 			if !got.from.Equal(from) || got.want == 0 || got.cost != got.want {
 				t.Fatalf("billed %d from %s, want its %d GiB's %d from %s", got.cost, got.from, gib, got.want, from)
 			}
-			if c.end != "" && !got.to.Equal(end) || c.end == "" && got.to.Sub(from) < owed {
+			if c.end != "" && !got.to.Equal(end) || c.end == "" && got.to.Sub(from) < owed-MeteringPeriod {
 				t.Fatalf("billed through %s, from %s with an end at %s: %q", got.to, from, end, c.end)
 			}
 			f.meter()
@@ -134,6 +138,36 @@ update block_volumes set connection_id = (select id from conn) where id = $3`, o
 				t.Fatalf("a repeated pass made %+v into %+v", got, again)
 			}
 		})
+	}
+}
+
+// A database volume that grew bills its old size up to the pass that sees
+// the new one and the new size from there, not the new size for the whole
+// quarter-hour it grew in.
+func TestAGrownDatabaseVolumeBillsItsNewSizeFromWhenItGrew(t *testing.T) {
+	t.Parallel()
+	const was, grown = int64(10 << 30), int64(12 << 30)
+	f := newFixture(t)
+	d := f.database(f.workspace(f.user()), 10)
+	created := f.aged(d)
+	card, err := f.billing.rates.cardAt(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.meter()
+	closed := f.cursor(kindDatabaseVolume, d.volume)
+	dbtest.Exec(t, f.pool, "update block_volumes set size_gib = 12, target_gib = 12 where id = $1", d.volume)
+	f.meter()
+	if seen := f.cursor(kindDatabaseVolume, d.volume); !seen.After(closed) {
+		t.Fatalf("the pass that saw the volume grow left its cursor at %s, want its old size billed up to that pass", seen)
+	}
+	created, at := created.Add(-time.Hour), f.elapse(kindDatabaseVolume, d.volume, time.Hour)
+	f.meter()
+	got := f.stretches(kindDatabaseVolume, d.volume, "stored_bytes", func(held int64, d time.Duration) int64 {
+		return storageCost(card.Disk.AttachedGiBMonth, held, d)
+	})
+	if want := []stretch{{created, at, was}, {at, f.cursor(kindDatabaseVolume, d.volume), grown}}; !sameStretches(got, want) {
+		t.Fatalf("billed %+v, want %+v", got, want)
 	}
 }
 
@@ -216,7 +250,7 @@ func TestDatabaseStorageIsFreeThroughAnUnfundedPeriod(t *testing.T) {
 	if n := dbtest.One[int](t, f.pool, "select count(*)::int from unfunded_periods where user_id = $1", owner); n != 1 {
 		t.Fatalf("%d retention periods for an unfunded account that holds a database volume", n)
 	}
-	f.owes(kindDatabaseVolume, d.volume)
+	f.aged(d)
 	f.meter()
 	if got := f.billed(kindDatabaseVolume, d.volume, gib<<30, attachedRate); got.entries == 0 || got.cost != 0 || got.want == 0 {
 		t.Fatalf("through the period the volume billed %+v, want its bytes recorded at no charge", got)
@@ -311,7 +345,7 @@ func TestADatabasesUsageIsOneRowThatSumsToItsCharges(t *testing.T) {
 	dbtest.Exec(t, f.pool, `
 insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
 values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, $4)`, ws, d.volume, stopped.Add(-3*time.Hour), int64(40<<30)*(databaseBackupDisksIncluded+1), d.id)
-	f.owes(kindDatabaseVolume, d.volume)
+	f.aged(d)
 	f.meter()
 
 	charged := dbtest.One[int64](t, f.pool, "select coalesce(sum(cost_nanos), 0)::bigint from ledger_entries where user_id = $1", owner)

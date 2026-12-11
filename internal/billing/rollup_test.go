@@ -174,8 +174,9 @@ func TestSeatsArePaidFromPurchasedCreditOnly(t *testing.T) {
 	periodEnd := now.Add(20 * 24 * time.Hour)
 	f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:1", amount: 25 * NanosPerUSD, effective: now.Add(-48 * time.Hour), expires: &periodEnd})
 	other := f.usage(owner, now.Truncate(time.Hour).Add(-time.Hour), 30*time.Minute, 1000)
-	f.backdateSeatsAndMeter(owner, 2*time.Hour)
-	seats := f.seatCost(owner)
+	f.elapse(kindSeats, owner, 2*time.Hour)
+	f.meter()
+	seats := dbtest.One[int64](t, f.pool, "select coalesce(sum(cost_nanos), 0)::bigint from ledger_entries where source_kind = 'seats' and user_id = $1", owner)
 	if seats == 0 || other == 0 {
 		t.Fatalf("seats cost %d and a container %d", seats, other)
 	}

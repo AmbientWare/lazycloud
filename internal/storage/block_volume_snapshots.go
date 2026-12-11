@@ -17,6 +17,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -346,6 +347,10 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 			if err != nil && (!errors.As(err, &api) || api.ErrorCode() != "InvalidSnapshot.NotFound") {
 				return fmt.Errorf("delete snapshot: %w", err)
 			}
+		}
+		billed, err := billing.Billed(ctx, p.s.pool, billing.StoredDatabaseBackup, r.ID)
+		if err != nil || !billed {
+			return err
 		}
 		if err := p.q.DeleteBlockVolumeSnapshotRow(ctx, r.ID); err != nil {
 			return fmt.Errorf("remove block volume snapshot %s: %w", r.ID, err)
