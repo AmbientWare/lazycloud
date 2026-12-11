@@ -34,19 +34,23 @@ func Arrived(t *testing.T, container, line string) string {
 
 // FrameLogger prints a line for each ARP frame and each UDP datagram to
 // port 9999 that reaches the container it runs in: "arp <sender hardware>
-// <sender address>" and "udp <source address> <payload>".
-const FrameLogger = `import socket, threading
+// <sender address>" and "udp <source address> <payload>". Each line is one
+// write: a datagram follows the ARP exchange that found its way at once, and
+// two threads print them.
+const FrameLogger = `import os, socket, threading
+def line(*words):
+    os.write(1, (" ".join(words) + "\n").encode())
 def arps():
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0806))
     while True:
         frame = s.recv(100)
-        print("arp", frame[22:28].hex(":"), socket.inet_ntoa(frame[28:32]), flush=True)
+        line("arp", frame[22:28].hex(":"), socket.inet_ntoa(frame[28:32]))
 threading.Thread(target=arps, daemon=True).start()
 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 u.bind(("0.0.0.0", 9999))
 while True:
     data, addr = u.recvfrom(100)
-    print("udp", addr[0], data.decode(), flush=True)
+    line("udp", addr[0], data.decode())
 `
 
 // CraftedFrame sends one frame from eth0 with the sender it is told: an ARP
