@@ -37,7 +37,9 @@ func CheckMachineServes(ctx context.Context, db DBTX, workspace uuid.UUID, machi
 
 // CheckMachineRuns refuses a run pinned to a machine that is missing or
 // cannot take work now: a run fails at once rather than waiting for the
-// machine, and never falls back to other capacity.
+// machine, and never falls back to other capacity. A run admitted just
+// before the machine stops serving fails when execution stops the
+// machine's containers.
 func CheckMachineRuns(ctx context.Context, db DBTX, workspace uuid.UUID, machine string) error {
 	row, err := New(db).PinnedMachine(ctx, PinnedMachineParams{WorkspaceID: workspace, Name: machine})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -47,12 +49,25 @@ func CheckMachineRuns(ctx context.Context, db DBTX, workspace uuid.UUID, machine
 		return fmt.Errorf("read pinned machine: %w", err)
 	}
 	fresh := row.LastSeenAt != nil && time.Since(*row.LastSeenAt) < LivenessTimeout
-	if Phase(row.Phase) != PhaseReady || HostState(row.State) != HostOnline || !fresh ||
-		CapacityState(row.CapacityState) != CapacityAvailable {
-		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
-			"machine %q is offline or not taking work (%s); runs pinned to it fail until it is ready", machine, row.Phase)}
+	switch {
+	case HostState(row.State) != HostOnline || !fresh:
+		return &apitypes.Error{Code: apitypes.Conflict, Message: MachineOffline(machine)}
+	case Phase(row.Phase) != PhaseReady:
+		return &apitypes.Error{Code: apitypes.Conflict, Message: notTakingWork(machine, row.Phase)}
+	case CapacityState(row.CapacityState) != CapacityAvailable:
+		return &apitypes.Error{Code: apitypes.Conflict, Message: notTakingWork(machine, row.CapacityState)}
 	}
 	return nil
+}
+
+// MachineOffline is why a run pinned to machine fails while the machine
+// does not report.
+func MachineOffline(machine string) string {
+	return fmt.Sprintf("machine %q is offline; runs pinned to it fail until it is ready", machine)
+}
+
+func notTakingWork[S ~string](machine string, state S) string {
+	return fmt.Sprintf("machine %q is %s and takes no work; runs pinned to it fail until it is ready", machine, state)
 }
 
 func notServing(ctx context.Context, db DBTX, workspace uuid.UUID, machine string) error {

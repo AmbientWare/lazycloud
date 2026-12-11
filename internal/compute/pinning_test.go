@@ -1,6 +1,7 @@
 package compute_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -52,5 +53,75 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	}
 	if err := o.compute.CheckMachineServes(ctx, identity.WorkspaceID(dev), "gpu-1"); err != nil {
 		t.Fatalf("deploy pinned to an offline machine that exists: %v", err)
+	}
+}
+
+func TestARunAdmittedJustBeforeItsMachineIsLostFailsWithTheMachine(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	o := newOwners(t, machineConfig())
+	alice := newUser(t, o.pool, "alice@example.com")
+	dev := newWorkspace(t, o.pool, "dev", alice)
+	publish(t, o.compute)
+	spec := `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024}, "placement": {"machine": "gpu-1"}}`
+	deployed := deploy(t, o.pool, dev, "train", spec)
+	runRelease := dbtest.One[uuid.UUID](t, o.pool, `
+insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+select workload_id, null, spec, sha256('run'), sha256('src') from releases where id = $1 returning id`, deployed)
+	host, _ := joinMachine(t, o, alice, dev)
+	submit := func(release *uuid.UUID) (execution.TaskID, error) {
+		tasks, err := o.execution.Submit(ctx, execution.SubmitRequest{
+			Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: release,
+			Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}},
+		})
+		if err != nil {
+			return execution.TaskID{}, err
+		}
+		return tasks[0].ID, nil
+	}
+	task := func(id execution.TaskID) (status, failure string) {
+		t.Helper()
+		if err := o.pool.QueryRow(ctx, "select status, coalesce(failure ->> 'message', '') from tasks where id = $1", uuid.UUID(id)).Scan(&status, &failure); err != nil {
+			t.Fatal(err)
+		}
+		return status, failure
+	}
+
+	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '10 seconds' where id = $1", uuid.UUID(host))
+	run, err := submit(&runRelease)
+	if err != nil {
+		t.Fatalf("run sent while the machine still counts as online: %v", err)
+	}
+	call, err := submit(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.execution.Plan(ctx, discard()); err != nil {
+		t.Fatal(err)
+	}
+	if n := place(t, o); n != 2 {
+		t.Fatalf("placed %d containers on the machine, want the run's and the deployment's", n)
+	}
+
+	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(host))
+	dbtest.ServingServer(t, o.pool)
+	if err := o.execution.ReleaseLostHosts(ctx, discard()); err != nil {
+		t.Fatal(err)
+	}
+	_, refused := submit(&runRelease)
+	if apitypes.CodeOf(refused) != apitypes.Conflict {
+		t.Fatalf("run pinned to the lost machine: %v, want Conflict", refused)
+	}
+	if status, failure := task(run); status != string(execution.TaskFailed) || !strings.Contains(refused.Error(), failure) {
+		t.Fatalf("the queued run is %s (%q), want failed with the reason a new run gets: %v", status, failure, refused)
+	}
+	if status, _ := task(call); status != string(execution.TaskQueued) {
+		t.Fatalf("the deployed call is %s, want queued until the machine returns", status)
+	}
+	if _, err := o.execution.Plan(ctx, discard()); err != nil {
+		t.Fatal(err)
+	}
+	if live := dbtest.One[int](t, o.pool, "select count(*) from containers where release_id = $1 and state <> 'stopped'", runRelease); live != 0 {
+		t.Fatalf("%d containers wait for the lost machine on behalf of the failed run", live)
 	}
 }
