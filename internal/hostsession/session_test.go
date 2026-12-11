@@ -444,14 +444,42 @@ func TestAHostKeepsTheFeaturesItsAgentLastReported(t *testing.T) {
 		want     []string
 	}{
 		{"an agent that runs database nodes as their own uids", []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY}, []string{string(compute.AgentDatabaseIdentity)}},
-		{"a host that runs Docker workloads and checkpoints", []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DOCKER, hostproto.AgentFeature_AGENT_FEATURE_CHECKPOINT},
-			[]string{string(compute.AgentDocker), string(compute.AgentCheckpoint)}},
 		{"an agent that names no feature", nil, []string{}},
 	} {
 		sessionCtx, cancel := context.WithCancel(ctx)
 		h.helloSettled(sessionCtx, host, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Features: c.features})
 		if got := dbtest.One[[]string](t, h.pool, "select agent_features from hosts where id = $1", uuid.UUID(host)); !slices.Equal(got, c.want) {
 			t.Errorf("%s: the host has features %v, want %v", c.name, got, c.want)
+		}
+		cancel()
+	}
+}
+
+func TestAHostsAbilitiesAreWhatItsAgentLastSaidOrUnknown(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	host, ctx := h.enroll()
+	abilities := func() string {
+		t.Helper()
+		return dbtest.One[string](t, h.pool, `
+select coalesce(runs_docker::text, 'unknown') || ' ' || coalesce(checkpoints::text, 'unknown') from hosts where id = $1`, uuid.UUID(host))
+	}
+	if got := abilities(); got != "unknown unknown" {
+		t.Fatalf("a host that has not connected: docker and checkpoint are %q, want both unknown", got)
+	}
+	for _, c := range []struct {
+		name string
+		said *hostproto.HostAbilities
+		want string
+	}{
+		{"a host that runs Docker workloads and cannot checkpoint", &hostproto.HostAbilities{Docker: true}, "true false"},
+		{"a host that checkpoints and cannot run Docker workloads", &hostproto.HostAbilities{Checkpoint: true}, "false true"},
+		{"an agent that does not say", nil, "unknown unknown"},
+	} {
+		sessionCtx, cancel := context.WithCancel(ctx)
+		h.helloSettled(sessionCtx, host, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Abilities: c.said})
+		if got := abilities(); got != c.want {
+			t.Errorf("%s: docker and checkpoint are %q, want %q", c.name, got, c.want)
 		}
 		cancel()
 	}

@@ -43,11 +43,6 @@ func readyOnHost(t *testing.T, pool *pgxpool.Pool, e *Execution, container Conta
 	return host
 }
 
-func checkpoints(t *testing.T, pool *pgxpool.Pool, host uuid.UUID) {
-	t.Helper()
-	dbtest.Exec(t, pool, "update hosts set agent_features = array[$2::text] where id = $1", host, string(compute.AgentCheckpoint))
-}
-
 func age(t *testing.T, pool *pgxpool.Pool, container ContainerID, by time.Duration) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), "update containers set active_until = active_until - make_interval(secs => $2) where id = $1",
@@ -477,7 +472,6 @@ func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 		t.Fatalf("snapshot of a plain function: %v", err)
 	}
 	host := readyOnHost(t, pool, e, inst.ID)
-	checkpoints(t, pool, host)
 	snap, err := e.CreateSnapshot(t.Context(), CallerUser, f.workspace, inst.ID, nil)
 	if err != nil || snap.State != apitypes.MemorySnapshotStatePending {
 		t.Fatalf("snapshot = %+v, %v", snap, err)

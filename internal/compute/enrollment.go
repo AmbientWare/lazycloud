@@ -171,13 +171,15 @@ type SessionEpoch int64
 
 type AgentFeature string
 
-const (
-	AgentDatabaseIdentity AgentFeature = "database_identity"
-	// AgentDocker: the host runs docker_enabled containers.
-	AgentDocker AgentFeature = "docker"
-	// AgentCheckpoint: the host's Docker checkpoints and restores containers.
-	AgentCheckpoint AgentFeature = "checkpoint"
-)
+const AgentDatabaseIdentity AgentFeature = "database_identity"
+
+// Abilities is what a host's setup lets its containers do.
+type Abilities struct {
+	// Docker: the host runs docker_enabled containers.
+	Docker bool
+	// Checkpoint: the host's Docker checkpoints and restores containers.
+	Checkpoint bool
+}
 
 // SessionOpen is what a host reports when its session opens.
 type SessionOpen struct {
@@ -189,6 +191,9 @@ type SessionOpen struct {
 	AgentUpdatable bool
 	AgentRejected  *string
 	AgentFeatures  []AgentFeature
+	// Abilities is nil when the agent does not say; nothing is then refused
+	// for an ability the host may have.
+	Abilities *Abilities
 	// SleepAttempt is the reserve stop the host last proved, nil when none;
 	// SleptSeconds how long it slept since, in this boot.
 	SleepAttempt *uuid.UUID
@@ -235,12 +240,17 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 	if open.Pods != nil {
 		podAddress, podCertificate = new(open.Pods.Address.String()), open.Pods.Certificate
 	}
+	var runsDocker, checkpoints *bool
+	if open.Abilities != nil {
+		runsDocker, checkpoints = &open.Abilities.Docker, &open.Abilities.Checkpoint
+	}
 	var epoch int64
 	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		var err error
 		epoch, err = c.queries.WithTx(tx).OpenHostSession(ctx, OpenHostSessionParams{
 			ID: uuid.UUID(host), BootID: open.BootID, AgentVersion: open.AgentVersion,
 			AgentUpdatable: open.AgentUpdatable, AgentRejectedVersion: open.AgentRejected, AgentFeatures: featureNames(open.AgentFeatures),
+			RunsDocker: runsDocker, Checkpoints: checkpoints,
 			PeerAddress: open.PeerAddress, PodAddress: podAddress, PodCertificate: podCertificate,
 			CpuMillis: open.Capacity.CPUMillis, MemoryBytes: open.Capacity.MemoryBytes,
 			GpuType: open.Capacity.GPUType, GpuCount: gpus, DiskSlots: slots,
@@ -251,7 +261,7 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 		if err != nil {
 			return fmt.Errorf("open host session: %w", err)
 		}
-		if err := settleSession(ctx, c.queries.WithTx(tx), uuid.UUID(host), open); err != nil {
+		if err := c.settleSession(ctx, c.queries.WithTx(tx), uuid.UUID(host), open); err != nil {
 			return err
 		}
 		return notifyMachines(ctx, tx, uuid.UUID(host))

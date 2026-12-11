@@ -63,12 +63,15 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	if err := submit(nil); err != nil {
 		t.Fatalf("deployed call pinned to an offline machine: %v, want it admitted to wait", err)
 	}
+	if err := submit(&deployed); err != nil {
+		t.Fatalf("call that names the deployed release, as one over its URL or a rerun does, while its machine is offline: %v, want it admitted to wait", err)
+	}
 	if err := o.compute.CheckMachineServes(ctx, identity.WorkspaceID(dev), pinned); err != nil {
 		t.Fatalf("deploy pinned to an offline machine that exists: %v", err)
 	}
 }
 
-func TestADockerWorkloadPinnedToAMachineThatCannotRunOneIsRefused(t *testing.T) {
+func TestADockerWorkloadIsRefusedOnlyOnAMachineThatSaidItCannotRunOne(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	o := newOwners(t, machineConfig())
@@ -80,7 +83,10 @@ func TestADockerWorkloadPinnedToAMachineThatCannotRunOneIsRefused(t *testing.T) 
 	runRelease := dbtest.One[uuid.UUID](t, o.pool, `
 insert into releases (workload_id, version, spec, spec_digest, source_sha256)
 select workload_id, null, spec, sha256('run'), sha256('src') from releases where id = $1 returning id`, deployed)
-	host, _ := joinMachine(t, o, alice, dev)
+	cmd, err := o.compute.CreateMachineJoin(ctx, compute.MachineJoin{Account: alice, Name: "gpu-1", Workspaces: []uuid.UUID{dev}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	docker := apitypes.WorkloadSpec{DockerEnabled: new(true), Placement: &apitypes.Placement{Machine: new("gpu-1")}}
 	plain := apitypes.WorkloadSpec{Placement: docker.Placement}
 	deploys := func(spec apitypes.WorkloadSpec) error {
@@ -94,29 +100,48 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		return err
 	}
 
+	if err := deploys(docker); err != nil {
+		t.Fatalf("docker_enabled deploy pinned to a machine that has not connected: %v, want it accepted to wait", err)
+	}
+	if err := runs(); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("docker_enabled run pinned to a machine that has not connected: %v, want Conflict as for an offline machine", err)
+	}
+
+	host, _, err := o.compute.Enroll(ctx, joinToken(t, cmd), compute.HostReport{Hostname: "gpu-1", Capacity: machineCapacity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	says := func(abilities *compute.Abilities) {
+		t.Helper()
+		if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity, Abilities: abilities}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	says(&compute.Abilities{Docker: false})
 	if err := deploys(docker); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("docker_enabled deploy pinned to a machine that reported no Docker support: %v, want Invalid", err)
+		t.Fatalf("docker_enabled deploy pinned to a machine that said it cannot run one: %v, want Invalid", err)
 	}
 	if err := runs(); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("docker_enabled run pinned to a machine that reported no Docker support: %v, want Invalid", err)
+		t.Fatalf("docker_enabled run pinned to a machine that said it cannot run one: %v, want Invalid", err)
 	}
 	if n := dbtest.One[int](t, o.pool, "select count(*) from tasks"); n != 0 {
-		t.Fatalf("the refused run left %d tasks to start on the machine", n)
+		t.Fatalf("the refused runs left %d tasks to start on the machine", n)
 	}
 	if err := deploys(plain); err != nil {
 		t.Fatalf("deploy without docker_enabled pinned to the machine: %v", err)
 	}
 
-	if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{
-		BootID: "boot", Capacity: machineCapacity, AgentFeatures: []compute.AgentFeature{compute.AgentDocker},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := deploys(docker); err != nil {
-		t.Fatalf("docker_enabled deploy pinned to a machine that runs Docker workloads: %v", err)
-	}
-	if err := runs(); err != nil {
-		t.Fatalf("docker_enabled run pinned to a machine that runs Docker workloads: %v", err)
+	for name, abilities := range map[string]*compute.Abilities{
+		"said it runs Docker workloads":   {Docker: true},
+		"runs an agent that does not say": nil,
+	} {
+		says(abilities)
+		if err := deploys(docker); err != nil {
+			t.Fatalf("docker_enabled deploy pinned to a machine that %s: %v", name, err)
+		}
+		if err := runs(); err != nil {
+			t.Fatalf("docker_enabled run pinned to a machine that %s: %v", name, err)
+		}
 	}
 }
 
@@ -160,6 +185,10 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	if err != nil {
 		t.Fatal(err)
 	}
+	named, err := submit(&deployed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := o.execution.Plan(ctx, discard()); err != nil {
 		t.Fatal(err)
 	}
@@ -176,16 +205,73 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	if apitypes.CodeOf(refused) != apitypes.Conflict {
 		t.Fatalf("run pinned to the lost machine: %v, want Conflict", refused)
 	}
-	if status, failure := task(run); status != string(execution.TaskFailed) || !strings.Contains(refused.Error(), failure) {
+	if status, failure := task(run); status != string(execution.TaskFailed) || failure == "" || !strings.Contains(refused.Error(), failure) {
 		t.Fatalf("the queued run is %s (%q), want failed with the reason a new run gets: %v", status, failure, refused)
 	}
-	if status, _ := task(call); status != string(execution.TaskQueued) {
-		t.Fatalf("the deployed call is %s, want queued until the machine returns", status)
+	for name, id := range map[string]execution.TaskID{"the deployed call": call, "the call that named the deployed release": named} {
+		if status, _ := task(id); status != string(execution.TaskQueued) {
+			t.Fatalf("%s is %s, want queued until the machine returns", name, status)
+		}
 	}
 	if _, err := o.execution.Plan(ctx, discard()); err != nil {
 		t.Fatal(err)
 	}
 	if live := dbtest.One[int](t, o.pool, "select count(*) from containers where release_id = $1 and state <> 'stopped'", runRelease); live != 0 {
 		t.Fatalf("%d containers wait for the lost machine on behalf of the failed run", live)
+	}
+}
+
+func TestAQueuedRunFailsWhenItsMachineIsRemovedOrStopsServingItsWorkspace(t *testing.T) {
+	t.Parallel()
+	for name, stopServing := range map[string]func(*testing.T, owners, identity.UserID, uuid.UUID){
+		"removed": func(t *testing.T, o owners, account identity.UserID, _ uuid.UUID) {
+			if err := o.compute.RemoveMachine(t.Context(), account, "gpu-1"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"dropped from the workspace": func(t *testing.T, o owners, account identity.UserID, other uuid.UUID) {
+			if _, err := o.compute.UpdateMachineWorkspaces(t.Context(), account, "gpu-1", []uuid.UUID{other}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			o := newOwners(t, machineConfig())
+			alice := newUser(t, o.pool, "alice@example.com")
+			dev, other := newWorkspace(t, o.pool, "dev", alice), newWorkspace(t, o.pool, "other", alice)
+			publish(t, o.compute)
+			deployed := deploy(t, o.pool, dev, "train", `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024}}`)
+			runRelease := dbtest.One[uuid.UUID](t, o.pool, `
+insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+select workload_id, null, spec || '{"placement": {"machine": "gpu-1"}}', sha256('run'), sha256('src') from releases where id = $1
+returning id`, deployed)
+			joinMachine(t, o, alice, dev, other)
+			run := func() ([]execution.Task, error) {
+				return o.execution.Submit(ctx, execution.SubmitRequest{
+					Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: &runRelease,
+					Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}},
+				})
+			}
+			queued, err := run()
+			if err != nil {
+				t.Fatalf("run pinned to a ready machine: %v", err)
+			}
+
+			stopServing(t, o, alice, other)
+			_, refused := run()
+			if apitypes.CodeOf(refused) != apitypes.InvalidRequest {
+				t.Fatalf("run pinned to a machine that no longer serves the workspace: %v, want Invalid", refused)
+			}
+			var status, failure string
+			if err := o.pool.QueryRow(ctx, "select status, coalesce(failure ->> 'message', '') from tasks where id = $1",
+				uuid.UUID(queued[0].ID)).Scan(&status, &failure); err != nil {
+				t.Fatal(err)
+			}
+			if status != string(execution.TaskFailed) || failure == "" || !strings.Contains(refused.Error(), failure) {
+				t.Fatalf("the queued run is %s (%q), want failed with the reason a new run gets: %v", status, failure, refused)
+			}
+		})
 	}
 }

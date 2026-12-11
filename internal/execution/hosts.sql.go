@@ -8,6 +8,7 @@ package execution
 import (
 	"context"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/google/uuid"
 )
 
@@ -77,35 +78,46 @@ func (q *Queries) MovableReleasesOnHosts(ctx context.Context, hostIds []uuid.UUI
 	return items, nil
 }
 
-const queuedRunsPinnedToHost = `-- name: QueuedRunsPinnedToHost :many
-select distinct t.release_id, h.name
+const queuedReleasesPinnedToHost = `-- name: QueuedReleasesPinnedToHost :many
+select distinct on (t.release_id) t.release_id, t.workspace_id, r.version, r.spec
 from hosts h
-join host_workspaces hw on hw.host_id = h.id
-join tasks t on t.workspace_id = hw.workspace_id and t.status = 'queued'
+join tasks t on t.status = 'queued' and t.workspace_id = any(coalesce(
+    $1::uuid[], array(select hw.workspace_id from host_workspaces hw where hw.host_id = h.id)))
 join releases r on r.id = t.release_id
-where h.id = $1 and h.kind = 'machine'
-  and coalesce(r.version, 0) <= 0
+where h.id = $2 and h.kind = 'machine'
   and r.spec -> 'placement' ->> 'machine' = h.name
 order by t.release_id
 `
 
-type QueuedRunsPinnedToHostRow struct {
-	ReleaseID uuid.UUID
-	Name      string
+type QueuedReleasesPinnedToHostParams struct {
+	WorkspaceIds []uuid.UUID
+	HostID       uuid.UUID
 }
 
-// The run releases, working tree and preview, with queued tasks that only
-// the machine host may take.
-func (q *Queries) QueuedRunsPinnedToHost(ctx context.Context, hostID uuid.UUID) ([]QueuedRunsPinnedToHostRow, error) {
-	rows, err := q.db.Query(ctx, queuedRunsPinnedToHost, hostID)
+type QueuedReleasesPinnedToHostRow struct {
+	ReleaseID   uuid.UUID
+	WorkspaceID uuid.UUID
+	Version     *int
+	Spec        apitypes.WorkloadSpec
+}
+
+// The releases with queued tasks that name the machine host, in the given
+// workspaces or else in those the host serves.
+func (q *Queries) QueuedReleasesPinnedToHost(ctx context.Context, arg QueuedReleasesPinnedToHostParams) ([]QueuedReleasesPinnedToHostRow, error) {
+	rows, err := q.db.Query(ctx, queuedReleasesPinnedToHost, arg.WorkspaceIds, arg.HostID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []QueuedRunsPinnedToHostRow
+	var items []QueuedReleasesPinnedToHostRow
 	for rows.Next() {
-		var i QueuedRunsPinnedToHostRow
-		if err := rows.Scan(&i.ReleaseID, &i.Name); err != nil {
+		var i QueuedReleasesPinnedToHostRow
+		if err := rows.Scan(
+			&i.ReleaseID,
+			&i.WorkspaceID,
+			&i.Version,
+			&i.Spec,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
