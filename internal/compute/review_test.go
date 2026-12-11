@@ -233,6 +233,52 @@ func TestAHostTakesWorkThroughAnUpdateAndIsOfferedAFailedOneAgain(t *testing.T) 
 	}
 }
 
+func TestAHostEntersServiceOnlyOnTheReleaseItShouldRun(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	o := newOwners(t, machineConfig())
+	dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+	if err := o.compute.PublishAgentRelease(ctx, compute.AgentRelease{
+		Version: "0.2.23", SHA256: map[string]string{"amd64": strings.Repeat("c", 64)}, RolloutPercent: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	phaseOf := func(host compute.HostID) compute.Phase {
+		t.Helper()
+		phase, _ := hostPhase(t, o.pool, host)
+		return compute.Phase(phase)
+	}
+
+	reserve := compute.NewTestHost(t, o.pool, compute.TestHost{Phase: compute.PhaseResuming})
+	container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 1000, gib)
+	openAgent(t, o, reserve, "0.2.13", "")
+	if phase := phaseOf(reserve); phase != compute.PhaseJoining {
+		t.Fatalf("a reserve that resumed on an older release is %s, want joining until it updates", phase)
+	}
+	if n := place(t, o); n != 0 {
+		t.Fatalf("placed %d containers on a host that has yet to update", n)
+	}
+	if update, err := o.compute.OfferUpdate(ctx, reserve); err != nil || update == nil || update.Version != "0.2.23" {
+		t.Fatalf("update offered to the resumed reserve: %+v %v", update, err)
+	}
+	openAgent(t, o, reserve, "0.2.23", "")
+	if phase := phaseOf(reserve); phase != compute.PhaseReady {
+		t.Fatalf("the reserve is %s once its agent runs the target, want ready", phase)
+	}
+	if n := place(t, o); n != 1 {
+		t.Fatalf("placed %d containers once the host runs the target, want 1", n)
+	}
+	if got := containerHost(t, o.pool, container); got == nil || *got != uuid.UUID(reserve) {
+		t.Fatalf("container on %v, want the resumed reserve", got)
+	}
+
+	rolledBack := compute.NewTestHost(t, o.pool, compute.TestHost{Phase: compute.PhaseJoining})
+	openAgent(t, o, rolledBack, "0.2.13", "0.2.23")
+	if phase := phaseOf(rolledBack); phase != compute.PhaseReady {
+		t.Fatalf("a host that rolled back from the target is %s, want ready on the release it keeps", phase)
+	}
+}
+
 func openAgent(t *testing.T, o owners, host compute.HostID, version, rejected string) {
 	t.Helper()
 	open := compute.SessionOpen{BootID: "boot", Capacity: compute.Capacity{CPUMillis: 4000, MemoryBytes: 8 * gib}, AgentVersion: version, AgentUpdatable: true}

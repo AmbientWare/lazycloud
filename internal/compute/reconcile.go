@@ -227,7 +227,7 @@ func (c *Compute) reconcileHost(ctx context.Context, h FleetHostsInRegionRow, o 
 		time.Since(*h.LaunchedAt) > c.fleet.BootTimeout:
 		return end(FailureBootstrapTimedOut, "The instance did not enroll in time")
 	case phase == PhaseJoining && time.Since(h.PhaseAt) > c.fleet.BootTimeout:
-		return end(FailureEnrollment, "The agent enrolled but never opened a session")
+		return end(FailureEnrollment, "The agent enrolled but never became ready")
 	case phase == PhaseProvisioning && o.state == ec2types.InstanceStateNameRunning:
 		_, err := changePhase(ctx, c.queries, h.ID, PhaseProvisioning, PhaseBooting)
 		return err
