@@ -118,7 +118,10 @@ image = Image.from_uv(".").add_commands([
 ])
 ```
 
-All four also accept `base_image`, `base_image_creds`, and `architecture`:
+All four also accept `base_image`, `base_image_creds`, and `architecture`.
+Leave `architecture` unset and the image builds for amd64, or for the
+[machine](/platform/compute#your-own-machines) its workload is pinned to.
+arm64 images run only on a joined arm64 machine:
 
 ```python
 image = Image.from_uv(

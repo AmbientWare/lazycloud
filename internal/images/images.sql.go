@@ -259,6 +259,29 @@ func (q *Queries) GrantImage(ctx context.Context, arg GrantImageParams) error {
 	return err
 }
 
+const imageAndHostArchitecture = `-- name: ImageAndHostArchitecture :one
+select i.architecture as image, h.architecture as host
+from images i, hosts h
+where i.id = $1 and h.id = $2
+`
+
+type ImageAndHostArchitectureParams struct {
+	ID   string
+	Host uuid.UUID
+}
+
+type ImageAndHostArchitectureRow struct {
+	Image string
+	Host  string
+}
+
+func (q *Queries) ImageAndHostArchitecture(ctx context.Context, arg ImageAndHostArchitectureParams) (ImageAndHostArchitectureRow, error) {
+	row := q.db.QueryRow(ctx, imageAndHostArchitecture, arg.ID, arg.Host)
+	var i ImageAndHostArchitectureRow
+	err := row.Scan(&i.Image, &i.Host)
+	return i, err
+}
+
 const imageBuildGPU = `-- name: ImageBuildGPU :one
 select build_gpu from images where digest = $1
 `

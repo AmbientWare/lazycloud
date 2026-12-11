@@ -281,13 +281,15 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	offered := resolveOffer(machine, cfg.Limits, cfg.DatabaseHost)
+	offered := resolveOffer(machine, cfg.Limits)
 	diskErr := diskengine.Check()
 	offered.capacity.DiskSlots = diskSlots(diskErr)
 	dockerRefusal, dockerEnabled := dockerEnabledCheck(ctx, docker, cfg)
 	offered.checks = append([]*hostproto.PreflightCheck{dockerCheck(ctx, docker), snapshotterCheck(ctx, docker, cfg.DatabaseHost), dockerEnabled}, offered.checks...)
 	if cfg.DatabaseHost {
 		offered.checks = append(offered.checks, remapCheck(ctx, docker))
+	} else {
+		offered.checks = append(offered.checks, runtimeCheck(cfg.RuntimeDir, machine.architecture))
 	}
 	var metadata *imds.Client
 	if cfg.IMDSEndpoint != "" {

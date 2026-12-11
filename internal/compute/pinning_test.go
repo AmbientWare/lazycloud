@@ -1,6 +1,7 @@
 package compute_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,7 +38,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	if err := submit(&runRelease); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("run pinned to a machine that never joined: %v, want Invalid", err)
 	}
-	if err := o.compute.CheckMachineServes(ctx, identity.WorkspaceID(dev), pinned); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+	if err := o.compute.CheckPlacement(ctx, identity.WorkspaceID(dev), pinned); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("deploy pinned to a machine that never joined: %v, want Invalid", err)
 	}
 
@@ -66,7 +67,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	if err := submit(&deployed); err != nil {
 		t.Fatalf("call that names the deployed release, as one over its URL or a rerun does, while its machine is offline: %v, want it admitted to wait", err)
 	}
-	if err := o.compute.CheckMachineServes(ctx, identity.WorkspaceID(dev), pinned); err != nil {
+	if err := o.compute.CheckPlacement(ctx, identity.WorkspaceID(dev), pinned); err != nil {
 		t.Fatalf("deploy pinned to an offline machine that exists: %v", err)
 	}
 }
@@ -90,7 +91,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	docker := apitypes.WorkloadSpec{DockerEnabled: new(true), Placement: &apitypes.Placement{Machine: new("gpu-1")}}
 	plain := apitypes.WorkloadSpec{Placement: docker.Placement}
 	deploys := func(spec apitypes.WorkloadSpec) error {
-		return o.compute.CheckMachineServes(ctx, identity.WorkspaceID(dev), spec)
+		return o.compute.CheckPlacement(ctx, identity.WorkspaceID(dev), spec)
 	}
 	runs := func() error {
 		_, err := o.execution.Submit(ctx, execution.SubmitRequest{
@@ -273,5 +274,84 @@ returning id`, deployed)
 				t.Fatalf("the queued run is %s (%q), want failed with the reason a new run gets: %v", status, failure, refused)
 			}
 		})
+	}
+}
+
+func TestAnImageIsRefusedWhereNoHostOfItsArchitectureRunsIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	o := newOwners(t, machineConfig())
+	alice := newUser(t, o.pool, "alice@example.com")
+	dev := newWorkspace(t, o.pool, "dev", alice)
+	publish(t, o.compute)
+	image := func(architecture string) *apitypes.ImageId {
+		return new(dbtest.One[string](t, o.pool, `
+insert into images (digest, id, dockerfile, python_version, architecture)
+values (sha256($1::text::bytea), 'img_' || substr(encode(sha256($1::text::bytea), 'hex'), 1, 24), 'FROM scratch', '3.12', $1::text)
+returning id`, architecture))
+	}
+	images := map[string]*apitypes.ImageId{"amd64": image("amd64"), "arm64": image("arm64")}
+	deploys := func(architecture string, pinned bool) error {
+		spec := apitypes.WorkloadSpec{Name: "train"}
+		spec.Image.ImageId = images[architecture]
+		if pinned {
+			spec.Placement = &apitypes.Placement{Machine: new("gpu-1")}
+		}
+		return o.compute.CheckPlacement(ctx, identity.WorkspaceID(dev), spec)
+	}
+
+	cmd, err := o.compute.CreateMachineJoin(ctx, compute.MachineJoin{Account: alice, Name: "gpu-1", Workspaces: []uuid.UUID{dev}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gpu1(t, o, alice).Architecture; got != "" {
+		t.Fatalf("a machine that has not joined is listed as %q, want no architecture", got)
+	}
+	for architecture := range images {
+		if err := deploys(architecture, true); err != nil {
+			t.Fatalf("%s image pinned to a machine that has not joined: %v, want it accepted to wait", architecture, err)
+		}
+	}
+
+	if _, _, err := o.compute.Enroll(ctx, joinToken(t, cmd), compute.HostReport{Hostname: "gpu-1", Capacity: machineCapacity, Architecture: "arm64"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := gpu1(t, o, alice).Architecture; got != "arm64" {
+		t.Fatalf("a machine that joined as arm64 is listed as %q", got)
+	}
+	if err := deploys("arm64", true); err != nil {
+		t.Fatalf("arm64 image pinned to an arm64 machine: %v", err)
+	}
+	if err := deploys("", true); err != nil {
+		t.Fatalf("the platform image pinned to an arm64 machine: %v", err)
+	}
+	err = deploys("amd64", true)
+	if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), `machine "gpu-1" is arm64 and the image is built for amd64`) {
+		t.Fatalf("amd64 image pinned to an arm64 machine: %v, want Invalid naming both architectures", err)
+	}
+
+	spec := `{"max_pending_tasks": 10, "image": {"image_id": "` + *images["amd64"] + `"}, "resources": {"cpu_millis": 1000, "memory_mib": 1024}, "placement": {"machine": "gpu-1"}}`
+	run := dbtest.One[uuid.UUID](t, o.pool, `
+insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+select workload_id, null, spec, sha256('run'), sha256('src') from releases where id = $1 returning id`, deploy(t, o.pool, dev, "train", spec))
+	_, err = o.execution.Submit(ctx, execution.SubmitRequest{
+		Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: &run,
+		Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}},
+	})
+	if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), "is arm64 and the image is built for amd64") {
+		t.Fatalf("run of an amd64 image pinned to an arm64 machine: %v, want Invalid naming both architectures", err)
+	}
+
+	for architecture := range images {
+		err := deploys(architecture, false)
+		if slices.Contains(compute.FleetArchitectures(false), architecture) {
+			if err != nil {
+				t.Fatalf("%s image pinned to no machine: %v", architecture, err)
+			}
+			continue
+		}
+		if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), "train has an image built for "+architecture+", which only a joined "+architecture+" machine runs") {
+			t.Fatalf("%s image pinned to no machine: %v, want Invalid saying a joined %s machine runs it", architecture, err, architecture)
+		}
 	}
 }

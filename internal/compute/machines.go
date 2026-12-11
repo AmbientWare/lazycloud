@@ -42,6 +42,9 @@ type Machine struct {
 	LastSeenAt     *time.Time
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	// Architecture is what the machine's agent reported when it joined, ""
+	// until it has.
+	Architecture string
 }
 
 // Schedulable reports whether new work can be placed on the machine.
@@ -255,6 +258,7 @@ func machineOf(row MachineByIDRow) (Machine, error) {
 		CPUMillis: row.CpuMillis, MemoryBytes: row.MemoryBytes, GPUType: row.GpuType, GPUCount: int(row.GpuCount),
 		CapacityState: CapacityState(row.CapacityState), CapacityReason: row.CapacityReason,
 		AgentVersion: row.AgentVersion, LastSeenAt: row.LastSeenAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		Architecture: row.Architecture,
 	}
 	if row.Failure != nil {
 		f := Failure(*row.Failure)

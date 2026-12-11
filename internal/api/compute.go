@@ -77,6 +77,9 @@ func machineOut(m compute.Machine) apitypes.Machine {
 		f := apitypes.MachineFailure(*m.Failure)
 		out.LifecycleFailure = &f
 	}
+	if m.Architecture != "" {
+		out.Architecture = new(apitypes.ImageArchitecture(m.Architecture))
+	}
 	for _, c := range m.Preflight {
 		out.PreflightChecks = append(out.PreflightChecks, apitypes.PreflightCheck{
 			Name: c.Name, Ok: c.OK, Message: c.Message, Severity: apitypes.PreflightCheckSeverity(c.Severity), Remediation: c.Remediation,

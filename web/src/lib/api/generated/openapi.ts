@@ -6058,6 +6058,8 @@ export interface components {
             memory: number;
             gpu: string;
             gpu_count: number;
+            /** @description The CPU architecture the machine joined with; absent until it has joined. */
+            architecture?: components["schemas"]["ImageArchitecture"];
             /** @description The agent's session is open and reported within the liveness timeout. */
             connected: boolean;
             schedulable: boolean;

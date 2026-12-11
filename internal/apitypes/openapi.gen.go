@@ -5097,9 +5097,12 @@ type LogEntryStream string
 
 // Machine defines model for Machine.
 type Machine struct {
-	AgentVersion   string        `json:"agent_version"`
-	CapacityReason string        `json:"capacity_reason"`
-	CapacityState  CapacityState `json:"capacity_state"`
+	AgentVersion string `json:"agent_version"`
+
+	// Architecture The CPU architecture the machine joined with; absent until it has joined.
+	Architecture   *ImageArchitecture `json:"architecture,omitempty"`
+	CapacityReason string             `json:"capacity_reason"`
+	CapacityState  CapacityState      `json:"capacity_state"`
 
 	// Connected The agent's session is open and reported within the liveness timeout.
 	Connected bool `json:"connected"`

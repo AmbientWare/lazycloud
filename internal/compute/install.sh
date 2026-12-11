@@ -137,11 +137,6 @@ validate() {
   case "$AGENT_VERSION" in
     *[!A-Za-z0-9._+-]*) fail "--agent-version contains invalid characters" 2 ;;
   esac
-  case "$AGENT_SHA256" in
-    '') ;;
-    *[!0-9a-f]*) fail "--agent-sha256 must be a lowercase SHA-256 digest" 2 ;;
-    *) [ "${#AGENT_SHA256}" -eq 64 ] || fail "--agent-sha256 must be a lowercase SHA-256 digest" 2 ;;
-  esac
 }
 
 # placeholder prints its argument unless the server left it unfilled.
@@ -152,6 +147,9 @@ placeholder() {
   esac
 }
 
+# resolve_release settles the version and the digest of its archive for this
+# host's architecture before anything is downloaded: an archive with no
+# digest to check it against is never installed.
 resolve_release() {
   if [ -z "$AGENT_SHA256" ]; then
     case "$ARCH" in
@@ -159,16 +157,20 @@ resolve_release() {
       arm64) AGENT_SHA256="$AGENT_ARM64_SHA256" ;;
     esac
   fi
-  if [ -n "$AGENT_VERSION" ]; then
-    return
-  fi
-  AGENT_VERSION="$(placeholder "$CONFIGURED_VERSION")"
-  if [ -z "$AGENT_SHA256" ] && [ -n "$AGENT_VERSION" ]; then
+  configured="$(placeholder "$CONFIGURED_VERSION")"
+  [ -n "$AGENT_VERSION" ] || AGENT_VERSION="$configured"
+  [ -n "$AGENT_VERSION" ] || fail "no agent release is published on $GATEWAY; nothing was downloaded" 1
+  if [ -z "$AGENT_SHA256" ] && [ "$AGENT_VERSION" = "$configured" ]; then
     case "$ARCH" in
       amd64) AGENT_SHA256="$(placeholder "$CONFIGURED_AMD64_SHA256")" ;;
       arm64) AGENT_SHA256="$(placeholder "$CONFIGURED_ARM64_SHA256")" ;;
     esac
   fi
+  [ -n "$AGENT_SHA256" ] || fail "lazycloud-agent $AGENT_VERSION has no build for linux/$ARCH, so this machine cannot join; nothing was downloaded" 1
+  case "$AGENT_SHA256" in
+    *[!0-9a-f]*) fail "the SHA-256 digest for linux/$ARCH must be 64 lowercase hex characters" 2 ;;
+    *) [ "${#AGENT_SHA256}" -eq 64 ] || fail "the SHA-256 digest for linux/$ARCH must be 64 lowercase hex characters" 2 ;;
+  esac
 }
 
 require_host() {
@@ -196,23 +198,19 @@ install_release() {
     command -v "$tool" >/dev/null 2>&1 || fail "$tool is required to unpack the agent release" 1
   done
   mkdir -p "$ROOT/releases"
-  url="$GATEWAY/install/agent/linux/$ARCH"
-  [ -z "$AGENT_VERSION" ] || url="$GATEWAY/install/agent/$AGENT_VERSION/linux/$ARCH"
+  url="$GATEWAY/install/agent/$AGENT_VERSION/linux/$ARCH"
   archive="$(mktemp "$ROOT/releases/.download.XXXXXX")"
   staging="$(mktemp -d "$ROOT/releases/.release.XXXXXX")"
   trap 'rm -rf "$archive" "$staging"' EXIT INT TERM
-  say "Downloading lazycloud-agent ${AGENT_VERSION:-latest} for linux/$ARCH"
+  say "Downloading lazycloud-agent $AGENT_VERSION for linux/$ARCH"
   download "$url" "$archive" || fail "unable to download the agent release from $url" 1
-  if [ -n "$AGENT_SHA256" ] && [ "$(file_sha256 "$archive")" != "$AGENT_SHA256" ]; then
+  if [ "$(file_sha256 "$archive")" != "$AGENT_SHA256" ]; then
     fail "agent artifact SHA-256 mismatch" 1
   fi
   if ! tar -xzf "$archive" -C "$staging" || [ ! -x "$staging/lazycloud-agent" ]; then
     fail "the agent release from $url could not be unpacked" 1
   fi
-  reported="$("$staging/lazycloud-agent" --version)" || fail "the downloaded agent does not run on this host" 1
-  if [ -z "$AGENT_VERSION" ]; then
-    AGENT_VERSION="$reported"
-  fi
+  "$staging/lazycloud-agent" --version >/dev/null || fail "the downloaded agent does not run on this host" 1
   release="$ROOT/releases/$AGENT_VERSION"
   if [ -e "$release" ]; then
     doomed="$ROOT/releases/.removing.$$"

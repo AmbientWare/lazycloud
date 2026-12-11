@@ -16,6 +16,7 @@ from tests.records import (
     app_record,
     container_record,
     log_record,
+    machine_record,
     ndjson,
     record_id,
     task_record,
@@ -50,32 +51,6 @@ def _connection(phase: str, **extra: object) -> dict[str, object]:
         "created_at": NOW,
         "updated_at": NOW,
         **extra,
-    }
-
-
-def _machine(name: str) -> dict[str, object]:
-    return {
-        "id": MACHINE_ID,
-        "name": name,
-        "workspaces": ["dev", "team"],
-        "placement": f"machine:{MACHINE_ID}",
-        "provider": "agent",
-        "lifecycle": "ready",
-        "lifecycle_message": "",
-        "lifecycle_at": NOW,
-        "cpu": 8000,
-        "memory": 32768,
-        "gpu": "",
-        "gpu_count": 0,
-        "connected": True,
-        "schedulable": True,
-        "capacity_state": "available",
-        "capacity_reason": "",
-        "preflight_checks": [],
-        "remediation": [],
-        "agent_version": "1.0.0",
-        "created_at": NOW,
-        "updated_at": NOW,
     }
 
 
@@ -307,7 +282,7 @@ COMMANDS = [
         ("machine", "update", "gpu-1", "--workspaces", "dev, team", "--workspaces", "dev"),
         "PATCH",
         "/v1/machines/gpu-1",
-        _machine("gpu-1"),
+        machine_record(MACHINE_ID, "gpu-1"),
         body={"workspaces": ["dev", "team"]},
     ),
     Command(("machine", "remove", MACHINE_ID), "DELETE", f"/v1/machines/{MACHINE_ID}"),
@@ -416,20 +391,38 @@ def test_rm_fails_when_nothing_is_at_the_path(fake_api: FakeApi) -> None:
 
 def test_machine_list_says_how_long_an_offline_machine_has_been_quiet(fake_api: FakeApi) -> None:
     quiet: dict[str, object] = {
-        **_machine("audit-j-1"),
+        **machine_record(MACHINE_ID, "audit-j-1"),
         "lifecycle": "offline",
         "connected": False,
         "schedulable": False,
         "last_seen_at": (datetime.now(UTC) - timedelta(minutes=2, seconds=5)).isoformat(),
     }
     fake_api.route("GET", f"{TEAM}/machines")(
-        lambda request: json_reply({"machines": [quiet, _machine("gpu-1")]})
+        lambda request: json_reply({"machines": [quiet, machine_record(MACHINE_ID, "gpu-1")]})
     )
 
     rows = invoke_cli("machine", "list").stdout.splitlines()
 
     assert any("audit-j-1" in row and "offline 2m" in row for row in rows)
     assert any("gpu-1" in row and "ready" in row and "offline" not in row for row in rows)
+
+
+def test_machine_list_shows_the_architecture_a_machine_joined_with(fake_api: FakeApi) -> None:
+    fake_api.route("GET", f"{TEAM}/machines")(
+        lambda request: json_reply(
+            {
+                "machines": [
+                    machine_record(MACHINE_ID, "pi", architecture="arm64"),
+                    machine_record(MACHINE_ID, "waiting"),
+                ]
+            }
+        )
+    )
+
+    rows = invoke_cli("machine", "list").stdout.splitlines()
+
+    assert any("pi" in row and "arm64" in row for row in rows)
+    assert not any("waiting" in row and ("arm64" in row or "amd64" in row) for row in rows)
 
 
 @pytest.mark.parametrize("command", ["status", "start", "stop"])

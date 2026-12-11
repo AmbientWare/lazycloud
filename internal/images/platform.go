@@ -275,7 +275,7 @@ func (i *Images) convertPlatform(ctx context.Context, source name.Digest, c plat
 	if err != nil {
 		return registryError(c.reference, err)
 	}
-	layers, err := imageLayers(c.reference, img)
+	layers, err := imageLayers(c.reference, img, c.architecture)
 	var rejected *apitypes.Error
 	if errors.As(err, &rejected) && rejected.Code == apitypes.InvalidRequest {
 		return &ConversionError{Reason: rejected.Message}

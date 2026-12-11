@@ -771,6 +771,7 @@ func startFailure(err error) (string, bool) {
 	var missing *secrets.NotFoundError
 	var unreadable *secrets.UnreadableError
 	var unconvertible *images.ConversionError
+	var foreign *images.ArchitectureError
 	var refused *storageRefusal
 	var unrunnable *databaseSpecError
 	switch {
@@ -784,6 +785,8 @@ func startFailure(err error) (string, bool) {
 		return "the release's image has no pinned reference; deploy it again", true
 	case errors.As(err, &unconvertible):
 		return unconvertible.Error(), true
+	case errors.As(err, &foreign):
+		return foreign.Error(), true
 	case errors.As(err, &refused):
 		return refused.reason, true
 	case errors.As(err, &unrunnable):

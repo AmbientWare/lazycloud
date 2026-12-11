@@ -69,7 +69,9 @@ func (sess *session) imagePull(ctx context.Context, cache *syncCache, start exec
 	case spec.Reference == nil:
 		p.err = fmt.Errorf("release names image %s: %w", key.id, errImageUnpinned)
 	default:
-		p.pull, p.err = sess.server.images.ConvertedPull(ctx, workspace, key.id, key.reference)
+		if p.err = sess.server.images.CheckRuns(ctx, sess.host, key.id); p.err == nil {
+			p.pull, p.err = sess.server.images.ConvertedPull(ctx, workspace, key.id, key.reference)
+		}
 	}
 	cache.pulls[key] = p
 	return p.pull, p.err

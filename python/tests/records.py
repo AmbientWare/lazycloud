@@ -22,6 +22,37 @@ def image_record(*, ready: bool, python_version: str = "3.12") -> dict[str, obje
     }
 
 
+def machine_record(
+    machine_id: str, name: str, *, architecture: str | None = None
+) -> dict[str, object]:
+    """A machine as the API lists it; one that has not joined has no architecture."""
+    joined: dict[str, object] = {} if architecture is None else {"architecture": architecture}
+    return {
+        **joined,
+        "id": machine_id,
+        "name": name,
+        "workspaces": ["dev", "team"],
+        "placement": f"machine:{machine_id}",
+        "provider": "agent",
+        "lifecycle": "ready",
+        "lifecycle_message": "",
+        "lifecycle_at": NOW,
+        "cpu": 8000,
+        "memory": 32768,
+        "gpu": "",
+        "gpu_count": 0,
+        "connected": True,
+        "schedulable": True,
+        "capacity_state": "available",
+        "capacity_reason": "",
+        "preflight_checks": [],
+        "remediation": [],
+        "agent_version": "1.0.0",
+        "created_at": NOW,
+        "updated_at": NOW,
+    }
+
+
 def app_record(
     app_id: str, *, name: str = "reports", state: str = "active", workloads: int = 1
 ) -> dict[str, object]:

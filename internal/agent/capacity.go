@@ -55,10 +55,6 @@ type gpuDevice struct {
 	Model string
 }
 
-// workloadArchitecture is the one whose agent release carries the workload
-// runtime; the others' carry only what a database pool host runs.
-const workloadArchitecture = "amd64"
-
 type detected struct {
 	architecture string
 	topology     cpu.Topology
@@ -114,16 +110,11 @@ func (o offer) failed() []*hostproto.PreflightCheck {
 	return failed
 }
 
-func resolveOffer(machine detected, limits Limits, databaseHost bool) offer {
+func resolveOffer(machine detected, limits Limits) offer {
 	o := offer{capacity: &hostproto.Capacity{
 		CpuMillis:   int64(machine.cpuMillis),
 		MemoryBytes: max(0, machine.memoryBytes-reservedMemory(machine.memoryBytes)),
 	}}
-	if !databaseHost {
-		o.checks = append(o.checks, check("architecture", machine.architecture == workloadArchitecture,
-			fmt.Sprintf("workloads run on %s hosts; this host is %s", workloadArchitecture, machine.architecture),
-			"join a "+workloadArchitecture+" machine"))
-	}
 	if limits.CPUMillis > 0 {
 		ok := limits.CPUMillis <= machine.cpuMillis
 		message := "requested CPU exceeds detected CPU"
@@ -202,6 +193,19 @@ func selectGPUs(gpus []gpuDevice, limits Limits) ([]gpuDevice, *hostproto.Prefli
 		return gpus, check("capacity.max_gpus", true, fmt.Sprintf("using %d GPUs", len(gpus)), "")
 	}
 	return nil, nil
+}
+
+// runtimeCheck fails a workload host whose agent release carries no managed
+// Python runtime to mount into containers, as a release built for its
+// architecture's database pool hosts alone.
+func runtimeCheck(runtimeDir, architecture string) *hostproto.PreflightCheck {
+	entries, _ := os.ReadDir(runtimeDir)
+	if len(entries) == 0 {
+		return check("runtime", false,
+			fmt.Sprintf("this agent release carries no workload runtime for %s hosts", architecture),
+			"join once a release with one is published, or join a machine of another architecture")
+	}
+	return check("runtime", true, "the release carries the workload runtime", "")
 }
 
 func check(name string, ok bool, message, remediation string) *hostproto.PreflightCheck {

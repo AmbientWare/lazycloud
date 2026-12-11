@@ -82,7 +82,7 @@ func (s *server) checkImages(ctx context.Context, workspace identity.WorkspaceID
 }
 
 func (s *server) pinImage(ctx context.Context, workspace identity.WorkspaceID, spec *apitypes.WorkloadSpec) error {
-	if err := s.owners.Compute.CheckMachineServes(ctx, workspace, *spec); err != nil {
+	if err := s.owners.Compute.CheckPlacement(ctx, workspace, *spec); err != nil {
 		return err
 	}
 	image := &spec.Image

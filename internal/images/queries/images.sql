@@ -145,3 +145,8 @@ join workspace_images w on w.image_digest = i.digest
 join image_reference_layers r on r.reference = coalesce(w.reference, i.reference)
 join image_layers l on l.id = r.layer_id
 where w.workspace_id = @workspace_id and i.id = @id;
+
+-- name: ImageAndHostArchitecture :one
+select i.architecture as image, h.architecture as host
+from images i, hosts h
+where i.id = @id and h.id = @host;

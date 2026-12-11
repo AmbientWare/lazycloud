@@ -92,7 +92,7 @@ func fitsTestLimits(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if failed := resolveOffer(machine, Limits{CPUMillis: testHostCPUMillis, MemoryBytes: testHostMemoryBytes}, false).failed(); len(failed) > 0 {
+	if failed := resolveOffer(machine, Limits{CPUMillis: testHostCPUMillis, MemoryBytes: testHostMemoryBytes}).failed(); len(failed) > 0 {
 		return errors.New(describeChecks(failed))
 	}
 	return nil

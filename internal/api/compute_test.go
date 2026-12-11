@@ -66,13 +66,12 @@ func TestAgentInstallsServePublishedReleaseArchives(t *testing.T) {
 		!strings.Contains(string(script), `CONFIGURED_AMD64_SHA256="`+digest+`"`) {
 		t.Fatalf("install script %d does not carry the target release:\n%.400s", status, script)
 	}
-	for _, path := range []string{"/install/agent/1.0.0/linux/amd64", "/install/agent/linux/amd64"} {
-		status, body, header := e.get(path)
-		if status != 200 || string(body) != string(data) || header.Get("X-Lazycloud-Agent-Version") != "1.0.0" {
-			t.Fatalf("GET %s: %d, %d bytes, version %q", path, status, len(body), header.Get("X-Lazycloud-Agent-Version"))
-		}
+	status, body, header := e.get("/install/agent/1.0.0/linux/amd64")
+	if status != 200 || string(body) != string(data) || header.Get("X-Lazycloud-Agent-Version") != "1.0.0" {
+		t.Fatalf("GET the 1.0.0 archive: %d, %d bytes, version %q", status, len(body), header.Get("X-Lazycloud-Agent-Version"))
 	}
 	for path, want := range map[string]int{
+		"/install/agent/linux/amd64":          404,
 		"/install/agent/2.0.0/linux/amd64":    404,
 		"/install/agent/1.0.0/linux/arm64":    404,
 		"/install/agent/1.0.0/darwin/amd64":   404,
@@ -256,5 +255,66 @@ values ($1::text, sha256($1::text::bytea), 'online', now(), 4000, 8::bigint << 3
 		if !m.Lifecycle.Valid() {
 			t.Errorf("a machine in phase %s is listed as %q, which the contract does not name", m.Name, m.Lifecycle)
 		}
+	}
+}
+
+func TestAMachineThatJoinedAsArm64IsListedSoAndRefusesAnAmd64Image(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	e := newEnv(t)
+	digests := map[string]string{"amd64": strings.Repeat("a", 64), "arm64": strings.Repeat("b", 64)}
+	if err := e.compute.PublishAgentRelease(ctx, compute.AgentRelease{Version: "1.0.0", SHA256: digests}); err != nil {
+		t.Fatal(err)
+	}
+	var join apitypes.MachineJoinCommand
+	if status := e.do("POST", "/v1/machines/join-command", e.owner, map[string]any{"name": "pi", "workspaces": []string{"acme"}}, &join); status != 201 {
+		t.Fatalf("join command: %d", status)
+	}
+	for architecture, digest := range digests {
+		if flag := "--agent-" + architecture + "-sha256 " + digest; !strings.Contains(join.Command, flag) {
+			t.Errorf("the join command lacks %s:\n%s", flag, join.Command)
+		}
+	}
+	listed := func() *apitypes.ImageArchitecture {
+		t.Helper()
+		var page apitypes.MachinePage
+		if status := e.do("GET", "/v1/machines", e.owner, nil, &page); status != 200 || len(page.Machines) != 1 {
+			t.Fatalf("list machines: %d %+v", status, page)
+		}
+		return page.Machines[0].Architecture
+	}
+	if got := listed(); got != nil {
+		t.Fatalf("a machine that has not joined is listed as %s, want no architecture", *got)
+	}
+	token := regexp.MustCompile(`--join-token (\S+)`).FindStringSubmatch(join.Command)
+	if token == nil {
+		t.Fatalf("the join command carries no token:\n%s", join.Command)
+	}
+	report := compute.HostReport{Hostname: "pi", Capacity: compute.Capacity{CPUMillis: 4000, MemoryBytes: 8 << 30}, Architecture: "arm64"}
+	if _, _, err := e.compute.Enroll(ctx, token[1], report); err != nil {
+		t.Fatal(err)
+	}
+	if got := listed(); got == nil || *got != apitypes.ImageArchitectureArm64 {
+		t.Fatalf("a machine that joined as arm64 is listed as %v", got)
+	}
+
+	source := dbtest.One[string](t, e.pool, `
+with ws as (select id from workspaces where name = 'acme'),
+     src as (insert into source_objects (workspace_id, sha256, size_bytes) select id, sha256('src'), 1 from ws),
+     img as (insert into images (digest, id, dockerfile, python_version, architecture, reference, ready_at)
+             values (sha256('image'), 'img_000000000000000000000001', 'FROM x', '3.12', 'amd64', 'registry.example.com/i@sha256:' || repeat('1', 64), now())
+             returning digest),
+     mine as (insert into workspace_images (workspace_id, image_digest) select ws.id, img.digest from ws, img)
+select encode(sha256('src'), 'hex')`)
+	spec := apitypes.WorkloadSpec{
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: new("img_000000000000000000000001")},
+		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
+		Placement: &apitypes.Placement{Machine: new("pi")},
+	}
+	var apiErr apitypes.Error
+	status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}}, &apiErr)
+	if status != 400 || !strings.Contains(apiErr.Message, `machine "pi" is arm64 and the image is built for amd64`) {
+		t.Fatalf("deploy of an amd64 image pinned to an arm64 machine: %d %q, want 400 naming both architectures", status, apiErr.Message)
 	}
 }

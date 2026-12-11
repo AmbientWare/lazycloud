@@ -3251,7 +3251,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
 
   # Compute: workspace capacity, the account's AWS connection and joined
-  # machines. Agent installs (/install/agent, /install/agent/{os}/{arch} and
+  # machines. Agent installs (/install/agent and
   # /install/agent/{version}/{os}/{arch}) are unauthenticated downloads
   # served outside this document.
 
@@ -8027,6 +8027,9 @@ components:
           format: int64
         gpu: { type: string }
         gpu_count: { type: integer }
+        architecture:
+          description: The CPU architecture the machine joined with; absent until it has joined.
+          allOf: [{ $ref: "#/components/schemas/ImageArchitecture" }]
         connected:
           description: The agent's session is open and reported within the liveness timeout.
           type: boolean

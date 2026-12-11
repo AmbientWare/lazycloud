@@ -6,6 +6,7 @@ import { WorkspaceContext } from "@/lib/workspace-context";
 import { stubFetch } from "@/test/fetch";
 import { billingAccount, workspace } from "@/test/fixtures";
 import { queryClientWrapper } from "@/test/query-client";
+import { stubResizeObserver } from "@/test/resize-observer";
 
 import { ComputeSettings } from "./ComputeSettings";
 
@@ -40,8 +41,8 @@ function machine(overrides: Partial<Schemas["Machine"]> = {}): Schemas["Machine"
   };
 }
 
-function serve() {
-  let machines = [machine()];
+function serve(listed = [machine()]) {
+  let machines = listed;
   const deletes: string[] = [];
   fetchMock.mockImplementation(async (input) => {
     const request = input as Request;
@@ -77,4 +78,39 @@ it("removes a machine that never joined, once the removal is confirmed", async (
 
   expect(deletes).toEqual([`/v1/machines/${machineId}`]);
   expect(await screen.findByText("No self-hosted machines connected")).toBeVisible();
+});
+
+it("lists a joined machine with the architecture it joined with", async () => {
+  serve([
+    machine({ name: "pi", lifecycle: "ready", architecture: "arm64", cpu: 4000, memory: 8192 }),
+    machine({ id: "88888888-8888-4888-8888-888888888888", name: "waiting" }),
+  ]);
+  const current = workspace("workspace-1", "dev");
+  render(
+    <WorkspaceContext.Provider value={{ workspace: current, workspaces: [current] }}>
+      <ComputeSettings onUpgrade={() => {}} />
+    </WorkspaceContext.Provider>,
+    { wrapper: queryClientWrapper() },
+  );
+
+  const joined = (await screen.findByText("pi")).closest("li");
+  expect(joined).toHaveTextContent("arm64 ·");
+  const waiting = screen.getByText("waiting").closest("li");
+  expect(waiting).not.toHaveTextContent(/amd64|arm64/);
+});
+
+it("says a machine of either architecture can join", async () => {
+  stubResizeObserver();
+  serve([]);
+  const current = workspace("workspace-1", "dev");
+  render(
+    <WorkspaceContext.Provider value={{ workspace: current, workspaces: [current] }}>
+      <ComputeSettings onUpgrade={() => {}} />
+    </WorkspaceContext.Provider>,
+    { wrapper: queryClientWrapper() },
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Join machine" }));
+
+  expect(await screen.findByText(/Linux amd64 or arm64 with systemd/)).toBeVisible();
 });
