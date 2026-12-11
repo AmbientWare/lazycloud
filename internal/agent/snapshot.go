@@ -104,7 +104,7 @@ func (c *container) recordLayout(ctx context.Context, dir string) error {
 }
 
 func readLayout(dir string) (*snapshotLayout, error) {
-	file, err := os.Open(filepath.Join(dir, snapshotLayoutFile))
+	file, err := os.Open(filepath.Join(dir, snapshotLayoutFile)) //nolint:gosec // a path under the agent's own directory
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

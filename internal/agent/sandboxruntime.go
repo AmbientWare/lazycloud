@@ -6,16 +6,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sync"
 
 	"github.com/moby/moby/client"
 	"golang.org/x/sys/unix"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
-
-// Agents of one process find and mount the directory one at a time.
-var sandboxRuntimeMount sync.Mutex
 
 // isolateSandboxRuntime gives the directory of the sandbox runtime's binary
 // a mount of its own. A sandbox's processes start in a user namespace with
@@ -34,7 +30,7 @@ func isolateSandboxRuntime(ctx context.Context, docker *client.Client, runtime s
 	}
 	configured, ok := info.Info.Runtimes[runtime]
 	if !ok {
-		return fmt.Errorf("Docker has no runtime named %s", runtime)
+		return fmt.Errorf("no Docker runtime is named %s", runtime)
 	}
 	binary, err := exec.LookPath(configured.Path)
 	if err != nil {
@@ -44,8 +40,16 @@ func isolateSandboxRuntime(ctx context.Context, docker *client.Client, runtime s
 		return fmt.Errorf("find the runtime's binary: %w", err)
 	}
 	dir := filepath.Dir(binary)
-	sandboxRuntimeMount.Lock()
-	defer sandboxRuntimeMount.Unlock()
+	// Agents that start together mount the directory once: each holds its
+	// lock while it looks and mounts.
+	held, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer func() { _ = unix.Close(held) }()
+	if err := unix.Flock(held, unix.LOCK_EX); err != nil {
+		return fmt.Errorf("lock %s: %w", dir, err)
+	}
 	mounts, err := hostproto.ReadMounts()
 	if err != nil {
 		return err
