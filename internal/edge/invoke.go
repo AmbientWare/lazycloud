@@ -101,29 +101,33 @@ func queryValue(value string) json.RawMessage {
 }
 
 // Invoke admits one JSON task against a function, on release when it is
-// set, and waits up to wait for it. A succeeded task carries its JSON result.
-func Invoke(ctx context.Context, exec *execution.Execution, listener *database.Listener, req execution.SubmitRequest, arguments []byte, wait time.Duration) (apitypes.Invocation, error) {
+// set, and waits up to wait for it. A succeeded task carries its JSON
+// result, returned beside the invocation; it is nil when the invocation
+// carries none.
+func Invoke(ctx context.Context, exec *execution.Execution, listener *database.Listener, req execution.SubmitRequest, arguments []byte, wait time.Duration) (apitypes.Invocation, *execution.Result, error) {
 	req.Inputs = []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: arguments}}}
 	tasks, err := exec.Submit(ctx, req)
 	if err != nil {
-		return apitypes.Invocation{}, err
+		return apitypes.Invocation{}, nil, err
 	}
 	task, err := exec.GetTask(ctx, listener, req.Workspace, tasks[0].ID, wait)
 	if err != nil {
-		return apitypes.Invocation{}, err
+		return apitypes.Invocation{}, nil, err
 	}
 	out := apitypes.Invocation{Task: execution.APITask(task)}
-	if task.Status == execution.TaskSucceeded {
-		result, err := exec.TaskResult(ctx, req.Workspace, task.ID)
-		if err != nil {
-			return apitypes.Invocation{}, err
-		}
-		if result.Encoding == execution.EncodingJSON {
-			value := json.RawMessage(result.Data)
-			out.Result = &value
-		}
+	if task.Status != execution.TaskSucceeded {
+		return out, nil, nil
 	}
-	return out, nil
+	result, err := exec.TaskResult(ctx, req.Workspace, task.ID)
+	if err != nil {
+		return apitypes.Invocation{}, nil, err
+	}
+	if result.Encoding != execution.EncodingJSON {
+		return out, nil, nil
+	}
+	value := json.RawMessage(result.Data)
+	out.Result = &value
+	return out, &result, nil
 }
 
 func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
@@ -145,7 +149,7 @@ func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	out, err := Invoke(r.Context(), e.execution, e.listener, execution.SubmitRequest{
+	out, _, err := Invoke(r.Context(), e.execution, e.listener, execution.SubmitRequest{
 		Workspace: t.workload.workspace, App: t.workload.app, Function: t.workload.name, Release: &t.release.id,
 	}, arguments, InvokeWait)
 	var refused *apitypes.Error

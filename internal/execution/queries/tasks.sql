@@ -133,8 +133,9 @@ join task_inputs i on i.task_id = t.id
 where t.id = @id and t.workspace_id = @workspace_id;
 
 -- name: TaskResult :one
-select t.status, r.encoding, r.data, r.display
+select t.status, t.workload_id, w.app_id, r.encoding, r.data, r.display
 from tasks t
+join workloads w on w.id = t.workload_id
 left join task_results r on r.task_id = t.id
 where t.id = @id and t.workspace_id = @workspace_id;
 
@@ -171,7 +172,7 @@ with finished as (
                    over (order by f.n) <= @total_max::bigint as inline
     from finished f
 )
-select b.id, a.name as app_name, w.name as function_name, b.release_id, r.version, b.status,
+select b.id, b.workload_id, w.app_id, a.name as app_name, w.name as function_name, b.release_id, r.version, b.status,
        b.attempt_count, b.max_attempts, b.preemptions, b.parent_task_id, b.root_task_id, b.available_at,
        b.created_at, b.started_at, b.finished_at, b.failure, b.scheduled_for,
        array(select at.container_id from attempts at
