@@ -3,9 +3,12 @@
 package agent
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -574,6 +578,111 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 		if port := e.server.data.forward(t, portHead(restoredID, 8000, "/"), ""); port.status != http.StatusOK {
 			t.Fatalf("the restored pod does not serve: %+v", port)
 		}
+	}
+}
+
+// withoutLayout is a snapshot's archive as a release that recorded no
+// layout uploaded it.
+func withoutLayout(t *testing.T, archive []byte) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	reader, writer := tar.NewReader(bytes.NewReader(archive)), tar.NewWriter(&out)
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Name == snapshotLayoutFile {
+			continue
+		}
+		if err := writer.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(writer, reader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestASnapshotRestoresIntoTheMountsItsContainerHadWhateverTheStartWouldMount(t *testing.T) {
+	t.Parallel()
+	if imagefstest.OCIRuntime() != "runsc" {
+		t.Skip("needs LAZYCLOUD_TEST_OCI_RUNTIME=runsc")
+	}
+	e := newEnv(t)
+	e.startAgent()
+	session := e.session()
+	target := startTargetServer(t, e.label())
+	// The host holds the workspace of a pod with a source, as it held every
+	// pod's before a pod without a source kept its own.
+	pod := func() *hostproto.ServerMessage {
+		start := e.podCommand(&hostproto.PodWorkload{Command: countingPod(target), Ports: []int32{8000}})
+		start.GetStart().Checkpointable = true
+		return start
+	}
+	start := pod()
+	id := start.GetStart().GetContainerId()
+	session.send(t, start)
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	waitLog(t, e.server, id, "count 5 open")
+	var mu sync.Mutex
+	archives := map[string][]byte{}
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPut {
+			archives[r.URL.Path], _ = io.ReadAll(r.Body)
+			return
+		}
+		_, _ = w.Write(archives[r.URL.Path])
+	}))
+	t.Cleanup(store.Close)
+	const recorded, before = "/recorded", "/before"
+	snapshotID := uuid.NewString()
+	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Snapshot{Snapshot: &hostproto.SnapshotContainer{
+		ContainerId: id, SnapshotId: snapshotID, UploadUrl: store.URL + recorded, Deadline: timestamppb.New(time.Now().Add(testkit.WaitLimit)),
+		Ready: &hostproto.ReadinessProbe{Path: "/", Port: 8000, TimeoutSeconds: int32(testkit.WaitLimit.Seconds()), IntervalSeconds: 0.2},
+	}}})
+	if r := e.snapshotOutcome(snapshotID); r.GetFailure() != "" {
+		t.Fatalf("snapshot outcome %v", r)
+	}
+	atSnapshot := lastCount(e.server.containerLog(id))
+	mu.Lock()
+	archives[before] = withoutLayout(t, archives[recorded])
+	if len(archives[before]) == len(archives[recorded]) {
+		t.Fatal("the snapshot records no layout")
+	}
+	mu.Unlock()
+
+	for _, path := range []string{recorded, before} {
+		mu.Lock()
+		sum := sha256.Sum256(archives[path])
+		mu.Unlock()
+		// A pod without a source keeps its own workspace, so its start
+		// mounts none.
+		restored := pod()
+		restored.GetStart().Source = nil
+		restored.GetStart().Restore = &hostproto.SnapshotRestore{SnapshotId: snapshotID, Url: store.URL + path, Sha256: hex.EncodeToString(sum[:])}
+		restoredID := restored.GetStart().GetContainerId()
+		session.send(t, restored)
+		if ready := session.phase(t, restoredID, hostproto.ContainerPhase_CONTAINER_PHASE_READY); ready.GetRestoreFailed() != "" {
+			t.Fatalf("restoring %s: %v", path, ready)
+		}
+		testkit.Eventually(t, "the pod restored from "+path+" counts on from its snapshot", func() bool {
+			return lastCount(e.server.containerLog(restoredID)) > atSnapshot
+		})
+		if strings.Contains(e.server.containerLog(restoredID), "count 1 ") {
+			t.Fatalf("the pod restored from %s started counting over", path)
+		}
+		session.send(t, stopCommand(restoredID, 0))
+		session.phase(t, restoredID, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
 	}
 }
 

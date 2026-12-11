@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -55,6 +56,67 @@ type restorePoint struct {
 	snapshot  string
 	dir       string
 	automatic bool
+	// layout is nil for a snapshot that carries none.
+	layout *snapshotLayout
+}
+
+// snapshotLayout is what a snapshot records of its container's mounts, in a
+// file beside the runtime's own: a runtime restores a checkpoint only into a
+// container with the mounts it was taken with, and which those are changes
+// from one release to the next.
+type snapshotLayout struct {
+	// HostWorkspace says the host held the container's workspace.
+	HostWorkspace bool `json:"host_workspace"`
+}
+
+const (
+	snapshotLayoutFile = "lazycloud-layout"
+	maxSnapshotLayout  = 4 << 10
+)
+
+// hostWorkspace reports whether the snapshot's container had its workspace
+// held by the host. A snapshot with no layout is from a release whose hosts
+// held the workspace of every container but a devbox.
+func (p *restorePoint) hostWorkspace(spec *hostproto.StartContainer) bool {
+	if p.layout == nil {
+		return !spec.GetPod().GetDevbox()
+	}
+	return p.layout.HostWorkspace
+}
+
+func (c *container) recordLayout(ctx context.Context, dir string) error {
+	inspected, err := c.a.docker.ContainerInspect(ctx, c.dockerName(), client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("read the container's mounts: %w", err)
+	}
+	var layout snapshotLayout
+	for _, m := range inspected.Container.Mounts {
+		layout.HostWorkspace = layout.HostWorkspace || m.Destination == containerWorkspace
+	}
+	encoded, err := json.Marshal(layout)
+	if err != nil {
+		return fmt.Errorf("encode the snapshot's layout: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, snapshotLayoutFile), encoded, 0o600); err != nil {
+		return fmt.Errorf("record the snapshot's layout: %w", err)
+	}
+	return nil
+}
+
+func readLayout(dir string) (*snapshotLayout, error) {
+	file, err := os.Open(filepath.Join(dir, snapshotLayoutFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open the snapshot's layout: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	layout := &snapshotLayout{}
+	if err := json.NewDecoder(io.LimitReader(file, maxSnapshotLayout)).Decode(layout); err != nil {
+		return nil, fmt.Errorf("read the snapshot's layout: %w", err)
+	}
+	return layout, nil
 }
 
 // restoreInto starts the created container id from point. Docker starts
@@ -161,7 +223,12 @@ func (c *container) downloadRestore(ctx context.Context, restore *hostproto.Snap
 		_ = os.RemoveAll(target)
 		return nil, fmt.Errorf("download snapshot: %w", err)
 	}
-	return &restorePoint{snapshot: id, dir: target, automatic: restore.GetAutomatic()}, nil
+	layout, err := readLayout(target)
+	if err != nil {
+		_ = os.RemoveAll(target)
+		return nil, err
+	}
+	return &restorePoint{snapshot: id, dir: target, automatic: restore.GetAutomatic(), layout: layout}, nil
 }
 
 func (a *Agent) snapshot(request *hostproto.SnapshotContainer) {
@@ -244,6 +311,9 @@ func (a *Agent) takeSnapshot(ctx context.Context, request *hostproto.SnapshotCon
 	})
 	if err != nil {
 		return 0, "", fmt.Errorf("checkpoint: %w", err)
+	}
+	if err := c.recordLayout(ctx, filepath.Join(dir, id)); err != nil {
+		return 0, "", err
 	}
 	uploadCtx, upload := telemetry.Start(ctx, "agent.snapshot_upload")
 	size, sum, err := a.uploadDir(uploadCtx, filepath.Join(dir, id), request.GetUploadUrl())
