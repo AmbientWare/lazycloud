@@ -15,7 +15,7 @@ from tests.api_server import (
     json_reply,
     serve_sources,
 )
-from tests.records import image_record
+from tests.records import IMAGE_ID, image_record
 
 IMAGES = "/v1/workspaces/team/images"
 
@@ -151,3 +151,20 @@ def test_an_image_context_holds_only_manifests_and_members_inside_the_root_uploa
     (context / "secret.txt").symlink_to(secret)
     with pytest.raises(ValueError, match="symlink"):
         Image.from_dockerfile(context / "Dockerfile", context_dir=context).definition()
+
+
+def test_an_image_made_from_a_definition_is_deleted_by_the_id_it_resolves_to(
+    fake_api: FakeApi,
+) -> None:
+    fake_api.route("POST", f"{IMAGES}/resolve")(
+        lambda request: json_reply({"image": image_record(ready=True)})
+    )
+    fake_api.route("DELETE", f"{IMAGES}/img_[0-9a-f]+")(lambda request: (204, {}, b""))
+    saved = "img_" + "5" * 24
+
+    Image().add_python_packages(["numpy"]).delete()
+    Image.from_id(saved).delete()
+
+    deleted = [request.path for request in fake_api.calls("DELETE", f"{IMAGES}/img_[0-9a-f]+")]
+    assert deleted == [f"{IMAGES}/{IMAGE_ID}", f"{IMAGES}/{saved}"]
+    assert len(fake_api.calls("POST", f"{IMAGES}/resolve")) == 1

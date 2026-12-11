@@ -24,6 +24,7 @@ from lazycloud.cli.domains import domain_app
 from lazycloud.cli.examples import example_app
 from lazycloud.cli.execution import deploy, deployment_app, run, shell
 from lazycloud.cli.identity import login, profile_app, token_app
+from lazycloud.cli.images import image_app
 from lazycloud.cli.logs import logs
 from lazycloud.cli.requests import requests_app
 from lazycloud.cli.resources import (
@@ -105,6 +106,7 @@ _GROUPS: tuple[tuple[str, typer.Typer], ...] = (
     ("requests", requests_app),
     ("volume", volume_app),
     ("disk", disk_app),
+    ("image", image_app),
     ("database", database_app),
     ("artifact", artifact_app),
     ("example", example_app),

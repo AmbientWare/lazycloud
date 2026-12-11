@@ -40,6 +40,7 @@ from lazycloud.contracts.api import (
     ImageBuild,
     ImageBuildLogEntry,
     ImageDefinition,
+    ImagePage,
     ImageResolution,
     LiveAppState,
     LogEntry,
@@ -610,6 +611,14 @@ class ApiClient:
 
     def get_image(self, workspace: str, image_id: str) -> Image:
         return self._send(Image, "GET", workspace_path(workspace, "images", image_id))
+
+    def list_images(self, workspace: str, *, cursor: str | None = None) -> ImagePage:
+        return self._send(
+            ImagePage, "GET", workspace_path(workspace, "images"), params=_query(cursor=cursor)
+        )
+
+    def delete_image(self, workspace: str, image_id: str) -> None:
+        self._send(None, "DELETE", workspace_path(workspace, "images", image_id))
 
     def get_image_build(
         self, workspace: str, build_id: UUID, *, wait_seconds: int = 0
