@@ -385,6 +385,22 @@ from tasks where release_id = $1`, f.release).Scan(&queued, &cancelled); err != 
 			}
 		})
 	}
+	t.Run("a resumed app", func(t *testing.T) {
+		t.Parallel()
+		pool := dbtest.New(t)
+		e := NewExecution(pool)
+		f := deployedFunction(t, pool, `{}`)
+		busy := readyContainer(t, pool, f, newHost(t, pool), time.Minute)
+		attemptOn(t, pool, f, busy, 0)
+		dbtest.Exec(t, pool, "update apps set state = 'paused' where id = $1", f.app)
+		plan(t, e)
+		dbtest.Exec(t, pool, "update apps set state = 'active' where id = $1", f.app)
+		queueTasks(t, pool, f, 1, 0)
+		plan(t, e)
+		if states := containerStates(t, pool, f.release); states[ContainerDraining] != 1 || states[ContainerPending] != 1 {
+			t.Fatalf("a call after the resume has containers %v; want one starting beside the one still draining", states)
+		}
+	})
 	t.Run("instances of a paused app", func(t *testing.T) {
 		t.Parallel()
 		pool := dbtest.New(t)

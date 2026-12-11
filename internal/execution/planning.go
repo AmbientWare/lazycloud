@@ -153,7 +153,8 @@ func decideInSavepoint(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rele
 
 // Plan decides how many containers each function release with demand or
 // live containers needs, creates pending containers for placement and
-// drains the ones no longer needed.
+// drains the ones no longer needed. A draining container finishes what it
+// runs and takes nothing new, so neither it nor its tasks count.
 func (e *Execution) Plan(ctx context.Context, logger *slog.Logger) (PlanResult, error) {
 	return planReleases(ctx, e, logger,
 		func(ctx context.Context, q *Queries, after uuid.UUID) ([]PlanningReleasesRow, error) {
@@ -184,7 +185,7 @@ func (e *Execution) planRelease(ctx context.Context, tx pgx.Tx, release Planning
 	)
 	active, live := leave.counts(release.Pending, release.Starting, release.Ready, release.Draining)
 
-	pairs, grow := leave.starts(active, desired, int(release.MaxContainers)-live)
+	pairs, grow := leave.starts(active, desired)
 	if pairs+grow > 0 {
 		return e.start(ctx, tx, plan, shape, shape.create(release.WorkspaceID, release.Slots),
 			leave.unpaired[:pairs], pairs+grow, scaleUpFor(live == 0 && release.QueuedAvailable+release.Running == 0))
@@ -267,9 +268,9 @@ func (l leaving) counts(pending, starting, ready, draining int32) (active, live 
 	return n - l.drainedNow - l.replacementsStarting, n + int(draining) - l.replacementsStarting
 }
 
-func (l leaving) starts(active, desired, room int) (pairs, grow int) {
+func (l leaving) starts(active, desired int) (pairs, grow int) {
 	pairs = min(len(l.unpaired), max(desired-active+len(l.unpaired), 0))
-	return pairs, max(min(desired-active, room), 0)
+	return pairs, max(desired-active, 0)
 }
 
 func (e *Execution) start(ctx context.Context, tx pgx.Tx, plan *releasePlan, shape ReleaseShape,

@@ -14,6 +14,9 @@ set expression = excluded.expression,
 -- name: DeleteSchedule :exec
 delete from schedules where workload_id = @workload_id;
 
+-- name: DeleteAppSchedules :exec
+delete from schedules where workload_id in (select id from workloads where app_id = @app_id);
+
 -- name: LockDueSchedules :many
 -- Due schedules with their workload locked, so admission's workload lock is
 -- already held and a deploy holding the workload is skipped, not waited on.

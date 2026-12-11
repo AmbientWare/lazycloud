@@ -445,7 +445,7 @@ cross join lateral (
       and not exists (
           select 1 from attempts a
           join containers ac on ac.id = a.container_id
-          where a.id = t.current_attempt_id and ac.state = 'draining' and container_leaves(ac.id, ac.host_id, r.spec)
+          where a.id = t.current_attempt_id and ac.state = 'draining'
       )
 ) run
 cross join lateral (
