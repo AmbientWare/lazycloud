@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -709,12 +710,33 @@ select d.id, r.id from d, r`).Scan(&deployed, &workingTree)
 	}
 	dbtest.OwnWorkspaces(t, pool)
 	run, err := e.resolve(ctx, workingTree.String()+".lazycloud.localhost:8082")
-	if err != nil || !run.workload.accepting {
+	if err != nil || run.workload.refusal != nil {
 		t.Fatalf("working-tree host of a paused app %+v %v, want accepting", run.workload, err)
 	}
 	version, err := e.resolve(ctx, deployed.String()+".lazycloud.localhost:8082")
-	if err != nil || version.workload.accepting {
+	if err != nil || version.workload.refusal == nil {
 		t.Fatalf("deployed version host of a paused app %+v %v, want refusing", version.workload, err)
+	}
+}
+
+func TestARequestForAPausedAppIsToldItIsPausedAndTheCommandThatResumesIt(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	host := dbtest.NewHost(t, pool, 4000, 1<<32)
+	routedWorkload(t, pool, host, "paused-0123abcd", 1, 1)
+	pod, _ := podFixture(t, pool, host, "pods", 4)
+	release := dbtest.One[uuid.UUID](t, pool, "select active_release_id from workloads where id = $1", pod)
+	dbtest.Exec(t, pool, "update apps set state = 'paused'")
+	e := newTestEdge(t, pool)
+	for what, host := range map[string]string{
+		"a deployed workload": "paused-0123abcd",
+		"a pod":               release.String() + "-" + strconv.Itoa(podFixturePort),
+	} {
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+".lazycloud.localhost:8082/", nil))
+		if want := "the app is paused; resume it with `lazycloud app resume shop`"; w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("a request for %s of a paused app answers %d %s; want 404 %q", what, w.Code, w.Body, want)
+		}
 	}
 }
 

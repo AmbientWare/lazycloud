@@ -118,8 +118,11 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 		if err != nil {
 			return fmt.Errorf("read release: %w", err)
 		}
-		if !row.Live {
-			return &apitypes.Error{Code: apitypes.Conflict, Message: "the workload is deleted or its app is paused"}
+		switch {
+		case row.AppState == "paused":
+			return appPaused(row.AppName)
+		case !row.Live:
+			return &apitypes.Error{Code: apitypes.Conflict, Message: "the workload is deleted"}
 		}
 		spec := row.Spec
 		if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(workspace), spec); err != nil {
@@ -526,10 +529,8 @@ type ContainerRoute struct {
 	AppID         uuid.UUID
 	Workload      uuid.UUID
 	Kind          apitypes.WorkloadKind
-	// Accepting is false once the workload is stopped or its app paused.
-	Accepting bool
-	Ports     []int
-	Spec      apitypes.WorkloadSpec
+	Ports         []int
+	Spec          apitypes.WorkloadSpec
 	// CreatedBy is the function container that started the instance.
 	CreatedBy *ContainerID
 	System    bool
@@ -564,7 +565,7 @@ func (e *Execution) route(ctx context.Context, container ContainerID) (Container
 	out := ContainerRoute{
 		ID: ContainerID(row.ID), Host: row.HostID, State: ContainerState(row.State), Purpose: ContainerPurpose(row.Purpose),
 		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, App: row.AppName,
-		AppID: row.AppID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind), Accepting: row.AppState == "active" && row.DesiredState == "active",
+		AppID: row.AppID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind),
 	}
 	if row.CreatedByContainer != nil {
 		by := ContainerID(*row.CreatedByContainer)
@@ -584,8 +585,9 @@ type PodRoute struct {
 	Workspace     identity.WorkspaceID
 	WorkspaceName string
 	App           string
-	Accepting     bool
-	Spec          apitypes.WorkloadSpec
+	// Refusal is why the pod takes no connections; nil while it does.
+	Refusal error
+	Spec    apitypes.WorkloadSpec
 }
 
 // PodRelease reads a pod or sandbox release for routing; ErrNotFound for
@@ -601,7 +603,7 @@ func (e *Execution) PodRelease(ctx context.Context, release uuid.UUID) (PodRoute
 	out := PodRoute{
 		Release: row.ID, AppID: row.AppID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind),
 		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, App: row.AppName,
-		Accepting: row.Accepting,
+		Refusal: Refusal(row.AppName, row.AppState, row.DesiredState, ErrPodStopped),
 	}
 	out.Spec = row.Spec
 	return out, nil

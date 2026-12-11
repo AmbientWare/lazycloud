@@ -255,6 +255,13 @@ def unreachable_pod(client: WorkloadsClient, pod: str, *, app: str | None) -> Cl
             type="pod_not_found",
             hint="Check the name, or pass --app or --workspace.",
         )
+    paused = [item.app for item in deployments if item.state is WorkloadState.paused]
+    if paused and len(paused) == len(deployments):
+        return ClientError(
+            f"{pod!r} is paused with its app; resume it with `lazycloud app resume {paused[0]}`",
+            type="pod_paused",
+            hint="Connect again once the app is resumed.",
+        )
     if all(item.state is not WorkloadState.active for item in deployments):
         return ClientError(
             f"{pod!r} is stopped; start it with `lazycloud deployment start {pod}` "

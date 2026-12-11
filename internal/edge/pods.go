@@ -31,10 +31,22 @@ const (
 
 var (
 	errPortNotExposed = errors.New("the port is not exposed")
-	errPodStopped     = errors.New("the pod is stopped")
 	errPodNotReady    = errors.New("no container of the pod became ready in time")
 	errPodStartFailed = errors.New("the pod failed to start")
 )
+
+// podRefusedError is a pod that takes no connections, as what an HTTP
+// caller is told: it is stopped, or its app is paused.
+type podRefusedError string
+
+func (e podRefusedError) Error() string { return string(e) }
+
+const errPodStopped podRefusedError = "the pod is stopped"
+
+func podRefused(err error) bool {
+	_, refused := errors.AsType[podRefusedError](err)
+	return refused
+}
 
 func portLabel(label string) (uuid.UUID, int, bool) {
 	stem, digits, ok := cutLast(label, "-")
@@ -88,7 +100,8 @@ type podTarget struct {
 	container     *uuid.UUID
 	port          int
 	spec          apitypes.WorkloadSpec
-	accepting     bool
+	// refusal is why the pod takes no connections; nil while it does.
+	refusal error
 }
 
 func (t podTarget) exposing(ports []int) (podTarget, error) {
@@ -109,7 +122,7 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 		}
 		return podTarget{
 			workspace: route.Workspace, workspaceName: route.WorkspaceName, app: route.App, appID: route.AppID, workload: route.Workload,
-			container: &id, port: port, spec: route.Spec, accepting: true,
+			container: &id, port: port, spec: route.Spec,
 		}.exposing(route.Ports)
 	case !errors.Is(err, execution.ErrNotFound):
 		return podTarget{}, err
@@ -126,7 +139,7 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 	}
 	return podTarget{
 		workspace: release.Workspace, workspaceName: release.WorkspaceName, app: release.App, appID: release.AppID, workload: release.Workload,
-		release: &id, port: port, spec: release.Spec, accepting: release.Accepting,
+		release: &id, port: port, spec: release.Spec, refusal: release.Refusal,
 	}.exposing(execution.PodPorts(release.Spec))
 }
 
@@ -161,8 +174,8 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 			return execution.ReadyContainer{}, false, err
 		}
 	}
-	if !t.accepting {
-		return execution.ReadyContainer{}, false, errPodStopped
+	if t.refusal != nil {
+		return execution.ReadyContainer{}, false, podRefusedError(t.refusal.Error())
 	}
 	woken := false
 	var wokeAt time.Time
@@ -199,7 +212,7 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 			held, err := e.execution.WakePod(ctx, t.workspace, t.workload)
 			if err != nil {
 				if apitypes.CodeOf(err) == apitypes.Conflict {
-					return execution.ReadyContainer{}, woken, errPodStopped
+					return execution.ReadyContainer{}, woken, podRefusedError(err.Error())
 				}
 				return execution.ReadyContainer{}, woken, err
 			}
@@ -235,7 +248,7 @@ func awaitPod(ctx context.Context, wake <-chan struct{}, deadline time.Time) err
 // for a connection the caller has authorized: the server's SSH tunnel.
 // release ends the hold.
 func (e *Edge) ConnectPod(ctx context.Context, workspace identity.WorkspaceID, workload uuid.UUID) (execution.ContainerID, uuid.UUID, func(), error) {
-	t := podTarget{workspace: workspace, workload: workload, release: &uuid.Nil, accepting: true}
+	t := podTarget{workspace: workspace, workload: workload, release: &uuid.Nil}
 	container, host, err := e.podContainer(ctx, t, time.Now().Add(PodConnectTimeout))
 	if err != nil {
 		return execution.ContainerID{}, uuid.Nil, nil, err
@@ -347,10 +360,8 @@ func pipe(conn net.Conn, in io.Reader, tunnel io.ReadWriteCloser) {
 
 func (e *Edge) failPod(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, errPortNotExposed):
+	case errors.Is(err, errPortNotExposed), podRefused(err):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, errPodStopped):
-		writeError(w, http.StatusNotFound, "the pod is stopped")
 	case errors.Is(err, errPodNotReady), errors.Is(err, ErrContainerUnreachable), errors.Is(err, errPodStartFailed):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 	default:

@@ -152,14 +152,12 @@ func (s *Schedules) admit(ctx context.Context, tx pgx.Tx, row LockDueSchedulesRo
 		task = &tasks[0].ID
 		return nil
 	})
-	var tooMany *apitypes.Error
+	var refused *apitypes.Error
 	switch {
 	case err == nil:
 		return task, ""
-	case errors.Is(err, execution.ErrNotAccepting):
-		return nil, "the function is stopped or its app is paused"
-	case errors.As(err, &tooMany) && tooMany.Code == apitypes.TooManyPendingTasks:
-		return nil, tooMany.Message
+	case errors.As(err, &refused) && (refused.Code == apitypes.Conflict || refused.Code == apitypes.TooManyPendingTasks):
+		return nil, refused.Message
 	case errors.Is(err, execution.ErrNotFound):
 		return nil, "the function has no active release"
 	}

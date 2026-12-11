@@ -217,13 +217,13 @@ func (e *Execution) ScalePod(ctx context.Context, workspace identity.WorkspaceID
 		if err != nil {
 			return err
 		}
+		refusal := Refusal(row.AppName, row.AppState, row.DesiredState,
+			&apitypes.Error{Code: apitypes.Conflict, Message: "cannot scale an inactive deployment"})
 		switch {
 		case row.Kind != string(apitypes.WorkloadKindPod):
 			return apitypes.Invalid("only pods scale; functions and endpoints follow their autoscaler")
-		case row.AppState != "active":
-			return &apitypes.Error{Code: apitypes.Conflict, Message: "the app is paused"}
-		case row.DesiredState != "active":
-			return &apitypes.Error{Code: apitypes.Conflict, Message: "cannot scale an inactive deployment"}
+		case refusal != nil:
+			return refusal
 		case row.HasDisks && containers > 1:
 			return apitypes.Invalid("a pod with a disk runs one container; scale it to 0 or 1")
 		case containers == 0 && row.AlwaysOn:
@@ -254,8 +254,8 @@ func (e *Execution) WakePod(ctx context.Context, workspace identity.WorkspaceID,
 		if err != nil {
 			return err
 		}
-		if row.AppState != "active" || row.DesiredState != "active" {
-			return &apitypes.Error{Code: apitypes.Conflict, Message: "the pod is stopped; deploy it again to connect"}
+		if err := Refusal(row.AppName, row.AppState, row.DesiredState, ErrPodStopped); err != nil {
+			return err
 		}
 		if err := q.WakePod(ctx, workload); err != nil {
 			return fmt.Errorf("wake pod: %w", err)

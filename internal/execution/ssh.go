@@ -266,7 +266,10 @@ func (e *Execution) PodForSSH(ctx context.Context, workspace identity.WorkspaceI
 	if err != nil {
 		return SSHPod{}, fmt.Errorf("read pod: %w", err)
 	}
-	if row.DesiredState != "active" || row.AppState != "active" || !row.Released {
+	if err := Refusal(app, row.AppState, row.DesiredState, ErrPodStopped); err != nil {
+		return SSHPod{}, err
+	}
+	if !row.Released {
 		return SSHPod{}, ErrPodStopped
 	}
 	out := SSHPod{Workload: row.ID}

@@ -167,6 +167,34 @@ func TestInstancesNeedAPodOrAShell(t *testing.T) {
 	}
 }
 
+func TestWorkForAPausedAppIsRefusedNamingTheCommandThatResumesIt(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	fn := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	pod := deployedPod(t, pool, "pod", 300)
+	dbtest.Exec(t, pool, "update apps set state = 'paused'")
+	_, submit := e.Submit(t.Context(), SubmitRequest{Workspace: fn.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)})
+	_, tunnel := e.PodForSSH(t.Context(), pod.workspace, "tools", "web")
+	_, wake := e.WakePod(t.Context(), pod.workspace, pod.workload)
+	_, instance := e.CreateInstance(t.Context(), pod.workspace, InstanceRequest{Release: &pod.release})
+	for what, refused := range map[string]struct {
+		app string
+		err error
+	}{
+		"a submit":      {"reports", submit},
+		"an SSH tunnel": {"tools", tunnel},
+		"a wake":        {"tools", wake},
+		"a scale":       {"tools", e.ScalePod(t.Context(), pod.workspace, pod.workload, 1)},
+		"an instance":   {"tools", instance},
+	} {
+		want := "the app is paused; resume it with `lazycloud app resume " + refused.app + "`"
+		if refused.err == nil || apitypes.CodeOf(refused.err) != apitypes.Conflict || !strings.HasSuffix(refused.err.Error(), want) {
+			t.Errorf("%s for a paused app: %v; want a conflict saying %q", what, refused.err, want)
+		}
+	}
+}
+
 func TestAContainerHeldByItsPodsScaleShowsNoExpiry(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

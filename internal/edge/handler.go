@@ -59,8 +59,8 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Edge) serveTarget(w http.ResponseWriter, r *http.Request, t target, platformTokenConsumed bool) {
-	if !t.workload.accepting {
-		writeError(w, http.StatusNotFound, "the deployment is stopped")
+	if refusal := t.workload.refusal; refusal != nil {
+		writeError(w, http.StatusNotFound, refusal.Error())
 		return
 	}
 	switch t.workload.kind {

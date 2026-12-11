@@ -14,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -24,10 +25,11 @@ type workload struct {
 	appID         uuid.UUID
 	app, name     string
 	kind          apitypes.WorkloadKind
-	accepting     bool
-	subdomain     string
-	hostname      string
-	active        *release
+	// refusal is what a request is told while the workload takes none.
+	refusal   error
+	subdomain string
+	hostname  string
+	active    *release
 }
 
 type release struct {
@@ -118,7 +120,7 @@ func (e *Edge) loadRoutes(ctx context.Context) (*routeTable, error) {
 		w := &workload{
 			id: row.WorkloadID, workspace: identity.WorkspaceID(row.WorkspaceID), workspaceName: row.WorkspaceName,
 			appID: row.AppID, app: row.AppName, name: row.Name, kind: apitypes.WorkloadKind(row.Kind),
-			accepting: row.DesiredState == "active" && row.AppState == "active",
+			refusal:   execution.Refusal(row.AppName, row.AppState, row.DesiredState, errStopped),
 			subdomain: row.Subdomain,
 		}
 		if row.Hostname != nil && row.HostnameReady {
@@ -259,23 +261,24 @@ func (e *Edge) readID(ctx context.Context, id uuid.UUID) (target, error) {
 	w := &workload{
 		id: row.WorkloadID, workspace: identity.WorkspaceID(row.WorkspaceID), workspaceName: row.WorkspaceName,
 		appID: row.AppID, app: row.AppName, name: row.Name, kind: apitypes.WorkloadKind(row.Kind),
-		accepting: acceptsByID(r, row),
+		refusal: refusalByID(r, row),
 	}
 	return target{workload: w, release: r, container: container}.withPolicy(row.ActiveAuthorized), nil
 }
 
-func acceptsByID(r *release, row ReleaseRouteRow) bool {
+var errStopped = errors.New("the deployment is stopped")
+
+// refusalByID is why a release reached by its own host takes no requests,
+// or nil: a preview takes them while its lease is live, caller code until
+// it is deleted, and a deployed version while its workload and app do.
+func refusalByID(r *release, row ReleaseRouteRow) error {
 	switch {
-	case r.preview:
-		previewLeaseLive := row.PreviewLive
-		return previewLeaseLive
-	case r.workingTree:
-		callerCodeRunsUntilDeleted := row.AppState != "deleted" && row.DesiredState != "deleted"
-		return callerCodeRunsUntilDeleted
-	default:
-		deployedStopsWhenPausedOrStopped := row.DesiredState == "active" && row.AppState == "active"
-		return deployedStopsWhenPausedOrStopped
+	case r.preview && row.PreviewLive, r.workingTree && row.AppState != "deleted" && row.DesiredState != "deleted":
+		return nil
+	case r.preview, r.workingTree:
+		return errStopped
 	}
+	return execution.Refusal(row.AppName, row.AppState, row.DesiredState, errStopped)
 }
 
 func (e *Edge) release(ctx context.Context, id uuid.UUID) (*release, error) {
