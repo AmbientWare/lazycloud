@@ -284,6 +284,14 @@ func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) er
 		return nil
 	}
 	if a.Device != "" {
+		// The kernel fails a request the daemon died holding only when the
+		// device is disconnected, and a sync or an unmount of the disk
+		// waits on that request until then.
+		if !daemonAlive(p, a.DaemonPID) {
+			if err := disconnectNBD(ctx, a.Device); err != nil {
+				return err
+			}
+		}
 		points, err := mountsOf(a.Device)
 		if err != nil {
 			return err
