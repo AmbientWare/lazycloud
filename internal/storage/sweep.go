@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -99,7 +100,7 @@ func (s *Storage) sweepVolumes(ctx context.Context, logger *slog.Logger) (int, e
 	if err != nil {
 		return 0, fmt.Errorf("read deleted volumes: %w", err)
 	}
-	return sweepDeleted(ctx, s, logger, "volume", rows, volumePrefix, s.queries.DeleteVolumeRow), nil
+	return sweepDeleted(ctx, s, logger, billing.StoredVolume, rows, volumePrefix, s.queries.DeleteVolumeRow), nil
 }
 
 func (s *Storage) sweepDisks(ctx context.Context, logger *slog.Logger) (int, error) {
@@ -107,31 +108,36 @@ func (s *Storage) sweepDisks(ctx context.Context, logger *slog.Logger) (int, err
 	if err != nil {
 		return 0, fmt.Errorf("read deleted disks: %w", err)
 	}
-	return sweepDeleted(ctx, s, logger, "disk", rows, diskPrefix, s.queries.DeleteDiskRow), nil
+	return sweepDeleted(ctx, s, logger, billing.StoredDisk, rows, diskPrefix, s.queries.DeleteDiskRow), nil
 }
 
 func diskPrefix(disk uuid.UUID) string { return hostproto.DiskPrefix(disk.String()) }
 
-func sweepDeleted[R DeletingVolumesRow | DeletingDisksRow](ctx context.Context, s *Storage, logger *slog.Logger, kind string, rows []R,
+// sweepDeleted removes the bytes of deleted volumes or disks, and each row
+// once its bytes are gone and billing has written its last entry.
+func sweepDeleted[R DeletingVolumesRow | DeletingDisksRow](ctx context.Context, s *Storage, logger *slog.Logger, kind billing.StoredSource, rows []R,
 	prefix func(uuid.UUID) string, deleteRow func(context.Context, uuid.UUID) error,
 ) int {
 	removed := 0
 	for _, r := range rows {
 		row := DeletingDisksRow(r)
-		empty, err := true, error(nil)
+		gone, err := true, error(nil)
 		if row.Bucket != nil && row.Region != nil {
 			var store bucketClient
 			if store, err = s.storeOf(ctx, *row.Bucket, *row.Region, row.ConnectionID); err == nil {
-				empty, err = s.deletePrefixChunk(ctx, store, prefix(row.ID))
+				gone, err = s.deletePrefixChunk(ctx, store, prefix(row.ID))
 			}
 		}
-		if err == nil && empty {
+		if err == nil && gone {
+			gone, err = billing.Billed(ctx, s.pool, kind, row.ID)
+		}
+		if err == nil && gone {
 			if err = deleteRow(ctx, row.ID); err == nil {
 				removed++
 			}
 		}
 		if err != nil {
-			logger.WarnContext(ctx, "removing a deleted "+kind+" failed", kind, row.ID.String(), "error", err)
+			logger.WarnContext(ctx, "removing a deleted "+string(kind)+" failed", string(kind), row.ID.String(), "error", err)
 		}
 	}
 	return removed

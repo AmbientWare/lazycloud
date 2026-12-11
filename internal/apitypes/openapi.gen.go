@@ -661,6 +661,27 @@ func (e ContainerState) Valid() bool {
 	}
 }
 
+// Defines values for CreditKind.
+const (
+	Purchased    CreditKind = "purchased"
+	Subscription CreditKind = "subscription"
+	Trial        CreditKind = "trial"
+)
+
+// Valid indicates whether the value is a known member of the CreditKind enum.
+func (e CreditKind) Valid() bool {
+	switch e {
+	case Purchased:
+		return true
+	case Subscription:
+		return true
+	case Trial:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CreditPaymentStatus.
 const (
 	CreditPaymentStatusActionRequired CreditPaymentStatus = "action_required"
@@ -3240,7 +3261,10 @@ type BillingAccount struct {
 	BalanceNanos int64 `json:"balance_nanos"`
 
 	// ComplimentarySince When an administrator waived the account's usage charges.
-	ComplimentarySince  *time.Time       `json:"complimentary_since,omitempty"`
+	ComplimentarySince *time.Time `json:"complimentary_since,omitempty"`
+
+	// Credits The credit that can still pay for usage, in the order it is spent.
+	Credits             []CreditLot      `json:"credits"`
 	Currency            string           `json:"currency"`
 	Entitlements        PlanEntitlements `json:"entitlements"`
 	PaymentMethodOnFile bool             `json:"payment_method_on_file"`
@@ -3792,6 +3816,17 @@ type CreatedToken struct {
 	Token string `json:"token"`
 }
 
+// CreditKind defines model for CreditKind.
+type CreditKind string
+
+// CreditLot defines model for CreditLot.
+type CreditLot struct {
+	// ExpiresAt When what is left stops paying for usage. Purchased credit never expires.
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	Kind           CreditKind `json:"kind"`
+	RemainingNanos int64      `json:"remaining_nanos"`
+}
+
 // CreditPaymentStatus defines model for CreditPaymentStatus.
 type CreditPaymentStatus string
 
@@ -3880,7 +3915,10 @@ type Database struct {
 
 // DatabaseBackup A backup outlives its database until it expires or is deleted.
 type DatabaseBackup struct {
-	// Bytes Present once the backup is ready.
+	// BilledBytes What the backup holds, which is what bills. Present once it is ready.
+	BilledBytes *int64 `json:"billed_bytes,omitempty"`
+
+	// Bytes The disk size the backup restores to. Present once the backup is ready.
 	Bytes        *int64             `json:"bytes,omitempty"`
 	DatabaseId   openapi_types.UUID `json:"database_id"`
 	DatabaseName DatabaseName       `json:"database_name"`

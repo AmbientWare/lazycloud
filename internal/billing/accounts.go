@@ -50,6 +50,20 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 	if err != nil {
 		return apitypes.BillingAccount{}, err
 	}
+	lots, err := q.SpendableLots(ctx, user)
+	if err != nil {
+		return apitypes.BillingAccount{}, fmt.Errorf("read credit: %w", err)
+	}
+	credits := make([]apitypes.CreditLot, len(lots))
+	for n, l := range lots {
+		credits[n] = apitypes.CreditLot{Kind: apitypes.CreditKind(l.Kind), RemainingNanos: l.RemainingNanos, ExpiresAt: l.ExpiresAt}
+	}
+	// A complimentary account's accrued cost is waived when it reaches the
+	// ledger, so it never comes out of the balance.
+	balance := row.BalanceNanos
+	if !complimentary {
+		balance -= row.AccruedNanos
+	}
 	month := monthStart(row.Now)
 	spent := spentThisMonth(row.Now, row.MonthStartedAt, row.MonthSpentNanos, row.AccruedNanos)
 	budget := apitypes.UsageBudget{MonthStartedAt: month, MonthEndedAt: month.AddDate(0, 1, 0), SpentNanos: spent, LimitNanos: row.MonthlyUsageLimitNanos}
@@ -70,7 +84,8 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 		ComplimentarySince:  row.ComplimentarySince,
 		Entitlements:        entitlementsOut(entitlements),
 		Usage:               usage,
-		BalanceNanos:        row.BalanceNanos - row.AccruedNanos,
+		BalanceNanos:        balance,
+		Credits:             credits,
 		UsageBudget:         budget,
 		Preferences: apitypes.BillingPreferences{
 			MonthlyUsageLimitNanos: row.MonthlyUsageLimitNanos, ReloadEnabled: row.ReloadEnabled,

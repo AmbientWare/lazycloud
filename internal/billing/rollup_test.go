@@ -6,23 +6,39 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// usage meters one stopped container of owner that cost about nanos and
-// returns its exact cost.
-func (f *fixture) usage(owner uuid.UUID, ready time.Time, d time.Duration, cpuMillis int64) int64 {
+// ran adds a container of owner that ran for d from ready. A pass meters a
+// container that stopped long ago only if no earlier pass came first.
+func (f *fixture) ran(owner uuid.UUID, ready time.Time, d time.Duration, cpuMillis int64) uuid.UUID {
 	f.t.Helper()
 	ws := f.workspace(owner)
 	rel := f.release(ws)
 	stopped := ready.Add(d)
-	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: cpuMillis, memoryBytes: 1 << 30})
-	f.meter()
+	return f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: cpuMillis, memoryBytes: 1 << 30})
+}
+
+// cost is what the ledger holds for a metered container.
+func (f *fixture) cost(container uuid.UUID) int64 {
+	f.t.Helper()
 	var cost int64
-	for _, e := range f.ledger(c) {
+	for _, e := range f.ledger(container) {
 		cost += e.cost
 	}
+	if cost == 0 {
+		f.t.Fatalf("container %s was not metered", container)
+	}
 	return cost
+}
+
+// usage meters one stopped container of owner and returns its cost.
+func (f *fixture) usage(owner uuid.UUID, ready time.Time, d time.Duration, cpuMillis int64) int64 {
+	f.t.Helper()
+	c := f.ran(owner, ready, d, cpuMillis)
+	f.meter()
+	return f.cost(c)
 }
 
 func (f *fixture) account(user uuid.UUID) {
@@ -100,8 +116,9 @@ func TestSubscriptionCreditIsSpentBeforePurchasedCredit(t *testing.T) {
 	periodEnd := now.Add(20 * 24 * time.Hour)
 	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 10 * NanosPerUSD, effective: now.Add(-48 * time.Hour)})
 	f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:1", amount: 25 * NanosPerUSD, effective: now.Add(-48 * time.Hour), expires: &periodEnd})
-	before := f.usage(owner, early, 10*time.Minute, 1000)
-	cost := f.usage(owner, early.Add(3*time.Hour), time.Hour, 8000)
+	first, second := f.ran(owner, early, 10*time.Minute, 1000), f.ran(owner, early.Add(3*time.Hour), time.Hour, 8000)
+	f.meter()
+	before, cost := f.cost(first), f.cost(second)
 	f.rollup()
 	var trial, subscription, purchased int64
 	if err := f.pool.QueryRow(t.Context(), `
@@ -174,8 +191,9 @@ func TestSeatsArePaidFromPurchasedCreditOnly(t *testing.T) {
 	periodEnd := now.Add(20 * 24 * time.Hour)
 	f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:1", amount: 25 * NanosPerUSD, effective: now.Add(-48 * time.Hour), expires: &periodEnd})
 	other := f.usage(owner, now.Truncate(time.Hour).Add(-time.Hour), 30*time.Minute, 1000)
-	f.backdateSeatsAndMeter(owner, 2*time.Hour)
-	seats := f.seatCost(owner)
+	f.elapse(kindSeats, owner, 2*time.Hour)
+	f.meter()
+	seats := dbtest.One[int64](t, f.pool, "select coalesce(sum(cost_nanos), 0)::bigint from ledger_entries where source_kind = 'seats' and user_id = $1", owner)
 	if seats == 0 || other == 0 {
 		t.Fatalf("seats cost %d and a container %d", seats, other)
 	}
@@ -209,5 +227,61 @@ from credit_lots where user_id = $1`, owner).Scan(&expiring, &purchased); err !=
 	f.rollup()
 	if expiring, purchased := spent(); expiring != other || purchased != seats {
 		t.Fatalf("after later usage in a paid seat hour: %d from trial and subscription credit and %d from purchased, want %d and %d", expiring, purchased, other, seats)
+	}
+}
+
+// A lot pays for usage up to the instant it expires and none after it, in
+// the hour it expires in too, however late the rollup runs.
+func TestAnExpiredLotPaysNothingForUsageAfterItExpired(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.user()
+	f.account(owner)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-3 * time.Hour)
+	expired := hour.Add(29*time.Minute + 19*time.Second)
+	const amount = 5_000_000
+	lot := f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:1", amount: amount, effective: hour.Add(-24 * time.Hour), expires: &expired})
+	early, late := f.ran(owner, hour.Add(15*time.Minute), 10*time.Minute, 250), f.ran(owner, hour.Add(32*time.Minute+50*time.Second), 55*time.Second, 250)
+	f.meter()
+	before, after := f.cost(early), f.cost(late)
+	if before > amount {
+		t.Fatalf("usage of %d before the lot expired is more than its %d", before, amount)
+	}
+	f.rollup()
+	spent := dbtest.One[int64](t, f.pool, "select spent_nanos from credit_lots where id = $1", lot)
+	trial := dbtest.One[int64](t, f.pool, "select spent_nanos from credit_lots where user_id = $1 and kind = 'trial'", owner)
+	if spent != before || trial != after {
+		t.Fatalf("the expired lot paid %d and the trial %d, want %d and %d", spent, trial, before, after)
+	}
+}
+
+func TestAnAccountShowsEachCreditWithItsExpiryAndNoDebtForWaivedCost(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.user()
+	f.account(owner)
+	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 5 * NanosPerUSD, effective: f.now()})
+	f.rollup()
+	account, err := f.billing.Account(t.Context(), owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trialEnds := dbtest.One[time.Time](t, f.pool, "select expires_at from credit_lots where user_id = $1 and kind = 'trial'", owner)
+	if c := account.Credits; len(c) != 2 ||
+		c[0].Kind != apitypes.Trial || c[0].RemainingNanos != TrialNanos || c[0].ExpiresAt == nil || !c[0].ExpiresAt.Equal(trialEnds) ||
+		c[1].Kind != apitypes.Purchased || c[1].RemainingNanos != 5*NanosPerUSD || c[1].ExpiresAt != nil {
+		t.Fatalf("credit shown %+v, want the trial's %d until %s then 5 USD purchased with no expiry", c, TrialNanos, trialEnds)
+	}
+
+	// The open cost of a complimentary account's containers is waived when
+	// it reaches the ledger.
+	const accrued, credit = 90_488_904, TrialNanos + 5*NanosPerUSD
+	dbtest.Exec(t, f.pool, "update billing_balances set accrued_nanos = $2 where user_id = $1", owner, accrued)
+	if account, err = f.billing.Account(t.Context(), owner); err != nil || account.BalanceNanos != credit-accrued {
+		t.Fatalf("balance shown %d (%v), want the credit less %d accrued", account.BalanceNanos, err, accrued)
+	}
+	f.setAccount(owner, "complimentary_since = now()")
+	if account, err = f.billing.Account(t.Context(), owner); err != nil || account.BalanceNanos != credit {
+		t.Fatalf("complimentary balance shown %d (%v), want %d", account.BalanceNanos, err, credit)
 	}
 }

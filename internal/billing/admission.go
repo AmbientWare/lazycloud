@@ -339,15 +339,21 @@ func AdmitMember(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, who Candid
 	if int(members+offers) < included {
 		return nil
 	}
-	if s.stricterLimits.ExtraMembers {
-		return s.fundsRefusal()
-	}
 	held := ""
 	if offers > 0 {
 		held = fmt.Sprintf(" and %d open invitations", offers)
 	}
-	return &apitypes.Error{Code: apitypes.LimitReached, Message: fmt.Sprintf(
-		"this account already has %d members%s, which is the most its plan allows (%d)", members, held, included)}
+	if !s.stricterLimits.ExtraMembers {
+		return &apitypes.Error{Code: apitypes.LimitReached, Message: fmt.Sprintf(
+			"this account already has %d members%s, which is the most its plan allows (%d)", members, held, included)}
+	}
+	unpaid := s.fundsRefusal()
+	if unpaid == nil {
+		return nil
+	}
+	return &apitypes.Error{Code: apitypes.PaymentRequired, Message: fmt.Sprintf(
+		"this account already has %d members%s, which is all its plan includes (%d), and each one more is a paid seat: %s",
+		members, held, included, unpaid)}
 }
 
 // AdmitDisk applies the plan's disk allowance inside the transaction that

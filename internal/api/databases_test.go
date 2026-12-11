@@ -535,6 +535,21 @@ func TestDatabasesAndBackupsAreListedInPages(t *testing.T) {
 	}
 }
 
+func TestABackupShowsTheSizeItIsBilledFor(t *testing.T) {
+	t.Parallel()
+	e := newFleetEnv(t)
+	db := e.createDatabase(e.postgresRequest("orders"))
+	e.runEngine(db)
+	backup := e.backUp(db)
+	const disk, held int64 = 16106127360, 10493624320
+	dbtest.Exec(t, e.pool, "update block_volume_snapshots set state = 'ready', bytes = $2, data_bytes = $3 where id = $1", backup.Id, disk, held)
+	var shown apitypes.DatabaseBackup
+	status := e.do("GET", "/v1/workspaces/acme/database-backups/"+backup.Id.String(), e.owner, nil, &shown)
+	if got, billed := pick.Value(shown.Bytes), pick.Value(shown.BilledBytes); status != 200 || got != disk || billed != held {
+		t.Fatalf("the backup: %d, a %d byte disk billed for %d, want a %d byte disk billed for the %d bytes it holds", status, got, billed, disk, held)
+	}
+}
+
 func TestAnotherWorkspaceFindsNeitherADatabaseNorItsBackup(t *testing.T) {
 	t.Parallel()
 	e := newFleetEnv(t)

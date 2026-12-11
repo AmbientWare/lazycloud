@@ -5041,9 +5041,14 @@ export interface components {
             expires_at?: string;
             /**
              * Format: int64
-             * @description Present once the backup is ready.
+             * @description The disk size the backup restores to. Present once the backup is ready.
              */
             bytes?: number;
+            /**
+             * Format: int64
+             * @description What the backup holds, which is what bills. Present once it is ready.
+             */
+            billed_bytes?: number;
         };
         DatabaseBackupPage: {
             backups: components["schemas"]["DatabaseBackup"][];
@@ -6716,12 +6721,26 @@ export interface components {
              * @description Prepaid credit left; negative is usage the next credit covers first.
              */
             balance_nanos: number;
+            /** @description The credit that can still pay for usage, in the order it is spent. */
+            credits: components["schemas"]["CreditLot"][];
             usage_budget: components["schemas"]["UsageBudget"];
             preferences: components["schemas"]["BillingPreferences"];
             automatic_reload: components["schemas"]["AutomaticReload"];
             /** @description A plan change is waiting on Stripe's answer. */
             plan_change_pending: boolean;
         };
+        CreditLot: {
+            kind: components["schemas"]["CreditKind"];
+            /** Format: int64 */
+            remaining_nanos: number;
+            /**
+             * Format: date-time
+             * @description When what is left stops paying for usage. Purchased credit never expires.
+             */
+            expires_at?: string;
+        };
+        /** @enum {string} */
+        CreditKind: "trial" | "subscription" | "purchased";
         PlanChangeRequest: {
             plan: components["schemas"]["PlanId"];
             terms_version: components["schemas"]["TermsVersion"];

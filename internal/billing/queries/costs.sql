@@ -1,45 +1,16 @@
+-- name: BoundCostReads :exec
+-- Bounds the cost reads of the caller's transaction and has the server stop
+-- one whose client has gone: behind a pooler the driver's cancel request
+-- does not reach the backend that runs the query.
+select set_config('statement_timeout', @timeout_ms::text, true),
+       set_config('client_connection_check_interval', @client_check_ms::text, true);
+
 -- name: CostRows :many
-with entries as (
-    select e.*
-    from ledger_entries e
-    where e.user_id = @user_id and e.started_at >= @start_at and e.started_at < @end_at
-      and (sqlc.narg(workspace_id)::uuid is null or e.workspace_id = sqlc.narg(workspace_id)::uuid)
-      and (sqlc.narg(app_id)::uuid is null or e.app_id = sqlc.narg(app_id)::uuid)
-      and (sqlc.narg(workload_id)::uuid is null or e.workload_id = sqlc.narg(workload_id)::uuid)
-      and (@category::text = ''
-           or (@category::text = 'image-build' and e.category = 'image-build')
-           or (@category::text = 'disk' and e.category = 'disk')
-           or (@category::text = 'volume' and e.category = 'volume')
-           or (@category::text = 'seats' and e.category = 'seats')
-           or (@category::text = 'database' and e.database_id is not null)
-           or (@category::text = 'unattributed' and e.app_id is null
-               and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
-), attempt_spans as (
-    select e.id, a.task_id,
-           extract(epoch from least(coalesce(a.finished_at, e.ended_at), e.ended_at) - greatest(a.started_at, e.started_at))::float8 as seconds
-    from entries e
-    cross join lateral (
-        select f.task_id, f.started_at, f.finished_at from attempts f
-        where f.container_id = e.source_id and f.finished_at > e.started_at and f.started_at < e.ended_at
-        union all
-        select r.task_id, r.started_at, r.finished_at from attempts r
-        where r.container_id = e.source_id and r.state = 'running' and r.finished_at is null and r.started_at < e.ended_at
-    ) a
-    where @by_task::bool and e.source_kind = 'container' and e.category is null
-), runs as (
-    select o.id, o.task_id,
-           sum(o.seconds) / greatest(max(extract(epoch from e.ended_at - e.started_at))::float8, max(t.seconds)) as share
-    from attempt_spans o
-    join entries e on e.id = o.id
-    join (select id, sum(seconds) as seconds from attempt_spans group by id) t on t.id = o.id
-    group by o.id, o.task_id
-), parts as (
-    select r.id, r.task_id, r.share from runs r
-    union all
-    select e.id, null::uuid, 1 - coalesce(r.share, 0)
-    from entries e
-    left join (select id, sum(share) as share from runs group by id) r on r.id = e.id
-), page as (
+-- Each entry is read once through the payer index, and a container's entry
+-- is split among its runs by reading that container's attempts beside it.
+-- No step matches entries against each other, so the cost stays in
+-- proportion to the window's entries whatever plan PostgreSQL keeps.
+with page as (
 select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.workload_key::uuid as workload_key, g.task_key::uuid as task_key,
        g.category::text as category, g.storage_key::uuid as storage_key, g.build_key::uuid as build_key,
        round(sum(g.cost_nanos))::bigint as cost_nanos,
@@ -91,9 +62,41 @@ from (
            (case when e.source_kind in ('disk', 'database_volume')
                  then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * p.share as disk_gib_seconds,
            e.seats * extract(epoch from e.ended_at - e.started_at) * p.share as seat_seconds
-    from parts p
-    join entries e on e.id = p.id
-    where p.share > 1e-9
+    from ledger_entries e
+    cross join lateral (
+        -- One row per run with its share of the entry, and one with no task
+        -- for the time no run used. The total row's seconds are the largest
+        -- of the rows', which is how a run's row reads them.
+        select o.task_id,
+               (case when grouping(o.task_id) = 0
+                     then sum(o.seconds) / greatest(extract(epoch from e.ended_at - e.started_at)::float8, max(sum(o.seconds)) over ())
+                     else 1 - coalesce(sum(o.seconds), 0)
+                              / greatest(extract(epoch from e.ended_at - e.started_at)::float8, coalesce(sum(o.seconds), 0)) end)::float8 as share
+        from (
+            select f.task_id, extract(epoch from least(f.finished_at, e.ended_at) - greatest(f.started_at, e.started_at))::float8 as seconds
+            from attempts f
+            where f.container_id = e.source_id and f.finished_at > e.started_at and f.started_at < e.ended_at
+            union all
+            select r.task_id, extract(epoch from e.ended_at - greatest(r.started_at, e.started_at))::float8
+            from attempts r
+            where r.container_id = e.source_id and r.state = 'running' and r.finished_at is null and r.started_at < e.ended_at
+        ) o
+        where @by_task::bool and e.source_kind = 'container' and e.category is null
+        group by grouping sets ((o.task_id), ())
+    ) p
+    where e.user_id = @user_id and e.started_at >= @start_at and e.started_at < @end_at
+      and (sqlc.narg(workspace_id)::uuid is null or e.workspace_id = sqlc.narg(workspace_id)::uuid)
+      and (sqlc.narg(app_id)::uuid is null or e.app_id = sqlc.narg(app_id)::uuid)
+      and (sqlc.narg(workload_id)::uuid is null or e.workload_id = sqlc.narg(workload_id)::uuid)
+      and (@category::text = ''
+           or (@category::text = 'image-build' and e.category = 'image-build')
+           or (@category::text = 'disk' and e.category = 'disk')
+           or (@category::text = 'volume' and e.category = 'volume')
+           or (@category::text = 'seats' and e.category = 'seats')
+           or (@category::text = 'database' and e.database_id is not null)
+           or (@category::text = 'unattributed' and e.app_id is null
+               and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
+      and p.share > 1e-9
 ) g
 group by 1, 2, 3, 4, 5, 6, 7
 having not @has_cursor::bool

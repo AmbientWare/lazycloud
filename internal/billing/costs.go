@@ -3,9 +3,11 @@ package billing
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
@@ -18,6 +20,10 @@ const (
 	// the payer index.
 	maxCostWindow    = 400 * 24 * time.Hour
 	maxCostIntervals = 400
+	// costReadTimeout is the longest the server works on one cost read,
+	// and costClientCheck how often it checks the reader is still there.
+	costReadTimeout = 30 * time.Second
+	costClientCheck = time.Second
 )
 
 // CostQuery selects the account's usage cost over [Start, End).
@@ -84,16 +90,30 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 		params.AfterApp, params.AfterWorkload, params.AfterCategory, params.AfterStorage = c.App, c.Workload, c.Category, c.Storage
 		params.AfterTask, params.AfterBuild = c.Task, c.Build
 	}
-	rows, err := b.queries.CostRows(ctx, params)
-	if err != nil {
-		return apitypes.UsageCostPage{}, fmt.Errorf("read costs: %w", err)
-	}
-	total, err := b.queries.WindowCost(ctx, WindowCostParams{
-		UserID: user, StartAt: q.Start, EndAt: q.End, WorkspaceID: q.Workspace, AppID: q.App, WorkloadID: q.Workload,
-		Category: params.Category,
+	var rows []CostRowsRow
+	var total int64
+	err := pgx.BeginTxFunc(ctx, b.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		read := b.queries.WithTx(tx)
+		err := read.BoundCostReads(ctx, BoundCostReadsParams{
+			TimeoutMs: strconv.FormatInt(costReadTimeout.Milliseconds(), 10), ClientCheckMs: strconv.FormatInt(costClientCheck.Milliseconds(), 10),
+		})
+		if err != nil {
+			return fmt.Errorf("bound the reads: %w", err)
+		}
+		if rows, err = read.CostRows(ctx, params); err != nil {
+			return fmt.Errorf("rows: %w", err)
+		}
+		total, err = read.WindowCost(ctx, WindowCostParams{
+			UserID: user, StartAt: q.Start, EndAt: q.End, WorkspaceID: q.Workspace, AppID: q.App, WorkloadID: q.Workload,
+			Category: params.Category,
+		})
+		if err != nil {
+			return fmt.Errorf("window total: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
-		return apitypes.UsageCostPage{}, fmt.Errorf("read window cost: %w", err)
+		return apitypes.UsageCostPage{}, fmt.Errorf("read costs: %w", err)
 	}
 	page := apitypes.UsageCostPage{
 		Start: q.Start, End: q.End, Currency: Currency, GroupBy: q.GroupBy, CostNanos: total, Rows: []apitypes.UsageCostRow{},

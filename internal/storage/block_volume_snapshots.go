@@ -17,6 +17,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -59,7 +60,10 @@ type BlockVolumeSnapshot struct {
 	State        BlockVolumeSnapshotState
 	TakenAt      time.Time
 	ExpiresAt    *time.Time
-	Bytes        *int64
+	// Bytes is the size of the volume the snapshot restores to, and
+	// BilledBytes what the snapshot holds, which billing counts.
+	Bytes       *int64
+	BilledBytes *int64
 }
 
 type BlockVolumeSnapshotPage struct {
@@ -94,7 +98,7 @@ func snapshotOut(row ListBlockVolumeSnapshotsRow) BlockVolumeSnapshot {
 	return BlockVolumeSnapshot{
 		ID: row.ID, Volume: row.BlockVolumeID, Database: row.DatabaseID, DatabaseName: row.DatabaseName, Engine: row.Engine,
 		MajorVersion: row.MajorVersion, Kind: BlockVolumeSnapshotKind(row.Kind), State: BlockVolumeSnapshotState(row.State),
-		TakenAt: row.TakenAt, ExpiresAt: row.ExpiresAt, Bytes: row.Bytes,
+		TakenAt: row.TakenAt, ExpiresAt: row.ExpiresAt, Bytes: row.Bytes, BilledBytes: row.BilledBytes,
 	}
 }
 
@@ -346,6 +350,10 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 			if err != nil && (!errors.As(err, &api) || api.ErrorCode() != "InvalidSnapshot.NotFound") {
 				return fmt.Errorf("delete snapshot: %w", err)
 			}
+		}
+		billed, err := billing.Billed(ctx, p.s.pool, billing.StoredDatabaseBackup, r.ID)
+		if err != nil || !billed {
+			return err
 		}
 		if err := p.q.DeleteBlockVolumeSnapshotRow(ctx, r.ID); err != nil {
 			return fmt.Errorf("remove block volume snapshot %s: %w", r.ID, err)
