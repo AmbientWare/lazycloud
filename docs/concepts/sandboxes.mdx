@@ -93,7 +93,8 @@ instance.update_network_permissions(allow_list=["203.0.113.10/32"])
 An exposed URL lives as long as the container, and what the sandbox sends
 through it bills as [egress](/platform/plans#what-you-pay-for). `ports=[8000]` on the sandbox
 exposes ports at start. Outbound access is either blocked or limited to CIDR
-ranges.
+ranges. A sandbox with an allow list still reaches LazyCloud's own storage
+without listing it; a blocked one reaches nothing.
 
 ## Snapshot and restore
 

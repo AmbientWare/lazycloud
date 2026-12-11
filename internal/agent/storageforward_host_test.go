@@ -109,7 +109,7 @@ func awayListener(t *testing.T, address, near netip.Addr) net.Listener {
 	return made.listener
 }
 
-const storageSender = `
+const storeClient = `
 import os, socket, ssl, time
 port = int(os.environ["STORE_PORT"])
 context = ssl.create_default_context(cadata=os.environ["STORE_CERTIFICATE"])
@@ -126,6 +126,9 @@ def put(address, name):
         return reply.split(b"\r\n\r\n", 1)[1].decode()
     except OSError as error:
         return type(error).__name__
+`
+
+const storageSender = storeClient + `
 print("platform at", socket.gethostbyname("platform.store.test"), flush=True)
 print("platform stored", put("platform.store.test", "platform.store.test"), flush=True)
 print("workspace stored", put("workspace.store.test", "workspace.store.test"), flush=True)
@@ -248,5 +251,46 @@ func TestOnlyAContainerStartedWithAStoreAtAnAddressOfItsHostReachesThatPortOfIt(
 	})
 	if got := reached(without, "without"); got != "without refused refused" {
 		t.Fatalf("under the next agent the container started without the store printed %q; want both of the host's ports refused", got)
+	}
+}
+
+func TestNetworkPolicyWithAnAllowListStillReachesThePlatformsStorageAndABlockReachesNone(t *testing.T) {
+	t.Parallel()
+	const platform = "platform.store.test"
+	address := netip.MustParseAddr("203.0.113.202")
+	listener := awayListener(t, address, netip.MustParseAddr("203.0.113.203"))
+	certificate, requests := tlsStore(t, listener, platform)
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t)
+	e.startAgent(func(cfg *Config) {
+		cfg.storageResolver = storeResolver(map[string]netip.Addr{platform: address})
+	})
+	s := e.session()
+	const sent = 1 << 20
+	stores := `print("platform stored", put("platform.store.test", "platform.store.test"), flush=True)
+time.sleep(600)
+`
+	started := func(policy *hostproto.NetworkPolicy) string {
+		start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", storeClient + stores}, Network: policy})
+		spec := start.GetStart()
+		spec.StorageEndpoints = []string{net.JoinHostPort(platform, port)}
+		spec.Environment["STORE_PORT"], spec.Environment["STORE_CERTIFICATE"] = port, string(certificate)
+		s.send(t, start)
+		s.phase(t, spec.GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+		return spec.GetContainerId()
+	}
+	// The list names a range the store is not in, and not the forward.
+	listed := started(&hostproto.NetworkPolicy{Allow: []string{"192.0.2.0/24"}})
+	waitLog(t, e.server, listed, "platform stored "+strconv.Itoa(sent))
+	blocked := started(&hostproto.NetworkPolicy{Block: true})
+	waitLog(t, e.server, blocked, "platform stored ")
+	if log := e.server.containerLog(blocked); strings.Contains(log, "platform stored "+strconv.Itoa(sent)) {
+		t.Fatalf("a container with no network wrote %q", log)
+	}
+	if got, want := requests(), []storeRequest{{name: platform, bytes: sent}}; !slices.Equal(got, want) {
+		t.Fatalf("the store answered %v; want %v", got, want)
 	}
 }

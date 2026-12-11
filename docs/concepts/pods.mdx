@@ -83,7 +83,7 @@ instance has a `url` and `terminate()`, and lives for `keep_warm` seconds unless
 | --- | --- |
 | `command`, `ports` | What runs, and the named ports it listens on, such as `{"http": 8080}`. |
 | `health_check_path`, `health_check_port` | An HTTP probe that must pass before traffic arrives. |
-| `block_network`, `allow_list` | Cut outbound access, or limit it to CIDR ranges. |
+| `block_network`, `allow_list` | Cut outbound access, or limit it to CIDR ranges. An allow list still reaches LazyCloud's own storage. |
 | `checkpoint_enabled` | Allow checkpoints, gated by `checkpoint_readiness_path` and `_port`. |
 | `docker_enabled` | Give the pod its own Docker daemon. A deploy that also sets `checkpoint_enabled` is refused. |
 | `ssh` | Serve SSH through `lazycloud ssh`. [`app.devbox`](/concepts/dev-machines) sets it up for a devbox. |

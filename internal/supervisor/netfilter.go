@@ -54,6 +54,10 @@ type NetworkRules struct {
 type NetworkPolicy struct {
 	Block bool     `json:"block"`
 	Allow []string `json:"allow"`
+	// Platform ranges are the platform's own paths, which a container held
+	// to an allow list reaches without listing them. A container that only
+	// blocks reaches none.
+	Platform []string `json:"platform,omitempty"`
 }
 
 // ApplyNetworkRules installs rules as netdev egress filters on the
@@ -78,13 +82,16 @@ func ApplyNetworkRules(raw string) error {
 		if len(policy.Allow) > maxAllowedRanges {
 			return fmt.Errorf("the allow list has %d ranges; at most %d are allowed", len(policy.Allow), maxAllowedRanges)
 		}
-		allowed := make([]netip.Prefix, 0, len(policy.Allow))
-		for _, cidr := range policy.Allow {
-			prefix, err := netip.ParsePrefix(cidr)
+		allowed, err := parseRanges("allow-list", policy.Allow)
+		if err != nil {
+			return err
+		}
+		if len(allowed) > 0 {
+			platform, err := parseRanges("platform", policy.Platform)
 			if err != nil {
-				return fmt.Errorf("invalid allow-list range %q: %w", cidr, err)
+				return err
 			}
-			allowed = append(allowed, prefix.Masked())
+			allowed = append(allowed, platform...)
 		}
 		if table := replaceTable(conn, policyTable, policy.Block || len(allowed) > 0); table != nil {
 			for _, device := range devices {
@@ -111,6 +118,18 @@ func ApplyNetworkRules(raw string) error {
 		return fmt.Errorf("apply the network rules: %w", err)
 	}
 	return nil
+}
+
+func parseRanges(kind string, cidrs []string) ([]netip.Prefix, error) {
+	ranges := make([]netip.Prefix, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s range %q: %w", kind, cidr, err)
+		}
+		ranges = append(ranges, prefix.Masked())
+	}
+	return ranges, nil
 }
 
 func devicesOf(hardware []string) ([]net.Interface, error) {
