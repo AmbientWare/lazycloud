@@ -113,6 +113,8 @@ func (s *server) workspace(ctx context.Context, name string, required identity.R
 	return s.owners.Identity.AuthorizeWorkspaceRole(ctx, p, name, required)
 }
 
+// taskInReach holds a viewer to the tasks they submitted in the apps they
+// were given.
 func (s *server) taskInReach(ctx context.Context, ws identity.Workspace, id execution.TaskID) error {
 	if !ws.Apps.Limited {
 		return nil
@@ -121,7 +123,17 @@ func (s *server) taskInReach(ctx context.Context, ws identity.Workspace, id exec
 	if err != nil {
 		return err
 	}
+	if p, _ := principalFrom(ctx); task.SubmittedBy == nil || *task.SubmittedBy != p.User {
+		return identity.ErrNotFound
+	}
 	return ws.Apps.Require(task.App)
+}
+
+func submitterFrom(ctx context.Context) *identity.UserID {
+	if p, ok := principalFrom(ctx); ok {
+		return &p.User
+	}
+	return nil
 }
 
 func (s *server) CreateSourceUpload(ctx context.Context, req CreateSourceUploadRequestObject) (CreateSourceUploadResponseObject, error) {
@@ -200,7 +212,9 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 			}
 		}
 	}
-	submit := execution.SubmitRequest{Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release}
+	submit := execution.SubmitRequest{
+		Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release, SubmittedBy: submitterFrom(ctx),
+	}
 	switch c, ok := containerFrom(ctx); {
 	case ok && c.Task != nil:
 		submit.Parent = (*execution.TaskID)(c.Task)

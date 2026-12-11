@@ -3847,7 +3847,7 @@ export interface components {
         /** @enum {string} */
         WorkspaceState: "active" | "deleting";
         /**
-         * @description `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them and read the tasks they run, and change nothing.
+         * @description `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them, read and cancel the tasks they themselves start, and change nothing else.
          * @enum {string}
          */
         WorkspaceRole: "owner" | "administrator" | "member" | "viewer";

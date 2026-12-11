@@ -279,7 +279,7 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 	raw := json.RawMessage(`{"args": [], "kwargs": {}}`)
 	submit := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}}}
 	var hidden apitypes.SubmitTasksResponse
-	if status := e.do("POST", "/v1/workspaces/acme/apps/ledger"+function+"/tasks", e.owner, submit, &hidden); status != 201 {
+	if status := e.do("POST", "/v1/workspaces/acme/apps/reports"+function+"/tasks", e.owner, submit, &hidden); status != 201 {
 		t.Fatalf("owner submit: %d", status)
 	}
 	var mine apitypes.SubmitTasksResponse
@@ -289,6 +289,11 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 	dependent := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{
 		Encoding: apitypes.TaskInputEncodingJson, Value: &raw, DependsOn: &[]uuid.UUID{hidden.Tasks[0].Id},
 	}}}
+	spawned := apitypes.SubmitTasksRequest{Inputs: submit.Inputs, ParentTaskId: &hidden.Tasks[0].Id}
+	var invoked apitypes.Invocation
+	if status := e.do("POST", "/v1/workspaces/acme/apps/reports"+function+"/invoke?wait_seconds=0", viewer, raw, &invoked); status != 200 {
+		t.Fatalf("viewer invoke: %d", status)
+	}
 
 	var apps apitypes.AppPage
 	if status := e.do("GET", "/v1/workspaces/acme/apps", viewer, nil, &apps); status != 200 || len(apps.Apps) != 1 || apps.Apps[0].Name != "reports" {
@@ -308,6 +313,8 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		{"GET", "/apps/reports", nil, 200},
 		{"GET", "/apps/reports" + function, nil, 200},
 		{"GET", "/tasks/" + mine.Tasks[0].Id.String(), nil, 200},
+		{"GET", "/tasks/" + invoked.Task.Id.String(), nil, 200},
+		{"POST", "/tasks/wait", apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{mine.Tasks[0].Id}}, 200},
 		{"POST", "/tasks/" + mine.Tasks[0].Id.String() + "/cancel", nil, 200},
 
 		{"GET", "/apps/ledger", nil, 404},
@@ -315,6 +322,7 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		{"POST", "/apps/ledger" + function + "/tasks", submit, 404},
 		{"POST", "/apps/ledger" + function + "/invoke", raw, 404},
 		{"POST", "/apps/reports" + function + "/tasks", dependent, 404},
+		{"POST", "/apps/reports" + function + "/tasks", spawned, 404},
 		{"GET", "/tasks/" + hidden.Tasks[0].Id.String(), nil, 404},
 		{"GET", "/tasks/" + hidden.Tasks[0].Id.String() + "/result", nil, 404},
 		{"POST", "/tasks/" + hidden.Tasks[0].Id.String() + "/cancel", nil, 404},
@@ -357,7 +365,9 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		t.Fatalf("take apps: %d", status)
 	}
 	var apiErr apitypes.Error
-	if status := e.do("GET", "/v1/workspaces/acme/apps/reports", viewer, nil, &apiErr); status != 404 {
-		t.Fatalf("after losing the app: %d %+v", status, apiErr)
+	for _, path := range []string{"/apps/reports", "/tasks/" + mine.Tasks[0].Id.String()} {
+		if status := e.do("GET", "/v1/workspaces/acme"+path, viewer, nil, &apiErr); status != 404 {
+			t.Fatalf("%s after losing the app: %d %+v", path, status, apiErr)
+		}
 	}
 }

@@ -56,7 +56,9 @@ type SubmitRequest struct {
 	// ScheduledFor is the cron occurrence admitting the task. One task
 	// exists per occurrence.
 	ScheduledFor *time.Time
-	Inputs       []TaskInput
+	// SubmittedBy is the user whose request admits the tasks.
+	SubmittedBy *identity.UserID
+	Inputs      []TaskInput
 }
 
 // Submit admits every input or none. A task whose
@@ -202,6 +204,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			RootTaskID:   root,
 			ScheduledFor: req.ScheduledFor,
 			Traceparent:  telemetry.StoredTraceParent(ctx),
+			SubmittedBy:  (*uuid.UUID)(req.SubmittedBy),
 		})
 		if err != nil {
 			return fmt.Errorf("insert tasks: %w", err)
