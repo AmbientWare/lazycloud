@@ -18,7 +18,9 @@ repository applies `platform-core`, `github` and `platform-deployment`
 first. A change to `deploy/ami`, `deploy/host-pins.sh` or
 `internal/compute/docker.sh` runs Node images from main and lands a PR updating `LAZYCLOUD_FLEET_IMAGES`. A host on an
 image without the `runsc-docker` runtime refuses `docker_enabled` containers
-and says so in its preflight checks. Database volumes and snapshots use the fleet account's
+and says so in its preflight checks. A host on an image whose Docker is not in
+experimental mode takes no memory snapshots, and a snapshot of a container
+there is refused. Database volumes and snapshots use the fleet account's
 default EBS key. A customer managed default key carries the tag
 `lazycloud:fleet` with the fleet name, or the scheduler cannot use it.
 
@@ -49,7 +51,7 @@ the operator writes and Terraform only reads. All variables carry the
 | `AGENT_DIST_DIR` | server image | server |
 | Agent `--server`, `--gateway`, `--cloud-host-id`, `--agent-version`, `--agent-sha256` | launcher user data | agent on fleet hosts |
 | Install `--database-host`, which runs the agent with `--database-host` and sets Docker to its own `overlay2` storage with `userns-remap` to `lazycloud-remap` (ids 4194304 to 6291455) | launcher user data, on a database pool host only | agent on fleet hosts |
-| `OCI_RUNTIME=runsc`, with Docker's `runsc` and `runsc-docker` runtimes | node image | agent on fleet hosts |
+| `OCI_RUNTIME=runsc`, with Docker's `runsc` and `runsc-docker` runtimes and its experimental mode | node image | agent on fleet hosts |
 | Docker Engine and containerd versions, from Docker's own packages | `internal/compute/docker.sh`, baked into the node image; launcher user data installs the same on a stock image | fleet hosts |
 
 AWS credentials come from Pod Identity, ECR logins included. `deploy/check.sh`

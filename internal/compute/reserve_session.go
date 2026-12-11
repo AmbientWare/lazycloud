@@ -182,6 +182,11 @@ func unproven(answer ReserveAnswer, row ReserveProofHostRow, live int64) string 
 	return ""
 }
 
+// settleSession moves host for the Hello OpenHostSession just recorded. A
+// reserve asked to resume, or one that woke unasked, rejoins. A joining host
+// bought for the reserve prepares to stop; any other becomes ready once its
+// agent runs the release it should, and one due an update stays joining
+// until the updated agent's Hello.
 func settleSession(ctx context.Context, q *Queries, host uuid.UUID, open SessionOpen) error {
 	h, err := q.ResumeHost(ctx, host)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -201,10 +206,12 @@ func settleSession(ctx context.Context, q *Queries, host uuid.UUID, open Session
 		phase = PhaseJoining
 	}
 	boughtForReserve := h.ReserveMode != nil
-	if phase == PhaseJoining && boughtForReserve {
-		if err := movePhase(ctx, q, host, PhaseJoining, PhasePreparing); err != nil {
-			return err
-		}
+	switch {
+	case phase != PhaseJoining:
+	case boughtForReserve:
+		return movePhase(ctx, q, host, PhaseJoining, PhasePreparing)
+	case !h.UpdateDue:
+		return movePhase(ctx, q, host, PhaseJoining, PhaseReady)
 	}
 	return nil
 }

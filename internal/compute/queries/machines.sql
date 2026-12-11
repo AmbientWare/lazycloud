@@ -103,7 +103,7 @@ from hosts h
 where h.id = @id;
 
 -- name: PinnedMachine :one
-select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at
+select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at, h.agent_features
 from hosts h
 join host_workspaces hw on hw.host_id = h.id and hw.workspace_id = @workspace_id
 where h.kind = 'machine' and h.name = @name and h.phase <> 'deleted'

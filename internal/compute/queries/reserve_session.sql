@@ -19,8 +19,9 @@ set phase = 'stopping', phase_message = @message, phase_at = now(),
 where id = @id and phase = 'preparing' and phase_at = @phase_at;
 
 -- name: ResumeHost :one
-select phase, reserve_mode, sleep_attempt_id, sleep_boot_id
-from hosts where id = @id for update;
+select h.phase, h.reserve_mode, h.sleep_attempt_id, h.sleep_boot_id,
+       exists (select 1 from agent_updates u where u.host_id = h.id)::bool as update_due
+from hosts h where h.id = @id for update of h;
 
 -- name: RecordResumeOutcome :exec
 update hosts

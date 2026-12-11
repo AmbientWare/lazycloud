@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -413,14 +414,14 @@ func waitLog(t *testing.T, s *hostServer, container, text string) {
 	})
 }
 
-func TestSnapshotWithoutCheckpointSupportIsUnsupported(t *testing.T) {
+func TestAHostThatReportsNoCheckpointingFailsASnapshotAndKeepsThePodServing(t *testing.T) {
 	t.Parallel()
-	if imagefstest.OCIRuntime() != "runc" {
-		t.Skip("this runtime checkpoints")
-	}
 	e := newEnv(t)
 	e.startAgent()
 	session := e.session()
+	if slices.Contains(session.hello.GetFeatures(), hostproto.AgentFeature_AGENT_FEATURE_CHECKPOINT) {
+		t.Skip("this host checkpoints")
+	}
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "sleep 1; exec python3 -m http.server 8000"}})
 	id := start.GetStart().GetContainerId()
 	session.send(t, start)
@@ -442,12 +443,12 @@ func TestSnapshotWithoutCheckpointSupportIsUnsupported(t *testing.T) {
 	}
 	began := time.Now()
 	r := snapshot(&hostproto.ReadinessProbe{Path: "/", Port: 8000, TimeoutSeconds: int32(testkit.WaitLimit.Seconds()), IntervalSeconds: 0.2})
-	if !r.GetUnsupported() {
-		t.Fatalf("snapshot outcome %v", r)
+	if r.GetFailure() == "" {
+		t.Fatalf("snapshot outcome %v on a host that reported no checkpointing", r)
 	}
 	t.Logf("probe and checkpoint attempt took %s", time.Since(began))
 	r = snapshot(&hostproto.ReadinessProbe{Path: "/", Port: 8001, TimeoutSeconds: 1, IntervalSeconds: 0.2})
-	if r.GetUnsupported() || !strings.Contains(r.GetFailure(), "not ready") {
+	if !strings.Contains(r.GetFailure(), "not ready") {
 		t.Fatalf("snapshot of an unready container %v", r)
 	}
 	select {

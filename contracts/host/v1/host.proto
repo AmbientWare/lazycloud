@@ -251,7 +251,7 @@ message Hello {
   // session lasts.
   repeated string running_platform_images = 111;
   bool database_host = 112;
-  // What this agent's containers can run that an older agent's cannot.
+  // What this host's containers can do that another host's may not.
   repeated AgentFeature features = 113;
 }
 
@@ -262,6 +262,10 @@ enum AgentFeature {
   // The agent runs a database node as DatabaseNode's engine and platform
   // uids and gives it the engine and replication passwords.
   AGENT_FEATURE_DATABASE_IDENTITY = 2;
+  // The host runs docker_enabled containers.
+  AGENT_FEATURE_DOCKER = 3;
+  // The host's Docker checkpoints and restores containers.
+  AGENT_FEATURE_CHECKPOINT = 4;
 }
 
 enum ContainerPhase {
@@ -1307,8 +1311,8 @@ message CompleteSnapshotRequest {
   string sha256 = 4;
   // Set when the snapshot failed.
   string failure = 5;
-  // The host cannot checkpoint, such as a runc host without CRIU.
-  bool unsupported = 6;
+  reserved 6;
+  reserved "unsupported";
 }
 
 message CompleteSnapshotResponse {}

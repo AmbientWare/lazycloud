@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -83,10 +82,8 @@ func (s *server) checkImages(ctx context.Context, workspace identity.WorkspaceID
 }
 
 func (s *server) pinImage(ctx context.Context, workspace identity.WorkspaceID, spec *apitypes.WorkloadSpec) error {
-	if machine := compute.PinnedMachine(*spec); machine != "" {
-		if err := s.owners.Compute.CheckMachineServes(ctx, workspace, machine); err != nil {
-			return err
-		}
+	if err := s.owners.Compute.CheckMachineServes(ctx, workspace, *spec); err != nil {
+		return err
 	}
 	image := &spec.Image
 	image.Reference = nil

@@ -87,6 +87,10 @@ func sessionOpenIn(hello *hostproto.Hello) compute.SessionOpen {
 		switch feature {
 		case hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY:
 			open.AgentFeatures = append(open.AgentFeatures, compute.AgentDatabaseIdentity)
+		case hostproto.AgentFeature_AGENT_FEATURE_DOCKER:
+			open.AgentFeatures = append(open.AgentFeatures, compute.AgentDocker)
+		case hostproto.AgentFeature_AGENT_FEATURE_CHECKPOINT:
+			open.AgentFeatures = append(open.AgentFeatures, compute.AgentCheckpoint)
 		case hostproto.AgentFeature_AGENT_FEATURE_UNSPECIFIED:
 		}
 	}

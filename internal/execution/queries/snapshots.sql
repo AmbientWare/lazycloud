@@ -1,8 +1,10 @@
 -- name: LockSnapshotSource :one
-select c.id, c.host_id, c.release_id::uuid as release_id, c.state, c.purpose, w.kind, r.spec
+select c.id, c.host_id, c.release_id::uuid as release_id, c.state, c.purpose, w.kind, r.spec,
+       coalesce(@checkpoint_feature::text = any(h.agent_features), false)::bool as host_checkpoints
 from containers c
 join releases r on r.id = c.release_id
 join workloads w on w.id = r.workload_id
+left join hosts h on h.id = c.host_id
 where c.id = @id and c.workspace_id = @workspace_id
 for share of c;
 
@@ -50,6 +52,7 @@ insert into memory_snapshots (workspace_id, release_id, container_id, automatic,
 select distinct on (c.release_id) c.workspace_id, c.release_id, c.id, true, 'pending', sqlc.narg('traceparent')::text
 from containers c
 join releases r on r.id = c.release_id
+join hosts h on h.id = c.host_id and @checkpoint_feature::text = any(h.agent_features)
 where c.state = 'ready' and c.purpose = 'serve' and r.spec ? 'checkpoint'
   and not coalesce((r.spec ->> 'docker_enabled')::boolean, false)
   and not exists (

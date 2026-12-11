@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -35,7 +36,20 @@ const (
 	readyAttempt        = 5 * time.Second
 )
 
-var errCannotCheckpoint = errors.New("this host cannot checkpoint containers")
+// canCheckpoint reports whether Docker on this host checkpoints and
+// restores the agent's containers. The daemon does so only in experimental
+// mode; runc also needs CRIU, where runsc saves a sandbox itself.
+func canCheckpoint(ctx context.Context, docker *client.Client, ociRuntime string) bool {
+	info, err := docker.Info(ctx, client.InfoOptions{})
+	if err != nil || !info.Info.ExperimentalBuild {
+		return false
+	}
+	if ociRuntime == runtimeRunsc {
+		return true
+	}
+	_, err = exec.LookPath("criu")
+	return err == nil
+}
 
 type restorePoint struct {
 	snapshot  string
@@ -171,8 +185,7 @@ func (a *Agent) snapshot(request *hostproto.SnapshotContainer) {
 		cancel()
 		result := &hostproto.CompleteSnapshotRequest{ContainerId: request.GetContainerId(), SnapshotId: request.GetSnapshotId(), SizeBytes: size, Sha256: sum}
 		if err != nil {
-			result = &hostproto.CompleteSnapshotRequest{ContainerId: request.GetContainerId(), SnapshotId: request.GetSnapshotId(),
-				Failure: err.Error(), Unsupported: errors.Is(err, errCannotCheckpoint)}
+			result = &hostproto.CompleteSnapshotRequest{ContainerId: request.GetContainerId(), SnapshotId: request.GetSnapshotId(), Failure: err.Error()}
 			a.log.Warn("snapshot failed", "container_id", request.GetContainerId(), "snapshot_id", request.GetSnapshotId(), "error", err)
 		} else {
 			a.log.Info("snapshot uploaded", "container_id", request.GetContainerId(), "snapshot_id", request.GetSnapshotId(), "bytes", size)
@@ -230,9 +243,6 @@ func (a *Agent) takeSnapshot(ctx context.Context, request *hostproto.SnapshotCon
 		return a.checkpoint(ctx, c, client.CheckpointCreateOptions{CheckpointID: id, CheckpointDir: dir, Exit: false})
 	})
 	if err != nil {
-		if cannotCheckpoint(err) {
-			return 0, "", fmt.Errorf("%w: %v", errCannotCheckpoint, err) //nolint:errorlint // the runtime's error is a message, not a cause to match
-		}
 		return 0, "", fmt.Errorf("checkpoint: %w", err)
 	}
 	uploadCtx, upload := telemetry.Start(ctx, "agent.snapshot_upload")
@@ -289,16 +299,6 @@ func (a *Agent) checkpoint(ctx context.Context, c *container, options client.Che
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
-}
-
-func cannotCheckpoint(err error) bool {
-	message := strings.ToLower(err.Error())
-	for _, sign := range []string{"criu version check failed", `"criu": executable file not found`, "only supported in experimental", "experimental feature is disabled", "not supported", "not implemented"} {
-		if strings.Contains(message, sign) {
-			return true
-		}
-	}
-	return false
 }
 
 func (c *container) waitReady(ctx context.Context, probe *hostproto.ReadinessProbe) error {

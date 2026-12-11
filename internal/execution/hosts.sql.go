@@ -77,6 +77,45 @@ func (q *Queries) MovableReleasesOnHosts(ctx context.Context, hostIds []uuid.UUI
 	return items, nil
 }
 
+const queuedRunsPinnedToHost = `-- name: QueuedRunsPinnedToHost :many
+select distinct t.release_id, h.name
+from hosts h
+join host_workspaces hw on hw.host_id = h.id
+join tasks t on t.workspace_id = hw.workspace_id and t.status = 'queued'
+join releases r on r.id = t.release_id
+where h.id = $1 and h.kind = 'machine'
+  and coalesce(r.version, 0) <= 0
+  and r.spec -> 'placement' ->> 'machine' = h.name
+order by t.release_id
+`
+
+type QueuedRunsPinnedToHostRow struct {
+	ReleaseID uuid.UUID
+	Name      string
+}
+
+// The run releases, working tree and preview, with queued tasks that only
+// the machine host may take.
+func (q *Queries) QueuedRunsPinnedToHost(ctx context.Context, hostID uuid.UUID) ([]QueuedRunsPinnedToHostRow, error) {
+	rows, err := q.db.Query(ctx, queuedRunsPinnedToHost, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []QueuedRunsPinnedToHostRow
+	for rows.Next() {
+		var i QueuedRunsPinnedToHostRow
+		if err := rows.Scan(&i.ReleaseID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const stoppedContainersAmong = `-- name: StoppedContainersAmong :many
 select id from containers where id = any($1::uuid[]) and state = 'stopped'
 `

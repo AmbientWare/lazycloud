@@ -30,6 +30,10 @@ const (
 	// The agent runs a database node as DatabaseNode's engine and platform
 	// uids and gives it the engine and replication passwords.
 	AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY AgentFeature = 2
+	// The host runs docker_enabled containers.
+	AgentFeature_AGENT_FEATURE_DOCKER AgentFeature = 3
+	// The host's Docker checkpoints and restores containers.
+	AgentFeature_AGENT_FEATURE_CHECKPOINT AgentFeature = 4
 )
 
 // Enum value maps for AgentFeature.
@@ -37,10 +41,14 @@ var (
 	AgentFeature_name = map[int32]string{
 		0: "AGENT_FEATURE_UNSPECIFIED",
 		2: "AGENT_FEATURE_DATABASE_IDENTITY",
+		3: "AGENT_FEATURE_DOCKER",
+		4: "AGENT_FEATURE_CHECKPOINT",
 	}
 	AgentFeature_value = map[string]int32{
 		"AGENT_FEATURE_UNSPECIFIED":       0,
 		"AGENT_FEATURE_DATABASE_IDENTITY": 2,
+		"AGENT_FEATURE_DOCKER":            3,
+		"AGENT_FEATURE_CHECKPOINT":        4,
 	}
 )
 
@@ -1622,7 +1630,7 @@ type Hello struct {
 	// session lasts.
 	RunningPlatformImages []string `protobuf:"bytes,111,rep,name=running_platform_images,json=runningPlatformImages,proto3" json:"running_platform_images,omitempty"`
 	DatabaseHost          bool     `protobuf:"varint,112,opt,name=database_host,json=databaseHost,proto3" json:"database_host,omitempty"`
-	// What this agent's containers can run that an older agent's cannot.
+	// What this host's containers can do that another host's may not.
 	Features      []AgentFeature `protobuf:"varint,113,rep,packed,name=features,proto3,enum=lazycloud.host.v1.AgentFeature" json:"features,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -8662,9 +8670,7 @@ type CompleteSnapshotRequest struct {
 	SizeBytes   int64                  `protobuf:"varint,3,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
 	Sha256      string                 `protobuf:"bytes,4,opt,name=sha256,proto3" json:"sha256,omitempty"`
 	// Set when the snapshot failed.
-	Failure string `protobuf:"bytes,5,opt,name=failure,proto3" json:"failure,omitempty"`
-	// The host cannot checkpoint, such as a runc host without CRIU.
-	Unsupported   bool `protobuf:"varint,6,opt,name=unsupported,proto3" json:"unsupported,omitempty"`
+	Failure       string `protobuf:"bytes,5,opt,name=failure,proto3" json:"failure,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -8732,13 +8738,6 @@ func (x *CompleteSnapshotRequest) GetFailure() string {
 		return x.Failure
 	}
 	return ""
-}
-
-func (x *CompleteSnapshotRequest) GetUnsupported() bool {
-	if x != nil {
-		return x.Unsupported
-	}
-	return false
 }
 
 type CompleteSnapshotResponse struct {
@@ -9529,7 +9528,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\fBuildLogLine\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\tR\x04data\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\"\x1e\n" +
-	"\x1cAppendImageBuildLogsResponse\"\xd0\x01\n" +
+	"\x1cAppendImageBuildLogsResponse\"\xc1\x01\n" +
 	"\x17CompleteSnapshotRequest\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1f\n" +
 	"\vsnapshot_id\x18\x02 \x01(\tR\n" +
@@ -9537,8 +9536,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\n" +
 	"size_bytes\x18\x03 \x01(\x03R\tsizeBytes\x12\x16\n" +
 	"\x06sha256\x18\x04 \x01(\tR\x06sha256\x12\x18\n" +
-	"\afailure\x18\x05 \x01(\tR\afailure\x12 \n" +
-	"\vunsupported\x18\x06 \x01(\bR\vunsupported\"\x1a\n" +
+	"\afailure\x18\x05 \x01(\tR\afailureJ\x04\b\x06\x10\aR\vunsupported\"\x1a\n" +
 	"\x18CompleteSnapshotResponse\"\xbe\x01\n" +
 	"\x1eCompleteFilesystemImageRequest\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1d\n" +
@@ -9547,10 +9545,12 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\treference\x18\x03 \x01(\tR\treference\x12\"\n" +
 	"\farchitecture\x18\x04 \x01(\tR\farchitecture\x12\x18\n" +
 	"\afailure\x18\x05 \x01(\tR\afailure\"!\n" +
-	"\x1fCompleteFilesystemImageResponse*|\n" +
+	"\x1fCompleteFilesystemImageResponse*\xb4\x01\n" +
 	"\fAgentFeature\x12\x1d\n" +
 	"\x19AGENT_FEATURE_UNSPECIFIED\x10\x00\x12#\n" +
-	"\x1fAGENT_FEATURE_DATABASE_IDENTITY\x10\x02\"\x04\b\x01\x10\x01*\"AGENT_FEATURE_DATABASE_CREDENTIALS*\xec\x01\n" +
+	"\x1fAGENT_FEATURE_DATABASE_IDENTITY\x10\x02\x12\x18\n" +
+	"\x14AGENT_FEATURE_DOCKER\x10\x03\x12\x1c\n" +
+	"\x18AGENT_FEATURE_CHECKPOINT\x10\x04\"\x04\b\x01\x10\x01*\"AGENT_FEATURE_DATABASE_CREDENTIALS*\xec\x01\n" +
 	"\x0eContainerPhase\x12\x1f\n" +
 	"\x1bCONTAINER_PHASE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19CONTAINER_PHASE_PREPARING\x10\x01\x12\x1c\n" +

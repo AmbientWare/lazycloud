@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/google/uuid"
@@ -16,20 +17,45 @@ var _ compute.Containers = (*Execution)(nil)
 
 // StopHostContainers stops every live container on host in tx because the
 // host stops serving: removed, reclaimed or gone. Running attempts are
-// preempted and retried. It locks the containers in id order before
-// finishing any attempt, keeping the container, task, attempt lock order.
+// preempted and retried.
 func (e *Execution) StopHostContainers(ctx context.Context, tx pgx.Tx, host compute.HostID, message string) (int, error) {
+	containers, err := e.stopHostContainers(ctx, tx, host, message)
+	return len(containers), err
+}
+
+// stopHostContainers stops every live container on host in tx as host_lost
+// and returns them. It locks the containers in id order before finishing
+// any attempt, keeping the container, task, attempt lock order. A run
+// pinned to a machine never waits for it, so once the machine's containers
+// are stopped the queued tasks of the runs pinned to it fail, those
+// requeued by the stop included.
+func (e *Execution) stopHostContainers(ctx context.Context, tx pgx.Tx, host compute.HostID, message string) ([]uuid.UUID, error) {
 	id := uuid.UUID(host)
-	containers, err := e.queries.WithTx(tx).LockLiveContainersOnHost(ctx, &id)
+	q := e.queries.WithTx(tx)
+	containers, err := q.LockLiveContainersOnHost(ctx, &id)
 	if err != nil {
-		return 0, fmt.Errorf("lock live containers: %w", err)
+		return nil, fmt.Errorf("lock live containers: %w", err)
 	}
 	for _, container := range containers {
 		if err := e.containerExited(ctx, tx, ContainerID(container), ContainerExit{Reason: StopHostLost, Message: message}); err != nil {
-			return 0, fmt.Errorf("stop container %s: %w", container, err)
+			return nil, fmt.Errorf("stop container %s: %w", container, err)
 		}
 	}
-	return len(containers), nil
+	runs, err := q.QueuedRunsPinnedToHost(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("list runs pinned to the host: %w", err)
+	}
+	for _, run := range runs {
+		queued, err := e.lockQueuedWithDependents(ctx, q, run.ReleaseID, math.MaxInt32)
+		if err != nil {
+			return nil, err
+		}
+		failure := Failure{Kind: FailureStartFailed, Message: compute.MachineOffline(run.Name)}
+		if err := e.failQueued(ctx, tx, queued, []uuid.UUID{run.ReleaseID}, failure, cascadeDependents); err != nil {
+			return nil, err
+		}
+	}
+	return containers, nil
 }
 
 // DrainHostContainers moves the host's starting and ready containers to

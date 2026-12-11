@@ -243,13 +243,10 @@ func (s *Server) CompleteSnapshot(ctx context.Context, req *hostproto.CompleteSn
 	}
 	outcome := execution.SnapshotOutcome{
 		Snapshot: snapshot, Container: container, SizeBytes: req.GetSizeBytes(), SHA256: req.GetSha256(),
-		Failure: req.GetFailure(), Unsupported: req.GetUnsupported(),
+		Failure: req.GetFailure(),
 	}
 	if outcome.Failure == "" && (outcome.SizeBytes <= 0 || !hostproto.IsSHA256(outcome.SHA256)) {
 		return nil, status.Error(codes.InvalidArgument, "a stored snapshot needs its size and sha256")
-	}
-	if outcome.Unsupported && outcome.Failure == "" {
-		outcome.Failure = "the host cannot checkpoint containers"
 	}
 	err = s.execution.CompleteSnapshot(ctx, hostFrom(ctx), outcome)
 	if errors.Is(err, execution.ErrStaleSnapshot) {

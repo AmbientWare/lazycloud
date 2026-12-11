@@ -138,6 +138,9 @@ config["cgroup-parent"] = "lazycloud-workloads.slice"
 config.setdefault("features", {})["containerd-snapshotter"] = True
 config["storage-driver"] = "lazycloud"
 config["live-restore"] = True
+# Docker checkpoints and restores a container, which a memory snapshot is,
+# only in experimental mode.
+config["experimental"] = True
 with open(path, "w") as f:
     json.dump(config, f, indent=4)
     f.write("\n")
@@ -154,6 +157,7 @@ systemctl restart containerd docker
 docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
 docker info --format '{{json .Runtimes}}' | grep -q '"runsc-docker"'
 docker info --format '{{.Driver}}' | grep -qx lazycloud
+docker info --format '{{.ExperimentalBuild}}' | grep -qx true
 systemctl show -p CPUWeight system.slice | grep -qx 'CPUWeight=1000'
 
 # The snapshotter's frame cache and disks' unpublished writes share a data

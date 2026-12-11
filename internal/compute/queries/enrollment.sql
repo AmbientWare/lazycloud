@@ -82,9 +82,6 @@ set session_epoch = session_epoch + 1,
     pod_address = sqlc.narg(pod_address),
     pod_certificate = sqlc.narg(pod_certificate),
     updating_until = null,
-    phase = case when phase = 'joining' then 'ready' else phase end,
-    phase_message = case when phase = 'joining' then 'Ready for workloads' else phase_message end,
-    phase_at = case when phase = 'joining' then now() else phase_at end,
     last_seen_at = now(),
     updated_at = now()
 where id = @id and state <> 'retired'

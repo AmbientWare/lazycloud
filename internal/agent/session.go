@@ -203,10 +203,17 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 }
 
 func (a *Agent) features() []hostproto.AgentFeature {
-	if !a.cfg.DatabaseHost {
-		return nil
+	var features []hostproto.AgentFeature
+	if a.cfg.DatabaseHost {
+		features = append(features, hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY)
 	}
-	return []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY}
+	if a.dockerRefusal == "" {
+		features = append(features, hostproto.AgentFeature_AGENT_FEATURE_DOCKER)
+	}
+	if a.checkpoints {
+		features = append(features, hostproto.AgentFeature_AGENT_FEATURE_CHECKPOINT)
+	}
+	return features
 }
 
 func (a *Agent) report(m *hostproto.HostMessage) {

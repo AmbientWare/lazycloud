@@ -444,6 +444,8 @@ func TestAHostKeepsTheFeaturesItsAgentLastReported(t *testing.T) {
 		want     []string
 	}{
 		{"an agent that runs database nodes as their own uids", []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY}, []string{string(compute.AgentDatabaseIdentity)}},
+		{"a host that runs Docker workloads and checkpoints", []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DOCKER, hostproto.AgentFeature_AGENT_FEATURE_CHECKPOINT},
+			[]string{string(compute.AgentDocker), string(compute.AgentCheckpoint)}},
 		{"an agent that names no feature", nil, []string{}},
 	} {
 		sessionCtx, cancel := context.WithCancel(ctx)

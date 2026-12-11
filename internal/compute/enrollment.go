@@ -171,7 +171,13 @@ type SessionEpoch int64
 
 type AgentFeature string
 
-const AgentDatabaseIdentity AgentFeature = "database_identity"
+const (
+	AgentDatabaseIdentity AgentFeature = "database_identity"
+	// AgentDocker: the host runs docker_enabled containers.
+	AgentDocker AgentFeature = "docker"
+	// AgentCheckpoint: the host's Docker checkpoints and restores containers.
+	AgentCheckpoint AgentFeature = "checkpoint"
+)
 
 // SessionOpen is what a host reports when its session opens.
 type SessionOpen struct {
@@ -209,10 +215,9 @@ type PodListener struct {
 const MaxPodCertificate = 4096
 
 // OpenSession brings host online with the capacity it reported and returns
-// the epoch that supersedes every earlier session. A joining host becomes
-// ready; a reserve's moves are settleSession's. An agent whose database
-// role differs from what the host was launched as gets ErrHostRole, and the
-// host ends.
+// the epoch that supersedes every earlier session; the host's phase moves
+// are settleSession's. An agent whose database role differs from what the
+// host was launched as gets ErrHostRole, and the host ends.
 func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen) (SessionEpoch, error) {
 	if err := c.checkRole(ctx, host, open.DatabaseHost); err != nil {
 		return 0, fmt.Errorf("open session: %w", err)
@@ -232,9 +237,6 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 	}
 	var epoch int64
 	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
-		if err := settleSession(ctx, c.queries.WithTx(tx), uuid.UUID(host), open); err != nil {
-			return err
-		}
 		var err error
 		epoch, err = c.queries.WithTx(tx).OpenHostSession(ctx, OpenHostSessionParams{
 			ID: uuid.UUID(host), BootID: open.BootID, AgentVersion: open.AgentVersion,
@@ -248,6 +250,9 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 		}
 		if err != nil {
 			return fmt.Errorf("open host session: %w", err)
+		}
+		if err := settleSession(ctx, c.queries.WithTx(tx), uuid.UUID(host), open); err != nil {
+			return err
 		}
 		return notifyMachines(ctx, tx, uuid.UUID(host))
 	})

@@ -155,7 +155,8 @@ type AgentUpdate struct {
 // last Hello, it can update itself, runs another release, did not roll back
 // from the target, the rollout reaches it and an archive exists for its
 // architecture. Until updateWindow passes the host is not lost while it
-// restarts into the release; it takes work throughout. An agent that has
+// restarts into the release. A ready host takes work throughout; a joining
+// one becomes ready only on the release (settleSession). An agent that has
 // not moved by then failed to install it and is offered the update once
 // more after updateRetry, or as soon as it opens a new session.
 func (c *Compute) OfferUpdate(ctx context.Context, host HostID) (*AgentUpdate, error) {

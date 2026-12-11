@@ -154,8 +154,9 @@ func (q *Queries) ReserveSessionHost(ctx context.Context, id uuid.UUID) (Reserve
 }
 
 const resumeHost = `-- name: ResumeHost :one
-select phase, reserve_mode, sleep_attempt_id, sleep_boot_id
-from hosts where id = $1 for update
+select h.phase, h.reserve_mode, h.sleep_attempt_id, h.sleep_boot_id,
+       exists (select 1 from agent_updates u where u.host_id = h.id)::bool as update_due
+from hosts h where h.id = $1 for update of h
 `
 
 type ResumeHostRow struct {
@@ -163,6 +164,7 @@ type ResumeHostRow struct {
 	ReserveMode    *string
 	SleepAttemptID *uuid.UUID
 	SleepBootID    *string
+	UpdateDue      bool
 }
 
 func (q *Queries) ResumeHost(ctx context.Context, id uuid.UUID) (ResumeHostRow, error) {
@@ -173,6 +175,7 @@ func (q *Queries) ResumeHost(ctx context.Context, id uuid.UUID) (ResumeHostRow, 
 		&i.ReserveMode,
 		&i.SleepAttemptID,
 		&i.SleepBootID,
+		&i.UpdateDue,
 	)
 	return i, err
 }
