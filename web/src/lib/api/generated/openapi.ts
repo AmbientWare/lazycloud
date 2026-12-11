@@ -5046,9 +5046,9 @@ export interface components {
             bytes?: number;
             /**
              * Format: int64
-             * @description What the backup holds, which is what bills. Present once it is ready.
+             * @description The bytes the backup holds, which count toward backup storage, once ready.
              */
-            billed_bytes?: number;
+            data_bytes?: number;
         };
         DatabaseBackupPage: {
             backups: components["schemas"]["DatabaseBackup"][];

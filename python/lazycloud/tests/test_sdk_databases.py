@@ -168,7 +168,7 @@ def _backup(index: int, database: dict[str, Any], kind: str) -> dict[str, Any]:
         "state": "ready",
         "taken_at": NOW,
         "bytes": 15 * 1024**3,
-        "billed_bytes": 10493624320,
+        "data_bytes": 10493624320,
     }
 
 

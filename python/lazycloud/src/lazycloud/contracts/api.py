@@ -1099,9 +1099,11 @@ class DatabaseBackup(APIModel):
             description="The disk size the backup restores to. Present once the backup is ready."
         ),
     ] = None
-    billed_bytes: Annotated[
+    data_bytes: Annotated[
         int | None,
-        Field(description="What the backup holds, which is what bills. Present once it is ready."),
+        Field(
+            description="The bytes the backup holds, which count toward backup storage, once ready."
+        ),
     ] = None
 
 
