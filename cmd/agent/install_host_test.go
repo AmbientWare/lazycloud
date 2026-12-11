@@ -25,12 +25,11 @@ const installScript = "../../internal/compute/install.sh"
 func gateway(t *testing.T, version string, archive []byte) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/install/agent/" + version + "/linux/amd64", "/install/agent/linux/amd64":
-			_, _ = w.Write(archive)
-		default:
+		if r.URL.Path != "/install/agent/"+version+"/linux/amd64" {
 			http.NotFound(w, r)
+			return
 		}
+		_, _ = w.Write(archive)
 	}))
 	t.Cleanup(server.Close)
 	return server.URL

@@ -3251,7 +3251,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
 
   # Compute: workspace capacity, the account's AWS connection and joined
-  # machines. Agent installs (/install/agent, /install/agent/{os}/{arch} and
+  # machines. Agent installs (/install/agent and
   # /install/agent/{version}/{os}/{arch}) are unauthenticated downloads
   # served outside this document.
 
