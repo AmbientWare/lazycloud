@@ -23,7 +23,9 @@ function CodeVisual({ tick }: { tick: number }) {
           "top-18 -right-10 -bottom-6 left-6 font-mono text-xs leading-relaxed sm:left-10",
         )}
       >
-        <p className="border-b border-input px-4 py-2 text-2xs text-muted-foreground">report.py</p>
+        <p className="border-b border-input px-4 py-2 text-2xs text-muted-foreground">
+          training.py
+        </p>
         <pre className="m-0 py-2 text-muted-foreground">
           <span className="block px-4">
             <span className="text-brand">@app.function</span>(
@@ -40,8 +42,8 @@ function CodeVisual({ tick }: { tick: number }) {
             </span>
           ))}
           <span className="block px-4">)</span>
-          <span className="block px-4 text-foreground">def weekly_report():</span>
-          <span className="block px-4">{"    "}return totals(last_week())</span>
+          <span className="block px-4 text-foreground">def train_model():</span>
+          <span className="block px-4">{"    "}return train(dataset)</span>
         </pre>
       </div>
       <p
@@ -109,32 +111,32 @@ export function EngineeringBento() {
           place="center"
           title={
             <>
-              Code that feels <em>like no-code.</em>
+              Infrastructure in <em>Python.</em>
             </>
           }
-          body="Whether this is your first app or your hundredth service, you and your agent write Python, run it and deploy it."
+          body="Your team can review changes to compute, schedules, and retries in the same pull request as the code."
         />
         <BentoGrid>
           {(tick) => (
             <>
               <BentoCell
                 size="large"
-                title="Just Python, from you or your agent"
-                body="Each change is one line of code. No DevOps, YAML or Dockerfiles."
+                title="Configure each function"
+                body="Give a training job a GPU, set a retry limit, or schedule the next run in its decorator."
               >
                 <CodeVisual tick={tick} />
               </BentoCell>
               <BentoCell
                 size="large"
-                title="Same code, laptop to production"
-                body="Nothing is rewritten between building it, running it in the cloud and deploying it."
+                title="Deploy the code you test"
+                body="Debug locally, run once in the cloud, then deploy the same file from your terminal or CI."
               >
                 <CheckVisual tick={tick} />
               </BentoCell>
               <BentoCell
                 size="wide"
                 title="LazyStack"
-                body="Curated skills and rules that keep agent code clean, added to Claude Code, Codex and Cursor with one command."
+                body="Give Claude Code, Codex, and Cursor the same project rules for tests, code review, and deployment."
               >
                 <StackVisual tick={tick} />
               </BentoCell>

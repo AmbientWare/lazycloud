@@ -64,6 +64,7 @@ export function createHeroFireworks(
     ctx.lineCap = "round";
     for (const burst of bursts) {
       const age = (now - burst.born) / 1000;
+      if (age < 0) continue;
       for (const spark of burst.sparks) {
         if (age > spark.life) continue;
         const distance = (spark.speed * (1 - Math.exp(-age * 2.6))) / 2.6;
@@ -112,15 +113,18 @@ export function createHeroFireworks(
       clearTimer = window.setTimeout(clear, 650);
       return;
     }
-    const scale = Math.min(1, width / 700);
+    launch(x, y, now, color, Math.max(0.65, Math.min(1, width / 700)));
+  }
+
+  function launch(x: number, y: number, born: number, color: string, scale: number) {
     const sparks = Array.from({ length: 56 }, (_, index): Spark => ({
       angle: (index / 56) * Math.PI * 2 + Math.random() * 0.1,
-      speed: (180 + Math.random() * 180) * Math.max(0.65, scale) * (index % 3 ? 1 : 0.55),
+      speed: (180 + Math.random() * 180) * scale * (index % 3 ? 1 : 0.55),
       life: 0.85 + Math.random() * 0.6,
       color: index % 7 === 0 ? scenePalette.glint : color,
       star: index % 5 === 0,
     }));
-    bursts = [...bursts.slice(-4), { x, y, born: now, sparks }];
+    bursts = [...bursts.slice(-4), { x, y, born, sparks }];
     if (!animation) animation = requestAnimationFrame(draw);
   }
 
@@ -184,6 +188,33 @@ export function createHeroFireworks(
   resize();
 
   return {
+    spray(centerX: number, centerY: number, radius: number) {
+      if (motion.matches) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = centerX - rect.left;
+      const y = centerY - rect.top;
+      const now = performance.now();
+      const scale = radius / 160;
+      const side = Math.random() < 0.5 ? radius : -radius;
+      const spread = 1.3 + Math.random() * 0.3;
+      const offset = (Math.random() - 0.5) * radius * 0.75;
+      const lift = Math.random() * 0.24;
+      launch(x + side * spread, y - radius * (1.68 + lift), now, colors[0], scale);
+      launch(
+        x - side * (2.9 - spread),
+        y - radius * (1.92 - lift),
+        now + 260,
+        colors[1],
+        scale * 0.85,
+      );
+      launch(
+        x + offset,
+        y - radius * (2.2 + Math.random() * 0.12),
+        now + 500,
+        colors[3],
+        scale * 1.12,
+      );
+    },
     dispose() {
       clear();
       resizeObserver.disconnect();

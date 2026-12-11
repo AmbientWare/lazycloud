@@ -150,6 +150,7 @@ export function MarketingPlatform() {
         <TypedExportSection />
 
         <FinalCta
+          mascot
           title={
             <>
               Deploy your <em>first workload.</em>
