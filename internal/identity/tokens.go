@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -111,12 +112,18 @@ func (i *Identity) RevokeToken(ctx context.Context, p Principal, id TokenID) err
 	if p.Token != nil && *p.Token == id {
 		return &apitypes.Error{Code: apitypes.Conflict, Message: "a token cannot revoke itself"}
 	}
-	revoked, err := i.queries.RevokeUserToken(ctx, RevokeUserTokenParams{ID: uuid.UUID(id), UserID: uuid.UUID(p.User)})
+	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
+		revoked, err := i.queries.WithTx(tx).RevokeUserToken(ctx, RevokeUserTokenParams{ID: uuid.UUID(id), UserID: uuid.UUID(p.User)})
+		if err != nil {
+			return err
+		}
+		if revoked == 0 {
+			return ErrNotFound
+		}
+		return database.Notify(ctx, tx, ChannelAccess, p.User.String())
+	})
 	if err != nil {
 		return fmt.Errorf("revoke token: %w", err)
-	}
-	if revoked == 0 {
-		return ErrNotFound
 	}
 	return nil
 }

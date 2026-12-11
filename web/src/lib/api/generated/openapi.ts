@@ -204,7 +204,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create a workspace owned by the caller; platform administrators only */
+        /**
+         * Create a workspace owned by the caller
+         * @description Any account may. One past the number of workspaces the caller's plan allows is refused with `limit_reached`.
+         */
         post: operations["createWorkspace"];
         delete?: never;
         options?: never;
@@ -226,8 +229,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Delete a workspace, or resume an unfinished deletion; platform administrators only
-         * @description The workspace becomes `deleting` at once and refuses every other request. Its tasks are cancelled, its containers stopped and its data removed in the background, after which it disappears.
+         * Delete a workspace, or resume an unfinished deletion; its owner only
+         * @description The workspace becomes `deleting` at once and refuses every other request. Its tasks are cancelled, its containers stopped and its data removed in the background, after which it disappears. An owner's last active workspace is refused with `conflict`. A platform administrator may delete any workspace.
          */
         delete: operations["deleteWorkspace"];
         options?: never;
@@ -2448,7 +2451,7 @@ export interface paths {
         };
         /**
          * Committed changes to the workspace's resources as server-sent events
-         * @description Each `change` event's data is a ChangeEvent and its id is the event's seq. A reconnect that sends the last id in Last-Event-ID receives the events that followed it, or a `reset` event (data ChangeReset) when the server no longer holds them or the client fell behind; the client then reloads what it shows. A comment line arrives every 15 seconds without events. The server ends a stream after 10 minutes; clients reconnect with Last-Event-ID.
+         * @description Each `change` event's data is a ChangeEvent and its id is the event's seq. A reconnect that sends the last id in Last-Event-ID receives the events that followed it, or a `reset` event (data ChangeReset) when the server no longer holds them or the client fell behind; the client then reloads what it shows. A comment line arrives every 15 seconds without events. The stream ends when the caller's access to the workspace does.
          */
         get: operations["streamChanges"];
         put?: never;
@@ -3847,7 +3850,7 @@ export interface components {
         /** @enum {string} */
         WorkspaceState: "active" | "deleting";
         /**
-         * @description `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them and read the tasks they run, and change nothing.
+         * @description `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them, read and cancel the tasks they themselves start, and change nothing else.
          * @enum {string}
          */
         WorkspaceRole: "owner" | "administrator" | "member" | "viewer";

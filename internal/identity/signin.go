@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
@@ -361,7 +362,14 @@ func (i *Identity) SignOut(ctx context.Context, p Principal) (*string, error) {
 	if p.Session == nil {
 		return nil, &apitypes.Error{Code: apitypes.Conflict, Message: "only a browser session signs out; revoke a token instead"}
 	}
-	workOSSession, err := i.queries.DeleteSession(ctx, uuid.UUID(*p.Session))
+	var workOSSession *string
+	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
+		var err error
+		if workOSSession, err = i.queries.WithTx(tx).DeleteSession(ctx, uuid.UUID(*p.Session)); err != nil {
+			return err
+		}
+		return database.Notify(ctx, tx, ChannelAccess, p.User.String())
+	})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && workOSSession == nil) {
 		return nil, nil
 	}

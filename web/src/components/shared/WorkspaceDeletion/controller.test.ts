@@ -52,6 +52,22 @@ describe("workspace deletion controller", () => {
     expect(rememberWorkspaceName).toHaveBeenCalledWith(sibling.name);
     expect(replacePath).toHaveBeenCalledWith("/w/default/map");
   });
+
+  it("lets an account that is not a platform administrator delete only a workspace it owns", () => {
+    const owned = workspace("workspace-1", "mine");
+    const joined = workspace("workspace-2", "shared", { role: "administrator" });
+    const { result } = renderController({
+      canManage: false,
+      lastWorkspaceName: null,
+      queryClient: testQueryClient(),
+      rememberWorkspaceName: vi.fn(),
+      replacePath: vi.fn(),
+      workspaces: [owned, joined],
+    });
+
+    expect(result.current.availability(owned).allowed).toBe(true);
+    expect(result.current.availability(joined).allowed).toBe(false);
+  });
 });
 
 function renderController({

@@ -84,14 +84,16 @@ func (s *server) authorizeWorkspace(next StrictHandlerFunc, operationID string) 
 		if access != viewerRefused {
 			required = identity.RoleViewer
 		}
-		ws, err := s.workspace(ctx, name, required)
+		app := r.PathValue("app")
+		ws, err := s.admit(ctx, func(ctx context.Context) (identity.Workspace, error) {
+			ws, err := s.workspace(ctx, name, required)
+			if err == nil && access == viewerAppInPath {
+				err = ws.Apps.Require(app)
+			}
+			return ws, err
+		})
 		if err != nil {
 			return nil, err
-		}
-		if ws.Apps.Limited && access == viewerAppInPath {
-			if err := ws.Apps.Require(r.PathValue("app")); err != nil {
-				return nil, err
-			}
 		}
 		return next(context.WithValue(ctx, workspaceKey{}, ws), w, r, request)
 	}
@@ -113,6 +115,8 @@ func (s *server) workspace(ctx context.Context, name string, required identity.R
 	return s.owners.Identity.AuthorizeWorkspaceRole(ctx, p, name, required)
 }
 
+// taskInReach holds a viewer to the tasks they submitted in the apps they
+// were given.
 func (s *server) taskInReach(ctx context.Context, ws identity.Workspace, id execution.TaskID) error {
 	if !ws.Apps.Limited {
 		return nil
@@ -121,7 +125,17 @@ func (s *server) taskInReach(ctx context.Context, ws identity.Workspace, id exec
 	if err != nil {
 		return err
 	}
+	if p, _ := principalFrom(ctx); task.SubmittedBy == nil || *task.SubmittedBy != p.User {
+		return identity.ErrNotFound
+	}
 	return ws.Apps.Require(task.App)
+}
+
+func submitterFrom(ctx context.Context) *identity.UserID {
+	if p, ok := principalFrom(ctx); ok {
+		return &p.User
+	}
+	return nil
 }
 
 func (s *server) CreateSourceUpload(ctx context.Context, req CreateSourceUploadRequestObject) (CreateSourceUploadResponseObject, error) {
@@ -200,7 +214,9 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 			}
 		}
 	}
-	submit := execution.SubmitRequest{Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release}
+	submit := execution.SubmitRequest{
+		Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release, SubmittedBy: submitterFrom(ctx),
+	}
 	switch c, ok := containerFrom(ctx); {
 	case ok && c.Task != nil:
 		submit.Parent = (*execution.TaskID)(c.Task)
@@ -241,7 +257,7 @@ func (s *server) GetTaskResult(ctx context.Context, req GetTaskResultRequestObje
 func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (WaitTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	ids := make([]execution.TaskID, 0, len(req.Body.TaskIds))
-	var outOfReach []uuid.UUID
+	outOfReach := []uuid.UUID{}
 	for _, id := range req.Body.TaskIds {
 		err := s.taskInReach(ctx, ws, execution.TaskID(id))
 		switch {

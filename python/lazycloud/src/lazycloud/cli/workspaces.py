@@ -97,7 +97,7 @@ def workspace_list(ctx: typer.Context) -> None:
 
 @workspace_app.command(
     "create",
-    help="Create and select a workspace. Administrator access required.",
+    help="Create and select a workspace you own. Your plan sets how many you can own.",
 )
 def workspace_create(
     ctx: typer.Context,
@@ -200,7 +200,7 @@ def workspace_rename(ctx: typer.Context, name: str) -> None:
 
 @workspace_app.command(
     "delete",
-    help="Permanently delete a workspace. Administrator access required.",
+    help="Permanently delete a workspace you own.",
 )
 def workspace_delete(
     ctx: typer.Context,

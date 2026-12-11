@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -19,11 +20,14 @@ func (s *server) workloadRoutes(mux *http.ServeMux) {
 
 func (s *server) serveWorkload(kind apitypes.WorkloadKind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ws, err := s.workspace(r.Context(), r.PathValue("workspace"), identity.RoleViewer)
-		app, name := r.PathValue("app"), r.PathValue("name")
-		if err == nil {
-			err = ws.Apps.Require(app)
-		}
+		workspace, app, name := r.PathValue("workspace"), r.PathValue("app"), r.PathValue("name")
+		ws, err := s.admit(r.Context(), func(ctx context.Context) (identity.Workspace, error) {
+			ws, err := s.workspace(ctx, workspace, identity.RoleViewer)
+			if err == nil {
+				err = ws.Apps.Require(app)
+			}
+			return ws, err
+		})
 		if err != nil {
 			s.writeError(w, r, err)
 			return

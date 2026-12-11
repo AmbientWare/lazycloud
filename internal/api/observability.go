@@ -19,9 +19,8 @@ import (
 )
 
 const (
-	changeHeartbeat              = 15 * time.Second
-	reauthorizeChangeStreamAfter = 10 * time.Minute
-	changeWriteTimeout           = 10 * time.Second
+	changeHeartbeat    = 15 * time.Second
+	changeWriteTimeout = 10 * time.Second
 )
 
 func (s *server) StreamChanges(ctx context.Context, req StreamChangesRequestObject) (StreamChangesResponseObject, error) {
@@ -91,15 +90,11 @@ func (c changeStream) VisitStreamChangesResponse(w http.ResponseWriter) error {
 	}
 	heartbeat := time.NewTicker(changeHeartbeat)
 	defer heartbeat.Stop()
-	lifetime := time.NewTimer(reauthorizeChangeStreamAfter)
-	defer lifetime.Stop()
 	for {
 		select {
 		case <-c.ctx.Done():
 			return nil
 		case <-c.hub.Done():
-			return nil
-		case <-lifetime.C:
 			return nil
 		case e := <-c.sub.Events():
 			if !write(e.Frame) {

@@ -26,10 +26,10 @@ type PlaceWorkspace func(ctx context.Context, tx pgx.Tx) (uuid.UUID, error)
 
 // CreateOwnedWorkspace creates a workspace owned by the caller, in the
 // AWS account connection place returns, or on platform compute when place
-// is nil. Only platform administrators create workspaces, with an account
-// credential.
+// is nil. Any account may, with an account credential, up to the number of
+// workspaces its plan allows.
 func (i *Identity) CreateOwnedWorkspace(ctx context.Context, p Principal, name string, place PlaceWorkspace) (Workspace, error) {
-	if err := requireAccountAdmin(p, "create workspaces"); err != nil {
+	if err := p.RequireAccount("create workspaces"); err != nil {
 		return Workspace{}, err
 	}
 	var ws Workspace
@@ -85,30 +85,41 @@ func (i *Identity) RenameWorkspace(ctx context.Context, p Principal, name, newNa
 // has not finished. In one transaction the workspace becomes deleting, its
 // restricted tokens are revoked and its invitations and their unsent
 // emails are withdrawn; from then on every request to it is refused. The
-// scheduler finishes the deletion. Only platform administrators delete
-// workspaces, and the last active workspace stays.
+// scheduler finishes the deletion. Its owner deletes it, with an account
+// credential, and keeps one active workspace; a platform administrator
+// deletes any workspace but the platform's last active one.
 func (i *Identity) DeleteWorkspace(ctx context.Context, p Principal, name string) (Workspace, error) {
-	if err := requireAccountAdmin(p, "delete workspaces"); err != nil {
+	if err := p.RequireAccount("delete workspaces"); err != nil {
 		return Workspace{}, err
 	}
-	var ws Workspace
-	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
+	ws, err := i.reachWorkspace(ctx, p, name)
+	if err != nil {
+		return Workspace{}, err
+	}
+	var ownedBy *uuid.UUID
+	switch {
+	case ws.Role == RoleOwner:
+		ownedBy = new(uuid.UUID(p.User))
+	case !p.IsAdmin:
+		return Workspace{}, &apitypes.Error{Code: apitypes.Forbidden, Message: "only its owner deletes a workspace"}
+	}
+	err = pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
 		if err := q.LockWorkspacesForDeletion(ctx); err != nil {
 			return fmt.Errorf("lock workspace deletion: %w", err)
 		}
-		row, err := q.LockWorkspaceByName(ctx, name)
+		row, err := q.LockWorkspace(ctx, uuid.UUID(ws.ID))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("lock workspace: %w", err)
 		}
-		ws = Workspace{ID: WorkspaceID(row.ID), Name: row.Name, State: WorkspaceState(row.State), CreatedAt: row.CreatedAt}
+		ws.Name, ws.State = row.Name, WorkspaceState(row.State)
 		if ws.State == WorkspaceDeleting {
 			return database.Notify(ctx, tx, ChannelWorkspace, ws.ID.String())
 		}
-		others, err := q.CountOtherActiveWorkspaces(ctx, row.ID)
+		others, err := q.CountOtherActiveWorkspaces(ctx, CountOtherActiveWorkspacesParams{ID: row.ID, OwnedBy: ownedBy})
 		if err != nil {
 			return fmt.Errorf("count active workspaces: %w", err)
 		}
@@ -127,6 +138,9 @@ func (i *Identity) DeleteWorkspace(ctx context.Context, p Principal, name string
 			return fmt.Errorf("delete invitations: %w", err)
 		}
 		if err := notifications.Discard(ctx, tx, messageIDs(messages)); err != nil {
+			return err
+		}
+		if err := database.Notify(ctx, tx, ChannelAccess, ws.ID.String()); err != nil {
 			return err
 		}
 		return database.Notify(ctx, tx, ChannelWorkspace, ws.ID.String())

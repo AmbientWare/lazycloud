@@ -57,10 +57,10 @@ with input as materialized (
     from generate_subscripts($1::text[], 1) as i
 ), task as (
     insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts,
-                       parent_task_id, root_task_id, unmet_dependencies, scheduled_for, traceparent)
+                       parent_task_id, root_task_id, unmet_dependencies, scheduled_for, traceparent, submitted_by)
     select input.id, $4, $5, $6, 'queued', $7,
            $8::uuid, $9::uuid, input.unmet,
-           $10::timestamptz, $11::text
+           $10::timestamptz, $11::text, $12::uuid
     from input
     order by input.ord
     returning tasks.id, tasks.created_at
@@ -86,6 +86,7 @@ type InsertTasksParams struct {
 	RootTaskID   *uuid.UUID
 	ScheduledFor *time.Time
 	Traceparent  *string
+	SubmittedBy  *uuid.UUID
 }
 
 type InsertTasksRow struct {
@@ -106,6 +107,7 @@ func (q *Queries) InsertTasks(ctx context.Context, arg InsertTasksParams) ([]Ins
 		arg.RootTaskID,
 		arg.ScheduledFor,
 		arg.Traceparent,
+		arg.SubmittedBy,
 	)
 	if err != nil {
 		return nil, err

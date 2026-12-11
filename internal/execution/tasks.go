@@ -49,6 +49,8 @@ type Task struct {
 	Root   TaskID
 	// ScheduledFor is the cron occurrence that admitted the task.
 	ScheduledFor *time.Time
+	// SubmittedBy is the user whose request admitted the task.
+	SubmittedBy *identity.UserID
 	// Container ran the latest attempt.
 	Container *ContainerID
 	// NextAttemptAt is when a queued task that already ran is due again.
@@ -236,7 +238,7 @@ func taskFrom(row TaskViewsRow) (Task, error) {
 		Version: row.Version, Status: TaskStatus(row.Status),
 		Attempts: int(row.AttemptCount), MaxAttempts: int(row.MaxAttempts), Preemptions: int(row.Preemptions),
 		Parent: (*TaskID)(row.ParentTaskID), Root: TaskID(row.ID), ScheduledFor: row.ScheduledFor,
-		CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
+		SubmittedBy: (*identity.UserID)(row.SubmittedBy), CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
 	}
 	if row.RootTaskID != nil {
 		task.Root = TaskID(*row.RootTaskID)

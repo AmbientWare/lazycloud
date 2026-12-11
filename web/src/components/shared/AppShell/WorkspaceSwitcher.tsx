@@ -4,7 +4,6 @@ import { Check, ChevronDown, MoreHorizontal, Pencil, Plus, Trash2, Users } from 
 
 import { workspaceLandingPath } from "@/components/shared/AppShell/navigation";
 import { CreateWorkspaceDialog } from "@/components/shared/AppShell/CreateWorkspaceDialog";
-import { useSession } from "@/components/shared/AuthGate/session";
 import { useWorkspaceDeletion } from "@/components/shared/WorkspaceDeletion/context";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,7 +30,6 @@ export function WorkspaceSwitcher({
   compact?: boolean;
 }) {
   const { workspace, workspaces } = useWorkspace();
-  const { user } = useSession();
   const [renaming, setRenaming] = useState<Schemas["Workspace"] | null>(null);
   const [creating, setCreating] = useState(false);
   const [viewingMembers, setViewingMembers] = useState<Schemas["Workspace"] | null>(null);
@@ -73,12 +71,10 @@ export function WorkspaceSwitcher({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-64 p-1.5">
-          {user.is_admin ? (
-            <DropdownMenuItem className="min-h-10" onSelect={() => setCreating(true)}>
-              <Plus className="text-muted-foreground" />
-              Create workspace
-            </DropdownMenuItem>
-          ) : null}
+          <DropdownMenuItem className="min-h-10" onSelect={() => setCreating(true)}>
+            <Plus className="text-muted-foreground" />
+            Create workspace
+          </DropdownMenuItem>
           <div className="px-2 pb-1.5 pt-1 text-2xs font-medium text-muted-foreground">
             Workspaces
           </div>
@@ -117,7 +113,7 @@ export function WorkspaceSwitcher({
                         Rename
                       </DropdownMenuItem>
                     )}
-                    {deletion.canManage ? (
+                    {deletion.canDelete(item) ? (
                       <DropdownMenuItem
                         variant="destructive"
                         disabled={!availability.allowed}

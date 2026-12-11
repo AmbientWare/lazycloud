@@ -51,7 +51,7 @@ func (s *server) invoke(ctx context.Context, ws identity.Workspace, app, functio
 	if err != nil {
 		return apitypes.Invocation{}, errors.Join(errInvalidRequest, err)
 	}
-	req := execution.SubmitRequest{Workspace: ws.ID, App: app, Function: function, Release: release}
+	req := execution.SubmitRequest{Workspace: ws.ID, App: app, Function: function, Release: release, SubmittedBy: submitterFrom(ctx)}
 	return edge.Invoke(ctx, s.owners.Execution, s.owners.Listener, req, arguments, invokeWait(wait))
 }
 

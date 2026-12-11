@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -124,6 +125,9 @@ func (i *Identity) administerAnother(ctx context.Context, p Principal, target Us
 			return ErrNotFound
 		}
 		if err := change(q); err != nil {
+			return err
+		}
+		if err := database.Notify(ctx, tx, ChannelAccess, target.String()); err != nil {
 			return err
 		}
 		row, err := q.UserProfile(ctx, uuid.UUID(target))

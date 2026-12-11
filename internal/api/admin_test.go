@@ -31,8 +31,6 @@ func TestAccountAdministrationOverHTTP(t *testing.T) {
 		{"PUT", "/v1/billing/accounts/" + outsiderMe.User.Id.String() + "/complimentary", apitypes.ComplimentaryRequest{Complimentary: true}},
 		{"GET", "/v1/fleet", nil},
 		{"GET", "/v1/fleet/nodes", nil},
-		{"POST", "/v1/workspaces", map[string]string{"name": "more"}},
-		{"DELETE", "/v1/workspaces/acme", nil},
 	} {
 		for name, token := range map[string]string{"member": e.owner, "restricted admin token": restricted} {
 			if status := e.do(op.method, op.path, token, op.body, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
@@ -54,5 +52,31 @@ func TestAccountAdministrationOverHTTP(t *testing.T) {
 	}
 	if status := e.do("GET", "/v1/me", e.outsider, nil, &apiErr); status != 401 {
 		t.Fatalf("disabled account's token: %d", status)
+	}
+}
+
+func TestAnAccountCreatesAndDeletesItsOwnWorkspaceOverHTTP(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	restricted, err := e.identity.CreateToken(t.Context(), "owner@example.com", "acme", "restricted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := apitypes.WorkspaceRequest{Name: "more"}
+	var apiErr apitypes.Error
+	if status := e.do("POST", "/v1/workspaces", restricted, create, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
+		t.Fatalf("a workspace token creates: %d %+v", status, apiErr)
+	}
+	var ws apitypes.Workspace
+	if status := e.do("POST", "/v1/workspaces", e.owner, create, &ws); status != 201 || ws.Role == nil || *ws.Role != apitypes.WorkspaceRoleOwner {
+		t.Fatalf("an account creates: %d %+v", status, ws)
+	}
+	for name, token := range map[string]string{"another account": e.outsider, "a workspace token": restricted} {
+		if status := e.do("DELETE", "/v1/workspaces/more", token, nil, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
+			t.Errorf("%s deletes: %d %+v", name, status, apiErr)
+		}
+	}
+	if status := e.do("DELETE", "/v1/workspaces/more", e.owner, nil, &ws); status != 202 || ws.State != apitypes.WorkspaceStateDeleting {
+		t.Fatalf("its owner deletes: %d %+v", status, ws)
 	}
 }

@@ -2,6 +2,7 @@ package identity
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 )
@@ -21,9 +23,6 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	admin := f.account("admin@example.com", true)
 	member := f.account("member@example.com", false)
 
-	if _, err := f.id.CreateOwnedWorkspace(ctx, member, "mine", nil); !errors.Is(err, ErrAdminRequired) {
-		t.Fatalf("member create: %v", err)
-	}
 	alpha, err := f.id.CreateOwnedWorkspace(ctx, admin, "alpha", nil)
 	if err != nil || alpha.Role != RoleOwner || alpha.State != WorkspaceActive {
 		t.Fatalf("create %+v %v", alpha, err)
@@ -57,7 +56,7 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	}
 
 	restricted := f.tokenPrincipal("member@example.com", "gamma")
-	if _, err := f.id.DeleteWorkspace(ctx, member, "gamma"); !errors.Is(err, ErrAdminRequired) {
+	if _, err := f.id.DeleteWorkspace(ctx, member, "gamma"); apitypes.CodeOf(err) != apitypes.Forbidden {
 		t.Fatalf("member delete: %v", err)
 	}
 	if _, err := f.id.Invite(ctx, admin, "gamma", "guest@example.com", RoleMember, nil); err != nil {
@@ -130,6 +129,73 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	wg.Wait()
 	if (errs[0] == nil) == (errs[1] == nil) || (apitypes.CodeOf(errs[0]) != apitypes.Conflict && apitypes.CodeOf(errs[1]) != apitypes.Conflict) {
 		t.Fatalf("concurrent deletes of the last two workspaces: %v", errs)
+	}
+}
+
+func TestAnAccountCreatesWorkspacesUpToItsPlan(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := t.Context()
+	free, err := billing.PlanFor(billing.PlanFree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.id.CreateUser(ctx, "free@example.com", false); err != nil {
+		t.Fatal(err)
+	}
+	owner := f.tokenPrincipal("free@example.com", "")
+	for n := range free.Entitlements.MaxWorkspaces.Max {
+		ws, err := f.id.CreateOwnedWorkspace(ctx, owner, fmt.Sprintf("free-%d", n), nil)
+		if err != nil || ws.Role != RoleOwner {
+			t.Fatalf("workspace %d of the plan's %d: %+v %v", n+1, free.Entitlements.MaxWorkspaces.Max, ws, err)
+		}
+	}
+	if _, err := f.id.CreateOwnedWorkspace(ctx, owner, "one-more", nil); apitypes.CodeOf(err) != apitypes.LimitReached {
+		t.Fatalf("a workspace past the plan's limit: %v", err)
+	}
+	restricted := f.tokenPrincipal("free@example.com", "free-0")
+	if _, err := f.id.CreateOwnedWorkspace(ctx, restricted, "by-token", nil); apitypes.CodeOf(err) != apitypes.Forbidden {
+		t.Fatalf("a workspace token creates a workspace: %v", err)
+	}
+}
+
+func TestOnlyItsOwnerOrAPlatformAdministratorDeletesAWorkspace(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := t.Context()
+	owner := f.account("owner@example.com", false)
+	helper := f.account("helper@example.com", false)
+	outsider := f.account("outsider@example.com", false)
+	platform := f.account("platform@example.com", true)
+	for _, name := range []string{"first", "second"} {
+		if _, err := f.id.CreateOwnedWorkspace(ctx, owner, name, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role)
+		select w.id, $1, 'administrator' from workspaces w where w.name = 'second'`, uuid.UUID(helper.User))
+
+	if _, err := f.id.DeleteWorkspace(ctx, outsider, "second"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("an outsider deletes: %v", err)
+	}
+	if _, err := f.id.DeleteWorkspace(ctx, helper, "second"); apitypes.CodeOf(err) != apitypes.Forbidden {
+		t.Fatalf("a workspace administrator deletes: %v", err)
+	}
+	if _, err := f.id.DeleteWorkspace(ctx, f.tokenPrincipal("owner@example.com", "second"), "second"); apitypes.CodeOf(err) != apitypes.Forbidden {
+		t.Fatalf("the owner's workspace token deletes: %v", err)
+	}
+	if ws, err := f.id.DeleteWorkspace(ctx, owner, "second"); err != nil || ws.State != WorkspaceDeleting {
+		t.Fatalf("the owner deletes: %+v %v", ws, err)
+	}
+
+	if _, err := f.id.CreateOwnedWorkspace(ctx, helper, "theirs", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.id.DeleteWorkspace(ctx, owner, "first"); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("the owner deletes their last workspace: %v", err)
+	}
+	if ws, err := f.id.DeleteWorkspace(ctx, platform, "theirs"); err != nil || ws.State != WorkspaceDeleting {
+		t.Fatalf("a platform administrator deletes another account's workspace: %+v %v", ws, err)
 	}
 }
 

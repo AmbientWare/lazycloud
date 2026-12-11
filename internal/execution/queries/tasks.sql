@@ -1,7 +1,7 @@
 -- name: TaskViews :many
 select t.id, a.name as app_name, w.name as function_name, t.release_id, r.version, t.status,
        t.attempt_count, t.max_attempts, t.preemptions, t.parent_task_id, t.root_task_id, t.available_at,
-       t.created_at, t.started_at, t.finished_at, t.failure, t.scheduled_for,
+       t.created_at, t.started_at, t.finished_at, t.failure, t.scheduled_for, t.submitted_by,
        -- The latest attempt's container, as zero or one element: a scalar
        -- subquery keeps the per-row index lookup, and the array keeps sqlc
        -- from reading it as non-null.

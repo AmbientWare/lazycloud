@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -77,6 +79,7 @@ func Channels() []database.Channel {
 	return []database.Channel{
 		database.ChannelTask, database.ChannelTaskFinished, database.ChannelLogs, database.ChannelClaim, database.ChannelContainerOp,
 		database.ChannelImageBuild, database.ChannelImageBuildLog, execution.ChannelContainerLog, storage.ChannelQueue,
+		identity.ChannelAccess,
 	}
 }
 
@@ -250,34 +253,91 @@ func (s *server) recommendClient(next http.Handler) http.Handler {
 // dashboard's origin.
 func (s *server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if header := r.Header.Get("Authorization"); header != "" {
+		header, session := r.Header.Get("Authorization"), sessionCookie(r)
+		authenticate := func(ctx context.Context) (identity.Principal, error) { return s.sessionPrincipal(ctx, session) }
+		if header != "" {
 			scheme, token, ok := strings.Cut(header, " ")
 			if !ok || !strings.EqualFold(scheme, "bearer") || token == "" {
 				s.writeError(w, r, identity.ErrUnauthenticated)
 				return
 			}
-			p, err := s.owners.Identity.Authenticate(r.Context(), token)
-			if err != nil {
-				s.writeError(w, r, err)
-				return
+			authenticate = func(ctx context.Context) (identity.Principal, error) {
+				return s.owners.Identity.Authenticate(ctx, token)
 			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
-			return
 		}
-		p, err := s.sessionPrincipal(r)
-		if errors.Is(err, identity.ErrUnauthenticated) {
+		p, err := authenticate(r.Context())
+		switch {
+		case header == "" && errors.Is(err, identity.ErrUnauthenticated):
 			next.ServeHTTP(w, r)
 			return
-		}
-		if err != nil {
+		case err != nil:
 			s.writeError(w, r, err)
 			return
-		}
-		if !safeMethod(r.Method) && s.refuseCrossOrigin(w, r) {
+		case header == "" && !safeMethod(r.Method) && s.refuseCrossOrigin(w, r):
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+		ctx, end := context.WithCancelCause(r.Context())
+		held := &standing{authenticate: authenticate, end: end}
+		defer held.release()
+		ctx = context.WithValue(context.WithValue(ctx, principalKey{}, p), standingKey{}, held)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// accessRecheck bounds how long a request outlives access that ended with
+// no notification: a credential that expired, or a change committed between
+// the request's authorization and its subscription.
+const accessRecheck = time.Minute
+
+// standing ends a request when the access that admitted it ends. A stream
+// is served long after the check that admitted it.
+type standing struct {
+	authenticate func(context.Context) (identity.Principal, error)
+	end          context.CancelCauseFunc
+	watching     sync.WaitGroup
+}
+
+type standingKey struct{}
+
+func (h *standing) release() {
+	h.end(nil)
+	h.watching.Wait()
+}
+
+// admit authorizes a request in a workspace. While the request is served,
+// each change to the caller's or the workspace's access authenticates and
+// authorizes it again, and a refusal ends the request's context. A container
+// request stands on its container's assignment instead.
+func (s *server) admit(ctx context.Context, authorize func(context.Context) (identity.Workspace, error)) (identity.Workspace, error) {
+	ws, err := authorize(ctx)
+	held, ok := ctx.Value(standingKey{}).(*standing)
+	if err != nil || !ok {
+		return ws, err
+	}
+	p, _ := principalFrom(ctx)
+	wake, unsubscribe := s.owners.Listener.Subscribe(identity.ChannelAccess, p.User.String(), ws.ID.String())
+	held.watching.Go(func() {
+		defer unsubscribe()
+		recheck := time.NewTicker(accessRecheck)
+		defer recheck.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+			case <-recheck.C:
+			}
+			p, err := held.authenticate(ctx)
+			if err == nil {
+				_, err = authorize(context.WithValue(ctx, principalKey{}, p))
+			}
+			if err != nil {
+				held.end(err)
+				return
+			}
+		}
+	})
+	return ws, nil
 }
 
 func (s *server) refuseCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
@@ -295,6 +355,9 @@ func safeMethod(method string) bool {
 var errInvalidRequest = errors.New("invalid request")
 
 func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	if ended := context.Cause(r.Context()); ended != nil && !errors.Is(ended, context.Canceled) {
+		err = ended
+	}
 	var (
 		refused        *control.RefusedError
 		owner          *apitypes.Error

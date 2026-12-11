@@ -5178,7 +5178,7 @@ type Member struct {
 	DisplayName string    `json:"display_name"`
 	Email       string    `json:"email"`
 
-	// Role `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them and read the tasks they run, and change nothing.
+	// Role `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them, read and cancel the tasks they themselves start, and change nothing else.
 	Role   WorkspaceRole      `json:"role"`
 	UserId openapi_types.UUID `json:"user_id"`
 }
@@ -6764,7 +6764,7 @@ type WorkspaceRequest struct {
 // WorkspaceRequestCloud aws places the workspace in the caller's ready AWS connection, for good.
 type WorkspaceRequestCloud string
 
-// WorkspaceRole `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them and read the tasks they run, and change nothing.
+// WorkspaceRole `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them, read and cancel the tasks they themselves start, and change nothing else.
 type WorkspaceRole string
 
 // WorkspaceState defines model for WorkspaceState.
