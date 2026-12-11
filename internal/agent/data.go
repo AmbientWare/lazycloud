@@ -192,14 +192,19 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 	c := d.a.lookup(head.GetContainerId())
 	switch kind := head.GetKind().(type) {
 	case *hostproto.RequestHead_Http:
-		if c == nil || !c.servesHTTP() {
+		var serves, admits bool
+		if c != nil {
+			serves, admits = c.servesHTTP()
+		}
+		if !serves {
 			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not serve HTTP on this host"))
 			break
 		}
 		held := head.GetHeld()
-		if held && !c.admits {
+		if held && !admits {
+			// Its supervisor would never say that a worker has the request.
 			held = false
-			if stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Admitted{Admitted: &hostproto.Admitted{Unconfirmed: true}}}) != nil {
+			if stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Admitted{Admitted: &hostproto.Admitted{}}}) != nil {
 				break
 			}
 		}
@@ -256,7 +261,7 @@ func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transpo
 	var dialed net.Conn
 	trace := &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) { dialed = got.Conn }}
 	if held {
-		req.Header.Set(supervisor.AdmitHeader, "1")
+		req.Header.Set(hostproto.AdmitHeader, "1")
 		admitted := false
 		trace.Got1xxResponse = func(code int, _ textproto.MIMEHeader) error {
 			if code == http.StatusContinue && !admitted {

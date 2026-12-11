@@ -85,7 +85,7 @@ func expectOK(t *testing.T, p *platform, url, why string) {
 // Requests that end badly free the container capacity they held: a
 // response that breaks off mid-body, a client that leaves, which cancels
 // the request in the container, and a client that stalls its body after
-// the app answered.
+// the app answered, whether or not it sent the body with Expect.
 func TestRequestsThatEndBadlyReleaseTheirCapacity(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
@@ -129,23 +129,29 @@ func TestRequestsThatEndBadlyReleaseTheirCapacity(t *testing.T) {
 	})
 
 	host := strings.TrimPrefix(strings.TrimSuffix(base, "/"), "http://")
-	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", p.edgeAddr)
-	if err != nil {
-		t.Fatal(err)
+	for _, expect := range []string{"", "Expect: 100-continue\r\n"} {
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", p.edgeAddr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if _, err := fmt.Fprintf(conn, "POST /ok HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n%sContent-Length: %d\r\n\r\n0123456789", host, p.token, expect, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(testkit.WaitLimit))
+		answers := bufio.NewReader(conn)
+		early, err := http.ReadResponse(answers, nil)
+		if err == nil && early.StatusCode == http.StatusContinue {
+			early, err = http.ReadResponse(answers, nil)
+		}
+		if err != nil {
+			t.Fatalf("read the early answer to a body sent with %q: %v", expect, err)
+		}
+		_, _ = io.ReadAll(early.Body)
+		_ = early.Body.Close()
+		if early.StatusCode != http.StatusOK {
+			t.Fatalf("early answer to a body sent with %q: %d", expect, early.StatusCode)
+		}
+		expectOK(t, p, base+"/ok", "while a client stalls its body")
 	}
-	defer func() { _ = conn.Close() }()
-	if _, err := fmt.Fprintf(conn, "POST /ok HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n0123456789", host, p.token, 1<<20); err != nil {
-		t.Fatal(err)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(testkit.WaitLimit))
-	early, err := http.ReadResponse(bufio.NewReader(conn), nil)
-	if err != nil {
-		t.Fatalf("read the early answer: %v", err)
-	}
-	_, _ = io.ReadAll(early.Body)
-	_ = early.Body.Close()
-	if early.StatusCode != http.StatusOK {
-		t.Fatalf("early answer %d", early.StatusCode)
-	}
-	expectOK(t, p, base+"/ok", "while a client stalls its body")
 }

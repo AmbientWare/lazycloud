@@ -27,11 +27,6 @@ import (
 // reached the workload, so the caller may send the request elsewhere.
 const BusyHeader = "Lazycloud-Busy"
 
-// AdmitHeader on a request asks for 100 Continue once a worker has the
-// request, after which the supervisor does not answer it busy. The agent
-// sets it for a request whose body is held until then.
-const AdmitHeader = "Lazycloud-Admit"
-
 // Busy reasons in BusyHeader.
 const (
 	BusyFull     = "full"
@@ -224,8 +219,8 @@ func (f *httpFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer worker.release()
-	if r.Header.Get(AdmitHeader) != "" {
-		r.Header.Del(AdmitHeader)
+	if r.Header.Get(hostproto.AdmitHeader) != "" {
+		r.Header.Del(hostproto.AdmitHeader)
 		// A worker that is restarting fails the dial and is answered busy,
 		// so the request is the worker's once its connection is.
 		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{

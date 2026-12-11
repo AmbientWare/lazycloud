@@ -49,6 +49,11 @@ message CommandExited {
 // already occupy slots.
 message SlotsReady {
   repeated string running_attempts = 2;
+  // The supervisor answers an HTTP request that asks (Lazycloud-Admit) with
+  // 100 Continue once a worker has it, and refuses one without reading its
+  // body. A supervisor from before this field leaves it false, whichever
+  // agent started or restored its container.
+  bool admits = 3;
 }
 
 message LoadFailed {

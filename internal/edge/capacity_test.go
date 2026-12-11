@@ -53,19 +53,25 @@ func servingEdge(t *testing.T, pool *pgxpool.Pool) *Edge {
 
 // boundedHost is a host whose containers each serve one request at a time
 // and refuse the rest as busy, as a supervisor does. A request to /hold
-// keeps its slot until release is closed. Its agent is one from before
-// admission unless admits is set: it reads a body as soon as it has the
-// head and never says a request was admitted. With unconfirmed set its
-// containers are from before admission: the agent has a held body sent
-// without knowing whether the container takes the request.
+// keeps its slot until release is closed; one to /early is answered 401
+// once release is closed, with none of its body read, and one to
+// /early-open the same with a response that never ends. A container is
+// free again when its request's stream ends, however it ends. Its agent is
+// one from before admission
+// unless admits is set: it reads a body as soon as it has the head and
+// never says a request was admitted. With oldContainers set its containers
+// are from before admission: the agent says admitted at once, and the
+// container may refuse the request after its body.
 type boundedHost struct {
-	release     chan struct{}
-	admits      bool
-	unconfirmed bool
-	mu          sync.Mutex
-	serving     map[string]bool
+	release       chan struct{}
+	admits        bool
+	oldContainers bool
+	mu            sync.Mutex
+	serving       map[string]bool
 	// bodies is the length of the body of each request served.
 	bodies []int
+	// heads is the headers of each request the host was sent.
+	heads []http.Header
 	// broke is how the edge first broke the protocol with this agent.
 	broke string
 }
@@ -94,12 +100,23 @@ func (h *boundedHost) breakLocked(how string) {
 	}
 }
 
+// sent returns the headers of the last request the host was sent.
+func (h *boundedHost) sent(t *testing.T) http.Header {
+	t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.heads) == 0 {
+		t.Fatal("the host was sent no request")
+	}
+	return h.heads[len(h.heads)-1]
+}
+
 // park keeps streams streams of the host parked at e.
 func (h *boundedHost) park(t *testing.T, e *Edge, id uuid.UUID, streams int) {
 	t.Helper()
 	for range streams {
-		parkStreams(t, e, id, func() hostproto.HostData_ForwardServer {
-			return &boundedStream{ctx: t.Context(), host: h, headed: make(chan struct{}), sent: make(chan struct{})}
+		parkStreams(t, e, id, func(ctx context.Context) hostproto.HostData_ForwardServer {
+			return &boundedStream{ctx: ctx, host: h, headed: make(chan struct{}), sent: make(chan struct{})}
 		})
 	}
 }
@@ -132,12 +149,21 @@ type boundedStream struct {
 	// sent is closed when the edge ends the request's body.
 	sent      chan struct{}
 	container string
-	// hold keeps the slot until the host releases it. admitted means the
-	// container took the request. held means the edge keeps the body until
-	// it is told so, which asked records.
-	hold, admitted, held, asked bool
-	received                    int
-	answered                    int
+	// hold keeps the slot until the host releases it. early answers before
+	// the body is read, open with a response that never ends. admitted
+	// means the container took the request and freed that it gave the slot
+	// back. held means the edge keeps the body until it is told the
+	// container took the request, which asked records.
+	hold, early, open, admitted, freed, held, asked bool
+	received                                        int
+	answered                                        int
+}
+
+func (s *boundedStream) freeLocked() {
+	if s.admitted && !s.freed {
+		s.freed = true
+		delete(s.host.serving, s.container)
+	}
 }
 
 func (s *boundedStream) Context() context.Context { return s.ctx }
@@ -147,12 +173,23 @@ func (s *boundedStream) Send(down *hostproto.ForwardDown) error {
 	defer s.host.mu.Unlock()
 	switch body := down.GetBody().(type) {
 	case *hostproto.ForwardDown_Head:
-		s.container, s.hold, s.held = body.Head.GetContainerId(), body.Head.GetHttp().GetUri() == "/hold", body.Head.GetHeld()
+		uri := body.Head.GetHttp().GetUri()
+		s.container, s.held = body.Head.GetContainerId(), body.Head.GetHeld()
+		s.hold, s.open = uri == "/hold", uri == "/early-open"
+		s.early = s.open || uri == "/early"
+		headers := http.Header{}
+		hostproto.HeadersIn(headers, body.Head.GetHttp().GetHeaders())
+		s.host.heads = append(s.host.heads, headers)
 		if s.held && !s.host.admits {
 			s.host.breakLocked("it held the body of a request to an agent that does not admit")
 		}
 		if s.admitted = !s.host.serving[s.container]; s.admitted {
 			s.host.serving[s.container] = true
+			context.AfterFunc(s.ctx, func() {
+				s.host.mu.Lock()
+				defer s.host.mu.Unlock()
+				s.freeLocked()
+			})
 		}
 		close(s.headed)
 	case *hostproto.ForwardDown_Data:
@@ -180,16 +217,21 @@ func (s *boundedStream) Recv() (*hostproto.ForwardUp, error) {
 		return nil, err
 	}
 	s.host.mu.Lock()
-	admit := (s.admitted || s.host.unconfirmed) && s.held && !s.asked
+	admit := (s.admitted || s.host.oldContainers) && s.held && !s.asked
 	s.asked = s.asked || admit
 	s.host.mu.Unlock()
 	if admit {
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Admitted{Admitted: &hostproto.Admitted{Unconfirmed: s.host.unconfirmed}}}, nil
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Admitted{Admitted: &hostproto.Admitted{}}}, nil
 	}
 	s.answered++
 	switch {
 	case s.answered == 1 && !s.admitted:
 		return hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_BUSY, "full"), nil
+	case s.answered == 1 && s.early:
+		if err := s.await(s.host.release); err != nil {
+			return nil, err
+		}
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusUnauthorized}}}, nil
 	case s.answered == 1:
 		// The workload answers once it has read the whole body.
 		if err := s.await(s.sent); err != nil {
@@ -204,9 +246,12 @@ func (s *boundedStream) Recv() (*hostproto.ForwardUp, error) {
 		s.host.bodies = append(s.host.bodies, s.received)
 		s.host.mu.Unlock()
 		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusOK}}}, nil
+	case s.answered == 2 && s.open:
+		<-s.ctx.Done()
+		return nil, s.ctx.Err()
 	case s.answered == 2 && s.admitted:
 		s.host.mu.Lock()
-		delete(s.host.serving, s.container)
+		s.freeLocked()
 		s.host.mu.Unlock()
 		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil
 	}
@@ -362,8 +407,8 @@ func TestARequestFailsWhenItsContainersKeepNotRunningOnTheirHost(t *testing.T) {
 	go func() { _ = e.Run(t.Context()) }()
 	never := time.Now().Add(24 * time.Hour)
 	for range 2 {
-		parkStreams(t, e, hostID, func() hostproto.HostData_ForwardServer {
-			return &restartingStream{answeringStream: answeringStream{ctx: t.Context(), heads: make(chan string, 1)}, back: never}
+		parkStreams(t, e, hostID, func(ctx context.Context) hostproto.HostData_ForwardServer {
+			return &restartingStream{answeringStream: answeringStream{ctx: ctx, heads: make(chan string, 1)}, back: never}
 		})
 	}
 
@@ -386,7 +431,7 @@ func TestARequestWithAStreamedBodyWaitsWhileAnotherEdgesRequestFillsItsContainer
 
 	held := calling(t, first, "/hold")
 	testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
-	const size = 4 * unadmittedReplayBytes
+	const size = 4 * shortBodyBytes
 	waiting := posting(t, second, size)
 	waitingUnanswered(t, pool, waiting, "with a streamed body, sent to a container another edge filled,")
 	close(host.release)
@@ -413,7 +458,7 @@ func TestAnAgentFromBeforeAdmissionIsSentTheBodyWithTheHead(t *testing.T) {
 
 	held := calling(t, first, "/hold")
 	testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
-	const short, long = unadmittedReplayBytes / 4, 4 * unadmittedReplayBytes
+	const short, long = shortBodyBytes / 4, 4 * shortBodyBytes
 	waiting := posting(t, second, short)
 	waitingUnanswered(t, pool, waiting, "with a short body, refused by an agent that does not admit,")
 	close(host.release)
@@ -429,26 +474,26 @@ func TestAnAgentFromBeforeAdmissionIsSentTheBodyWithTheHead(t *testing.T) {
 	}
 }
 
-// A container started by an agent from before admission outlives that
-// agent's update and cannot say whether it takes a request before the body
-// is sent. Its agent has the edge send the body unconfirmed, and the
-// container may refuse afterwards: the edge keeps a short body then, as for
-// an agent from before admission, so the refused request still waits.
-func TestARequestRefusedAfterAnUnconfirmedAdmissionStillWaits(t *testing.T) {
+// A container whose supervisor is from before admission cannot say whether
+// it takes a request before the body is sent: its agent says admitted at
+// once and the container may refuse afterwards. A short body is one the
+// edge read whole before the request took a slot, so the refused request
+// is sent again and still waits.
+func TestARequestRefusedAfterItWasAdmittedStillWaits(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
 	sharedWorkload(t, pool, hostID, 1)
 	first, second := servingEdge(t, pool), servingEdge(t, pool)
 	host := newBoundedHost()
-	host.admits, host.unconfirmed = true, true
+	host.admits, host.oldContainers = true, true
 	host.connect(t, pool, first, hostID, 4)
 
 	held := calling(t, first, "/hold")
 	testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
-	const short = unadmittedReplayBytes / 4
+	const short = shortBodyBytes / 4
 	waiting := posting(t, second, short)
-	waitingUnanswered(t, pool, waiting, "with a short body, refused by a container that admitted it unconfirmed,")
+	waitingUnanswered(t, pool, waiting, "with a short body, refused by a container after its agent said admitted,")
 	close(host.release)
 	answered(t, held, http.StatusOK, "that held the slot")
 	answered(t, waiting, http.StatusOK, "with a short body that waited for the slot")
@@ -457,25 +502,53 @@ func TestARequestRefusedAfterAnUnconfirmedAdmissionStillWaits(t *testing.T) {
 	}
 }
 
-// lineReads counts the statements that read or write the edges' published
-// lines.
-type lineReads struct{ n atomic.Int64 }
+// lineReads counts the reads of what the other edges published as waiting,
+// and fails them while failing is set.
+type lineReads struct {
+	n       atomic.Int64
+	failing atomic.Bool
+}
 
 func (r *lineReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "endpoint_loads") {
-		r.n.Add(1)
+	if !strings.Contains(data.SQL, "WaitingAtOtherEdges") {
+		return ctx
+	}
+	r.n.Add(1)
+	if r.failing.Load() {
+		failed, cancel := context.WithCancel(ctx)
+		cancel()
+		return failed
 	}
 	return ctx
 }
 
 func (*lineReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// countedBody is a request body that counts itself in read once any of it
+// is read.
+type countedBody struct {
+	io.Reader
+	read    *atomic.Int64
+	counted bool
+}
+
+func (b *countedBody) Read(p []byte) (int, error) {
+	if !b.counted {
+		b.counted = true
+		b.read.Add(1)
+	}
+	return b.Reader.Read(p)
+}
+
 // A request that has to wait is let into the line by what the other edges
-// have published at that moment, so the line passes max_pending_tasks only
-// by what arrives before an edge next publishes. A request that finds a
-// free container reads nothing. The edge's own loops do not run here: no
-// timer reads the line for it.
-func TestARequestAboutToWaitCountsWhatTheOtherEdgesHavePublished(t *testing.T) {
+// have published, so the line passes max_pending_tasks only by what arrives
+// before an edge next publishes. A request that finds a free container
+// reads nothing. Requests that come together share one read: a flood at a
+// full line costs PostgreSQL a read per lineShare, not one per request,
+// and once a read says the line is full a request is turned away before
+// its body is read. The edge's own loops do not run here: no timer reads
+// the line for it.
+func TestRequestsAboutToWaitShareOneReadOfWhatTheOtherEdgesPublished(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
@@ -498,10 +571,62 @@ select w.active_release_id from workloads w join http_routes r on r.workload_id 
 	if err := execution.NewExecution(pool).PublishEndpointLoads(t.Context(), uuid.New(), []execution.EndpointLoad{{Release: release, Waiting: maxPending}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	answered(t, calling(t, e, "/"), http.StatusTooManyRequests, "that had to wait when another edge had just published a full line")
-	if n := reads.n.Load(); n != 1 {
-		t.Fatalf("the request that was turned away read the line %d times; want once", n)
+	const callers, each = 4, 100
+	var bodiesRead atomic.Int64
+	began := time.Now()
+	var flood sync.WaitGroup
+	for range callers {
+		flood.Go(func() {
+			for range each {
+				r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+sharedSubdomain+".lazycloud.localhost:8082/",
+					&countedBody{Reader: strings.NewReader("hello"), read: &bodiesRead})
+				r.ContentLength = 5
+				w := httptest.NewRecorder()
+				e.ServeHTTP(w, r)
+				if w.Code != http.StatusTooManyRequests {
+					t.Errorf("a request that had to wait when another edge had published a full line answered %d; want 429", w.Code)
+				}
+			}
+		})
+	}
+	flood.Wait()
+	// One read serves for lineShare after it ends, so the reads are that far
+	// apart, and each caller can have read one body before each of them.
+	most := 1 + int64(time.Since(began)/lineShare)
+	if n := reads.n.Load(); n < 1 || n > most {
+		t.Fatalf("%d requests turned away at a full line in %s read the line %d times; want from 1 to %d, a read per %s",
+			callers*each, time.Since(began), n, most, lineShare)
+	}
+	if n := bodiesRead.Load(); n > callers*most {
+		t.Fatalf("the bodies of the %d requests turned away were read %d times; want at most %d, those that came before a read said the line was full",
+			callers*each, n, callers*most)
 	}
 	close(host.release)
 	answered(t, held, http.StatusOK, "that held the slot")
+}
+
+// The line is PostgreSQL's to tell, and a read of it can fail. A request
+// that has to wait then counts what the other edges last said and waits,
+// as it did when a timer read the line: it does not fail for the read.
+func TestARequestWaitsWhenWhatTheOtherEdgesPublishedCannotBeRead(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+	sharedWorkload(t, pool, hostID, 1)
+	var reads lineReads
+	reads.failing.Store(true)
+	e := servingEdge(t, dbtest.Traced(t, pool, &reads))
+	host := newBoundedHost()
+	host.connect(t, pool, e, hostID, 4)
+
+	held := calling(t, e, "/hold")
+	testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
+	waiting := calling(t, e, "/")
+	waitingUnanswered(t, pool, waiting, "that had to wait while the other edges' line could not be read")
+	if reads.n.Load() == 0 {
+		t.Fatal("the request that had to wait did not read the line; the test injects nothing")
+	}
+	close(host.release)
+	answered(t, held, http.StatusOK, "that held the slot")
+	answered(t, waiting, http.StatusOK, "that waited while the other edges' line could not be read")
 }

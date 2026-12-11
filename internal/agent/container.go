@@ -53,18 +53,15 @@ func runtimeOf(spec *hostproto.StartContainer) containerRuntime {
 }
 
 type container struct {
-	a        *Agent
-	log      *slog.Logger
-	id       string
-	dir      string
-	handler  string
-	runtime  containerRuntime
-	logs     *logBatcher[*hostproto.LogLine]
-	http     *hostproto.HttpServing
-	requests *http.Transport
-	// admits means the container's supervisor says when a worker has a held
-	// request. One started by an agent from before admission does not.
-	admits         bool
+	a              *Agent
+	log            *slog.Logger
+	id             string
+	dir            string
+	handler        string
+	runtime        containerRuntime
+	logs           *logBatcher[*hostproto.LogLine]
+	http           *hostproto.HttpServing
+	requests       *http.Transport
 	pod            *hostproto.PodProcess
 	docker         bool
 	checkpointable bool
@@ -105,8 +102,12 @@ type container struct {
 	restoreFailed string
 	lost          string
 	link          *link
-	claiming      bool
-	isBuild       bool
+	// admits is what the container's supervisor last said of itself: it
+	// says when a worker has a held request. The process may be older than
+	// this agent, in a container adopted or restored from a memory snapshot.
+	admits   bool
+	claiming bool
+	isBuild  bool
 
 	startup   []*hostproto.StartupStage
 	created   time.Time
@@ -781,10 +782,12 @@ func (c *container) reload() {
 	}
 }
 
-func (c *container) servesHTTP() bool {
+// servesHTTP reports whether the container serves HTTP requests now, and
+// whether its supervisor says when a worker has one.
+func (c *container) servesHTTP() (serves, admits bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.http != nil && c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_READY
+	return c.http != nil && c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_READY, c.admits
 }
 
 func (c *container) isStopping() bool {
@@ -895,7 +898,7 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 	now := time.Now()
 	running := c.attempts.reconcile(ready.GetRunningAttempts(), c.link.queuedAttempts(), now)
 	changed := c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_READY
-	c.phase = hostproto.ContainerPhase_CONTAINER_PHASE_READY
+	c.phase, c.admits = hostproto.ContainerPhase_CONTAINER_PHASE_READY, ready.GetAdmits()
 	var span trace.Span
 	if changed && !c.created.IsZero() {
 		c.startup = append(c.startup, &hostproto.StartupStage{Kind: hostproto.StartupStageKind_STARTUP_STAGE_KIND_RUNTIME,

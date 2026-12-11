@@ -110,13 +110,14 @@ type Edge struct {
 	records        chan requestRecord
 	droppedRecords atomic.Int64
 
-	// mu guards releases, versions, workloads, loads and misses, and is
+	// mu guards releases, versions, workloads, loads, others and misses, and is
 	// held only for map and counter updates, never across I/O.
 	mu        sync.Mutex
 	releases  map[uuid.UUID]*release
 	versions  map[versionKey]uuid.UUID
 	workloads map[uuid.UUID]*workloadState
 	loads     map[uuid.UUID]*releaseLoad
+	others    map[uuid.UUID]*otherEdges
 	misses    map[uuid.UUID]time.Time
 	refresh   chan uuid.UUID
 	publish   chan struct{}
@@ -144,6 +145,7 @@ func NewEdge(pool *pgxpool.Pool, id *identity.Identity, exec *execution.Executio
 		versions:     map[versionKey]uuid.UUID{},
 		workloads:    map[uuid.UUID]*workloadState{},
 		loads:        map[uuid.UUID]*releaseLoad{},
+		others:       map[uuid.UUID]*otherEdges{},
 		misses:       map[uuid.UUID]time.Time{},
 		refresh:      make(chan uuid.UUID, refreshQueue),
 		publish:      make(chan struct{}, 1),

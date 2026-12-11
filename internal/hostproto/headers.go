@@ -8,6 +8,13 @@ import (
 // TaskHeader names the task whose attempt makes a container API call.
 const TaskHeader = "LazyCloud-Task"
 
+// AdmitHeader on a request to a container's supervisor asks for 100 Continue
+// once a worker has the request, after which the supervisor does not answer
+// it busy. Only the agent sets it, for a request whose body the edge holds
+// until then: the edge removes a caller's own, and the supervisor removes it
+// before the workload sees the request.
+const AdmitHeader = "Lazycloud-Admit"
+
 // HeadersOut lists h as wire headers, one per value.
 func HeadersOut(h http.Header) []*Header {
 	out := make([]*Header, 0, len(h))
@@ -27,9 +34,11 @@ func HeadersIn(h http.Header, headers []*Header) {
 }
 
 // hopHeaders describe one connection, and Proxy-Authorization is a
-// credential no workload may see.
+// credential no workload may see. Expect is answered by the server that
+// received it: one passed on makes the next server hold its answer back
+// while it waits for a body that does not come.
 var hopHeaders = []string{ //nolint:gochecknoglobals // a constant list
-	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+	"Connection", "Expect", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
 	"Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
 }
 

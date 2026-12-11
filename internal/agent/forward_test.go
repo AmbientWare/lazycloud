@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
@@ -27,21 +29,54 @@ func newForwardingAgent(t *testing.T) (*dataServer, *container) {
 	return forwardingAgent(t, nil)
 }
 
-// forwardingAgent is an agent with one ready container, which serves HTTP
-// when serving is set.
+// forwardingAgent is an agent with one container. With serving nil the
+// container is ready. Otherwise it serves HTTP and is as the agent holds
+// one it started, adopted or restored from a memory snapshot, before the
+// container's supervisor has connected: supervisorReady makes it ready.
 func forwardingAgent(t *testing.T, serving *hostproto.HttpServing) (*dataServer, *container) {
 	t.Helper()
 	server := newHostServer()
 	a, conn := newTestAgent(t, server)
-	c := a.newContainer(uuid.NewString(), "", 1, serving, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	c.started, c.admits = true, true
+	phase := hostproto.ContainerPhase_CONTAINER_PHASE_READY
+	if serving != nil {
+		phase = hostproto.ContainerPhase_CONTAINER_PHASE_STARTING
+	}
+	c := a.newContainer(uuid.NewString(), "", 1, serving, phase)
+	c.started = true
 	a.containers[c.id] = c
 	data := &dataLink{a: a, client: hostproto.NewHostDataClient(conn)}
 	a.goOwned(data.run)
-	if err := os.MkdirAll(c.linkDir(), 0o700); err != nil {
+	l, err := c.listenLink(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
+	c.link = l
+	l.serve()
+	t.Cleanup(func() { l.close(0) })
 	return server.data, c
+}
+
+// supervisorReady connects to the container's link as its supervisor does
+// and says that its slots are ready, and whether it admits. Whatever
+// started the supervisor's process, this is all the agent hears of it.
+func supervisorReady(t *testing.T, c *container, admits bool) {
+	t.Helper()
+	conn, err := grpc.NewClient("unix:"+c.link.path, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	stream, err := hostproto.NewContainerLinkClient(conn).Connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{Admits: admits}}}); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Eventually(t, "the container serves once its supervisor said it is ready", func() bool {
+		serves, _ := c.servesHTTP()
+		return serves
+	})
 }
 
 func serveControl(t *testing.T, c *container, handler http.Handler) {
@@ -264,10 +299,11 @@ func TestPortTunnelKeepsBytesSentWithTheUpgrade(t *testing.T) {
 // supervisorFront answers on the container's HTTP socket as the supervisor
 // does: while full it refuses as busy without reading the body, otherwise
 // it says that a worker has the request when asked, reads the body and
-// answers with its length. One from before admission is never heard to say.
-func supervisorFront(t *testing.T, c *container, beforeAdmission bool) (full *atomic.Bool) {
+// answers with its length. One from before admission is never heard to
+// say. asked counts the requests that asked.
+func supervisorFront(t *testing.T, c *container, beforeAdmission bool) (full *atomic.Bool, asked *atomic.Int64) {
 	t.Helper()
-	full = &atomic.Bool{}
+	full, asked = &atomic.Bool{}, &atomic.Int64{}
 	serveSocket(t, c, httpSocketName, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = http.NewResponseController(w).EnableFullDuplex()
 		if full.Load() {
@@ -275,13 +311,16 @@ func supervisorFront(t *testing.T, c *container, beforeAdmission bool) (full *at
 			http.Error(w, "every worker of the container is busy", http.StatusServiceUnavailable)
 			return
 		}
-		if r.Header.Get(supervisor.AdmitHeader) != "" && !beforeAdmission {
-			w.WriteHeader(http.StatusContinue)
+		if r.Header.Get(hostproto.AdmitHeader) != "" {
+			asked.Add(1)
+			if !beforeAdmission {
+				w.WriteHeader(http.StatusContinue)
+			}
 		}
 		n, _ := io.Copy(io.Discard, r.Body)
 		_, _ = fmt.Fprintf(w, "read %d", n)
 	}))
-	return full
+	return full, asked
 }
 
 // postedBytes is the length of the body the posts below carry: more than the
@@ -342,7 +381,8 @@ func (c *forwardCall) sendBody(t *testing.T, size int) {
 func TestAHeldRequestIsRefusedOrAdmittedBeforeItsBodyIsSent(t *testing.T) {
 	t.Parallel()
 	data, c := forwardingAgent(t, &hostproto.HttpServing{})
-	full := supervisorFront(t, c, false)
+	full, _ := supervisorFront(t, c, false)
+	supervisorReady(t, c, true)
 	const size = postedBytes
 
 	full.Store(true)
@@ -355,7 +395,7 @@ func TestAHeldRequestIsRefusedOrAdmittedBeforeItsBodyIsSent(t *testing.T) {
 	full.Store(false)
 	call := data.assign(t, postHead(c.id, true))
 	defer close(call.done)
-	if first := call.next(t); first.GetAdmitted() == nil || first.GetAdmitted().GetUnconfirmed() {
+	if first := call.next(t); first.GetAdmitted() == nil {
 		t.Fatalf("a held request to a container with room was answered %v with none of its body sent; want admitted", first)
 	}
 	call.sendBody(t, size)
@@ -371,6 +411,7 @@ func TestARequestThatIsNotHeldIsAnsweredWithItsResponseFirst(t *testing.T) {
 	t.Parallel()
 	data, c := forwardingAgent(t, &hostproto.HttpServing{})
 	supervisorFront(t, c, false)
+	supervisorReady(t, c, true)
 	const size = postedBytes
 	call := data.assign(t, postHead(c.id, false))
 	defer close(call.done)
@@ -384,24 +425,42 @@ func TestARequestThatIsNotHeldIsAnsweredWithItsResponseFirst(t *testing.T) {
 	}
 }
 
-// A container started by an agent from before admission outlives that
-// agent's update, and its supervisor cannot say that a worker has a request.
-// The agent tells the edge to send a held request's body without that
-// promise, so the edge treats the request as it treats one to an older
-// agent.
-func TestAHeldRequestToAContainerFromBeforeAdmissionIsAdmittedUnconfirmed(t *testing.T) {
+// Whether a container's supervisor says when a worker has a request is the
+// supervisor's to tell, each time it connects: its process can be older
+// than the agent that holds it, in a container adopted after the agent's
+// update or restored from a memory snapshot taken before it, whichever
+// agent started or restored the container. The agent asks only a
+// supervisor that said it admits. For any other it says admitted at once,
+// so the edge sends the body as it does to an agent from before admission,
+// and never asks: such a supervisor would pass the question to the
+// workload and say nothing.
+func TestAHeldRequestIsAskedOnlyOfASupervisorThatSaysItAdmits(t *testing.T) {
 	t.Parallel()
-	data, c := forwardingAgent(t, &hostproto.HttpServing{})
-	c.admits = false
-	supervisorFront(t, c, true)
-	const size = postedBytes
-	call := data.assign(t, postHead(c.id, true))
-	defer close(call.done)
-	if first := call.next(t); !first.GetAdmitted().GetUnconfirmed() {
-		t.Fatalf("a held request to a container from before admission was answered %v; want admitted, unconfirmed", first)
-	}
-	call.sendBody(t, size)
-	if got := call.answer(t); got.status != http.StatusOK || got.body != fmt.Sprintf("read %d", size) {
-		t.Fatalf("the request was answered %+v; want 200 with all %d bytes of its body read", got, size)
+	for _, row := range []struct {
+		name   string
+		admits bool
+	}{
+		{"a supervisor that says it admits", true},
+		{"a supervisor from before admission, in a container adopted or restored", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			data, c := forwardingAgent(t, &hostproto.HttpServing{})
+			_, asked := supervisorFront(t, c, !row.admits)
+			supervisorReady(t, c, row.admits)
+			const size = postedBytes
+			call := data.assign(t, postHead(c.id, true))
+			defer close(call.done)
+			if first := call.next(t); first.GetAdmitted() == nil {
+				t.Fatalf("a held request was answered %v with none of its body sent; want admitted", first)
+			}
+			call.sendBody(t, size)
+			if got := call.answer(t); got.status != http.StatusOK || got.body != fmt.Sprintf("read %d", size) {
+				t.Fatalf("the request was answered %+v; want 200 with all %d bytes of its body read", got, size)
+			}
+			if got := asked.Load() == 1; got != row.admits {
+				t.Fatalf("the supervisor was asked to say when a worker has the request: %v; want %v", got, row.admits)
+			}
+		})
 	}
 }

@@ -12,6 +12,12 @@ import (
 const (
 	publishInterval = time.Second
 	renewAfter      = execution.EndpointLoadTTL / 3
+	// lineShare is how long one read of what the other edges published
+	// serves every request for the release. The others publish once a
+	// publishInterval, so a read this old is nearly as good as a new one,
+	// and a flood at a full line costs PostgreSQL one read per lineShare
+	// instead of one per request.
+	lineShare = publishInterval / 5
 )
 
 type releaseLoad struct {
@@ -27,13 +33,76 @@ type releaseLoad struct {
 	everPushed bool
 }
 
-// lineFull reports whether the requests waiting here alone fill the
-// release's line. It costs no query, so it turns a request away before its
-// body is read; acquire counts the other edges' when a request has to wait.
+// otherEdges is the requests for one release waiting at the other edges, as
+// last read.
+type otherEdges struct {
+	waiting int
+	at      time.Time
+	// reading is open while a read is in flight.
+	reading chan struct{}
+}
+
+// lineFull reports whether the release's line is full by what waits here
+// and a read of the other edges no older than lineShare. It costs no query,
+// so it turns a request away before its body is read; acquire reads the
+// other edges when a request has to wait.
 func (e *Edge) lineFull(r *release) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.lineFullLocked(r, 0)
+	elsewhere := 0
+	if o := e.others[r.id]; o != nil && time.Since(o.at) < lineShare {
+		elsewhere = o.waiting
+	}
+	return e.lineFullLocked(r, elsewhere)
+}
+
+// waitingElsewhere returns the requests for release that wait at the other
+// edges. Requests within lineShare of one read share it. A read that fails,
+// or outlasts the request's deadline or the time the others take to publish
+// again, counts as the last one: the line then admits by an older count
+// rather than fail the request.
+func (e *Edge) waitingElsewhere(ctx context.Context, release uuid.UUID, deadline time.Time) int {
+	for {
+		e.mu.Lock()
+		o := e.others[release]
+		if o == nil {
+			o = &otherEdges{}
+			putCapped(e.others, release, o, maxCachedReleases)
+		}
+		last, reading := o.waiting, o.reading
+		if time.Since(o.at) < lineShare {
+			e.mu.Unlock()
+			return last
+		}
+		if reading == nil {
+			reading = make(chan struct{})
+			o.reading = reading
+			e.mu.Unlock()
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(publishInterval, time.Until(deadline)))
+			waiting, err := e.execution.WaitingAtOtherEdges(readCtx, e.id, release)
+			cancel()
+			if err != nil {
+				e.logger.WarnContext(ctx, "read the other edges' waiting requests", "release_id", release, "error", err)
+				waiting = last
+			}
+			e.mu.Lock()
+			o.waiting, o.at, o.reading = waiting, time.Now(), nil
+			e.mu.Unlock()
+			close(reading)
+			return waiting
+		}
+		e.mu.Unlock()
+		timer := time.NewTimer(time.Until(deadline))
+		select {
+		case <-reading:
+			timer.Stop()
+		case <-timer.C:
+			return last
+		case <-ctx.Done():
+			timer.Stop()
+			return last
+		}
+	}
 }
 
 // lineFullLocked reports whether the release's line is full. The line is
