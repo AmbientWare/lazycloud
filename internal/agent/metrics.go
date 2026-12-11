@@ -140,10 +140,12 @@ func (s *usageSource) sample(id string, prev *usageCounters, now time.Time, topo
 		return nil, current
 	}
 	out := &hostproto.ContainerSample{
-		ContainerId:     id,
-		IntervalMs:      intervalMs(elapsed),
-		CpuUsageUsec:    topology.CPUTime(delta(current.cpuUsec, prev.cpuUsec)),
-		MemoryRssBytes:  mem["anon"] + mem["file_mapped"],
+		ContainerId:  id,
+		IntervalMs:   intervalMs(elapsed),
+		CpuUsageUsec: topology.CPUTime(delta(current.cpuUsec, prev.cpuUsec)),
+		// Shared memory counts whether or not a process maps it: a sandbox
+		// keeps all of its workload's memory there, and a fork unmaps it.
+		MemoryRssBytes:  mem["anon"] + mem["shmem"],
 		MemorySwapBytes: swap,
 		NetworkRxBytes:  delta(current.netRx, prev.netRx),
 		NetworkTxBytes:  delta(current.netTx, prev.netTx),

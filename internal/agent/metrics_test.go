@@ -93,6 +93,52 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	}
 }
 
+const (
+	heldMemoryBytes = 128 << 20
+	memoryHolder    = `
+import os, time
+block = os.urandom(1 << 20)
+in_the_process = bytearray(block * 96)
+with open("/dev/shm/held", "wb") as shared:
+    shared.write(block * 32)
+if os.fork() == 0:
+    time.sleep(600)
+print("forked", flush=True)
+time.sleep(600)
+`
+)
+
+func TestAContainersMemorySampleHoldsWhatItHoldsAfterAFork(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.metricsInterval = 200 * time.Millisecond
+	e.startAgent()
+	s := e.session()
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", memoryHolder}})
+	id := start.GetStart().GetContainerId()
+	s.send(t, start)
+	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	waitLog(t, e.server, id, "forked")
+	// The kernel's memory counters trail the fork by a few seconds.
+	const settled = 25
+	forkedAt := len(s.messages())
+	var last *hostproto.ContainerSample
+	testkit.Eventually(t, "samples of "+id+" taken after it forked", func() bool {
+		taken := 0
+		for _, m := range s.messages()[forkedAt:] {
+			for _, sample := range m.GetMetrics().GetSamples() {
+				if sample.GetContainerId() == id {
+					taken, last = taken+1, sample
+				}
+			}
+		}
+		return taken >= settled
+	})
+	if last.GetMemoryRssBytes() < heldMemoryBytes {
+		t.Fatalf("a container holding %d bytes after a fork is sampled at %d", heldMemoryBytes, last.GetMemoryRssBytes())
+	}
+}
+
 func TestAgentSamplesAContainerUntilItExits(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
