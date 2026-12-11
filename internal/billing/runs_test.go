@@ -107,7 +107,7 @@ from (select id, row_number() over () as n from t) t join (select id, row_number
 	f.meter()
 	entries := dbtest.One[int](t, f.pool, "select count(*)::int from ledger_entries where user_id = $1", owner)
 	if entries < 11866 {
-		t.Fatalf("%d entries, want the audit account's 11866", entries)
+		t.Fatalf("%d entries, want at least the 11866 the slow read was seen on", entries)
 	}
 	dbtest.Exec(t, f.pool, "alter database "+dbtest.One[string](t, f.pool, "select quote_ident(current_database())")+" set plan_cache_mode = force_generic_plan")
 	f.pool.Reset()

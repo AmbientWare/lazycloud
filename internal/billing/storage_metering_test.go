@@ -412,7 +412,7 @@ func TestADiskPaysForItsSizeOnlyWhileAContainerHoldsIt(t *testing.T) {
 			holder := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: time.Now(), cpuMillis: 1000, memoryBytes: 1 << 30})
 			created := time.Now().UTC().Truncate(MeteringPeriod).Add(-6*time.Hour + 10*time.Minute + 23*time.Second)
 			disk := dbtest.One[uuid.UUID](t, f.pool, `insert into disks (workspace_id, name, size_bytes, stored_bytes, created_at, holder_container_id, lease_token)
-				values ($1, 'audit-g-disk', $2, $3, $4, $5, 'lease') returning id`, ws, size, stored, created, holder)
+				values ($1, 'scratch', $2, $3, $4, $5, 'lease') returning id`, ws, size, stored, created, holder)
 			card, err := f.billing.rates.cardAt(created)
 			if err != nil {
 				t.Fatal(err)
@@ -454,7 +454,7 @@ func TestAVolumesQuarterWaitsForASizeMeasuredAfterItClosed(t *testing.T) {
 	closed := time.Now().UTC().Truncate(MeteringPeriod)
 	created := closed.Add(-(4*time.Minute + 12*time.Second + 113391*time.Microsecond))
 	volume := dbtest.One[uuid.UUID](t, f.pool, `insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at)
-		values ($1, 'audit-g-vol', 0, $2, $2) returning id`, ws, created)
+		values ($1, 'data', 0, $2, $2) returning id`, ws, created)
 	card, err := f.billing.rates.cardAt(created)
 	if err != nil {
 		t.Fatal(err)
@@ -488,10 +488,10 @@ func TestADeletedSourceBillsToItsEndBeforeItsRowMayGo(t *testing.T) {
 		insert, delete string
 	}{
 		{"volume", kindVolume,
-			"insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at) values ($1, 'audit-g-vol', $3, now(), $2) returning id",
+			"insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at) values ($1, 'data', $3, now(), $2) returning id",
 			"update volumes set state = 'deleting', deleted_at = now() where id = $1 returning deleted_at"},
 		{"disk", kindDisk,
-			"insert into disks (workspace_id, name, size_bytes, stored_bytes, created_at) values ($1, 'audit-g-disk', 1 << 30, $3, $2) returning id",
+			"insert into disks (workspace_id, name, size_bytes, stored_bytes, created_at) values ($1, 'scratch', 1 << 30, $3, $2) returning id",
 			"update disks set state = 'deleting', deleted_at = now() where id = $1 returning deleted_at"},
 		{"backup", kindDatabaseBackup,
 			`insert into block_volume_snapshots (workspace_id, region, database_id, database_name, engine, major_version, kind, state, taken_at, bytes, data_bytes)
