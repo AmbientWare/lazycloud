@@ -354,8 +354,8 @@ class RetryPolicy(APIModel):
 
 
 class Autoscaler(APIModel):
-    min_containers: Annotated[int, Field(ge=0, le=1000)] = 0
-    max_containers: Annotated[int, Field(ge=1, le=1000)] = 1
+    min_containers: Annotated[int, Field(ge=0, le=10000)] = 0
+    max_containers: Annotated[int, Field(ge=1, le=10000)] = 1
     tasks_per_container: Annotated[int, Field(ge=1, le=10000)] = 1
 
 
@@ -2938,7 +2938,7 @@ class Scaling(APIModel):
 
 
 class ScaleRequest(APIModel):
-    containers: Annotated[int, Field(ge=0, le=1000)]
+    containers: Annotated[int, Field(ge=0, le=10000)]
 
 
 class DevboxState(StrEnum):

@@ -177,7 +177,7 @@ def database_create(
 @database_app.command("get", help="Show a database's status, size, nodes and credentials.")
 def database_get(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
     client = workspace_databases(workspace=workspace)
-    database = _named(client, name)
+    database = client.get_database(_named(client, name).id)
     credentials = client.all_credentials(database.id)
     emit(
         ctx,
@@ -244,6 +244,9 @@ def database_url(
         )
         return
     write_stream(f"{url}\n")
+    if database.engine is api.DatabaseEngine.valkey:
+        host = database.public_read_host if read else database.public_host
+        write_stream(f"valkey-cli and redis-cli also need `--sni {host}`.\n", error=True)
 
 
 @database_app.command("start", help="Run a stopped database again.")

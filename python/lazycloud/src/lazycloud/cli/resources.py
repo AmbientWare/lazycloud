@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from rich.text import Text
 
 from lazycloud._shared.serialization import to_json_value
+from lazycloud._shared.timestamps import utc_now
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import duration
 from lazycloud._terminal.streams import console
@@ -39,7 +40,9 @@ from lazycloud.contracts.api import (
     AwsReconnectRequest,
     ComputeInstancePage,
     ComputeWorkloadPage,
+    Machine,
     MachineJoinRequest,
+    MachineLifecycle,
     MachineUpdate,
     StopReason,
 )
@@ -88,7 +91,7 @@ def compute_status(
     )
 
 
-@compute_app.command("instances", help="List provisioned compute instances.")
+@compute_app.command("instances", help="List the connected cloud account's instances.")
 def compute_instances(
     ctx: typer.Context,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
@@ -609,7 +612,7 @@ def machine_list(
     client, selected = api_session(workspace=workspace)
     machines = ComputeApi(client).machines(selected)
     rows: list[list[str]] = [
-        [item.name, ", ".join(item.workspaces), item.lifecycle.value, item.gpu, str(item.id)]
+        [item.name, ", ".join(item.workspaces), _machine_phase(item), item.gpu, str(item.id)]
         for item in machines
     ]
     emit(
@@ -617,6 +620,14 @@ def machine_list(
         payload=[item.model_dump(mode="json") for item in machines],
         view=table("Machines", ["name", "workspaces", "lifecycle", "gpu", "id"], rows),
     )
+
+
+def _machine_phase(machine: Machine) -> str:
+    if machine.lifecycle is not MachineLifecycle.ready or machine.connected:
+        return machine.lifecycle.value
+    if machine.last_seen_at is None:
+        return "offline"
+    return f"offline {duration((utc_now() - machine.last_seen_at).total_seconds())}"
 
 
 @machine_app.command("update", help="Change the workspaces a joined machine serves.")

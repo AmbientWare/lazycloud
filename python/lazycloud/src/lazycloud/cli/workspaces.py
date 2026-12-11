@@ -174,12 +174,13 @@ def workspace_use(ctx: typer.Context, name: str) -> None:
 
 @workspace_app.command("rename", help="Rename the selected workspace.")
 def workspace_rename(ctx: typer.Context, name: str) -> None:
-    _require_profile_workspace()
     profile = get_profile()
+    current = _current_workspace(profile)
     with workspace_client() as client:
-        workspace = client.rename_workspace(_current_workspace(profile), name)
+        workspace = client.rename_workspace(current, name)
     try:
-        _save_workspace(profile, workspace.name)
+        if get_profile(profile.name, apply_env=False).workspace == current:
+            _save_workspace(profile, workspace.name)
     except (ConfigError, OSError) as exc:
         raise _selection_error(
             title="Workspace renamed",
@@ -190,7 +191,7 @@ def workspace_rename(ctx: typer.Context, name: str) -> None:
         ctx,
         payload=workspace.model_dump(mode="json"),
         view=notice_card(
-            f"Using {workspace.name}.",
+            f"{current} is now {workspace.name}.",
             title="Workspace renamed",
             tone="success",
         ),

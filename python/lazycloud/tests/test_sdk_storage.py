@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from lazycloud.abstractions.volume import MULTIPART_THRESHOLD_BYTES
+from lazycloud.cli.main import start
+
+from lazycloud import Volume
+from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, StreamAborted, json_reply
+from tests.records import NOW
+
+
+@pytest.mark.usefixtures("no_sleep")
+def test_a_part_whose_connection_drops_is_sent_again_and_the_upload_completes(
+    fake_api: FakeApi, tmp_path: Path
+) -> None:
+    source = tmp_path / "big.bin"
+    with source.open("wb") as file:
+        file.truncate(MULTIPART_THRESHOLD_BYTES + 1)
+    dropped: list[str] = []
+
+    @fake_api.route("POST", f"{TEAM}/volumes/files/uploads")
+    def create(request: ApiRequest) -> Reply:
+        body = request.json()
+        size, part = int(body["size_bytes"]), int(body["part_size_bytes"])
+        parts: list[dict[str, object]] = [
+            {
+                "number": number,
+                "offset": offset,
+                "size_bytes": min(part, size - offset),
+                "url": f"{fake_api.url}/part/{number}",
+            }
+            for number, offset in enumerate(range(0, size, part), start=1)
+        ]
+        return json_reply(
+            {
+                "upload_id": "upload-1",
+                "path": body["path"],
+                "part_size_bytes": part,
+                "parts": parts,
+                "expires_at": NOW,
+            }
+        )
+
+    @fake_api.route("PUT", r"/part/\d+")
+    def put(request: ApiRequest) -> Reply:
+        number = request.path.rsplit("/", 1)[1]
+        if number == "2" and not dropped:
+            dropped.append(number)
+            raise StreamAborted
+        return 200, {"ETag": f'"etag-{number}"'}, b""
+
+    @fake_api.route("POST", f"{TEAM}/volumes/files/uploads/complete")
+    def complete(request: ApiRequest) -> Reply:
+        return json_reply({"path": request.json()["path"], "size_bytes": 0, "is_dir": False})
+
+    assert Volume("files").put(source, "dir/big.bin") == "files/dir/big.bin"
+
+    sent = fake_api.calls("POST", f"{TEAM}/volumes/files/uploads/complete")[0].json()
+    assert dropped == ["2"]
+    assert sent["parts"] == [
+        {"number": number, "etag": f'"etag-{number}"'} for number in range(1, 6)
+    ]
+    assert fake_api.calls("POST", f"{TEAM}/volumes/files/uploads/abort") == []
+
+
+@pytest.mark.usefixtures("no_sleep")
+def test_an_upload_the_object_store_keeps_dropping_fails_as_a_storage_transfer(
+    fake_api: FakeApi, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "small.txt"
+    source.write_text("hello", encoding="utf-8")
+    fake_api.route("POST", f"{TEAM}/volumes/files/files/url")(
+        lambda request: json_reply({"url": f"{fake_api.url}/object", "expires_at": NOW})
+    )
+
+    @fake_api.route("PUT", "/object")
+    def put(request: ApiRequest) -> Reply:
+        raise StreamAborted
+
+    with pytest.raises(SystemExit) as raised:
+        start(["--json", "cp", str(source), "lazycloud://files/small.txt"])
+
+    assert raised.value.code == 1
+    assert json.loads(capsys.readouterr().err)["error"]["type"] == "storage_transfer_failed"

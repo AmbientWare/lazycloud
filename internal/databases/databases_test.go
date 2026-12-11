@@ -92,11 +92,11 @@ func TestCreateDeploysTheEngineWithItsSecretsAndVolume(t *testing.T) {
 		engine apitypes.DatabaseEngine
 		mode   databases.Mode
 		gib    int32
-		scheme string
+		signIn string
 	}{
-		{name: "postgres", engine: apitypes.Postgres, mode: databases.ModeDurable, gib: 20, scheme: "postgresql://"},
-		{name: "durable valkey", engine: apitypes.Valkey, mode: databases.ModeDurable, gib: 20, scheme: "redis://"},
-		{name: "valkey cache", engine: apitypes.Valkey, mode: databases.ModeCache, scheme: "redis://"},
+		{name: "postgres", engine: apitypes.Postgres, mode: databases.ModeDurable, gib: 20, signIn: "postgresql://postgres:"},
+		{name: "durable valkey", engine: apitypes.Valkey, mode: databases.ModeDurable, gib: 20, signIn: "redis://default:"},
+		{name: "valkey cache", engine: apitypes.Valkey, mode: databases.ModeCache, signIn: "redis://default:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -126,8 +126,8 @@ func TestCreateDeploysTheEngineWithItsSecretsAndVolume(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if values[password] == "" || !strings.HasPrefix(values[url], tc.scheme) || !strings.Contains(values[url], ":"+values[password]+"@orders.") {
-				t.Fatalf("the URL secret does not connect to orders with the password secret over %s", tc.scheme)
+			if values[password] == "" || !strings.HasPrefix(values[url], tc.signIn+values[password]+"@orders.") {
+				t.Fatalf("the URL secret does not sign in to orders as %s with the password secret", tc.signIn)
 			}
 			if got := f.holdings(); got.Volumes != map[bool]int{true: 1}[durable] {
 				t.Fatalf("the workspace holds %+v, want a volume only for a durable database", got)

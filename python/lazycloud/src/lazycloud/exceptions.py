@@ -87,7 +87,7 @@ class AmbiguousDeploymentError(SdkError):
         self.name = name
         self.apps = apps
         super().__init__(
-            f"deployment {name} exists in apps {', '.join(apps)}; use the deployment id"
+            f"deployment {name} exists in apps {', '.join(apps)}; name its app or use its id"
         )
 
 

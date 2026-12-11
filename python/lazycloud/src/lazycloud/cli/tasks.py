@@ -170,6 +170,25 @@ def task_logs(
         write_stream(entry.data if entry.data.endswith("\n") else f"{entry.data}\n")
 
 
+@task_app.command("rerun", help="Submit a task's input again to the release it ran on.")
+def task_rerun(
+    ctx: typer.Context,
+    task_id: str,
+    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+) -> None:
+    client, selected_workspace = api_session(workspace=workspace)
+    task = client.rerun_task(selected_workspace, parse_id(task_id, "TASK_ID"))
+    emit(
+        ctx,
+        payload=task.model_dump(mode="json"),
+        view=notice_card(
+            f"Started task {task.id}.",
+            hint=f"`lazycloud task result {task.id}` waits for its result.",
+            tone="success",
+        ),
+    )
+
+
 @task_app.command("cancel", help="Cancel a task.")
 def task_cancel(
     ctx: typer.Context,

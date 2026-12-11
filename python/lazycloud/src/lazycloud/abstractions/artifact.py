@@ -16,7 +16,7 @@ from pydantic import JsonValue
 from lazycloud._shared.app_identity import NAME
 from lazycloud._shared.task_context import current_task_id
 from lazycloud.clients.api import ApiConnectionError, ApiError
-from lazycloud.clients.storage import StorageClient, upload_file_parts
+from lazycloud.clients.storage import StorageClient, StorageTransferError, upload_file_parts
 from lazycloud.contracts.api import (
     CompleteArtifactRequest,
     CreateArtifactRequest,
@@ -311,7 +311,7 @@ class Artifact(ControlClientConfigMixin):
                 if created.upload.upload_id is not None
                 else CompleteArtifactRequest(),
             )
-        except (ApiError, ApiConnectionError) as exc:
+        except (ApiError, ApiConnectionError, StorageTransferError) as exc:
             message = exc.message if isinstance(exc, ApiError) else str(exc)
             raise ArtifactSaveError(message or "failed to save artifact") from exc
         saved = SavedArtifact(

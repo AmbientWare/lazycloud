@@ -32,6 +32,21 @@ RELEASE = "0192f0a0-0000-7000-8000-0000000000a1"
 NOW = "2026-10-01T12:00:00Z"
 
 
+STOPPED: dict[str, object] = {
+    "id": CONTAINER,
+    "release_id": RELEASE,
+    "app": "tools",
+    "function": "web",
+    "kind": "pod",
+    "state": "stopped",
+    "slots": 1,
+    "running_tasks": 0,
+    "cpu_millis": 1000,
+    "memory_mib": 128,
+    "created_at": NOW,
+}
+
+
 def instance(state: str = "ready") -> dict[str, object]:
     return {
         "id": CONTAINER,
@@ -75,10 +90,12 @@ def redirect_to(
     return connector
 
 
-def test_a_shell_waits_for_its_container_bridges_the_terminal_and_returns_the_remote_exit_code(
+def test_a_shell_waits_for_its_container_bridges_the_terminal_and_stops_the_one_it_started(
     fake_api: FakeApi,
 ) -> None:
     connect_path = f"/v1/workspaces/team/containers/{CONTAINER}/connect"
+    stop_path = f"/v1/workspaces/team/containers/{CONTAINER}/stop"
+    fake_api.route("POST", stop_path)(lambda request: json_reply(STOPPED))
     fake_api.route("POST", "/v1/workspaces/team/instances")(
         lambda request: json_reply(instance("pending"), 201)
     )
@@ -108,6 +125,7 @@ def test_a_shell_waits_for_its_container_bridges_the_terminal_and_returns_the_re
         "release_id": RELEASE,
         "shell": True,
     }
+    assert len(fake_api.calls("POST", stop_path)) == 1
     assert paths == [
         f"/v1/workspaces/team/containers/{CONTAINER}/shell?cols=100&rows=30&term=xterm"
     ]
@@ -126,6 +144,7 @@ def test_a_shell_waits_for_its_container_bridges_the_terminal_and_returns_the_re
         )
         with pytest.raises(ShellConnectionError, match="no shell in this image"):
             refused.connect(session)
+    assert len(fake_api.calls("POST", stop_path)) == 1, "a shell stops only a container it started"
 
     fake_api.route("POST", connect_path)(
         lambda request: error_reply("conflict", "the container stopped: crashed", 409)
@@ -151,16 +170,8 @@ def test_ctrl_c_before_a_standalone_shell_attaches_stops_its_container(
         press_ctrl_c()
         return error_reply("unavailable", "container is starting", 503)
 
-    stopped: dict[str, object] = {
-        **instance("stopped"),
-        "function": "web",
-        "slots": 1,
-        "running_tasks": 0,
-        "cpu_millis": 1000,
-        "memory_mib": 128,
-    }
     fake_api.route("POST", f"{team}/containers/{CONTAINER}/stop")(
-        lambda request: json_reply(stopped)
+        lambda request: json_reply(STOPPED)
     )
     shell = Shell()
 

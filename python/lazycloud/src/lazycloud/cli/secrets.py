@@ -11,6 +11,7 @@ from lazycloud.cli.components.output import (
     emit,
     table,
 )
+from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import api_session
 from lazycloud.clients.api import pages
 from lazycloud.contracts.api import Secret, SecretValue
@@ -75,8 +76,15 @@ def secret_modify(
 def secret_delete(
     ctx: typer.Context,
     name: str,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
+    confirm_destructive(
+        ctx,
+        subject=f"secret delete `{name}`",
+        consequence="Workloads that name this secret cannot deploy or start without it.",
+        yes=yes,
+    )
     client, selected = api_session(workspace=workspace)
     client.delete_secret(selected, name)
     emit(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import pickle
 import sys
 import zipfile
@@ -14,6 +15,8 @@ from lazycloud.source_sync import (
     build_source_package_archive,
     collect_source_files,
 )
+
+from tests.cli import invoke_cli
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
@@ -51,6 +54,31 @@ def test_source_sync_always_excludes_the_baseline_and_applies_the_ignore_file_as
         "keep.log",
         "pkg/generated/schema.py",
     ]
+
+
+def test_what_the_stack_installs_for_coding_agents_is_not_source_by_default(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    assert invoke_cli("stack", "init", str(tmp_path)).exit_code == 0
+
+    files = [path.relative_to(tmp_path).as_posix() for path in collect_source_files(tmp_path)]
+
+    assert files == ["app.py"]
+
+
+def test_a_file_the_commands_own_output_is_redirected_into_is_not_source(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    stdout = os.dup(1)
+    with (tmp_path / "out.serve.txt").open("w", encoding="utf-8") as redirected:
+        os.dup2(redirected.fileno(), 1)
+        try:
+            files = collect_source_files(tmp_path)
+        finally:
+            os.dup2(stdout, 1)
+            os.close(stdout)
+
+    assert [path.name for path in files] == ["app.py"]
 
 
 def test_prefixed_source_package_round_trips_custom_type_with_one_module_identity(

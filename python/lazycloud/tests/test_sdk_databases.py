@@ -188,7 +188,13 @@ def databases_api(fake_api: FakeApi) -> FakeApi:
 
     @api.route("GET", DATABASES)
     def listing(request: ApiRequest) -> Reply:
-        ordered = sorted(databases.values(), key=lambda item: item["name"])
+        ordered = sorted(
+            (
+                {key: value for key, value in item.items() if key != "nodes"}
+                for item in databases.values()
+            ),
+            key=lambda item: item["name"],
+        )
         if "name" in request.query:
             return json_reply(
                 {
@@ -717,7 +723,7 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
     assert [row["name"] for row in invoke_json("database", "list")] == ["cache", "orders"]
     got = invoke_json("database", "get", "orders")
     assert [item["name"] for item in got.pop("credentials")] == ["default"]
-    assert got == created
+    assert got == {**created, "status": got["status"]}
     assert "2 CPU" in invoke_cli("database", "get", "orders").stdout
     private = invoke_cli("--json", "database", "url", "orders")
     assert isinstance(private.exception, ClientError)
@@ -761,9 +767,14 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
         "default",
         "reports",
     ]
-    assert invoke_cli("database", "url", "orders").stdout == (
-        "url-in-LAZYCLOUD_DB_ORDERS_PUBLIC_URL\n"
+    postgres_url = invoke_cli("database", "url", "orders")
+    assert (postgres_url.stdout, postgres_url.stderr) == (
+        "url-in-LAZYCLOUD_DB_ORDERS_PUBLIC_URL\n",
+        "",
     )
+    valkey_url = invoke_cli("database", "url", "cache")
+    assert valkey_url.stdout == "url-in-LAZYCLOUD_DB_CACHE_PUBLIC_URL\n"
+    assert "--sni cache.db.example.test" in valkey_url.stderr
     assert (
         invoke_json("database", "url", "orders", "--credential", "reports", "--read")["url"]
         == "url-in-LAZYCLOUD_DB_ORDERS__REPORTS_RO_PUBLIC_URL"
