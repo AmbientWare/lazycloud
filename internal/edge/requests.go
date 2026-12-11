@@ -58,7 +58,7 @@ var ErrRequestNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message:
 type recordingWriter struct {
 	http.ResponseWriter
 	status int
-	bytes  atomic.Int64
+	sent   *atomic.Int64
 }
 
 func (w *recordingWriter) WriteHeader(code int) {
@@ -73,19 +73,19 @@ func (w *recordingWriter) Write(p []byte) (int, error) {
 		w.status = http.StatusOK
 	}
 	n, err := w.ResponseWriter.Write(p)
-	w.bytes.Add(int64(n))
+	w.sent.Add(int64(n))
 	return n, err
 }
 
 // Hijack takes over the connection of an upgraded exchange. What the
-// workload then sends the client is the response's bytes.
+// workload then sends the client counts as the response's bytes.
 func (w *recordingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
 		return nil, nil, fmt.Errorf("take over the connection: %w", err)
 	}
 	w.status = http.StatusSwitchingProtocols
-	return &countedConn{Conn: conn, sent: &w.bytes}, rw, nil
+	return &countedConn{Conn: conn, sent: w.sent}, rw, nil
 }
 
 // Unwrap lets http.ResponseController reach the connection.
@@ -115,7 +115,8 @@ func (e *Edge) serveRecorded(w http.ResponseWriter, r *http.Request, t target, s
 		id: id, workspace: uuid.UUID(t.workload.workspace), app: t.workload.appID, workload: t.workload.id, release: t.release.id,
 		method: r.Method, path: path, started: time.Now(), callback: t.release.spec.CallbackUrl != nil,
 	}
-	rw := &recordingWriter{ResponseWriter: w}
+	flow := e.flows.open(egressKey{workspace: rec.workspace, app: rec.app, workload: rec.workload})
+	rw := &recordingWriter{ResponseWriter: w, sent: &flow.sent}
 	rw.Header().Set(RequestIDHeader, id.String())
 	rw.Header().Add("Access-Control-Expose-Headers", RequestIDHeader)
 	var body *countingBody
@@ -124,12 +125,13 @@ func (e *Edge) serveRecorded(w http.ResponseWriter, r *http.Request, t target, s
 		r.Body = body
 	}
 	defer func() {
+		e.flows.close(flow)
 		rec.duration = time.Since(rec.started)
 		rec.status = rw.status
 		if rec.status == 0 {
 			rec.status = statusClientClosed
 		}
-		rec.responseBytes = rw.bytes.Load()
+		rec.responseBytes = flow.sent.Load()
 		if body != nil {
 			rec.requestBytes = body.n
 		}
@@ -150,7 +152,7 @@ func (e *Edge) writeRequests(ctx context.Context) {
 	records := make([]requestRecord, 0, requestBatch)
 	var retryAt time.Time
 	prunedAt := time.Now()
-	tcp := map[periodKey]int64{}
+	egress := map[periodKey]int64{}
 	take := func(rec requestRecord) (time.Duration, bool) {
 		records = append(records, rec)
 		if len(records) >= requestBatch {
@@ -166,13 +168,13 @@ func (e *Edge) writeRequests(ctx context.Context) {
 			prunedAt = time.Now()
 		}
 		period := time.Now().UTC().Truncate(billing.MeteringPeriod)
-		for key, sent := range e.tcpFlows.drain() {
-			tcp[periodKey{key, period}] += sent
+		for key, sent := range e.flows.drain() {
+			egress[periodKey{key, period}] += sent
 		}
-		if len(records)+len(tcp) == 0 || time.Now().Before(retryAt) {
+		if len(records)+len(egress) == 0 || time.Now().Before(retryAt) {
 			return
 		}
-		if err := e.insertRequests(ctx, records, tcp); err != nil {
+		if err := e.insertRequests(ctx, records, egress); err != nil {
 			if ctx.Err() == nil {
 				e.logger.WarnContext(ctx, "write request records; retrying", "records", len(records), "error", err)
 			}
@@ -184,7 +186,7 @@ func (e *Edge) writeRequests(ctx context.Context) {
 			return
 		}
 		records = records[:0]
-		clear(tcp)
+		clear(egress)
 		if dropped := e.droppedRecords.Swap(0); dropped > 0 {
 			e.logger.WarnContext(ctx, "request records dropped", "records", dropped)
 		}
@@ -233,7 +235,7 @@ func (e *Edge) prune(ctx context.Context) {
 	}
 }
 
-func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, tcp map[periodKey]int64) error {
+func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, egress map[periodKey]int64) error {
 	p := InsertRequestsParams{}
 	for _, rec := range batch {
 		p.Ids = append(p.Ids, rec.id)
@@ -249,17 +251,17 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, tcp ma
 		p.RequestBytes = append(p.RequestBytes, rec.requestBytes)
 		p.ResponseBytes = append(p.ResponseBytes, rec.responseBytes)
 	}
-	// The records, their callbacks and the egress they and the TCP
-	// connections carry commit together, so a batch written again after a
-	// failure never counts its bytes twice or calls back twice.
+	// The records, their callbacks and the egress commit together, so a
+	// batch written again after a failure never counts its bytes twice or
+	// calls back twice.
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		if len(batch) > 0 {
 			if err := e.insertRecords(ctx, tx, p); err != nil {
 				return err
 			}
 		}
-		for _, egress := range egressOf(batch, tcp) {
-			if err := billing.RecordEgress(ctx, tx, egress); err != nil {
+		for _, sent := range egressOf(egress) {
+			if err := billing.RecordEgress(ctx, tx, sent); err != nil {
 				return err
 			}
 		}
@@ -341,16 +343,9 @@ type periodKey struct {
 	period time.Time
 }
 
-// egressOf totals the responses' and the TCP connections' bytes per
-// workload and quarter, in one order every edge shares so concurrent
-// writers lock the quarters' rows alike.
-func egressOf(batch []requestRecord, tcp map[periodKey]int64) []billing.Egress {
-	totals := make(map[periodKey]int64, len(tcp)+len(batch))
-	maps.Copy(totals, tcp)
-	for _, rec := range batch {
-		k := periodKey{egressKey{rec.workspace, rec.app, rec.workload}, rec.started.UTC().Truncate(billing.MeteringPeriod)}
-		totals[k] += rec.responseBytes
-	}
+// egressOf lists the bytes sent per workload and quarter in one order every
+// edge shares, so concurrent writers lock the quarters' rows alike.
+func egressOf(totals map[periodKey]int64) []billing.Egress {
 	keys := slices.SortedFunc(maps.Keys(totals), func(a, b periodKey) int {
 		return cmp.Or(
 			bytes.Compare(a.workspace[:], b.workspace[:]), bytes.Compare(a.app[:], b.app[:]),

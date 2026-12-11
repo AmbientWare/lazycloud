@@ -206,7 +206,7 @@ func TestARequestOutlastsAContainerBrieflyNotRunningOnItsRestartingHost(t *testi
 	host := dbtest.NewHost(t, pool, 4000, 1<<32)
 	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
 	go func() { _ = e.Run(t.Context()) }()
-	heads := make(chan string, 64)
+	heads := make(chan string, 2*maxNotRunningTries)
 	back := time.Now().Add(time.Second)
 	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
 		return &restartingStream{answeringStream: answeringStream{ctx: t.Context(), heads: heads}, back: back}
@@ -551,13 +551,11 @@ func TestQueuedRecordsAreWrittenAtShutdown(t *testing.T) {
 	cancel()
 	<-done
 	var n int
-	var egress int64
-	if err := pool.QueryRow(t.Context(), `select (select count(*) from http_requests), (select coalesce(sum(bytes), 0) from egress_quarters where workspace_id = $1 and workload_id = $2)`,
-		ws, wl).Scan(&n, &egress); err != nil {
+	if err := pool.QueryRow(t.Context(), `select count(*) from http_requests`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 || egress != 3000 {
-		t.Fatalf("%d records and %d egress bytes written at shutdown; want 3 and 3000", n, egress)
+	if n != 3 {
+		t.Fatalf("%d records written at shutdown; want 3", n)
 	}
 }
 
@@ -732,7 +730,7 @@ func acquiring(t *testing.T, e *Edge, ws, wl, rel uuid.UUID) (target, <-chan err
 	target := target{workload: &workload{id: wl, workspace: identity.WorkspaceID(ws)}, release: r}
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second))
+		_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second), nil)
 		done <- err
 	}()
 	waitForKick(t, e)
@@ -800,7 +798,7 @@ update releases set load_error = $2 where id = $1`, rel, message); err != nil {
 				t.Fatal("the waiting request did not fail once the release could not start")
 			}
 			if c.oldFailure {
-				_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second))
+				_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second), nil)
 				if !errors.As(err, &failed) || !strings.Contains(failed.reason, c.cause) {
 					t.Fatalf("a request within the backoff ended with %v; want the cause", err)
 				}
@@ -809,58 +807,27 @@ update releases set load_error = $2 where id = $1`, rel, message); err != nil {
 	}
 }
 
-func TestAReplacedReleaseKeepsNothingWarmForTheRequestsItStillServes(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := newTestEdge(t, pool)
-	ctx := t.Context()
-	host := dbtest.NewHost(t, pool, 4000, 1<<32)
-	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
-	if _, err := pool.Exec(ctx, `update releases set spec = spec || '{"keep_warm_seconds": 60, "concurrency": 2, "http": {"kind": "asgi"}}'`); err != nil {
-		t.Fatal(err)
-	}
-	replaced, err := e.resolve(ctx, "web-0123abcd.lazycloud.localhost:8082")
-	if err != nil {
-		t.Fatal(err)
-	}
-	published := func() execution.EndpointLoad {
-		loads, _ := e.collectLoads(time.Now())
-		for _, l := range loads {
-			if l.Release == replaced.release.id {
-				return l
-			}
-		}
-		return execution.EndpointLoad{}
-	}
-	var serving []*lease
-	for range 2 {
-		l, err := e.acquire(ctx, replaced, time.Now().Add(testkit.WaitLimit))
-		if err != nil {
-			t.Fatal(err)
-		}
-		serving = append(serving, l)
-	}
-	if _, err := pool.Exec(ctx, `update workloads set active_release_id = (select id from releases where version = 2)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.reloadRoutes(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := published(); got.InFlight != 2 {
-		t.Fatalf("a replaced release serving two requests publishes %+v; want them in flight until the new release is ready", got)
-	}
-	for _, l := range serving {
-		l.end()
-	}
-	if got := published(); got.InFlight != 0 || got.WindowPeak != 0 {
-		t.Fatalf("after its requests ended the replaced release publishes %+v; want no demand, or its containers stay up for keep_warm", got)
+// containerReads counts the statements a pool finished that name container.
+type containerReads struct {
+	container uuid.UUID
+	finished  atomic.Int64
+}
+
+type namesContainer struct{}
+
+func (c *containerReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, namesContainer{}, slices.Contains(data.Args, any(c.container)))
+}
+
+func (c *containerReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if names, _ := ctx.Value(namesContainer{}).(bool); names {
+		c.finished.Add(1)
 	}
 }
 
 func TestARequestToAStartingPodContainerIsHeldUntilItIsReady(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	e := newTestEdge(t, pool)
 	host := dbtest.NewHost(t, pool, 4000, 1<<32)
 	pod, _ := podFixture(t, pool, host, "starting", 1)
 	var container uuid.UUID
@@ -870,6 +837,8 @@ select a.workspace_id, w.active_release_id, w.id, 'starting', $2, 1, 1000, 1 << 
 from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`, pod, host).Scan(&container); err != nil {
 		t.Fatal(err)
 	}
+	reads := containerReads{container: container}
+	e := newTestEdge(t, dbtest.Traced(t, pool, &reads))
 	connectHost(t, e, host)
 
 	answer := make(chan int, 1)
@@ -878,15 +847,15 @@ from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`, p
 		e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, e.ContainerPortURL(container, podFixturePort), nil))
 		answer <- w.Code
 	}()
-	testkit.Eventually(t, "the request waits for the container", func() bool {
+	// The edge reads the container once to find its pod and again to find
+	// its state, so after two reads it has seen the container starting.
+	testkit.Eventually(t, "the edge has read the starting container and not answered", func() bool {
 		select {
 		case code := <-answer:
 			t.Fatalf("a request to a container that is still starting answered %d at once; want it held until the container is ready", code)
 		default:
 		}
-		e.podWaits.mu.Lock()
-		defer e.podWaits.mu.Unlock()
-		return e.podWaits.waiting[pod] != nil
+		return reads.finished.Load() >= 2
 	})
 	if _, err := pool.Exec(t.Context(), `update containers set state = 'ready', ready_at = now() where id = $1`, container); err != nil {
 		t.Fatal(err)
@@ -902,11 +871,12 @@ from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`, p
 }
 
 // upgradingStream is one host stream whose container accepts an upgrade,
-// sends frames of size bytes and closes.
+// then sends a frame of each size it is given and closes on a size of zero.
 type upgradingStream struct {
 	grpc.ServerStream
-	ctx                    context.Context
-	frames, size, answered int
+	ctx      context.Context
+	frames   <-chan int
+	upgraded bool
 }
 
 func (s *upgradingStream) Context() context.Context { return s.ctx }
@@ -914,44 +884,41 @@ func (s *upgradingStream) Context() context.Context { return s.ctx }
 func (s *upgradingStream) Send(*hostproto.ForwardDown) error { return nil }
 
 func (s *upgradingStream) Recv() (*hostproto.ForwardUp, error) {
-	s.answered++
-	switch {
-	case s.answered == 1:
+	if !s.upgraded {
+		s.upgraded = true
 		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{
 			Status: http.StatusSwitchingProtocols, Headers: []*hostproto.Header{{Name: "Connection", Value: "Upgrade"}, {Name: "Upgrade", Value: "websocket"}},
 		}}}, nil
-	case s.answered <= 1+s.frames:
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: make([]byte, s.size)}}, nil
-	case s.answered == 2+s.frames:
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil
 	}
-	return nil, io.EOF
+	select {
+	case size := <-s.frames:
+		if size == 0 {
+			return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil
+		}
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: make([]byte, size)}}, nil
+	case <-s.ctx.Done():
+		return nil, s.ctx.Err()
+	}
 }
 
-func TestAnUpgradedConnectionsBytesAreRecordedAndBilledAsItsResponse(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := newTestEdge(t, pool)
+// upgradedConnection serves a workload on host that upgrades its
+// connections, opens one through e, and returns a func that has the
+// workload send size bytes and reads them; a size of zero closes.
+func upgradedConnection(t *testing.T, pool *pgxpool.Pool, e *Edge) (receive func(size int)) {
+	t.Helper()
 	host := dbtest.NewHost(t, pool, 4000, 1<<32)
 	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
-	const frames, frame = 80, 65536
+	frames := make(chan int)
 	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
-		return &upgradingStream{ctx: t.Context(), frames: frames, size: frame}
+		return &upgradingStream{ctx: t.Context(), frames: frames}
 	})
-	written := make(chan struct{})
-	go func() {
-		defer close(written)
-		e.writeRequests(t.Context())
-	}()
-	t.Cleanup(func() { <-written })
 	server := httptest.NewServer(e)
 	t.Cleanup(server.Close)
-
 	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = conn.Close() }()
+	t.Cleanup(func() { _ = conn.Close() })
 	if _, err := io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: web-0123abcd.lazycloud.localhost:8082\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -961,27 +928,93 @@ func TestAnUpgradedConnectionsBytesAreRecordedAndBilledAsItsResponse(t *testing.
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	received, err := io.Copy(io.Discard, reader)
-	if resp.StatusCode != http.StatusSwitchingProtocols || err != nil || received != frames*frame {
-		t.Fatalf("the upgrade answered %d and carried %d bytes (%v); want 101 and %d", resp.StatusCode, received, err, frames*frame)
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("the upgrade answered %d; want 101", resp.StatusCode)
 	}
-
-	type recorded struct {
-		Requests      int
-		Status        int
-		ResponseBytes int64
-		Egress        int64
-	}
-	got := testkit.Await(t, "the connection's request is recorded", func() (recorded, bool) {
-		var r recorded
-		if err := pool.QueryRow(t.Context(), `
-select count(*), coalesce(max(status), 0), coalesce(max(response_bytes), 0), (select coalesce(sum(bytes), 0) from egress_quarters)
-from http_requests`).Scan(&r.Requests, &r.Status, &r.ResponseBytes, &r.Egress); err != nil {
-			t.Fatal(err)
+	return func(size int) {
+		t.Helper()
+		frames <- size
+		if _, err := io.CopyN(io.Discard, reader, int64(size)); err != nil {
+			t.Fatalf("read %d bytes of the upgraded connection: %v", size, err)
 		}
-		return r, r.Requests == 1
+	}
+}
+
+type bookedConnection struct {
+	Records       int
+	Status        int
+	ResponseBytes int64
+	Egress        int64
+}
+
+func booked(t *testing.T, pool *pgxpool.Pool) bookedConnection {
+	t.Helper()
+	var b bookedConnection
+	if err := pool.QueryRow(t.Context(), `
+select count(*), coalesce(max(status), 0), coalesce(max(response_bytes), 0), (select coalesce(sum(bytes), 0) from egress_quarters)
+from http_requests`).Scan(&b.Records, &b.Status, &b.ResponseBytes, &b.Egress); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A connection's bytes are billed while it is open, into the quarter they
+// are sent in: a long WebSocket outlives the quarters metering has already
+// priced. Its record shows the total once it closes and bills nothing more.
+func TestAnUpgradedConnectionsBytesAreBilledWhileItIsOpen(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := newTestEdge(t, pool)
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		e.writeRequests(t.Context())
+	}()
+	t.Cleanup(func() { <-written })
+	receive := upgradedConnection(t, pool, e)
+
+	const frame = 1 << 20
+	receive(frame)
+	open := testkit.Await(t, "the open connection's bytes are billed", func() (bookedConnection, bool) {
+		b := booked(t, pool)
+		return b, b.Egress >= frame
 	})
-	if got.Status != http.StatusSwitchingProtocols || got.ResponseBytes != frames*frame || got.Egress != frames*frame {
-		t.Fatalf("the upgraded connection is recorded as %+v; want status 101 and %d bytes, recorded and billed as egress", got, frames*frame)
+	if open.Egress != frame || open.Records != 0 {
+		t.Fatalf("with the connection open after %d bytes, billed %+v; want those bytes and no record yet", frame, open)
+	}
+	receive(frame)
+	receive(0)
+	closed := testkit.Await(t, "the closed connection is recorded", func() (bookedConnection, bool) {
+		b := booked(t, pool)
+		return b, b.Records == 1
+	})
+	if want := (bookedConnection{Records: 1, Status: http.StatusSwitchingProtocols, ResponseBytes: 2 * frame, Egress: 2 * frame}); closed != want {
+		t.Fatalf("the closed connection is booked as %+v; want %+v", closed, want)
+	}
+}
+
+// A connection still open when the server stops never writes its record, so
+// the last flush bills what it sent.
+func TestAnOpenConnectionsBytesAreBilledWhenTheServerStops(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := newTestEdgeConfig(t, pool, Config{RequestFlush: time.Hour, MissReloadInterval: MissReloadInterval})
+	running, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		e.writeRequests(running)
+	}()
+	t.Cleanup(stop)
+	receive := upgradedConnection(t, pool, e)
+
+	const frame = 1 << 20
+	receive(frame)
+	// The edge has counted a frame once the client reads the next one.
+	receive(1)
+	stop()
+	<-stopped
+	if got := booked(t, pool); got.Egress < frame || got.Records != 0 {
+		t.Fatalf("the server stopped with a connection open after %d bytes and billed %+v; want those bytes and no record", frame, got)
 	}
 }

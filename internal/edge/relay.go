@@ -45,9 +45,6 @@ type relaying struct {
 	peers   map[string]*grpc.ClientConn
 	links   map[uuid.UUID]peerLink
 	tokens  map[uuid.UUID]peerToken
-	// lead is the lead edge as last read from PostgreSQL; nil before the
-	// first read.
-	lead *edgePeer
 }
 
 type peerToken struct {
@@ -96,11 +93,6 @@ func (e *Edge) register(ctx context.Context) {
 		}
 		if err := e.queries.ForgetExpiredEdges(ctx); err != nil && ctx.Err() == nil {
 			e.logger.WarnContext(ctx, "forget expired edges", "error", err)
-		}
-		// After the expired edges are gone, so an expired lead is replaced
-		// in this pass.
-		if _, err := e.readLead(ctx); err != nil && ctx.Err() == nil {
-			e.logger.WarnContext(ctx, "read the lead edge", "error", err)
 		}
 	}
 	ticker := time.NewTicker(edgeRenew)
@@ -202,7 +194,8 @@ func (e *Edge) relayTo(ctx context.Context, address string, host uuid.UUID) (*pa
 		return nil, err
 	}
 	streamCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	streamCtx = metadata.AppendToOutgoingContext(e.asEdge(streamCtx), hostMetadata, host.String())
+	streamCtx = metadata.AppendToOutgoingContext(streamCtx,
+		"authorization", "Bearer "+e.id.String()+":"+e.relay.token, hostMetadata, host.String())
 	stream, err := hostproto.NewEdgeRelayClient(conn).Forward(streamCtx)
 	if err != nil {
 		cancel()
@@ -228,10 +221,6 @@ func (e *Edge) relayTo(ctx context.Context, address string, host uuid.UUID) (*pa
 		}()
 	}
 	return p, nil
-}
-
-func (e *Edge) asEdge(ctx context.Context) context.Context {
-	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+e.id.String()+":"+e.relay.token)
 }
 
 // gRPC forbids Send concurrent with CloseSend, so relayedStream serializes
@@ -267,21 +256,21 @@ type RelayServer struct {
 // RelayServer returns the EdgeRelay service, for the relay listener.
 func (e *Edge) RelayServer() *RelayServer { return &RelayServer{edge: e} }
 
-func (s *RelayServer) authenticate(ctx context.Context) error {
+func (s *RelayServer) authenticate(ctx context.Context) (uuid.UUID, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	unauthenticated := status.Error(codes.Unauthenticated, "an edge token is required")
 	values := md.Get("authorization")
 	if len(values) != 1 {
-		return unauthenticated
+		return uuid.Nil, unauthenticated
 	}
 	credential, ok := strings.CutPrefix(values[0], "Bearer ")
 	if !ok {
-		return unauthenticated
+		return uuid.Nil, unauthenticated
 	}
 	rawID, token, ok := strings.Cut(credential, ":")
 	caller, err := uuid.Parse(rawID)
 	if !ok || err != nil {
-		return unauthenticated
+		return uuid.Nil, unauthenticated
 	}
 	r := s.edge.relay
 	r.mu.Lock()
@@ -290,10 +279,10 @@ func (s *RelayServer) authenticate(ctx context.Context) error {
 	if !known || time.Now().After(cached.expires) {
 		row, err := s.edge.queries.EdgeToken(ctx, caller)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return unauthenticated
+			return uuid.Nil, unauthenticated
 		}
 		if err != nil {
-			return status.Error(codes.Internal, "read the edge's registration")
+			return uuid.Nil, status.Error(codes.Unavailable, "read the edge's registration")
 		}
 		cached = peerToken{digest: row.TokenSha256, expires: row.ExpiresAt}
 		r.mu.Lock()
@@ -302,13 +291,8 @@ func (s *RelayServer) authenticate(ctx context.Context) error {
 	}
 	sum := sha256.Sum256([]byte(token))
 	if subtle.ConstantTimeCompare(sum[:], cached.digest) != 1 {
-		return unauthenticated
+		return uuid.Nil, unauthenticated
 	}
-	return nil
-}
-
-func relayedHost(ctx context.Context) (uuid.UUID, error) {
-	md, _ := metadata.FromIncomingContext(ctx)
 	hosts := md.Get(hostMetadata)
 	if len(hosts) != 1 {
 		return uuid.Nil, status.Error(codes.InvalidArgument, "the relay names no host")
@@ -324,10 +308,7 @@ func relayedHost(ctx context.Context) (uuid.UUID, error) {
 // streams of the host, until either side ends.
 func (s *RelayServer) Forward(stream hostproto.EdgeRelay_ForwardServer) error {
 	ctx := stream.Context()
-	if err := s.authenticate(ctx); err != nil {
-		return err
-	}
-	host, err := relayedHost(ctx)
+	host, err := s.authenticate(ctx)
 	if err != nil {
 		return err
 	}

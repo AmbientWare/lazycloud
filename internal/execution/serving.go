@@ -68,6 +68,21 @@ func (e *Execution) PublishEndpointLoads(ctx context.Context, edge uuid.UUID, lo
 	return nil
 }
 
+// WaitingAtOtherEdges returns, by release, the requests every edge but edge
+// published as waiting. max_pending_tasks bounds them together with edge's
+// own.
+func (e *Execution) WaitingAtOtherEdges(ctx context.Context, edge uuid.UUID) (map[uuid.UUID]int, error) {
+	rows, err := e.queries.WaitingAtOtherEdges(ctx, edge)
+	if err != nil {
+		return nil, fmt.Errorf("read the other edges' waiting requests: %w", err)
+	}
+	waiting := make(map[uuid.UUID]int, len(rows))
+	for _, row := range rows {
+		waiting[row.ReleaseID] = int(row.Waiting)
+	}
+	return waiting, nil
+}
+
 // ReadyContainer is a ready serve container of an HTTP workload or pod.
 type ReadyContainer struct {
 	Release   uuid.UUID
@@ -107,7 +122,8 @@ func (e *Execution) ReadyContainers(ctx context.Context, workload uuid.UUID) ([]
 //     keep-warm window peak come from the edges' unexpired leases.
 //   - A replaced release keeps its containers until the active release has a
 //     ready one, so a deploy never drops traffic, then follows its own pinned
-//     demand.
+//     demand. Its keep-warm window does not count: only the active release
+//     keeps containers warm.
 //   - A release whose handler failed to load or that reached the start
 //     failure limit gets none until it is replaced or RetryStarts retries it.
 func (e *Execution) PlanServing(ctx context.Context, logger *slog.Logger) (PlanResult, error) {
@@ -151,11 +167,11 @@ func servingDesired(row ServingReleasesRow, active int) int {
 	case row.Stopping || row.Failed:
 		return 0
 	}
-	demand := max(int(row.Demand), int(row.Peak))
-	desired := desiredContainers(demand, int(row.TasksPerContainer), 0, int(row.MaxContainers))
 	if row.Active {
+		demand := max(int(row.Demand), int(row.Peak))
 		return desiredContainers(demand, int(row.TasksPerContainer), int(row.MinContainers), int(row.MaxContainers))
 	}
+	desired := desiredContainers(int(row.Demand), int(row.TasksPerContainer), 0, int(row.MaxContainers))
 	if replacementReady := row.ActiveReady; replacementReady {
 		return desired
 	}
