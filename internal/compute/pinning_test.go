@@ -68,7 +68,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	}
 }
 
-func TestADockerWorkloadPinnedToAMachineThatCannotRunOneIsRefused(t *testing.T) {
+func TestADockerWorkloadIsRefusedOnlyOnAMachineThatSaidItCannotRunOne(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	o := newOwners(t, machineConfig())
@@ -80,7 +80,10 @@ func TestADockerWorkloadPinnedToAMachineThatCannotRunOneIsRefused(t *testing.T) 
 	runRelease := dbtest.One[uuid.UUID](t, o.pool, `
 insert into releases (workload_id, version, spec, spec_digest, source_sha256)
 select workload_id, null, spec, sha256('run'), sha256('src') from releases where id = $1 returning id`, deployed)
-	host, _ := joinMachine(t, o, alice, dev)
+	cmd, err := o.compute.CreateMachineJoin(ctx, compute.MachineJoin{Account: alice, Name: "gpu-1", Workspaces: []uuid.UUID{dev}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	docker := apitypes.WorkloadSpec{DockerEnabled: new(true), Placement: &apitypes.Placement{Machine: new("gpu-1")}}
 	plain := apitypes.WorkloadSpec{Placement: docker.Placement}
 	deploys := func(spec apitypes.WorkloadSpec) error {
@@ -94,29 +97,48 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		return err
 	}
 
+	if err := deploys(docker); err != nil {
+		t.Fatalf("docker_enabled deploy pinned to a machine that has not connected: %v, want it accepted to wait", err)
+	}
+	if err := runs(); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("docker_enabled run pinned to a machine that has not connected: %v, want Conflict as for an offline machine", err)
+	}
+
+	host, _, err := o.compute.Enroll(ctx, joinToken(t, cmd), compute.HostReport{Hostname: "gpu-1", Capacity: machineCapacity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	says := func(abilities *compute.Abilities) {
+		t.Helper()
+		if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity, Abilities: abilities}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	says(&compute.Abilities{Docker: false})
 	if err := deploys(docker); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("docker_enabled deploy pinned to a machine that reported no Docker support: %v, want Invalid", err)
+		t.Fatalf("docker_enabled deploy pinned to a machine that said it cannot run one: %v, want Invalid", err)
 	}
 	if err := runs(); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("docker_enabled run pinned to a machine that reported no Docker support: %v, want Invalid", err)
+		t.Fatalf("docker_enabled run pinned to a machine that said it cannot run one: %v, want Invalid", err)
 	}
 	if n := dbtest.One[int](t, o.pool, "select count(*) from tasks"); n != 0 {
-		t.Fatalf("the refused run left %d tasks to start on the machine", n)
+		t.Fatalf("the refused runs left %d tasks to start on the machine", n)
 	}
 	if err := deploys(plain); err != nil {
 		t.Fatalf("deploy without docker_enabled pinned to the machine: %v", err)
 	}
 
-	if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{
-		BootID: "boot", Capacity: machineCapacity, AgentFeatures: []compute.AgentFeature{compute.AgentDocker},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := deploys(docker); err != nil {
-		t.Fatalf("docker_enabled deploy pinned to a machine that runs Docker workloads: %v", err)
-	}
-	if err := runs(); err != nil {
-		t.Fatalf("docker_enabled run pinned to a machine that runs Docker workloads: %v", err)
+	for name, abilities := range map[string]*compute.Abilities{
+		"said it runs Docker workloads":   {Docker: true},
+		"runs an agent that does not say": nil,
+	} {
+		says(abilities)
+		if err := deploys(docker); err != nil {
+			t.Fatalf("docker_enabled deploy pinned to a machine that %s: %v", name, err)
+		}
+		if err := runs(); err != nil {
+			t.Fatalf("docker_enabled run pinned to a machine that %s: %v", name, err)
+		}
 	}
 }
 

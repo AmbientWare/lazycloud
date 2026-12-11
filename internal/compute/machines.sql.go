@@ -325,7 +325,7 @@ func (q *Queries) PinnedDeployments(ctx context.Context, arg PinnedDeploymentsPa
 }
 
 const pinnedMachine = `-- name: PinnedMachine :one
-select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at, h.agent_features
+select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at, h.runs_docker
 from hosts h
 join host_workspaces hw on hw.host_id = h.id and hw.workspace_id = $1
 where h.kind = 'machine' and h.name = $2 and h.phase <> 'deleted'
@@ -343,7 +343,7 @@ type PinnedMachineRow struct {
 	State         string
 	CapacityState string
 	LastSeenAt    *time.Time
-	AgentFeatures []string
+	RunsDocker    *bool
 }
 
 func (q *Queries) PinnedMachine(ctx context.Context, arg PinnedMachineParams) (PinnedMachineRow, error) {
@@ -355,7 +355,7 @@ func (q *Queries) PinnedMachine(ctx context.Context, arg PinnedMachineParams) (P
 		&i.State,
 		&i.CapacityState,
 		&i.LastSeenAt,
-		&i.AgentFeatures,
+		&i.RunsDocker,
 	)
 	return i, err
 }

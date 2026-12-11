@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,7 +15,8 @@ import (
 )
 
 // CheckMachineServes refuses a spec pinned to a machine that does not exist,
-// does not serve the workspace, or reported that it cannot run the spec. A
+// does not serve the workspace, or said it cannot run the spec. A machine
+// that has not said, as one that has yet to connect, is not refused. A
 // deployment pinned to a machine that exists waits for it while it is
 // offline.
 func CheckMachineServes(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec) error {
@@ -65,7 +65,7 @@ func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes
 	if err != nil {
 		return "", row, fmt.Errorf("read pinned machine: %w", err)
 	}
-	if pick.Value(spec.DockerEnabled) && !slices.Contains(row.AgentFeatures, string(AgentDocker)) {
+	if saidNo := row.RunsDocker != nil && !*row.RunsDocker; saidNo && pick.Value(spec.DockerEnabled) {
 		return "", row, apitypes.Invalid(
 			"machine %q cannot run docker_enabled workloads; remove docker_enabled or the machine pin", machine)
 	}

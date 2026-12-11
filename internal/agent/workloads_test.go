@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -419,7 +418,7 @@ func TestAHostThatReportsNoCheckpointingFailsASnapshotAndKeepsThePodServing(t *t
 	e := newEnv(t)
 	e.startAgent()
 	session := e.session()
-	if slices.Contains(session.hello.GetFeatures(), hostproto.AgentFeature_AGENT_FEATURE_CHECKPOINT) {
+	if session.hello.GetAbilities().GetCheckpoint() {
 		t.Skip("this host checkpoints")
 	}
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "sleep 1; exec python3 -m http.server 8000"}})

@@ -199,21 +199,15 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 		PlatformImages:        a.platform.named,
 		RunningPlatformImages: running,
 		Features:              a.features(),
+		Abilities:             &hostproto.HostAbilities{Docker: a.dockerRefusal == "", Checkpoint: a.checkpoints},
 	}}}, exited
 }
 
 func (a *Agent) features() []hostproto.AgentFeature {
-	var features []hostproto.AgentFeature
-	if a.cfg.DatabaseHost {
-		features = append(features, hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY)
+	if !a.cfg.DatabaseHost {
+		return nil
 	}
-	if a.dockerRefusal == "" {
-		features = append(features, hostproto.AgentFeature_AGENT_FEATURE_DOCKER)
-	}
-	if a.checkpoints {
-		features = append(features, hostproto.AgentFeature_AGENT_FEATURE_CHECKPOINT)
-	}
-	return features
+	return []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY}
 }
 
 func (a *Agent) report(m *hostproto.HostMessage) {

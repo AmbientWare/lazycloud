@@ -223,19 +223,18 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 
 const lockSnapshotSource = `-- name: LockSnapshotSource :one
 select c.id, c.host_id, c.release_id::uuid as release_id, c.state, c.purpose, w.kind, r.spec,
-       coalesce($1::text = any(h.agent_features), false)::bool as host_checkpoints
+       h.checkpoints as host_checkpoints
 from containers c
 join releases r on r.id = c.release_id
 join workloads w on w.id = r.workload_id
 left join hosts h on h.id = c.host_id
-where c.id = $2 and c.workspace_id = $3
+where c.id = $1 and c.workspace_id = $2
 for share of c
 `
 
 type LockSnapshotSourceParams struct {
-	CheckpointFeature string
-	ID                uuid.UUID
-	WorkspaceID       uuid.UUID
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
 }
 
 type LockSnapshotSourceRow struct {
@@ -246,11 +245,11 @@ type LockSnapshotSourceRow struct {
 	Purpose         string
 	Kind            string
 	Spec            apitypes.WorkloadSpec
-	HostCheckpoints bool
+	HostCheckpoints *bool
 }
 
 func (q *Queries) LockSnapshotSource(ctx context.Context, arg LockSnapshotSourceParams) (LockSnapshotSourceRow, error) {
-	row := q.db.QueryRow(ctx, lockSnapshotSource, arg.CheckpointFeature, arg.ID, arg.WorkspaceID)
+	row := q.db.QueryRow(ctx, lockSnapshotSource, arg.ID, arg.WorkspaceID)
 	var i LockSnapshotSourceRow
 	err := row.Scan(
 		&i.ID,
@@ -457,40 +456,52 @@ func (q *Queries) SnapshotView(ctx context.Context, id uuid.UUID) (SnapshotViewR
 }
 
 const takeAutomaticSnapshots = `-- name: TakeAutomaticSnapshots :many
-insert into memory_snapshots (workspace_id, release_id, container_id, automatic, state, traceparent)
-select distinct on (c.release_id) c.workspace_id, c.release_id, c.id, true, 'pending', $1::text
+insert into memory_snapshots (workspace_id, release_id, container_id, automatic, state, failure, finished_at, traceparent)
+select distinct on (c.release_id) c.workspace_id, c.release_id, c.id, true,
+       case when h.checkpoints is false then 'failed' else 'pending' end,
+       case when h.checkpoints is false then $1::text end,
+       case when h.checkpoints is false then now() end,
+       $2::text
 from containers c
 join releases r on r.id = c.release_id
-join hosts h on h.id = c.host_id and $2::text = any(h.agent_features)
+join hosts h on h.id = c.host_id
 where c.state = 'ready' and c.purpose = 'serve' and r.spec ? 'checkpoint'
   and not coalesce((r.spec ->> 'docker_enabled')::boolean, false)
   and not exists (
-      select 1 from memory_snapshots s where s.release_id = c.release_id and s.automatic and s.state <> 'failed'
+      select 1 from memory_snapshots s
+      where s.release_id = c.release_id and s.automatic
+        and (s.state <> 'failed' or (h.checkpoints is false and s.container_id = c.id))
   )
-order by c.release_id, c.ready_at, c.id
+order by c.release_id, (h.checkpoints is false), c.ready_at, c.id
 limit 100
 on conflict (release_id) where automatic and state <> 'failed' do nothing
-returning (select h.host_id from containers h where h.id = container_id) as host_id
+returning container_id::uuid as container_id, state, (select h.host_id from containers h where h.id = container_id)::uuid as host_id
 `
 
 type TakeAutomaticSnapshotsParams struct {
-	Traceparent       *string
-	CheckpointFeature string
+	HostCannot  string
+	Traceparent *string
 }
 
-func (q *Queries) TakeAutomaticSnapshots(ctx context.Context, arg TakeAutomaticSnapshotsParams) ([]*uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, takeAutomaticSnapshots, arg.Traceparent, arg.CheckpointFeature)
+type TakeAutomaticSnapshotsRow struct {
+	ContainerID uuid.UUID
+	State       string
+	HostID      uuid.UUID
+}
+
+func (q *Queries) TakeAutomaticSnapshots(ctx context.Context, arg TakeAutomaticSnapshotsParams) ([]TakeAutomaticSnapshotsRow, error) {
+	rows, err := q.db.Query(ctx, takeAutomaticSnapshots, arg.HostCannot, arg.Traceparent)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*uuid.UUID
+	var items []TakeAutomaticSnapshotsRow
 	for rows.Next() {
-		var host_id *uuid.UUID
-		if err := rows.Scan(&host_id); err != nil {
+		var i TakeAutomaticSnapshotsRow
+		if err := rows.Scan(&i.ContainerID, &i.State, &i.HostID); err != nil {
 			return nil, err
 		}
-		items = append(items, host_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
