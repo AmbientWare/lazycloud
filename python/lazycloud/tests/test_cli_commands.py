@@ -8,13 +8,15 @@ import pytest
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.self_update import installed_version
 
-from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, json_reply
-from tests.cli import invoke_cli
+from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, error_reply, json_reply
+from tests.cli import invoke_cli, invoke_json
 from tests.records import (
+    IMAGE_ID,
     NOW,
     RELEASE_ID,
     app_record,
     container_record,
+    image_record,
     log_record,
     machine_record,
     ndjson,
@@ -552,3 +554,44 @@ def test_container_attach_follows_the_container_and_exits_with_its_outcome(
 
     assert result.exit_code == code, result.output
     assert "serving" in result.output
+
+
+def test_image_list_follows_pages_and_shows_each_image_whole(fake_api: FakeApi) -> None:
+    published = "img_" + "f" * 24
+    filesystem = image_record(ready=True, image_id=published, kind="filesystem")
+
+    def page(request: ApiRequest) -> Reply:
+        if request.query.get("cursor") == ["next"]:
+            return json_reply({"images": [filesystem]})
+        return json_reply({"images": [image_record(ready=False)], "next_cursor": "next"})
+
+    fake_api.route("GET", f"{TEAM}/images")(page)
+
+    rows = [row.split() for row in invoke_cli("image", "list").stdout.splitlines()]
+
+    assert [row for row in rows if IMAGE_ID in row and "built" in row and "not" in row]
+    assert [row for row in rows if published in row and "filesystem" in row]
+
+
+def test_image_delete_asks_first_and_deletes_once_confirmed(fake_api: FakeApi) -> None:
+    fake_api.route("DELETE", f"{TEAM}/images/{IMAGE_ID}")(lambda request: (204, {}, b""))
+
+    unconfirmed = invoke_cli("image", "delete", IMAGE_ID)
+
+    assert isinstance(unconfirmed.exception, ClientError)
+    assert unconfirmed.exception.details.type == "confirmation_required"
+    assert fake_api.calls("DELETE", f"{TEAM}/images/{IMAGE_ID}") == []
+    assert invoke_json("image", "delete", IMAGE_ID, "-y") == {"id": IMAGE_ID, "deleted": True}
+    assert len(fake_api.calls("DELETE", f"{TEAM}/images/{IMAGE_ID}")) == 1
+
+
+def test_image_delete_reports_what_still_uses_the_image(fake_api: FakeApi) -> None:
+    in_use = f"image {IMAGE_ID} is used by function resize in app thumbs"
+    fake_api.route("DELETE", f"{TEAM}/images/{IMAGE_ID}")(
+        lambda request: error_reply("conflict", in_use, 409)
+    )
+
+    refused = invoke_cli("image", "delete", IMAGE_ID, "-y")
+
+    assert refused.exit_code != 0
+    assert in_use in str(refused.exception)

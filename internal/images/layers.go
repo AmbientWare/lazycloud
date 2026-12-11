@@ -408,6 +408,9 @@ func (i *Images) SweepLayers(ctx context.Context, logger *slog.Logger) error {
 			logger.WarnContext(ctx, "retiring an unreferenced layer failed", "layer", id.String(), "error", err)
 		}
 	}
+	if err := i.deleteReferences(ctx, logger); err != nil {
+		return err
+	}
 	rows, err := i.queries.ExpiredUploads(ctx, layerSweepBatch)
 	if err != nil {
 		return fmt.Errorf("read expired layer uploads: %w", err)

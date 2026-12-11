@@ -1443,13 +1443,25 @@ class ImageStep(APIModel):
     groups: Annotated[list[Group] | None, Field(max_length=64)] = None
 
 
+class ImageKind(StrEnum):
+    built = "built"
+    filesystem = "filesystem"
+    mirror = "mirror"
+
+
 class Image(APIModel):
     id: Annotated[str, Field(pattern="^img_[0-9a-f]{24}$")]
+    kind: ImageKind
     python_version: str
     architecture: ImageArchitecture
     ready: Annotated[bool, Field(description="The image is published and can be deployed.")]
     created_at: AwareDatetime
     ready_at: AwareDatetime | None = None
+
+
+class ImagePage(APIModel):
+    images: list[Image]
+    next_cursor: str | None = None
 
 
 class ImageBuildStatus(StrEnum):

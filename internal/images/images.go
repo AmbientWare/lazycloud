@@ -169,8 +169,22 @@ func NewImages(pool *pgxpool.Pool, exec *execution.Execution, vault *secrets.Sec
 	}, nil
 }
 
+// Kind is how a workspace came to hold an image.
+type Kind string
+
+const (
+	// KindBuilt is an image the workspace resolved from a definition.
+	KindBuilt Kind = "built"
+	// KindFilesystem is a container's filesystem the workspace published.
+	KindFilesystem Kind = "filesystem"
+	// KindMirror is a copy the platform made in the workspace to convert
+	// another image. Lists leave it out.
+	KindMirror Kind = "mirror"
+)
+
 type Image struct {
 	ID            string
+	Kind          Kind
 	PythonVersion string
 	Architecture  string
 	// Reference is the pullable reference by digest once published, as the
@@ -220,6 +234,7 @@ type Resolution struct {
 }
 
 type prepared struct {
+	kind           Kind
 	spec           spec
 	dockerfile     string
 	digest         []byte
@@ -255,7 +270,7 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 	if err != nil {
 		return prepared{}, err
 	}
-	out := prepared{auth: map[string]Auth{}, secretVersions: map[string]string{}}
+	out := prepared{kind: KindBuilt, auth: map[string]Auth{}, secretVersions: map[string]string{}}
 	if baseAuth != nil {
 		out.auth[baseHost] = *baseAuth
 	}
@@ -505,7 +520,7 @@ func (i *Images) upsert(ctx context.Context, q *Queries, workspace identity.Work
 	if err != nil {
 		return Image{}, fmt.Errorf("upsert image: %w", err)
 	}
-	if err := q.GrantImage(ctx, GrantImageParams{WorkspaceID: uuid.UUID(workspace), ImageDigest: p.digest}); err != nil {
+	if err := q.GrantImage(ctx, GrantImageParams{WorkspaceID: uuid.UUID(workspace), ImageDigest: p.digest, Kind: string(p.kind)}); err != nil {
 		return Image{}, fmt.Errorf("grant image: %w", err)
 	}
 	return i.workspaceImage(ctx, q, workspace, id)
@@ -519,8 +534,12 @@ func (i *Images) workspaceImage(ctx context.Context, q *Queries, workspace ident
 	if err != nil {
 		return Image{}, fmt.Errorf("read image: %w", err)
 	}
+	return viewOf(row), nil
+}
+
+func viewOf(row WorkspaceImageRow) Image {
 	image := Image{
-		ID: row.ID, PythonVersion: row.PythonVersion, Architecture: row.Architecture, digest: row.Digest,
+		ID: row.ID, Kind: Kind(row.Kind), PythonVersion: row.PythonVersion, Architecture: row.Architecture, digest: row.Digest,
 		Reference: row.Reference, globalReference: row.GlobalReference, CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt,
 	}
 	if !row.Converted {
@@ -529,7 +548,7 @@ func (i *Images) workspaceImage(ctx context.Context, q *Queries, workspace ident
 	if !row.GlobalConverted {
 		image.globalReference = nil
 	}
-	return image, nil
+	return image
 }
 
 // Get returns an image the workspace resolved, as that workspace sees it.

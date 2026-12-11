@@ -7,6 +7,7 @@ import { NewButton } from "@/components/shared/NewButton";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { CollectionAccordion } from "./-components/CollectionAccordion";
 import { DisksTab } from "./-components/DisksTab";
+import { ImagesTab } from "./-components/ImagesTab";
 import { VolumesTab } from "./-components/VolumesTab";
 import { Artifacts } from "@/components/shared/Artifacts";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
@@ -16,12 +17,14 @@ import { pickOption } from "@/lib/utils";
 const STORAGE_TABS = [
   { key: "volumes", title: "Volumes" },
   { key: "disks", title: "Disks" },
+  { key: "images", title: "Images" },
   { key: "artifacts", title: "Artifacts" },
   { key: "queues", title: "Queues" },
   { key: "maps", title: "Maps" },
 ] as const;
 export type StorageTab = (typeof STORAGE_TABS)[number]["key"];
 const COLLECTION_KINDS = ["queues", "maps"] as const;
+const CREATED_HERE = ["volumes", ...COLLECTION_KINDS] as const;
 
 type StorageSearch = {
   view: StorageTab | "databases" | "secrets";
@@ -52,8 +55,8 @@ function StoragePage() {
   const { workspace } = useWorkspace();
   const view = Route.useSearch({ select: (search) => search.view as StorageTab });
   const navigate = Route.useNavigate();
-  const [creating, setCreating] = useState<Exclude<StorageTab, "artifacts" | "disks"> | null>(null);
-  const createView = view === "artifacts" || view === "disks" ? null : view;
+  const [creating, setCreating] = useState<(typeof CREATED_HERE)[number] | null>(null);
+  const createView = CREATED_HERE.find((created) => created === view) ?? null;
   const createLabel =
     createView === "volumes" ? "New volume" : createView === "maps" ? "New map" : "New queue";
 
@@ -101,6 +104,9 @@ function StoragePage() {
           </TabsContent>
           <TabsContent value="disks" className="min-h-0 flex-1 overflow-hidden">
             <DisksTab key={workspace.name} workspace={workspace.name} />
+          </TabsContent>
+          <TabsContent value="images" className="min-h-0 flex-1 overflow-hidden">
+            <ImagesTab key={workspace.name} workspace={workspace.name} />
           </TabsContent>
           {COLLECTION_KINDS.map((kind) => (
             <TabsContent

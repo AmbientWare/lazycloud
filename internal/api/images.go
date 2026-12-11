@@ -48,6 +48,30 @@ func (s *server) GetImage(ctx context.Context, req GetImageRequestObject) (GetIm
 	return GetImage200JSONResponse(imageOut(image)), nil
 }
 
+func (s *server) ListImages(ctx context.Context, req ListImagesRequestObject) (ListImagesResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	listed, next, err := s.owners.Images.List(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
+	if err != nil {
+		return nil, err
+	}
+	page := apitypes.ImagePage{Images: make([]apitypes.Image, len(listed))}
+	for n, image := range listed {
+		page.Images[n] = imageOut(image)
+	}
+	if next != "" {
+		page.NextCursor = &next
+	}
+	return ListImages200JSONResponse(page), nil
+}
+
+func (s *server) DeleteImage(ctx context.Context, req DeleteImageRequestObject) (DeleteImageResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	if err := s.owners.Images.Delete(ctx, ws.ID, req.Image); err != nil {
+		return nil, err
+	}
+	return DeleteImage204Response{}, nil
+}
+
 func (s *server) GetImageBuild(ctx context.Context, req GetImageBuildRequestObject) (GetImageBuildResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
@@ -100,7 +124,7 @@ func (s *server) pinImage(ctx context.Context, workspace identity.WorkspaceID, s
 
 func imageOut(i images.Image) apitypes.Image {
 	return apitypes.Image{
-		Id: i.ID, PythonVersion: i.PythonVersion, Architecture: apitypes.ImageArchitecture(i.Architecture),
+		Id: i.ID, Kind: apitypes.ImageKind(i.Kind), PythonVersion: i.PythonVersion, Architecture: apitypes.ImageArchitecture(i.Architecture),
 		Ready: i.Reference != nil, CreatedAt: i.CreatedAt, ReadyAt: i.ReadyAt,
 	}
 }

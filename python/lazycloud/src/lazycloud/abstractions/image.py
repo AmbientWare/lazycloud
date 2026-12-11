@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import copy
 import fnmatch
 import hashlib
@@ -40,6 +41,7 @@ from lazycloud.agent_harness import AgentHarness, agent_install_commands
 if TYPE_CHECKING:
     from lazycloud.abstractions.image_project import ImageProject
     from lazycloud.clients.api import ApiClient
+    from lazycloud.contracts import api
     from lazycloud.contracts.api import ImageDefinition
     from lazycloud.terminal import Terminal
 
@@ -192,6 +194,34 @@ class Image:
     @classmethod
     def from_id(cls, image_id: str) -> Self:
         return cls(image_id=image_id)
+
+    @staticmethod
+    def list(
+        client: ApiClient | None = None, *, workspace: str | None = None
+    ) -> builtins.list[api.Image]:
+        """The images the workspace built or published, newest first."""
+        from lazycloud.abstractions.image_build import session
+        from lazycloud.clients.api import pages
+
+        selected_client, selected = session(client, workspace)
+        return [
+            image
+            for page in pages(lambda cursor: selected_client.list_images(selected, cursor=cursor))
+            for image in page.images
+        ]
+
+    def delete(self, client: ApiClient | None = None, *, workspace: str | None = None) -> None:
+        """Delete this image from the workspace; refused while something there uses it."""
+        from lazycloud.abstractions.image_build import session
+
+        selected_client, selected = session(client, workspace)
+        image_id = self.explicit_image_id
+        if not image_id:
+            resolved = self.verify(selected_client, workspace=selected)
+            if not resolved.valid:
+                raise ValueError(f"invalid image definition: {resolved.reason}")
+            image_id = resolved.image_id
+        selected_client.delete_image(selected, image_id)
 
     @classmethod
     def from_dockerfile(cls, path: str | Path, context_dir: str | Path | None = None) -> Self:

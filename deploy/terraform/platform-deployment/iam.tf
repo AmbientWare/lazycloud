@@ -177,6 +177,14 @@ data "aws_iam_policy_document" "control_plane" {
     resources = [local.workload_arn, local.core.release_repositories["python"]]
   }
 
+  # The layer sweep deletes what a deleted image stored for its workspace
+  # alone.
+  statement {
+    sid       = "DeleteWorkloadImages"
+    actions   = ["ecr:BatchDeleteImage"]
+    resources = [local.workload_arn]
+  }
+
   # The server copies the images agents run on their own (the builder, the
   # mount image) into platform/ under the workload repositories, which ECR
   # creates on the first push from the workload images template.

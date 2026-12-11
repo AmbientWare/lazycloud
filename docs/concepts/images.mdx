@@ -178,6 +178,11 @@ custom_image = Image.from_dockerfile("./Dockerfile", context_dir=".")
 `Image.from_id(image_id)` reuses an image the workspace already built, or a
 sandbox filesystem snapshot, given the `img_` ID the build or snapshot returned.
 
+`uv run lazycloud image list` shows those IDs, and
+`uv run lazycloud image delete <image-id>` removes an image nothing uses any
+more; `Image.list()` and `Image.from_id(image_id).delete()` do the same from
+Python. A built image comes back when its definition is deployed again.
+
 ### Private registries
 
 `credentials` names environment variables that LazyCloud reads on your machine

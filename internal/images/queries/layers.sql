@@ -118,26 +118,11 @@ on conflict (reference) do update set used_at = excluded.used_at;
 
 -- name: MarkUnreferencedLayers :exec
 -- Starts the grace period of pairs no live reference uses and ends it for
--- pairs one uses again. Live references are those pinned by releases that
--- can still start containers (active releases of workloads and apps not
--- deleted, live previews, releases with containers or tasks under way),
--- the images containers not stopped run, the newest converted managed
--- image of each Python version and architecture, and references published
--- or started within the grace period.
-with live_releases as (
-    select w.active_release_id as id from workloads w
-    join apps a on a.id = w.app_id
-    where w.desired_state <> 'deleted' and a.state <> 'deleted' and w.active_release_id is not null
-    union
-    select release_id from previews where stopped_at is null
-    union
-    select release_id from containers where state <> 'stopped' and release_id is not null
-    union
-    select release_id from tasks where status in ('queued', 'running')
-), live as (
-    select r.spec -> 'image' ->> 'reference' as reference from releases r join live_releases l on l.id = r.id
-    union
-    select image_reference from containers where state <> 'stopped' and image_reference is not null
+-- pairs one uses again. Live references are live_image_references, the
+-- newest converted managed image of each Python version and architecture,
+-- and references published or started within the grace period.
+with live as (
+    select reference from live_image_references
     union
     (select distinct on (m.python_version, p.architecture) p.mirror
      from managed_images m join platform_images p on p.reference = m.source
@@ -195,3 +180,14 @@ select id, upload_id from image_layer_uploads where expires_at < now() order by 
 
 -- name: DeleteUploads :exec
 delete from image_layer_uploads where id = any(@ids::uuid[]) and expires_at < now();
+
+-- name: ReferencesToDelete :many
+-- The references of deleted images that nothing live uses, oldest first. One
+-- a deploy pinned as its image was deleted waits until that release ends.
+select d.reference from image_reference_deletions d
+where not exists (select 1 from live_image_references l where l.reference = d.reference)
+order by d.created_at, d.reference
+limit @batch_size;
+
+-- name: ForgetReferenceDeletions :exec
+delete from image_reference_deletions where reference = any(@refs::text[]);

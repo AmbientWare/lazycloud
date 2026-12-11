@@ -2384,6 +2384,20 @@ paths:
   /v1/workspaces/{workspace}/images:
     parameters:
       - $ref: "#/components/parameters/WorkspacePath"
+    get:
+      tags: [images]
+      operationId: listImages
+      summary: The images the workspace built or published, newest first
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of images
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImagePage" }
+        default: { $ref: "#/components/responses/Error" }
     post:
       tags: [images]
       operationId: buildImage
@@ -2423,6 +2437,20 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Image" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [images]
+      operationId: deleteImage
+      summary: Delete an image from the workspace
+      description: >-
+        Refused with `conflict` while the image is in use: a build the
+        workspace started is running, a deployed workload, a live preview, a
+        container that has not stopped or a queued task uses it, or a memory
+        snapshot of it can still be restored. What the image stored for the
+        workspace alone is removed in the background. Resolving the same
+        definition again holds the image again.
+      responses:
+        "204": { description: Deleted }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{workspace}/images/{image}/prepare:
@@ -7243,11 +7271,20 @@ components:
           maxItems: 64
           items: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$" }
 
+    ImageKind:
+      description: >-
+        built comes from a definition and filesystem from a sandbox's
+        published filesystem. mirror is a copy the platform made to convert
+        another image; lists leave it out.
+      type: string
+      enum: [built, filesystem, mirror]
+
     Image:
       type: object
-      required: [id, python_version, architecture, ready, created_at]
+      required: [id, kind, python_version, architecture, ready, created_at]
       properties:
         id: { $ref: "#/components/schemas/ImageId" }
+        kind: { $ref: "#/components/schemas/ImageKind" }
         python_version: { type: string }
         architecture: { $ref: "#/components/schemas/ImageArchitecture" }
         ready:
@@ -7255,6 +7292,15 @@ components:
           type: boolean
         created_at: { type: string, format: date-time }
         ready_at: { type: string, format: date-time }
+
+    ImagePage:
+      type: object
+      required: [images]
+      properties:
+        images:
+          type: array
+          items: { $ref: "#/components/schemas/Image" }
+        next_cursor: { type: string }
 
     ImageResolution:
       type: object

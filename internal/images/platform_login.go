@@ -11,6 +11,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	"github.com/AmbientWare/lazycloud/internal/awsclient"
@@ -90,4 +91,25 @@ func ecrLogin(ctx context.Context, client *ecr.Client) (*Auth, time.Time, error)
 		return nil, time.Time{}, errors.New("ECR token is not user:password")
 	}
 	return &Auth{Username: user, Password: password}, aws.ToTime(data.ExpiresAt), nil
+}
+
+// deleteImage removes the image with digest from repository. One ECR no
+// longer holds is deleted.
+func (l *platformLogin) deleteImage(ctx context.Context, repository, digest string) error {
+	out, err := l.ecr.BatchDeleteImage(ctx, &ecr.BatchDeleteImageInput{
+		RepositoryName: aws.String(repository), ImageIds: []ecrtypes.ImageIdentifier{{ImageDigest: aws.String(digest)}},
+	})
+	var gone *ecrtypes.RepositoryNotFoundException
+	if errors.As(err, &gone) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("delete %s@%s from ECR: %w", repository, digest, err)
+	}
+	for _, failure := range out.Failures {
+		if failure.FailureCode != ecrtypes.ImageFailureCodeImageNotFound {
+			return fmt.Errorf("delete %s@%s from ECR: %s: %s", repository, digest, failure.FailureCode, aws.ToString(failure.FailureReason))
+		}
+	}
+	return nil
 }

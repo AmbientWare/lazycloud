@@ -170,6 +170,15 @@ func (q *Queries) ExpiredUploads(ctx context.Context, batchSize int32) ([]Expire
 	return items, nil
 }
 
+const forgetReferenceDeletions = `-- name: ForgetReferenceDeletions :exec
+delete from image_reference_deletions where reference = any($1::text[])
+`
+
+func (q *Queries) ForgetReferenceDeletions(ctx context.Context, refs []string) error {
+	_, err := q.db.Exec(ctx, forgetReferenceDeletions, refs)
+	return err
+}
+
 const layerReadsFor = `-- name: LayerReadsFor :many
 select r.reference, l.id, l.diff_id, coalesce(h.region, '')::text as region, (c.confirmed_at is not null)::boolean as replicated
 from image_reference_layers r
@@ -223,20 +232,8 @@ func (q *Queries) LayerReadsFor(ctx context.Context, arg LayerReadsForParams) ([
 }
 
 const markUnreferencedLayers = `-- name: MarkUnreferencedLayers :exec
-with live_releases as (
-    select w.active_release_id as id from workloads w
-    join apps a on a.id = w.app_id
-    where w.desired_state <> 'deleted' and a.state <> 'deleted' and w.active_release_id is not null
-    union
-    select release_id from previews where stopped_at is null
-    union
-    select release_id from containers where state <> 'stopped' and release_id is not null
-    union
-    select release_id from tasks where status in ('queued', 'running')
-), live as (
-    select r.spec -> 'image' ->> 'reference' as reference from releases r join live_releases l on l.id = r.id
-    union
-    select image_reference from containers where state <> 'stopped' and image_reference is not null
+with live as (
+    select reference from live_image_references
     union
     (select distinct on (m.python_version, p.architecture) p.mirror
      from managed_images m join platform_images p on p.reference = m.source
@@ -254,12 +251,9 @@ where (id in (select layer_id from used)) = (unreferenced_since is not null)
 `
 
 // Starts the grace period of pairs no live reference uses and ends it for
-// pairs one uses again. Live references are those pinned by releases that
-// can still start containers (active releases of workloads and apps not
-// deleted, live previews, releases with containers or tasks under way),
-// the images containers not stopped run, the newest converted managed
-// image of each Python version and architecture, and references published
-// or started within the grace period.
+// pairs one uses again. Live references are live_image_references, the
+// newest converted managed image of each Python version and architecture,
+// and references published or started within the grace period.
 func (q *Queries) MarkUnreferencedLayers(ctx context.Context, graceSeconds float64) error {
 	_, err := q.db.Exec(ctx, markUnreferencedLayers, graceSeconds)
 	return err
@@ -418,6 +412,35 @@ func (q *Queries) ReferenceLayers(ctx context.Context, reference string) ([]Refe
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const referencesToDelete = `-- name: ReferencesToDelete :many
+select d.reference from image_reference_deletions d
+where not exists (select 1 from live_image_references l where l.reference = d.reference)
+order by d.created_at, d.reference
+limit $1
+`
+
+// The references of deleted images that nothing live uses, oldest first. One
+// a deploy pinned as its image was deleted waits until that release ends.
+func (q *Queries) ReferencesToDelete(ctx context.Context, batchSize int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, referencesToDelete, batchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var reference string
+		if err := rows.Scan(&reference); err != nil {
+			return nil, err
+		}
+		items = append(items, reference)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -2106,7 +2106,8 @@ export interface paths {
             };
             cookie?: never;
         };
-        get?: never;
+        /** The images the workspace built or published, newest first */
+        get: operations["listImages"];
         put?: never;
         /**
          * Resolve a definition and build its image unless it is ready
@@ -2133,7 +2134,11 @@ export interface paths {
         get: operations["getImage"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete an image from the workspace
+         * @description Refused with `conflict` while the image is in use: a build the workspace started is running, a deployed workload, a live preview, a container that has not stopped or a queued task uses it, or a memory snapshot of it can still be restored. What the image stored for the workspace alone is removed in the background. Resolving the same definition again holds the image again.
+         */
+        delete: operations["deleteImage"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5476,8 +5481,14 @@ export interface components {
             args?: string[];
             groups?: string[];
         };
+        /**
+         * @description built comes from a definition and filesystem from a sandbox's published filesystem. mirror is a copy the platform made to convert another image; lists leave it out.
+         * @enum {string}
+         */
+        ImageKind: "built" | "filesystem" | "mirror";
         Image: {
             id: components["schemas"]["ImageId"];
+            kind: components["schemas"]["ImageKind"];
             python_version: string;
             architecture: components["schemas"]["ImageArchitecture"];
             /** @description The image is published and can be deployed. */
@@ -5486,6 +5497,10 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             ready_at?: string;
+        };
+        ImagePage: {
+            images: components["schemas"]["Image"][];
+            next_cursor?: string;
         };
         ImageResolution: {
             image: components["schemas"]["Image"];
@@ -10700,6 +10715,33 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    listImages: {
+        parameters: {
+            query?: {
+                /** @description The next_cursor of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of images */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImagePage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     buildImage: {
         parameters: {
             query?: {
@@ -10750,6 +10792,28 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Image"];
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteImage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                image: components["parameters"]["ImagePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };
