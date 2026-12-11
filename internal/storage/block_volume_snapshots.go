@@ -306,8 +306,8 @@ func (p *snapshotPass) observe(ctx context.Context, rows []ActiveBlockVolumeSnap
 	return nil
 }
 
-func (p *snapshotPass) finish(ctx context.Context, r ActiveBlockVolumeSnapshotsRow, state BlockVolumeSnapshotState, bytes *int64) error {
-	if err := p.q.FinishBlockVolumeSnapshot(ctx, FinishBlockVolumeSnapshotParams{ID: r.ID, ToState: string(state), Bytes: bytes}); err != nil {
+func (p *snapshotPass) finish(ctx context.Context, r ActiveBlockVolumeSnapshotsRow, state BlockVolumeSnapshotState, bytes, dataBytes *int64) error {
+	if err := p.q.FinishBlockVolumeSnapshot(ctx, FinishBlockVolumeSnapshotParams{ID: r.ID, ToState: string(state), Bytes: bytes, DataBytes: dataBytes}); err != nil {
 		return fmt.Errorf("finish block volume snapshot %s: %w", r.ID, err)
 	}
 	p.out.Moved++
@@ -326,7 +326,7 @@ func (p *snapshotPass) unseen(ctx context.Context, r ActiveBlockVolumeSnapshotsR
 		return fmt.Errorf("record unseen snapshot %s: %w", r.ID, err)
 	case overdue:
 		p.logger.WarnContext(ctx, "block volume snapshot failed: EC2 no longer lists it", "snapshot", r.ID.String(), "ec2_snapshot", *r.Ec2SnapshotID)
-		return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil)
+		return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil, nil)
 	case !r.Blocked:
 		p.logger.InfoContext(ctx, "block volume snapshot waits: EC2 does not list it", "snapshot", r.ID.String(), "ec2_snapshot", *r.Ec2SnapshotID)
 	}
@@ -359,13 +359,9 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 		case !seen:
 			return p.unseen(ctx, r)
 		case snapshot.State == ec2types.SnapshotStateCompleted:
-			bytes := int64(aws.ToInt32(snapshot.VolumeSize)) << 30
-			if snapshot.FullSnapshotSizeInBytes != nil {
-				bytes = *snapshot.FullSnapshotSizeInBytes
-			}
-			return p.finish(ctx, r, BlockVolumeSnapshotReady, &bytes)
+			return p.finish(ctx, r, BlockVolumeSnapshotReady, new(int64(aws.ToInt32(snapshot.VolumeSize))<<30), snapshot.FullSnapshotSizeInBytes)
 		case snapshot.State == ec2types.SnapshotStateError:
-			return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil)
+			return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil, nil)
 		}
 		return nil
 	}
@@ -373,7 +369,7 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 	switch {
 	case found:
 	case r.Ec2VolumeID == nil || r.VolumeState == nil || BlockVolumeState(*r.VolumeState) == BlockVolumeLost:
-		return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil)
+		return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil, nil)
 	case BlockVolumeSnapshotKind(r.Kind) == BlockVolumeSnapshotFinal && !r.VolumeFree:
 		return nil
 	default:
@@ -382,7 +378,7 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 		})
 		if _, _, refused := blockRefusal(err); refused {
 			if _, _, waits := blockWaitOf(err); !waits {
-				return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil)
+				return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil, nil)
 			}
 		}
 		if err != nil {

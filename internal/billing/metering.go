@@ -30,8 +30,6 @@ const (
 	stopHostLost       = "host_lost"
 	categoryImageBuild = "image-build"
 	categoryDatabase   = "database"
-
-	DatabaseBackupDisksIncluded = 2
 	// buildBilledMemoryBytes is the most memory an image build bills as
 	// reserved. A build reserves the memory it may use, so it never takes
 	// memory a neighbour holds; that reservation places it and the
@@ -470,9 +468,7 @@ type storageSource struct {
 // and database snapshot with their size now. Sizes are sampled when a
 // quarter-hour closes: volumes are measured by storage's sweep, artifacts
 // and disks are recorded exactly. A database volume bills its provisioned
-// size at the disk's attached rate whether or not a container holds it. A
-// database's snapshots store DatabaseBackupDisksIncluded times its volume's
-// size free, oldest first, and their bytes past that at the volume rate.
+// size at the disk's attached rate whether or not a container holds it.
 // A source whose owner is in an unfunded retention period stores free.
 func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 	var out []storageSource
@@ -524,7 +520,7 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 			from: &d.CreatedAt, cursor: d.BilledThrough, billingEnds: d.BillingEndsAt,
 		})
 	}
-	databases, err := b.queries.MeteredDatabaseStorage(ctx, DatabaseBackupDisksIncluded)
+	databases, err := b.queries.MeteredDatabaseStorage(ctx, databaseBackupDisksIncluded)
 	if err != nil {
 		return nil, fmt.Errorf("read database storage: %w", err)
 	}

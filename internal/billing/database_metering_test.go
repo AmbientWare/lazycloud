@@ -155,7 +155,7 @@ func TestADatabasesBackupsBillPastTheStorageItsDiskIncludes(t *testing.T) {
 		bills bool
 	}
 	var backups []backup
-	for range DatabaseBackupDisksIncluded {
+	for range databaseBackupDisksIncluded {
 		backups = append(backups, backup{name: "one its disk's size includes", of: d, state: "ready", bills: true})
 	}
 	backups = append(backups,
@@ -310,7 +310,7 @@ func TestADatabasesUsageIsOneRowThatSumsToItsCharges(t *testing.T) {
 	})
 	dbtest.Exec(t, f.pool, `
 insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
-values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, $4)`, ws, d.volume, stopped.Add(-3*time.Hour), int64(40<<30)*(DatabaseBackupDisksIncluded+1), d.id)
+values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, $4)`, ws, d.volume, stopped.Add(-3*time.Hour), int64(40<<30)*(databaseBackupDisksIncluded+1), d.id)
 	f.owes(kindDatabaseVolume, d.volume)
 	f.meter()
 

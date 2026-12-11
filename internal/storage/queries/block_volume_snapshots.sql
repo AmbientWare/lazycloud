@@ -115,7 +115,7 @@ where id = @id and state = 'failed';
 
 -- name: FinishBlockVolumeSnapshot :exec
 with done as (
-    update block_volume_snapshots f set state = @to_state, bytes = sqlc.narg(bytes)
+    update block_volume_snapshots f set state = @to_state, bytes = sqlc.narg(bytes), data_bytes = sqlc.narg(data_bytes)
     where f.id = @id and f.state = 'creating'
     returning f.database_id, f.kind, f.state
 )
