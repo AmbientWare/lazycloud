@@ -104,11 +104,11 @@ function VersionRow({
   const remove = useMutation({
     ...deleteWorkloadMutationOptions(workspace, workload),
     onSuccess: async () => {
-      await refresh();
       await navigate({
         to: "/w/$workspace/apps/$app",
         params: { workspace, app: workload.app },
       });
+      await refresh();
     },
   });
   const running = version.active && workloadRunning(workload);

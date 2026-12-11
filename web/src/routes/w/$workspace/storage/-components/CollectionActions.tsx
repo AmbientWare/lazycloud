@@ -3,11 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Button } from "@/components/ui/button";
-import {
-  deleteCollection,
-  refreshCollection,
-  type CollectionKind,
-} from "@/lib/queries/collections";
+import { deleteCollection, forgetCollection, type CollectionKind } from "@/lib/queries/collections";
 
 export function ConfirmCollectionAction({
   label,
@@ -73,7 +69,7 @@ export function DeleteCollection({
       description={`Delete "${name}" and all its ${kind === "maps" ? "keys" : "remaining messages"}? This cannot be undone. Running code can recreate it.`}
       action={async () => {
         await deleteCollection(workspace, kind, name);
-        await refreshCollection(client, workspace, kind, name);
+        await forgetCollection(client, workspace, kind, name);
       }}
     />
   );

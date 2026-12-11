@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Cloud, CloudCog, Plus, Server } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Cloud, CloudCog, Plus, Server, Trash2 } from "lucide-react";
 
 import {
   awsConnectionIsRemoving,
@@ -10,6 +10,7 @@ import {
 } from "./AwsConnectionDialog/lifecycle";
 import { DisclosureChevron } from "@/components/shared/DisclosureChevron";
 import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { CapacityBadge, LifecycleChip } from "@/components/shared/LifecycleChip";
 import { Panel } from "@/components/shared/Panel";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
@@ -24,8 +25,10 @@ import {
   computeSummaryQueryOptions,
   connectionMachinesQueryOptions,
   machinesQueryOptions,
+  removeMachine,
 } from "@/lib/queries/compute";
 import { billingAccountQueryOptions } from "@/lib/queries/billing";
+import { accountQueryKeys } from "@/lib/queries/workspace-keys";
 import { useWorkspace } from "@/lib/workspace-context";
 
 import { AwsConnectionDialog } from "./AwsConnectionDialog";
@@ -47,6 +50,7 @@ export function ComputeSettings({ onUpgrade }: { onUpgrade: () => void }) {
   const [awsDialogOpen, setAwsDialogOpen] = useState(false);
   const [joinDialogOpen, setJoinDialogOpen] = useState(false);
   const [editingMachine, setEditingMachine] = useState<Machine | null>(null);
+  const [removingMachine, setRemovingMachine] = useState<Machine | null>(null);
   const loadError = connection.error ?? instances.error ?? summary.error;
 
   if (connection.isPending || instances.isPending || summary.isPending || billing.isPending) {
@@ -84,6 +88,7 @@ export function ComputeSettings({ onUpgrade }: { onUpgrade: () => void }) {
         error={machines.error}
         onJoin={() => setJoinDialogOpen(true)}
         onEditWorkspaces={setEditingMachine}
+        onRemove={setRemovingMachine}
       />
       <AwsConnectionDialog
         connection={connection.data ?? null}
@@ -97,6 +102,9 @@ export function ComputeSettings({ onUpgrade }: { onUpgrade: () => void }) {
           if (!open) setEditingMachine(null);
         }}
       />
+      {removingMachine ? (
+        <RemoveMachineDialog machine={removingMachine} onClose={() => setRemovingMachine(null)} />
+      ) : null}
     </div>
   );
 }
@@ -344,12 +352,14 @@ function SelfHostedPanel({
   error,
   onJoin,
   onEditWorkspaces,
+  onRemove,
 }: {
   machines: Machine[];
   loading: boolean;
   error: Error | null;
   onJoin: () => void;
   onEditWorkspaces: (machine: Machine) => void;
+  onRemove: (machine: Machine) => void;
 }) {
   return (
     <Panel
@@ -412,19 +422,59 @@ function SelfHostedPanel({
               <p className="font-mono text-2xs text-muted-foreground sm:text-right">
                 {formatCpu(machine.cpu)} · {formatMemoryMib(machine.memory)}
               </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => onEditWorkspaces(machine)}
-              >
-                Workspaces
-              </Button>
+              <span className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onEditWorkspaces(machine)}
+                >
+                  Workspaces
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  icon={<Trash2 />}
+                  aria-label={`Remove ${machine.name || machine.id}`}
+                  onClick={() => onRemove(machine)}
+                >
+                  Remove
+                </Button>
+              </span>
             </li>
           ))}
         </ul>
       )}
     </Panel>
+  );
+}
+
+function RemoveMachineDialog({ machine, onClose }: { machine: Machine; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const remove = useMutation({
+    mutationFn: () => removeMachine(machine.id),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: accountQueryKeys.compute.machines() });
+      onClose();
+    },
+  });
+  return (
+    <ConfirmDialog
+      open
+      onCancel={onClose}
+      title={`Remove ${machine.name || machine.id}?`}
+      description={
+        machine.lifecycle === "requested"
+          ? "Its install command stops working. Generate a new one to join the host."
+          : "Its containers stop and their running tasks retry elsewhere. The host's credential is revoked, so the agent on it stops. Join the host again to bring it back."
+      }
+      confirmLabel="Remove machine"
+      icon={<Trash2 />}
+      pending={remove.isPending}
+      error={remove.error}
+      onConfirm={() => remove.mutate()}
+    />
   );
 }
 

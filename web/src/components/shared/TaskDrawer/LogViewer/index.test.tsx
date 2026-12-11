@@ -13,13 +13,15 @@ const openBody = () => openStreamResponse("application/x-ndjson");
 
 type Route = (url: URL) => Response | Promise<Response>;
 
-function stubApi(routes: { follow: Route; task?: Route }) {
+function stubApi(routes: { follow: Route; task?: Route; history?: string }) {
   const fetchMock = vi.fn(async (input: Request) => {
     const url = new URL(input.url);
     if (url.pathname.endsWith("/logs")) {
       return url.searchParams.get("follow") === "true"
         ? routes.follow(url)
-        : new Response("", { headers: { "Content-Type": "application/x-ndjson" } });
+        : new Response(routes.history ?? "", {
+            headers: { "Content-Type": "application/x-ndjson" },
+          });
     }
     return routes.task?.(url) ?? Response.json({}, { status: 404 });
   });
@@ -51,6 +53,18 @@ afterEach(() => {
 });
 
 describe("log viewer", () => {
+  it("shows a line's time on this machine's clock, as the charts beside it do", async () => {
+    vi.stubEnv("TZ", "America/New_York");
+    stubApi({ follow: () => openBody().response, history: line(1, "hello") });
+    mount();
+
+    expect(await screen.findByText("hello")).toBeVisible();
+    expect(screen.getByLabelText("Log timestamp 2026-09-07T00:00:01Z")).toHaveTextContent(
+      "20:00:01",
+    );
+    expect(screen.getByText("Sep 6, 2026")).toBeVisible();
+  });
+
   it("resumes after a server restart and stops once the task has finished", async () => {
     vi.useFakeTimers();
     const bodies = [openBody(), openBody()];

@@ -51,8 +51,8 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
             <div className="mb-4 space-y-2 rounded-sm border border-border p-3 text-xs">
               <p>
                 Your scheduled plan change takes effect{" "}
-                <LiveRelativeTime value={summary.plan.scheduled_change_at} />. Your current price
-                and benefits remain active until then.
+                <LiveRelativeTime value={summary.plan.scheduled_change_at} upcoming />. Your current
+                price and benefits remain active until then.
               </p>
               <Button
                 size="sm"

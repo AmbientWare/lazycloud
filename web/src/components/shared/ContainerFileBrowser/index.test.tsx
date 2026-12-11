@@ -62,13 +62,35 @@ it("uploads a file's bytes unchanged to its path in the open directory", async (
   expect(new Uint8Array(await upload.arrayBuffer())).toEqual(bytes);
 });
 
-function renderBrowser() {
+it("shows no time for an entry with none recorded, and just now for one stamped ahead of this clock", async () => {
+  const listing: Schemas["ContainerFileList"] = {
+    files: [
+      { ...file, name: "proc", is_dir: true, size: 0, mod_time: "1970-01-01T00:00:00Z" },
+      {
+        ...file,
+        name: "fresh.txt",
+        size: 4,
+        mod_time: new Date(Date.now() + 60_000).toISOString(),
+      },
+    ],
+    truncated: false,
+  };
+  vi.stubGlobal("fetch", () => Promise.resolve(Response.json(listing)));
+  renderBrowser(false);
+
+  expect(await screen.findByText("just now")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^proc/ })).toBeVisible();
+  expect(screen.queryByText(/ago$/)).not.toBeInTheDocument();
+});
+
+const file = { mode: 0o100644, permissions: 0o644, owner: "0", group: "0", is_dir: false };
+
+function renderBrowser(listed = true) {
   const queryKey = workspaceQueryKeys.containers.files(
     workspaceValue.name,
     "container-1",
     "/workspace",
   );
-  const file = { mode: 0o100644, permissions: 0o644, owner: "0", group: "0", is_dir: false };
   const listing: Schemas["ContainerFileList"] = {
     files: [
       { ...file, name: "old.txt", size: 4 },
@@ -76,7 +98,7 @@ function renderBrowser() {
     ],
     truncated: false,
   };
-  client.setQueryData(queryKey, listing);
+  if (listed) client.setQueryData(queryKey, listing);
   return render(
     <WorkspaceContext.Provider value={{ workspace: workspaceValue, workspaces: [workspaceValue] }}>
       <ContainerFileBrowser containerId="container-1" rootPath="/workspace" writable />

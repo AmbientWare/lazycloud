@@ -149,8 +149,9 @@ function SubscriptionTerms({ summary }: { summary: Schemas["BillingAccount"] }) 
       </p>
       {plan.scheduled_change_at ? (
         <p>
-          A plan change is scheduled for <LiveRelativeTime value={plan.scheduled_change_at} />. Your
-          current benefits remain active until then.
+          A plan change is scheduled for{" "}
+          <LiveRelativeTime value={plan.scheduled_change_at} upcoming />. Your current benefits
+          remain active until then.
         </p>
       ) : null}
     </div>

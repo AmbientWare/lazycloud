@@ -335,7 +335,7 @@ function FailedStart({ workspace, devbox }: { workspace: string; devbox: Devbox 
 }
 
 function idleStop(devbox: Devbox): ReactNode {
-  if (devbox.idle_deadline) return <LiveRelativeTime value={devbox.idle_deadline} />;
+  if (devbox.idle_deadline) return <LiveRelativeTime value={devbox.idle_deadline} upcoming />;
   if (devbox.state === "running" && devbox.open_connections > 0) return "Not while connected";
   return "None";
 }

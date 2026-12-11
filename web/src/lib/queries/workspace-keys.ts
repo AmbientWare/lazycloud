@@ -102,8 +102,8 @@ export const workspaceQueryKeys = {
     callGraph: (workspace: string, rootTaskId: string) =>
       [...workspaceRoot(workspace), "tasks", "call-graph", rootTaskId] as const,
     aggregates: (workspace: string) => [...workspaceRoot(workspace), "tasks", "aggregate"] as const,
-    metrics: (workspace: string, hours: number, app: string | null) =>
-      [...workspaceRoot(workspace), "tasks", "aggregate", "metrics", hours, app] as const,
+    metrics: (workspace: string, hours: number, app: string | null, fn: string | null) =>
+      [...workspaceRoot(workspace), "tasks", "aggregate", "metrics", hours, app, fn] as const,
   },
   requests: {
     lists: (workspace: string) => [...workspaceRoot(workspace), "requests", "list"] as const,

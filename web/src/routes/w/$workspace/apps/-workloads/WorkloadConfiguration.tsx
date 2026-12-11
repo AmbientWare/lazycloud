@@ -52,8 +52,8 @@ export function cpuAllocation(resources: Schemas["Resources"]): string {
   return resourceAllocation(resources.cpu_millis / 1000, limit ? limit / 1000 : null, "CPU");
 }
 
-export function memoryAllocation(resources: Schemas["Resources"], unit = ""): string {
-  return resourceAllocation(resources.memory_mib, resources.memory_limit_mib, unit);
+export function memoryAllocation(resources: Schemas["Resources"]): string {
+  return resourceAllocation(resources.memory_mib, resources.memory_limit_mib, "MiB");
 }
 
 function ConfigurationGroup({ title, children }: { title: string; children: ReactNode }) {

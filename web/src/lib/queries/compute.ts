@@ -132,3 +132,7 @@ export function updateMachineWorkspaces(machineId: string, workspaces: string[])
     }),
   );
 }
+
+export function removeMachine(machineId: string) {
+  return ok(api.DELETE("/v1/machines/{machine}", { params: { path: { machine: machineId } } }));
+}

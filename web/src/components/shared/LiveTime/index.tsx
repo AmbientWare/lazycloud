@@ -3,16 +3,18 @@ import { durationBetween, exactTime, relativeTime } from "@/lib/format";
 
 export function LiveRelativeTime({
   value,
+  upcoming,
   className,
 }: {
   value: string | undefined;
+  upcoming?: boolean;
   className?: string;
 }) {
   const now = useLiveNow(Boolean(value));
   if (!value) return <>None</>;
   return (
     <time dateTime={value} title={exactTime(value)} className={className} suppressHydrationWarning>
-      {relativeTime(value, now)}
+      {relativeTime(value, now, { upcoming })}
     </time>
   );
 }

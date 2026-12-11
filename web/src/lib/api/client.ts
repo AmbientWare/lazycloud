@@ -31,6 +31,10 @@ export class ApiError extends Error {
   }
 }
 
+export function notFound(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
 export class ApiProtocolError extends Error {
   constructor(message = "The API returned an unexpected response", options?: ErrorOptions) {
     super(message, options);
