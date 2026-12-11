@@ -1645,6 +1645,27 @@ func (e ImageDefinitionArchitecture) Valid() bool {
 	}
 }
 
+// Defines values for ImageKind.
+const (
+	Built      ImageKind = "built"
+	Filesystem ImageKind = "filesystem"
+	Mirror     ImageKind = "mirror"
+)
+
+// Valid indicates whether the value is a known member of the ImageKind enum.
+func (e ImageKind) Valid() bool {
+	switch e {
+	case Built:
+		return true
+	case Filesystem:
+		return true
+	case Mirror:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ImageSpecPythonVersion.
 const (
 	N311 ImageSpecPythonVersion = "3.11"
@@ -4837,10 +4858,13 @@ type HttpUrls struct {
 
 // Image defines model for Image.
 type Image struct {
-	Architecture  ImageArchitecture `json:"architecture"`
-	CreatedAt     time.Time         `json:"created_at"`
-	Id            ImageId           `json:"id"`
-	PythonVersion string            `json:"python_version"`
+	Architecture ImageArchitecture `json:"architecture"`
+	CreatedAt    time.Time         `json:"created_at"`
+	Id           ImageId           `json:"id"`
+
+	// Kind built comes from a definition and filesystem from a sandbox's published filesystem. mirror is a copy the platform made to convert another image; lists leave it out.
+	Kind          ImageKind `json:"kind"`
+	PythonVersion string    `json:"python_version"`
 
 	// Ready The image is published and can be deployed.
 	Ready   bool       `json:"ready"`
@@ -4917,6 +4941,15 @@ type ImageDefinitionArchitecture string
 
 // ImageId defines model for ImageId.
 type ImageId = string
+
+// ImageKind built comes from a definition and filesystem from a sandbox's published filesystem. mirror is a copy the platform made to convert another image; lists leave it out.
+type ImageKind string
+
+// ImagePage defines model for ImagePage.
+type ImagePage struct {
+	Images     []Image `json:"images"`
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
 
 // ImageResolution defines model for ImageResolution.
 type ImageResolution struct {
@@ -7365,6 +7398,13 @@ type StreamImageBuildLogsParams struct {
 
 	// Follow Keep the stream open until the build finishes.
 	Follow *bool `form:"follow,omitempty" json:"follow,omitempty"`
+}
+
+// ListImagesParams defines parameters for ListImages.
+type ListImagesParams struct {
+	// Cursor The next_cursor of the previous page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // BuildImageParams defines parameters for BuildImage.

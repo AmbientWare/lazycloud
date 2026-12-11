@@ -2,9 +2,13 @@ package images
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,5 +61,74 @@ func TestPlatformECRLoginIsMintedAndReplacedBeforeItExpires(t *testing.T) {
 	fresh, again := auth(), auth()
 	if fresh == replaced || again != fresh {
 		t.Fatalf("logins %s then %s after %s, want one new long-lived login reused", fresh, again, replaced)
+	}
+}
+
+func TestADeletedImagesCopyIsRemovedFromECR(t *testing.T) {
+	t.Parallel()
+	const registry = "123456789012.dkr.ecr.us-east-2.amazonaws.com"
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	// The request and response shapes of ECR BatchDeleteImage in the AWS
+	// API reference. Each repository answers the way ECR does for one
+	// outcome.
+	var mu sync.Mutex
+	var asked []string
+	ecr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RepositoryName string `json:"repositoryName"`
+			ImageIDs       []struct {
+				ImageDigest string `json:"imageDigest"`
+			} `json:"imageIds"`
+		}
+		if r.Header.Get("X-Amz-Target") != "AmazonEC2ContainerRegistry_V20150921.BatchDeleteImage" ||
+			json.NewDecoder(r.Body).Decode(&body) != nil || len(body.ImageIDs) != 1 {
+			http.Error(w, "unexpected call", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		asked = append(asked, body.RepositoryName+"@"+body.ImageIDs[0].ImageDigest)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		failure := func(code string) {
+			_, _ = fmt.Fprintf(w, `{"imageIds":[],"failures":[{"imageId":{"imageDigest":%q},"failureCode":%q,"failureReason":"reason"}]}`, digest, code)
+		}
+		switch path.Base(body.RepositoryName) {
+		case "held":
+			_, _ = fmt.Fprintf(w, `{"imageIds":[{"imageDigest":%q}],"failures":[]}`, digest)
+		case "gone":
+			failure("ImageNotFound")
+		case "referenced":
+			failure("ImageReferencedByManifestList")
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"__type":"RepositoryNotFoundException","message":"no such repository"}`)
+		}
+	}))
+	defer ecr.Close()
+	config := Config{
+		Registry: registry, Repository: "lazycloud/workload-images",
+		ECR: &aws.Config{
+			BaseEndpoint: aws.String(ecr.URL),
+			Credentials:  credentials.NewStaticCredentialsProvider("AKIA", "secret", ""),
+			Retryer:      func() aws.Retryer { return aws.NopRetryer{} },
+		},
+	}
+	i := &Images{config: config, login: newPlatformLogin(config)}
+	stored := func(name string) string {
+		return registry + "/lazycloud/workload-images/filesystems/" + name + "@" + digest
+	}
+
+	for _, name := range []string{"held", "gone", "never-pushed"} {
+		if err := i.deleteStored(t.Context(), stored(name)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if err := i.deleteStored(t.Context(), stored("referenced")); err == nil || !strings.Contains(err.Error(), "ImageReferencedByManifestList") {
+		t.Fatalf("an image ECR refused to delete counts as deleted: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := "lazycloud/workload-images/filesystems/held@" + digest; len(asked) != 4 || asked[0] != want {
+		t.Fatalf("ECR was asked to delete %v, want %s first", asked, want)
 	}
 }

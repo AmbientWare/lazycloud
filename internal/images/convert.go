@@ -127,8 +127,7 @@ func (i *Images) convertReference(ctx context.Context, workspace identity.Worksp
 	if imagefs.Digest(digestOf(reference)).Check() != nil {
 		return &ConversionError{Reason: reference + " is not pinned by digest"}
 	}
-	dockerfile := "FROM " + reference + "\n"
-	p := stepless(imageDigest(dockerfile, architecture, nil, buildInputs{}), dockerfile, python, architecture)
+	p := mirrorOf(reference, python, architecture)
 	kind := buildSharedMirror
 	if repository, platform := i.config.repositoryOf(reference); platform && !strings.HasPrefix(repository, i.config.Repository+"/images/") {
 		kind = buildOwnMirror
@@ -142,9 +141,14 @@ func (i *Images) convertReference(ctx context.Context, workspace identity.Worksp
 
 func imageID(digest []byte) string { return "img_" + hex.EncodeToString(digest)[:24] }
 
-func stepless(digest []byte, dockerfile, python, architecture string) prepared {
+func mirrorOf(reference, python, architecture string) prepared {
+	dockerfile := "FROM " + reference + "\n"
+	return stepless(KindMirror, imageDigest(dockerfile, architecture, nil, buildInputs{}), dockerfile, python, architecture)
+}
+
+func stepless(kind Kind, digest []byte, dockerfile, python, architecture string) prepared {
 	return prepared{
-		spec: spec{python: python, architecture: architecture}, dockerfile: dockerfile, digest: digest,
+		kind: kind, spec: spec{python: python, architecture: architecture}, dockerfile: dockerfile, digest: digest,
 		id: imageID(digest), secretVersions: map[string]string{},
 	}
 }

@@ -8,14 +8,17 @@ on conflict do nothing
 returning id;
 
 -- name: GrantImage :exec
-insert into workspace_images (workspace_id, image_digest)
-values (@workspace_id, @image_digest)
-on conflict do nothing;
+-- A mirror the workspace then resolves or publishes itself becomes that
+-- kind.
+insert into workspace_images (workspace_id, image_digest, kind)
+values (@workspace_id, @image_digest, @kind)
+on conflict (workspace_id, image_digest) do update set kind = excluded.kind
+where workspace_images.kind = 'mirror' and excluded.kind <> 'mirror';
 
 -- name: WorkspaceImage :one
 -- The workspace's view of an image: its own rebuild, else the global one,
 -- and whether each has layer rows.
-select i.digest, i.id, i.python_version, i.architecture,
+select i.digest, i.id, i.python_version, i.architecture, w.kind,
        coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
        i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
        exists (select 1 from image_reference_layers r where r.reference = coalesce(w.reference, i.reference))::bool as converted,
@@ -23,6 +26,84 @@ select i.digest, i.id, i.python_version, i.architecture,
 from images i
 join workspace_images w on w.image_digest = i.digest
 where w.workspace_id = @workspace_id and i.id = @id;
+
+-- name: ListWorkspaceImages :many
+-- The images the workspace built or published, newest first, each as
+-- WorkspaceImage reads it. Mirrors are the platform's and are left out.
+select i.digest, i.id, i.python_version, i.architecture, w.kind,
+       coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
+       i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
+       exists (select 1 from image_reference_layers r where r.reference = coalesce(w.reference, i.reference))::bool as converted,
+       exists (select 1 from image_reference_layers r where r.reference = i.reference)::bool as global_converted
+from images i
+join workspace_images w on w.image_digest = i.digest
+where w.workspace_id = @workspace_id and w.kind <> 'mirror'
+  and (sqlc.narg(cursor_at)::timestamptz is null
+       or (i.created_at, i.id) < (sqlc.narg(cursor_at)::timestamptz, sqlc.narg(cursor_id)::text))
+order by i.created_at desc, i.id desc
+limit @max_rows;
+
+-- name: LockWorkspaceImage :one
+-- The workspace's hold on an image, locked while it is deleted.
+select i.digest, i.dockerfile, i.architecture, i.reference as shared_reference, w.reference, w.kind
+from workspace_images w
+join images i on i.digest = w.image_digest
+where w.workspace_id = @workspace_id and i.id = @id
+for update of w;
+
+-- name: WorkspaceBuilding :one
+-- The running build of an image that the workspace started.
+select id from image_builds
+where image_digest = @image_digest and workspace_id = @workspace_id and state = 'building'
+order by id limit 1;
+
+-- name: ImageHolder :one
+-- What keeps an image of the workspace in use: a release that can still
+-- start containers pins it, or one whose workload is not deleted has a
+-- memory snapshot a sandbox can be restored from. A release with a
+-- container that has not stopped comes first; an id is empty when there is
+-- none.
+select a.name as app, w.kind, w.name as workload,
+       coalesce(c.id::text, '')::text as container_id, coalesce(s.id::text, '')::text as snapshot_id
+from releases r
+join workloads w on w.id = r.workload_id
+join apps a on a.id = w.app_id
+left join lateral (
+    select id from containers where release_id = r.id and state <> 'stopped' order by id limit 1
+) c on true
+left join lateral (
+    select id from memory_snapshots
+    where release_id = r.id and state = 'available' and not automatic
+      and w.desired_state <> 'deleted' and a.state <> 'deleted'
+    order by id limit 1
+) s on true
+where a.workspace_id = @workspace_id and r.spec -> 'image' ->> 'image_id' = @id::text
+  and (s.id is not null or exists (select 1 from live_releases l where l.id = r.id))
+order by c.id is null, s.id is not null, r.id
+limit 1;
+
+-- name: DropWorkspaceImages :many
+-- Ends the workspace's hold on an image and on the mirrors the platform
+-- made of it there, and returns the references they published for the
+-- workspace alone.
+delete from workspace_images
+where workspace_id = @workspace_id
+  and (image_digest = @image_digest or (kind = 'mirror' and image_digest = any(@mirrors::bytea[])))
+returning reference;
+
+-- name: QueueReferenceDeletions :exec
+-- Hands references to the layer sweep to delete from the registry, and ends
+-- the grace period their last use gave their layers.
+with unused as (
+    delete from image_reference_uses where reference = any(@refs::text[])
+)
+insert into image_reference_deletions (reference)
+select unnest(@refs::text[])
+on conflict do nothing;
+
+-- name: KeepReference :exec
+-- A reference published again is no longer the sweep's to delete.
+delete from image_reference_deletions where reference = @reference;
 
 -- name: WorkspaceOnCustomerHosts :one
 -- A workspace bound to a connected AWS account runs its builds there.
@@ -88,6 +169,9 @@ set state = 'failed', failure = @failure::text, failure_transient = @transient, 
 where id = @id;
 
 -- name: PublishWorkspaceImage :exec
+with kept as (
+    delete from image_reference_deletions where reference = @reference::text
+)
 update workspace_images set reference = @reference::text, ready_at = now()
 where workspace_id = @workspace_id and image_digest = @image_digest;
 

@@ -17,7 +17,10 @@ import (
 // container's release.
 func (i *Images) RegisterFilesystem(ctx context.Context, workspace identity.WorkspaceID, reference, architecture, python string) (string, error) {
 	sum := sha256.Sum256([]byte("filesystem\x00" + reference))
-	p := stepless(sum[:], "# The filesystem of a sandbox container, published as one layer.\nFROM "+reference+"\n", python, architecture)
+	if err := i.queries.KeepReference(ctx, reference); err != nil {
+		return "", fmt.Errorf("keep %s: %w", reference, err)
+	}
+	p := stepless(KindFilesystem, sum[:], "# The filesystem of a sandbox container, published as one layer.\nFROM "+reference+"\n", python, architecture)
 	r, err := i.build(ctx, workspace, p, false, buildOwnMirror)
 	if err != nil {
 		return "", fmt.Errorf("register filesystem image: %w", err)

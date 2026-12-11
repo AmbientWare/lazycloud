@@ -12,9 +12,12 @@ def record_id(index: int) -> str:
     return f"0192f0a0-0000-7000-8000-{index:012d}"
 
 
-def image_record(*, ready: bool, python_version: str = "3.12") -> dict[str, object]:
+def image_record(
+    *, ready: bool, python_version: str = "3.12", image_id: str = IMAGE_ID, kind: str = "built"
+) -> dict[str, object]:
     return {
-        "id": IMAGE_ID,
+        "id": image_id,
+        "kind": kind,
         "python_version": python_version,
         "architecture": "amd64",
         "ready": ready,
