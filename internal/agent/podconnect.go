@@ -368,8 +368,12 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			if p.filter != nil {
+				// The table stays for the containers it keeps from the
+				// host while the agent is away. One that keeps none
+				// would only hold their old addresses against the
+				// machine's next containers.
 				leave := p.filter.redirectNothing
-				if p.removed.Load() {
+				if p.removed.Load() || !slices.ContainsFunc(p.a.trackedContainers(), func(c *container) bool { return c.podNetwork.Load() != nil }) {
 					leave = p.filter.remove
 				}
 				if err := leave(); err != nil {

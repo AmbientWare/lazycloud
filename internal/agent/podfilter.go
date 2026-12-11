@@ -27,6 +27,7 @@ const (
 
 	neighbourSolicitation  = 135
 	neighbourAdvertisement = 136
+	icmpv6PortUnreachable  = 4
 
 	bridgeTablePrefix = "lazycloud-bridge-"
 	staleTableRounds  = 8
@@ -123,9 +124,10 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 }
 
 // probeBridgeFilter asks the kernel for the tables an agent installs on
-// workloads and leaves none of them.
-func probeBridgeFilter(workloads containerBridge) error {
-	f := newBridgeFilter("lazycloud-probe-"+uuid.NewString()[:8], workloads, []containerBridge{workloads}, 1, true)
+// workloads, under name, and leaves none of them. While the kernel takes
+// them, one that lists tables may see them.
+func probeBridgeFilter(name string, workloads containerBridge) error {
+	f := newBridgeFilter(name, workloads, []containerBridge{workloads}, 1, true)
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
@@ -292,7 +294,7 @@ func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 	// carries its connections to pods and to the platform's storage, to
 	// connections the host itself redirected, by this table or the next
 	// agent's beside it.
-	toServed := serve(conn, table, tcp, conntrack(expr.CtKeySTATUS, destinationRewritten))
+	toServed := serve(conn, table, refused(), tcp, conntrack(expr.CtKeySTATUS, destinationRewritten))
 	host := conn.AddChain(&nftables.Chain{
 		Name: "host", Table: table, Type: nftables.ChainTypeFilter,
 		Hooknum: nftables.ChainHookInput, Priority: nftables.ChainPriorityFilter,
@@ -349,8 +351,12 @@ func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 		return fmt.Errorf("add the hardware address set: %w", err)
 	}
 	// Over IPv6 the host serves a container nothing, and the two still find
-	// each other's hardware addresses.
-	toServed = serve(conn, table, protocol(unix.IPPROTO_ICMPV6), []expr.Any{
+	// each other's hardware addresses. The kernel routes a reset to a
+	// link-local address without the interface it belongs to, so it leaves by
+	// the machine's first one and never reaches the container; an ICMPv6
+	// answer goes back the way the packet came.
+	portUnreachable := []expr.Any{&expr.Reject{Type: unix.NFT_REJECT_ICMP_UNREACH, Code: icmpv6PortUnreachable}}
+	toServed = serve(conn, table, portUnreachable, protocol(unix.IPPROTO_ICMPV6), []expr.Any{
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 1},
 		&expr.Cmp{Op: expr.CmpOpGte, Register: 1, Data: []byte{neighbourSolicitation}},
 		&expr.Cmp{Op: expr.CmpOpLte, Register: 1, Data: []byte{neighbourAdvertisement}},
@@ -371,8 +377,9 @@ func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 
 // serve adds the chain of what the host takes from a container, and returns
 // the jump to it: answers to what the host itself opened, and what passes. A
-// flow the container opened is no answer, however long it has been open.
-func serve(conn *nftables.Conn, table *nftables.Table, passes ...[]expr.Any) []expr.Any {
+// flow the container opened is no answer, however long it has been open, and
+// a TCP connection it opens is refused.
+func serve(conn *nftables.Conn, table *nftables.Table, refusal []expr.Any, passes ...[]expr.Any) []expr.Any {
 	served := conn.AddChain(&nftables.Chain{Name: "served", Table: table})
 	accepted := []expr.Any{&expr.Verdict{Kind: expr.VerdictAccept}}
 	addRule(conn, served, conntrack(expr.CtKeySTATE, expr.CtStateBitESTABLISHED), []expr.Any{
@@ -381,7 +388,7 @@ func serve(conn *nftables.Conn, table *nftables.Table, passes ...[]expr.Any) []e
 	}, accepted)
 	addRule(conn, served, conntrack(expr.CtKeySTATE, expr.CtStateBitRELATED), accepted)
 	addRule(conn, served, append(passes, accepted)...)
-	addRule(conn, served, protocol(unix.IPPROTO_TCP), refused())
+	addRule(conn, served, protocol(unix.IPPROTO_TCP), refusal)
 	addRule(conn, served, []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}})
 	return []expr.Any{&expr.Verdict{Kind: expr.VerdictJump, Chain: served.Name}}
 }

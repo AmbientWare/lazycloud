@@ -17,6 +17,7 @@ import (
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/nftables"
 	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 	"github.com/opencontainers/go-digest"
@@ -102,14 +103,42 @@ func StartSuite(ctx context.Context, repository string) (_ *Suite, err error) {
 	return suite, nil
 }
 
-// Close removes the scratch directory and lets the next suite have the
-// machine.
+// Close removes the scratch directory and the bridge tables of the suite's
+// agents, and lets the next suite have the machine.
 func (s *Suite) Close() error {
 	var removed error
 	if s.Dir != "" {
 		removed = os.RemoveAll(s.Dir)
 	}
-	return errors.Join(removed, s.marker.Close())
+	return errors.Join(removed, removeBridgeTables(), s.marker.Close())
+}
+
+// A suite stops an agent while its containers run and then removes the
+// containers itself. The agent leaves its tables to keep those containers
+// from the host until the next agent takes them, and none follows in this
+// process, so the tables named for it are the suite's to remove.
+func removeBridgeTables() error {
+	conn, err := nftables.New()
+	if err != nil {
+		return fmt.Errorf("open netfilter: %w", err)
+	}
+	own := fmt.Sprintf("lazycloud-bridge-%d-", os.Getpid())
+	for _, family := range []nftables.TableFamily{nftables.TableFamilyIPv4, nftables.TableFamilyBridge, nftables.TableFamilyIPv6} {
+		tables, err := conn.ListTablesOfFamily(family)
+		if err != nil {
+			// A kernel without IPv6 has no tables of that family.
+			continue
+		}
+		for _, table := range tables {
+			if strings.HasPrefix(table.Name, own) {
+				conn.DelTable(table)
+			}
+		}
+	}
+	if err := conn.Flush(); err != nil {
+		return fmt.Errorf("remove the suite's bridge tables: %w", err)
+	}
+	return nil
 }
 
 func lockMarker() (*os.File, error) {
