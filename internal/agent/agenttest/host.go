@@ -115,14 +115,15 @@ func (s *Suite) Close() error {
 
 // A suite stops an agent while its containers run and then removes the
 // containers itself. The agent leaves its tables to keep those containers
-// from the host until the next agent takes them, and none follows in this
-// process, so the tables named for it are the suite's to remove.
+// from the host until the next agent takes them, and none follows on a
+// machine that is the suite's, so every agent's table is the suite's to
+// remove, whichever process the agent ran in.
 func removeBridgeTables() error {
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
-	own := fmt.Sprintf("lazycloud-bridge-%d-", os.Getpid())
+	const own = "lazycloud-bridge-"
 	for _, family := range []nftables.TableFamily{nftables.TableFamilyIPv4, nftables.TableFamilyBridge, nftables.TableFamilyIPv6} {
 		tables, err := conn.ListTablesOfFamily(family)
 		if err != nil {
