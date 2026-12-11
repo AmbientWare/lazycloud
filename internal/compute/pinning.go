@@ -88,7 +88,7 @@ func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes
 	}
 	if row.Architecture != "" && row.ImageArchitecture != "" && row.Architecture != row.ImageArchitecture {
 		return "", row, apitypes.Invalid(
-			"machine %q is %s and the image is built for %s; build the image with architecture=%q or pin a %s machine",
+			"machine %q is %s and the image is built for %s; build the image with architecture=%q or pin an %s machine",
 			machine, row.Architecture, row.ImageArchitecture, row.Architecture, row.ImageArchitecture)
 	}
 	return machine, row, nil
