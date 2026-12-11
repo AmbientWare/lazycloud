@@ -68,9 +68,10 @@ before it reads the body gets that answer, and the upload ends there.
 
 ## the request ended before it was answered
 
-A workload or a pod's port answered `499`: the client closed its sending side
-of the connection before the answer came, which the platform takes for the
-client leaving. Keep the connection open until the response arrives.
+A workload, a pod's port or an API call answered `499`: the client closed its
+sending side of the connection before the answer came, which the platform
+takes for the client leaving. Keep the connection open until the response
+arrives.
 
 ## payload exceeds 16 MiB
 

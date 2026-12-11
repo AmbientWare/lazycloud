@@ -7,13 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
@@ -22,7 +20,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
-	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // controlCall is one call a container's control API was sent.
@@ -81,13 +78,13 @@ func (s *calledStream) Recv() (*hostproto.ForwardUp, error) {
 	return nil, s.ctx.Err()
 }
 
-// A call on a container goes to its control API as the caller sent it: an
-// upload's bytes as they are, however the caller's connection delivered
-// them, and a JSON body as JSON. The caller is answered the container's
-// status and body, and of its headers only those the API passes on.
-func TestACallOnAContainerReachesItsControlAPIWholeAndIsAnsweredByIt(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
+type hostStream = grpc.BidiStreamingServer[hostproto.ForwardUp, hostproto.ForwardDown]
+
+// containerOnHost makes a ready container of the deployed release on a host
+// whose data connection serves each stream newStream makes. A stream's
+// context ends when the edge is done with it.
+func (e *env) containerOnHost(t *testing.T, newStream func(context.Context) hostStream) uuid.UUID {
+	t.Helper()
 	release := e.deploy().Releases[0]
 	host := dbtest.NewHost(t, e.pool, 4000, 1<<32)
 	container := dbtest.One[uuid.UUID](t, e.pool, `
@@ -98,11 +95,73 @@ where r.id = $1 and w.name = 'acme' returning id`, release.Id, host)
 	t.Cleanup(running.Wait)
 	running.Go(func() { _ = e.edge.Run(t.Context()) })
 	hosts := e.edge.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
-	calls := make(chan controlCall, 1)
 	running.Go(func() {
 		for t.Context().Err() == nil {
-			_ = hosts.Forward(&calledStream{ctx: t.Context(), whole: make(chan struct{}), calls: calls})
+			ctx, cancel := context.WithCancel(t.Context())
+			_ = hosts.Forward(newStream(ctx))
+			cancel()
 		}
+	})
+	return container
+}
+
+// silentStream is a host stream whose container takes a call and never
+// answers it.
+type silentStream struct {
+	grpc.ServerStream
+	ctx   context.Context
+	taken chan<- struct{}
+}
+
+func (s *silentStream) Context() context.Context { return s.ctx }
+
+func (s *silentStream) Send(down *hostproto.ForwardDown) error {
+	if down.GetHead() != nil {
+		s.taken <- struct{}{}
+	}
+	return nil
+}
+
+func (s *silentStream) Recv() (*hostproto.ForwardUp, error) {
+	<-s.ctx.Done()
+	return nil, s.ctx.Err()
+}
+
+// A call on a container whose caller left before the container answered is
+// recorded as ended by its client, not as a failure of the API.
+func TestACallOnAContainerWhoseCallerLeftIsNotAFailure(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	taken := make(chan struct{}, 1)
+	container := e.containerOnHost(t, func(ctx context.Context) hostStream { return &silentStream{ctx: ctx, taken: taken} })
+	conn := e.dial(t)
+	if _, err := fmt.Fprintf(conn, "GET /v1/workspaces/acme/containers/%s/processes HTTP/1.1\r\nHost: api.test\r\nAuthorization: Bearer %s\r\n\r\n", container, e.owner); err != nil {
+		t.Fatal(err)
+	}
+	<-taken
+	if err := conn.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 499 || strings.Contains(e.warnings.String(), "level=ERROR") {
+		t.Fatalf("answered %d and logged %q; want 499 and no error", resp.StatusCode, e.warnings)
+	}
+}
+
+// A call on a container goes to its control API as the caller sent it: an
+// upload's bytes as they are, however the caller's connection delivered
+// them, and a JSON body as JSON. The caller is answered the container's
+// status and body, and of its headers only those the API passes on.
+func TestACallOnAContainerReachesItsControlAPIWholeAndIsAnsweredByIt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	calls := make(chan controlCall, 1)
+	container := e.containerOnHost(t, func(ctx context.Context) hostStream {
+		return &calledStream{ctx: ctx, whole: make(chan struct{}), calls: calls}
 	})
 	address := strings.TrimPrefix(e.url, "http://")
 	path := "/v1/workspaces/acme/containers/" + container.String()
@@ -120,14 +179,7 @@ where r.id = $1 and w.name = 'acme' returning id`, release.Id, host)
 			return json.Unmarshal(got, &process) == nil && slices.Equal(process.Args, []string{"ls", "-l"})
 		}},
 	} {
-		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-		if err := conn.SetDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
-			t.Fatal(err)
-		}
+		conn := e.dial(t)
 		head := fmt.Sprintf("%s %s%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n",
 			c.method, path, c.operation, address, e.owner, c.contentType, len(c.body))
 		half := len(c.body) / 2

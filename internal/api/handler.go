@@ -41,6 +41,7 @@ const (
 	maxRequestBytes         = largestInputsPerRequest * base64InputBytes
 	// maxPublicRequestBytes bounds the body of a request anyone may send.
 	maxPublicRequestBytes = 1 << 20
+	statusClientClosed    = 499
 )
 
 type Owners struct {
@@ -473,6 +474,8 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, secretMissing.Error())
 	case errors.Is(err, edge.ErrContainerUnreachable):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the container is not running")
+	case r.Context().Err() != nil:
+		apitypes.WriteError(w, statusClientClosed, apitypes.Unavailable, "the request ended before it was answered")
 	default:
 		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, "internal error")
