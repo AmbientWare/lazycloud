@@ -506,8 +506,9 @@ func TestAVolumeStorageDoesNotMeasureBillsAtItsLastSizeAQuarterHourLate(t *testi
 func TestACursorThatDoesNotSayWhatItHeldBillsOnAndIsRewritten(t *testing.T) {
 	t.Parallel()
 	at := time.Now().UTC().Truncate(MeteringPeriod).Add(-2 * time.Hour)
-	held := func(f *fixture, kind string, id uuid.UUID) *int64 {
-		return dbtest.One[*int64](t, f.pool, "select held from usage_cursors where source_kind = $1 and source_id = $2", kind, id)
+	// held is what a cursor says its source held, or -1 when it does not.
+	held := func(f *fixture, kind string, id uuid.UUID) int64 {
+		return dbtest.One[int64](t, f.pool, "select coalesce(held, -1) from usage_cursors where source_kind = $1 and source_id = $2", kind, id)
 	}
 	t.Run("seats", func(t *testing.T) {
 		t.Parallel()
@@ -520,11 +521,11 @@ func TestACursorThatDoesNotSayWhatItHeldBillsOnAndIsRewritten(t *testing.T) {
 		f.meter()
 		got := f.stretches(kindSeats, owner, "seats", func(seats int64, d time.Duration) int64 { return seatCost(rate, int(seats), d) })
 		want, on := []stretch{{at, f.cursor(kindSeats, owner), 2}}, held(f, kindSeats, owner)
-		if !sameStretches(got, want) || !want[0].to.After(at) || on == nil || *on != 2 {
-			t.Fatalf("two seats billed %+v with %v on the cursor, want %+v and 2", got, on, want)
+		if !sameStretches(got, want) || !want[0].to.After(at) || on != 2 {
+			t.Fatalf("two seats billed %+v with %d on the cursor, want %+v and 2", got, on, want)
 		}
-		if on := held(f, kindSeats, none); on == nil || *on != 0 || len(f.stretches(kindSeats, none, "seats", nil)) != 0 {
-			t.Fatalf("an account with no seats has %v on its cursor, want 0 and nothing billed", on)
+		if on := held(f, kindSeats, none); on != 0 || len(f.stretches(kindSeats, none, "seats", nil)) != 0 {
+			t.Fatalf("an account with no seats has %d on its cursor, want 0 and nothing billed", on)
 		}
 	})
 	t.Run("disk", func(t *testing.T) {
@@ -538,8 +539,8 @@ func TestACursorThatDoesNotSayWhatItHeldBillsOnAndIsRewritten(t *testing.T) {
 			values ($1, 'scratch', $2, 0, $3, $4, 'lease') returning id`, ws, size, at.Add(-time.Hour), holder)
 		dbtest.Exec(t, f.pool, "insert into usage_cursors (source_kind, source_id, billed_through) values ('disk', $1, $2)", disk, time.Now().UTC().Truncate(MeteringPeriod))
 		f.meter()
-		if on := held(f, kindDisk, disk); on == nil || *on != size {
-			t.Fatalf("a held disk has %v on its cursor after a pass, want its %d bytes", on, size)
+		if on := held(f, kindDisk, disk); on != size {
+			t.Fatalf("a held disk has %d on its cursor after a pass, want its %d bytes", on, size)
 		}
 	})
 }
