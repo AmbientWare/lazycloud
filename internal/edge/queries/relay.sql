@@ -18,7 +18,7 @@ select token_sha256, expires_at from edges where id = @id and expires_at > now()
 delete from host_data_links where host_id = @host_id and edge_id = @edge_id;
 
 -- name: HostEdge :one
-select e.id, e.relay_address
+select e.id, e.relay_address, l.admits
 from host_data_links l
 join edges e on e.id = l.edge_id
 where l.host_id = @host_id and e.expires_at > now();
@@ -26,6 +26,8 @@ where l.host_id = @host_id and e.expires_at > now();
 -- name: LinkHosts :exec
 -- Records that this edge holds the hosts' Listen calls; restating them
 -- brings back links lost with an expired registration.
-insert into host_data_links (host_id, edge_id)
-select h.id, @edge_id from hosts h where h.id = any(@host_ids::uuid[])
-on conflict (host_id) do update set edge_id = excluded.edge_id, updated_at = now();
+insert into host_data_links (host_id, edge_id, admits)
+select h.id, @edge_id, l.admits
+from (select unnest(@host_ids::uuid[]) as host_id, unnest(@admits::boolean[]) as admits) l
+join hosts h on h.id = l.host_id
+on conflict (host_id) do update set edge_id = excluded.edge_id, admits = excluded.admits, updated_at = now();

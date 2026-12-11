@@ -81,7 +81,12 @@ message PodRoute {
   bytes ticket = 4;
 }
 
-message ListenRequest {}
+message ListenRequest {
+  // The agent answers a held request with admitted or a refusal before the
+  // request body is sent. An agent from before this field leaves it false
+  // and is sent every body with its head.
+  bool admits = 1;
+}
 
 message ListenEvent {
   // Keep this many Forward streams idle, counting those still opening.
@@ -89,7 +94,8 @@ message ListenEvent {
 }
 
 // ForwardDown flows from the edge to the agent: a head, then body chunks,
-// then end. After a 101 response, data is raw bytes from the client.
+// then end. The body of a held request follows only after the agent answers
+// admitted. After a 101 response, data is raw bytes from the client.
 message ForwardDown {
   oneof body {
     RequestHead head = 1;
@@ -102,6 +108,11 @@ message ForwardDown {
 
 message RequestHead {
   string container_id = 1;
+  // The edge holds this HTTP request's body until the agent answers
+  // admitted, so a request the container refuses is still whole and waits
+  // for another. Set only for an agent whose Listen said it admits, and
+  // only when there is a body.
+  bool held = 4;
   oneof kind {
     HttpRequest http = 2;
     WorkspaceSync sync = 3;
@@ -142,7 +153,8 @@ message WorkspaceSync {}
 message End {}
 
 // ForwardUp flows from the agent to the edge: a head or an error, then body
-// chunks, then end.
+// chunks, then end. For a held request, admitted comes first unless the
+// container refuses the request.
 message ForwardUp {
   oneof body {
     ResponseHead head = 1;
@@ -150,7 +162,17 @@ message ForwardUp {
     End end = 3;
     ForwardError error = 4;
     SyncResult synced = 5;
+    Admitted admitted = 6;
   }
+}
+
+// Admitted tells the edge to send the held request's body: a worker of the
+// container has the request and will not refuse it.
+message Admitted {
+  // The container was started by an agent from before admission and cannot
+  // say whether it takes a request before the body is sent, so it may still
+  // refuse this one.
+  bool unconfirmed = 1;
 }
 
 message ResponseHead {

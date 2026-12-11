@@ -310,6 +310,7 @@ func (a *Agent) start(spec *hostproto.StartContainer) {
 	if !known {
 		c = a.newContainer(id, spec.GetFunction().GetHandler(), int(spec.GetFunction().GetSlots()), spec.GetHttp(), hostproto.ContainerPhase_CONTAINER_PHASE_PREPARING)
 		c.runtime = runtimeOf(spec)
+		c.admits = true
 		c.docker = spec.GetDocker()
 		c.checkpointable = spec.GetCheckpointable()
 		c.stopGrace = time.Duration(spec.GetPod().GetStopGraceSeconds()) * time.Second

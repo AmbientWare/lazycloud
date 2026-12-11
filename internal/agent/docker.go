@@ -34,6 +34,7 @@ const (
 	labelHTTPKind        = "lazycloud.http-kind"
 	labelHTTPConcurrency = "lazycloud.http-concurrency"
 	labelRuntime         = "lazycloud.runtime"
+	labelAdmits          = "lazycloud.admits"
 )
 
 func (a *Agent) hostLabels() map[string]string {
@@ -117,6 +118,7 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	labels[labelHandler] = c.handler
 	labels[labelSlots] = strconv.Itoa(c.attempts.slots)
 	httpLabels(labels, c.http)
+	labels[labelAdmits] = strconv.FormatBool(c.admits)
 	if err := c.podLabels(labels); err != nil {
 		return err
 	}
@@ -342,6 +344,7 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 		slots, _ := strconv.Atoi(summary.Labels[labelSlots])
 		if summary.State == containertypes.StateRunning {
 			c := a.newContainer(id, summary.Labels[labelHandler], slots, httpFromLabels(summary.Labels), hostproto.ContainerPhase_CONTAINER_PHASE_STARTING)
+			c.admits = summary.Labels[labelAdmits] == "true"
 			if err := json.Unmarshal([]byte(summary.Labels[labelRuntime]), &c.runtime); err != nil {
 				c.log.Warn("container has no readable runtime label", "error", err)
 			}

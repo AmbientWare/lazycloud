@@ -644,6 +644,12 @@ func (d *dataServer) forward(t *testing.T, head *hostproto.RequestHead, body str
 		send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Data{Data: []byte(body)}})
 	}
 	send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_End{End: &hostproto.End{}}})
+	return call.answer(t)
+}
+
+// answer returns the rest of the agent's answer on the call.
+func (call *forwardCall) answer(t *testing.T) forwarded {
+	t.Helper()
 	var out forwarded
 	var b strings.Builder
 	for {

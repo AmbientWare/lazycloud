@@ -51,8 +51,8 @@ async def app(scope, receive, send):
     await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
     if scope["path"] == "/hold":
         await send({"type": "http.response.body", "body": b"held\n", "more_body": True})
-        while (await receive()).get("more_body"):
-            pass
+    while (await receive()).get("more_body"):
+        pass
     await send({"type": "http.response.body", "body": b"done\n"})
 `
 
@@ -119,7 +119,25 @@ type answered struct {
 }
 
 func (p *platform) get(ctx context.Context, url string) answered {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	return p.send(ctx, http.MethodGet, url, nil)
+}
+
+// streamedBodyBytes is more than an edge keeps of a body, so a request that
+// carries it can only be sent to a container once.
+const streamedBodyBytes = 256 << 10
+
+// postStreamed sends a body of streamedBodyBytes that the client sends once
+// and gives no length for.
+func (p *platform) postStreamed(ctx context.Context, url string) answered {
+	return p.send(ctx, http.MethodPost, url, io.LimitReader(endless{}, streamedBodyBytes))
+}
+
+type endless struct{}
+
+func (endless) Read(p []byte) (int, error) { return len(p), nil }
+
+func (p *platform) send(ctx context.Context, method, url string, sent io.Reader) answered {
+	req, err := http.NewRequestWithContext(ctx, method, url, sent)
 	if err != nil {
 		return answered{err: err}
 	}
@@ -193,11 +211,13 @@ func (p *platform) burst(url string, slots, maxPending, rejected int) {
 const edgesInTurn = 2
 
 // queueAcrossEdges holds every slot of the workload through one edge, then
-// sends maxPending more requests through both in turn. An edge counts only
-// its own requests on a container, so the other edge sends its requests to
-// full containers: each still waits in the one line and counts in the
-// demand the edges publish, both edges turn a further request away, and
-// every waiting one is served once the held are released.
+// sends maxPending more requests through both in turn, each with a body its
+// client sends once. An edge counts only its own requests on a container,
+// so the other edge sends its requests to full containers. Their hosts
+// refuse them before any of the body is sent: each still waits in the one
+// line and counts in the demand the edges publish, both edges turn a
+// further request away, and every waiting one is served with its body once
+// the held are released.
 func (p *platform) queueAcrossEdges(name, url string, slots, maxPending int, both *http.Client) {
 	t := p.t
 	t.Helper()
@@ -212,7 +232,7 @@ func (p *platform) queueAcrossEdges(name, url string, slots, maxPending int, bot
 	defer func() { p.client = one }()
 	answers := make(chan answered, maxPending)
 	for range maxPending {
-		requests.Go(func() { answers <- p.get(ctx, url) })
+		requests.Go(func() { answers <- p.postStreamed(ctx, url) })
 	}
 	testkit.Eventually(t, "the edges publish every held and waiting request as demand", func() bool {
 		select {

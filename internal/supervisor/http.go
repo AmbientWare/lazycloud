@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -25,6 +26,11 @@ import (
 // at its concurrency, or the container is draining or reloading. Nothing
 // reached the workload, so the caller may send the request elsewhere.
 const BusyHeader = "Lazycloud-Busy"
+
+// AdmitHeader on a request asks for 100 Continue once a worker has the
+// request, after which the supervisor does not answer it busy. The agent
+// sets it for a request whose body is held until then.
+const AdmitHeader = "Lazycloud-Admit"
 
 // Busy reasons in BusyHeader.
 const (
@@ -201,6 +207,11 @@ func (f *httpFront) close() error {
 }
 
 func (f *httpFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// An answer does not wait for the request's body: a refusal goes back
+	// while the agent still holds it, the workload may answer before it
+	// read it all, and a streamed body arrives while the answer goes back.
+	rc := http.NewResponseController(w)
+	_ = rc.EnableFullDuplex()
 	if f.sup.isDraining() {
 		w.Header().Set(BusyHeader, BusyDraining)
 		http.Error(w, "the container is draining", http.StatusServiceUnavailable)
@@ -213,10 +224,14 @@ func (f *httpFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer worker.release()
-	// The workload may answer before it read the whole body, and a
-	// streamed body arrives while the answer goes back.
-	rc := http.NewResponseController(w)
-	_ = rc.EnableFullDuplex()
+	if r.Header.Get(AdmitHeader) != "" {
+		r.Header.Del(AdmitHeader)
+		// A worker that is restarting fails the dial and is answered busy,
+		// so the request is the worker's once its connection is.
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { w.WriteHeader(http.StatusContinue) },
+		}))
+	}
 	if r.Body != nil && r.Body != http.NoBody {
 		r.Body = &requestBody{ReadCloser: r.Body, rc: rc}
 	}

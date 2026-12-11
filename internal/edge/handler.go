@@ -28,8 +28,10 @@ import (
 )
 
 const (
-	replayBytes = 64 << 10
-	bodyChunk   = 32 << 10
+	// unadmittedReplayBytes is the longest body the edge keeps to send
+	// again to a host that may refuse the request after its body was sent.
+	unadmittedReplayBytes = 64 << 10
+	bodyChunk             = 32 << 10
 	// maxNotRunningTries bounds how often one request is sent again after a
 	// host said the container does not run there. Unlike a busy container,
 	// that is PostgreSQL and the host disagreeing, which waiting in line
@@ -145,14 +147,26 @@ func isPlatformToken(value string) bool {
 	return strings.HasPrefix(strings.TrimSpace(credential), identity.TokenPrefix)
 }
 
+// requestBody is a request's body on its way to a container. An endpoint's
+// is read whole first, since a failed attempt sends it again; any other is
+// read from the client as it is sent.
 type requestBody struct {
 	buffered []byte
 	stream   io.Reader
-	upgrade  bool
-	release  func()
+	// length is the stream's declared length, below zero when it has none.
+	length int64
+	// started means a host was sent the start of stream, which the client
+	// will not send again.
+	started bool
+	upgrade bool
+	release func()
 }
 
-func (b *requestBody) replayable() bool { return b.stream == nil }
+// resendable reports whether the whole body can still be sent to a
+// container.
+func (b *requestBody) resendable() bool { return b.stream == nil || !b.started }
+
+func (b *requestBody) empty() bool { return b.stream == nil && len(b.buffered) == 0 }
 
 const maxBufferedBodyBytes = 512 << 20
 
@@ -184,36 +198,40 @@ func (br *budgetReader) Read(p []byte) (int, error) {
 }
 
 func (e *Edge) readBody(r *http.Request, endpoint bool) (*requestBody, error) {
-	limit := int64(replayBytes)
-	if endpoint {
-		limit = execution.MaxPayloadBytes
-	}
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
 		return &requestBody{release: func() {}}, nil
 	}
-	if endpoint || (r.ContentLength > 0 && r.ContentLength <= limit) {
-		reader := &budgetReader{r: r.Body, budget: &e.bodies}
-		release := func() { e.bodies.used.Add(-reader.reserved) }
-		data, err := limitio.ReadAtMost(reader, limit)
-		switch {
-		case errors.Is(err, limitio.ErrTooLarge):
-			release()
-			return nil, errBodyTooLarge
-		case errors.Is(err, errBufferFull):
-			release()
-			return nil, errBufferFull
-		case err != nil:
-			release()
-			return nil, fmt.Errorf("read request body: %w", err)
+	body := &requestBody{stream: r.Body, length: r.ContentLength, release: func() {}}
+	if endpoint {
+		if err := e.keep(body, execution.MaxPayloadBytes); err != nil {
+			body.release()
+			return nil, err
 		}
-		return &requestBody{buffered: data, release: release}, nil
 	}
-	return &requestBody{stream: r.Body, release: func() {}}, nil
+	return body, nil
+}
+
+// keep reads body's stream into memory, at most limit bytes, so that it can
+// be sent more than once.
+func (e *Edge) keep(body *requestBody, limit int64) error {
+	reader := &budgetReader{r: body.stream, budget: &e.bodies}
+	body.release = func() { e.bodies.used.Add(-reader.reserved) }
+	data, err := limitio.ReadAtMost(reader, limit)
+	switch {
+	case errors.Is(err, limitio.ErrTooLarge):
+		return errBodyTooLarge
+	case errors.Is(err, errBufferFull):
+		return errBufferFull
+	case err != nil:
+		return fmt.Errorf("read request body: %w", err)
+	}
+	body.buffered, body.stream = data, nil
+	return nil
 }
 
 func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformTokenConsumed bool, rec *requestRecord) {
 	ctx := r.Context()
-	if e.overPending(t.release) {
+	if e.lineFull(t.release) {
 		e.fail(w, r, errTooManyWait)
 		return
 	}
@@ -223,7 +241,7 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 		e.fail(w, r, err)
 		return
 	}
-	defer body.release()
+	defer func() { body.release() }()
 	body.upgrade = upgrade
 	rc := http.NewResponseController(w)
 	// A streamed body is still being sent while the response comes back.
@@ -276,7 +294,7 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 				notRunning++
 				e.markChanged(t.workload.id)
 			}
-			if body.replayable() && notRunning <= maxNotRunningTries {
+			if body.resendable() && notRunning <= maxNotRunningTries {
 				refused = held
 				continue
 			}
@@ -285,7 +303,7 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 			return
 		}
 		status := int(ex.first.GetHead().GetStatus())
-		if (status < 200 || status >= 400) && status != http.StatusSwitchingProtocols && attempt < attempts && body.replayable() {
+		if (status < 200 || status >= 400) && status != http.StatusSwitchingProtocols && attempt < attempts && body.resendable() {
 			held.end()
 			ex.close()
 			attempt++
@@ -345,24 +363,32 @@ func (e *Edge) requestHead(r *http.Request, platformTokenConsumed, upgrade bool,
 	header.Set("X-Forwarded-Host", r.Host)
 	header.Set("X-Forwarded-Proto", e.urls.scheme)
 	header.Del("Content-Length")
-	if body.replayable() && len(body.buffered) > 0 {
+	if len(body.buffered) > 0 {
 		header.Set("Content-Length", fmt.Sprint(len(body.buffered)))
-	} else if !body.replayable() && r.ContentLength > 0 {
+	} else if body.stream != nil && r.ContentLength > 0 {
 		header.Set("Content-Length", fmt.Sprint(r.ContentLength))
 	}
 	return &hostproto.HttpRequest{Method: r.Method, Uri: r.URL.RequestURI(), Host: r.Host, Headers: hostproto.HeadersOut(header)}
 }
 
 type exchangeState struct {
-	stream  *parkedStream
-	body    *requestBody
-	rc      *http.ResponseController
-	first   *hostproto.ForwardUp
+	stream *parkedStream
+	body   *requestBody
+	rc     *http.ResponseController
+	first  *hostproto.ForwardUp
+	// sending is closed once the body's sender is done; a body that was
+	// never sent has none.
 	sending chan struct{}
 	started bool
 	stop    func() bool
 }
 
+// exchange sends the request to the lease's container and returns its first
+// answer: a response head or a refusal. The body is held until the host
+// says the container took the request, so a refused request is still whole.
+// A host from before admission (the agent, or the container's supervisor)
+// cannot say: it is sent the body unasked and may refuse afterwards, so a
+// short body is kept to send again.
 func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseController, head *hostproto.HttpRequest, body *requestBody, deadline time.Time) (*exchangeState, error) {
 	p, err := e.stream(ctx, l.slot.host)
 	if err != nil {
@@ -370,20 +396,52 @@ func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseControll
 	}
 	ex := &exchangeState{stream: p, body: body, rc: rc, sending: make(chan struct{})}
 	ex.stop = context.AfterFunc(ctx, func() { p.finish(status.Error(codes.Canceled, "the client left")) })
+	keepShort := func() error {
+		if body.stream == nil || body.started || body.length <= 0 || body.length > unadmittedReplayBytes {
+			return nil
+		}
+		return e.keep(body, unadmittedReplayBytes)
+	}
+	if !p.admits {
+		if err := keepShort(); err != nil {
+			ex.close()
+			return nil, err
+		}
+	}
+	held := p.admits && !body.upgrade && !body.empty()
 	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: &hostproto.RequestHead{
-		ContainerId: l.slot.id.String(), Kind: &hostproto.RequestHead_Http{Http: head},
+		ContainerId: l.slot.id.String(), Held: held, Kind: &hostproto.RequestHead_Http{Http: head},
 	}}}); err != nil {
 		ex.close()
 		return nil, fmt.Errorf("send request head: %w", err)
 	}
-	ex.started = true
-	go func() { // ex.close waits on sending
-		defer close(ex.sending)
-		_ = sendRequestBody(p, body)
-	}()
+	send := func() {
+		ex.started, body.started = true, true
+		go func() { // ex.close waits on sending
+			defer close(ex.sending)
+			_ = sendRequestBody(p, body)
+		}()
+	}
+	if !held {
+		send()
+	}
 	timer := time.AfterFunc(time.Until(deadline), func() { p.finish(status.Error(codes.DeadlineExceeded, "no response before the timeout")) })
 	first, err := p.stream.Recv()
+	if admitted := first.GetAdmitted(); err == nil && held && admitted != nil {
+		if admitted.GetUnconfirmed() {
+			if err := keepShort(); err != nil {
+				timer.Stop()
+				ex.close()
+				return nil, err
+			}
+		}
+		send()
+		first, err = p.stream.Recv()
+	}
 	timer.Stop()
+	if !ex.started {
+		close(ex.sending)
+	}
 	if err != nil {
 		ex.close()
 		if time.Now().After(deadline) {
@@ -413,7 +471,7 @@ func (ex *exchangeState) close() {
 		return
 	default:
 	}
-	if !ex.body.replayable() && !ex.body.upgrade && ex.rc != nil {
+	if ex.body.stream != nil && !ex.body.upgrade && ex.rc != nil {
 		_ = ex.rc.SetReadDeadline(time.Now())
 	}
 	<-ex.sending
@@ -423,7 +481,7 @@ func sendRequestBody(p *parkedStream, body *requestBody) error {
 	if body.upgrade {
 		return nil
 	}
-	if body.replayable() {
+	if body.stream == nil {
 		if _, err := p.sendData(body.buffered); err != nil {
 			return err
 		}
