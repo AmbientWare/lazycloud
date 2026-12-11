@@ -104,6 +104,7 @@ batch as (
     select release_id from candidates order by release_id limit @batch_size
 )
 select a.workspace_id,
+       w.id as workload_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
         and ws.state = 'active')::bool as active,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
@@ -200,6 +201,9 @@ on conflict (workload_id) do update set replicas = excluded.replicas;
 -- name: WakePod :exec
 insert into pod_states (workload_id, woken_at, parked) values (@workload_id, now(), false)
 on conflict (workload_id) do update set woken_at = now(), parked = false;
+
+-- name: MeetPodWake :exec
+update pod_states set woken_at = null where workload_id = @workload_id;
 
 -- name: ParkPod :exec
 insert into pod_states (workload_id, woken_at, parked) values (@workload_id, null, true)

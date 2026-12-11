@@ -631,6 +631,15 @@ func (q *Queries) LockPodWorkload(ctx context.Context, arg LockPodWorkloadParams
 	return i, err
 }
 
+const meetPodWake = `-- name: MeetPodWake :exec
+update pod_states set woken_at = null where workload_id = $1
+`
+
+func (q *Queries) MeetPodWake(ctx context.Context, workloadID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, meetPodWake, workloadID)
+	return err
+}
+
 const networkPoliciesOnHost = `-- name: NetworkPoliciesOnHost :many
 select id, block_network, allow_list, network_version from containers
 where host_id = $1 and state in ('starting', 'ready', 'draining') and network_version > 0
@@ -744,6 +753,7 @@ batch as (
     select release_id from candidates order by release_id limit $3
 )
 select a.workspace_id,
+       w.id as workload_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
         and ws.state = 'active')::bool as active,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
@@ -801,6 +811,7 @@ type PodReleasesParams struct {
 
 type PodReleasesRow struct {
 	WorkspaceID     uuid.UUID
+	WorkloadID      uuid.UUID
 	Active          bool
 	Stopping        bool
 	Failed          bool
@@ -835,6 +846,7 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 		var i PodReleasesRow
 		if err := rows.Scan(
 			&i.WorkspaceID,
+			&i.WorkloadID,
 			&i.Active,
 			&i.Stopping,
 			&i.Failed,
