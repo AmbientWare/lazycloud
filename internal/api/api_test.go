@@ -20,6 +20,9 @@ import (
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -68,11 +71,17 @@ type env struct {
 	engines      *databasestest.Fleet
 }
 
-var document *openapi3.T
+var (
+	document   *openapi3.T
+	operations routers.Router
+)
 
 func TestMain(m *testing.M) {
 	var err error
 	if document, err = api.GetSpec(); err != nil {
+		panic(err)
+	}
+	if operations, err = gorillamux.NewRouter(document); err != nil {
 		panic(err)
 	}
 	os.Exit(m.Run())
@@ -159,6 +168,7 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 		Observability: observability.NewObservability(pool, nil, logger), Changes: changes,
 		Compute: comp, Schedules: schedules.NewSchedules(pool, e), Edge: edges, Webhooks: callbacks.NewWebhooks(pool), Secrets: secretStore,
 		Databases: databases.NewDatabases(pool, store, comp, e, secretStore, databaseConfig),
+		SSH:       execution.NewSSHKeys(pool, secretStore),
 	}
 	cfg := api.Config{PublicURL: dashboardURL, ResendWebhookSecret: webhookSecret, ClientReleaseVersion: "9.9.9", AgentDistDir: dist}
 	handler, err := api.NewHandler(document, owners, cfg, logger)
@@ -211,12 +221,33 @@ func (e *env) do(method, path, token string, body any, out any) int {
 		e.t.Error(err)
 		return 0
 	}
+	e.checkContract(resp, data)
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
 			e.t.Errorf("%s %s: decode %q: %v", method, path, data, err)
 		}
 	}
 	return resp.StatusCode
+}
+
+// checkContract holds an operation's answer to the contract's schema for
+// it. Clients in other languages reject what decoding into Go types accepts,
+// such as null where the contract says array.
+func (e *env) checkContract(resp *http.Response, body []byte) {
+	e.t.Helper()
+	route, params, err := operations.FindRoute(resp.Request)
+	if err != nil {
+		return
+	}
+	input := &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: &openapi3filter.RequestValidationInput{Request: resp.Request, PathParams: params, Route: route},
+		Status:                 resp.StatusCode, Header: resp.Header,
+		Options: &openapi3filter.Options{IncludeResponseStatus: true},
+	}
+	input.SetBodyBytes(body)
+	if err := openapi3filter.ValidateResponse(e.t.Context(), input); err != nil {
+		e.t.Errorf("%s %s answered %d outside the contract: %v\n%s", resp.Request.Method, resp.Request.URL.Path, resp.StatusCode, err, body)
+	}
 }
 
 func (e *env) send(method, path, token string, body any, header http.Header) (*http.Response, error) {
@@ -643,5 +674,25 @@ func TestRunTaskStreamsTheTaskItsLogsAndResult(t *testing.T) {
 	}
 	if status := e.do("POST", fnPath+"/run", e.outsider, apitypes.RunTaskRequest{Input: input}, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
 		t.Fatalf("outsider: %d %+v", status, apiErr)
+	}
+}
+
+func TestEveryReadOfAnEmptyWorkspaceAnswersWithinTheContract(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	admin := e.token("admin@example.com", true)
+	for path, item := range document.Paths.Map() {
+		if item.Get == nil || strings.Count(path, "{") != strings.Count(path, "{workspace}") {
+			continue
+		}
+		answer := item.Get.Responses.Status(http.StatusOK)
+		if answer == nil || answer.Value.Content.Get("application/json") == nil {
+			continue
+		}
+		for _, token := range []string{e.owner, admin} {
+			if status := e.do("GET", strings.ReplaceAll(path, "{workspace}", "acme"), token, nil, nil); status >= 500 {
+				t.Errorf("GET %s: %d", path, status)
+			}
+		}
 	}
 }

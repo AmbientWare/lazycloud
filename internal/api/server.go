@@ -241,7 +241,7 @@ func (s *server) GetTaskResult(ctx context.Context, req GetTaskResultRequestObje
 func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (WaitTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	ids := make([]execution.TaskID, 0, len(req.Body.TaskIds))
-	var outOfReach []uuid.UUID
+	outOfReach := []uuid.UUID{}
 	for _, id := range req.Body.TaskIds {
 		err := s.taskInReach(ctx, ws, execution.TaskID(id))
 		switch {
