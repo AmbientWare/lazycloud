@@ -466,6 +466,9 @@ func TestABodyItsCallerBreaksIsABadRequest(t *testing.T) {
 	}{
 		{"shorter than it said, then ended", upload + "Content-Length: 4096\r\n\r\n" + strings.Repeat("x", 1024), true},
 		{"broken chunk framing", upload + "Transfer-Encoding: chunked\r\n\r\nzz\r\n", false},
+		{"a Resend delivery shorter than it said, then ended",
+			"POST /webhooks/resend HTTP/1.1\r\nHost: api.test\r\nContent-Length: 4096\r\n\r\n" + strings.Repeat("x", 1024), true},
+		{"a Stripe delivery with broken chunk framing", "POST /webhooks/stripe HTTP/1.1\r\nHost: api.test\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

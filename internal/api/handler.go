@@ -199,17 +199,12 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 		err = openapi3filter.ValidateRequest(ctx, &openapi3filter.RequestValidationInput{
 			Request: r, PathParams: params, QueryParams: r.URL.Query(), Route: &validated,
 		})
-		var (
-			tooLarge *http.MaxBytesError
-			invalid  *openapi3filter.RequestError
-		)
+		var invalid *openapi3filter.RequestError
 		switch {
 		case err == nil:
 			next.ServeHTTP(w, r)
-		case errors.As(err, &tooLarge):
-			s.writeError(w, r, err)
 		case errors.As(err, &invalid) && invalid.Reason == "reading failed":
-			apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, "the request body could not be read")
+			s.writeError(w, r, unreadBody(err))
 		case errors.As(err, &invalid):
 			// kin-openapi puts the useful sentence on the first line.
 			message, _, _ := strings.Cut(err.Error(), "\n")
@@ -218,6 +213,15 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 			s.writeError(w, r, err)
 		}
 	})
+}
+
+// unreadBody refuses a request whose body could not be read: one past its
+// bound is too large, and any other its caller broke.
+func unreadBody(err error) *apitypes.Error {
+	if _, over := errors.AsType[*http.MaxBytesError](err); over {
+		return &apitypes.Error{Code: apitypes.PayloadTooLarge, Message: "the request or a payload in it is too large"}
+	}
+	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the request body could not be read"}
 }
 
 func nameOperation(next StrictHandlerFunc, operationID string) StrictHandlerFunc {

@@ -170,7 +170,7 @@ func (s *server) SetComplimentary(ctx context.Context, req SetComplimentaryReque
 func (s *server) receiveStripeWebhook(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPublicRequestBytes))
 	if err != nil {
-		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the delivery is too large")
+		s.writeError(w, r, unreadBody(err))
 		return
 	}
 	err = s.owners.Billing.ReceiveWebhook(r.Context(), body, r.Header.Get("Stripe-Signature"))
