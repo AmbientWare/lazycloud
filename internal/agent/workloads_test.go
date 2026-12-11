@@ -670,6 +670,9 @@ func TestPublishFilesystemPushesAnImage(t *testing.T) {
 	from := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "echo workspace holds $(cat /workspace/marker); exec sleep 600"}})
 	from.GetStart().Image, from.GetStart().Source = result.GetReference(), nil
 	next := from.GetStart().GetContainerId()
+	// Docker keeps an image a container still uses, so the container goes
+	// before the cleanup above removes the image.
+	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", "lazycloud-"+next).Run() })
 	session.send(t, from)
 	session.phase(t, next, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	waitLog(t, e.server, next, "workspace holds")
