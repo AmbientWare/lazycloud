@@ -13,7 +13,7 @@ import (
 
 const drainContainersOnHost = `-- name: DrainContainersOnHost :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'its host stopped serving'
 where host_id = $1 and state in ('starting', 'ready')
   and ($2::uuid[] is null or workspace_id = any($2::uuid[]))
 returning id, release_id, image_build_id

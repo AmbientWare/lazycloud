@@ -152,7 +152,7 @@ func (q *Queries) DeleteOldContainerLeases(ctx context.Context) error {
 
 const drainExcessContainers = `-- name: DrainExcessContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'demand ended'
 where id in (
     select d.id from containers d
     where d.release_id = $1::uuid and d.purpose = 'serve' and d.state in ('starting', 'ready')
@@ -201,7 +201,7 @@ func (q *Queries) DrainExcessContainers(ctx context.Context, arg DrainExcessCont
 
 const drainIdleInstances = `-- name: DrainIdleInstances :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'idle past its timeout'
 where c.id in (
     select i.id from containers i
     where i.purpose <> 'serve' and i.state = 'ready'
@@ -245,7 +245,7 @@ func (q *Queries) DrainIdleInstances(ctx context.Context, batchSize int32) ([]Dr
 
 const drainServeContainersOfWorkload = `-- name: DrainServeContainersOfWorkload :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'stopped by request'
 where workload_id = $1::uuid and purpose = 'serve' and state in ('starting', 'ready')
 returning id, host_id
 `
@@ -277,7 +277,7 @@ func (q *Queries) DrainServeContainersOfWorkload(ctx context.Context, workloadID
 
 const drainUnservedInstances = `-- name: DrainUnservedInstances :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'the workload stopped'
 from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
@@ -456,7 +456,7 @@ func (q *Queries) InstanceRelease(ctx context.Context, arg InstanceReleaseParams
 
 const instanceView = `-- name: InstanceView :one
 select c.id, c.release_id::uuid as release_id, a.name as app_name, w.name as workload_name, w.kind, c.state,
-       c.purpose, c.keep_warm_seconds, c.active_until, c.stop_reason, c.exit_message, c.exit_code,
+       c.purpose, c.keep_warm_seconds, c.active_until, scale_holds(c) as held, c.stop_reason, c.exit_message, c.exit_code,
        c.created_at, c.ready_at, c.host_id, c.exposed_ports, r.spec
 from containers c
 join releases r on r.id = c.release_id
@@ -480,6 +480,7 @@ type InstanceViewRow struct {
 	Purpose         string
 	KeepWarmSeconds *int32
 	ActiveUntil     *time.Time
+	Held            bool
 	StopReason      *string
 	ExitMessage     *string
 	ExitCode        *int32
@@ -503,6 +504,7 @@ func (q *Queries) InstanceView(ctx context.Context, arg InstanceViewParams) (Ins
 		&i.Purpose,
 		&i.KeepWarmSeconds,
 		&i.ActiveUntil,
+		&i.Held,
 		&i.StopReason,
 		&i.ExitMessage,
 		&i.ExitCode,
@@ -631,6 +633,15 @@ func (q *Queries) LockPodWorkload(ctx context.Context, arg LockPodWorkloadParams
 	return i, err
 }
 
+const meetPodWake = `-- name: MeetPodWake :exec
+update pod_states set woken_at = null where workload_id = $1
+`
+
+func (q *Queries) MeetPodWake(ctx context.Context, workloadID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, meetPodWake, workloadID)
+	return err
+}
+
 const networkPoliciesOnHost = `-- name: NetworkPoliciesOnHost :many
 select id, block_network, allow_list, network_version from containers
 where host_id = $1 and state in ('starting', 'ready', 'draining') and network_version > 0
@@ -744,6 +755,7 @@ batch as (
     select release_id from candidates order by release_id limit $3
 )
 select a.workspace_id,
+       w.id as workload_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
         and ws.state = 'active')::bool as active,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
@@ -801,6 +813,7 @@ type PodReleasesParams struct {
 
 type PodReleasesRow struct {
 	WorkspaceID     uuid.UUID
+	WorkloadID      uuid.UUID
 	Active          bool
 	Stopping        bool
 	Failed          bool
@@ -835,6 +848,7 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 		var i PodReleasesRow
 		if err := rows.Scan(
 			&i.WorkspaceID,
+			&i.WorkloadID,
 			&i.Active,
 			&i.Stopping,
 			&i.Failed,

@@ -52,7 +52,8 @@ func TestReportsDriveContainerLifecycle(t *testing.T) {
 	}
 
 	tasks := submit(t, e, f, 2)
-	loadError := &Failure{Kind: FailureLoadError, Type: "ImportError", Message: "no module named reports"}
+	trace := "Traceback (most recent call last):\n  File \"app.py\", line 3, in <module>\nImportError: no module named reports\n"
+	loadError := &Failure{Kind: FailureLoadError, Type: "ImportError", Message: "no module named reports", Traceback: trace}
 	if _, err := e.ApplyReport(t.Context(), host, ContainerReport{
 		Container: container, Phase: ReportExited,
 		Exit: &ContainerExit{Reason: StopLoadError, Message: "import failed", LoadError: loadError},
@@ -61,6 +62,11 @@ func TestReportsDriveContainerLifecycle(t *testing.T) {
 	}
 	if containerState(t, pool, uuid.UUID(container)) != ContainerStopped || status(t, pool, tasks[0].ID) != TaskFailed {
 		t.Fatal("a load error must stop the container and fail queued tasks")
+	}
+	output := dbtest.One[string](t, pool,
+		"select coalesce(string_agg(data, '' order by id), '') from container_logs where container_id = $1 and stream = 'stderr'", uuid.UUID(container))
+	if output != trace {
+		t.Fatalf("output of a container that failed to load %q; want the load error's traceback", output)
 	}
 	actions, err = e.ApplyReport(t.Context(), host, ContainerReport{Container: container, Phase: ReportReady})
 	if err != nil || len(actions.Stop) != 1 || actions.Stop[0] != container {

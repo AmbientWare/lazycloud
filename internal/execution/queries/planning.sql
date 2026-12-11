@@ -76,7 +76,7 @@ cross join lateral (
       and not exists (
           select 1 from attempts a
           join containers ac on ac.id = a.container_id
-          where a.id = t.current_attempt_id and ac.state = 'draining' and container_leaves(ac.id, ac.host_id, r.spec)
+          where a.id = t.current_attempt_id and ac.state = 'draining'
       )
 ) run
 cross join lateral (
@@ -118,7 +118,7 @@ order by c.created_at, c.id;
 -- name: DrainLeavingContainers :many
 -- SKIP LOCKED passes over one a claim holds; the next pass drains it.
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'its host stopped serving'
 where id in (
     select d.id from containers d
     where d.id = any(@ids::uuid[]) and d.state in ('starting', 'ready')
@@ -170,7 +170,7 @@ for update of c skip locked;
 -- Runs as its own statement after LockIdleContainers so its snapshot includes
 -- every claim that committed before the locks were taken.
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'demand ended'
 where c.id = any(@ids::uuid[])
   and c.state = 'ready'
   and not exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running')
@@ -186,7 +186,7 @@ returning id;
 
 -- name: DrainAllContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'workload stopped'
 where release_id = @release_id::uuid and state in ('starting', 'ready')
 returning id, host_id;
 

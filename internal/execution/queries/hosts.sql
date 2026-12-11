@@ -1,6 +1,6 @@
 -- name: DrainContainersOnHost :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'its host stopped serving'
 where host_id = @host_id and state in ('starting', 'ready')
   and (sqlc.narg(workspace_ids)::uuid[] is null or workspace_id = any(sqlc.narg(workspace_ids)::uuid[]))
 returning id, release_id, image_build_id;

@@ -15,6 +15,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/schedules"
 )
 
 type WorkloadID uuid.UUID
@@ -194,7 +195,10 @@ func (c *Control) StartWorkload(ctx context.Context, caller execution.Caller, wo
 // retires its releases: containers stop and queued and running tasks are
 // cancelled. The name is free for a later deploy.
 func (c *Control) DeleteWorkload(ctx context.Context, caller execution.Caller, workspace identity.WorkspaceID, id WorkloadID) (apitypes.Workload, error) {
-	return c.changeWorkload(ctx, caller, workspace, id, func(ctx context.Context, _ pgx.Tx, q *Queries, row LockWorkloadRow) error {
+	return c.changeWorkload(ctx, caller, workspace, id, func(ctx context.Context, tx pgx.Tx, q *Queries, row LockWorkloadRow) error {
+		if err := schedules.Apply(ctx, tx, row.ID, nil); err != nil {
+			return err
+		}
 		return applyWorkloadState(ctx, q, row, WorkloadDeleted)
 	})
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
+	"github.com/AmbientWare/lazycloud/internal/notifications"
 )
 
 // net/http's cookie jar withholds Secure cookies over plain HTTP, so browser
@@ -233,10 +234,24 @@ func TestResendWebhook(t *testing.T) {
 	if status := send(body, false); status != 400 {
 		t.Fatalf("forged: %d", status)
 	}
+	refusal := e.warnings.String()
+	if !strings.Contains(refusal, "level=WARN") || !strings.Contains(refusal, "delivery_id=msg_1") ||
+		!strings.Contains(refusal, notifications.ErrBadSignature.Error()) {
+		t.Fatalf("a refused delivery logged %q; want a warning naming the delivery and why it was refused", refusal)
+	}
+	var state, detail string
+	var eventAt time.Time
+	delayed := []byte(`{"type":"email.delivery_delayed","created_at":"2026-09-30T10:00:00Z","data":{"email_id":"re_1"}}`)
+	if status := send(delayed, true); status != 204 {
+		t.Fatalf("delayed: %d", status)
+	}
+	err := e.pool.QueryRow(t.Context(), "select state, last_error, delivery_event_at from email_outbox").Scan(&state, &detail, &eventAt)
+	if err != nil || state != "sent" || detail != notifications.DetailDelayed || !eventAt.Equal(time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("after a delay event the message is %s %q at %s, %v; want it sent with the delay and its time recorded", state, detail, eventAt, err)
+	}
 	if status := send(body, true); status != 204 {
 		t.Fatalf("signed: %d", status)
 	}
-	var state, detail string
 	if err := e.pool.QueryRow(t.Context(), "select state, last_error from email_outbox").Scan(&state, &detail); err != nil || state != "bounced" || !strings.Contains(detail, "on the suppression list") {
 		t.Fatalf("recorded %s %q %v", state, detail, err)
 	}

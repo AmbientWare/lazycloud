@@ -11,7 +11,7 @@ left join releases r on r.id = w.active_release_id
 where w.id = @id and a.workspace_id = @workspace_id and w.desired_state <> 'deleted';
 
 -- name: DevboxContainer :one
-select c.id, c.state, c.host_id, c.keep_warm_seconds, c.active_until,
+select c.id, c.state, c.host_id, c.keep_warm_seconds, c.active_until, scale_holds(c) as held,
        coalesce(array(select st.stage from container_startup_stages st where st.container_id = c.id), '{}')::text[] as stages,
        (select count(*) from container_leases l where l.container_id = c.id and l.expires_at > now())::int as connections,
        coalesce((select max(l.expires_at) from container_leases l where l.container_id = c.id), c.created_at)::timestamptz

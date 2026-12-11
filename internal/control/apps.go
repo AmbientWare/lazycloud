@@ -13,6 +13,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/schedules"
 )
 
 // AppState is an app's desired state.
@@ -131,6 +132,11 @@ func (c *Control) setAppState(ctx context.Context, workspace identity.WorkspaceI
 				return err
 			}
 			if err := execution.PodsChanged(ctx, tx, workspace); err != nil {
+				return err
+			}
+		}
+		if state == AppDeleted {
+			if err := schedules.EndApp(ctx, tx, id); err != nil {
 				return err
 			}
 		}

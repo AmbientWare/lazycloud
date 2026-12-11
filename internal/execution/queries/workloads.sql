@@ -23,7 +23,7 @@ returning id, created_at;
 
 -- name: InstanceView :one
 select c.id, c.release_id::uuid as release_id, a.name as app_name, w.name as workload_name, w.kind, c.state,
-       c.purpose, c.keep_warm_seconds, c.active_until, c.stop_reason, c.exit_message, c.exit_code,
+       c.purpose, c.keep_warm_seconds, c.active_until, scale_holds(c) as held, c.stop_reason, c.exit_message, c.exit_code,
        c.created_at, c.ready_at, c.host_id, c.exposed_ports, r.spec
 from containers c
 join releases r on r.id = c.release_id
@@ -62,7 +62,7 @@ returning keep_warm_seconds, active_until;
 
 -- name: DrainIdleInstances :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'idle past its timeout'
 where c.id in (
     select i.id from containers i
     where i.purpose <> 'serve' and i.state = 'ready'
@@ -104,6 +104,7 @@ batch as (
     select release_id from candidates order by release_id limit @batch_size
 )
 select a.workspace_id,
+       w.id as workload_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
         and ws.state = 'active')::bool as active,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
@@ -154,7 +155,7 @@ order by r.id;
 
 -- name: DrainExcessContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'demand ended'
 where id in (
     select d.id from containers d
     where d.release_id = @release_id::uuid and d.purpose = 'serve' and d.state in ('starting', 'ready')
@@ -201,6 +202,9 @@ on conflict (workload_id) do update set replicas = excluded.replicas;
 insert into pod_states (workload_id, woken_at, parked) values (@workload_id, now(), false)
 on conflict (workload_id) do update set woken_at = now(), parked = false;
 
+-- name: MeetPodWake :exec
+update pod_states set woken_at = null where workload_id = @workload_id;
+
 -- name: ParkPod :exec
 insert into pod_states (workload_id, woken_at, parked) values (@workload_id, null, true)
 on conflict (workload_id) do update set woken_at = null, parked = true, replicas = null;
@@ -210,7 +214,7 @@ select replicas, woken_at, parked from pod_states where workload_id = @workload_
 
 -- name: DrainServeContainersOfWorkload :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'stopped by request'
 where workload_id = @workload_id::uuid and purpose = 'serve' and state in ('starting', 'ready')
 returning id, host_id;
 
@@ -332,7 +336,7 @@ returning c.id;
 
 -- name: DrainUnservedInstances :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'the workload stopped'
 from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id

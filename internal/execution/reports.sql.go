@@ -44,7 +44,7 @@ func (q *Queries) AttemptStates(ctx context.Context, ids []uuid.UUID) ([]Attempt
 
 const drainUnhealthyDatabaseContainer = `-- name: DrainUnhealthyDatabaseContainer :one
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'the database failed its health check'
 where id = $1 and state in ('starting', 'ready') and database_of(workload_id) is not null
 returning host_id
 `

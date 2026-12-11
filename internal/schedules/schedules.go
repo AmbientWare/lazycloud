@@ -1,7 +1,8 @@
 // Package schedules owns cron occurrences: when each scheduled function is
 // next due and the task each occurrence admitted. The expression itself is
 // part of the release spec control deploys; deploy writes it here through
-// Apply in the same transaction. Occurrences enter through execution
+// Apply in the same transaction, and deleting the function or its app removes
+// it in theirs. Occurrences enter through execution
 // admission, in the transaction that advances the schedule.
 package schedules
 
@@ -58,6 +59,15 @@ func Apply(ctx context.Context, tx pgx.Tx, workload uuid.UUID, expression *strin
 		return fmt.Errorf("replace schedule: %w", err)
 	}
 	return database.Notify(ctx, tx, Channel, workload.String())
+}
+
+// EndApp removes the schedules of app's functions, inside the transaction tx
+// that deletes the app.
+func EndApp(ctx context.Context, tx pgx.Tx, app uuid.UUID) error {
+	if err := New(tx).DeleteAppSchedules(ctx, app); err != nil {
+		return fmt.Errorf("delete the schedules of app %s: %w", app, err)
+	}
+	return nil
 }
 
 // Channel wakes the scheduler when a schedule's next occurrence is set;

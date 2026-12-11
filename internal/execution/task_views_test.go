@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -294,7 +295,7 @@ func TestLogsByWorkloadAndContainerWithTail(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), "select workload_id from releases where id = $1", f.release).Scan(&workload); err != nil {
 		t.Fatal(err)
 	}
-	read := func(source LogSource, tail int) string {
+	read := func(f releaseFixture, source LogSource, tail int) string {
 		var out string
 		err := e.StreamLogs(t.Context(), l, f.workspace, source, LogQuery{Tail: tail}, func(batch []LogEntry) error {
 			for _, entry := range batch {
@@ -307,17 +308,98 @@ func TestLogsByWorkloadAndContainerWithTail(t *testing.T) {
 		}
 		return out
 	}
-	if got := read(LogSource{Kind: LogsOfWorkload, ID: workload}, 0); got != "abcde" {
+	if got := read(f, LogSource{Kind: LogsOfWorkload, ID: workload}, 0); got != "abcde" {
 		t.Fatalf("workload logs %q", got)
 	}
-	if got := read(LogSource{Kind: LogsOfContainer, ID: uuid.UUID(container)}, 2); got != "de" {
+	if got := read(f, LogSource{Kind: LogsOfContainer, ID: uuid.UUID(container)}, 2); got != "de" {
 		t.Fatalf("container tail %q", got)
 	}
-	if got := read(LogSource{Kind: LogsOfTask, ID: uuid.UUID(claimed[0].Task)}, 0); got != "ace" {
+	if got := read(f, LogSource{Kind: LogsOfTask, ID: uuid.UUID(claimed[0].Task)}, 0); got != "ace" {
 		t.Fatalf("task logs %q", got)
 	}
 	err = e.CheckLogSource(t.Context(), f.workspace, LogSource{Kind: LogsOfContainer, ID: uuid.New()})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown container logs %v", err)
+	}
+
+	for _, kind := range []string{"endpoint", "asgi", "pod"} {
+		served := deployedWorkload(t, pool, "tools", kind, "web", `{}`)
+		host, container := placedContainer(t, pool, served, ContainerReady, 1)
+		var printed []ContainerLogLine
+		for _, n := range "123" {
+			printed = append(printed, ContainerLogLine{LogLine: LogLine{Stream: LogStdout, Data: string(n), Time: time.Now()}})
+		}
+		if err := e.AppendContainerLogs(t.Context(), host, container, printed); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(served, LogSource{Kind: LogsOfWorkload, ID: served.workload}, 0); got != "123" {
+			t.Fatalf("logs of a %s workload %q; want the three lines its container printed", kind, got)
+		}
+		if got := read(served, LogSource{Kind: LogsOfContainer, ID: uuid.UUID(container)}, 2); got != "23" {
+			t.Fatalf("tail of a %s container's logs %q; want the last two lines it printed", kind, got)
+		}
+	}
+}
+
+func TestLogsAreKeptForThePlansRetention(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	l := listen(t, pool)
+	longer := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	shorter := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	unwaive(t, pool, shorter, billing.NanosPerUSD)
+	kept := func(f releaseFixture) time.Duration {
+		t.Helper()
+		retention, err := billing.Retention(t.Context(), pool, uuid.UUID(f.workspace))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return retention
+	}
+	long, short := kept(longer), kept(shorter)
+	if short >= long {
+		t.Fatalf("the account's own plan keeps %s and a complimentary one %s; want the complimentary one longer", short, long)
+	}
+	for _, f := range []releaseFixture{longer, shorter} {
+		host, container := placedContainer(t, pool, f, ContainerReady, 1)
+		submit(t, e, f, 1)
+		claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0)
+		if err != nil || len(claimed) != 1 {
+			t.Fatalf("claim %v %v", claimed, err)
+		}
+		line := LogLine{Attempt: claimed[0].Attempt, Stream: LogStdout, Data: "task", Time: time.Now()}
+		if err := e.AppendLogs(t.Context(), host, container, []LogLine{line}); err != nil {
+			t.Fatal(err)
+		}
+		output := ContainerLogLine{LogLine: LogLine{Stream: LogStdout, Data: "output", Time: time.Now()}}
+		if err := e.AppendContainerLogs(t.Context(), host, container, []ContainerLogLine{output}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := func(f releaseFixture) int {
+		t.Helper()
+		return dbtest.One[int](t, pool, `
+select (select count(*) from task_logs where workload_id = $1) + (select count(*) from container_logs where workload_id = $1)`, f.workload)
+	}
+	elapse := func(d time.Duration) {
+		t.Helper()
+		dbtest.Exec(t, pool, "update task_logs set expires_at = expires_at - make_interval(secs => $1)", d.Seconds())
+		dbtest.Exec(t, pool, "update container_logs set expires_at = expires_at - make_interval(secs => $1)", d.Seconds())
+		if _, err := e.PruneLogs(t.Context(), 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	elapse(short - time.Minute)
+	if a, b := lines(shorter), lines(longer); a != 2 || b != 2 {
+		t.Fatalf("within the shorter retention %d and %d lines remain; want both workspaces' task and output lines", a, b)
+	}
+	elapse(2 * time.Minute)
+	if a, b := lines(shorter), lines(longer); a != 0 || b != 2 {
+		t.Fatalf("past the shorter retention %d and %d lines remain; want none and the 2 kept under the longer one", a, b)
+	}
+	elapse(long - short)
+	if n := lines(longer); n != 0 {
+		t.Fatalf("past the longer retention %d lines remain; want none", n)
 	}
 }

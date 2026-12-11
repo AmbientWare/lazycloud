@@ -18,6 +18,8 @@ type ContainerLog struct {
 	Data        string
 	LoggedAt    time.Time
 	RequestID   *uuid.UUID
+	ExpiresAt   time.Time
+	WorkloadID  *uuid.UUID
 }
 
 type ReleaseShape struct {

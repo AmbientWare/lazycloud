@@ -226,8 +226,8 @@ from workspace_members m, generate_series(1, 3) g where m.workspace_id = $1`, uu
 	}
 
 	dbtest.Exec(t, f.pool, `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status,
-                           started_at, duration_ms, request_bytes, response_bytes)
-select uuidv7(), $1, $2, $3, 'GET', '/', 200, now(), 5, 0, 0 from generate_series(1, 3)`, uuid.UUID(f.workspace), f.workload, f.release)
+                           started_at, duration_ms, request_bytes, response_bytes, expires_at)
+select uuidv7(), $1, $2, $3, 'GET', '/', 200, now(), 5, 0, 0, now() + interval '1 day' from generate_series(1, 3)`, uuid.UUID(f.workspace), f.workload, f.release)
 	_, event = nextEvent(t, sub)
 	if c := event.Changes[0]; len(event.Changes) != 1 || c.Topic != apitypes.ChangeTopicRequests || c.Change != apitypes.ChangeKindCreated ||
 		c.DeploymentId == nil || *c.DeploymentId != f.workload || c.Count == nil || *c.Count != 3 {

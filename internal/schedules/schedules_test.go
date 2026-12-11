@@ -125,6 +125,41 @@ func TestDeployNormalizesAndReplacesTheSchedule(t *testing.T) {
 	}
 }
 
+func TestAScheduleEndsWithItsFunction(t *testing.T) {
+	t.Parallel()
+	for name, remove := range map[string]func(*testing.T, fixture){
+		"deleted app": func(t *testing.T, f fixture) {
+			if _, err := f.control.DeleteApp(t.Context(), f.workspace, "reports"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"deleted function": func(t *testing.T, f fixture) {
+			var workload uuid.UUID
+			if err := f.pool.QueryRow(t.Context(), "select id from workloads where name = 'nightly'").Scan(&workload); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.control.DeleteWorkload(t.Context(), execution.CallerUser, f.workspace, control.WorkloadID(workload)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.deploy(t, new("* * * * *"), 10)
+			f.due(t, time.Minute)
+			remove(t, f)
+			f.fire(t)
+			if _, due, err := f.schedules.NextFire(t.Context()); err != nil || due {
+				t.Fatalf("a schedule is still due after its function was deleted (%v)", err)
+			}
+			if n := f.scheduledTasks(t); n != 0 {
+				t.Fatalf("%d scheduled tasks after the delete, want none", n)
+			}
+		})
+	}
+}
+
 func TestMissedOccurrencesCollapseIntoOneTask(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

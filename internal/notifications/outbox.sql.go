@@ -236,8 +236,7 @@ func (q *Queries) PurgeBodies(ctx context.Context, arg PurgeBodiesParams) (int64
 
 const recordDelivery = `-- name: RecordDelivery :execrows
 update email_outbox
-set state = $1, delivery_event_at = $2,
-    last_error = case when $3::text = '' then last_error else $3::text end
+set state = $1, delivery_event_at = $2, last_error = $3
 where provider_message_id = $4
   and state in ('sent', 'delivered', 'bounced', 'complained')
   and (delivery_event_at is null or delivery_event_at <= $2)
@@ -251,7 +250,8 @@ type RecordDeliveryParams struct {
 }
 
 // Provider events arrive out of order: an older event never replaces a newer
-// one, and only messages the provider accepted take delivery states.
+// one, and only messages the provider accepted take delivery states. The
+// detail is the newest event's, so a delay's ends when the message arrives.
 func (q *Queries) RecordDelivery(ctx context.Context, arg RecordDeliveryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recordDelivery,
 		arg.State,

@@ -441,10 +441,11 @@ func ndjson[E, L any](s *server, ctx context.Context, line func(E) L, stream fun
 }
 
 func logEntryOut(e execution.LogEntry) apitypes.LogEntry {
-	return apitypes.LogEntry{
-		Id: e.ID, TaskId: uuid.UUID(e.Task), Attempt: e.Attempt,
-		Stream: apitypes.LogEntryStream(e.Stream), Data: e.Data, Time: e.Time,
+	out := apitypes.LogEntry{Id: e.ID, Stream: apitypes.LogEntryStream(e.Stream), Data: e.Data, Time: e.Time}
+	if e.Task != nil {
+		out.TaskId, out.Attempt = new(uuid.UUID(e.Task.ID)), &e.Task.Attempt
 	}
+	return out
 }
 
 func payloadFrom(p apitypes.Payload) (execution.Payload, error) {

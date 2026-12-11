@@ -157,4 +157,9 @@ func TestUnfundedAccountsStopTheirContainers(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", attempt).Scan(&attemptState); err != nil || attemptState != string(AttemptLost) {
 		t.Fatalf("attempt %s: %v", attemptState, err)
 	}
+	exited(t, e, host, ContainerID(container), ContainerExit{Reason: StopRequested, Message: "container exited with code 0"})
+	record, err := e.GetContainer(t.Context(), f.workspace, ContainerID(container))
+	if err != nil || record.StopReason == nil || *record.StopReason != StopRequested || record.ExitMessage == nil || *record.ExitMessage != unfunded[0].Reason {
+		t.Fatalf("the stopped container records %+v, %v; want it stopped for %q", record, err, unfunded[0].Reason)
+	}
 }

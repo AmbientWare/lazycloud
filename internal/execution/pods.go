@@ -21,13 +21,20 @@ import (
 //
 //   - A scaled pod holds its count.
 //   - Otherwise an active pod runs none while parked, one always when
-//     keep_warm is -1, and one while it was woken in the last 15 minutes or
-//     a container of it is still warm.
-//   - A replaced release keeps its containers until the active release has
-//     a ready one.
-//   - A database has one writer, so it runs at most one container, its
-//     replaced release stops at once and its active release starts a
-//     container only when the database has no other.
+//     keep_warm is -1, and one while it is woken or a container of it is
+//     still warm.
+//   - A wake asks the active release for a container until it has a ready
+//     one. From then the container's keep-warm window decides how long it
+//     runs, and stopping it is final until the next wake. A wake nothing
+//     meets ends after podWakeWindow.
+//   - A replaced release keeps the containers the pod still asks for until
+//     the active release has a ready one, and while one of them is warm it
+//     wakes the pod for the active release.
+//   - A database has one writer and a disk one holder, so such a pod runs
+//     at most one container and its replaced release stops at once. A
+//     database's active release starts a container only when the database
+//     has no other; a disk's starts beside the drain and its host waits for
+//     the lease.
 //   - A release at the start failure limit runs none until RetryStarts
 //     retries it, so a database that cannot start gives up its host.
 //
@@ -72,6 +79,23 @@ func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, 
 	if shape.CpuMillis <= 0 || shape.MemoryBytes <= 0 {
 		return errors.New("release spec has no resources")
 	}
+	q := e.queries.WithTx(tx)
+	replaced := !row.Active && !row.Stopping
+	switch {
+	case row.Woken && row.ActiveReady:
+		if err := q.MeetPodWake(ctx, row.WorkloadID); err != nil {
+			return fmt.Errorf("meet the wake of pod %s: %w", row.WorkloadID, err)
+		}
+		row.Woken = false
+	case replaced && row.Warm > 0 && !row.ActiveReady && !row.Woken && !row.Parked:
+		if err := q.WakePod(ctx, row.WorkloadID); err != nil {
+			return fmt.Errorf("wake pod %s for its new release: %w", row.WorkloadID, err)
+		}
+		if err := database.Notify(ctx, tx, database.ChannelExecution, shape.ID.String()); err != nil {
+			return err
+		}
+		row.Woken = true
+	}
 	active := int(row.Pending + row.Starting + row.Ready)
 	desired := podDesired(row, active)
 	if active < desired {
@@ -99,32 +123,29 @@ func podDesired(row PodReleasesRow, active int) int {
 	if row.Stopping || row.Failed {
 		return 0
 	}
-	limit := int(row.MaxContainers)
-	if row.HasDisks || row.Database {
+	oneHolder := row.HasDisks || row.Database
+	limit := max(int(row.MaxContainers), 1)
+	if oneHolder {
 		limit = 1
 	}
+	asked := min(int(row.Warm), limit)
+	switch {
+	case row.Replicas != nil && oneHolder:
+		asked = min(int(*row.Replicas), limit)
+	case row.Replicas != nil:
+		asked = int(*row.Replicas)
+	case row.Parked:
+		asked = 0
+	case row.AlwaysOn, row.Woken:
+		asked = max(asked, 1)
+	}
 	if replaced := !row.Active; replaced {
-		if replacementReady := row.ActiveReady; replacementReady || row.Database {
+		if replacementReady := row.ActiveReady; replacementReady || oneHolder {
 			return 0
 		}
-		return active
+		return min(active, asked)
 	}
-	if row.Replicas != nil {
-		if row.Database {
-			return min(int(*row.Replicas), limit)
-		}
-		return int(*row.Replicas)
-	}
-	want := 0
-	switch {
-	case row.Parked:
-		return 0
-	case row.AlwaysOn:
-		want = 1
-	case row.Woken:
-		want = 1
-	}
-	return min(max(want, int(row.Warm)), max(limit, 1))
+	return asked
 }
 
 func BillDatabaseNode(ctx context.Context, tx pgx.Tx, workload uuid.UUID, standby bool) error {
