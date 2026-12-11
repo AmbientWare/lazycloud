@@ -3,7 +3,6 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"net/netip"
 	"os"
 	"strconv"
@@ -25,12 +24,32 @@ const (
 
 	bridgeTablePrefix = "lazycloud-bridge-"
 	staleTableRounds  = 8
+
+	podSetID       = 1
+	containerSetID = 4
+	// IPS_DST_NAT: the connection's destination was rewritten.
+	destinationRewritten = 1 << 5
 )
 
+// podPair is a container's address and the address of a pod it reaches.
+type podPair struct{ container, pod netip.Addr }
+
+func (p podPair) key() []byte {
+	container, pod := p.container.As4(), p.pod.As4()
+	return append(container[:], pod[:]...)
+}
+
+func addressKey(address netip.Addr) []byte { return address.AsSlice() }
+
 type bridgeFilter struct {
-	table      *nftables.Table
+	table *nftables.Table
+	pods  *nftables.Set
+	held  map[podPair]struct{}
+	// The agent's containers are kept from the host by address: on a joined
+	// machine its owner's containers share the bridge and keep their network.
 	containers *nftables.Set
-	held       map[netip.Addr]*podNetwork
+	kept       map[netip.Addr]struct{}
+	unreached  *nftables.Chain
 	egress     egressCounters
 }
 
@@ -48,11 +67,23 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 	// An ID tells the sets of one batch apart. Naming it here keeps the
 	// library from taking one from a counter it shares, unguarded, between
 	// every agent in the process.
-	containers := &nftables.Set{Table: table, Name: "containers", KeyType: nftables.TypeIPAddr, ID: 1}
+	pairs, err := nftables.ConcatSetType(nftables.TypeIPAddr, nftables.TypeIPAddr)
+	if err != nil {
+		return nil, fmt.Errorf("type the pod address set: %w", err)
+	}
+	pods := &nftables.Set{Table: table, Name: "pods", KeyType: pairs, Concatenation: true, ID: podSetID}
+	if err := conn.AddSet(pods, nil); err != nil {
+		return nil, fmt.Errorf("add the pod address set: %w", err)
+	}
+	containers := &nftables.Set{Table: table, Name: "containers", KeyType: nftables.TypeIPAddr, ID: containerSetID}
 	if err := conn.AddSet(containers, nil); err != nil {
 		return nil, fmt.Errorf("add the container address set: %w", err)
 	}
 	from := func(bridge string) []expr.Any { return inputDevice(expr.CmpOpEq, bridge) }
+	guarded := append(from(workloads.device),
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: ipv4SourceOffset, Len: 4},
+		&expr.Lookup{SourceRegister: 1, SetName: containers.Name, SetID: containers.ID},
+	)
 	toPods := in(ipv4DestinationOffset, hostproto.PodAddresses())
 	tcp := []expr.Any{
 		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
@@ -63,30 +94,64 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 		Name: "redirect", Table: table, Type: nftables.ChainTypeNAT,
 		Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityNATDest,
 	})
+	// The source and destination addresses lie side by side in the header
+	// and are read as one key.
 	rule(redirect, from(workloads.device), tcp, []expr.Any{
-		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: ipv4SourceOffset, Len: 4},
-		&expr.Lookup{SourceRegister: 1, SetName: containers.Name, SetID: containers.ID},
-	}, toPods, []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: ipv4SourceOffset, Len: 8},
+		&expr.Lookup{SourceRegister: 1, SetName: pods.Name, SetID: pods.ID},
 		&expr.Immediate{Register: 1, Data: binaryutil.BigEndian.PutUint16(port)},
 		&expr.Redir{RegisterProtoMin: 1, RegisterProtoMax: 1, Flags: unix.NF_NAT_RANGE_PROTO_SPECIFIED},
 	})
-	drop := conn.AddChain(&nftables.Chain{
-		Name: "drop", Table: table, Type: nftables.ChainTypeFilter,
-		Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityFilter,
-	})
 	dropped := []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}}
+	// A reset is sent where every kernel allows one, after routing.
+	refused := []expr.Any{&expr.Reject{Type: unix.NFT_REJECT_TCP_RST}}
 	bridges := append([]containerBridge{workloads}, builds...)
+	if fleet {
+		drop := conn.AddChain(&nftables.Chain{
+			Name: "drop", Table: table, Type: nftables.ChainTypeFilter,
+			Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityFilter,
+		})
+		for _, bridge := range bridges {
+			for _, port := range []uint16{hostproto.VolumePeerPort, hostproto.PodPort} {
+				rule(drop, from(bridge.device), tcp, []expr.Any{
+					&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: tcpDestinationOffset, Len: 2},
+					&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(port)},
+				}, dropped)
+			}
+		}
+	}
+	// A pod address the table does not redirect has no pod behind it for
+	// the container that asks.
+	unreached := conn.AddChain(&nftables.Chain{Name: "unreached", Table: table})
+	rule(unreached, tcp, refused)
+	rule(unreached, dropped)
+	// The host serves a container one thing over the network: the pod
+	// listener, to connections the host itself redirected, by this table or
+	// the next agent's beside it. A reply to what the host opened is not
+	// the container reaching it.
+	served := conn.AddChain(&nftables.Chain{Name: "served", Table: table})
+	accepted := []expr.Any{&expr.Verdict{Kind: expr.VerdictAccept}}
+	rule(served, conntrack(expr.CtKeySTATE, expr.CtStateBitESTABLISHED|expr.CtStateBitRELATED), accepted)
+	rule(served, tcp, conntrack(expr.CtKeySTATUS, destinationRewritten), accepted)
+	rule(served, tcp, refused)
+	rule(served, dropped)
+	host := conn.AddChain(&nftables.Chain{
+		Name: "host", Table: table, Type: nftables.ChainTypeFilter,
+		Hooknum: nftables.ChainHookInput, Priority: nftables.ChainPriorityFilter,
+	})
+	forwarded := conn.AddChain(&nftables.Chain{
+		Name: "forwarded", Table: table, Type: nftables.ChainTypeFilter,
+		Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter,
+	})
+	toUnreached := []expr.Any{&expr.Verdict{Kind: expr.VerdictJump, Chain: unreached.Name}}
 	for _, bridge := range bridges {
-		rule(drop, from(bridge.device), toPods, dropped)
-		if !fleet {
-			continue
-		}
-		for _, port := range []uint16{hostproto.VolumePeerPort, hostproto.PodPort} {
-			rule(drop, from(bridge.device), tcp, []expr.Any{
-				&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: tcpDestinationOffset, Len: 2},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(port)},
-			}, dropped)
-		}
+		rule(host, from(bridge.device), toPods, toUnreached)
+		rule(forwarded, from(bridge.device), toPods, toUnreached)
+	}
+	toServed := []expr.Any{&expr.Verdict{Kind: expr.VerdictJump, Chain: served.Name}}
+	rule(host, guarded, toServed)
+	for _, bridge := range builds {
+		rule(host, from(bridge.device), toServed)
 	}
 	// What the host itself sends into a bridge passes this hook and what
 	// the bridge forwards between its ports does not. A packet here from a
@@ -121,6 +186,20 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 	if err := conn.Flush(); err != nil {
 		return nil, fmt.Errorf("install the bridge table: %w", err)
 	}
+	return &bridgeFilter{
+		table: table, pods: pods, held: map[podPair]struct{}{}, containers: containers, kept: map[netip.Addr]struct{}{}, unreached: unreached,
+		egress: egressCounters{set: egress, storage: storage, counting: map[string]egressCounter{}, excluded: map[netip.Addr]struct{}{}},
+	}, nil
+}
+
+// removeStaleTables removes the tables of agents that are gone. Such a table
+// keeps its agent's containers from the host, so it goes only once the agent
+// that adopted them keeps them itself.
+func removeStaleTables() error {
+	conn, err := nftables.New()
+	if err != nil {
+		return fmt.Errorf("open netfilter: %w", err)
+	}
 	// One batch removes every stale table. It fails as a whole when another
 	// agent starting beside this one removed one of them first, so it is
 	// tried again on what is then left.
@@ -129,7 +208,7 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 		for _, family := range []nftables.TableFamily{nftables.TableFamilyIPv4, nftables.TableFamilyBridge} {
 			tables, err := conn.ListTablesOfFamily(family)
 			if err != nil {
-				return nil, fmt.Errorf("list netfilter tables: %w", err)
+				return fmt.Errorf("list netfilter tables: %w", err)
 			}
 			for _, other := range tables {
 				if owner, ok := strings.CutPrefix(other.Name, bridgeTablePrefix); ok && !processRuns(owner) {
@@ -139,18 +218,23 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 			}
 		}
 		if stale == 0 {
-			break
+			return nil
 		}
 		if err := conn.Flush(); err == nil {
-			break
+			return nil
 		} else if !errors.Is(err, unix.ENOENT) {
-			return nil, fmt.Errorf("remove the bridge tables of agents that are gone: %w", err)
+			return fmt.Errorf("remove the bridge tables of agents that are gone: %w", err)
 		}
 	}
-	return &bridgeFilter{
-		table: table, containers: containers, held: map[netip.Addr]*podNetwork{},
-		egress: egressCounters{set: egress, storage: storage, counting: map[string]egressCounter{}, excluded: map[netip.Addr]struct{}{}},
-	}, nil
+	return nil
+}
+
+func conntrack(key expr.CtKey, bits uint32) []expr.Any {
+	return []expr.Any{
+		&expr.Ct{Register: 1, Key: key},
+		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: binaryutil.NativeEndian.PutUint32(bits), Xor: make([]byte, 4)},
+		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: make([]byte, 4)},
+	}
 }
 
 func addRule(conn *nftables.Conn, chain *nftables.Chain, parts ...[]expr.Any) {
@@ -180,50 +264,69 @@ func in(offset uint32, subnet netip.Prefix) []expr.Any {
 	}
 }
 
-func (f *bridgeFilter) redirect(containers map[netip.Addr]*podNetwork) error {
-	var added, removed []nftables.SetElement
-	for address := range containers {
-		if _, ok := f.held[address]; !ok {
-			added = append(added, nftables.SetElement{Key: address.AsSlice()})
-		}
-	}
-	for address := range f.held {
-		if _, ok := containers[address]; !ok {
-			removed = append(removed, nftables.SetElement{Key: address.AsSlice()})
-		}
-	}
-	if len(added)+len(removed) == 0 {
-		return nil
-	}
+// redirect makes the table redirect exactly pods and keep exactly containers
+// from the host.
+func (f *bridgeFilter) redirect(pods map[podPair]struct{}, containers map[netip.Addr]struct{}) error {
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
-	if len(removed) > 0 {
-		if err := conn.SetDeleteElements(f.containers, removed); err != nil {
-			return fmt.Errorf("remove container addresses: %w", err)
-		}
+	redirected, err := replaceElements(conn, f.pods, f.held, pods, podPair.key)
+	if err != nil {
+		return err
 	}
-	if len(added) > 0 {
-		if err := conn.SetAddElements(f.containers, added); err != nil {
-			return fmt.Errorf("add container addresses: %w", err)
-		}
+	kept, err := replaceElements(conn, f.containers, f.kept, containers, addressKey)
+	if err != nil {
+		return err
+	}
+	if !redirected && !kept {
+		return nil
 	}
 	if err := conn.Flush(); err != nil {
-		return fmt.Errorf("update the container addresses: %w", err)
+		return fmt.Errorf("update the bridge table's addresses: %w", err)
 	}
-	f.held = maps.Clone(containers)
+	f.held, f.kept = pods, containers
 	return nil
 }
 
+func replaceElements[K comparable](conn *nftables.Conn, set *nftables.Set, before, now map[K]struct{}, key func(K) []byte) (bool, error) {
+	var added, removed []nftables.SetElement
+	for element := range now {
+		if _, ok := before[element]; !ok {
+			added = append(added, nftables.SetElement{Key: key(element)})
+		}
+	}
+	for element := range before {
+		if _, ok := now[element]; !ok {
+			removed = append(removed, nftables.SetElement{Key: key(element)})
+		}
+	}
+	if len(removed) > 0 {
+		if err := conn.SetDeleteElements(set, removed); err != nil {
+			return false, fmt.Errorf("remove addresses from the %s set: %w", set.Name, err)
+		}
+	}
+	if len(added) > 0 {
+		if err := conn.SetAddElements(set, added); err != nil {
+			return false, fmt.Errorf("add addresses to the %s set: %w", set.Name, err)
+		}
+	}
+	return len(added)+len(removed) > 0, nil
+}
+
+// redirectNothing is the table of an agent that is away. Its containers run
+// on, so those kept from the host stay kept, and a connection to a pod waits
+// unanswered for the next agent instead of being refused.
 func (f *bridgeFilter) redirectNothing() error {
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
-	conn.FlushSet(f.containers)
+	conn.FlushSet(f.pods)
+	conn.FlushChain(f.unreached)
+	addRule(conn, f.unreached, []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}})
 	if err := conn.Flush(); err != nil {
-		return fmt.Errorf("empty the container addresses: %w", err)
+		return fmt.Errorf("empty the pod addresses: %w", err)
 	}
 	return nil
 }

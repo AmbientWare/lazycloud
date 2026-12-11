@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -218,6 +219,8 @@ import socket, sys
 def reached(host, port):
     try:
         conn = socket.create_connection((host, port), timeout=3)
+    except ConnectionRefusedError:
+        return "refused"
     except OSError:
         return "dropped"
     try:
@@ -301,19 +304,33 @@ func TestOnlyAPodOfAContainersWorkspaceIsReachedAtAPodAddress(t *testing.T) {
 	session := e.session()
 	control, pod, received := podRangeListener(t, e.bridgeGateway(t))
 
-	t.Run("a container that is not the agent's is not redirected and its packets are dropped", func(t *testing.T) {
-		out, err := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--label", e.label(),
-			copyOf(t, testImage), "python3", "-c", strayConnect, "stray", control, pod).CombinedOutput()
-		if err != nil || !strings.Contains(string(out), "stray open dropped") {
-			t.Fatalf("the container printed %q, %v; want the host's address open and the pod address dropped", out, err)
+	t.Run("a container that is not the agent's keeps the machine's own ports and is refused at a pod address", func(t *testing.T) {
+		// The table of an agent this test process stopped still keeps the
+		// addresses its containers had, and Docker hands those out again.
+		for range 64 {
+			name := "lazycloud-stray-" + uuid.NewString()[:8]
+			testkit.MustDocker(t, "run", "-d", "--name", name, "--label", e.label(), copyOf(t, testImage), "sleep", "600")
+			t.Cleanup(func() { _, _ = testkit.Docker(t, "rm", "-f", name) })
+			if tableHolds(t, "containers", netip.MustParseAddr(supervisortest.NetworkField(t, name, "IPAddress"))) {
+				continue
+			}
+			out, err := testkit.Docker(t, "exec", name, "python3", "-c", strayConnect, "stray", control, pod)
+			if err != nil || !strings.Contains(out, "stray open refused") {
+				t.Fatalf("the container printed %q, %v; want the host's address open and the pod address refused", out, err)
+			}
+			return
 		}
+		t.Fatal("Docker gave a container no address that no agent's table keeps")
 	})
-	t.Run("an agent's container connecting to an address that is no pod of its workspace is closed without asking the server", func(t *testing.T) {
+	t.Run("an agent's container is refused at a port of its host and at an address that is no pod of its workspace", func(t *testing.T) {
 		start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", strayConnect, "mine", control, pod}})
 		id := start.GetStart().GetContainerId()
 		session.send(t, podNames(map[string]string{"db.shop.internal": "198.18.0.7"}, id))
 		session.send(t, start)
-		waitLog(t, e.server, id, "mine open closed")
+		waitLog(t, e.server, id, "mine ")
+		if log := e.server.containerLog(id); !strings.Contains(log, "mine refused refused") {
+			t.Fatalf("the container printed %q; want a listener at the bridge gateway and the pod address both refused", log)
+		}
 	})
 	if n := received(); n != 0 {
 		t.Fatalf("%d connections and datagrams from containers reached a pod address on the host", n)
@@ -330,6 +347,8 @@ import socket, sys
 def reached(port):
     try:
         socket.create_connection((sys.argv[1], int(port)), timeout=3).close()
+    except ConnectionRefusedError:
+        return "refused"
     except OSError:
         return "dropped"
     return "open"
@@ -364,7 +383,11 @@ func TestAFleetHostsContainersReachNoPortTheFleetOpensBetweenHosts(t *testing.T)
 	}
 	start := e.podCommand(&hostproto.PodWorkload{Command: append([]string{"python3", "-c", fleetPorts, gateway.String()}, ports...)})
 	session.send(t, start)
-	waitLog(t, e.server, start.GetStart().GetContainerId(), "ports open dropped dropped")
+	id := start.GetStart().GetContainerId()
+	waitLog(t, e.server, id, "ports ")
+	if log := e.server.containerLog(id); !strings.Contains(log, "ports refused dropped dropped") {
+		t.Fatalf("the container printed %q; want a port the host listens on refused and the fleet's ports dropped", log)
+	}
 }
 
 const hostsWatcher = `
@@ -520,7 +543,10 @@ func TestAnAddressReusedByANewContainerBelongsToTheNewOne(t *testing.T) { //noli
 	}
 }
 
-func redirected(t *testing.T, address netip.Addr) bool {
+// tableHolds reports whether a bridge table's set holds an element that
+// starts with the container's address: "pods" for the pod addresses redirected
+// for it, "containers" for the containers kept from the host.
+func tableHolds(t *testing.T, name string, address netip.Addr) bool {
 	t.Helper()
 	conn, err := nftables.New()
 	if err != nil {
@@ -534,7 +560,7 @@ func redirected(t *testing.T, address netip.Addr) bool {
 		if !strings.HasPrefix(table.Name, bridgeTablePrefix) {
 			continue
 		}
-		set, err := conn.GetSetByName(table, "containers")
+		set, err := conn.GetSetByName(table, name)
 		if err != nil {
 			continue
 		}
@@ -542,7 +568,7 @@ func redirected(t *testing.T, address netip.Addr) bool {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if slices.ContainsFunc(elements, func(e nftables.SetElement) bool { return slices.Equal(e.Key, address.AsSlice()) }) {
+		if slices.ContainsFunc(elements, func(e nftables.SetElement) bool { return bytes.HasPrefix(e.Key, address.AsSlice()) }) {
 			return true
 		}
 	}
@@ -567,24 +593,28 @@ func TestAnAgentReplacesTheTableOfOneThatIsGoneAndRedirectsNothingOnceItStops(t 
 	e := newEnv(t)
 	agent := e.startAgent()
 	session := e.session()
-	tables, err := conn.ListTablesOfFamily(nftables.TableFamilyIPv4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slices.ContainsFunc(tables, func(table *nftables.Table) bool { return table.Name == stale }) {
-		t.Fatal("a table whose agent is gone outlived the next agent's start")
-	}
+	testkit.Eventually(t, "the table whose agent is gone goes once the next agent has adopted its containers", func() bool {
+		tables, err := conn.ListTablesOfFamily(nftables.TableFamilyIPv4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !slices.ContainsFunc(tables, func(table *nftables.Table) bool { return table.Name == stale })
+	})
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000}})
 	id := start.GetStart().GetContainerId()
+	session.send(t, podNames(map[string]string{"db.shop.internal": "198.18.0.7"}, id))
 	session.send(t, start)
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	address := e.bridgeAddress(t, id)
-	if !redirected(t, address) {
-		t.Fatal("a running agent's table does not redirect its container's address")
-	}
+	testkit.Eventually(t, "the running agent's table redirects its container's pod address", func() bool {
+		return tableHolds(t, "pods", address)
+	})
 	agent.stop()
-	if redirected(t, address) {
-		t.Fatal("a stopped agent's table still redirects its container's address")
+	if tableHolds(t, "pods", address) {
+		t.Fatal("a stopped agent's table still redirects its container's pod address")
+	}
+	if !tableHolds(t, "containers", address) {
+		t.Fatal("a stopped agent's table no longer keeps its container, which runs on, from the host")
 	}
 }
 
@@ -933,7 +963,7 @@ func TestContainersOnOneHostExchangeNoFrameAcrossTheBridge(t *testing.T) {
 	}
 	listenerID, listener := peer("db.b.internal", "198.18.0.20")
 	callerID, caller := peer("web.a.internal", "198.18.0.10", supervisortest.NetworkField(t, listener, "IPAddress"))
-	for id, want := range map[string][]string{listenerID: {"own pod 200", "gateway open"}, callerID: {"own pod 200", "gateway open", "other blocked"}} {
+	for id, want := range map[string][]string{listenerID: {"own pod 200", "gateway blocked"}, callerID: {"own pod 200", "gateway blocked", "other blocked"}} {
 		for _, line := range want {
 			if log := e.server.containerLog(id); !strings.Contains(log, line) {
 				t.Errorf("a container did not print %q:\n%s", line, log)
@@ -1038,9 +1068,9 @@ func TestADatabaseHostsContainersSendOnlyToPods(t *testing.T) {
 	reachFromHost(t, true, "reach dropped dropped dropped dropped dropped end")
 }
 
-func TestAGeneralHostsWorkloadsReachEveryTarget(t *testing.T) {
+func TestAGeneralHostsWorkloadsReachATargetThatIsNotTheirHost(t *testing.T) {
 	t.Parallel()
-	reachFromHost(t, false, "reach open open open open open end")
+	reachFromHost(t, false, "reach open ConnectionRefusedError ConnectionRefusedError ConnectionRefusedError ConnectionRefusedError end")
 }
 
 func reachFromHost(t *testing.T, databaseHost bool, want string) {

@@ -414,7 +414,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if cfg.CloudHostID != "" {
 			return fmt.Errorf("take the containers' pod connections: %w", err)
 		}
-		a.log.Warn("this host's containers reach no pods by name", "error", err)
+		a.log.Warn("this host's containers reach no pods by name and are not kept from its ports", "error", err)
 	}
 	a.goOwned(a.pods.reconcile)
 	a.goOwned(a.pods.keepUsed)
