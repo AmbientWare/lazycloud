@@ -780,10 +780,27 @@ update releases set load_error = $2 where id = $1`, rel, message); err != nil {
 	}
 }
 
+// containerReads counts the statements a pool finished that name container.
+type containerReads struct {
+	container uuid.UUID
+	finished  atomic.Int64
+}
+
+type namesContainer struct{}
+
+func (c *containerReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, namesContainer{}, slices.Contains(data.Args, any(c.container)))
+}
+
+func (c *containerReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if names, _ := ctx.Value(namesContainer{}).(bool); names {
+		c.finished.Add(1)
+	}
+}
+
 func TestARequestToAStartingPodContainerIsHeldUntilItIsReady(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	e := newTestEdge(t, pool)
 	host := dbtest.NewHost(t, pool, 4000, 1<<32)
 	pod, _ := podFixture(t, pool, host, "starting", 1)
 	var container uuid.UUID
@@ -793,6 +810,8 @@ select a.workspace_id, w.active_release_id, w.id, 'starting', $2, 1, 1000, 1 << 
 from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`, pod, host).Scan(&container); err != nil {
 		t.Fatal(err)
 	}
+	reads := containerReads{container: container}
+	e := newTestEdge(t, dbtest.Traced(t, pool, &reads))
 	connectHost(t, e, host)
 
 	answer := make(chan int, 1)
@@ -801,15 +820,15 @@ from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`, p
 		e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, e.ContainerPortURL(container, podFixturePort), nil))
 		answer <- w.Code
 	}()
-	testkit.Eventually(t, "the request waits for the container", func() bool {
+	// The edge reads the container once to find its pod and again to find
+	// its state, so after two reads it has seen the container starting.
+	testkit.Eventually(t, "the edge has read the starting container and not answered", func() bool {
 		select {
 		case code := <-answer:
 			t.Fatalf("a request to a container that is still starting answered %d at once; want it held until the container is ready", code)
 		default:
 		}
-		e.podWaits.mu.Lock()
-		defer e.podWaits.mu.Unlock()
-		return e.podWaits.waiting[pod] != nil
+		return reads.finished.Load() >= 2
 	})
 	if _, err := pool.Exec(t.Context(), `update containers set state = 'ready', ready_at = now() where id = $1`, container); err != nil {
 		t.Fatal(err)
