@@ -70,7 +70,7 @@ func (s *Server) ConnectPod(stream grpc.BidiStreamingServer[hostproto.PodConnect
 	}
 	workspace := pod.Workspace
 	target, err := podTarget{
-		workspace: workspace, workload: pod.Workload, release: &pod.Release, port: port, spec: pod.Spec, accepting: pod.Accepting,
+		workspace: workspace, workload: pod.Workload, release: &pod.Release, port: port, spec: pod.Spec, refusal: pod.Refusal,
 	}.exposing(execution.PodPorts(pod.Spec))
 	if err != nil {
 		return podConnectError(err)
@@ -171,7 +171,7 @@ func podCallEnd(err error) error {
 
 func podConnectError(err error) error {
 	switch {
-	case errors.Is(err, execution.ErrNotFound), errors.Is(err, errPortNotExposed), errors.Is(err, errPodStopped):
+	case errors.Is(err, execution.ErrNotFound), errors.Is(err, errPortNotExposed), podRefused(err):
 		return status.Error(codes.NotFound, "no pod of the workspace takes connections on that port")
 	case errors.Is(err, execution.ErrNetworkLimited):
 		return status.Error(codes.PermissionDenied, err.Error())

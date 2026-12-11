@@ -446,6 +446,20 @@ def test_a_devbox_command_on_a_stopped_deployment_says_it_is_stopped(
     assert result.exception.details.type == "pod_stopped"
 
 
+def test_a_devbox_command_on_a_pod_of_a_paused_app_names_the_command_that_resumes_it(
+    fake_api: FakeApi,
+) -> None:
+    fake_api.route("GET", f"{TEAM}/ssh/hosts")(lambda request: json_reply({"hosts": []}))
+    paused = workload_record(WORKLOAD_ID, "box", app="tools", kind="pod", state="paused")
+    fake_api.route("GET", f"{TEAM}/workloads")(lambda request: json_reply({"workloads": [paused]}))
+
+    result = invoke_cli("devbox", "box", "status")
+
+    assert isinstance(result.exception, ClientError)
+    assert result.exception.details.type == "pod_paused"
+    assert "`lazycloud app resume tools`" in str(result.exception)
+
+
 def test_disk_list_prints_every_name_whole_in_a_narrow_terminal(fake_api: FakeApi) -> None:
     def disk(index: int, name: str) -> dict[str, object]:
         return {

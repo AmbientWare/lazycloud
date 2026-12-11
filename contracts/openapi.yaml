@@ -7955,9 +7955,10 @@ components:
     MachineLifecycle:
       description: >-
         `offline` is a machine that became ready and is not reporting; it
-        takes no work until its agent reconnects.
+        takes no work until its agent reconnects. `preparing` is a machine
+        about to stop into the reserve.
       type: string
-      enum: [requested, provisioning, booting, joining, ready, offline, draining, stopping, stopped, resuming, terminating, deleted, failed]
+      enum: [requested, provisioning, booting, joining, ready, offline, draining, preparing, stopping, stopped, resuming, terminating, deleted, failed]
 
     MachineFailure:
       type: string

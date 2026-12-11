@@ -32,10 +32,14 @@ A call that targets the deployment found none. Calls from inside a LazyCloud
 container target it, since a container has no working tree to upload.
 `uv run lazycloud deploy reports` creates it.
 
-## the function is stopped or its app is paused
+## the function is stopped
 
-`uv run lazycloud deployment start <name>` or `uv run lazycloud app resume <app>`
-reopens it.
+`uv run lazycloud deployment start <name>` reopens it.
+
+## the app is paused; resume it with `lazycloud app resume reports`
+
+A paused app takes no calls, requests or connections.
+`uv run lazycloud app resume <app>` reopens it.
 
 ## 100 queued and 500 submitted tasks exceed max_pending_tasks 100
 

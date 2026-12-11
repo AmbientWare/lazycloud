@@ -65,7 +65,7 @@ func (q *Queries) ContainerReleaseOf(ctx context.Context, id uuid.UUID) (uuid.UU
 
 const containerRoute = `-- name: ContainerRoute :one
 select c.id, c.host_id, c.state, c.purpose, c.exposed_ports, c.workspace_id, ws.name as workspace_name,
-       w.id as workload_id, w.app_id, w.kind, a.name as app_name, a.state as app_state, a.system, w.desired_state, r.spec,
+       w.id as workload_id, w.app_id, w.kind, a.name as app_name, a.system, r.spec,
        c.created_by_container
 from containers c
 join releases r on r.id = c.release_id
@@ -87,9 +87,7 @@ type ContainerRouteRow struct {
 	AppID              uuid.UUID
 	Kind               string
 	AppName            string
-	AppState           string
 	System             bool
-	DesiredState       string
 	Spec               apitypes.WorkloadSpec
 	CreatedByContainer *uuid.UUID
 }
@@ -109,9 +107,7 @@ func (q *Queries) ContainerRoute(ctx context.Context, id uuid.UUID) (ContainerRo
 		&i.AppID,
 		&i.Kind,
 		&i.AppName,
-		&i.AppState,
 		&i.System,
-		&i.DesiredState,
 		&i.Spec,
 		&i.CreatedByContainer,
 	)
@@ -421,6 +417,7 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 const instanceRelease = `-- name: InstanceRelease :one
 select r.id, r.workload_id, w.kind, w.name, a.name as app_name, a.workspace_id, r.version, r.spec,
        release_mounters(r.spec) as mounters,
+       a.state as app_state,
        (w.desired_state <> 'deleted' and a.state = 'active' and ws.state = 'active')::bool as live
 from releases r
 join workloads w on w.id = r.workload_id
@@ -444,6 +441,7 @@ type InstanceReleaseRow struct {
 	Version     *int
 	Spec        apitypes.WorkloadSpec
 	Mounters    int32
+	AppState    string
 	Live        bool
 }
 
@@ -460,6 +458,7 @@ func (q *Queries) InstanceRelease(ctx context.Context, arg InstanceReleaseParams
 		&i.Version,
 		&i.Spec,
 		&i.Mounters,
+		&i.AppState,
 		&i.Live,
 	)
 	return i, err
@@ -604,7 +603,7 @@ func (q *Queries) ListSandboxes(ctx context.Context, arg ListSandboxesParams) ([
 }
 
 const lockPodWorkload = `-- name: LockPodWorkload :one
-select w.id, w.kind, w.desired_state, a.state as app_state, w.active_release_id,
+select w.id, w.kind, w.desired_state, a.name as app_name, a.state as app_state, w.active_release_id,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        coalesce((r.spec ->> 'keep_warm_seconds')::int = -1, false)::bool as always_on
 from workloads w
@@ -623,6 +622,7 @@ type LockPodWorkloadRow struct {
 	ID              uuid.UUID
 	Kind            string
 	DesiredState    string
+	AppName         string
 	AppState        string
 	ActiveReleaseID *uuid.UUID
 	HasDisks        bool
@@ -636,6 +636,7 @@ func (q *Queries) LockPodWorkload(ctx context.Context, arg LockPodWorkloadParams
 		&i.ID,
 		&i.Kind,
 		&i.DesiredState,
+		&i.AppName,
 		&i.AppState,
 		&i.ActiveReleaseID,
 		&i.HasDisks,
@@ -703,7 +704,7 @@ func (q *Queries) ParkPod(ctx context.Context, workloadID uuid.UUID) error {
 
 const podRelease = `-- name: PodRelease :one
 select r.id, r.workload_id, w.app_id, w.kind, a.name as app_name, a.workspace_id, ws.name as workspace_name, r.spec,
-       (w.desired_state = 'active' and a.state = 'active')::bool as accepting
+       w.desired_state, a.state as app_state
 from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
@@ -720,7 +721,8 @@ type PodReleaseRow struct {
 	WorkspaceID   uuid.UUID
 	WorkspaceName string
 	Spec          apitypes.WorkloadSpec
-	Accepting     bool
+	DesiredState  string
+	AppState      string
 }
 
 func (q *Queries) PodRelease(ctx context.Context, id uuid.UUID) (PodReleaseRow, error) {
@@ -735,7 +737,8 @@ func (q *Queries) PodRelease(ctx context.Context, id uuid.UUID) (PodReleaseRow, 
 		&i.WorkspaceID,
 		&i.WorkspaceName,
 		&i.Spec,
-		&i.Accepting,
+		&i.DesiredState,
+		&i.AppState,
 	)
 	return i, err
 }

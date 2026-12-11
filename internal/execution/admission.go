@@ -27,9 +27,8 @@ var (
 	// workspace.
 	ErrNotFound        error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
 	ErrSystemContainer error = &apitypes.Error{Code: apitypes.Conflict, Message: "the container runs a database; manage it as a database"}
-	// ErrNotAccepting means the function is stopped or its app paused, so
-	// it admits no tasks.
-	ErrNotAccepting error = &apitypes.Error{Code: apitypes.Conflict, Message: "the function is stopped or its app is paused"}
+	// ErrNotAccepting means the function is stopped, so it admits no tasks.
+	ErrNotAccepting error = &apitypes.Error{Code: apitypes.Conflict, Message: "the function is stopped"}
 	// ErrPayloadTooLarge means an input or result exceeds MaxPayloadBytes.
 	ErrPayloadTooLarge = errors.New("payload exceeds 16 MiB")
 	// ErrInvalidSubmit marks a submit the schema cannot reject.
@@ -115,8 +114,8 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		if err != nil {
 			return fmt.Errorf("lock function: %w", err)
 		}
-		if !accepting(fn, req.Release != nil) {
-			return ErrNotAccepting
+		if err := submitRefusal(fn, req.Release != nil); err != nil {
+			return err
 		}
 		spec := fn.Spec
 		if isRun(fn.Version) {
@@ -271,19 +270,37 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 	return tasks, nil
 }
 
-// accepting reports whether fn takes a submit. One that names a working
+// submitRefusal is why fn takes no submit, or nil. One that names a working
 // tree release is always taken and one that names a preview's while the
 // preview is live; any other needs the app and the function active.
-func accepting(fn LockFunctionForSubmitRow, named bool) bool {
+func submitRefusal(fn LockFunctionForSubmitRow, named bool) error {
 	workingTree := fn.Version == nil
 	preview := !workingTree && *fn.Version < 0
 	switch {
-	case named && workingTree:
-		return true
+	case named && workingTree, named && preview && fn.PreviewLive:
+		return nil
 	case named && preview:
-		return fn.PreviewLive
+		return ErrNotAccepting
 	}
-	return apitypes.AppState(fn.AppState) == apitypes.AppStateActive && fn.DesiredState == "active"
+	return Refusal(fn.AppName, fn.AppState, fn.DesiredState, ErrNotAccepting)
+}
+
+// Refusal is why a workload of app takes no new work, or nil while it and
+// its app are active. An active workload of a paused app is refused for the
+// pause, naming the command that resumes the app; any other is refused as
+// stopped, which the caller words.
+func Refusal(app, appState, desiredState string, stopped error) error {
+	switch {
+	case appState == "active" && desiredState == "active":
+		return nil
+	case appState == "paused" && desiredState == "active":
+		return appPaused(app)
+	}
+	return stopped
+}
+
+func appPaused(app string) error {
+	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("the app is paused; resume it with `lazycloud app resume %s`", app)}
 }
 
 func (e *Execution) lockUpstreamInIDOrder(ctx context.Context, q *Queries, workspace identity.WorkspaceID, upstream []uuid.UUID) (map[uuid.UUID]upstreamState, error) {

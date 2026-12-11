@@ -315,7 +315,7 @@ func (e *Edge) resolveTCP(ctx context.Context, id uuid.UUID, port int) (podTarge
 		return podTarget{}, err
 	}
 	return podTarget{
-		workspace: pod.Workspace, appID: pod.AppID, workload: pod.Workload, release: &pod.Release, port: port, spec: pod.Spec, accepting: pod.Accepting,
+		workspace: pod.Workspace, appID: pod.AppID, workload: pod.Workload, release: &pod.Release, port: port, spec: pod.Spec, refusal: pod.Refusal,
 	}.exposing(execution.PodPorts(pod.Spec))
 }
 

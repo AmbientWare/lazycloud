@@ -148,13 +148,13 @@ func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
 	out, err := Invoke(r.Context(), e.execution, e.listener, execution.SubmitRequest{
 		Workspace: t.workload.workspace, App: t.workload.app, Function: t.workload.name, Release: &t.release.id,
 	}, arguments, InvokeWait)
-	var tooMany *apitypes.Error
+	var refused *apitypes.Error
 	switch {
-	case errors.As(err, &tooMany) && tooMany.Code == apitypes.TooManyPendingTasks:
-		writeError(w, http.StatusTooManyRequests, tooMany.Message)
+	case errors.As(err, &refused) && refused.Code == apitypes.TooManyPendingTasks:
+		writeError(w, http.StatusTooManyRequests, refused.Message)
 		return
-	case errors.Is(err, execution.ErrNotAccepting):
-		writeError(w, http.StatusConflict, "the function is stopped or its app is paused")
+	case errors.As(err, &refused) && refused.Code == apitypes.Conflict:
+		writeError(w, http.StatusConflict, refused.Message)
 		return
 	case errors.Is(err, execution.ErrNotFound):
 		writeError(w, http.StatusNotFound, "the function is not deployed")

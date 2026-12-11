@@ -1,6 +1,7 @@
 -- name: InstanceRelease :one
 select r.id, r.workload_id, w.kind, w.name, a.name as app_name, a.workspace_id, r.version, r.spec,
        release_mounters(r.spec) as mounters,
+       a.state as app_state,
        (w.desired_state <> 'deleted' and a.state = 'active' and ws.state = 'active')::bool as live
 from releases r
 join workloads w on w.id = r.workload_id
@@ -212,7 +213,7 @@ update containers set rate_class = @rate_class
 where workload_id = @workload_id and state <> 'stopped' and purpose = 'serve' and rate_class <> @rate_class;
 
 -- name: LockPodWorkload :one
-select w.id, w.kind, w.desired_state, a.state as app_state, w.active_release_id,
+select w.id, w.kind, w.desired_state, a.name as app_name, a.state as app_state, w.active_release_id,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        coalesce((r.spec ->> 'keep_warm_seconds')::int = -1, false)::bool as always_on
 from workloads w
@@ -258,7 +259,7 @@ returning id;
 
 -- name: ContainerRoute :one
 select c.id, c.host_id, c.state, c.purpose, c.exposed_ports, c.workspace_id, ws.name as workspace_name,
-       w.id as workload_id, w.app_id, w.kind, a.name as app_name, a.state as app_state, a.system, w.desired_state, r.spec,
+       w.id as workload_id, w.app_id, w.kind, a.name as app_name, a.system, r.spec,
        c.created_by_container
 from containers c
 join releases r on r.id = c.release_id
@@ -276,7 +277,7 @@ where c.id = @id and c.workspace_id = @workspace_id;
 
 -- name: PodRelease :one
 select r.id, r.workload_id, w.app_id, w.kind, a.name as app_name, a.workspace_id, ws.name as workspace_name, r.spec,
-       (w.desired_state = 'active' and a.state = 'active')::bool as accepting
+       w.desired_state, a.state as app_state
 from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
