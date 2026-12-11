@@ -184,10 +184,9 @@ func unproven(answer ReserveAnswer, row ReserveProofHostRow, live int64) string 
 
 // settleSession moves host for the Hello OpenHostSession just recorded. A
 // reserve asked to resume, or one that woke unasked, rejoins. A joining host
-// bought for the reserve prepares to stop; any other becomes ready once its
-// agent runs the release it should, and one due an update stays joining
-// until the updated agent's Hello.
-func settleSession(ctx context.Context, q *Queries, host uuid.UUID, open SessionOpen) error {
+// bought for the reserve prepares to stop; any other enters service when
+// enterService says so.
+func (c *Compute) settleSession(ctx context.Context, q *Queries, host uuid.UUID, open SessionOpen) error {
 	h, err := q.ResumeHost(ctx, host)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -210,10 +209,48 @@ func settleSession(ctx context.Context, q *Queries, host uuid.UUID, open Session
 	case phase != PhaseJoining:
 	case boughtForReserve:
 		return movePhase(ctx, q, host, PhaseJoining, PhasePreparing)
-	case !h.UpdateDue:
-		return movePhase(ctx, q, host, PhaseJoining, PhaseReady)
+	default:
+		_, err := c.enterService(ctx, q, &host)
+		return err
 	}
 	return nil
+}
+
+const updatingBeforeWork = "Updating its agent before it takes work"
+
+// joinUpdateWindow is how long a joining host has to restart into an update
+// before it is offered again; an idle host restarts in about half a minute.
+// Two windows are what a joining host may spend on its update, well inside
+// the boot timeout that ends a fleet host still joining.
+func (c *Compute) joinUpdateWindow() time.Duration { return c.fleet.BootTimeout / 5 }
+
+// enterService moves host, or every host when nil, from joining to ready
+// when it takes work: its session is open, it was not bought for the
+// reserve, and its agent runs the release it should. One still due its
+// update after two update windows enters service on the release it has, as a
+// ready host due an update serves; until then its phase says it is updating.
+// Callers run it whenever an input changes: a Hello (the agent's release), a
+// published release (the target) and each session tick (time). It returns
+// the hosts that entered, which the caller notifies of.
+func (c *Compute) enterService(ctx context.Context, q *Queries, host *uuid.UUID) ([]uuid.UUID, error) {
+	joining, err := q.HostsEnteringService(ctx, HostsEnteringServiceParams{ID: host, LimitSeconds: (2 * c.joinUpdateWindow()).Seconds()})
+	if err != nil {
+		return nil, fmt.Errorf("read joining hosts: %w", err)
+	}
+	var entered []uuid.UUID
+	for _, h := range joining {
+		if !h.Enters {
+			if err := q.SayHostUpdates(ctx, SayHostUpdatesParams{ID: h.ID, Message: updatingBeforeWork}); err != nil {
+				return nil, fmt.Errorf("record that host %s updates: %w", h.ID, err)
+			}
+			continue
+		}
+		if err := movePhase(ctx, q, h.ID, PhaseJoining, PhaseReady); err != nil {
+			return nil, err
+		}
+		entered = append(entered, h.ID)
+	}
+	return entered, nil
 }
 
 func rejoinFromReserve(ctx context.Context, q *Queries, host uuid.UUID, phase Phase, outcome *ResumeOutcome) error {

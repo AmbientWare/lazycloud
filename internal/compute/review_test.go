@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -276,6 +277,77 @@ func TestAHostEntersServiceOnlyOnTheReleaseItShouldRun(t *testing.T) {
 	openAgent(t, o, rolledBack, "0.2.13", "0.2.23")
 	if phase := phaseOf(rolledBack); phase != compute.PhaseReady {
 		t.Fatalf("a host that rolled back from the target is %s, want ready on the release it keeps", phase)
+	}
+}
+
+func TestAJoiningHostDueAnUpdateIsNeverLeftUnableToServe(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	config := machineConfig()
+	config.Fleet.BootTimeout = 10 * time.Minute
+	o := newOwners(t, config)
+	dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+	target := func(version string) {
+		t.Helper()
+		if err := o.compute.PublishAgentRelease(ctx, compute.AgentRelease{
+			Version: version, SHA256: map[string]string{"amd64": strings.Repeat("c", 64)}, RolloutPercent: 100,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	joinsBehind := func() compute.HostID {
+		t.Helper()
+		host := compute.NewTestHost(t, o.pool, compute.TestHost{Phase: compute.PhaseJoining})
+		openAgent(t, o, host, "0.2.13", "")
+		state := dbtest.One[string](t, o.pool, "select phase || ': ' || phase_message from hosts where id = $1", uuid.UUID(host))
+		if !strings.HasPrefix(state, "joining: Updating") {
+			t.Fatalf("a host that joined behind the target is %q, want joining and said to be updating", state)
+		}
+		return host
+	}
+	phaseOf := func(host compute.HostID) string {
+		t.Helper()
+		phase, _ := hostPhase(t, o.pool, host)
+		return phase
+	}
+	offered := func(host compute.HostID) bool {
+		t.Helper()
+		update, err := o.compute.OfferUpdate(ctx, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return update != nil
+	}
+	target("0.2.13")
+	target("0.2.23")
+
+	withdrawn := joinsBehind()
+	target("0.2.13")
+	if phase := phaseOf(withdrawn); phase != "ready" {
+		t.Fatalf("a host on the release the target moved back to is %s, want ready with no new session", phase)
+	}
+
+	target("0.2.23")
+	failing := joinsBehind()
+	if !offered(failing) || offered(failing) {
+		t.Fatal("want one offer per update window")
+	}
+	dbtest.Exec(t, o.pool, "update hosts set updating_until = now() - interval '1 second' where id = $1", uuid.UUID(failing))
+	if !offered(failing) {
+		t.Fatal("an update that did not install on a joining host was not offered again when its window ended")
+	}
+	if phase := phaseOf(failing); phase != "joining" {
+		t.Fatalf("a host retrying its update is %s, want joining", phase)
+	}
+	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - make_interval(secs => $2) where id = $1",
+		uuid.UUID(failing), (config.Fleet.BootTimeout / 2).Seconds())
+	offered(failing)
+	if phase := phaseOf(failing); phase != "ready" {
+		t.Fatalf("a host whose update has not installed halfway through the time it may boot is %s, want ready on the release it has", phase)
+	}
+	pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 100, gib/8)
+	if n := place(t, o); n != 1 {
+		t.Fatalf("placed %d containers on the hosts that entered service, want 1", n)
 	}
 }
 

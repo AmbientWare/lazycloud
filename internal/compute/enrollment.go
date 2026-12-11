@@ -261,7 +261,7 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 		if err != nil {
 			return fmt.Errorf("open host session: %w", err)
 		}
-		if err := settleSession(ctx, c.queries.WithTx(tx), uuid.UUID(host), open); err != nil {
+		if err := c.settleSession(ctx, c.queries.WithTx(tx), uuid.UUID(host), open); err != nil {
 			return err
 		}
 		return notifyMachines(ctx, tx, uuid.UUID(host))

@@ -84,7 +84,8 @@ func ReleaseBuild(archives map[string]io.Reader) (string, error) {
 
 // PublishAgentRelease records a release and makes it the target every
 // updatable agent moves to. A version is immutable: republishing it with
-// other digests is a conflict.
+// other digests is a conflict. Joining hosts the new target finds on the
+// release they should run enter service.
 func (c *Compute) PublishAgentRelease(ctx context.Context, release AgentRelease) error {
 	digest := func(arch string) *string {
 		if d, ok := release.SHA256[arch]; ok {
@@ -111,10 +112,23 @@ func (c *Compute) PublishAgentRelease(ctx context.Context, release AgentRelease)
 		if _, err := q.SetTargetRelease(ctx, release.Version); err != nil {
 			return fmt.Errorf("set target release: %w", err)
 		}
-		return nil
+		return c.enterAndNotify(ctx, tx, nil)
 	})
 	if err != nil {
 		return fmt.Errorf("publish agent release: %w", err)
+	}
+	return nil
+}
+
+func (c *Compute) enterAndNotify(ctx context.Context, tx pgx.Tx, host *uuid.UUID) error {
+	entered, err := c.enterService(ctx, c.queries.WithTx(tx), host)
+	if err != nil {
+		return err
+	}
+	for _, id := range entered {
+		if err := notifyMachines(ctx, tx, id); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -154,24 +168,37 @@ type AgentUpdate struct {
 // update window. The update is the target release when, by the agent's
 // last Hello, it can update itself, runs another release, did not roll back
 // from the target, the rollout reaches it and an archive exists for its
-// architecture. Until updateWindow passes the host is not lost while it
-// restarts into the release. A ready host takes work throughout; a joining
-// one becomes ready only on the release (settleSession). An agent that has
-// not moved by then failed to install it and is offered the update once
-// more after updateRetry, or as soon as it opens a new session.
+// architecture. Until the window passes the host is not lost while it
+// restarts into the release. An agent that has not moved by then failed to
+// install it. A ready host takes work throughout, has updateWindow, and is
+// offered the update once more after updateRetry or as soon as it opens a
+// new session. A joining host first enters service if enterService says so;
+// otherwise it has joinUpdateWindow and is offered again when that passes.
 func (c *Compute) OfferUpdate(ctx context.Context, host HostID) (*AgentUpdate, error) {
-	row, err := c.queries.OfferAgentUpdate(ctx, OfferAgentUpdateParams{
-		ID: uuid.UUID(host), WindowSeconds: updateWindow.Seconds(), RetrySeconds: updateRetry.Seconds(),
+	var update *AgentUpdate
+	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
+		if err := c.enterAndNotify(ctx, tx, new(uuid.UUID(host))); err != nil {
+			return err
+		}
+		row, err := c.queries.WithTx(tx).OfferAgentUpdate(ctx, OfferAgentUpdateParams{
+			ID: uuid.UUID(host), WindowSeconds: updateWindow.Seconds(), RetrySeconds: updateRetry.Seconds(),
+			JoinWindowSeconds: c.joinUpdateWindow().Seconds(),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		update = &AgentUpdate{
+			Version: row.Version,
+			URL:     fmt.Sprintf("%s/install/agent/%s/linux/%s", c.config.InstallURL, row.Version, row.Architecture),
+			SHA256:  row.Sha256,
+		}
+		return nil
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("offer agent update: %w", err)
 	}
-	return &AgentUpdate{
-		Version: row.Version,
-		URL:     fmt.Sprintf("%s/install/agent/%s/linux/%s", c.config.InstallURL, row.Version, row.Architecture),
-		SHA256:  row.Sha256,
-	}, nil
+	return update, nil
 }

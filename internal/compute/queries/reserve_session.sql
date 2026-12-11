@@ -19,9 +19,24 @@ set phase = 'stopping', phase_message = @message, phase_at = now(),
 where id = @id and phase = 'preparing' and phase_at = @phase_at;
 
 -- name: ResumeHost :one
-select h.phase, h.reserve_mode, h.sleep_attempt_id, h.sleep_boot_id,
-       exists (select 1 from agent_updates u where u.host_id = h.id)::bool as update_due
-from hosts h where h.id = @id for update of h;
+select phase, reserve_mode, sleep_attempt_id, sleep_boot_id from hosts where id = @id for update;
+
+-- name: HostsEnteringService :many
+-- One host or all of them: joining with an open session and not bought for
+-- the reserve. enters is whether it takes work now: its agent runs the
+-- release it should, or it has been joining for longer than the limit.
+select h.id,
+       (not exists (select 1 from agent_updates u where u.host_id = h.id)
+        or h.phase_at < now() - make_interval(secs => @limit_seconds::float8))::bool as enters
+from hosts h
+where h.phase = 'joining' and h.state = 'online' and h.reserve_mode is null
+  and (sqlc.narg(id)::uuid is null or h.id = sqlc.narg(id))
+order by h.id
+for update of h;
+
+-- name: SayHostUpdates :exec
+update hosts set phase_message = @message, updated_at = now()
+where id = @id and phase = 'joining' and phase_message <> @message;
 
 -- name: RecordResumeOutcome :exec
 update hosts

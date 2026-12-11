@@ -57,6 +57,50 @@ func (q *Queries) EndLastStop(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const hostsEnteringService = `-- name: HostsEnteringService :many
+select h.id,
+       (not exists (select 1 from agent_updates u where u.host_id = h.id)
+        or h.phase_at < now() - make_interval(secs => $1::float8))::bool as enters
+from hosts h
+where h.phase = 'joining' and h.state = 'online' and h.reserve_mode is null
+  and ($2::uuid is null or h.id = $2)
+order by h.id
+for update of h
+`
+
+type HostsEnteringServiceParams struct {
+	LimitSeconds float64
+	ID           *uuid.UUID
+}
+
+type HostsEnteringServiceRow struct {
+	ID     uuid.UUID
+	Enters bool
+}
+
+// One host or all of them: joining with an open session and not bought for
+// the reserve. enters is whether it takes work now: its agent runs the
+// release it should, or it has been joining for longer than the limit.
+func (q *Queries) HostsEnteringService(ctx context.Context, arg HostsEnteringServiceParams) ([]HostsEnteringServiceRow, error) {
+	rows, err := q.db.Query(ctx, hostsEnteringService, arg.LimitSeconds, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HostsEnteringServiceRow
+	for rows.Next() {
+		var i HostsEnteringServiceRow
+		if err := rows.Scan(&i.ID, &i.Enters); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const liveHostContainers = `-- name: LiveHostContainers :one
 select count(*) from containers where host_id = $1 and state <> 'stopped'
 `
@@ -154,9 +198,7 @@ func (q *Queries) ReserveSessionHost(ctx context.Context, id uuid.UUID) (Reserve
 }
 
 const resumeHost = `-- name: ResumeHost :one
-select h.phase, h.reserve_mode, h.sleep_attempt_id, h.sleep_boot_id,
-       exists (select 1 from agent_updates u where u.host_id = h.id)::bool as update_due
-from hosts h where h.id = $1 for update of h
+select phase, reserve_mode, sleep_attempt_id, sleep_boot_id from hosts where id = $1 for update
 `
 
 type ResumeHostRow struct {
@@ -164,7 +206,6 @@ type ResumeHostRow struct {
 	ReserveMode    *string
 	SleepAttemptID *uuid.UUID
 	SleepBootID    *string
-	UpdateDue      bool
 }
 
 func (q *Queries) ResumeHost(ctx context.Context, id uuid.UUID) (ResumeHostRow, error) {
@@ -175,7 +216,21 @@ func (q *Queries) ResumeHost(ctx context.Context, id uuid.UUID) (ResumeHostRow, 
 		&i.ReserveMode,
 		&i.SleepAttemptID,
 		&i.SleepBootID,
-		&i.UpdateDue,
 	)
 	return i, err
+}
+
+const sayHostUpdates = `-- name: SayHostUpdates :exec
+update hosts set phase_message = $1, updated_at = now()
+where id = $2 and phase = 'joining' and phase_message <> $1
+`
+
+type SayHostUpdatesParams struct {
+	Message string
+	ID      uuid.UUID
+}
+
+func (q *Queries) SayHostUpdates(ctx context.Context, arg SayHostUpdatesParams) error {
+	_, err := q.db.Exec(ctx, sayHostUpdates, arg.Message, arg.ID)
+	return err
 }
