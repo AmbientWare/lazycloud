@@ -35,7 +35,6 @@ const (
 	// leave while the request waits, and it can be sent again to a host
 	// that refuses the request after it was sent.
 	shortBodyBytes = 64 << 10
-	bodyChunk      = 32 << 10
 	// maxNotRunningTries bounds how often one request is sent again after a
 	// host said the container does not run there. Unlike a busy container,
 	// that is PostgreSQL and the host disagreeing, which waiting in line
@@ -100,7 +99,12 @@ func (e *Edge) serveTarget(out http.ResponseWriter, r *http.Request, t target, p
 func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var failed *releaseFailedError
 	var refused *apitypes.Error
+	var unread *bodyError
 	switch {
+	case errors.As(err, &unread):
+		// Before the client's leaving is looked at: a client that ended its
+		// body early may still read the answer.
+		writeError(w, http.StatusBadRequest, unread.Error())
 	case errors.As(err, &refused) && refused.Code == apitypes.Unsupported:
 		writeError(w, http.StatusBadRequest, refused.Message)
 	case errors.As(err, &refused) && refused.Code == apitypes.PaymentRequired:
@@ -143,6 +147,34 @@ var (
 	errBufferFull   = errors.New("the edge holds too many request bodies; try again")
 )
 
+// bodyError is a request body the edge could not read to its end: its
+// framing is broken, it ended before its declared length, or its
+// connection failed. Each is the caller's fault.
+type bodyError struct{ err error }
+
+func (b *bodyError) Error() string {
+	if _, network := errors.AsType[net.Error](b.err); network {
+		return "the request body could not be read: its connection failed"
+	}
+	return "the request body could not be read: " + b.err.Error()
+}
+
+func (b *bodyError) Unwrap() error { return b.err }
+
+// readWhole reads a request body of at most limit bytes.
+func readWhole(r io.Reader, limit int64) ([]byte, error) {
+	data, err := limitio.ReadAtMost(r, limit)
+	switch {
+	case errors.Is(err, limitio.ErrTooLarge):
+		return nil, errBodyTooLarge
+	case errors.Is(err, errBufferFull):
+		return nil, errBufferFull
+	case err != nil:
+		return nil, &bodyError{err}
+	}
+	return data, nil
+}
+
 func isPlatformToken(value string) bool {
 	_, credential, found := strings.Cut(strings.TrimSpace(value), " ")
 	if !found {
@@ -173,6 +205,10 @@ type requestBody struct {
 type clientBody struct {
 	r  io.Reader
 	rc *http.ResponseController
+	// conn is the client's connection where it can be watched, and unread
+	// the watch on it until the body is first read.
+	conn   net.Conn
+	unread *connWatch
 	// reading is held for the length of a read.
 	reading sync.Mutex
 	ended   atomic.Bool
@@ -205,6 +241,14 @@ func (b *clientBody) end() {
 	_ = b.rc.SetReadDeadline(time.Now())
 	b.reading.Lock()
 	defer b.reading.Unlock()
+}
+
+// unwatch ends the watch that stands in for a read of the body. The
+// request's own goroutine calls it before the body is read, the connection
+// is taken over, or the request returns.
+func (b *clientBody) unwatch() {
+	b.unread.stop(time.Time{})
+	b.unread = nil
 }
 
 // resendable reports whether the whole body can still be sent to a
@@ -242,7 +286,11 @@ func (br *budgetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (e *Edge) readBody(r *http.Request, rc *http.ResponseController, endpoint bool) (*requestBody, error) {
+// readBody returns r's body on its way to a container. The server sees a
+// client leave only once the body is read to its end, so until a body left
+// unread here is read its connection is watched instead, and left is
+// called if the client leaves meanwhile.
+func (e *Edge) readBody(r *http.Request, rc *http.ResponseController, endpoint bool, left func()) (*requestBody, error) {
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
 		return &requestBody{release: func() {}}, nil
 	}
@@ -254,8 +302,12 @@ func (e *Edge) readBody(r *http.Request, rc *http.ResponseController, endpoint b
 	case r.ContentLength > 0 && r.ContentLength <= shortBodyBytes:
 		err = e.keep(body, shortBodyBytes)
 	default:
-		body.client = &clientBody{r: r.Body, rc: rc}
-		body.stream = body.client
+		// The body is still being sent while the response comes back.
+		_ = rc.EnableFullDuplex()
+		client := &clientBody{r: r.Body, rc: rc, conn: connOf(r)}
+		client.unread = watchConn(client.conn, left)
+		body.client, body.stream = client, client
+		body.release = client.unwatch
 	}
 	if err != nil {
 		body.release()
@@ -269,37 +321,31 @@ func (e *Edge) readBody(r *http.Request, rc *http.ResponseController, endpoint b
 func (e *Edge) keep(body *requestBody, limit int64) error {
 	reader := &budgetReader{r: body.stream, budget: &e.bodies}
 	body.release = func() { e.bodies.used.Add(-reader.reserved) }
-	data, err := limitio.ReadAtMost(reader, limit)
-	switch {
-	case errors.Is(err, limitio.ErrTooLarge):
-		return errBodyTooLarge
-	case errors.Is(err, errBufferFull):
-		return errBufferFull
-	case err != nil:
-		return fmt.Errorf("read request body: %w", err)
+	data, err := readWhole(reader, limit)
+	if err != nil {
+		return err
 	}
 	body.buffered, body.stream = data, nil
 	return nil
 }
 
 func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformTokenConsumed bool, rec *requestRecord) {
-	ctx := r.Context()
 	if e.lineFull(t.release) {
 		e.fail(w, r, errTooManyWait)
 		return
 	}
-	upgrade := r.Header.Get("Upgrade") != ""
+	ctx, left := context.WithCancel(r.Context())
+	defer left()
+	r = r.WithContext(ctx)
 	rc := http.NewResponseController(w)
-	body, err := e.readBody(r, rc, t.workload.kind == apitypes.WorkloadKindEndpoint)
+	body, err := e.readBody(r, rc, t.workload.kind == apitypes.WorkloadKindEndpoint, left)
 	if err != nil {
 		e.fail(w, r, err)
 		return
 	}
-	defer func() { body.release() }()
-	body.upgrade = upgrade
-	// A streamed body is still being sent while the response comes back.
-	_ = rc.EnableFullDuplex()
-	head := e.requestHead(r, platformTokenConsumed, upgrade, body, rec.id)
+	defer body.release()
+	body.upgrade = r.Header.Get("Upgrade") != ""
+	head := e.requestHead(r, platformTokenConsumed, body, rec.id.String())
 	deadline := time.Now().Add(t.release.timeout)
 	attempts := 1
 	if t.workload.kind == apitypes.WorkloadKindEndpoint {
@@ -322,7 +368,9 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 		rec.container = held.slot.id
 		forwardCtx, forward := telemetry.Start(ctx, "edge.forward", trace.WithAttributes(
 			telemetry.Container(held.slot.id.String()), attribute.Int("lazycloud.try", tries+1)))
-		ex, err := e.exchange(forwardCtx, held, rc, head, body, deadline)
+		ex, err := e.exchange(forwardCtx, held.slot.host, &hostproto.RequestHead{
+			ContainerId: held.slot.id.String(), Kind: &hostproto.RequestHead_Http{Http: head},
+		}, rc, body, deadline)
 		if err == nil {
 			forward.SetAttributes(attribute.Int("http.response.status_code", int(ex.first.GetHead().GetStatus())))
 			if refusal := ex.first.GetError(); refusal != nil {
@@ -384,13 +432,18 @@ func (e *Edge) tracedAcquire(ctx context.Context, t target, deadline time.Time, 
 	return l, err
 }
 
-func (e *Edge) requestHead(r *http.Request, platformTokenConsumed, upgrade bool, body *requestBody, request uuid.UUID) *hostproto.HttpRequest {
+// requestHead is r as a container is sent it. request is the id it is
+// recorded under; a request that is not recorded carries none.
+func (e *Edge) requestHead(r *http.Request, platformTokenConsumed bool, body *requestBody, request string) *hostproto.HttpRequest {
 	header := r.Header.Clone()
-	header.Set(RequestIDHeader, request.String())
+	header.Del(RequestIDHeader)
+	if request != "" {
+		header.Set(RequestIDHeader, request)
+	}
 	hostproto.DropHopHeaders(header)
 	header.Del(hostproto.AdmitHeader)
 	DropCookies(header, isGateCookie)
-	if upgrade {
+	if body.upgrade {
 		header.Set("Connection", "Upgrade")
 		header.Set("Upgrade", r.Header.Get("Upgrade"))
 	}
@@ -436,30 +489,45 @@ type exchangeState struct {
 	started  bool
 	stop     func() bool
 	deadline time.Time
-	// bound ends a response whose client is no longer watched.
-	bound *time.Timer
+	// unbound stops what ends, at the deadline, a response whose client's
+	// leaving the server no longer sees, and left is the watch that sees it
+	// instead.
+	unbound func() bool
+	left    *connWatch
 }
 
-// exchange sends the request to the lease's container and returns its first
-// answer: a response head or a refusal. The body is held until the host
-// says the container took the request, so a refused request is still whole.
-// An agent from before admission cannot say: it is sent the body with the
-// head and may refuse afterwards.
-func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseController, head *hostproto.HttpRequest, body *requestBody, deadline time.Time) (*exchangeState, error) {
-	p, err := e.stream(ctx, l.slot.host)
+// at runs f at deadline and returns what stops that. The zero deadline
+// never comes.
+func at(deadline time.Time, f func()) (stop func() bool) {
+	if deadline.IsZero() {
+		return func() bool { return false }
+	}
+	return time.AfterFunc(time.Until(deadline), f).Stop
+}
+
+// exchange sends the request head to its container on host and returns the
+// first answer: a response head or a refusal. deadline bounds the wait for
+// it, and is zero for a pod's port, which has none. The body of a request
+// to a workload is held until the host says the container took the request,
+// so a refused request is still whole. An agent from before admission
+// cannot say: it is sent the body with the head and may refuse afterwards.
+func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.RequestHead, rc *http.ResponseController, body *requestBody, deadline time.Time) (*exchangeState, error) {
+	p, err := e.stream(ctx, host)
 	if err != nil {
 		return nil, err
 	}
 	ex := &exchangeState{stream: p, body: body, rc: rc, sending: make(chan struct{}), deadline: deadline}
 	ex.stop = context.AfterFunc(ctx, func() { p.finish(status.Error(codes.Canceled, "the client left")) })
-	held := p.admits && !body.upgrade && !body.empty()
-	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: &hostproto.RequestHead{
-		ContainerId: l.slot.id.String(), Held: held, Kind: &hostproto.RequestHead_Http{Http: head},
-	}}}); err != nil {
+	held := p.admits && head.GetHttp() != nil && !body.upgrade && !body.empty()
+	head.Held = held
+	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: head}}); err != nil {
 		ex.close()
 		return nil, fmt.Errorf("send request head: %w", err)
 	}
 	send := func() {
+		if body.client != nil && !body.upgrade {
+			body.client.unwatch()
+		}
 		ex.started, body.started = true, true
 		go func() { // ex.close waits on sending
 			defer close(ex.sending)
@@ -473,26 +541,29 @@ func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseControll
 	if !held {
 		send()
 	}
-	timer := time.AfterFunc(time.Until(deadline), func() { p.finish(status.Error(codes.DeadlineExceeded, "no response before the timeout")) })
+	late := at(deadline, func() { p.finish(status.Error(codes.DeadlineExceeded, "no response before the timeout")) })
 	first, err := p.stream.Recv()
 	if err == nil && held && first.GetAdmitted() != nil {
 		send()
 		first, err = p.stream.Recv()
 	}
-	timer.Stop()
+	late()
 	if !ex.started {
 		close(ex.sending)
+	}
+	if err == nil && first.GetHead() == nil && first.GetError() == nil {
+		err = errors.New("the agent answered without a response head")
 	}
 	if err != nil {
 		ex.close()
 		if body.client != nil && body.client.failed != nil {
-			return nil, fmt.Errorf("read request body: %w", body.client.failed)
+			return nil, &bodyError{body.client.failed}
 		}
-		if time.Now().After(deadline) {
+		if !deadline.IsZero() && time.Now().After(deadline) {
 			return nil, errNoCapacity
 		}
 		if p.relayed && status.Code(err) == codes.Unavailable {
-			e.forgetPeer(l.slot.host)
+			e.forgetPeer(host)
 			ex.first = hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, err.Error())
 			return ex, nil
 		}
@@ -518,9 +589,13 @@ func (ex *exchangeState) reading() bool {
 
 func (ex *exchangeState) close() {
 	ex.stop()
-	if ex.bound != nil {
-		ex.bound.Stop()
+	if ex.unbound != nil {
+		ex.unbound()
 	}
+	// The server's own read of what is left of the body, once the request
+	// returns, fails at once under this deadline.
+	ex.left.stop(longAgo)
+	ex.left = nil
 	ex.stream.finish(nil)
 	if ex.reading() {
 		ex.body.client.end()
@@ -566,15 +641,18 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 	// The server writes no response head while a read of a body sent with
 	// Expect waits for the client, so an answer that comes before the end
 	// of such a body ends the body; the server closes the connection after
-	// that answer for the same reason. The client's leaving is not seen
-	// from then on, so the request's deadline bounds the rest of the answer.
+	// that answer for the same reason. The server takes the ended read for
+	// the client leaving and sees nothing of the client from then on, so
+	// the connection is watched for the rest of the answer, which the
+	// request's deadline bounds as well.
 	cut := r.Header.Get("Expect") != "" && ex.reading()
 	if cut {
 		ex.stop()
-		ex.bound = time.AfterFunc(time.Until(ex.deadline), func() {
+		ex.unbound = at(ex.deadline, func() {
 			ex.stream.finish(status.Error(codes.DeadlineExceeded, "the response did not end before the timeout"))
 		})
 		ex.body.client.end()
+		ex.left = watchConn(ex.body.client.conn, func() { ex.stream.finish(status.Error(codes.Canceled, "the client left")) })
 	}
 	w.WriteHeader(int(head.GetStatus()))
 	rc := ex.rc
@@ -606,15 +684,14 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 func (e *Edge) tunnel(w http.ResponseWriter, ex *exchangeState) {
 	defer ex.close()
 	header := http.Header{}
-	for _, h := range ex.first.GetHead().GetHeaders() {
-		if !strings.EqualFold(h.GetName(), RequestIDHeader) {
-			header.Add(h.GetName(), h.GetValue())
-		}
-	}
-	if id := w.Header().Get(RequestIDHeader); id != "" {
-		header.Set(RequestIDHeader, id)
+	hostproto.HeadersIn(header, ex.first.GetHead().GetHeaders())
+	if ours := w.Header().Get(RequestIDHeader); ours != "" {
+		header.Set(RequestIDHeader, ours)
 	}
 	<-ex.sending
+	if ex.body.client != nil {
+		ex.body.client.unwatch()
+	}
 	switchProtocols(w, header, &streamTunnel{stream: ex.stream})
 }
 

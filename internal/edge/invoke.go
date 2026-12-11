@@ -17,7 +17,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
-	"github.com/AmbientWare/lazycloud/internal/limitio"
 )
 
 // InvokeWait is how long an invocation holds the request for its result.
@@ -136,10 +135,7 @@ func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
 		writeError(w, http.StatusMethodNotAllowed, "a function is invoked with POST")
 		return
 	}
-	body, err := limitio.ReadAtMost(r.Body, execution.MaxPayloadBytes)
-	if errors.Is(err, limitio.ErrTooLarge) {
-		err = errBodyTooLarge
-	}
+	body, err := readWhole(r.Body, execution.MaxPayloadBytes)
 	if err != nil {
 		e.fail(w, r, err)
 		return

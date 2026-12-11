@@ -317,8 +317,8 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	hostproto.RegisterHostDataServer(grpcServer, p.edge.DataServer(hostsession.HostFrom))
 	grpcListener := testkit.Listen(t)
 	p.hosts = grpcListener.Addr().String()
-	edgeServer := &http.Server{Handler: tel.EdgeHandler(p.edge), ReadHeaderTimeout: 10 * time.Second}
-	apiServer := &http.Server{Handler: tel.HTTPHandler(apiHandler), ReadHeaderTimeout: 10 * time.Second}
+	edgeServer := &http.Server{Handler: tel.EdgeHandler(p.edge), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
+	apiServer := &http.Server{Handler: tel.HTTPHandler(apiHandler), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
 	sched := scheduling.NewScheduling(pool, p.execution, logger)
 	planWake, cancelWake := listener.Subscribe(database.ChannelExecution, "")
 	deliveryConfig := callbacks.DefaultCallbackConfig()
@@ -642,7 +642,7 @@ func (p *platform) startEdge() string {
 	}
 	relayServer := grpc.NewServer()
 	hostproto.RegisterEdgeRelayServer(relayServer, e.RelayServer())
-	server := &http.Server{Handler: e, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: e, ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = e.Run(ctx) })
 	wg.Go(func() { _ = relayServer.Serve(relay) })
