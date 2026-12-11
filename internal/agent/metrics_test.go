@@ -3,17 +3,12 @@
 package agent
 
 import (
-	"bytes"
 	"net"
-	"net/netip"
-	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/nftables"
 	"github.com/google/uuid"
 	"github.com/vishvananda/netlink"
 
@@ -30,45 +25,24 @@ for address in ("10.1.2.3", "100.64.1.1", "169.254.169.254", "172.16.5.5", "192.
         udp.sendto(b"p" * 1000, (address, 9))
 for _ in range(10):
     udp.sendto(b"x" * 1000, ("203.0.113.7", 9))
-for _ in range(10):
-    udp.sendto(b"s" * 1000, ("203.0.113.9", 9))
 print("sent", flush=True)
 `
 
-const (
-	// A datagram of 1000 bytes is 1028 on the wire: IPv4 and UDP headers.
-	publicEgressBytes = 10 * 1028
-	storageAddress    = "203.0.113.9"
-)
+// A datagram of 1000 bytes is 1028 on the wire: IPv4 and UDP headers.
+const publicEgressBytes = 10 * 1028
 
-// storageExcluded reports whether an agent of this process leaves address
-// out of its egress count.
-func storageExcluded(t *testing.T, address netip.Addr) bool {
-	t.Helper()
-	conn, err := nftables.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tables, err := conn.ListTablesOfFamily(nftables.TableFamilyIPv4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range tables {
-		if !strings.HasPrefix(table.Name, bridgeTablePrefix+strconv.Itoa(os.Getpid())+"-") {
-			continue
-		}
-		set, err := conn.GetSetByName(table, "storage")
-		if err != nil {
-			continue
-		}
-		elements, _ := conn.GetSetElements(set)
-		for _, element := range elements {
-			if bytes.Equal(element.Key, address.AsSlice()) {
-				return true
+// egress is the last count the agent reported of what the container sent
+// past the private networks.
+func (s *serverSession) egress(container string) (*hostproto.EgressCounter, bool) {
+	var last *hostproto.EgressCounter
+	for _, m := range s.messages() {
+		for _, c := range m.GetMetrics().GetEgress() {
+			if c.GetContainerId() == container {
+				last = c
 			}
 		}
 	}
-	return false
+	return last, last != nil
 }
 
 func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
@@ -91,37 +65,17 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	e.metricsInterval = 200 * time.Millisecond
 	e.startAgent()
 	s := e.session()
-	counted := func(id string) (*hostproto.EgressCounter, bool) {
-		var last *hostproto.EgressCounter
-		for _, m := range s.messages() {
-			for _, c := range m.GetMetrics().GetEgress() {
-				if c.GetContainerId() == id {
-					last = c
-				}
-			}
-		}
-		return last, last != nil
-	}
 	exited := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "300"}})
 	exitedID := exited.GetStart().GetContainerId()
 	s.send(t, exited)
-	testkit.Eventually(t, "the agent reports a counter for "+exitedID, func() bool { _, ok := counted(exitedID); return ok })
+	testkit.Eventually(t, "the agent reports a counter for "+exitedID, func() bool { _, ok := s.egress(exitedID); return ok })
 	s.send(t, stopCommand(exitedID, 0))
 	s.phase(t, exitedID, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	// The server names the platform's storage at an address of the
-	// documentation range, and the host holds no storage grant. What a
-	// container sends there is not egress.
-	s.send(t, &hostproto.ServerMessage{Body: &hostproto.ServerMessage_InternalNetworks{InternalNetworks: &hostproto.InternalNetworks{
-		StorageHosts: []string{storageAddress},
-	}}})
-	testkit.Eventually(t, "the egress count leaves out the platform's storage", func() bool {
-		return storageExcluded(t, netip.MustParseAddr(storageAddress))
-	})
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", egressSender}})
 	id := start.GetStart().GetContainerId()
 	s.send(t, start)
 	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	testkit.Eventually(t, "the agent reports a counter for "+id, func() bool { _, ok := counted(id); return ok })
+	testkit.Eventually(t, "the agent reports a counter for "+id, func() bool { _, ok := s.egress(id); return ok })
 	sender := net.JoinHostPort(e.bridgeAddress(t, id).String(), strconv.Itoa(8000))
 	testkit.Eventually(t, "the container's sender listens on "+sender, func() bool {
 		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", sender)
@@ -132,13 +86,13 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	})
 	waitLog(t, e.server, id, "sent")
 	testkit.Eventually(t, "the counter of "+id+" holds what it sent past the private networks", func() bool {
-		c, _ := counted(id)
+		c, _ := s.egress(id)
 		if c.GetBytes() > publicEgressBytes {
 			t.Fatalf("the container's counter holds %d bytes; it sent %d past the private networks", c.GetBytes(), publicEgressBytes)
 		}
 		return c.GetBytes() == publicEgressBytes
 	})
-	if c, _ := counted(id); uuid.MustParse(c.GetCounterId()).Version() != 7 {
+	if c, _ := s.egress(id); uuid.MustParse(c.GetCounterId()).Version() != 7 {
 		t.Fatalf("the counter id %s is not time-ordered", c.GetCounterId())
 	}
 }

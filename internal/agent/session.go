@@ -257,7 +257,6 @@ func (a *Agent) handle(command *hostproto.ServerMessage) bool {
 		}
 	case *hostproto.ServerMessage_InternalNetworks:
 		a.pods.update(body.InternalNetworks)
-		a.nameStorage(body.InternalNetworks.GetStorageHosts())
 	case *hostproto.ServerMessage_Snapshot:
 		a.snapshot(body.Snapshot)
 	case *hostproto.ServerMessage_PublishFilesystem:

@@ -121,6 +121,9 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		return err
 	}
 	labels[labelRuntime] = string(runtimeLabel)
+	if len(c.storage) > 0 {
+		labels[labelStorage] = strings.Join(c.storage.endpoints(), ",")
+	}
 	if len(gpus) > 0 {
 		labels[labelGPUs] = strings.Join(gpus, ",")
 	}
@@ -205,6 +208,7 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		},
 		HostConfig: &containertypes.HostConfig{
 			NetworkMode:    networkMode(c),
+			ExtraHosts:     extraHosts(c),
 			Runtime:        a.ociRuntimeOf(c),
 			Privileged:     privileged,
 			CapAdd:         capAdd,
@@ -344,6 +348,11 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			if err := c.podFromLabels(summary.Labels); err != nil {
 				c.log.Error("container has no readable pod configuration", "error", err)
 			}
+			if endpoints := summary.Labels[labelStorage]; endpoints != "" {
+				if c.storage, err = parseStorageForwards(strings.Split(endpoints, ",")); err != nil {
+					c.log.Error("the container reaches the platform's storage through no forward", "error", err)
+				}
+			}
 			l, err := c.listenLink(ctx)
 			if err != nil {
 				return nil, err
@@ -439,6 +448,14 @@ func awaitRelinked(ctx context.Context, adopted []*container) {
 	defer cancel()
 	for slices.ContainsFunc(adopted, (*container).relinking) && hostproto.Sleep(ctx, relinkPoll) {
 	}
+}
+
+// A container on its holder's network has the holder's hosts file.
+func extraHosts(c *container) []string {
+	if c.checkpointable {
+		return nil
+	}
+	return c.storage.hosts()
 }
 
 func networkMode(c *container) containertypes.NetworkMode {

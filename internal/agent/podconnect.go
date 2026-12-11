@@ -63,15 +63,15 @@ type podEndpoint struct {
 	adoptedHeld chan struct{}
 	// removed: the server no longer knows the host, and no agent follows
 	// this one to keep its containers.
-	removed     atomic.Bool
-	dialing     atomic.Bool
-	attaches    atomic.Int64
-	wake        chan struct{}
-	rounds      chan chan error
-	used        chan struct{}
-	sessions    chan struct{}
-	nonces      podNonces
-	admits      hostproto.Shares[uuid.UUID]
+	removed  atomic.Bool
+	dialing  atomic.Bool
+	attaches atomic.Int64
+	wake     chan struct{}
+	rounds   chan chan error
+	used     chan struct{}
+	sessions chan struct{}
+	nonces   podNonces
+	admits   hostproto.Shares[uuid.UUID]
 
 	mu        sync.Mutex
 	address   string
@@ -95,11 +95,13 @@ type podNetwork struct {
 	address  netip.Addr
 	hardware hardwareAddress
 	hosts    string
+	storage  storageForwards
 	attached int64
 	renamed  chan struct{}
 	named    chan struct{}
 
 	open     int
+	forwards int
 	tokens   float64
 	refilled time.Time
 }
@@ -163,7 +165,7 @@ func (p *podEndpoint) open(ctx context.Context, builds []containerBridge, route 
 				return
 			}
 			if err := p.dial(ctx, conn); err != nil {
-				p.a.log.Debug("a pod connection was not opened", "error", err)
+				p.a.log.Debug("a container's connection was not opened", "error", err)
 			}
 		})
 	})
@@ -242,7 +244,7 @@ func (p *podEndpoint) attach(ctx context.Context, c *container) error {
 		return errors.New("the container is not on the container bridge")
 	}
 	network := &podNetwork{
-		address: endpoint.address, hardware: hardwareAddress(endpoint.hardware), hosts: endpoint.hosts, attached: p.attaches.Add(1),
+		address: endpoint.address, hardware: hardwareAddress(endpoint.hardware), hosts: endpoint.hosts, storage: c.storage, attached: p.attaches.Add(1),
 		renamed: make(chan struct{}, 1), named: make(chan struct{}),
 		tokens: podDialBurst, refilled: time.Now(),
 	}
@@ -406,8 +408,12 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 			sources[network.address], latest[network.address] = c, network
 		}
 		pods, containers, hardware := map[podPair]struct{}{}, map[netip.Addr]struct{}{}, map[hardwareAddress]struct{}{}
+		storage := map[storageForward]struct{}{}
 		for address, c := range sources {
 			containers[address], hardware[latest[address].hardware] = struct{}{}, struct{}{}
+			for destination := range latest[address].storage {
+				storage[storageForward{container: address, destination: destination}] = struct{}{}
+			}
 			if reach := reached[c.id]; reach != nil {
 				for pod := range reach.addresses {
 					pods[podPair{container: address, pod: pod}] = struct{}{}
@@ -416,7 +422,7 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		}
 		var err error
 		if p.filter != nil {
-			err = p.filter.redirect(pods, containers, hardware)
+			err = p.filter.redirect(pods, storage, containers, hardware)
 			behind = failed("updating the bridge table failed", err)
 			behind = failed("updating the egress counters failed", p.filter.count(sources)) || behind
 		}
@@ -469,7 +475,15 @@ func (p *podEndpoint) dial(ctx context.Context, conn *net.TCPConn) error {
 	if !ok {
 		return errors.New("the connection has no TCP source")
 	}
-	container, done, err := p.dialer(remote.AddrPort().Addr().Unmap(), pod.Addr())
+	source := remote.AddrPort().Addr().Unmap()
+	if names, done, storage, err := p.forwarder(source, pod); storage {
+		if err != nil {
+			return err
+		}
+		defer done()
+		return forwardStorage(ctx, p.a.cfg.storageResolver, conn, pod, names)
+	}
+	container, done, err := p.dialer(source, pod.Addr())
 	if err != nil {
 		return err
 	}

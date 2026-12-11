@@ -113,6 +113,8 @@ type container struct {
 	usage           atomic.Pointer[usageSource]
 	podNetwork      atomic.Pointer[podNetwork]
 	networkEndpoint atomic.Pointer[containerEndpoint]
+	// storage is set before the container is attached and never after.
+	storage storageForwards
 }
 
 func dockerName(container string) string { return "lazycloud-" + container }
@@ -353,6 +355,12 @@ func dockerRefusal(ociRuntime string, allowPrivilegedDocker bool, runtimes []str
 func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer) (err error) {
 	if err := startRefusal(spec, c.a.dockerRefusal, c.a.cfg.DatabaseHost); err != nil {
 		return err
+	}
+	// A database host's containers send only to pods.
+	if !c.a.cfg.DatabaseHost {
+		if c.storage, err = parseStorageForwards(spec.GetStorageEndpoints()); err != nil {
+			return err
+		}
 	}
 	pod := spec.GetPod()
 	var holder *pendingHolder

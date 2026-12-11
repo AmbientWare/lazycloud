@@ -155,6 +155,9 @@ type Config struct {
 	CommitAfter  time.Duration
 	clock        sleepClock
 	blockDevices string
+	// storageResolver finds the platform's storage by name; nil is the
+	// machine's own resolver.
+	storageResolver *net.Resolver
 }
 
 // Agent owns one host's connection and containers.
@@ -446,7 +449,6 @@ func Run(ctx context.Context, cfg Config) error {
 		a.data.run(ctx)
 	})
 	a.goOwned(a.sampleUsage)
-	a.goOwned(a.watchStorage)
 	a.goOwned(a.releaseLoop)
 	if cfg.TraceSocket != "" {
 		a.goOwned(a.serveTraces)

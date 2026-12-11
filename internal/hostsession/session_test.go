@@ -754,9 +754,6 @@ func TestAHostLearnsThePodsEachContainerReachesByName(t *testing.T) {
 			if !bytes.Equal(msg.GetInternalNetworks().GetTicketKey(), public) {
 				t.Fatalf("%s: the host was sent ticket key %x; want the server's", what, msg.GetInternalNetworks().GetTicketKey())
 			}
-			if hosts, err := h.store.PlatformHosts(); err != nil || len(hosts) == 0 || !slices.Equal(msg.GetInternalNetworks().GetStorageHosts(), hosts) {
-				t.Fatalf("%s: the host was told the platform's storage answers at %v; want %v, %v", what, msg.GetInternalNetworks().GetStorageHosts(), hosts, err)
-			}
 			got := map[string]string{}
 			for _, network := range msg.GetInternalNetworks().GetNetworks() {
 				var pods []string

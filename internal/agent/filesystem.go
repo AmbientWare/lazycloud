@@ -216,7 +216,7 @@ func archivedBytes(dir string) int64 {
 	return total
 }
 
-var errArchiveTooLarge =errors.New("the filesystem archive is larger than the container's disks")
+var errArchiveTooLarge = errors.New("the filesystem archive is larger than the container's disks")
 
 type countingReader struct {
 	r   io.Reader

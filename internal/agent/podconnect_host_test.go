@@ -1017,7 +1017,7 @@ print("the primary answered", reply.split(b"\r\n")[0].decode(), flush=True)
 
 func TestADatabaseHostsContainersSendOnlyToPods(t *testing.T) {
 	t.Parallel()
-	reachFromHost(t, true, "reach dropped dropped dropped dropped dropped end")
+	reachFromHost(t, true, "reach dropped dropped dropped dropped dropped dropped end")
 }
 
 func TestAGeneralHostsWorkloadsReachATargetThatIsNotTheirHost(t *testing.T) {
@@ -1086,6 +1086,11 @@ func reachFromHost(t *testing.T, databaseHost bool, want string) {
 	targets := []string{net.JoinHostPort(startTargetServer(t, primaryHost.label()), "80")}
 	targets = append(targets, awayTargets(t, primaryHost.label())...)
 	targets = append(targets, net.JoinHostPort(primaryHost.bridgeGateway(t).String(), port))
+	if databaseHost {
+		// The forward to the platform's storage is at a pod address, which a
+		// database container may send to, and carries none of what it sends.
+		targets = append(targets, net.JoinHostPort(hostproto.StorageForwardAddress().String(), port))
+	}
 
 	primaryHost.startAgent(func(cfg *Config) { cfg.DatabaseHost = databaseHost })
 	primarySession := primaryHost.session()
@@ -1121,6 +1126,7 @@ func reachFromHost(t *testing.T, databaseHost bool, want string) {
 		reacher = databasePod(reacher.GetCommand()...)
 	}
 	start := e.podCommand(reacher)
+	start.GetStart().StorageEndpoints = []string{net.JoinHostPort("platform.store.test", port)}
 	id := start.GetStart().GetContainerId()
 	session.send(t, podNames(map[string]string{"primary.db.internal": "198.18.0.9"}, id))
 	session.send(t, start)

@@ -101,8 +101,8 @@ from `/etc/docker/daemon.json` and the `proxy_plugins.lazycloud` block from
 
 The agent also adds a Docker network named `lazycloud-build` for image builds
 and nftables tables named `lazycloud-bridge-…`. The tables send connections to
-[pod names](/concepts/pods#reach-a-pod-from-your-other-workloads) to the agent
-and keep workload containers from each other and from the machine's own ports.
+[pod names](/concepts/pods#reach-a-pod-from-your-other-workloads) and to
+LazyCloud's storage to the agent, and keep workload containers from each other and from the machine's own ports.
 Your own containers keep their network.
 
 A workload on your machine reaches the internet, your network and your own

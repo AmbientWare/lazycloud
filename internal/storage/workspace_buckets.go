@@ -168,35 +168,43 @@ func (s *Storage) providerOf(ctx context.Context, store bucketClient) (bucketPro
 }
 
 func (s *Storage) workspaceStore(ctx context.Context, workspace identity.WorkspaceID) (bucketClient, error) {
-	row, err := s.queries.WorkspaceBucket(ctx, uuid.UUID(workspace))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return bucketClient{}, ErrNotFound
+	store, made, err := s.workspaceBucket(ctx, workspace)
+	if err != nil || made {
+		return store, err
 	}
-	if err != nil {
-		return bucketClient{}, fmt.Errorf("read workspace bucket: %w", err)
-	}
-	if row.Bucket != nil && row.Region != nil {
-		return s.storeOf(ctx, *row.Bucket, *row.Region, row.ConnectionID)
-	}
-	return s.createWorkspaceBucket(ctx, workspace, row.ConnectionID)
+	return s.createWorkspaceBucket(ctx, workspace, store)
 }
 
-func (s *Storage) createWorkspaceBucket(ctx context.Context, workspace identity.WorkspaceID, connection *uuid.UUID) (bucketClient, error) {
+// workspaceBucket is the workspace's bucket, and whether it is made yet. One
+// that is not has the name and place it will be made with.
+func (s *Storage) workspaceBucket(ctx context.Context, workspace identity.WorkspaceID) (bucketClient, bool, error) {
+	row, err := s.queries.WorkspaceBucket(ctx, uuid.UUID(workspace))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return bucketClient{}, false, ErrNotFound
+	}
+	if err != nil {
+		return bucketClient{}, false, fmt.Errorf("read workspace bucket: %w", err)
+	}
+	if row.Bucket != nil && row.Region != nil {
+		store, err := s.storeOf(ctx, *row.Bucket, *row.Region, row.ConnectionID)
+		return store, true, err
+	}
 	account, region := s.config.Workspaces.AccountID, s.config.Region
-	if connection != nil {
-		connected, err := s.connectedAccount(ctx, *connection)
+	if row.ConnectionID != nil {
+		connected, err := s.connectedAccount(ctx, *row.ConnectionID)
 		if err != nil {
-			return bucketClient{}, err
+			return bucketClient{}, false, err
 		}
 		account, region = connected.AWSAccountID, connected.Region
 	}
 	if s.config.Workspaces.Prefix == "" {
-		return bucketClient{}, ErrBucketsUnconfigured
+		return bucketClient{}, false, ErrBucketsUnconfigured
 	}
-	store, err := s.storeOf(ctx, bucketName(s.config.Workspaces.Prefix, account, workspace), region, connection)
-	if err != nil {
-		return bucketClient{}, err
-	}
+	store, err := s.storeOf(ctx, bucketName(s.config.Workspaces.Prefix, account, workspace), region, row.ConnectionID)
+	return store, false, err
+}
+
+func (s *Storage) createWorkspaceBucket(ctx context.Context, workspace identity.WorkspaceID, store bucketClient) (bucketClient, error) {
 	provider, err := s.providerOf(ctx, store)
 	if err != nil {
 		return bucketClient{}, err
@@ -218,12 +226,12 @@ func (s *Storage) createWorkspaceBucket(ctx context.Context, workspace identity.
 		return bucketClient{}, storeError(err)
 	}
 	recorded, err := s.queries.InsertWorkspaceBucket(ctx, InsertWorkspaceBucketParams{
-		WorkspaceID: uuid.UUID(workspace), Bucket: store.name, Region: region,
+		WorkspaceID: uuid.UUID(workspace), Bucket: store.name, Region: store.region,
 	})
 	if err != nil {
 		return bucketClient{}, fmt.Errorf("record workspace bucket: %w", err)
 	}
-	return s.storeOf(ctx, recorded.Bucket, recorded.Region, connection)
+	return s.storeOf(ctx, recorded.Bucket, recorded.Region, store.connection)
 }
 
 // AllowBrowserAccess lets the dashboard's pages use presigned requests on

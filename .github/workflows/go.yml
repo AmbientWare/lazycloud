@@ -194,7 +194,7 @@ jobs:
       # The agent binds volumes and the snapshotter mounts FUSE and overlay
       # filesystems as root, as on hosts, and a join installs as root.
       - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -skip "$DATABASE_HOST_TESTS" -v ./internal/agent/... ./internal/imagefs/snapshotter
-      - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE env LAZYCLOUD_TEST_OCI_RUNTIME=runsc "$(command -v go)" test -race -tags hostruntime -run 'TestAContainerSendsOnlyFromItsOwnAddress|TestADockerPod|TestAnAdoptedContainer|TestNetworkPolicy|TestAContainerWithADockerDaemon|TestContainersOnOneHostExchangeNoFrame' -v ./internal/agent
+      - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE env LAZYCLOUD_TEST_OCI_RUNTIME=runsc "$(command -v go)" test -race -tags hostruntime -run 'TestAContainerSendsOnlyFromItsOwnAddress|TestADockerPod|TestAnAdoptedContainer|TestNetworkPolicy|TestAContainerWithADockerDaemon|TestContainersOnOneHostExchangeNoFrame|TestWhatAContainerSendsThePlatformsStorage' -v ./internal/agent
       - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -run 'TestInstallScriptInstallsAReleaseAndRunsTheAgent|TestARemovedMachinesAgentServiceEndsCleanAndDisabled' -v ./cmd/agent
       # The supervisor's egress rules and Docker runs, as root on a host;
       # validate covers the rest of the supervisor.

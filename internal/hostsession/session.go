@@ -583,6 +583,10 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		diskLimit = int64(*start.Spec.Resources.DiskMib) << 20
 	}
 	trace := s.startTrace(ctx, cache, start.Workspace, image.Reference)
+	workspaceStorage, err := s.storage.WorkspaceEndpoints(ctx, start.Workspace)
+	if err != nil {
+		return nil, layerGrant{}, err
+	}
 	checkpointable := execution.Checkpointable(start.Kind, start.Purpose, start.Spec)
 	var restore *hostproto.SnapshotRestore
 	if checkpointable {
@@ -636,6 +640,8 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		RecordTrace:    trace.record,
 		VolumeTrace:    s.volumeTrace(ctx, cache, start, volumes),
 		VolumePeers:    sess.volumePeers(ctx, cache, start, volumes),
+		// The two are one address where every bucket answers at its store's.
+		StorageEndpoints: slices.Compact(slices.Sorted(slices.Values(slices.Concat(s.platformStorage, workspaceStorage)))),
 	}}}, grant, nil
 }
 
