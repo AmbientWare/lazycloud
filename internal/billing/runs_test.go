@@ -133,8 +133,7 @@ from (select id, row_number() over () as n from t) t join (select id, row_number
 // Splitting a busy account's cost among its runs reads in step with the
 // runs and the entries, never with one times the other: a container that
 // lives long and serves many short runs has each attempt read a bounded
-// number of times, and each attempt reads the entries it ran in, not the
-// entries the account's other containers wrote meanwhile.
+// number of times, and each attempt reads only the entries it ran in.
 func TestCostsByTaskReadEachRunAndItsEntriesOnce(t *testing.T) {
 	t.Parallel()
 	const runs, others = 4000, 20
@@ -199,7 +198,7 @@ from (select id, row_number() over () as n from t) t`, ws, rel.id, busy, stopped
 }
 
 // A cost read the server stops at its bound answers that the window holds
-// too much, which a caller can act on, and not as a failure of the server.
+// too much, which a caller can act on.
 func TestACostReadStoppedAtItsBoundAsksForAShorterWindow(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

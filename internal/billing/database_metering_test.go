@@ -92,9 +92,8 @@ func attachedRate(c RateCard) int64 { return c.Disk.AttachedGiBMonth }
 
 func volumeRate(c RateCard) int64 { return c.Platform.VolumeGiBMonth }
 
-// A database volume bills from the instant it was created, not from the
-// quarter-hour a pass first saw it in, to the instant its deletion was asked
-// for.
+// A database volume bills from the instant it was created to the instant
+// its deletion was asked for.
 func TestADatabaseVolumeBillsItsProvisionedSizeWhileNoContainerHoldsIt(t *testing.T) {
 	t.Parallel()
 	const gib = 40
@@ -142,8 +141,7 @@ update block_volumes set connection_id = (select id from conn) where id = $3`, o
 }
 
 // A database volume that grew bills its old size up to the pass that sees
-// the new one and the new size from there, not the new size for the whole
-// quarter-hour it grew in.
+// the new one and the new size from there.
 func TestAGrownDatabaseVolumeBillsItsNewSizeFromWhenItGrew(t *testing.T) {
 	t.Parallel()
 	const was, grown = int64(10 << 30), int64(12 << 30)

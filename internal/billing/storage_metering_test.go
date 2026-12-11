@@ -360,31 +360,30 @@ func TestHeldDisksPayForTheirSizeAndRetainedDataIsFree(t *testing.T) {
 		values ($1, 'root', $2, 0, $3, $4, 'lease') returning id`, ws, int64(100<<30), created, holder).Scan(&disk); err != nil {
 		t.Fatal(err)
 	}
-	var volume uuid.UUID
-	if err := f.pool.QueryRow(t.Context(), "insert into volumes (workspace_id, name, size_bytes, created_at) values ($1, 'data', $2, $3) returning id",
-		ws, int64(10<<30), created).Scan(&volume); err != nil {
-		t.Fatal(err)
-	}
+	volume := dbtest.One[uuid.UUID](t, f.pool, "insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at) values ($1, 'data', $2, now(), $3) returning id",
+		ws, int64(10<<30), created)
 	f.account(owner)
 	dbtest.Exec(t, f.pool, "insert into unfunded_periods (user_id) values ($1)", owner)
 	f.meter()
-	var attached, volumeCost int64
-	if err := f.pool.QueryRow(t.Context(), "select coalesce(sum(attached_nanos), 0) from ledger_entries where source_id = $1", disk).Scan(&attached); err != nil {
-		t.Fatal(err)
+	attachedCost := func() int64 {
+		return dbtest.One[int64](t, f.pool, "select coalesce(sum(attached_nanos), 0)::bigint from ledger_entries where source_id = $1", disk)
 	}
-	if err := f.pool.QueryRow(t.Context(), "select coalesce(sum(cost_nanos), 0) from ledger_entries where source_id = $1", volume).Scan(&volumeCost); err != nil {
-		t.Fatal(err)
+	volumeBilled := func() (entries, cost int64) {
+		return dbtest.One[int64](t, f.pool, "select count(*) from ledger_entries where source_id = $1", volume),
+			dbtest.One[int64](t, f.pool, "select coalesce(sum(cost_nanos), 0)::bigint from ledger_entries where source_id = $1", volume)
 	}
-	if attached != 0 || volumeCost != 0 {
-		t.Fatalf("during unfunded retention the disk cost %d attached and the volume %d", attached, volumeCost)
+	if entries, cost := volumeBilled(); attachedCost() != 0 || entries == 0 || cost != 0 {
+		t.Fatalf("during unfunded retention the disk cost %d attached and the volume %d over %d entries, want entries that cost nothing", attachedCost(), cost, entries)
 	}
-	// With credit the held disk pays for its declared size.
+	// With credit the held disk pays for its declared size and the volume
+	// for what it stores.
 	dbtest.Exec(t, f.pool, "delete from unfunded_periods")
 	dbtest.Exec(t, f.pool, "delete from ledger_entries; delete from usage_cursors")
 	f.meter()
-	if err := f.pool.QueryRow(t.Context(), "select coalesce(sum(attached_nanos), 0) from ledger_entries where source_id = $1", disk).Scan(&attached); err != nil {
-		t.Fatal(err)
+	if _, cost := volumeBilled(); cost == 0 {
+		t.Fatal("with credit the volume cost nothing")
 	}
+	attached := attachedCost()
 	card, err := f.billing.rates.cardAt(created)
 	if err != nil {
 		t.Fatal(err)
@@ -445,7 +444,7 @@ func TestADiskPaysForItsSizeOnlyWhileAContainerHoldsIt(t *testing.T) {
 
 // A quarter-hour of a volume is priced at a size measured after it closed:
 // a new volume measured empty and then written to bills its first part of
-// a quarter at the bytes it held, not at none.
+// a quarter at the bytes it held.
 func TestAVolumesQuarterWaitsForASizeMeasuredAfterItClosed(t *testing.T) {
 	t.Parallel()
 	const written = int64(100663296)
