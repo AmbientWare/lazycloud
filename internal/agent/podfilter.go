@@ -114,7 +114,7 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 	if err != nil {
 		return nil, err
 	}
-	egress, err := addEgressCount(conn, table, workloads, private)
+	egress, storage, err := addEgressCount(conn, table, workloads, private)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 	}
 	return &bridgeFilter{
 		table: table, containers: containers, held: map[netip.Addr]*podNetwork{},
-		egress: egressCounters{set: egress, counting: map[string]egressCounter{}},
+		egress: egressCounters{set: egress, storage: storage, counting: map[string]egressCounter{}, excluded: map[netip.Addr]struct{}{}},
 	}, nil
 }
 

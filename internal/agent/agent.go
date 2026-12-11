@@ -445,6 +445,7 @@ func Run(ctx context.Context, cfg Config) error {
 		a.data.run(ctx)
 	})
 	a.goOwned(a.sampleUsage)
+	a.goOwned(a.watchStorage)
 	a.goOwned(a.releaseLoop)
 	if cfg.TraceSocket != "" {
 		a.goOwned(a.serveTraces)

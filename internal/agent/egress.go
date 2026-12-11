@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
@@ -19,7 +22,11 @@ const (
 	egressPrefix         = "egress-"
 	shortestHostNetwork  = 8
 	egressCounterSetID   = 2
+	storageSetID         = 3
 	maxFinalEgressCounts = 4096
+	maxStorageAddresses  = 1 << 16
+	storageResolveEvery  = 5 * time.Second
+	storageResolveLimit  = 2 * time.Second
 )
 
 func fleetPrivateRanges() []netip.Prefix {
@@ -42,7 +49,10 @@ type egressCounter struct {
 }
 
 type egressCounters struct {
-	set *nftables.Set
+	set     *nftables.Set
+	storage *nftables.Set
+	// excluded is storage's elements. Only the storage watcher touches it.
+	excluded map[netip.Addr]struct{}
 
 	mu       sync.Mutex
 	counting map[string]egressCounter
@@ -75,13 +85,17 @@ func privateDestinations(bridges []containerBridge) ([]netip.Prefix, error) {
 // hook before Docker masquerades it, so its source is still the
 // container's address; what a container sends the host itself, such as pod
 // connections and the edge's tunnels, does not pass it.
-func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads containerBridge, private []netip.Prefix) (*nftables.Set, error) {
-	counted := &nftables.Set{
+func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads containerBridge, private []netip.Prefix) (counted, storage *nftables.Set, err error) {
+	counted = &nftables.Set{
 		Table: table, Name: "egress", ID: egressCounterSetID,
 		KeyType: nftables.TypeIPAddr, DataType: nftables.TypeVerdict, IsMap: true,
 	}
 	if err := conn.AddSet(counted, nil); err != nil {
-		return nil, fmt.Errorf("add the egress counter map: %w", err)
+		return nil, nil, fmt.Errorf("add the egress counter map: %w", err)
+	}
+	storage = &nftables.Set{Table: table, Name: "storage", ID: storageSetID, KeyType: nftables.TypeIPAddr}
+	if err := conn.AddSet(storage, nil); err != nil {
+		return nil, nil, fmt.Errorf("add the storage address set: %w", err)
 	}
 	accept := nftables.ChainPolicyAccept
 	chain := conn.AddChain(&nftables.Chain{
@@ -94,10 +108,77 @@ func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads contai
 		addRule(conn, chain, in(ipv4DestinationOffset, prefix), back)
 	}
 	addRule(conn, chain, []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: ipv4DestinationOffset, Len: 4},
+		&expr.Lookup{SourceRegister: 1, SetName: storage.Name, SetID: storage.ID},
+	}, back)
+	addRule(conn, chain, []expr.Any{
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: ipv4SourceOffset, Len: 4},
 		&expr.Lookup{SourceRegister: 1, SetName: counted.Name, SetID: counted.ID, IsDestRegSet: true},
 	})
-	return counted, nil
+	return counted, storage, nil
+}
+
+// excludeStorage stops counting what containers send to addresses, which
+// the platform's own object storage answers at. They stay excluded while
+// the agent runs: a name's addresses rotate, and a container may still hold
+// one the name no longer gives.
+func (f *bridgeFilter) excludeStorage(addresses []netip.Addr) error {
+	e := &f.egress
+	var added []nftables.SetElement
+	for _, address := range addresses {
+		address = address.Unmap()
+		if _, ok := e.excluded[address]; !ok && address.Is4() && len(e.excluded)+len(added) < maxStorageAddresses {
+			added = append(added, nftables.SetElement{Key: address.AsSlice()})
+		}
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	conn, err := nftables.New()
+	if err != nil {
+		return fmt.Errorf("open netfilter: %w", err)
+	}
+	if err := conn.SetAddElements(e.storage, added); err != nil {
+		return fmt.Errorf("add storage addresses: %w", err)
+	}
+	if err := conn.Flush(); err != nil {
+		return fmt.Errorf("update the storage addresses: %w", err)
+	}
+	for _, element := range added {
+		e.excluded[netip.AddrFrom4([4]byte(element.Key))] = struct{}{}
+	}
+	return nil
+}
+
+// watchStorage resolves the names the host's storage grants reach their
+// buckets at and leaves those addresses out of the egress count. A container
+// sending to them is writing to the platform, as a volume write does.
+func (a *Agent) watchStorage(ctx context.Context) {
+	filter := a.pods.filter
+	if filter == nil {
+		return
+	}
+	ticker := time.NewTicker(storageResolveEvery)
+	defer ticker.Stop()
+	for {
+		for _, host := range a.volumes.storageHosts() {
+			lookup, cancel := context.WithTimeout(ctx, storageResolveLimit)
+			addresses, err := net.DefaultResolver.LookupNetIP(lookup, "ip4", host)
+			cancel()
+			if err == nil {
+				err = filter.excludeStorage(addresses)
+			}
+			if err != nil && ctx.Err() == nil {
+				a.log.Warn("the egress count still holds what containers send to storage", "host", host, "error", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.volumes.storageNamed:
+		case <-ticker.C:
+		}
+	}
 }
 
 func (f *bridgeFilter) count(sources map[netip.Addr]*container) error {

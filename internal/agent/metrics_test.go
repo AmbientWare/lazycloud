@@ -3,11 +3,16 @@
 package agent
 
 import (
+	"bytes"
 	"net"
+	"net/netip"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/nftables"
 	"github.com/google/uuid"
 	"github.com/vishvananda/netlink"
 
@@ -24,11 +29,46 @@ for address in ("10.1.2.3", "100.64.1.1", "169.254.169.254", "172.16.5.5", "192.
         udp.sendto(b"p" * 1000, (address, 9))
 for _ in range(10):
     udp.sendto(b"x" * 1000, ("203.0.113.7", 9))
+for _ in range(10):
+    udp.sendto(b"s" * 1000, ("203.0.113.9", 9))
 print("sent", flush=True)
 `
 
-// A datagram of 1000 bytes is 1028 on the wire: IPv4 and UDP headers.
-const publicEgressBytes = 10 * 1028
+const (
+	// A datagram of 1000 bytes is 1028 on the wire: IPv4 and UDP headers.
+	publicEgressBytes = 10 * 1028
+	storageAddress    = "203.0.113.9"
+)
+
+// storageExcluded reports whether an agent of this process leaves address
+// out of its egress count.
+func storageExcluded(t *testing.T, address netip.Addr) bool {
+	t.Helper()
+	conn, err := nftables.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := conn.ListTablesOfFamily(nftables.TableFamilyIPv4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		if !strings.HasPrefix(table.Name, bridgeTablePrefix+strconv.Itoa(os.Getpid())+"-") {
+			continue
+		}
+		set, err := conn.GetSetByName(table, "storage")
+		if err != nil {
+			continue
+		}
+		elements, _ := conn.GetSetElements(set)
+		for _, element := range elements {
+			if bytes.Equal(element.Key, address.AsSlice()) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	t.Parallel()
@@ -67,6 +107,12 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	testkit.Eventually(t, "the agent reports a counter for "+exitedID, func() bool { _, ok := counted(exitedID); return ok })
 	s.send(t, stopCommand(exitedID, 0))
 	s.phase(t, exitedID, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+	// The host is granted the platform's storage at an address of the
+	// documentation range; what a container sends there is not egress.
+	s.send(t, testStore{endpoint: "http://" + storageAddress + ":9000", region: "us-east-1", bucket: "platform", accessKey: "k", secretKey: "s"}.grant(uuid.NewString()))
+	testkit.Eventually(t, "the egress count leaves out the granted storage", func() bool {
+		return storageExcluded(t, netip.MustParseAddr(storageAddress))
+	})
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", egressSender}})
 	id := start.GetStart().GetContainerId()
 	s.send(t, start)
