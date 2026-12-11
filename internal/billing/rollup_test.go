@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -248,5 +249,36 @@ func TestAnExpiredLotPaysNothingForUsageAfterItExpired(t *testing.T) {
 	trial := dbtest.One[int64](t, f.pool, "select spent_nanos from credit_lots where user_id = $1 and kind = 'trial'", owner)
 	if spent != before || trial != after {
 		t.Fatalf("the expired lot paid %d and the trial %d, want %d and %d", spent, trial, before, after)
+	}
+}
+
+func TestAnAccountShowsEachCreditWithItsExpiryAndNoDebtForWaivedCost(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.user()
+	f.account(owner)
+	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 5 * NanosPerUSD, effective: f.now()})
+	f.rollup()
+	account, err := f.billing.Account(t.Context(), owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trialEnds := dbtest.One[time.Time](t, f.pool, "select expires_at from credit_lots where user_id = $1 and kind = 'trial'", owner)
+	if c := account.Credits; len(c) != 2 ||
+		c[0].Kind != apitypes.Trial || c[0].RemainingNanos != TrialNanos || c[0].ExpiresAt == nil || !c[0].ExpiresAt.Equal(trialEnds) ||
+		c[1].Kind != apitypes.Purchased || c[1].RemainingNanos != 5*NanosPerUSD || c[1].ExpiresAt != nil {
+		t.Fatalf("credit shown %+v, want the trial's %d until %s then 5 USD purchased with no expiry", c, TrialNanos, trialEnds)
+	}
+
+	// The open cost of a complimentary account's containers is waived when
+	// it reaches the ledger.
+	const accrued, credit = 90_488_904, TrialNanos + 5*NanosPerUSD
+	dbtest.Exec(t, f.pool, "update billing_balances set accrued_nanos = $2 where user_id = $1", owner, accrued)
+	if account, err = f.billing.Account(t.Context(), owner); err != nil || account.BalanceNanos != credit-accrued {
+		t.Fatalf("balance shown %d (%v), want the credit less %d accrued", account.BalanceNanos, err, accrued)
+	}
+	f.setAccount(owner, "complimentary_since = now()")
+	if account, err = f.billing.Account(t.Context(), owner); err != nil || account.BalanceNanos != credit {
+		t.Fatalf("complimentary balance shown %d (%v), want %d", account.BalanceNanos, err, credit)
 	}
 }

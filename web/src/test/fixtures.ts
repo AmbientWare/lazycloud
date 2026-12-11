@@ -63,6 +63,9 @@ export function billingAccount(
       custom_domains: 0,
     },
     balance_nanos: 2_000_000_000,
+    credits: [
+      { kind: "trial", remaining_nanos: 2_000_000_000, expires_at: "2026-07-10T00:00:00Z" },
+    ],
     usage_budget: { ...month, spent_nanos: 0 },
     preferences: { reload_enabled: false, reload_threshold_cents: 500, reload_amount_cents: 500 },
     automatic_reload: { ...month, monthly_payment_committed_cents: 0 },

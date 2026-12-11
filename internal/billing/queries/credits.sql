@@ -11,6 +11,14 @@ with lot as (
 )
 select id from lot;
 
+-- name: SpendableLots :many
+-- The credit that can pay for usage now, in the order it is spent.
+select kind, (amount_nanos - reversed_nanos - spent_nanos)::bigint as remaining_nanos, expires_at
+from credit_lots
+where user_id = @user_id and spent_nanos < amount_nanos - reversed_nanos
+  and effective_at <= now() and (expires_at is null or expires_at > now())
+order by expires_at nulls last, effective_at, id;
+
 -- name: LotBySource :one
 select id from credit_lots where user_id = @user_id and source = @source;
 
