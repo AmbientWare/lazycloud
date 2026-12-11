@@ -271,7 +271,12 @@ func (sh shellSocket) VisitOpenContainerShellResponse(w http.ResponseWriter) err
 	route, err := s.waitReady(ctx, sh.container)
 	if err != nil {
 		sendSocketError(ctx, client, err.Error())
-		_ = client.Close(websocket.StatusTryAgainLater, "the container is not running")
+		// Try again later invites a retry, as unavailable does.
+		status := websocket.StatusTryAgainLater
+		if code := apitypes.CodeOf(err); code != apitypes.Unavailable && code != apitypes.Internal {
+			status = websocket.StatusPolicyViolation
+		}
+		_ = client.Close(status, database.Truncate(err.Error(), 120))
 		return nil
 	}
 	defer s.holdWhile(ctx, sh.container)()
@@ -309,7 +314,7 @@ func (s *server) waitReady(ctx context.Context, container execution.ContainerID)
 				return route, nil
 			}
 		case execution.ContainerStopped, execution.ContainerDraining:
-			return route, errContainerNotRunning
+			return route, notReady(route.State)
 		case execution.ContainerPending, execution.ContainerStarting:
 		}
 		if time.Now().After(deadline) {
