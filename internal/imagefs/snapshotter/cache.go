@@ -24,11 +24,12 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
+	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
 
 const (
 	fetchAttempts = 3
-	fetchTimeout  = 2 * time.Minute
+	fetchTimeout  = layersource.ReadLimit
 	trimEvery     = 5 * time.Second
 	frameDecoders = 16
 	writeQueue    = 16

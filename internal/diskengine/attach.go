@@ -60,7 +60,7 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 			return err
 		}
 		formats := state.Unformatted
-		err = telemetry.Step(ctx, "diskengine.connect_and_mount", func(ctx context.Context) error { return connectAndMount(ctx, p, state) },
+		err = telemetry.Step(ctx, "diskengine.connect_and_mount", func(ctx context.Context) error { return e.connectAndMount(ctx, p, state) },
 			attribute.Bool("lazycloud.format", formats))
 		if err != nil {
 			return errors.Join(err, e.teardown(context.WithoutCancel(ctx), p, state))
@@ -209,14 +209,14 @@ func startAttachment(ctx context.Context, p diskPaths, state *diskState, mountpo
 	return nil
 }
 
-func connectAndMount(ctx context.Context, p diskPaths, state *diskState) error {
+func (e *Engine) connectAndMount(ctx context.Context, p diskPaths, state *diskState) error {
 	if err := connectNBD(ctx, p, state.SizeBytes, func(device string) error {
 		state.Attachment.Device = device
 		return saveState(p, state)
 	}); err != nil {
 		return err
 	}
-	d := served{p, state.Attachment}
+	d := e.served(p, state.Attachment)
 	if state.Unformatted {
 		if err := d.format(ctx); err != nil {
 			return err
@@ -284,7 +284,7 @@ func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) er
 		return nil
 	}
 	if a.Device != "" {
-		d := served{p, a}
+		d := e.served(p, a)
 		points, err := mountsOf(a.Device)
 		if err != nil {
 			return err

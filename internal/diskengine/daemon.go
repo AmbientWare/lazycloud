@@ -257,7 +257,19 @@ func readPID(path string) (int, error) {
 // must not take a working disk for one.
 func daemonAlive(p diskPaths, pid int) bool {
 	args, err := processArgs(pid)
-	return err != nil || slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, p.qmpSocket()) })
+	return err != nil || isDaemon(p, args)
+}
+
+func isDaemon(p diskPaths, args []string) bool {
+	return slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, p.qmpSocket()) })
+}
+
+// killDaemon kills the process when its command line shows it to be this
+// disk's daemon, and reports whether it did. A daemon that answers nothing
+// handles neither a monitor command nor a signal it may catch.
+func killDaemon(p diskPaths, pid int) bool {
+	args, err := processArgs(pid)
+	return err == nil && isDaemon(p, args) && syscall.Kill(pid, syscall.SIGKILL) == nil
 }
 
 func stopDaemon(ctx context.Context, p diskPaths, pid int) error {

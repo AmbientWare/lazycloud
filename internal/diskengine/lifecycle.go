@@ -35,7 +35,7 @@ func (e *Engine) Seal(ctx context.Context, diskID string) error {
 			e.log.WarnContext(ctx, "disk attachment lost; sealed what reached it", "disk_id", p.id, "cause", lost)
 			return fmt.Errorf("disk %s at %s: %w", p.id, mountpoint, lost)
 		}
-		return telemetry.Step(ctx, "diskengine.seal", func(ctx context.Context) error { return seal(ctx, p, state) })
+		return telemetry.Step(ctx, "diskengine.seal", func(ctx context.Context) error { return e.seal(ctx, p, state) })
 	})
 }
 
@@ -95,7 +95,7 @@ func (e *Engine) Stall(ctx context.Context, diskID string, stall bool) error {
 		if err := saveState(p, state); err != nil {
 			return err
 		}
-		d := served{p, state.Attachment}
+		d := e.served(p, state.Attachment)
 		if stall {
 			return d.freeze(ctx)
 		}
@@ -103,12 +103,12 @@ func (e *Engine) Stall(ctx context.Context, diskID string, stall bool) error {
 	})
 }
 
-func seal(ctx context.Context, p diskPaths, state *diskState) error {
+func (e *Engine) seal(ctx context.Context, p diskPaths, state *diskState) error {
 	return withMonitor(ctx, p, state, func(client *qmpClient) error {
 		if state.Stalled {
 			return sealFrozen(ctx, p, state, client)
 		}
-		d := served{p, state.Attachment}
+		d := e.served(p, state.Attachment)
 		if err := d.sync(ctx); err != nil {
 			return err
 		}
