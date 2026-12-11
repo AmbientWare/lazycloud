@@ -17,7 +17,8 @@ import (
 const (
 	// MeteringPeriod is the UTC grid entries end on, so a running
 	// container's or a stored source's usage reaches the ledger at most this
-	// late. The balance does not wait for compute: each pass writes live
+	// late, and a volume's one period later when storage has not measured
+	// it since. The balance does not wait for compute: each pass writes live
 	// containers' open intervals as accrued cost.
 	MeteringPeriod   = 15 * time.Minute
 	maxStopCommitLag = 5 * time.Minute
@@ -71,6 +72,10 @@ type source struct {
 	price      pricer
 	// shape is what a container prices; storage sources leave it zero.
 	shape Shape
+	// expired is when credit the owner has not spent expired inside the time
+	// the pass bills. Entries end there, so none holds usage from both sides
+	// of an expiry.
+	expired []time.Time
 }
 
 // pricer prices holding a source for d under card.
@@ -118,16 +123,17 @@ type meteredContainer struct {
 	// attempts that ended after it.
 	heldFrom, preemptedFrom *time.Time
 	kept                    []span
+	expired                 []time.Time
 }
 
 type span struct{ start, end time.Time }
 
 // Meter advances every metered source's cursor: stopped containers get
 // their last entries, live ones the entries up to their host's last report
-// on the metering grid, and stored volumes, artifacts, disks and seats the
-// quarter-hours that closed. What containers have used and no entry holds
-// yet is written as accrued cost per account. Batches commit separately, so
-// a failure keeps the batches before it.
+// on the metering grid, and stored sources and seats what planStored bills.
+// What containers have used and no entry holds yet is written as accrued
+// cost per account. Batches commit separately, so a failure keeps the
+// batches before it.
 func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	conn, err := b.session.Acquire(ctx)
 	if err != nil {
@@ -189,8 +195,17 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 		}
 		return nil
 	}
+	bills := billedTime{until: now}
+	for _, c := range containers {
+		bills.add(c.owner, c.readyAt, c.billedThrough)
+	}
+	expired, err := b.lotExpiries(ctx, bills)
+	if err != nil {
+		return result, err
+	}
 	plans := make([]sourcePlan, 0, len(containers))
 	for _, c := range containers {
+		c.expired = expired[c.owner]
 		p, err := b.planContainer(c, now, measured)
 		if err != nil {
 			result.Failed++
@@ -226,7 +241,16 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	if err != nil {
 		return result, err
 	}
-	for _, s := range slices.Concat(storage, seats) {
+	stored := slices.Concat(storage, seats)
+	bills = billedTime{until: now}
+	for _, s := range stored {
+		bills.add(s.src.owner, s.from, s.cursor)
+	}
+	if expired, err = b.lotExpiries(ctx, bills); err != nil {
+		return result, err
+	}
+	for _, s := range stored {
+		s.src.expired = expired[s.src.owner]
 		p, err := b.planStored(s, now)
 		if err != nil {
 			result.Failed++
@@ -305,15 +329,47 @@ const (
 	StoredDatabaseBackup StoredSource = kindDatabaseBackup
 )
 
-// Billed reports whether metering owes no further entry for a deleted
-// source, so removing its row loses no charge. Metering reads a source's end
-// from that row.
+// Billed reports whether metering has written a deleted source's last
+// entry, so removing its row loses no charge. Metering reads a source's
+// start and end from that row, and a source no pass has seen yet is not
+// billed.
 func Billed(ctx context.Context, db DBTX, kind StoredSource, id uuid.UUID) (bool, error) {
-	owes, err := New(db).SourceOwesEntries(ctx, SourceOwesEntriesParams{SourceKind: string(kind), SourceID: id})
+	billed, err := New(db).SourceBilled(ctx, SourceBilledParams{SourceKind: string(kind), SourceID: id})
 	if err != nil {
 		return false, fmt.Errorf("read %s cursor: %w", kind, err)
 	}
-	return !owes, nil
+	return billed, nil
+}
+
+// billedTime is whose usage a pass bills and over what time.
+type billedTime struct {
+	owners       []uuid.UUID
+	since, until time.Time
+}
+
+// add counts a source of owner billed from start, or from where its cursor
+// stands.
+func (b *billedTime) add(owner uuid.UUID, start time.Time, cursor *time.Time) {
+	from := pick.Later(start, pick.Value(cursor))
+	if len(b.owners) == 0 || from.Before(b.since) {
+		b.since = from
+	}
+	b.owners = append(b.owners, owner)
+}
+
+func (b *Billing) lotExpiries(ctx context.Context, bills billedTime) (map[uuid.UUID][]time.Time, error) {
+	if len(bills.owners) == 0 {
+		return nil, nil
+	}
+	rows, err := b.queries.LotExpiries(ctx, LotExpiriesParams{Owners: bills.owners, Since: bills.since, Until: bills.until})
+	if err != nil {
+		return nil, fmt.Errorf("read credit expiries: %w", err)
+	}
+	out := map[uuid.UUID][]time.Time{}
+	for _, r := range rows {
+		out[r.UserID] = append(out[r.UserID], r.ExpiresAt)
+	}
+	return out, nil
 }
 
 func stoppedLookBack(clock MeteringClockRow) time.Time {
@@ -359,7 +415,7 @@ func (b *Billing) planContainer(c meteredContainer, now, measured time.Time) (so
 		shape.MemoryBytes, category = min(shape.MemoryBytes, buildBilledMemoryBytes), categoryImageBuild
 	}
 	src := source{
-		kind: kindContainer, id: c.id, owner: c.owner, workspace: &c.workspace, app: c.app, workload: c.workload, shape: shape,
+		kind: kindContainer, id: c.id, owner: c.owner, workspace: &c.workspace, app: c.app, workload: c.workload, shape: shape, expired: c.expired,
 		category: category, imageBuild: c.imageBuild, price: func(card RateCard, d time.Duration) (Charge, error) { return card.price(shape, d) },
 	}
 	start := c.readyAt
@@ -477,16 +533,20 @@ type storedSource struct {
 	// sizedAt is when the size src prices was measured, for a size that is
 	// not recorded as it changes; nil is the pass's own instant.
 	sizedAt *time.Time
-	// held is the amount a source bills in steps, and was prices the source
-	// at the amount its cursor recorded when that is another.
-	held *int64
-	was  pricer
+	// held is the amount a source bills in steps. record says its cursor
+	// does not hold that amount, and was prices the source at the amount
+	// the cursor does hold.
+	held   *int64
+	record bool
+	was    pricer
 }
 
-// stepped makes s a source that holds held now, priced by price.
+// stepped makes s a source that holds held now, priced by price. A cursor
+// that does not say what it held is taken to have held the same.
 func (s storedSource) stepped(held int64, atCursor *int64, price func(held int64) pricer) storedSource {
 	s.src.price, s.held = price(held), &held
-	if atCursor != nil && *atCursor != held {
+	s.record = atCursor == nil || *atCursor != held
+	if atCursor != nil && s.record {
 		s.was = price(*atCursor)
 	}
 	return s
@@ -595,8 +655,9 @@ func diskPrice(holds Charge, waived bool) pricer {
 	}
 }
 
-// seatSources reads the seats of every account that holds some now or held
-// some at its cursor. Seats start at the pass that first sees them.
+// seatSources reads the seats of every account that holds some now, or
+// whose cursor says it held some or does not say. Seats start at the pass
+// that first sees them.
 func (b *Billing) seatSources(ctx context.Context, now time.Time) ([]storedSource, error) {
 	least := slices.MinFunc(Plans(), func(a, b Plan) int { return a.Entitlements.MaxMembers - b.Entitlements.MaxMembers })
 	rows, err := b.queries.MeteredSeats(ctx, arith.ClampInt32(least.Entitlements.MaxMembers))
@@ -619,9 +680,9 @@ func (b *Billing) seatSources(ctx context.Context, now time.Time) ([]storedSourc
 		}
 		from := now
 		switch {
-		case r.BilledThrough != nil && r.Held != nil && *r.Held > 0:
+		case r.BilledThrough != nil && pick.Or(r.Held, seats) > 0:
 			from = *r.BilledThrough
-		case seats == 0:
+		case seats == 0 && (r.BilledThrough == nil || r.Held != nil):
 			continue
 		}
 		out = append(out, storedSource{
@@ -639,24 +700,25 @@ func seatPrice(seats int64) pricer {
 }
 
 // planStored bills s from its start, or where its cursor stands, to the
-// last quarter-hour that closed with its size known, or to its end. When
-// what it holds changed since its cursor, the time up to this pass bills at
-// what it held before. A source's first pass writes its cursor, which is
-// what Billed reads.
+// last quarter-hour that closed, or to its end. A quarter-hour whose size
+// was measured before it closed waits one more for a later measurement and
+// then bills at the size last measured, so a source storage cannot measure
+// is still billed. When what s holds changed since its cursor, the time up
+// to this pass bills at what it held before. A pass writes the cursor of a
+// source that has none or whose cursor does not hold what it holds now.
 func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) {
 	start := s.from
 	if s.cursor != nil && s.cursor.After(start) {
 		start = *s.cursor
 	}
-	sized := now
+	end, stepped, complete := now.Truncate(MeteringPeriod), now, false
 	if s.sizedAt != nil {
-		sized = *s.sizedAt
+		end = pick.Later(s.sizedAt.Truncate(MeteringPeriod), end.Add(-MeteringPeriod))
 	}
-	end, stepped, complete := sized.Truncate(MeteringPeriod), now, false
 	if s.billingEnds != nil {
 		end, stepped, complete = *s.billingEnds, *s.billingEnds, true
 	}
-	plan := sourcePlan{src: s.src, complete: complete, held: s.held, advance: s.cursor == nil || complete || s.was != nil}
+	plan := sourcePlan{src: s.src, complete: complete, held: s.held, advance: s.cursor == nil || complete || s.record}
 	bill := func(price pricer, to time.Time) error {
 		if price == nil || !to.After(start) {
 			return nil
@@ -681,10 +743,11 @@ func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) 
 }
 
 // entries prices [start, end) of src in pieces that end on the metering
-// grid and on published rate changes.
+// grid, on published rate changes and where the owner's credit expired.
 func (b *Billing) entries(src source, start, end time.Time) ([]entry, error) {
 	var out []entry
-	cuts := b.rates.changesBetween(start, end)
+	cuts := slices.Concat(b.rates.changesBetween(start, end), src.expired)
+	slices.SortFunc(cuts, time.Time.Compare)
 	for from := start; from.Before(end); {
 		to := pick.Earlier(from.Truncate(MeteringPeriod).Add(MeteringPeriod), end)
 		for len(cuts) > 0 && !cuts[0].After(from) {

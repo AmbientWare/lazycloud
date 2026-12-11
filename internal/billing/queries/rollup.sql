@@ -22,13 +22,6 @@ from billing_hours
 where user_id = @user_id and credited_nanos + waived_nanos < cost_nanos
 order by hour;
 
--- name: CostBefore :one
--- What the account's usage in the hour cost before an instant inside it,
--- counting each entry by when it started.
-select coalesce(sum(cost_nanos), 0)::bigint
-from ledger_entries
-where user_id = @user_id and started_at >= @hour::timestamptz and started_at < @before::timestamptz;
-
 -- name: OpenLots :many
 -- Lots with credit left, or overdrawn by a reversal, in the order they are
 -- spent: earliest expiry first, then oldest.

@@ -17,7 +17,7 @@ where block_volume_id = @block_volume_id and kind <> 'final' and state = 'failed
 
 -- name: ListBlockVolumeSnapshots :many
 select s.id, s.block_volume_id, s.database_id, s.database_name, s.engine, s.major_version, s.kind, s.state, s.taken_at,
-       s.expires_at, s.bytes, coalesce(s.data_bytes, s.bytes) as billed_bytes
+       s.expires_at, s.bytes, coalesce(s.data_bytes, s.bytes) as data_bytes
 from block_volume_snapshots s
 where s.workspace_id = @workspace_id and s.state <> 'deleting'
   and (sqlc.narg(before)::uuid is null or s.id < sqlc.narg(before)::uuid)

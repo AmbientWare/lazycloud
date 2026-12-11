@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
+import { formatBytes } from "@/lib/format";
 import { openStreamResponse, stubFetch } from "@/test/fetch";
 import { queryClientWrapper } from "@/test/query-client";
 import { stubResizeObserver } from "@/test/resize-observer";
@@ -126,6 +127,7 @@ function serve(
   answer: () => Response = () => Response.json({}),
   shown: Schemas["Database"] = database(),
   credentials: Schemas["DatabaseCredential"][] = [],
+  backups: Schemas["DatabaseBackup"][] = [],
 ) {
   const reads: string[] = [];
   const writes: { method: string; url: URL; body: unknown }[] = [];
@@ -158,7 +160,7 @@ function serve(
     if (url.pathname.endsWith("/value")) {
       return Response.json({ value: `postgres://${url.pathname.split("/").at(-2)}` });
     }
-    return Response.json({ databases: [], backups: [], volumes: [], secrets: [] });
+    return Response.json({ databases: [], backups, volumes: [], secrets: [] });
   });
   return { reads, writes };
 }
@@ -304,6 +306,36 @@ it("a database page reads, follows and changes the database by its id", async ()
     `POST ${databasePath}/stop`,
     `POST ${databasePath}/backups`,
   ]);
+});
+
+it("a backup shows the size of what it holds, not of the disk it restores to", async () => {
+  const disk = 15 * gib;
+  const held = 9.8 * gib;
+  serve(
+    options(),
+    undefined,
+    database(),
+    [],
+    [
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        database_id: databaseId,
+        database_name: "orders",
+        engine: "postgres",
+        major_version: 17,
+        kind: "manual",
+        state: "ready",
+        taken_at: "2026-05-01T00:00:00Z",
+        bytes: disk,
+        data_bytes: held,
+      },
+    ],
+  );
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
+  fireEvent.mouseDown(await screen.findByRole("tab", { name: "Backups" }));
+
+  const size = await screen.findByText(formatBytes(held));
+  expect(size.closest("tr")).not.toHaveTextContent(formatBytes(disk));
 });
 
 it("a database page shows each node", async () => {

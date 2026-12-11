@@ -103,8 +103,7 @@ from generate_series(0, 179) g`, c, base)
 
 // A stopped container's cost is accrued while its entries wait for the
 // watermark and no longer once they are written, so the balance counts it
-// once. A pass also clears accrued cost that no container explains, which
-// lets credit end the account's retention period and readmit its work.
+// once.
 func TestAccruedCostEndsWhenItsEntriesAreWritten(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -115,27 +114,9 @@ func TestAccruedCostEndsWhenItsEntriesAreWritten(t *testing.T) {
 	stopped := base.Add(15 * time.Minute)
 	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: base, stopped: &stopped, cpuMillis: 500, memoryBytes: 1 << 30})
 	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", base.Add(10*time.Minute))
-	stale := f.user()
-	staleWS := f.workspace(stale)
-	f.account(stale)
-	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 729019, accrued_nanos = 3228666 where user_id = $1", stale)
-	dbtest.Exec(t, f.pool, "insert into unfunded_periods (user_id) values ($1)", stale)
-
 	f.meter()
 	if b := f.balance(owner); b.accrued == 0 || b.live != 0 {
 		t.Fatalf("a stopped container that waits for the watermark: accrued %d over %d live", b.accrued, b.live)
-	}
-	if b := f.balance(stale); b.accrued != 0 {
-		t.Fatalf("an account no container was metered for keeps %d accrued", b.accrued)
-	}
-	if _, err := f.billing.SweepRetention(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if n := dbtest.One[int](t, f.pool, "select count(*)::int from unfunded_periods where user_id = $1", stale); n != 0 {
-		t.Fatal("a positive balance did not end the retention period")
-	}
-	if _, err := f.admit(Request{Workspace: staleWS, Cold: true}); err != nil {
-		t.Fatalf("work for an account with credit: %v", err)
 	}
 
 	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", base.Add(16*time.Minute))
@@ -151,5 +132,31 @@ func TestAccruedCostEndsWhenItsEntriesAreWritten(t *testing.T) {
 	}
 	if b := f.balance(owner); cost == 0 || b.accrued != 0 || account.BalanceNanos != TrialNanos-cost {
 		t.Fatalf("once the ledger holds its %d: accrued %d, balance shown %d, want %d", cost, b.accrued, account.BalanceNanos, TrialNanos-cost)
+	}
+}
+
+// A pass clears accrued cost that no container explains, so an account
+// with credit left leaves its retention period and its work is admitted.
+func TestAPassClearsAccruedCostNoContainerExplains(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.user()
+	ws := f.workspace(owner)
+	f.account(owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set accrued_nanos = balance_nanos + 1 where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "insert into unfunded_periods (user_id) values ($1)", owner)
+
+	f.meter()
+	if b := f.balance(owner); b.accrued != 0 {
+		t.Fatalf("an account no container was metered for keeps %d accrued", b.accrued)
+	}
+	if _, err := f.billing.SweepRetention(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbtest.One[int](t, f.pool, "select count(*)::int from unfunded_periods where user_id = $1", owner); n != 0 {
+		t.Fatal("a positive balance did not end the retention period")
+	}
+	if _, err := f.admit(Request{Workspace: ws, Cold: true}); err != nil {
+		t.Fatalf("work for an account with credit: %v", err)
 	}
 }

@@ -521,7 +521,7 @@ def backup_list(
             item.database_name,
             item.state.value,
             timestamp(item.taken_at),
-            "" if item.billed_bytes is None else _binary_size(item.billed_bytes),
+            "" if item.data_bytes is None else _binary_size(item.data_bytes),
             str(item.id),
         ]
         for item in backups

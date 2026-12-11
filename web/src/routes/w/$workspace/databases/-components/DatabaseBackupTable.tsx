@@ -115,7 +115,7 @@ function BackupRow({
         <StatusChip status={backup.state} />
       </TableCell>
       <TableCell className="font-mono text-right text-muted-foreground">
-        {backup.bytes === undefined ? "None" : formatBytes(backup.bytes)}
+        {backup.data_bytes === undefined ? "None" : formatBytes(backup.data_bytes)}
       </TableCell>
       <TableCell className="text-muted-foreground">
         {backup.expires_at ? <LiveRelativeTime value={backup.expires_at} upcoming /> : "Never"}

@@ -535,7 +535,7 @@ func TestDatabasesAndBackupsAreListedInPages(t *testing.T) {
 	}
 }
 
-func TestABackupShowsTheSizeItIsBilledFor(t *testing.T) {
+func TestABackupShowsItsDiskSizeAndTheBytesItHolds(t *testing.T) {
 	t.Parallel()
 	e := newFleetEnv(t)
 	db := e.createDatabase(e.postgresRequest("orders"))
@@ -545,8 +545,8 @@ func TestABackupShowsTheSizeItIsBilledFor(t *testing.T) {
 	dbtest.Exec(t, e.pool, "update block_volume_snapshots set state = 'ready', bytes = $2, data_bytes = $3 where id = $1", backup.Id, disk, held)
 	var shown apitypes.DatabaseBackup
 	status := e.do("GET", "/v1/workspaces/acme/database-backups/"+backup.Id.String(), e.owner, nil, &shown)
-	if got, billed := pick.Value(shown.Bytes), pick.Value(shown.BilledBytes); status != 200 || got != disk || billed != held {
-		t.Fatalf("the backup: %d, a %d byte disk billed for %d, want a %d byte disk billed for the %d bytes it holds", status, got, billed, disk, held)
+	if got, data := pick.Value(shown.Bytes), pick.Value(shown.DataBytes); status != 200 || got != disk || data != held {
+		t.Fatalf("the backup: %d, a %d byte disk holding %d, want a %d byte disk and the %d bytes it holds", status, got, data, disk, held)
 	}
 }
 

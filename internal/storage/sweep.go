@@ -175,6 +175,9 @@ func (s *Storage) measureVolumes(ctx context.Context, logger *slog.Logger) (int,
 		size, err := s.storedBytes(ctx, row.Bucket, row.Region, row.ConnectionID, volumePrefix(row.ID))
 		if err != nil {
 			logger.WarnContext(ctx, "measuring a volume failed", "volume", row.ID.String(), "error", err)
+			if err := s.queries.NoteVolumeNotMeasured(ctx, row.ID); err != nil {
+				return n, fmt.Errorf("note unmeasured volume: %w", err)
+			}
 			continue
 		}
 		if err := s.queries.RecordVolumeSize(ctx, RecordVolumeSizeParams{ID: row.ID, SizeBytes: size}); err != nil {

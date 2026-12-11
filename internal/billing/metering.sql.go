@@ -290,8 +290,13 @@ with entry as (
     where billed_names.name <> excluded.name
 ), hour as (
     insert into billing_hours (user_id, hour, cost_nanos, seat_nanos)
-    select user_id, date_trunc('hour', started_at, 'UTC'), sum(cost_nanos)::bigint, sum(seat_nanos)::bigint
-    from entry
+    select e.user_id,
+           greatest(date_trunc('hour', e.started_at, 'UTC'),
+                    (select max(l.expires_at) from credit_lots l
+                     where l.user_id = e.user_id and l.expires_at <= e.started_at
+                       and l.spent_nanos <> l.amount_nanos - l.reversed_nanos)),
+           sum(e.cost_nanos)::bigint, sum(e.seat_nanos)::bigint
+    from entry e
     group by 1, 2
     on conflict (user_id, hour) do update
     set cost_nanos = billing_hours.cost_nanos + excluded.cost_nanos,
@@ -335,7 +340,9 @@ type InsertLedgerEntriesParams struct {
 }
 
 // Entries already written are skipped, so a repeated batch adds nothing to
-// the hourly totals. Accounts with new cost become due for a rollup.
+// the hourly totals. An hour's total is split where credit the account has
+// not spent expired inside it, so every total is of usage that credit either
+// may pay all of or none of. Accounts with new cost become due for a rollup.
 func (q *Queries) InsertLedgerEntries(ctx context.Context, arg InsertLedgerEntriesParams) error {
 	_, err := q.db.Exec(ctx, insertLedgerEntries,
 		arg.SourceKinds,
@@ -369,6 +376,47 @@ func (q *Queries) InsertLedgerEntries(ctx context.Context, arg InsertLedgerEntri
 		arg.ImageBuildIds,
 	)
 	return err
+}
+
+const lotExpiries = `-- name: LotExpiries :many
+select user_id, expires_at::timestamptz as expires_at
+from credit_lots
+where user_id = any($1::uuid[]) and expires_at > $2::timestamptz and expires_at < $3::timestamptz
+  and spent_nanos <> amount_nanos - reversed_nanos
+order by user_id, expires_at
+`
+
+type LotExpiriesParams struct {
+	Owners []uuid.UUID
+	Since  time.Time
+	Until  time.Time
+}
+
+type LotExpiriesRow struct {
+	UserID    uuid.UUID
+	ExpiresAt time.Time
+}
+
+// When credit the owners have not spent expired inside the time a pass
+// bills, in order for each owner.
+func (q *Queries) LotExpiries(ctx context.Context, arg LotExpiriesParams) ([]LotExpiriesRow, error) {
+	rows, err := q.db.Query(ctx, lotExpiries, arg.Owners, arg.Since, arg.Until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LotExpiriesRow
+	for rows.Next() {
+		var i LotExpiriesRow
+		if err := rows.Scan(&i.UserID, &i.ExpiresAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const measuredContainerUse = `-- name: MeasuredContainerUse :many
@@ -658,11 +706,12 @@ from (
     from (
         select k.id, k.workspace_id, k.database_id, k.taken_at, k.expires_at,
                coalesce(k.data_bytes, k.bytes, 0)::bigint as held_bytes,
-               (k.state = 'ready' and (k.expires_at is null or k.expires_at > now())) as kept
+               (k.state = 'ready' and (k.expires_at is null or k.expires_at > now())) as kept,
+               (k.state = 'ready' or coalesce(k.data_bytes, k.bytes) is not null) as stored
         from block_volume_snapshots k
     ) b
     left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = b.id
-    where b.kept or not u.complete
+    where b.kept or (b.stored and not coalesce(u.complete, false))
 ) s
 join workspaces w on w.id = s.workspace_id
 join workspace_members o on o.workspace_id = s.workspace_id and o.role = 'owner'
@@ -688,9 +737,10 @@ type MeteredDatabaseStorageRow struct {
 }
 
 // A backup is kept while it is ready and has not expired. One no longer
-// kept ended when it expired, which deleting it makes now, and stays here
-// until its last entry is written, counted with the kept backups taken
-// before it.
+// kept ended when it expired, which deleting it makes now. It is read until
+// its last entry is written, whether or not a pass saw it kept, counted
+// with the kept backups taken before it. One that never became ready stored
+// nothing.
 func (q *Queries) MeteredDatabaseStorage(ctx context.Context, includedDisks int64) ([]MeteredDatabaseStorageRow, error) {
 	rows, err := q.db.Query(ctx, meteredDatabaseStorage, includedDisks)
 	if err != nil {
@@ -793,6 +843,7 @@ left join workspace_members m on m.workspace_id = o.workspace_id
 left join usage_cursors u on u.source_kind = 'seats' and u.source_id = a.user_id
 group by a.user_id, u.billed_through, u.held
 having count(distinct m.user_id) > $1::int or u.held > 0
+    or (u.billed_through is not null and u.held is null)
 `
 
 type MeteredSeatsRow struct {
@@ -806,7 +857,7 @@ type MeteredSeatsRow struct {
 
 // Every account with more members than the smallest plan includes, counted
 // in distinct people across the workspaces it owns, or whose seat cursor
-// still holds seats, with that cursor.
+// holds seats or does not say what it holds, with that cursor.
 func (q *Queries) MeteredSeats(ctx context.Context, leastIncluded int32) ([]MeteredSeatsRow, error) {
 	rows, err := q.db.Query(ctx, meteredSeats, leastIncluded)
 	if err != nil {
@@ -1021,19 +1072,24 @@ func (q *Queries) SetStoppedSince(ctx context.Context, stoppedSince time.Time) e
 	return err
 }
 
-const sourceOwesEntries = `-- name: SourceOwesEntries :one
-select exists (
-    select 1 from usage_cursors where source_kind = $1 and source_id = $2 and not complete
-)::bool
+const sourceBilled = `-- name: SourceBilled :one
+select (exists (
+    select 1 from usage_cursors u where u.source_kind = $1 and u.source_id = $2 and u.complete
+) or ($1::text = 'database_backup' and not exists (
+    select 1 from block_volume_snapshots s where s.id = $2 and (s.state = 'ready' or coalesce(s.data_bytes, s.bytes) is not null)
+)))::bool
 `
 
-type SourceOwesEntriesParams struct {
+type SourceBilledParams struct {
 	SourceKind string
 	SourceID   uuid.UUID
 }
 
-func (q *Queries) SourceOwesEntries(ctx context.Context, arg SourceOwesEntriesParams) (bool, error) {
-	row := q.db.QueryRow(ctx, sourceOwesEntries, arg.SourceKind, arg.SourceID)
+// A deleted source is billed once its cursor is complete: a pass plans a
+// source it has never seen from its start to its end. A backup that never
+// became ready is not metered and has nothing to bill.
+func (q *Queries) SourceBilled(ctx context.Context, arg SourceBilledParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sourceBilled, arg.SourceKind, arg.SourceID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -1081,7 +1137,7 @@ select (exists (
     select 1 from block_volume_snapshots s
     left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = s.id
     where s.workspace_id = $1 and not coalesce(u.complete, false)
-      and ((s.state = 'ready' and (s.expires_at is null or s.expires_at > now())) or u.source_id is not null)
+      and (s.state = 'ready' or coalesce(s.data_bytes, s.bytes) is not null)
 ) or exists (
     select 1 from egress_quarters q where q.workspace_id = $1
 ))::bool

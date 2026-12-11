@@ -61,9 +61,10 @@ type BlockVolumeSnapshot struct {
 	TakenAt      time.Time
 	ExpiresAt    *time.Time
 	// Bytes is the size of the volume the snapshot restores to, and
-	// BilledBytes what the snapshot holds, which billing counts.
-	Bytes       *int64
-	BilledBytes *int64
+	// DataBytes what the snapshot holds, which counts toward the backup
+	// storage billing charges for.
+	Bytes     *int64
+	DataBytes *int64
 }
 
 type BlockVolumeSnapshotPage struct {
@@ -98,7 +99,7 @@ func snapshotOut(row ListBlockVolumeSnapshotsRow) BlockVolumeSnapshot {
 	return BlockVolumeSnapshot{
 		ID: row.ID, Volume: row.BlockVolumeID, Database: row.DatabaseID, DatabaseName: row.DatabaseName, Engine: row.Engine,
 		MajorVersion: row.MajorVersion, Kind: BlockVolumeSnapshotKind(row.Kind), State: BlockVolumeSnapshotState(row.State),
-		TakenAt: row.TakenAt, ExpiresAt: row.ExpiresAt, Bytes: row.Bytes, BilledBytes: row.BilledBytes,
+		TakenAt: row.TakenAt, ExpiresAt: row.ExpiresAt, Bytes: row.Bytes, DataBytes: row.DataBytes,
 	}
 }
 

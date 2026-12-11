@@ -92,9 +92,8 @@ func attachedRate(c RateCard) int64 { return c.Disk.AttachedGiBMonth }
 
 func volumeRate(c RateCard) int64 { return c.Platform.VolumeGiBMonth }
 
-// A database volume bills from the instant it was created, not from the
-// quarter-hour a pass first saw it in, to the instant its deletion was asked
-// for.
+// A database volume bills from the instant it was created to the instant
+// its deletion was asked for.
 func TestADatabaseVolumeBillsItsProvisionedSizeWhileNoContainerHoldsIt(t *testing.T) {
 	t.Parallel()
 	const gib = 40
@@ -142,8 +141,7 @@ update block_volumes set connection_id = (select id from conn) where id = $3`, o
 }
 
 // A database volume that grew bills its old size up to the pass that sees
-// the new one and the new size from there, not the new size for the whole
-// quarter-hour it grew in.
+// the new one and the new size from there.
 func TestAGrownDatabaseVolumeBillsItsNewSizeFromWhenItGrew(t *testing.T) {
 	t.Parallel()
 	const was, grown = int64(10 << 30), int64(12 << 30)
@@ -187,6 +185,8 @@ func TestADatabasesBackupsBillPastTheStorageItsDiskIncludes(t *testing.T) {
 		state string
 		bytes int64
 		bills bool
+		// ends is how long after it was taken a backup no longer kept ended.
+		ends time.Duration
 	}
 	var backups []backup
 	for range databaseBackupDisksIncluded {
@@ -195,23 +195,27 @@ func TestADatabasesBackupsBillPastTheStorageItsDiskIncludes(t *testing.T) {
 	backups = append(backups,
 		backup{name: "one past what its disk includes", of: d, state: "ready", bytes: held, bills: true},
 		backup{name: "one of a deleted database, which has no disk", of: gone, state: "ready", bytes: held, bills: true},
-		backup{name: "one being deleted", of: d, state: "deleting"},
+		backup{name: "one that failed", of: d, state: "failed"},
+		backup{name: "one deleted before a pass saw it", of: d, state: "deleting", bytes: held, bills: true, ends: 20 * time.Minute},
 	)
 	for n, c := range backups {
 		at := taken.Add(time.Duration(n) * time.Minute)
 		id := dbtest.One[uuid.UUID](t, f.pool, `
-insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
-values ($1, 'us-east-1', $2, $3, $4, 'postgres', 17, 'scheduled', $5, $6, $7) returning id`,
-			ws, c.of.volume, c.of.id, c.of.name, c.state, at, held)
+insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes, expires_at)
+values ($1, 'us-east-1', $2, $3, $4, 'postgres', 17, 'scheduled', $5, $6, case when $5 <> 'failed' then $7::bigint end,
+        case when $8::float8 > 0 then $6::timestamptz + make_interval(secs => $8) end) returning id`,
+			ws, c.of.volume, c.of.id, c.of.name, c.state, at, held, c.ends.Seconds())
 		f.meter()
 		f.meter()
 		got := f.billed(kindDatabaseBackup, id, c.bytes, volumeRate)
 		switch {
-		case !c.bills && got.entries != 0:
+		case !c.bills && (got.entries != 0 || !f.closed(kindDatabaseBackup, id)):
 			t.Fatalf("%s: billed %+v", c.name, got)
 		case !c.bills:
-		case !got.from.Equal(at) || got.to.Sub(got.from) < owed || got.cost != got.want || (c.bytes > 0) != (got.cost > 0):
+		case !got.from.Equal(at) || got.cost != got.want || (c.bytes > 0) != (got.cost > 0):
 			t.Fatalf("%s: billed %+v for %d bytes taken at %s", c.name, got, c.bytes, at)
+		case c.ends == 0 && got.to.Sub(got.from) < owed, c.ends > 0 && (!got.to.Equal(at.Add(c.ends)) || !f.closed(kindDatabaseBackup, id)):
+			t.Fatalf("%s: billed through %s from %s", c.name, got.to, at)
 		}
 	}
 }

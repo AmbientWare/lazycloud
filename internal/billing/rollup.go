@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -91,35 +90,27 @@ type lot struct {
 	effective time.Time
 	expires   *time.Time
 	spent     int64
-	// lastHourCost is what the hour the lot expired in cost before it
-	// expired, read only for a lot that has expired.
-	lastHourCost int64
 }
 
-// payable is how much of h the lot may still cover when it is spent at
-// now: it exists by now and had not expired when the usage happened. A lot
-// that expired inside the hour covers the hour's cost up to its expiry,
-// which earlier credit covers first. Credit granted after an hour still
-// pays it, which is how new credit covers a negative balance first.
-func (l *lot) payable(h *hour, now time.Time) int64 {
-	switch {
-	case l.remaining <= 0 || l.effective.After(now):
-		return 0
-	case l.live(now) || !l.expires.Before(h.at.Add(time.Hour)):
-		return l.remaining
-	case l.expires.After(h.at):
-		return min(l.remaining, max(0, l.lastHourCost-(h.cost-h.uncovered)))
-	}
-	return 0
+// usable reports whether the lot may cover the usage totalled from at,
+// given it is spent at now: it exists by now and had not expired when the
+// usage happened. A total holds no usage from after an expiry that follows
+// its start, so a lot pays up to the instant it expires and nothing after,
+// however late it is spent. Credit granted after the usage still pays it,
+// which is how new credit covers a negative balance first.
+func (l *lot) usable(at, now time.Time) bool {
+	return l.remaining > 0 && !l.effective.After(now) && (l.expires == nil || l.expires.After(at))
 }
 
 func (l *lot) live(now time.Time) bool {
 	return !l.effective.After(now) && (l.expires == nil || l.expires.After(now))
 }
 
+// hour is one total of an account's cost: a UTC hour's, or a part of one
+// from where unspent credit expired inside it.
 type hour struct {
-	at              time.Time
-	cost, uncovered int64
+	at        time.Time
+	uncovered int64
 	// unpaidSeats is the seat cost within uncovered.
 	unpaidSeats                                           int64
 	coveredCredit, coveredSub, coveredWaived, coveredSeat int64
@@ -133,10 +124,10 @@ func (h *hour) spend(lots []*lot, nanos int64, now time.Time, pays func(*lot) bo
 		if covered == nanos {
 			break
 		}
-		if !pays(l) {
+		if !l.usable(h.at, now) || !pays(l) {
 			continue
 		}
-		take := min(nanos-covered, l.payable(h, now))
+		take := min(nanos-covered, l.remaining)
 		l.remaining, l.spent = l.remaining-take, l.spent+take
 		covered += take
 		if l.kind == kindSubscription {
@@ -165,25 +156,14 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 	if err != nil {
 		return fmt.Errorf("read lots: %w", err)
 	}
+	lots := make([]*lot, len(lotRows))
+	for n, r := range lotRows {
+		lots[n] = &lot{id: r.ID, kind: r.Kind, remaining: r.RemainingNanos, effective: r.EffectiveAt, expires: r.ExpiresAt}
+	}
 	hours := make([]*hour, len(hourRows))
 	for n, r := range hourRows {
 		uncovered := r.CostNanos - r.CreditedNanos - r.WaivedNanos
-		hours[n] = &hour{at: r.Hour, cost: r.CostNanos, uncovered: uncovered, unpaidSeats: min(uncovered, r.SeatNanos-r.SeatPaidNanos)}
-	}
-	lots := make([]*lot, len(lotRows))
-	for n, r := range lotRows {
-		l := &lot{id: r.ID, kind: r.Kind, remaining: r.RemainingNanos, effective: r.EffectiveAt, expires: r.ExpiresAt}
-		lots[n] = l
-		if l.remaining <= 0 || l.expires == nil || l.expires.After(now) {
-			continue
-		}
-		last := l.expires.Truncate(time.Hour)
-		if !slices.ContainsFunc(hours, func(h *hour) bool { return h.at.Equal(last) }) {
-			continue
-		}
-		if l.lastHourCost, err = q.CostBefore(ctx, CostBeforeParams{UserID: user, Hour: last, Before: *l.expires}); err != nil {
-			return fmt.Errorf("read cost before lot %s expired: %w", l.id, err)
-		}
+		hours[n] = &hour{at: r.Hour, uncovered: uncovered, unpaidSeats: min(uncovered, r.SeatNanos-r.SeatPaidNanos)}
 	}
 
 	for _, debtor := range lots {
@@ -200,7 +180,7 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 		}
 	}
 	for _, h := range hours {
-		if complimentarySince != nil && !h.at.Add(time.Hour).Before(*complimentarySince) {
+		if complimentarySince != nil && !h.at.Truncate(time.Hour).Add(time.Hour).Before(*complimentarySince) {
 			h.coveredWaived, h.coveredSeat, h.uncovered = h.uncovered, h.unpaidSeats, 0
 			continue
 		}

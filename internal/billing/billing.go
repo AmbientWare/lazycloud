@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -64,13 +65,18 @@ type Billing struct {
 	stripe  *stripeProvider
 	cfg     Config
 	logger  *slog.Logger
+	// costReadTimeout bounds one cost read.
+	costReadTimeout time.Duration
 }
 
 // NewBilling returns the billing owner. Without a Stripe secret key the
 // account, credit, metering and admission work and every payment operation
 // answers ErrPaymentsUnavailable.
 func NewBilling(pool *pgxpool.Pool, cfg Config, logger *slog.Logger) *Billing {
-	b := &Billing{pool: pool, session: cfg.SessionPool, queries: New(pool), rates: newRates(), cfg: cfg, logger: logger}
+	b := &Billing{
+		pool: pool, session: cfg.SessionPool, queries: New(pool), rates: newRates(), cfg: cfg, logger: logger,
+		costReadTimeout: costReadTimeout,
+	}
 	if cfg.Stripe.SecretKey != "" {
 		b.stripe = newStripeProvider(cfg.Stripe)
 	}

@@ -448,6 +448,15 @@ func (q *Queries) MarkVolumeDeleting(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const noteVolumeNotMeasured = `-- name: NoteVolumeNotMeasured :exec
+update volumes set size_checked_at = now() where id = $1
+`
+
+func (q *Queries) NoteVolumeNotMeasured(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, noteVolumeNotMeasured, id)
+	return err
+}
+
 const readWorkspacePeerKey = `-- name: ReadWorkspacePeerKey :one
 select volume_peer_key from workspaces where id = $1
 `
@@ -460,7 +469,7 @@ func (q *Queries) ReadWorkspacePeerKey(ctx context.Context, workspaceID uuid.UUI
 }
 
 const recordVolumeSize = `-- name: RecordVolumeSize :exec
-update volumes set size_bytes = $1, size_measured_at = now() where id = $2
+update volumes set size_bytes = $1, size_measured_at = now(), size_checked_at = now() where id = $2
 `
 
 type RecordVolumeSizeParams struct {
@@ -631,8 +640,8 @@ from volumes v
 join workspaces w on w.id = v.workspace_id
 join workspace_buckets b on b.workspace_id = v.workspace_id
 where v.state = 'active'
-  and (v.size_measured_at is null or v.size_measured_at < now() - make_interval(secs => $1::float8))
-order by v.size_measured_at nulls first
+  and (v.size_checked_at is null or v.size_checked_at < now() - make_interval(secs => $1::float8))
+order by v.size_checked_at nulls first
 limit $2
 `
 
