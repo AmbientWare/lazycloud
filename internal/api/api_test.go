@@ -328,6 +328,23 @@ func TestAuthenticationAuthorizationAndValidation(t *testing.T) {
 	}
 }
 
+func TestARequestMayNameEveryContainerAPlanAllows(t *testing.T) {
+	t.Parallel()
+	schemas := document.Components.Schemas
+	bounds := map[string]*float64{
+		"Autoscaler.min_containers": schemas["Autoscaler"].Value.Properties["min_containers"].Value.Max,
+		"Autoscaler.max_containers": schemas["Autoscaler"].Value.Properties["max_containers"].Value.Max,
+		"ScaleRequest.containers":   schemas["ScaleRequest"].Value.Properties["containers"].Value.Max,
+	}
+	for _, plan := range billing.Plans() {
+		for field, bound := range bounds {
+			if allowed := plan.Entitlements.MaxCPUContainers; bound != nil && float64(allowed) > *bound {
+				t.Errorf("%s stops at %v, under the %d containers the %s plan allows", field, *bound, allowed, plan.Name)
+			}
+		}
+	}
+}
+
 func TestWorkspaceOperationsAuthorizeEveryCaller(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -5178,12 +5178,12 @@ components:
         min_containers:
           type: integer
           minimum: 0
-          maximum: 1000
+          maximum: 10000
           default: 0
         max_containers:
           type: integer
           minimum: 1
-          maximum: 1000
+          maximum: 10000
           default: 1
         tasks_per_container:
           type: integer
@@ -9350,7 +9350,7 @@ components:
         containers:
           type: integer
           minimum: 0
-          maximum: 1000
+          maximum: 10000
 
     DevboxState:
       type: string
