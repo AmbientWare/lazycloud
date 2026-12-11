@@ -298,6 +298,9 @@ func (p *podEndpoint) update(networks *hostproto.InternalNetworks) {
 	p.reaches++
 	p.ticketKey = networks.GetTicketKey()
 	p.mu.Unlock()
+	if p.filter != nil {
+		p.filter.nameStorage(networks.GetStorageHosts())
+	}
 	signal(p.wake)
 }
 

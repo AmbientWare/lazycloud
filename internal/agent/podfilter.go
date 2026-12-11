@@ -188,7 +188,9 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 	}
 	return &bridgeFilter{
 		table: table, pods: pods, held: map[podPair]struct{}{}, containers: containers, kept: map[netip.Addr]struct{}{}, unreached: unreached,
-		egress: egressCounters{set: egress, storage: storage, counting: map[string]egressCounter{}, excluded: map[netip.Addr]struct{}{}},
+		egress: egressCounters{
+			set: egress, storage: storage, counting: map[string]egressCounter{}, excluded: map[netip.Addr]struct{}{}, named: make(chan struct{}, 1),
+		},
 	}, nil
 }
 

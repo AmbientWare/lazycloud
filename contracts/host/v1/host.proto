@@ -344,8 +344,8 @@ message ContainerMetrics {
 }
 
 // EgressCounter is the running total of bytes a container sent to
-// addresses outside the fleet's private networks, as one counter counted
-// them. The host starts a new counter, with a later UUIDv7 id, whenever a
+// addresses outside the fleet's private networks and the platform's own
+// storage, as one counter counted them. The host starts a new counter, with a later UUIDv7 id, whenever a
 // count starts again from zero, such as after the agent restarts.
 message EgressCounter {
   string container_id = 1;
@@ -436,6 +436,10 @@ message InternalNetworks {
   // The Ed25519 public key that verifies the tickets of pod connections
   // other hosts' agents open to this one.
   bytes ticket_key = 2;
+  // The host names the platform's own object storage answers at, where
+  // containers send artifacts. The host leaves what a container sends there
+  // out of EgressCounter.
+  repeated string storage_hosts = 3;
 }
 
 // InternalNetwork is the pods of one workspace and the host's containers of

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ const (
 	egressCounterSetID   = 2
 	storageSetID         = 3
 	maxFinalEgressCounts = 4096
+	maxStorageHosts      = 16
 	maxStorageAddresses  = 1 << 16
 	storageResolveEvery  = 5 * time.Second
 	storageResolveLimit  = 2 * time.Second
@@ -53,10 +55,13 @@ type egressCounters struct {
 	storage *nftables.Set
 	// excluded is storage's elements. Only the storage watcher touches it.
 	excluded map[netip.Addr]struct{}
+	named    chan struct{}
 
 	mu       sync.Mutex
 	counting map[string]egressCounter
 	finals   []*hostproto.EgressCounter
+	// storageHosts is where the server says the platform's storage answers.
+	storageHosts []string
 }
 
 func privateDestinations(bridges []containerBridge) ([]netip.Prefix, error) {
@@ -150,18 +155,36 @@ func (f *bridgeFilter) excludeStorage(addresses []netip.Addr) error {
 	return nil
 }
 
-// watchStorage resolves the names the host's storage grants reach their
-// buckets at and leaves those addresses out of the egress count. A container
-// sending to them is writing to the platform, as a volume write does.
+// nameStorage replaces the host names the platform's storage answers at.
+func (f *bridgeFilter) nameStorage(hosts []string) {
+	hosts = slices.Compact(slices.Sorted(slices.Values(hosts)))
+	hosts = hosts[:min(len(hosts), maxStorageHosts)]
+	e := &f.egress
+	e.mu.Lock()
+	changed := !slices.Equal(e.storageHosts, hosts)
+	e.storageHosts = hosts
+	e.mu.Unlock()
+	if changed {
+		signal(e.named)
+	}
+}
+
+// watchStorage resolves the names the platform's storage answers at and
+// leaves those addresses out of the egress count. A container sending to them
+// is writing to the platform, as a volume write does.
 func (a *Agent) watchStorage(ctx context.Context) {
 	filter := a.pods.filter
 	if filter == nil {
 		return
 	}
+	e := &filter.egress
 	ticker := time.NewTicker(storageResolveEvery)
 	defer ticker.Stop()
 	for {
-		for _, host := range a.volumes.storageHosts() {
+		e.mu.Lock()
+		hosts := e.storageHosts
+		e.mu.Unlock()
+		for _, host := range hosts {
 			lookup, cancel := context.WithTimeout(ctx, storageResolveLimit)
 			addresses, err := net.DefaultResolver.LookupNetIP(lookup, "ip4", host)
 			cancel()
@@ -175,7 +198,7 @@ func (a *Agent) watchStorage(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-a.volumes.storageNamed:
+		case <-e.named:
 		case <-ticker.C:
 		}
 	}

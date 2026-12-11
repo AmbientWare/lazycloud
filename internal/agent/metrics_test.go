@@ -107,10 +107,13 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	testkit.Eventually(t, "the agent reports a counter for "+exitedID, func() bool { _, ok := counted(exitedID); return ok })
 	s.send(t, stopCommand(exitedID, 0))
 	s.phase(t, exitedID, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	// The host is granted the platform's storage at an address of the
-	// documentation range; what a container sends there is not egress.
-	s.send(t, testStore{endpoint: "http://" + storageAddress + ":9000", region: "us-east-1", bucket: "platform", accessKey: "k", secretKey: "s"}.grant(uuid.NewString()))
-	testkit.Eventually(t, "the egress count leaves out the granted storage", func() bool {
+	// The server names the platform's storage at an address of the
+	// documentation range, and the host holds no storage grant. What a
+	// container sends there is not egress.
+	s.send(t, &hostproto.ServerMessage{Body: &hostproto.ServerMessage_InternalNetworks{InternalNetworks: &hostproto.InternalNetworks{
+		StorageHosts: []string{storageAddress},
+	}}})
+	testkit.Eventually(t, "the egress count leaves out the platform's storage", func() bool {
 		return storageExcluded(t, netip.MustParseAddr(storageAddress))
 	})
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", egressSender}})
