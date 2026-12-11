@@ -9,8 +9,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,6 +51,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const (
@@ -395,6 +398,97 @@ func TestARequestMayNameEveryContainerAPlanAllows(t *testing.T) {
 				t.Errorf("%s stops at %v, under the %d containers the %s plan allows", field, *bound, allowed, plan.Name)
 			}
 		}
+	}
+}
+
+// dial opens a connection to the API for a request sent in parts. It is
+// closed when the test ends.
+func (e *env) dial(t *testing.T) *net.TCPConn {
+	t.Helper()
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(e.url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
+		t.Fatal(err)
+	}
+	return conn.(*net.TCPConn)
+}
+
+// A caller who may not make a request is refused before any of its body is
+// read, and a request anyone may make reads only a small body, so a caller
+// with no credential cannot make the API wait for or hold a large one.
+func TestARequestIsRefusedBeforeABodyItsCallerMayNotSend(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	upload := "PUT /v1/workspaces/acme/containers/" + uuid.NewString() + "/files/content?path=/data/model.bin HTTP/1.1\r\nContent-Type: application/octet-stream\r\n"
+	signIn := "POST /v1/device-codes HTTP/1.1\r\nContent-Type: application/json\r\n"
+	for _, c := range []struct {
+		name, head string
+		sent       int
+		want       int
+	}{
+		{"no credential", upload, 1 << 10, http.StatusUnauthorized},
+		{"no credential, waiting to be told to continue", upload + "Expect: 100-continue\r\n", 0, http.StatusUnauthorized},
+		{"an unknown token", upload + "Authorization: Bearer lc_unknown\r\n", 1 << 10, http.StatusUnauthorized},
+		{"another account's token", upload + "Authorization: Bearer " + e.outsider + "\r\n", 1 << 10, http.StatusForbidden},
+		{"a device sign-in, which anyone may start", signIn, 1<<20 + 64<<10, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			conn := e.dial(t)
+			if _, err := fmt.Fprintf(conn, "%sHost: api.test\r\nContent-Length: %d\r\n\r\n%s", c.head, 4<<20, strings.Repeat("x", c.sent)); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatalf("no answer before the rest of the body: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != c.want {
+				t.Fatalf("answered %d before the rest of the body; want %d", resp.StatusCode, c.want)
+			}
+		})
+	}
+}
+
+// A body its caller breaks is a bad request, not a lost sign-in.
+func TestABodyItsCallerBreaksIsABadRequest(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	upload := "PUT /v1/workspaces/acme/containers/" + uuid.NewString() + "/files/content?path=/data/model.bin HTTP/1.1\r\n" +
+		"Host: api.test\r\nAuthorization: Bearer " + e.owner + "\r\nContent-Type: application/octet-stream\r\n"
+	for _, c := range []struct {
+		name, request string
+		// closes is whether the caller then closes its sending side.
+		closes bool
+	}{
+		{"shorter than it said, then ended", upload + "Content-Length: 4096\r\n\r\n" + strings.Repeat("x", 1024), true},
+		{"broken chunk framing", upload + "Transfer-Encoding: chunked\r\n\r\nzz\r\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			conn := e.dial(t)
+			if _, err := io.WriteString(conn, c.request); err != nil {
+				t.Fatal(err)
+			}
+			if c.closes {
+				if err := conn.CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answer apitypes.Error
+			err = json.NewDecoder(resp.Body).Decode(&answer)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusBadRequest || answer.Code != apitypes.InvalidRequest {
+				t.Fatalf("answered %d %+v (%v); want 400 invalid_request", resp.StatusCode, answer, err)
+			}
+		})
 	}
 }
 

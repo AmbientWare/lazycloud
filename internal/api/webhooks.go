@@ -10,8 +10,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 )
 
-const maxWebhookBytes = 1 << 20
-
 // Resend holds no token: the Svix signature stands in for one. Resend
 // retries every delivery not acknowledged, including event types delivery
 // records ignore. A refused delivery is logged with its id, so a message
@@ -22,7 +20,7 @@ func (s *server) receiveResendWebhook(w http.ResponseWriter, r *http.Request) {
 		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, "email webhooks are not configured")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPublicRequestBytes))
 	if err != nil {
 		s.refuseResendDelivery(w, r, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the delivery is too large")
 		return

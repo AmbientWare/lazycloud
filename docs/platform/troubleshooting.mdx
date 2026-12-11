@@ -61,10 +61,10 @@ means no slot came free within `timeout_seconds`.
 
 ## the request body could not be read
 
-An endpoint or a pod's port answered `400`: the body broke its framing, ended
-before its declared length, or its connection failed mid-upload. A request
-sent with `Expect: 100-continue` that the app answers before it reads the
-body gets that answer, and the upload ends there.
+An endpoint, a pod's port or an API call answered `400`: the body broke its
+framing, ended before its declared length, or its connection failed
+mid-upload. A request sent with `Expect: 100-continue` that the app answers
+before it reads the body gets that answer, and the upload ends there.
 
 ## the request ended before it was answered
 
