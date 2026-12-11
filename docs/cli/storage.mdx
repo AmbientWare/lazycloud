@@ -26,8 +26,8 @@ uv run lazycloud disk list
 uv run lazycloud disk delete NAME [-y]       # deletes everything on the disk; -y skips the prompt
 ```
 
-A deploy creates the [disks](/concepts/disks) its pods declare, so there is no
-`create`.
+A pod's first container creates the [disks](/concepts/disks) it declares, so
+there is no `create`.
 
 ## Files
 

@@ -15,7 +15,9 @@ uv run lazycloud workspace create research             # runs on LazyCloud
 uv run lazycloud workspace create research --cloud aws  # runs in your AWS account
 ```
 
-`workspace create` needs administrator access and selects the new workspace.
+`workspace create` selects the new workspace. Any account can create
+workspaces up to its [plan's limit](/platform/plans#when-you-reach-a-limit),
+and `workspace delete` removes one it owns.
 
 The exception is a machine you joined. A workload with `machine="gpu-1"` runs
 only there, and fails rather than running elsewhere when that machine is
@@ -125,9 +127,10 @@ def train() -> None:
 ```
 
 A deployment stays on its machine. If the machine leaves, the deployment waits
-until one joins under that name again and you redeploy. Runs and sandboxes fail
-at once while the machine is gone. `uv run lazycloud machine remove <id>`
-retires a machine and stops any agent still running on it.
+until one joins under that name again, then serves without a redeploy. Runs
+and sandboxes fail at once while the machine is gone.
+`uv run lazycloud machine remove <id>` retires a machine and stops any agent
+still running on it, even while deployments name the machine.
 
 ## Machine phases
 

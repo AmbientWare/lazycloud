@@ -80,8 +80,9 @@ disk while the database runs. `stop` keeps the disk and the backups, and
 `start` runs the database again.
 
 `delete` removes the database, its secrets, and its disk after a prompt that
-`-y` skips. It takes a final backup first. `--no-final-backup` skips that
-backup and removes the database's earlier backups too.
+`-y` skips. It takes a final backup first and keeps only that one: the
+database's earlier backups go once it is ready. `--no-final-backup` skips it
+and leaves no backup.
 
 ## lazycloud database credential
 

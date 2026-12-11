@@ -64,7 +64,8 @@ so an agent or a script can drive the loop.
 `.remote()`, `.spawn()`, `.map()`, and `lazycloud run` pick a target in order:
 
 1. A preview of this function started from this machine and workspace.
-2. From your machine, a fresh run of the working tree.
+2. From your machine, a run of the working tree. A tree that matches what is
+   deployed runs on that deployment and shares its containers.
 3. Inside a LazyCloud container, the deployed function.
 
 A container has no working tree, so a deployed endpoint reaches the function
