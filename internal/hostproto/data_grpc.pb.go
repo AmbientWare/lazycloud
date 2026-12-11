@@ -225,18 +225,26 @@ var HostData_ServiceDesc = grpc.ServiceDesc{
 
 const (
 	EdgeRelay_Forward_FullMethodName = "/lazycloud.host.v1.EdgeRelay/Forward"
+	EdgeRelay_Lease_FullMethodName   = "/lazycloud.host.v1.EdgeRelay/Lease"
 )
 
 // EdgeRelayClient is the client API for EdgeRelay service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// EdgeRelay lets an edge reach a host whose data connection another server
-// holds. Forward carries one request as HostData.Forward does, in the
-// edge's direction; the call names the host in its `lazycloud-host`
-// metadata and authenticates with the calling edge's id and token.
+// EdgeRelay is what one server's edge asks of another's; every call
+// authenticates with the calling edge's id and token.
 type EdgeRelayClient interface {
+	// Forward reaches a host whose data connection the called edge holds. It
+	// carries one request as HostData.Forward does, in the edge's direction,
+	// and names the host in its `lazycloud-host` metadata.
 	Forward(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ForwardDown, ForwardUp], error)
+	// Lease takes one request slot of a release's containers from the lead
+	// edge, which keeps every release's waiting line and counts what each
+	// container serves, so both hold across edges. The lead answers once a
+	// slot is free and counts it taken until the call ends. An edge that does
+	// not lead fails the call with FAILED_PRECONDITION.
+	Lease(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[LeaseUp, LeaseDown], error)
 }
 
 type edgeRelayClient struct {
@@ -260,16 +268,36 @@ func (c *edgeRelayClient) Forward(ctx context.Context, opts ...grpc.CallOption) 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type EdgeRelay_ForwardClient = grpc.BidiStreamingClient[ForwardDown, ForwardUp]
 
+func (c *edgeRelayClient) Lease(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[LeaseUp, LeaseDown], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &EdgeRelay_ServiceDesc.Streams[1], EdgeRelay_Lease_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[LeaseUp, LeaseDown]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type EdgeRelay_LeaseClient = grpc.BidiStreamingClient[LeaseUp, LeaseDown]
+
 // EdgeRelayServer is the server API for EdgeRelay service.
 // All implementations must embed UnimplementedEdgeRelayServer
 // for forward compatibility.
 //
-// EdgeRelay lets an edge reach a host whose data connection another server
-// holds. Forward carries one request as HostData.Forward does, in the
-// edge's direction; the call names the host in its `lazycloud-host`
-// metadata and authenticates with the calling edge's id and token.
+// EdgeRelay is what one server's edge asks of another's; every call
+// authenticates with the calling edge's id and token.
 type EdgeRelayServer interface {
+	// Forward reaches a host whose data connection the called edge holds. It
+	// carries one request as HostData.Forward does, in the edge's direction,
+	// and names the host in its `lazycloud-host` metadata.
 	Forward(grpc.BidiStreamingServer[ForwardDown, ForwardUp]) error
+	// Lease takes one request slot of a release's containers from the lead
+	// edge, which keeps every release's waiting line and counts what each
+	// container serves, so both hold across edges. The lead answers once a
+	// slot is free and counts it taken until the call ends. An edge that does
+	// not lead fails the call with FAILED_PRECONDITION.
+	Lease(grpc.BidiStreamingServer[LeaseUp, LeaseDown]) error
 	mustEmbedUnimplementedEdgeRelayServer()
 }
 
@@ -282,6 +310,9 @@ type UnimplementedEdgeRelayServer struct{}
 
 func (UnimplementedEdgeRelayServer) Forward(grpc.BidiStreamingServer[ForwardDown, ForwardUp]) error {
 	return status.Error(codes.Unimplemented, "method Forward not implemented")
+}
+func (UnimplementedEdgeRelayServer) Lease(grpc.BidiStreamingServer[LeaseUp, LeaseDown]) error {
+	return status.Error(codes.Unimplemented, "method Lease not implemented")
 }
 func (UnimplementedEdgeRelayServer) mustEmbedUnimplementedEdgeRelayServer() {}
 func (UnimplementedEdgeRelayServer) testEmbeddedByValue()                   {}
@@ -311,6 +342,13 @@ func _EdgeRelay_Forward_Handler(srv interface{}, stream grpc.ServerStream) error
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type EdgeRelay_ForwardServer = grpc.BidiStreamingServer[ForwardDown, ForwardUp]
 
+func _EdgeRelay_Lease_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(EdgeRelayServer).Lease(&grpc.GenericServerStream[LeaseUp, LeaseDown]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type EdgeRelay_LeaseServer = grpc.BidiStreamingServer[LeaseUp, LeaseDown]
+
 // EdgeRelay_ServiceDesc is the grpc.ServiceDesc for EdgeRelay service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -322,6 +360,12 @@ var EdgeRelay_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "Forward",
 			Handler:       _EdgeRelay_Forward_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "Lease",
+			Handler:       _EdgeRelay_Lease_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
 		},

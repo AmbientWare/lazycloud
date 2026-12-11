@@ -213,7 +213,7 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	}
 	flow := e.tcpFlows.open(egressKey{workspace: uuid.UUID(t.workspace), app: t.appID, workload: t.workload})
 	defer e.tcpFlows.close(flow)
-	pipe(&countedConn{Conn: conn, flow: flow}, conn, tunnel)
+	pipe(&countedConn{Conn: conn, sent: &flow.sent}, conn, tunnel)
 }
 
 type egressKey struct {
@@ -225,14 +225,15 @@ type tcpFlow struct {
 	sent atomic.Int64
 }
 
+// countedConn adds the bytes written to the client to sent.
 type countedConn struct {
 	net.Conn
-	flow *tcpFlow
+	sent *atomic.Int64
 }
 
 func (c *countedConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	c.flow.sent.Add(int64(n))
+	c.sent.Add(int64(n))
 	return n, err //nolint:wrapcheck // io.Copy passes the connection's own error on.
 }
 

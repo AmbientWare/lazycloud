@@ -145,15 +145,21 @@ func (e *Edge) podContainer(ctx context.Context, t podTarget, deadline time.Time
 }
 
 func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.Time) (execution.ReadyContainer, bool, error) {
-	if t.container != nil {
+	for t.container != nil {
+		wake := e.podWaits.subscribe(t.workload)
 		route, err := e.execution.Route(ctx, execution.ContainerID(*t.container))
 		if err != nil {
 			return execution.ReadyContainer{}, false, err
 		}
-		if route.State != execution.ContainerReady || route.Host == nil {
-			return execution.ReadyContainer{}, false, errBusy
+		switch {
+		case route.State == execution.ContainerReady && route.Host != nil:
+			return execution.ReadyContainer{Container: route.ID, Host: *route.Host}, false, nil
+		case route.State == execution.ContainerDraining || route.State == execution.ContainerStopped:
+			return execution.ReadyContainer{}, false, errPodStopped
 		}
-		return execution.ReadyContainer{Container: route.ID, Host: *route.Host}, false, nil
+		if err := awaitPod(ctx, wake, deadline); err != nil {
+			return execution.ReadyContainer{}, false, err
+		}
 	}
 	if !t.accepting {
 		return execution.ReadyContainer{}, false, errPodStopped
@@ -202,19 +208,27 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 			}
 			woken = true
 		}
-		timer := time.NewTimer(min(time.Until(deadline), time.Second))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return execution.ReadyContainer{}, woken, fmt.Errorf("wait for the pod: %w", ctx.Err())
-		case <-wake:
-		case <-timer.C:
-		}
-		timer.Stop()
-		if time.Now().After(deadline) {
-			return execution.ReadyContainer{}, woken, errPodNotReady
+		if err := awaitPod(ctx, wake, deadline); err != nil {
+			return execution.ReadyContainer{}, woken, err
 		}
 	}
+}
+
+// awaitPod waits for a change to the pod's containers, or a second when no
+// notification announces one, and fails once deadline has passed.
+func awaitPod(ctx context.Context, wake <-chan struct{}, deadline time.Time) error {
+	timer := time.NewTimer(min(time.Until(deadline), time.Second))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wait for the pod: %w", ctx.Err())
+	case <-wake:
+	case <-timer.C:
+	}
+	if time.Now().After(deadline) {
+		return errPodNotReady
+	}
+	return nil
 }
 
 // ConnectPod resolves, authorizes nothing, picks and holds a pod container

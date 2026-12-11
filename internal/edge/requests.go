@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -8,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,7 +58,7 @@ var ErrRequestNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message:
 type recordingWriter struct {
 	http.ResponseWriter
 	status int
-	bytes  int64
+	bytes  atomic.Int64
 }
 
 func (w *recordingWriter) WriteHeader(code int) {
@@ -70,8 +73,19 @@ func (w *recordingWriter) Write(p []byte) (int, error) {
 		w.status = http.StatusOK
 	}
 	n, err := w.ResponseWriter.Write(p)
-	w.bytes += int64(n)
+	w.bytes.Add(int64(n))
 	return n, err
+}
+
+// Hijack takes over the connection of an upgraded exchange. What the
+// workload then sends the client is the response's bytes.
+func (w *recordingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, fmt.Errorf("take over the connection: %w", err)
+	}
+	w.status = http.StatusSwitchingProtocols
+	return &countedConn{Conn: conn, sent: &w.bytes}, rw, nil
 }
 
 // Unwrap lets http.ResponseController reach the connection.
@@ -115,7 +129,7 @@ func (e *Edge) serveRecorded(w http.ResponseWriter, r *http.Request, t target, s
 		if rec.status == 0 {
 			rec.status = statusClientClosed
 		}
-		rec.responseBytes = rw.bytes
+		rec.responseBytes = rw.bytes.Load()
 		if body != nil {
 			rec.requestBytes = body.n
 		}
