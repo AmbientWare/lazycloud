@@ -6,15 +6,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const installScript = "../../internal/compute/install.sh"
@@ -39,6 +42,71 @@ func runInstall(t *testing.T, home string, args ...string) (string, error) {
 	cmd.Env = append(os.Environ(), "HOME="+home)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+func unitState(t *testing.T, unit string) map[string]string {
+	t.Helper()
+	out, err := exec.CommandContext(context.Background(), "systemctl", "show", unit, "-p", "ActiveState", "-p", "Result", "-p", "UnitFileState").Output()
+	if err != nil {
+		t.Fatalf("show %s: %v", unit, err)
+	}
+	state := map[string]string{}
+	for line := range strings.Lines(string(out)) {
+		if key, value, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			state[key] = value
+		}
+	}
+	return state
+}
+
+func TestARemovedMachinesAgentServiceEndsCleanAndDisabled(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("installing a unit needs root")
+	}
+	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {
+		t.Skip("systemd does not run here")
+	}
+	for name, c := range map[string]struct {
+		exit                 int
+		active, result, file string
+	}{
+		"removed": {exit: exitRemoved, active: "inactive", result: "success", file: "disabled"},
+		"refused": {exit: exitStopped, active: "failed", result: "exit-code", file: "enabled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/run", "lazycloud-agent-test-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			unit := filepath.Base(dir) + ".service"
+			installed := filepath.Join(systemdUnits, unit)
+			t.Cleanup(func() {
+				_ = systemctl(io.Discard, []string{"disable", unit})
+				_ = os.Remove(installed)
+				_ = systemctl(io.Discard, []string{"daemon-reload"})
+				_ = systemctl(io.Discard, []string{"reset-failed", unit})
+				_ = os.RemoveAll(dir)
+			})
+			wrapper := filepath.Join(dir, "agent.sh")
+			if err := os.WriteFile(wrapper, []byte("exit "+strconv.Itoa(c.exit)+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(installed, []byte(renderUnit(dir, dir, wrapper, []string{"join"})), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := systemctl(os.Stderr, []string{"daemon-reload"}, []string{"enable", unit}, []string{"start", unit}); err != nil {
+				t.Fatal(err)
+			}
+			var state map[string]string
+			testkit.Eventually(t, "the agent's unit settles", func() bool {
+				state = unitState(t, unit)
+				return state["ActiveState"] == "inactive" || state["ActiveState"] == "failed"
+			})
+			if state["ActiveState"] != c.active || state["Result"] != c.result || state["UnitFileState"] != c.file {
+				t.Fatalf("an agent that exited %d left its unit %v, want %s, %s and %s", c.exit, state, c.active, c.result, c.file)
+			}
+		})
+	}
 }
 
 func TestInstallScriptInstallsAReleaseAndRunsTheAgent(t *testing.T) {
