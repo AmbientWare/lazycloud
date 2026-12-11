@@ -289,6 +289,23 @@ for attempt in range(100):
 print("ipv6", result or "dropped", flush=True)
 `
 
+// sendsOverIPv6 turns IPv6 on in a container. Docker turns it off on the
+// interface of a container whose bridge it gave no IPv6 subnet, and only one
+// that holds the host's privilege over the container's network turns it on.
+func sendsOverIPv6(t *testing.T, e *env, name string) {
+	t.Helper()
+	inspect, err := e.docker.ContainerInspect(t.Context(), name, client.ContainerInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []string{"net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.eth0.disable_ipv6=0"} {
+		if out, err := exec.CommandContext(t.Context(), "nsenter", "-t", strconv.Itoa(inspect.Container.State.Pid), "-n",
+			"sysctl", "-w", setting).CombinedOutput(); err != nil {
+			t.Fatalf("turn IPv6 on in %s: %v: %s", name, err, out)
+		}
+	}
+}
+
 // bridgeIPv6 returns the address the container bridge answers at over IPv6.
 // The bridge takes one only while a container is on it, and only with IPv6
 // on, which a Docker that gave the bridge no IPv6 subnet may have turned off.
@@ -335,7 +352,6 @@ func TestAContainerReachesNoPortOfItsHostOverIPv6(t *testing.T) {
 	session := e.session()
 	control, _ := echoListener(t, "tcp6", "[::]:0")
 	_, port, _ := net.SplitHostPort(control)
-	enable := []string{"--sysctl", "net.ipv6.conf.all.disable_ipv6=0"}
 	var reach []string
 
 	// The machine's other containers keep the reach they had: the table of
@@ -344,8 +360,9 @@ func TestAContainerReachesNoPortOfItsHostOverIPv6(t *testing.T) {
 	stray := ""
 	for range 64 {
 		name := "lazycloud-stray-" + uuid.NewString()[:8]
-		testkit.MustDocker(t, append(append([]string{"run", "-d", "--name", name, "--label", e.label()}, enable...), copyOf(t, testImage), "sleep", "600")...)
+		testkit.MustDocker(t, "run", "-d", "--name", name, "--label", e.label(), copyOf(t, testImage), "sleep", "600")
 		t.Cleanup(func() { _, _ = testkit.Docker(t, "rm", "-f", name) })
+		sendsOverIPv6(t, e, name)
 		if reach == nil {
 			reach = []string{"python3", "-c", reachOverIPv6, bridgeIPv6(t).String(), port}
 		}
@@ -369,16 +386,7 @@ func TestAContainerReachesNoPortOfItsHostOverIPv6(t *testing.T) {
 	id := start.GetStart().GetContainerId()
 	session.send(t, start)
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	inspect, err := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id, client.ContainerInspectOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Docker turns IPv6 off in a container of a bridge it gave no IPv6
-	// subnet. Where the bridge has one, it is on.
-	if out, err := exec.CommandContext(t.Context(), "nsenter", "-t", strconv.Itoa(inspect.Container.State.Pid), "-n",
-		"sysctl", "-w", "net.ipv6.conf.all.disable_ipv6=0").CombinedOutput(); err != nil {
-		t.Fatalf("turn IPv6 on in the container: %v: %s", err, out)
-	}
+	sendsOverIPv6(t, e, "lazycloud-"+id)
 	if out, err := testkit.Docker(t, append([]string{"exec", "lazycloud-" + id}, reach...)...); err != nil || !strings.Contains(out, "ipv6 refused") {
 		t.Fatalf("the agent's container printed %q, %v; want the host's port refused over IPv6", out, err)
 	}
@@ -394,8 +402,18 @@ func TestTheKernelTakesTheTablesAnAgentInstallsAndTheProbeLeavesNone(t *testing.
 	if check := bridgeTableCheck(t.Context(), docker); !check.GetOk() {
 		t.Fatalf("the check failed on a host the agent runs on: %s", check.GetMessage())
 	}
+	// Every agent of this process probes as it starts, and its tables show
+	// while the kernel takes them, so the probe looked for is this one.
+	bridge, err := bridgeOf(t.Context(), docker, dockerBridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "lazycloud-probe-" + uuid.NewString()
+	if err := probeBridgeFilter(name, bridge); err != nil {
+		t.Fatal(err)
+	}
 	for _, family := range bridgeTableFamilies() {
-		if left := bridgeTables(t, family, "lazycloud-probe-"); len(left) > 0 {
+		if left := bridgeTables(t, family, name); len(left) > 0 {
 			t.Fatalf("the probe left %v", left)
 		}
 	}
@@ -467,5 +485,31 @@ func TestARemovedMachinesAgentLeavesNoTable(t *testing.T) {
 	}
 	if _, err := e.docker.ContainerInspect(context.Background(), "lazycloud-"+id, client.ContainerInspectOptions{}); err == nil {
 		t.Fatal("the removed machine's agent left its container")
+	}
+}
+
+func TestAnAgentThatStopsKeepingNoContainerLeavesNoTable(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	a := e.startAgent()
+	session := e.session()
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "600"}})
+	id := start.GetStart().GetContainerId()
+	session.send(t, podNames(map[string]string{"db.shop.internal": "198.18.0.7"}, id))
+	session.send(t, start)
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	address := e.bridgeAddress(t, id)
+	var own []string
+	testkit.Eventually(t, "the agent's table redirects its container's pod address", func() bool {
+		own = tablesKeeping(t, nftables.TableFamilyIPv4, "pods", address.AsSlice())
+		return len(own) == 1
+	})
+	session.send(t, stopCommand(id, 0))
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+	a.stop()
+	for _, family := range bridgeTableFamilies() {
+		if left := bridgeTables(t, family, own[0]); len(left) > 0 {
+			t.Fatalf("an agent whose last container had exited left its table in family %d", family)
+		}
 	}
 }

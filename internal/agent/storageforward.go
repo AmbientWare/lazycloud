@@ -108,6 +108,17 @@ func (s storageForwards) hosts() []string {
 	return slices.Sorted(maps.Keys(names))
 }
 
+// ranges are the destinations' addresses, each a range of one: what a
+// container held to an allow list reaches of the platform's without
+// listing it.
+func (s storageForwards) ranges() []string {
+	ranges := map[string]struct{}{}
+	for at := range s {
+		ranges[netip.PrefixFrom(at.Addr(), at.Addr().BitLen()).String()] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(ranges))
+}
+
 // forwarder admits a connection from source to one of its container's
 // storage destinations, and reports the names it may ask for there. A
 // destination that is none of them is not a storage connection.

@@ -157,8 +157,10 @@ func TestInstallScriptInstallsAReleaseAndRunsTheAgent(t *testing.T) {
 	}
 
 	archive = agenttest.Release(t, "1.3.0")
-	url = gateway(t, "", archive)
-	if out, err := runInstall(t, home, "--gateway", url, "--server", "127.0.0.1:1", "--cloud-host-id", "h-1", "--state-dir", state); err != nil {
+	sum = sha256.Sum256(archive)
+	url = gateway(t, "1.3.0", archive)
+	if out, err := runInstall(t, home, "--gateway", url, "--server", "127.0.0.1:1", "--cloud-host-id", "h-1", "--state-dir", state,
+		"--agent-version", "1.3.0", "--agent-sha256", hex.EncodeToString(sum[:])); err != nil {
 		t.Fatalf("second install failed: %v\n%s", err, out)
 	}
 	if target, _ := os.Readlink(filepath.Join(root, "current")); target != "releases/1.3.0" {

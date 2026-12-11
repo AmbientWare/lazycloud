@@ -4831,7 +4831,8 @@ func (x *SshServer) GetUserAuthority() string {
 }
 
 // NetworkPolicy limits a container's outbound traffic. An allow list wins
-// over block: only those CIDR ranges are reachable.
+// over block: only those CIDR ranges are reachable, and the storage
+// endpoints of the container's start beside them.
 type NetworkPolicy struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Block         bool                   `protobuf:"varint,1,opt,name=block,proto3" json:"block,omitempty"`

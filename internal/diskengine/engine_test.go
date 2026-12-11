@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
@@ -321,15 +322,11 @@ func TestDetachFailsWhileADisksLastWritesCannotReachIt(t *testing.T) {
 	daemon := attached.DaemonPID
 	t.Cleanup(func() {
 		// Without its daemon the attachment is lost, and a lost one is
-		// released whatever it could not write. The kernel fails a request
-		// the daemon died holding only when the device is disconnected.
+		// released whatever it could not write.
 		_ = syscall.Kill(daemon, syscall.SIGKILL)
 		testkit.Eventually(t, "the killed daemon exits", func() bool { return !daemonAlive(p, daemon) })
 		if err := os.Remove(reserve); err != nil {
 			t.Error(err)
-		}
-		if err := disconnectNBD(context.Background(), attached.Device); err != nil {
-			t.Errorf("disconnecting the lost disk's device: %v", err)
 		}
 		if err := engine.Detach(context.Background(), diskID); err != nil {
 			t.Errorf("detaching the disk once its attachment is lost: %v", err)
@@ -342,6 +339,71 @@ func TestDetachFailsWhileADisksLastWritesCannotReachIt(t *testing.T) {
 	}
 	if reload(t, p).Attachment == nil {
 		t.Fatal("the disk whose last writes could not reach it is no longer attached")
+	}
+}
+
+func TestDetachReleasesADiskWhoseDaemonDiedHoldingARequest(t *testing.T) {
+	if err := Check(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	diskID := uuid.NewString()
+	h := newHost(t, 64*frame)
+	mountpoint := filepath.Join(t.TempDir(), "mnt")
+	h.grant(t, testStore(t), diskID)
+	if err := h.engine.Attach(ctx, AttachRequest{DiskID: diskID, SizeBytes: 1 << 30, Mountpoint: mountpoint}); err != nil {
+		t.Fatal(err)
+	}
+	p := diskPaths{root: h.engine.root, id: diskID}
+	attached := reload(t, p).Attachment
+	t.Cleanup(func() {
+		// A detach that waits on the dead daemon's request ends once the
+		// device is disconnected.
+		_ = disconnectNBD(context.Background(), attached.Device)
+		_ = h.engine.Detach(context.Background(), diskID)
+	})
+	// A stopped daemon holds each request it is sent, the reads a write
+	// starts with among them.
+	if err := syscall.Kill(attached.DaemonPID, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	wrote := make(chan error, 1)
+	go func() {
+		file, err := os.Create(filepath.Join(mountpoint, "data"))
+		if err != nil {
+			wrote <- err
+			return
+		}
+		_, err = file.Write(bytes.Repeat([]byte("lazycloud"), 100_000))
+		wrote <- errors.Join(err, file.Sync(), file.Close())
+	}()
+	testkit.Eventually(t, "the daemon holds a request of the disk", func() bool {
+		inflight, err := os.ReadFile(filepath.Join(sysBlock, deviceName(attached.Device), "inflight"))
+		return err == nil && strings.Trim(string(inflight), " 0\n") != ""
+	})
+	if err := syscall.Kill(attached.DaemonPID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Eventually(t, "the killed daemon exits", func() bool { return !daemonAlive(p, attached.DaemonPID) })
+
+	detached := make(chan error, 1)
+	go func() { detached <- h.engine.Detach(context.WithoutCancel(ctx), diskID) }()
+	select {
+	case err := <-detached:
+		if err != nil {
+			t.Fatalf("detaching a disk whose daemon died holding a request: %v", err)
+		}
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the detach waits on a request no daemon will answer")
+	}
+	if err := <-wrote; err == nil {
+		t.Fatal("a write whose requests the daemon died holding reported success")
+	}
+	if reload(t, p).Attachment != nil {
+		t.Fatal("the disk is still attached")
+	}
+	if nbdInUse(attached.Device) {
+		t.Fatalf("%s is still in use", attached.Device)
 	}
 }
 

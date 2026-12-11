@@ -84,6 +84,8 @@ func TestNetfilterBlocksAndAllowsEgressInAContainer(t *testing.T) {
 		{`{"block":true}`, false},
 		{`{"block":true,"allow":["` + targetIP + `/32"]}`, true},
 		{`{"allow":["10.255.255.0/24","fd00::/8"]}`, false},
+		{`{"allow":["10.255.255.0/24"],"platform":["` + targetIP + `/32"]}`, true},
+		{`{"block":true,"platform":["` + targetIP + `/32"]}`, false},
 		{`{"block":false,"allow":[]}`, true},
 	}
 	for _, step := range steps {

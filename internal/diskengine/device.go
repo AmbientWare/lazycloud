@@ -88,8 +88,9 @@ func claimedDevices(root string) (map[string]bool, error) {
 }
 
 // DeviceUse counts the host's nbd devices. A held one is the device of a
-// detached disk: a container started while the disk was mounted keeps a copy
-// of that mount until it exits, and no attach takes the device meanwhile.
+// detached disk whose mount another mount namespace copied and still keeps,
+// as a sandbox does when its runtime's binary is on the host's root mount;
+// no attach takes the device meanwhile.
 type DeviceUse struct{ All, Attached, Held int }
 
 // DeviceUse reports how the host's nbd devices are used.
@@ -172,13 +173,13 @@ func connectNBD(ctx context.Context, p diskPaths, sizeBytes int64, record func(d
 		}
 		return device, nil
 	}
-	return "", fmt.Errorf("device busy: all %d nbd devices are taken, %d of them by detached disks whose mount a running container still holds", len(names), held)
+	return "", fmt.Errorf("device busy: all %d nbd devices are taken, %d of them by detached disks whose mount another mount namespace still holds", len(names), held)
 }
 
 // disconnectNBD ends the device's connection and does not wait for the kernel
-// to free the device. A sandbox started while the disk was mounted keeps a
-// copy of that mount no process can reach until it exits, and the kernel
-// shows the device as connected for as long. connectNBD passes over it.
+// to free the device. A mount namespace that copied the disk's mount may keep
+// the copy where no process can reach it, and the kernel shows the device as
+// connected for as long. connectNBD passes over it.
 func disconnectNBD(ctx context.Context, device string) error {
 	if !nbdConnected(device) {
 		return nil

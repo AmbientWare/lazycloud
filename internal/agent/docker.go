@@ -166,8 +166,12 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		capAdd = append(capAdd, "SYS_ADMIN")
 		securityOpt = append(securityOpt, "apparmor=unconfined")
 	}
-	if mountsWorkspace(spec) {
-		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: c.workspaceDir(), Target: containerWorkspace})
+	withWorkspace := func(held bool) []mount.Mount {
+		all := slices.Clone(mounts)
+		if held {
+			all = append(all, mount.Mount{Type: mount.TypeBind, Source: c.workspaceDir(), Target: containerWorkspace})
+		}
+		return append(all, binds...)
 	}
 	privileged := false
 	if c.holdsRawSockets() {
@@ -217,12 +221,23 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 			CapDrop:        capDrop,
 			SecurityOpt:    securityOpt,
 			ReadonlyRootfs: database,
-			Mounts:         append(mounts, binds...),
+			Mounts:         withWorkspace(mountsWorkspace(spec)),
 			Resources:      resources,
 			StorageOpt:     a.diskLimit(spec.GetResources()),
 		},
 	}
-	id, err := a.createContainer(ctx, c.dockerName(), options)
+	restoring := options
+	if restore != nil && restore.hostWorkspace(spec) != mountsWorkspace(spec) {
+		// The snapshot's container had other mounts than a container of
+		// this start has, and restores only into its own.
+		if err := os.MkdirAll(c.workspaceDir(), 0o755); err != nil {
+			return fmt.Errorf("create workspace: %w", err)
+		}
+		host := *options.HostConfig
+		host.Mounts = withWorkspace(restore.hostWorkspace(spec))
+		restoring.HostConfig = &host
+	}
+	id, err := a.createContainer(ctx, c.dockerName(), restoring)
 	if err != nil {
 		return err
 	}
