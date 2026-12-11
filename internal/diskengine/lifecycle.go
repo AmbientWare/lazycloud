@@ -95,10 +95,11 @@ func (e *Engine) Stall(ctx context.Context, diskID string, stall bool) error {
 		if err := saveState(p, state); err != nil {
 			return err
 		}
+		d := served{p, state.Attachment}
 		if stall {
-			return freezeFilesystem(state.Attachment.Mountpoint)
+			return d.freeze(ctx)
 		}
-		return thawIfFrozen(state.Attachment.Mountpoint)
+		return d.thawIfFrozen(ctx)
 	})
 }
 
@@ -107,8 +108,8 @@ func seal(ctx context.Context, p diskPaths, state *diskState) error {
 		if state.Stalled {
 			return sealFrozen(ctx, p, state, client)
 		}
-		mountpoint := state.Attachment.Mountpoint
-		if err := syncFilesystem(mountpoint); err != nil {
+		d := served{p, state.Attachment}
+		if err := d.sync(ctx); err != nil {
 			return err
 		}
 		written, err := headWritten(ctx, client, state.head().node())
@@ -118,10 +119,10 @@ func seal(ctx context.Context, p diskPaths, state *diskState) error {
 		if !written && state.Head == headEmpty {
 			return nil
 		}
-		if err := freezeFilesystem(mountpoint); err != nil {
+		if err := d.freeze(ctx); err != nil {
 			return err
 		}
-		return errors.Join(sealFrozen(ctx, p, state, client), thawFilesystem(mountpoint))
+		return errors.Join(sealFrozen(ctx, p, state, client), d.thaw(ctx))
 	})
 }
 

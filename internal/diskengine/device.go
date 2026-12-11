@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -125,23 +126,23 @@ func nbdInUse(device string) bool {
 	return nbdConnected(device) || err != nil || size != 0
 }
 
-func connectNBD(ctx context.Context, p diskPaths, sizeBytes int64, record func(device string) error) (string, error) {
+func connectNBD(ctx context.Context, p diskPaths, sizeBytes int64, record func(device string) error) error {
 	lock, err := lockFile(ctx, p.nbdLockPath())
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer lock.release()
 
 	claimed, err := claimedDevices(p.root)
 	if err != nil {
-		return "", err
+		return err
 	}
 	names, err := nbdDevices()
 	if err != nil {
-		return "", err
+		return err
 	}
 	if len(names) == 0 {
-		return "", fmt.Errorf("no nbd devices under %s; the nbd module was loaded with nbds_max=0", sysBlock)
+		return fmt.Errorf("no nbd devices under %s; the nbd module was loaded with nbds_max=0", sysBlock)
 	}
 	held := 0
 	for _, name := range names {
@@ -154,26 +155,26 @@ func connectNBD(ctx context.Context, p diskPaths, sizeBytes int64, record func(d
 			continue
 		}
 		if _, err := os.Stat(device); err != nil {
-			return "", fmt.Errorf("%s exists in sysfs but not in /dev; mount the host's /dev: %w", device, err)
+			return fmt.Errorf("%s exists in sysfs but not in /dev; mount the host's /dev: %w", device, err)
 		}
 		if err := record(device); err != nil {
-			return "", err
+			return err
 		}
 		if _, err := runTool(ctx, toolNBDClient, "-unix", p.nbdSocket(), device,
 			"-name", exportName, "-block-size", strconv.Itoa(hostproto.DiskBlockBytes)); err != nil {
-			return "", err
+			return err
 		}
 		size, err := nbdSizeBytes(device)
 		if err != nil {
-			return "", err
+			return err
 		}
 		if size != sizeBytes {
-			return "", errors.Join(fmt.Errorf("%s connected with %d bytes, expected %d", device, size, sizeBytes),
+			return errors.Join(fmt.Errorf("%s connected with %d bytes, expected %d", device, size, sizeBytes),
 				disconnectNBD(context.WithoutCancel(ctx), device))
 		}
-		return device, nil
+		return nil
 	}
-	return "", fmt.Errorf("device busy: all %d nbd devices are taken, %d of them by detached disks whose mount another mount namespace still holds", len(names), held)
+	return fmt.Errorf("device busy: all %d nbd devices are taken, %d of them by detached disks whose mount another mount namespace still holds", len(names), held)
 }
 
 // disconnectNBD ends the device's connection and does not wait for the kernel
@@ -207,44 +208,88 @@ func mountsOf(device string) ([]string, error) {
 	return points, nil
 }
 
-func formatExt4(ctx context.Context, device string) error {
-	// Inode tables and the journal are written now rather than by the kernel's
-	// lazy init thread, which would keep the head changing for hours after the
-	// disk is first used and seal a layer every cycle.
-	_, err := runTool(ctx, toolMkfs, "-q", "-F", "-b", strconv.Itoa(hostproto.DiskBlockBytes),
-		"-E", "nodiscard,lazy_itable_init=0,lazy_journal_init=0", device)
-	return err
+// daemonWatch is how often an operation that waits on a disk's device looks
+// for the disk's daemon.
+const daemonWatch = 100 * time.Millisecond
+
+// served is an attachment's device as its daemon serves it. Every operation
+// that waits on the device runs through wait.
+type served struct {
+	p diskPaths
+	a *attachment
 }
 
-func mountExt4(device, mountpoint string) error {
-	if err := os.MkdirAll(mountpoint, 0o755); err != nil {
-		return fmt.Errorf("create mountpoint %s: %w", mountpoint, err)
+// wait runs op, which waits on the device, and returns what it returns. The
+// kernel answers a request the disk's daemon died holding only once the
+// device is disconnected, and op would wait on that request for good. So the
+// device is disconnected as soon as the daemon is seen gone, whether it went
+// before op or during it, and op ends with the kernel's error.
+func (d served) wait(ctx context.Context, op func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- op() }()
+	watch := time.NewTicker(daemonWatch)
+	defer watch.Stop()
+	for {
+		if !daemonAlive(d.p, d.a.DaemonPID) {
+			if err := disconnectNBD(context.WithoutCancel(ctx), d.a.Device); err != nil {
+				return err
+			}
+			return <-done
+		}
+		select {
+		case err := <-done:
+			return err
+		case <-watch.C:
+		}
 	}
-	// Online discard turns deleted files into zero clusters in the head, so
-	// a flattened layer stops carrying data the filesystem has freed.
-	if err := unix.Mount(device, mountpoint, "ext4", unix.MS_NOATIME, "discard"); err != nil {
-		return fmt.Errorf("mount %s at %s: %w", device, mountpoint, err)
+}
+
+func (d served) format(ctx context.Context) error {
+	return d.wait(ctx, func() error {
+		// Inode tables and the journal are written now rather than by the
+		// kernel's lazy init thread, which would keep the head changing for
+		// hours after the disk is first used and seal a layer every cycle.
+		_, err := runTool(ctx, toolMkfs, "-q", "-F", "-b", strconv.Itoa(hostproto.DiskBlockBytes),
+			"-E", "nodiscard,lazy_itable_init=0,lazy_journal_init=0", d.a.Device)
+		return err
+	})
+}
+
+func (d served) mount(ctx context.Context) error {
+	if err := os.MkdirAll(d.a.Mountpoint, 0o755); err != nil {
+		return fmt.Errorf("create mountpoint %s: %w", d.a.Mountpoint, err)
 	}
-	return nil
-}
-
-// growExt4 resizes a mounted ext4 filesystem to fill its device. Growing
-// online needs no fsck first, which an unmounted resize would.
-func growExt4(ctx context.Context, device string) error {
-	_, err := runTool(ctx, toolResizeFS, device)
-	return err
-}
-
-func unmount(mountpoint string) error {
-	err := unix.Unmount(mountpoint, 0)
-	switch {
-	case err == nil, errors.Is(err, unix.EINVAL), errors.Is(err, unix.ENOENT):
+	return d.wait(ctx, func() error {
+		// Online discard turns deleted files into zero clusters in the head,
+		// so a flattened layer stops carrying data the filesystem has freed.
+		if err := unix.Mount(d.a.Device, d.a.Mountpoint, "ext4", unix.MS_NOATIME, "discard"); err != nil {
+			return fmt.Errorf("mount %s at %s: %w", d.a.Device, d.a.Mountpoint, err)
+		}
 		return nil
-	case errors.Is(err, unix.EBUSY):
-		return fmt.Errorf("device busy: %s is still in use: %w", mountpoint, err)
-	default:
-		return fmt.Errorf("unmount %s: %w", mountpoint, err)
-	}
+	})
+}
+
+// grow resizes the mounted ext4 filesystem to fill its device. Growing
+// online needs no fsck first, which an unmounted resize would.
+func (d served) grow(ctx context.Context) error {
+	return d.wait(ctx, func() error {
+		_, err := runTool(ctx, toolResizeFS, d.a.Device)
+		return err
+	})
+}
+
+func (d served) unmount(ctx context.Context) error {
+	return d.wait(ctx, func() error {
+		err := unix.Unmount(d.a.Mountpoint, 0)
+		switch {
+		case err == nil, errors.Is(err, unix.EINVAL), errors.Is(err, unix.ENOENT):
+			return nil
+		case errors.Is(err, unix.EBUSY):
+			return fmt.Errorf("device busy: %s is still in use: %w", d.a.Mountpoint, err)
+		default:
+			return fmt.Errorf("unmount %s: %w", d.a.Mountpoint, err)
+		}
+	})
 }
 
 // FIFREEZE and FITHAW are _IOWR('X', 119, int) and _IOWR('X', 120, int).
@@ -253,39 +298,44 @@ const (
 	ioctlThaw   = 0xC0045878
 )
 
-func filesystemIoctl(mountpoint string, request uint) error {
-	fd, err := unix.Open(mountpoint, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", mountpoint, err)
-	}
-	defer func() { _ = unix.Close(fd) }()
-	if err := unix.IoctlSetInt(fd, request, 0); err != nil {
-		return fmt.Errorf("ioctl %s: %w", mountpoint, err)
-	}
-	return nil
+func (d served) onFilesystem(ctx context.Context, op func(fd int) error) error {
+	return d.wait(ctx, func() error {
+		fd, err := unix.Open(d.a.Mountpoint, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", d.a.Mountpoint, err)
+		}
+		defer func() { _ = unix.Close(fd) }()
+		return op(fd)
+	})
 }
 
-func syncFilesystem(mountpoint string) error {
-	fd, err := unix.Open(mountpoint, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", mountpoint, err)
-	}
-	defer func() { _ = unix.Close(fd) }()
-	if err := unix.Syncfs(fd); err != nil {
-		return fmt.Errorf("sync %s: %w", mountpoint, err)
-	}
-	return nil
+func (d served) ioctl(ctx context.Context, request uint) error {
+	return d.onFilesystem(ctx, func(fd int) error {
+		if err := unix.IoctlSetInt(fd, request, 0); err != nil {
+			return fmt.Errorf("ioctl %s: %w", d.a.Mountpoint, err)
+		}
+		return nil
+	})
 }
 
-func freezeFilesystem(mountpoint string) error {
-	if err := filesystemIoctl(mountpoint, ioctlFreeze); err != nil {
+func (d served) sync(ctx context.Context) error {
+	return d.onFilesystem(ctx, func(fd int) error {
+		if err := unix.Syncfs(fd); err != nil {
+			return fmt.Errorf("sync %s: %w", d.a.Mountpoint, err)
+		}
+		return nil
+	})
+}
+
+func (d served) freeze(ctx context.Context) error {
+	if err := d.ioctl(ctx, ioctlFreeze); err != nil {
 		return fmt.Errorf("freeze: %w", err)
 	}
 	return nil
 }
 
-func thawFilesystem(mountpoint string) error {
-	if err := filesystemIoctl(mountpoint, ioctlThaw); err != nil {
+func (d served) thaw(ctx context.Context) error {
+	if err := d.ioctl(ctx, ioctlThaw); err != nil {
 		return fmt.Errorf("thaw: %w", err)
 	}
 	return nil
@@ -293,8 +343,8 @@ func thawFilesystem(mountpoint string) error {
 
 // thawIfFrozen releases a freeze an interrupted seal left behind. EINVAL is
 // the kernel's answer for a filesystem that is not frozen.
-func thawIfFrozen(mountpoint string) error {
-	err := filesystemIoctl(mountpoint, ioctlThaw)
+func (d served) thawIfFrozen(ctx context.Context) error {
+	err := d.ioctl(ctx, ioctlThaw)
 	if err == nil || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOENT) {
 		return nil
 	}
