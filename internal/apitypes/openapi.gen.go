@@ -2735,6 +2735,7 @@ func (e WorkloadKind) Valid() bool {
 const (
 	WorkloadStateActive  WorkloadState = "active"
 	WorkloadStateDeleted WorkloadState = "deleted"
+	WorkloadStatePaused  WorkloadState = "paused"
 	WorkloadStateStopped WorkloadState = "stopped"
 )
 
@@ -2744,6 +2745,8 @@ func (e WorkloadState) Valid() bool {
 	case WorkloadStateActive:
 		return true
 	case WorkloadStateDeleted:
+		return true
+	case WorkloadStatePaused:
 		return true
 	case WorkloadStateStopped:
 		return true
@@ -6655,7 +6658,7 @@ type Workload struct {
 	// Scaling The containers a pod keeps, from min to max; a scale sets both.
 	Scaling *Scaling `json:"scaling,omitempty"`
 
-	// State Desired state. A paused app stops its active workloads too.
+	// State `paused` is an active workload whose app is paused; it is active again when the app resumes. Every workload of a deleted app is `deleted`.
 	State WorkloadState `json:"state"`
 
 	// Url Where a pod or HTTP workload answers.
@@ -6779,7 +6782,7 @@ type WorkloadSpec struct {
 	Volumes        *[]VolumeMountSpec `json:"volumes,omitempty"`
 }
 
-// WorkloadState Desired state. A paused app stops its active workloads too.
+// WorkloadState `paused` is an active workload whose app is paused; it is active again when the app resumes. Every workload of a deleted app is `deleted`.
 type WorkloadState string
 
 // Workspace defines model for Workspace.

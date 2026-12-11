@@ -1298,6 +1298,7 @@ class LiveAppState(StrEnum):
 
 class WorkloadState(StrEnum):
     active = "active"
+    paused = "paused"
     stopped = "stopped"
     deleted = "deleted"
 

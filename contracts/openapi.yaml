@@ -6815,9 +6815,12 @@ components:
       enum: [active, paused]
 
     WorkloadState:
-      description: Desired state. A paused app stops its active workloads too.
+      description: >-
+        `paused` is an active workload whose app is paused; it is active
+        again when the app resumes. Every workload of a deleted app is
+        `deleted`.
       type: string
-      enum: [active, stopped, deleted]
+      enum: [active, paused, stopped, deleted]
 
     DeploymentPlanAction:
       description: >-

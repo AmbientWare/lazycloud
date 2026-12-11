@@ -5217,10 +5217,10 @@ export interface components {
         /** @enum {string} */
         LiveAppState: "active" | "paused";
         /**
-         * @description Desired state. A paused app stops its active workloads too.
+         * @description `paused` is an active workload whose app is paused; it is active again when the app resumes. Every workload of a deleted app is `deleted`.
          * @enum {string}
          */
-        WorkloadState: "active" | "stopped" | "deleted";
+        WorkloadState: "active" | "paused" | "stopped" | "deleted";
         /**
          * @description `add` deploys a new workload, `redeploy` deploys one that exists, `retain` leaves an omitted one deployed and `remove` deletes an omitted one with prune.
          * @enum {string}
