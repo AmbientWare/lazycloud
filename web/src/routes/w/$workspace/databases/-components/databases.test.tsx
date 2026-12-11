@@ -1,21 +1,12 @@
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  Outlet,
-  RouterProvider,
-} from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
-import { WorkspaceContext } from "@/lib/workspace-context";
 import { openStreamResponse, stubFetch } from "@/test/fetch";
-import { workspace } from "@/test/fixtures";
 import { queryClientWrapper } from "@/test/query-client";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { stubScrollIntoView } from "@/test/scroll-into-view";
+import { renderWorkspaceRoutes } from "@/test/workspace-routes";
 
 import { Route as StorageDatabaseRoute } from "../../storage/databases.$databaseId";
 import { Route as StorageRoute } from "../../storage/index";
@@ -252,6 +243,20 @@ it.each(["9", "1001", "12.5"])(
   },
 );
 
+it("says what is wrong with a name before it can be sent", async () => {
+  const { writes } = serve(options());
+  await renderDatabases("/w/dev/databases");
+  fireEvent.click(await screen.findByRole("button", { name: "New database" }));
+
+  fireEvent.change(await screen.findByLabelText(/^Name/), {
+    target: { value: "Audit K Bad Name!" },
+  });
+
+  expect(screen.getByText(/Use lowercase letters, digits, and hyphens/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Create database" })).toBeDisabled();
+  expect(writes).toEqual([]);
+});
+
 it("says why a workspace cannot have databases and offers no create", async () => {
   const reason = "this server has no cloud fleet to run databases on";
   serve(
@@ -284,7 +289,12 @@ it("a database page reads, follows and changes the database by its id", async ()
   expect(await screen.findByRole("heading", { name: "orders" })).toBeVisible();
   await waitFor(() => expect(reads).toContain(`${databasePath}/logs`));
 
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop" })));
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(screen.getByRole("dialog", { name: "Stop orders?" })).toHaveTextContent(
+    "Every connection drops",
+  );
+  expect(writes).toEqual([]);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop database" })));
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Backups" }));
   await act(async () =>
     fireEvent.click(await screen.findByRole("button", { name: "Back up now" })),
@@ -547,33 +557,12 @@ it.each([
   expect(router.state.location.href).toBe(to);
 });
 
-async function renderDatabases(path: string) {
-  const current = workspace("workspace-1", "dev");
-  const root = createRootRoute({ component: Outlet });
-  const layout = createRoute({
-    getParentRoute: () => root,
-    path: "/w/$workspace",
-    component: () => (
-      <WorkspaceContext.Provider value={{ workspace: current, workspaces: [current] }}>
-        <Outlet />
-      </WorkspaceContext.Provider>
-    ),
+function renderDatabases(path: string) {
+  return renderWorkspaceRoutes(path, {
+    "/databases/": DatabasesRoute,
+    "/databases/$databaseId": DatabaseRoute,
+    "/secrets/": SecretsRoute,
+    "/storage/": StorageRoute,
+    "/storage/databases/$databaseId": StorageDatabaseRoute,
   });
-  const child = (route: { update: (options: never) => unknown }, path: string) =>
-    route.update({ id: path, path, getParentRoute: () => layout } as never) as typeof layout;
-  const router = createRouter({
-    routeTree: root.addChildren([
-      layout.addChildren([
-        child(DatabasesRoute, "/databases/"),
-        child(DatabaseRoute, "/databases/$databaseId"),
-        child(SecretsRoute, "/secrets/"),
-        child(StorageRoute, "/storage/"),
-        child(StorageDatabaseRoute, "/storage/databases/$databaseId"),
-      ]),
-    ]),
-    history: createMemoryHistory({ initialEntries: [path] }),
-  });
-  render(<RouterProvider router={router} />, { wrapper: queryClientWrapper() });
-  await act(() => router.load());
-  return router;
 }

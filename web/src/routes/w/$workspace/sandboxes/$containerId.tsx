@@ -1,8 +1,10 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Archive, Camera, Square } from "lucide-react";
 
 import { ActionError } from "@/components/shared/ActionError";
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { CopyId } from "@/components/shared/CopyId";
 import { StopCause } from "@/components/shared/StopCause";
 import { Fact } from "@/components/shared/Fact";
@@ -139,15 +141,18 @@ function SandboxActions({ record }: { record: Schemas["Container"] }) {
   const queryClient = useQueryClient();
   const image = useMutation(createSandboxImageMutationOptions(workspace.name, record.id));
   const memory = useMutation(snapshotSandboxMemoryMutationOptions(workspace.name, record.id));
+  const [stopping, setStopping] = useState(false);
   const stop = useMutation({
     ...stopContainerMutationOptions(workspace.name, record.id),
-    onSuccess: (stopped) =>
+    onSuccess: (stopped) => {
       queryClient.setQueryData(
         workspaceQueryKeys.containers.detail(workspace.name, record.id),
         stopped,
-      ),
+      );
+      setStopping(false);
+    },
   });
-  const actionError = image.error || memory.error || stop.error;
+  const actionError = image.error || memory.error;
   const running = record.state === "ready";
   return (
     <div className="flex max-w-full flex-wrap justify-end gap-2">
@@ -179,16 +184,26 @@ function SandboxActions({ record }: { record: Schemas["Container"] }) {
       ) : null}
       {record.state !== "stopped" ? (
         <Button
-          pending={stop.isPending}
           icon={<Square className="fill-current" />}
           type="button"
           variant="destructive"
           size="sm"
-          onClick={() => stop.mutate()}
+          onClick={() => setStopping(true)}
         >
           Stop
         </Button>
       ) : null}
+      <ConfirmDialog
+        open={stopping}
+        onCancel={() => setStopping(false)}
+        title={`Stop ${record.function}?`}
+        description={`Sandbox ${record.id} ends now. Its files, processes and memory are gone unless an image or a memory snapshot was saved first.`}
+        confirmLabel="Stop sandbox"
+        icon={<Square className="fill-current" />}
+        pending={stop.isPending}
+        error={stop.error}
+        onConfirm={() => stop.mutate()}
+      />
       {image.data ? (
         <span className="flex basis-full items-center justify-end gap-1 text-xs text-muted-foreground">
           Image <CopyId value={image.data.image_id} />
@@ -219,15 +234,21 @@ function SandboxFacts({ record }: { record: Schemas["Container"] }) {
             />
           }
         />
-        <Fact
-          label="Expires"
-          value={record.expires_at ? <LiveRelativeTime value={record.expires_at} /> : "No expiry"}
-        />
-        <Fact
-          label="Version"
-          value={record.version === undefined ? "None" : `v${record.version}`}
-          mono
-        />
+        {record.state === "stopped" ? null : (
+          <Fact
+            label="Expires"
+            value={
+              record.expires_at ? (
+                <LiveRelativeTime value={record.expires_at} upcoming />
+              ) : (
+                "No expiry"
+              )
+            }
+          />
+        )}
+        {record.version === undefined ? null : (
+          <Fact label="Version" value={`v${record.version}`} mono />
+        )}
         <Fact label="Created" value={<LiveRelativeTime value={record.created_at} />} />
         <Fact label="Container" value={<CopyId value={record.id} className="-ml-1.5" />} />
       </FactGrid>

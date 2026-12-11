@@ -1,13 +1,18 @@
 import { useId, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { Square, Trash2 } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import type { Schemas } from "@/lib/api/client";
 import { countLabel } from "@/lib/format";
-import { deleteDatabase, refreshDatabases, updateDatabase } from "@/lib/queries/databases";
+import {
+  deleteDatabase,
+  refreshDatabases,
+  stopDatabase,
+  updateDatabase,
+} from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
 import { standbyMonthlyPrice } from "./database-labels";
@@ -77,6 +82,38 @@ export function DeleteDatabaseDialog({
         </div>
       ) : null}
     </ConfirmDialog>
+  );
+}
+
+export function StopDatabaseDialog({ workspace, database, onClose }: DialogProps) {
+  const queryClient = useQueryClient();
+  const stop = useMutation({
+    mutationFn: () => stopDatabase(workspace, database.id),
+    onSuccess: (stopped) => {
+      queryClient.setQueryData(
+        workspaceQueryKeys.databases.detail(workspace, database.id),
+        stopped,
+      );
+      onClose();
+    },
+  });
+
+  return (
+    <ConfirmDialog
+      open
+      onCancel={onClose}
+      title={`Stop ${database.name}?`}
+      description={
+        database.volume
+          ? `Every connection drops, and workloads that connect to ${database.name} will fail until it starts again. Its disk and backups are kept.`
+          : `Every connection drops, and workloads that connect to ${database.name} will fail until it starts again. A cache keeps its data in memory, so the data is lost.`
+      }
+      confirmLabel="Stop database"
+      icon={<Square className="fill-current" />}
+      pending={stop.isPending}
+      error={stop.error}
+      onConfirm={() => stop.mutate()}
+    />
   );
 }
 

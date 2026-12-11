@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { Link, useNavigate, type LinkProps } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Loader2, RotateCcw } from "lucide-react";
 
 import { ActionError } from "@/components/shared/ActionError";
 import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { PanelErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { ShellButton } from "@/components/shared/ShellDialog";
 import { LinearTab, LinearTabsList } from "@/components/shared/LinearSelect";
@@ -60,9 +62,11 @@ export function TaskDrawer({
   const read = request ? record : task;
   const row: TaskRow | undefined = request ? record.data : task.data?.task;
 
+  const [cancelling, setCancelling] = useState(false);
   const cancel = useMutation({
     mutationFn: () => cancelTask(workspace.name, taskId),
     onSuccess: () => {
+      setCancelling(false);
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKeys.tasks.detail(workspace.name, taskId),
       });
@@ -108,9 +112,7 @@ export function TaskDrawer({
             result={task.data?.result ?? null}
             workspace={workspace.name}
             taskLink={taskLink}
-            onCancel={() => cancel.mutate()}
-            cancelPending={cancel.isPending}
-            cancelError={cancel.isError ? cancel.error.message : null}
+            onCancel={() => setCancelling(true)}
             onRerun={() => rerun.mutate()}
             rerunPending={rerun.isPending}
             rerunError={rerun.isError ? rerun.error.message : null}
@@ -120,6 +122,18 @@ export function TaskDrawer({
           />
         )}
       </SheetContent>
+      <ConfirmDialog
+        open={cancelling}
+        onCancel={() => setCancelling(false)}
+        title={`Cancel ${row ? rowFacts(row).name : "this task"}?`}
+        description={`Task ${taskId} stops where it is and does not run again. Tasks waiting on it fail.`}
+        cancelLabel="Keep task"
+        confirmLabel="Cancel task"
+        icon={<Ban />}
+        pending={cancel.isPending}
+        error={cancel.error}
+        onConfirm={() => cancel.mutate()}
+      />
     </Sheet>
   );
 }
@@ -175,8 +189,6 @@ function TaskDrawerBody({
   workspace,
   taskLink,
   onCancel,
-  cancelPending,
-  cancelError,
   onRerun,
   rerunPending,
   rerunError,
@@ -189,8 +201,6 @@ function TaskDrawerBody({
   workspace: string;
   taskLink: (taskId: string) => Pick<LinkProps, "to" | "params" | "search">;
   onCancel: () => void;
-  cancelPending: boolean;
-  cancelError: string | null;
   onRerun: () => void;
   rerunPending: boolean;
   rerunError: string | null;
@@ -236,24 +246,14 @@ function TaskDrawerBody({
               </Button>
             ) : null}
             {task && !finished ? (
-              <Button
-                variant="destructive"
-                size="sm"
-                disabled={cancelPending}
-                aria-busy={cancelPending}
-                onClick={onCancel}
-              >
-                {cancelPending ? (
-                  <Loader2 className="size-3 animate-spin" />
-                ) : (
-                  <Ban className="size-3" />
-                )}
-                {cancelPending ? "Cancelling" : "Cancel"}
+              <Button variant="destructive" size="sm" onClick={onCancel}>
+                <Ban className="size-3" />
+                Cancel
               </Button>
             ) : null}
           </div>
         </div>
-        <ActionError error={cancelError ?? rerunError} className="mt-1.5" />
+        <ActionError error={rerunError} className="mt-1.5" />
       </DrawerHeader>
       {task ? <TaskPendingNotice task={task} /> : null}
 
