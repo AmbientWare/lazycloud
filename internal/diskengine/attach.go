@@ -210,15 +210,15 @@ func startAttachment(ctx context.Context, p diskPaths, state *diskState, mountpo
 }
 
 func connectAndMount(ctx context.Context, p diskPaths, state *diskState) error {
-	device, err := connectNBD(ctx, p, state.SizeBytes, func(device string) error {
+	if err := connectNBD(ctx, p, state.SizeBytes, func(device string) error {
 		state.Attachment.Device = device
 		return saveState(p, state)
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
+	d := served{p, state.Attachment}
 	if state.Unformatted {
-		if err := formatExt4(ctx, device); err != nil {
+		if err := d.format(ctx); err != nil {
 			return err
 		}
 		state.Unformatted = false
@@ -226,7 +226,7 @@ func connectAndMount(ctx context.Context, p diskPaths, state *diskState) error {
 			return err
 		}
 	}
-	if err := mountExt4(device, state.Attachment.Mountpoint); err != nil {
+	if err := d.mount(ctx); err != nil {
 		return err
 	}
 	state.Attachment.Mounted = true
@@ -236,7 +236,7 @@ func connectAndMount(ctx context.Context, p diskPaths, state *diskState) error {
 	if !state.GrowFilesystem {
 		return nil
 	}
-	if err := growExt4(ctx, device); err != nil {
+	if err := d.grow(ctx); err != nil {
 		return err
 	}
 	state.GrowFilesystem = false
@@ -284,35 +284,29 @@ func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) er
 		return nil
 	}
 	if a.Device != "" {
-		// The kernel fails a request the daemon died holding only when the
-		// device is disconnected, and a sync or an unmount of the disk
-		// waits on that request until then.
-		if !daemonAlive(p, a.DaemonPID) {
-			if err := disconnectNBD(ctx, a.Device); err != nil {
-				return err
-			}
-		}
+		d := served{p, a}
 		points, err := mountsOf(a.Device)
 		if err != nil {
 			return err
 		}
 		if slices.Contains(points, a.Mountpoint) {
-			if err := thawIfFrozen(a.Mountpoint); err != nil {
+			if err := d.thawIfFrozen(ctx); err != nil {
 				return err
 			}
 			// Unmounting flushes a filesystem only when it removes its last
 			// mount, which a copy kept in another mount namespace is not, so
 			// the flush is asked for here. While the attachment works, one
 			// that fails leaves the disk attached for the caller to try
-			// again. A lost attachment has nothing left to write to.
+			// again, and so does one that fails because the daemon went
+			// during it. A lost attachment has nothing left to write to.
 			lost := attachmentLost(p, state)
-			if err := syncFilesystem(a.Mountpoint); err != nil {
+			if err := d.sync(ctx); err != nil {
 				if lost == nil {
 					return fmt.Errorf("the disk's last writes did not reach it: %w", err)
 				}
 				e.log.WarnContext(ctx, "a lost disk attachment's last writes did not reach the disk", "disk_id", p.id, "cause", lost, "error", err)
 			}
-			if err := unmount(a.Mountpoint); err != nil {
+			if err := d.unmount(ctx); err != nil {
 				return err
 			}
 			if points, err = mountsOf(a.Device); err != nil {
