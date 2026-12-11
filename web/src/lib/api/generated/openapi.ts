@@ -2448,7 +2448,7 @@ export interface paths {
         };
         /**
          * Committed changes to the workspace's resources as server-sent events
-         * @description Each `change` event's data is a ChangeEvent and its id is the event's seq. A reconnect that sends the last id in Last-Event-ID receives the events that followed it, or a `reset` event (data ChangeReset) when the server no longer holds them or the client fell behind; the client then reloads what it shows. A comment line arrives every 15 seconds without events. The server ends a stream after 10 minutes; clients reconnect with Last-Event-ID.
+         * @description Each `change` event's data is a ChangeEvent and its id is the event's seq. A reconnect that sends the last id in Last-Event-ID receives the events that followed it, or a `reset` event (data ChangeReset) when the server no longer holds them or the client fell behind; the client then reloads what it shows. A comment line arrives every 15 seconds without events. The stream ends when the caller's access to the workspace does.
          */
         get: operations["streamChanges"];
         put?: never;

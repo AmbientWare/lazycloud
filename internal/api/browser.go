@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -26,7 +27,7 @@ const (
 
 func (s *server) startSignIn(w http.ResponseWriter, r *http.Request) {
 	returnTo := r.URL.Query().Get("return_to")
-	if _, err := s.sessionPrincipal(r); err == nil {
+	if _, err := s.sessionPrincipal(r.Context(), sessionCookie(r)); err == nil {
 		if identity.CheckReturnPath(returnTo) != nil {
 			signInFailed(w, r, "invalid_return_to")
 			return
@@ -102,7 +103,7 @@ func (s *server) completeSignIn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) signInToApp(w http.ResponseWriter, r *http.Request) {
-	principal, err := s.sessionPrincipal(r)
+	principal, err := s.sessionPrincipal(r.Context(), sessionCookie(r))
 	if errors.Is(err, identity.ErrUnauthenticated) {
 		http.Redirect(w, r, signInStartPath+"?return_to="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 		return
@@ -125,12 +126,18 @@ func (s *server) signInToApp(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) sessionPrincipal(r *http.Request) (identity.Principal, error) {
-	cookie, err := r.Cookie(SessionCookie)
-	if err != nil || cookie.Value == "" {
+func sessionCookie(r *http.Request) string {
+	if cookie, err := r.Cookie(SessionCookie); err == nil {
+		return cookie.Value
+	}
+	return ""
+}
+
+func (s *server) sessionPrincipal(ctx context.Context, session string) (identity.Principal, error) {
+	if session == "" {
 		return identity.Principal{}, identity.ErrUnauthenticated
 	}
-	return s.owners.Identity.AuthenticateSession(r.Context(), cookie.Value)
+	return s.owners.Identity.AuthenticateSession(ctx, session)
 }
 
 func signInFailed(w http.ResponseWriter, r *http.Request, reason string) {

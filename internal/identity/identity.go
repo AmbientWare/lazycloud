@@ -42,6 +42,11 @@ var (
 	ErrAdminRequired error = &apitypes.Error{Code: apitypes.Forbidden, Message: "platform administrator access is required"}
 )
 
+// ChannelAccess wakes the requests being served to a user, or in a
+// workspace, to check their access again; the payload is the user's or the
+// workspace's id.
+const ChannelAccess database.Channel = "lc_access"
+
 type UserID uuid.UUID
 
 func (id UserID) String() string { return uuid.UUID(id).String() }

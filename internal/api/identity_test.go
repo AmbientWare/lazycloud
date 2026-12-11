@@ -371,3 +371,77 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestAStreamEndsWhenTheAccessThatOpenedItDoes(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.deploy()
+	admin := e.token("admin@example.com", true)
+	streams := map[string]string{
+		"changes": "/changes/stream",
+		"logs":    "/apps/reports/workloads/function/summarize_sales/logs?follow=true",
+	}
+	ends := map[string]func(t *testing.T, email string, user uuid.UUID) (method, path, token string, body any){
+		"the member is removed": func(_ *testing.T, _ string, user uuid.UUID) (string, string, string, any) {
+			return "DELETE", "/v1/workspaces/acme/members/" + user.String(), e.owner, nil
+		},
+		"the member becomes a viewer": func(_ *testing.T, _ string, user uuid.UUID) (string, string, string, any) {
+			return "PATCH", "/v1/workspaces/acme/members/" + user.String(), e.owner, apitypes.MemberRoleRequest{Role: apitypes.InvitationRoleViewer}
+		},
+		"the account is disabled": func(_ *testing.T, _ string, user uuid.UUID) (string, string, string, any) {
+			return "PATCH", "/v1/users/" + user.String(), admin, map[string]string{"status": "disabled"}
+		},
+		"the token is revoked": func(t *testing.T, email string, _ uuid.UUID) (string, string, string, any) {
+			other, err := e.identity.CreateToken(t.Context(), email, "", "other")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tokens apitypes.TokenList
+			if status := e.do("GET", "/v1/tokens", other, nil, &tokens); status != 200 {
+				t.Fatalf("tokens: %d", status)
+			}
+			opened := slices.IndexFunc(tokens.Tokens, func(token apitypes.Token) bool { return token.Name == "test" })
+			return "DELETE", "/v1/tokens/" + tokens.Tokens[opened].Id.String(), other, nil
+		},
+	}
+	n := 0
+	for ending, end := range ends {
+		for stream, path := range streams {
+			n++
+			email := fmt.Sprintf("member-%d@example.com", n)
+			t.Run(stream+" when "+ending, func(t *testing.T) {
+				token := e.token(email, false)
+				var me apitypes.Me
+				if status := e.do("GET", "/v1/me", token, nil, &me); status != 200 {
+					t.Fatalf("me: %d", status)
+				}
+				if _, err := e.pool.Exec(t.Context(), `insert into workspace_members (workspace_id, user_id, role)
+					select id, $1, 'member' from workspaces where name = 'acme'`, me.User.Id); err != nil {
+					t.Fatal(err)
+				}
+				resp, err := e.send("GET", "/v1/workspaces/acme"+path, token, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = resp.Body.Close() }()
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("open: %d", resp.StatusCode)
+				}
+				method, target, by, body := end(t, email, me.User.Id)
+				if status := e.do(method, target, by, body, nil); status >= 300 {
+					t.Fatalf("%s %s: %d", method, target, status)
+				}
+				ended := make(chan struct{})
+				go func() {
+					defer close(ended)
+					_, _ = io.Copy(io.Discard, resp.Body)
+				}()
+				select {
+				case <-ended:
+				case <-time.After(10 * time.Second):
+					t.Fatal("the stream outlived the access")
+				}
+			})
+		}
+	}
+}

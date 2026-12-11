@@ -2766,8 +2766,8 @@ paths:
         events that followed it, or a `reset` event (data ChangeReset) when
         the server no longer holds them or the client fell behind; the client
         then reloads what it shows. A comment line arrives every 15 seconds
-        without events. The server ends a stream after 10 minutes; clients
-        reconnect with Last-Event-ID.
+        without events. The stream ends when the caller's access to the
+        workspace does.
       parameters:
         - name: Last-Event-ID
           in: header

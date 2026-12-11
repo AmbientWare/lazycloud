@@ -319,7 +319,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	}
 	listener := database.NewListener(session, logger, database.ChannelHost, database.ChannelPodNames, database.ChannelTask, database.ChannelTaskFinished,
 		database.ChannelClaim, database.ChannelLogs, database.ChannelImageBuild, database.ChannelImageBuildLog, storage.ChannelQueue,
-		execution.ChannelContainerLog, database.ChannelContainerOp, databases.Channel)
+		execution.ChannelContainerLog, database.ChannelContainerOp, databases.Channel, identity.ChannelAccess)
 	masterKey, err := secrets.LoadFileKey(cfg.secretsKey)
 	if err != nil {
 		return err
