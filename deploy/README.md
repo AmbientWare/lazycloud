@@ -93,9 +93,10 @@ document in us-east-1 and the account's GitHub OIDC provider.
   at WorkOS without them.
 - The server reads the TCP certificate at start, so a renewal waits for the
   next release or restart.
-- Images are linux/amd64. The server image carries the agent archive of
-  each host architecture. The arm64 one holds only the agent, snapshotter
-  and supervisor: arm64 hosts are database pool hosts.
+- The server, scheduler and web images are linux/amd64; the Python bases
+  are built for amd64 and arm64. The server image carries the agent archive
+  of each host architecture, both complete: arm64 hosts are database pool
+  hosts and joined machines.
 - Real-EC2 fleet acceptance runs in `AWS_PROFILE=default` and only under the
   `cloudaccount` build tag:
   `LAZYCLOUD_EC2_ACCEPTANCE_PROFILE=default go test -tags cloudaccount -run TestRealEC2 ./internal/compute/`.
