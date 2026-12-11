@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -168,23 +169,75 @@ func TestAContainersMemorySampleHoldsWhatItHoldsAfterAFork(t *testing.T) {
 	s.send(t, start)
 	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	waitLog(t, e.server, id, "forked")
-	// The kernel's memory counters trail the fork by a few seconds.
-	const settled = 25
-	forkedAt := len(s.messages())
+	// The kernel's counters trail the fork. Once they have settled, the
+	// container's processes map less than it holds.
+	stat := filepath.Join(e.cgroupOf("lazycloud-"+id), "memory.stat")
+	testkit.Eventually(t, "the processes of "+id+" map less than it holds", func() bool {
+		mem := readKeyed(stat)
+		return mem["anon"] > 0 && mem["anon"]+mem["file_mapped"] < heldMemoryBytes
+	})
+	// The interpreter and, under a sandbox, the sandbox's own memory come
+	// on top of what the workload holds.
+	if got := nextMemorySample(t, s, id); got < heldMemoryBytes || got > heldMemoryBytes*3/2 {
+		t.Fatalf("a container holding %d bytes after a fork is sampled at %d", heldMemoryBytes, got)
+	}
+}
+
+// nextMemorySample is the memory of a sample the agent took of the container
+// wholly after the call.
+func nextMemorySample(t *testing.T, s *serverSession, id string) uint64 {
+	t.Helper()
+	from := len(s.messages())
 	var last *hostproto.ContainerSample
-	testkit.Eventually(t, "samples of "+id+" taken after it forked", func() bool {
+	testkit.Eventually(t, "two more samples of "+id, func() bool {
 		taken := 0
-		for _, m := range s.messages()[forkedAt:] {
+		for _, m := range s.messages()[from:] {
 			for _, sample := range m.GetMetrics().GetSamples() {
 				if sample.GetContainerId() == id {
 					taken, last = taken+1, sample
 				}
 			}
 		}
-		return taken >= settled
+		return taken >= 2
 	})
-	if last.GetMemoryRssBytes() < heldMemoryBytes {
-		t.Fatalf("a container holding %d bytes after a fork is sampled at %d", heldMemoryBytes, last.GetMemoryRssBytes())
+	return last.GetMemoryRssBytes()
+}
+
+const (
+	cachedFileBytes = 96 << 20
+	fileReader      = `
+import os, time
+block = os.urandom(1 << 20)
+with open("/var/tmp/written", "wb") as written:
+    for _ in range(96):
+        written.write(block)
+with open("/var/tmp/written", "rb") as written:
+    while written.read(1 << 20):
+        pass
+print("read", flush=True)
+time.sleep(600)
+`
+)
+
+func TestAContainersMemorySampleLeavesOutTheFilesItReadAndWrote(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.metricsInterval = 200 * time.Millisecond
+	e.startAgent()
+	s := e.session()
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", fileReader}})
+	id := start.GetStart().GetContainerId()
+	s.send(t, start)
+	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	waitLog(t, e.server, id, "read")
+	// The host keeps the file's data in memory it can drop, under a sandbox
+	// too, and charges the container for it.
+	mem := readKeyed(filepath.Join(e.cgroupOf("lazycloud-"+id), "memory.stat"))
+	if cached := mem["file"] - mem["shmem"]; cached < cachedFileBytes/2 {
+		t.Fatalf("the host caches %d bytes of the %d the container wrote and read; the check needs them cached", cached, cachedFileBytes)
+	}
+	if got := nextMemorySample(t, s, id); got > cachedFileBytes/2 {
+		t.Fatalf("a container that holds an interpreter and read a file of %d bytes is sampled at %d", cachedFileBytes, got)
 	}
 }
 
