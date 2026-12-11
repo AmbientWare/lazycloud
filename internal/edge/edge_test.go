@@ -782,54 +782,6 @@ update releases set load_error = $2 where id = $1`, rel, message); err != nil {
 	}
 }
 
-func TestAReplacedReleaseKeepsNothingWarmForTheRequestsItStillServes(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := newTestEdge(t, pool)
-	ctx := t.Context()
-	host := dbtest.NewHost(t, pool, 4000, 1<<32)
-	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
-	if _, err := pool.Exec(ctx, `update releases set spec = spec || '{"keep_warm_seconds": 60, "concurrency": 2, "http": {"kind": "asgi"}}'`); err != nil {
-		t.Fatal(err)
-	}
-	replaced, err := e.resolve(ctx, "web-0123abcd.lazycloud.localhost:8082")
-	if err != nil {
-		t.Fatal(err)
-	}
-	published := func() execution.EndpointLoad {
-		loads, _ := e.collectLoads(time.Now())
-		for _, l := range loads {
-			if l.Release == replaced.release.id {
-				return l
-			}
-		}
-		return execution.EndpointLoad{}
-	}
-	var serving []*lease
-	for range 2 {
-		l, err := e.acquire(ctx, replaced, time.Now().Add(testkit.WaitLimit))
-		if err != nil {
-			t.Fatal(err)
-		}
-		serving = append(serving, l)
-	}
-	if _, err := pool.Exec(ctx, `update workloads set active_release_id = (select id from releases where version = 2)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.reloadRoutes(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := published(); got.InFlight != 2 {
-		t.Fatalf("a replaced release serving two requests publishes %+v; want them in flight until the new release is ready", got)
-	}
-	for _, l := range serving {
-		l.end()
-	}
-	if got := published(); got.InFlight != 0 || got.WindowPeak != 0 {
-		t.Fatalf("after its requests ended the replaced release publishes %+v; want no demand, or its containers stay up for keep_warm", got)
-	}
-}
-
 func TestARequestToAStartingPodContainerIsHeldUntilItIsReady(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

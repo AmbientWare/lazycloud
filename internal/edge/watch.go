@@ -94,33 +94,9 @@ func (e *Edge) reloadLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	previous := e.routes.Swap(routes)
+	e.routes.Store(routes)
 	e.reloadStarted = started
-	e.endReplacedWindows(previous, routes)
 	return nil
-}
-
-// endReplacedWindows ends the keep-warm window of each release a deploy
-// replaced: the requests it still serves count while they run and keep
-// nothing warm after. A release made active again keeps warm as its spec
-// says.
-func (e *Edge) endReplacedWindows(previous, next *routeTable) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for id, before := range previous.byID {
-		after := next.byID[id]
-		if before.active == nil || (after != nil && after.active != nil && after.active.id == before.active.id) {
-			continue
-		}
-		if l := e.loads[before.active.id]; l != nil {
-			l.keepWarm = 0
-		}
-		if after != nil && after.active != nil {
-			if l := e.loads[after.active.id]; l != nil {
-				l.keepWarm = after.active.keepWarm
-			}
-		}
-	}
 }
 
 func (e *Edge) reloadOnMiss(ctx context.Context, since time.Time) error {
