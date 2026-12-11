@@ -212,3 +212,41 @@ from credit_lots where user_id = $1`, owner).Scan(&expiring, &purchased); err !=
 		t.Fatalf("after later usage in a paid seat hour: %d from trial and subscription credit and %d from purchased, want %d and %d", expiring, purchased, other, seats)
 	}
 }
+
+// A lot pays for usage up to the instant it expires and none after it, in
+// the hour it expires in too, however late the rollup runs.
+func TestAnExpiredLotPaysNothingForUsageAfterItExpired(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.user()
+	f.account(owner)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-3 * time.Hour)
+	expired := hour.Add(29*time.Minute + 19*time.Second)
+	const amount = 5_000_000
+	lot := f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:1", amount: amount, effective: hour.Add(-24 * time.Hour), expires: &expired})
+	ws := f.workspace(owner)
+	rel := f.release(ws)
+	host := f.host(time.Now())
+	run := func(ready time.Time, d time.Duration) uuid.UUID {
+		stopped := ready.Add(d)
+		return f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 250, memoryBytes: 1 << 30})
+	}
+	early, late := run(hour.Add(15*time.Minute), 10*time.Minute), run(hour.Add(32*time.Minute+50*time.Second), 55*time.Second)
+	f.meter()
+	cost := func(container uuid.UUID) (total int64) {
+		for _, e := range f.ledger(container) {
+			total += e.cost
+		}
+		return total
+	}
+	before, after := cost(early), cost(late)
+	if before == 0 || before > amount || after == 0 {
+		t.Fatalf("usage of %d before the lot's %d expired and %d after", before, amount, after)
+	}
+	f.rollup()
+	spent := dbtest.One[int64](t, f.pool, "select spent_nanos from credit_lots where id = $1", lot)
+	trial := dbtest.One[int64](t, f.pool, "select spent_nanos from credit_lots where user_id = $1 and kind = 'trial'", owner)
+	if spent != before || trial != after {
+		t.Fatalf("the expired lot paid %d and the trial %d, want %d and %d", spent, trial, before, after)
+	}
+}

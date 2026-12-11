@@ -37,6 +37,27 @@ func (q *Queries) ClaimRollup(ctx context.Context) (ClaimRollupRow, error) {
 	return i, err
 }
 
+const costBefore = `-- name: CostBefore :one
+select coalesce(sum(cost_nanos), 0)::bigint
+from ledger_entries
+where user_id = $1 and started_at >= $2::timestamptz and started_at < $3::timestamptz
+`
+
+type CostBeforeParams struct {
+	UserID uuid.UUID
+	Hour   time.Time
+	Before time.Time
+}
+
+// What the account's usage in the hour cost before an instant inside it,
+// counting each entry by when it started.
+func (q *Queries) CostBefore(ctx context.Context, arg CostBeforeParams) (int64, error) {
+	row := q.db.QueryRow(ctx, costBefore, arg.UserID, arg.Hour, arg.Before)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const coverHours = `-- name: CoverHours :exec
 update billing_hours h
 set credited_nanos = h.credited_nanos + d.credited,
