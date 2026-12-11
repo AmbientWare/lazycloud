@@ -116,8 +116,8 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			return ErrNotAccepting
 		}
 		spec := fn.Spec
-		if machine := compute.PinnedMachine(spec); machine != "" && req.run() {
-			if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(req.Workspace), machine); err != nil {
+		if req.run() {
+			if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(req.Workspace), spec); err != nil {
 				return err
 			}
 		}

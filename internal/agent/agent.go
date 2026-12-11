@@ -163,6 +163,7 @@ type Agent struct {
 	log             *slog.Logger
 	docker          *client.Client
 	dockerRefusal   string
+	checkpoints     bool
 	identity        identity
 	capacity        *hostproto.Capacity
 	topology        cpu.Topology
@@ -339,6 +340,7 @@ func Run(ctx context.Context, cfg Config) error {
 		peerAddress:     peerAddress(cfg, route),
 		docker:          docker,
 		dockerRefusal:   dockerRefusal,
+		checkpoints:     canCheckpoint(ctx, docker, cfg.OCIRuntime),
 		identity:        id,
 		capacity:        offered.capacity,
 		topology:        machine.topology,

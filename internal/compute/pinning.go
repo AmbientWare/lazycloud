@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,42 +12,27 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// PinnedMachine returns the machine a spec pins, or "" when it pins none.
-func PinnedMachine(spec apitypes.WorkloadSpec) string {
-	if spec.Placement == nil || spec.Placement.Machine == nil {
-		return ""
-	}
-	return *spec.Placement.Machine
+// CheckMachineServes refuses a spec pinned to a machine that does not exist,
+// does not serve the workspace, or reported that it cannot run the spec. A
+// deployment pinned to a machine that exists waits for it while it is
+// offline.
+func CheckMachineServes(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec) error {
+	_, _, err := machinePin(ctx, db, workspace, spec)
+	return err
 }
 
-// CheckMachineServes refuses a pin to a machine that does not exist or does
-// not serve the workspace. A deployment pinned to a machine that exists
-// waits for it while it is offline.
-func CheckMachineServes(ctx context.Context, db DBTX, workspace uuid.UUID, machine string) error {
-	_, err := New(db).PinnedMachine(ctx, PinnedMachineParams{WorkspaceID: workspace, Name: machine})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return notServing(ctx, db, workspace, machine)
-	}
-	if err != nil {
-		return fmt.Errorf("read pinned machine: %w", err)
-	}
-	return nil
-}
-
-// CheckMachineRuns refuses a run pinned to a machine that is missing or
-// cannot take work now: a run fails at once rather than waiting for the
-// machine, and never falls back to other capacity. A run admitted just
-// before the machine stops serving fails when execution stops the
-// machine's containers.
-func CheckMachineRuns(ctx context.Context, db DBTX, workspace uuid.UUID, machine string) error {
-	row, err := New(db).PinnedMachine(ctx, PinnedMachineParams{WorkspaceID: workspace, Name: machine})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return notServing(ctx, db, workspace, machine)
-	}
-	if err != nil {
-		return fmt.Errorf("read pinned machine: %w", err)
+// CheckMachineRuns refuses a run pinned to a machine CheckMachineServes
+// refuses or that cannot take work now: a run fails at once rather than
+// waiting for the machine, and never falls back to other capacity. A run
+// admitted just before the machine stops serving fails when execution
+// stops the machine's containers.
+func CheckMachineRuns(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec) error {
+	machine, row, err := machinePin(ctx, db, workspace, spec)
+	if err != nil || machine == "" {
+		return err
 	}
 	fresh := row.LastSeenAt != nil && time.Since(*row.LastSeenAt) < LivenessTimeout
 	switch {
@@ -60,6 +46,32 @@ func CheckMachineRuns(ctx context.Context, db DBTX, workspace uuid.UUID, machine
 	return nil
 }
 
+// machinePin returns the machine spec pins and its host, or "" when spec
+// pins none.
+func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec) (string, PinnedMachineRow, error) {
+	if spec.Placement == nil || spec.Placement.Machine == nil || *spec.Placement.Machine == "" {
+		return "", PinnedMachineRow{}, nil
+	}
+	machine := *spec.Placement.Machine
+	row, err := New(db).PinnedMachine(ctx, PinnedMachineParams{WorkspaceID: workspace, Name: machine})
+	if errors.Is(err, pgx.ErrNoRows) {
+		name, err := New(db).WorkspaceName(ctx, workspace)
+		if err != nil {
+			return "", row, fmt.Errorf("read workspace name: %w", err)
+		}
+		return "", row, apitypes.Invalid(
+			"machine %q is not joined to this account or does not serve workspace %q", machine, name)
+	}
+	if err != nil {
+		return "", row, fmt.Errorf("read pinned machine: %w", err)
+	}
+	if pick.Value(spec.DockerEnabled) && !slices.Contains(row.AgentFeatures, string(AgentDocker)) {
+		return "", row, apitypes.Invalid(
+			"machine %q cannot run docker_enabled workloads; remove docker_enabled or the machine pin", machine)
+	}
+	return machine, row, nil
+}
+
 // MachineOffline is why a run pinned to machine fails while the machine
 // does not report.
 func MachineOffline(machine string) string {
@@ -70,16 +82,7 @@ func notTakingWork[S ~string](machine string, state S) string {
 	return fmt.Sprintf("machine %q is %s and takes no work; runs pinned to it fail until it is ready", machine, state)
 }
 
-func notServing(ctx context.Context, db DBTX, workspace uuid.UUID, machine string) error {
-	name, err := New(db).WorkspaceName(ctx, workspace)
-	if err != nil {
-		return fmt.Errorf("read workspace name: %w", err)
-	}
-	return apitypes.Invalid(
-		"machine %q is not joined to this account or does not serve workspace %q", machine, name)
-}
-
 // CheckMachineServes is CheckMachineServes over the owner's pool.
-func (c *Compute) CheckMachineServes(ctx context.Context, workspace identity.WorkspaceID, machine string) error {
-	return CheckMachineServes(ctx, c.pool, uuid.UUID(workspace), machine)
+func (c *Compute) CheckMachineServes(ctx context.Context, workspace identity.WorkspaceID, spec apitypes.WorkloadSpec) error {
+	return CheckMachineServes(ctx, c.pool, uuid.UUID(workspace), spec)
 }

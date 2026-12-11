@@ -171,7 +171,13 @@ type SessionEpoch int64
 
 type AgentFeature string
 
-const AgentDatabaseIdentity AgentFeature = "database_identity"
+const (
+	AgentDatabaseIdentity AgentFeature = "database_identity"
+	// AgentDocker: the host runs docker_enabled containers.
+	AgentDocker AgentFeature = "docker"
+	// AgentCheckpoint: the host's Docker checkpoints and restores containers.
+	AgentCheckpoint AgentFeature = "checkpoint"
+)
 
 // SessionOpen is what a host reports when its session opens.
 type SessionOpen struct {

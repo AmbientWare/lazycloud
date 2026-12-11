@@ -222,31 +222,35 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 }
 
 const lockSnapshotSource = `-- name: LockSnapshotSource :one
-select c.id, c.host_id, c.release_id::uuid as release_id, c.state, c.purpose, w.kind, r.spec
+select c.id, c.host_id, c.release_id::uuid as release_id, c.state, c.purpose, w.kind, r.spec,
+       coalesce($1::text = any(h.agent_features), false)::bool as host_checkpoints
 from containers c
 join releases r on r.id = c.release_id
 join workloads w on w.id = r.workload_id
-where c.id = $1 and c.workspace_id = $2
+left join hosts h on h.id = c.host_id
+where c.id = $2 and c.workspace_id = $3
 for share of c
 `
 
 type LockSnapshotSourceParams struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
+	CheckpointFeature string
+	ID                uuid.UUID
+	WorkspaceID       uuid.UUID
 }
 
 type LockSnapshotSourceRow struct {
-	ID        uuid.UUID
-	HostID    *uuid.UUID
-	ReleaseID uuid.UUID
-	State     string
-	Purpose   string
-	Kind      string
-	Spec      apitypes.WorkloadSpec
+	ID              uuid.UUID
+	HostID          *uuid.UUID
+	ReleaseID       uuid.UUID
+	State           string
+	Purpose         string
+	Kind            string
+	Spec            apitypes.WorkloadSpec
+	HostCheckpoints bool
 }
 
 func (q *Queries) LockSnapshotSource(ctx context.Context, arg LockSnapshotSourceParams) (LockSnapshotSourceRow, error) {
-	row := q.db.QueryRow(ctx, lockSnapshotSource, arg.ID, arg.WorkspaceID)
+	row := q.db.QueryRow(ctx, lockSnapshotSource, arg.CheckpointFeature, arg.ID, arg.WorkspaceID)
 	var i LockSnapshotSourceRow
 	err := row.Scan(
 		&i.ID,
@@ -256,6 +260,7 @@ func (q *Queries) LockSnapshotSource(ctx context.Context, arg LockSnapshotSource
 		&i.Purpose,
 		&i.Kind,
 		&i.Spec,
+		&i.HostCheckpoints,
 	)
 	return i, err
 }
@@ -456,6 +461,7 @@ insert into memory_snapshots (workspace_id, release_id, container_id, automatic,
 select distinct on (c.release_id) c.workspace_id, c.release_id, c.id, true, 'pending', $1::text
 from containers c
 join releases r on r.id = c.release_id
+join hosts h on h.id = c.host_id and $2::text = any(h.agent_features)
 where c.state = 'ready' and c.purpose = 'serve' and r.spec ? 'checkpoint'
   and not coalesce((r.spec ->> 'docker_enabled')::boolean, false)
   and not exists (
@@ -467,8 +473,13 @@ on conflict (release_id) where automatic and state <> 'failed' do nothing
 returning (select h.host_id from containers h where h.id = container_id) as host_id
 `
 
-func (q *Queries) TakeAutomaticSnapshots(ctx context.Context, traceparent *string) ([]*uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, takeAutomaticSnapshots, traceparent)
+type TakeAutomaticSnapshotsParams struct {
+	Traceparent       *string
+	CheckpointFeature string
+}
+
+func (q *Queries) TakeAutomaticSnapshots(ctx context.Context, arg TakeAutomaticSnapshotsParams) ([]*uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, takeAutomaticSnapshots, arg.Traceparent, arg.CheckpointFeature)
 	if err != nil {
 		return nil, err
 	}

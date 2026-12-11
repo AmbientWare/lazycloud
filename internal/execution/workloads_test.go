@@ -2,7 +2,6 @@ package execution
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -42,6 +41,11 @@ func readyOnHost(t *testing.T, pool *pgxpool.Pool, e *Execution, container Conta
 		t.Fatal(err)
 	}
 	return host
+}
+
+func checkpoints(t *testing.T, pool *pgxpool.Pool, host uuid.UUID) {
+	t.Helper()
+	dbtest.Exec(t, pool, "update hosts set agent_features = array[$2::text] where id = $1", host, string(compute.AgentCheckpoint))
 }
 
 func age(t *testing.T, pool *pgxpool.Pool, container ContainerID, by time.Duration) {
@@ -336,6 +340,7 @@ func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 		t.Fatalf("snapshot of a plain function: %v", err)
 	}
 	host := readyOnHost(t, pool, e, inst.ID)
+	checkpoints(t, pool, host)
 	snap, err := e.CreateSnapshot(t.Context(), CallerUser, f.workspace, inst.ID, nil)
 	if err != nil || snap.State != apitypes.MemorySnapshotStatePending {
 		t.Fatalf("snapshot = %+v, %v", snap, err)
@@ -348,7 +353,7 @@ func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 		t.Fatal("another host completed the snapshot")
 	}
 	if err := e.CompleteSnapshot(t.Context(), compute.HostID(host), SnapshotOutcome{
-		Snapshot: snap.ID, Container: inst.ID, Failure: "CRIU is not installed", Unsupported: true,
+		Snapshot: snap.ID, Container: inst.ID, Failure: "the sandbox did not save",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -356,8 +361,7 @@ func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 	if err != nil || got.State != apitypes.MemorySnapshotStateFailed {
 		t.Fatalf("snapshot = %+v, %v", got, err)
 	}
-	var unsupported *UnsupportedError
-	if failure := SnapshotFailure(got); !errors.As(failure, &unsupported) {
+	if failure := SnapshotFailure(got); apitypes.CodeOf(failure) != apitypes.Conflict {
 		t.Fatalf("failure = %v", failure)
 	}
 	if err := e.CompleteSnapshot(t.Context(), compute.HostID(host), SnapshotOutcome{Snapshot: snap.ID, Container: inst.ID, SizeBytes: 1, SHA256: strings.Repeat("a", 64)}); err == nil {
