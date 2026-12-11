@@ -54,6 +54,7 @@ def test_json_mode_prints_only_the_result_and_exits_2_for_usage_and_1_for_other_
     "command",
     [
         ("volume", "delete", "vol-a"),
+        ("secret", "delete", "API_TOKEN"),
         ("cloud", "forget"),
         ("database", "delete", "orders"),
         ("database", "backup", "delete", "0192f0a0-0000-7000-8000-000000000001"),
