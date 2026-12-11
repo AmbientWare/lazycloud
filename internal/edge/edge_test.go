@@ -770,3 +770,47 @@ func TestAReplacedReleaseKeepsNothingWarmForTheRequestsItStillServes(t *testing.
 		t.Fatalf("after its requests ended the replaced release publishes %+v; want no demand, or its containers stay up for keep_warm", got)
 	}
 }
+
+func TestARequestToAStartingPodContainerIsHeldUntilItIsReady(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := newTestEdge(t, pool)
+	host := dbtest.NewHost(t, pool, 4000, 1<<32)
+	pod, _ := podFixture(t, pool, host, "starting", 1)
+	var container uuid.UUID
+	if err := pool.QueryRow(t.Context(), `
+insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
+select a.workspace_id, w.active_release_id, w.id, 'starting', $2, 1, 1000, 1 << 28
+from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`, pod, host).Scan(&container); err != nil {
+		t.Fatal(err)
+	}
+	connectHost(t, e, host)
+
+	answer := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, e.ContainerPortURL(container, podFixturePort), nil))
+		answer <- w.Code
+	}()
+	testkit.Eventually(t, "the request waits for the container", func() bool {
+		select {
+		case code := <-answer:
+			t.Fatalf("a request to a container that is still starting answered %d at once; want it held until the container is ready", code)
+		default:
+		}
+		e.podWaits.mu.Lock()
+		defer e.podWaits.mu.Unlock()
+		return e.podWaits.waiting[pod] != nil
+	})
+	if _, err := pool.Exec(t.Context(), `update containers set state = 'ready', ready_at = now() where id = $1`, container); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-answer:
+		if code != http.StatusOK {
+			t.Fatalf("the held request answered %d once the container was ready; want 200", code)
+		}
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the held request was not served once the container was ready")
+	}
+}
