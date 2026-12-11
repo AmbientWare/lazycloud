@@ -493,8 +493,15 @@ func (s *Supervisor) slotLoaded(sl *slot) {
 	s.loaded[sl] = true
 	if !s.ready && len(s.loaded) == len(s.slots) {
 		s.ready = true
-		s.out.push(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{}}})
+		s.out.push(slotsReady(nil))
 	}
+}
+
+// slotsReady is the supervisor's statement that it serves, with the
+// attempts that hold its slots. It says what this process does for a
+// request, so the agent never assumes it from who started the container.
+func slotsReady(running []string) *hostproto.SupervisorMessage {
+	return &hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{RunningAttempts: running, Admits: true}}}
 }
 
 func (s *Supervisor) readyMessage() *hostproto.SupervisorMessage {
@@ -517,7 +524,7 @@ func (s *Supervisor) readyMessage() *hostproto.SupervisorMessage {
 		sl.outMu.Unlock()
 	}
 	running = append(running, s.out.unreportedAttempts()...)
-	return &hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{RunningAttempts: running}}}
+	return slotsReady(running)
 }
 
 func (s *Supervisor) loadFailed(e *hostproto.RunnerError) {

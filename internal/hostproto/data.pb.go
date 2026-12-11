@@ -1201,13 +1201,11 @@ func (*ForwardUp_Synced) isForwardUp_Body() {}
 func (*ForwardUp_Admitted) isForwardUp_Body() {}
 
 // Admitted tells the edge to send the held request's body: a worker of the
-// container has the request and will not refuse it.
+// container has the request and will not refuse it. A container whose
+// supervisor is from before admission cannot say so; the agent answers
+// admitted for it at once, and it may still refuse the request.
 type Admitted struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// The container was started by an agent from before admission and cannot
-	// say whether it takes a request before the body is sent, so it may still
-	// refuse this one.
-	Unconfirmed   bool `protobuf:"varint,1,opt,name=unconfirmed,proto3" json:"unconfirmed,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1240,13 +1238,6 @@ func (x *Admitted) ProtoReflect() protoreflect.Message {
 // Deprecated: Use Admitted.ProtoReflect.Descriptor instead.
 func (*Admitted) Descriptor() ([]byte, []int) {
 	return file_host_v1_data_proto_rawDescGZIP(), []int{15}
-}
-
-func (x *Admitted) GetUnconfirmed() bool {
-	if x != nil {
-		return x.Unconfirmed
-	}
-	return false
 }
 
 type ResponseHead struct {
@@ -1470,9 +1461,9 @@ const file_host_v1_data_proto_rawDesc = "" +
 	"\x05error\x18\x04 \x01(\v2\x1f.lazycloud.host.v1.ForwardErrorH\x00R\x05error\x127\n" +
 	"\x06synced\x18\x05 \x01(\v2\x1d.lazycloud.host.v1.SyncResultH\x00R\x06synced\x129\n" +
 	"\badmitted\x18\x06 \x01(\v2\x1b.lazycloud.host.v1.AdmittedH\x00R\badmittedB\x06\n" +
-	"\x04body\",\n" +
-	"\bAdmitted\x12 \n" +
-	"\vunconfirmed\x18\x01 \x01(\bR\vunconfirmed\"[\n" +
+	"\x04body\"\n" +
+	"\n" +
+	"\bAdmitted\"[\n" +
 	"\fResponseHead\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\x05R\x06status\x123\n" +
 	"\aheaders\x18\x02 \x03(\v2\x19.lazycloud.host.v1.HeaderR\aheaders\"a\n" +

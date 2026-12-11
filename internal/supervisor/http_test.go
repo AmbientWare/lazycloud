@@ -215,7 +215,7 @@ func (h *httpHarness) ask(t *testing.T) *asking {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set(AdmitHeader, "1")
+	req.Header.Set(hostproto.AdmitHeader, "1")
 	go func() {
 		resp, err := h.client.Do(req)
 		if err != nil {

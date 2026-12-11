@@ -96,21 +96,26 @@ func (s *answeringStream) Recv() (*hostproto.ForwardUp, error) {
 func connectHost(t *testing.T, e *Edge, host uuid.UUID) <-chan string {
 	t.Helper()
 	heads := make(chan string, 16)
-	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
-		return &answeringStream{ctx: t.Context(), heads: heads}
+	parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
+		return &answeringStream{ctx: ctx, heads: heads}
 	})
 	return heads
 }
 
 // parkStreams keeps one stream of host from next parked at the edge.
-func parkStreams(t *testing.T, e *Edge, host uuid.UUID, next func() hostproto.HostData_ForwardServer) {
+// parkStreams keeps one stream of host parked at e, each made by next. A
+// stream's context ends when the edge ends its call, as a gRPC stream's
+// does.
+func parkStreams(t *testing.T, e *Edge, host uuid.UUID, next func(context.Context) hostproto.HostData_ForwardServer) {
 	t.Helper()
 	s := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for t.Context().Err() == nil {
-			_ = s.Forward(next())
+			ctx, cancel := context.WithCancel(t.Context())
+			_ = s.Forward(next(ctx))
+			cancel()
 		}
 	}()
 	t.Cleanup(func() { <-done })
@@ -209,8 +214,8 @@ func TestARequestOutlastsAContainerBrieflyNotRunningOnItsRestartingHost(t *testi
 	go func() { _ = e.Run(t.Context()) }()
 	heads := make(chan string, 2*maxNotRunningTries)
 	back := time.Now().Add(time.Second)
-	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
-		return &restartingStream{answeringStream: answeringStream{ctx: t.Context(), heads: heads}, back: back}
+	parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
+		return &restartingStream{answeringStream: answeringStream{ctx: ctx, heads: heads}, back: back}
 	})
 
 	if code := get(t.Context(), e, "web-0123abcd"); code != http.StatusOK {
@@ -267,7 +272,7 @@ func TestBufferedBodiesStayWithinTheEdgeBudget(t *testing.T) {
 	}
 	read := func(bytes int) (*requestBody, error) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(strings.Repeat("x", bytes)))
-		return e.readBody(req, true)
+		return e.readBody(req, http.NewResponseController(httptest.NewRecorder()), true)
 	}
 	if _, err := read(64); !errors.Is(err, errBufferFull) {
 		t.Fatalf("read past the budget: %v; want errBufferFull", err)
@@ -930,8 +935,8 @@ func (s *upgradingStream) Recv() (*hostproto.ForwardUp, error) {
 func upgradedConnection(t *testing.T, e *Edge, host uuid.UUID, address string) (receive func(size int)) {
 	t.Helper()
 	frames := make(chan int)
-	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
-		return &upgradingStream{ctx: t.Context(), frames: frames}
+	parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
+		return &upgradingStream{ctx: ctx, frames: frames}
 	})
 	server := httptest.NewServer(e)
 	t.Cleanup(server.Close)

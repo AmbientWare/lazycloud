@@ -104,8 +104,8 @@ func TestWhatAPodOrSandboxPortSendsItsCallerIsBilledAsItsEgress(t *testing.T) {
 			e := newTestEdge(t, pool)
 			writingRequests(t, e)
 			const size = 1 << 20
-			parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
-				return &sendingStream{ctx: t.Context(), size: size}
+			parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
+				return &sendingStream{ctx: ctx, size: size}
 			})
 
 			w := httptest.NewRecorder()

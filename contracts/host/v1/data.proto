@@ -167,13 +167,10 @@ message ForwardUp {
 }
 
 // Admitted tells the edge to send the held request's body: a worker of the
-// container has the request and will not refuse it.
-message Admitted {
-  // The container was started by an agent from before admission and cannot
-  // say whether it takes a request before the body is sent, so it may still
-  // refuse this one.
-  bool unconfirmed = 1;
-}
+// container has the request and will not refuse it. A container whose
+// supervisor is from before admission cannot say so; the agent answers
+// admitted for it at once, and it may still refuse the request.
+message Admitted {}
 
 message ResponseHead {
   int32 status = 1;

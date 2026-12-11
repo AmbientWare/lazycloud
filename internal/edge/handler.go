@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,10 +29,13 @@ import (
 )
 
 const (
-	// unadmittedReplayBytes is the longest body the edge keeps to send
-	// again to a host that may refuse the request after its body was sent.
-	unadmittedReplayBytes = 64 << 10
-	bodyChunk             = 32 << 10
+	// shortBodyBytes is the longest body of a declared length the edge
+	// reads before the request waits for a slot or takes one. Such a body
+	// is whole before a worker is kept for it, the server sees its client
+	// leave while the request waits, and it can be sent again to a host
+	// that refuses the request after it was sent.
+	shortBodyBytes = 64 << 10
+	bodyChunk      = 32 << 10
 	// maxNotRunningTries bounds how often one request is sent again after a
 	// host said the container does not run there. Unlike a busy container,
 	// that is PostgreSQL and the host disagreeing, which waiting in line
@@ -148,18 +152,59 @@ func isPlatformToken(value string) bool {
 }
 
 // requestBody is a request's body on its way to a container. An endpoint's
-// is read whole first, since a failed attempt sends it again; any other is
-// read from the client as it is sent.
+// is read whole first, since a failed attempt sends it again, and so is a
+// short one of a declared length; any other is read from the client as it
+// is sent.
 type requestBody struct {
 	buffered []byte
 	stream   io.Reader
-	// length is the stream's declared length, below zero when it has none.
-	length int64
+	// client is stream when it reads the client's connection.
+	client *clientBody
 	// started means a host was sent the start of stream, which the client
 	// will not send again.
 	started bool
 	upgrade bool
 	release func()
+}
+
+// clientBody is a request body read from the client's connection as it is
+// sent, whose reading can be ended while a read waits for a client that
+// sends nothing.
+type clientBody struct {
+	r  io.Reader
+	rc *http.ResponseController
+	// reading is held for the length of a read.
+	reading sync.Mutex
+	ended   atomic.Bool
+	// failed is the error of a read that end did not cause, the body's end
+	// aside. The body's sender writes it; it is read once the sender is done.
+	failed error
+}
+
+var errBodyEnded = errors.New("the reading of the request body was ended")
+
+func (b *clientBody) Read(p []byte) (int, error) {
+	b.reading.Lock()
+	defer b.reading.Unlock()
+	if b.ended.Load() {
+		return 0, errBodyEnded
+	}
+	n, err := b.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && !b.ended.Load() {
+		b.failed = err
+	}
+	return n, err
+}
+
+// end stops the reading for good: a read in flight returns and none starts.
+// Only a read deadline in the past ends a read of the connection, and the
+// server takes that failed read for the client leaving: it cancels the
+// request's context and stops watching the connection.
+func (b *clientBody) end() {
+	b.ended.Store(true)
+	_ = b.rc.SetReadDeadline(time.Now())
+	b.reading.Lock()
+	defer b.reading.Unlock()
 }
 
 // resendable reports whether the whole body can still be sent to a
@@ -197,16 +242,24 @@ func (br *budgetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (e *Edge) readBody(r *http.Request, endpoint bool) (*requestBody, error) {
+func (e *Edge) readBody(r *http.Request, rc *http.ResponseController, endpoint bool) (*requestBody, error) {
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
 		return &requestBody{release: func() {}}, nil
 	}
-	body := &requestBody{stream: r.Body, length: r.ContentLength, release: func() {}}
-	if endpoint {
-		if err := e.keep(body, execution.MaxPayloadBytes); err != nil {
-			body.release()
-			return nil, err
-		}
+	body := &requestBody{stream: r.Body, release: func() {}}
+	var err error
+	switch {
+	case endpoint:
+		err = e.keep(body, execution.MaxPayloadBytes)
+	case r.ContentLength > 0 && r.ContentLength <= shortBodyBytes:
+		err = e.keep(body, shortBodyBytes)
+	default:
+		body.client = &clientBody{r: r.Body, rc: rc}
+		body.stream = body.client
+	}
+	if err != nil {
+		body.release()
+		return nil, err
 	}
 	return body, nil
 }
@@ -236,14 +289,14 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 		return
 	}
 	upgrade := r.Header.Get("Upgrade") != ""
-	body, err := e.readBody(r, t.workload.kind == apitypes.WorkloadKindEndpoint)
+	rc := http.NewResponseController(w)
+	body, err := e.readBody(r, rc, t.workload.kind == apitypes.WorkloadKindEndpoint)
 	if err != nil {
 		e.fail(w, r, err)
 		return
 	}
 	defer func() { body.release() }()
 	body.upgrade = upgrade
-	rc := http.NewResponseController(w)
 	// A streamed body is still being sent while the response comes back.
 	_ = rc.EnableFullDuplex()
 	head := e.requestHead(r, platformTokenConsumed, upgrade, body, rec.id)
@@ -335,6 +388,7 @@ func (e *Edge) requestHead(r *http.Request, platformTokenConsumed, upgrade bool,
 	header := r.Header.Clone()
 	header.Set(RequestIDHeader, request.String())
 	hostproto.DropHopHeaders(header)
+	header.Del(hostproto.AdmitHeader)
 	DropCookies(header, isGateCookie)
 	if upgrade {
 		header.Set("Connection", "Upgrade")
@@ -378,36 +432,26 @@ type exchangeState struct {
 	first  *hostproto.ForwardUp
 	// sending is closed once the body's sender is done; a body that was
 	// never sent has none.
-	sending chan struct{}
-	started bool
-	stop    func() bool
+	sending  chan struct{}
+	started  bool
+	stop     func() bool
+	deadline time.Time
+	// bound ends a response whose client is no longer watched.
+	bound *time.Timer
 }
 
 // exchange sends the request to the lease's container and returns its first
 // answer: a response head or a refusal. The body is held until the host
 // says the container took the request, so a refused request is still whole.
-// A host from before admission (the agent, or the container's supervisor)
-// cannot say: it is sent the body unasked and may refuse afterwards, so a
-// short body is kept to send again.
+// An agent from before admission cannot say: it is sent the body with the
+// head and may refuse afterwards.
 func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseController, head *hostproto.HttpRequest, body *requestBody, deadline time.Time) (*exchangeState, error) {
 	p, err := e.stream(ctx, l.slot.host)
 	if err != nil {
 		return nil, err
 	}
-	ex := &exchangeState{stream: p, body: body, rc: rc, sending: make(chan struct{})}
+	ex := &exchangeState{stream: p, body: body, rc: rc, sending: make(chan struct{}), deadline: deadline}
 	ex.stop = context.AfterFunc(ctx, func() { p.finish(status.Error(codes.Canceled, "the client left")) })
-	keepShort := func() error {
-		if body.stream == nil || body.started || body.length <= 0 || body.length > unadmittedReplayBytes {
-			return nil
-		}
-		return e.keep(body, unadmittedReplayBytes)
-	}
-	if !p.admits {
-		if err := keepShort(); err != nil {
-			ex.close()
-			return nil, err
-		}
-	}
 	held := p.admits && !body.upgrade && !body.empty()
 	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: &hostproto.RequestHead{
 		ContainerId: l.slot.id.String(), Held: held, Kind: &hostproto.RequestHead_Http{Http: head},
@@ -419,7 +463,11 @@ func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseControll
 		ex.started, body.started = true, true
 		go func() { // ex.close waits on sending
 			defer close(ex.sending)
-			_ = sendRequestBody(p, body)
+			// A host keeps a worker for a body that will never be whole
+			// until its stream ends.
+			if sendRequestBody(p, body) != nil && body.client != nil && body.client.failed != nil {
+				p.finish(status.Error(codes.Canceled, "the request body could not be read"))
+			}
 		}()
 	}
 	if !held {
@@ -427,14 +475,7 @@ func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseControll
 	}
 	timer := time.AfterFunc(time.Until(deadline), func() { p.finish(status.Error(codes.DeadlineExceeded, "no response before the timeout")) })
 	first, err := p.stream.Recv()
-	if admitted := first.GetAdmitted(); err == nil && held && admitted != nil {
-		if admitted.GetUnconfirmed() {
-			if err := keepShort(); err != nil {
-				timer.Stop()
-				ex.close()
-				return nil, err
-			}
-		}
+	if err == nil && held && first.GetAdmitted() != nil {
 		send()
 		first, err = p.stream.Recv()
 	}
@@ -444,6 +485,9 @@ func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseControll
 	}
 	if err != nil {
 		ex.close()
+		if body.client != nil && body.client.failed != nil {
+			return nil, fmt.Errorf("read request body: %w", body.client.failed)
+		}
 		if time.Now().After(deadline) {
 			return nil, errNoCapacity
 		}
@@ -458,23 +502,32 @@ func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseControll
 	return ex, nil
 }
 
-// A sender still reading a streamed body may block on a client that stopped
-// sending; a read deadline in the past ends that read.
-func (ex *exchangeState) close() {
-	ex.stop()
-	ex.stream.finish(nil)
-	if !ex.started {
-		return
+// reading reports whether the body's sender may still read the client's
+// connection.
+func (ex *exchangeState) reading() bool {
+	if !ex.started || ex.body.client == nil || ex.body.upgrade {
+		return false
 	}
 	select {
 	case <-ex.sending:
-		return
+		return false
 	default:
+		return true
 	}
-	if ex.body.stream != nil && !ex.body.upgrade && ex.rc != nil {
-		_ = ex.rc.SetReadDeadline(time.Now())
+}
+
+func (ex *exchangeState) close() {
+	ex.stop()
+	if ex.bound != nil {
+		ex.bound.Stop()
 	}
-	<-ex.sending
+	ex.stream.finish(nil)
+	if ex.reading() {
+		ex.body.client.end()
+	}
+	if ex.started {
+		<-ex.sending
+	}
 }
 
 func sendRequestBody(p *parkedStream, body *requestBody) error {
@@ -510,6 +563,19 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 		header.Set(RequestIDHeader, ours)
 	}
 	hostproto.DropHopHeaders(header)
+	// The server writes no response head while a read of a body sent with
+	// Expect waits for the client, so an answer that comes before the end
+	// of such a body ends the body; the server closes the connection after
+	// that answer for the same reason. The client's leaving is not seen
+	// from then on, so the request's deadline bounds the rest of the answer.
+	cut := r.Header.Get("Expect") != "" && ex.reading()
+	if cut {
+		ex.stop()
+		ex.bound = time.AfterFunc(time.Until(ex.deadline), func() {
+			ex.stream.finish(status.Error(codes.DeadlineExceeded, "the response did not end before the timeout"))
+		})
+		ex.body.client.end()
+	}
 	w.WriteHeader(int(head.GetStatus()))
 	rc := ex.rc
 	_ = rc.Flush()
@@ -520,7 +586,7 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 			break
 		}
 		if data := msg.GetData(); data != nil {
-			if _, err := w.Write(data); err != nil { //nolint:gosec // the workload's own response, passed through
+			if _, err := w.Write(data); err != nil {
 				break
 			}
 			_ = rc.Flush()
@@ -530,7 +596,7 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 		break
 	}
 	ex.close()
-	if !complete && r.Context().Err() == nil {
+	if !complete && (cut || r.Context().Err() == nil) {
 		// The response broke off after its status was sent; dropping the
 		// connection is the only way to tell the client it is incomplete.
 		panic(http.ErrAbortHandler)
