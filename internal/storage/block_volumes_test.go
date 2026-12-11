@@ -992,6 +992,7 @@ func TestWorkspaceDeletionWaitsForBlockStorage(t *testing.T) {
 			if empty, err = f.storage.DeleteWorkspaceStorage(t.Context(), f.logger, f.ws); err != nil {
 				t.Fatal(err)
 			}
+			meter(t, f.pool)
 			f.pass()
 			if _, err := f.storage.Sweep(t.Context(), f.logger); err != nil {
 				t.Fatal(err)

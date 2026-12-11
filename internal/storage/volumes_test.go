@@ -260,6 +260,7 @@ func TestVolumeDeletionChecksLiveMounts(t *testing.T) {
 		t.Fatalf("recreated volume files: %v err=%v", paths(listing.Files), err)
 	}
 
+	meter(t, f.pool)
 	if _, err := s.Sweep(ctx, slog.Default()); err != nil {
 		t.Fatal(err)
 	}

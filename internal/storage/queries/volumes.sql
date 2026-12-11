@@ -105,12 +105,15 @@ from volumes v
 join workspaces w on w.id = v.workspace_id
 join workspace_buckets b on b.workspace_id = v.workspace_id
 where v.state = 'active'
-  and (v.size_measured_at is null or v.size_measured_at < now() - make_interval(secs => @every_seconds::float8))
-order by v.size_measured_at nulls first
+  and (v.size_checked_at is null or v.size_checked_at < now() - make_interval(secs => @every_seconds::float8))
+order by v.size_checked_at nulls first
 limit @max_rows;
 
 -- name: RecordVolumeSize :exec
-update volumes set size_bytes = @size_bytes, size_measured_at = now() where id = @id;
+update volumes set size_bytes = @size_bytes, size_measured_at = now(), size_checked_at = now() where id = @id;
+
+-- name: NoteVolumeNotMeasured :exec
+update volumes set size_checked_at = now() where id = @id;
 
 -- name: HostMountWorkspaces :many
 -- Workspaces whose volumes the host's live containers mount, or whose disks

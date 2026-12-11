@@ -1,11 +1,6 @@
 package storage_test
 
-import (
-	"log/slog"
-	"testing"
-
-	"github.com/AmbientWare/lazycloud/internal/billing"
-)
+import "testing"
 
 func TestArtifactSummaryShowsTheMeteredCost(t *testing.T) {
 	t.Parallel()
@@ -19,9 +14,7 @@ func TestArtifactSummaryShowsTheMeteredCost(t *testing.T) {
 	if err != nil || before.AccruedNanos != 0 || before.EstimatedMonthlyNanos <= 0 {
 		t.Fatalf("summary before metering: %+v %v", before, err)
 	}
-	if _, err := billing.NewBilling(f.pool, billing.Config{SessionPool: f.pool}, slog.New(slog.DiscardHandler)).Meter(ctx); err != nil {
-		t.Fatal(err)
-	}
+	meter(t, f.pool)
 	var priced int64
 	if err := f.pool.QueryRow(ctx, "select coalesce(sum(cost_nanos), 0)::bigint from ledger_entries where source_kind = 'artifacts'").Scan(&priced); err != nil || priced == 0 {
 		t.Fatalf("metering priced %d for three hours of artifact storage: %v", priced, err)

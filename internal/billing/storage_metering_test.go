@@ -476,9 +476,77 @@ func TestAVolumesQuarterWaitsForASizeMeasuredAfterItClosed(t *testing.T) {
 	}
 }
 
-// A deleted source bills to the instant it was deleted, and billing reports
-// it billed, which is when storage may remove its row, only once that last
-// entry is written.
+// A volume storage has stopped measuring still bills: a quarter-hour waits
+// one more for a measurement and then bills at the size last measured.
+func TestAVolumeStorageDoesNotMeasureBillsAtItsLastSizeAQuarterHourLate(t *testing.T) {
+	t.Parallel()
+	const size = int64(10 << 30)
+	f := newFixture(t)
+	ws := f.workspace(f.user())
+	closed := time.Now().UTC().Truncate(MeteringPeriod)
+	created := closed.Add(-(2*MeteringPeriod + 4*time.Minute))
+	volume := dbtest.One[uuid.UUID](t, f.pool, `insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at)
+		values ($1, 'data', $2, $3, $3) returning id`, ws, size, created)
+	card, err := f.billing.rates.cardAt(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.meter()
+	got := f.stretches(kindVolume, volume, "stored_bytes", func(held int64, d time.Duration) int64 {
+		return storageCost(card.Platform.VolumeGiBMonth, held, d)
+	})
+	if want := []stretch{{created, closed.Add(-MeteringPeriod), size}}; !sameStretches(got, want) {
+		t.Fatalf("billed %+v, want %+v: every quarter-hour but the one that just closed", got, want)
+	}
+}
+
+// A cursor written without what its source held is taken to have held what
+// the source holds now, and the pass that reads it writes that down, so the
+// source bills from where the cursor stands and its next step is seen.
+func TestACursorThatDoesNotSayWhatItHeldBillsOnAndIsRewritten(t *testing.T) {
+	t.Parallel()
+	at := time.Now().UTC().Truncate(MeteringPeriod).Add(-2 * time.Hour)
+	held := func(f *fixture, kind string, id uuid.UUID) *int64 {
+		return dbtest.One[*int64](t, f.pool, "select held from usage_cursors where source_kind = $1 and source_id = $2", kind, id)
+	}
+	t.Run("seats", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		rate := f.seatRate(at.Add(-24 * time.Hour))
+		owner, _, _ := f.seatAccount(2)
+		none := f.user()
+		f.account(none)
+		dbtest.Exec(t, f.pool, "insert into usage_cursors (source_kind, source_id, billed_through) values ('seats', $1, $3), ('seats', $2, $3)", owner, none, at)
+		f.meter()
+		got := f.stretches(kindSeats, owner, "seats", func(seats int64, d time.Duration) int64 { return seatCost(rate, int(seats), d) })
+		want, on := []stretch{{at, f.cursor(kindSeats, owner), 2}}, held(f, kindSeats, owner)
+		if !sameStretches(got, want) || !want[0].to.After(at) || on == nil || *on != 2 {
+			t.Fatalf("two seats billed %+v with %v on the cursor, want %+v and 2", got, on, want)
+		}
+		if on := held(f, kindSeats, none); on == nil || *on != 0 || len(f.stretches(kindSeats, none, "seats", nil)) != 0 {
+			t.Fatalf("an account with no seats has %v on its cursor, want 0 and nothing billed", on)
+		}
+	})
+	t.Run("disk", func(t *testing.T) {
+		t.Parallel()
+		const size = int64(1 << 30)
+		f := newFixture(t)
+		ws := f.workspace(f.user())
+		rel := f.release(ws)
+		holder := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: time.Now(), cpuMillis: 1000, memoryBytes: 1 << 30})
+		disk := dbtest.One[uuid.UUID](t, f.pool, `insert into disks (workspace_id, name, size_bytes, stored_bytes, created_at, holder_container_id, lease_token)
+			values ($1, 'scratch', $2, 0, $3, $4, 'lease') returning id`, ws, size, at.Add(-time.Hour), holder)
+		dbtest.Exec(t, f.pool, "insert into usage_cursors (source_kind, source_id, billed_through) values ('disk', $1, $2)", disk, time.Now().UTC().Truncate(MeteringPeriod))
+		f.meter()
+		if on := held(f, kindDisk, disk); on == nil || *on != size {
+			t.Fatalf("a held disk has %v on its cursor after a pass, want its %d bytes", on, size)
+		}
+	})
+}
+
+// A deleted source bills to the instant it was deleted, whether or not a
+// pass saw it before, and billing reports it billed, which is when storage
+// may remove its row, only once that last entry is written.
 func TestADeletedSourceBillsToItsEndBeforeItsRowMayGo(t *testing.T) {
 	t.Parallel()
 	const bytes = int64(100663296)
@@ -498,36 +566,44 @@ func TestADeletedSourceBillsToItsEndBeforeItsRowMayGo(t *testing.T) {
 			 select $1, 'us-east-1', d.id, d.name, 'postgres', 17, 'manual', 'ready', $2, 1 << 34, $3 from databases d where d.workspace_id = $1 returning id`,
 			"update block_volume_snapshots set state = 'deleting', expires_at = now() where id = $1 returning expires_at"},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t)
-			ws := f.workspace(f.user())
-			// Deleted, a database includes no backup storage.
-			gone := f.database(ws, 1)
-			dbtest.Exec(t, f.pool, "update databases set deleted_at = now() where id = $1", gone.id)
-			id := dbtest.One[uuid.UUID](t, f.pool, c.insert, ws, created, bytes)
-			card, err := f.billing.rates.cardAt(created)
-			if err != nil {
-				t.Fatal(err)
+		for _, seen := range []bool{true, false} {
+			name := c.name
+			if !seen {
+				name += " no pass saw"
 			}
-			rate := card.Platform.VolumeGiBMonth
-			if c.kind == kindDisk {
-				rate = card.Disk.StoredGiBMonth
-			}
-			f.meter()
-			ended := dbtest.One[time.Time](t, f.pool, c.delete, id)
-			if f.closed(c.kind, id) {
-				t.Fatal("billing lets the row go before its last entry is written")
-			}
-			f.meter()
-			got := f.stretches(c.kind, id, "stored_bytes", func(held int64, d time.Duration) int64 { return storageCost(rate, held, d) })
-			if want := []stretch{{created, ended, bytes}}; !sameStretches(got, want) {
-				t.Fatalf("billed %+v, want %+v", got, want)
-			}
-			if !f.closed(c.kind, id) {
-				t.Fatal("billing keeps the row after its last entry is written")
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				f := newFixture(t)
+				ws := f.workspace(f.user())
+				// Deleted, a database includes no backup storage.
+				gone := f.database(ws, 1)
+				dbtest.Exec(t, f.pool, "update databases set deleted_at = now() where id = $1", gone.id)
+				id := dbtest.One[uuid.UUID](t, f.pool, c.insert, ws, created, bytes)
+				card, err := f.billing.rates.cardAt(created)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rate := card.Platform.VolumeGiBMonth
+				if c.kind == kindDisk {
+					rate = card.Disk.StoredGiBMonth
+				}
+				if seen {
+					f.meter()
+				}
+				ended := dbtest.One[time.Time](t, f.pool, c.delete, id)
+				if f.closed(c.kind, id) {
+					t.Fatal("billing lets the row go before its last entry is written")
+				}
+				f.meter()
+				got := f.stretches(c.kind, id, "stored_bytes", func(held int64, d time.Duration) int64 { return storageCost(rate, held, d) })
+				if want := []stretch{{created, ended, bytes}}; !sameStretches(got, want) {
+					t.Fatalf("billed %+v, want %+v", got, want)
+				}
+				if !f.closed(c.kind, id) {
+					t.Fatal("billing keeps the row after its last entry is written")
+				}
+			})
+		}
 	}
 }
 
