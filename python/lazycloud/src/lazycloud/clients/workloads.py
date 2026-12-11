@@ -83,12 +83,8 @@ class WorkloadsClient:
     def stream_output(
         self, container_id: UUID, *, after: int = 0, follow: bool = False
     ) -> Iterator[ContainerLogEntry]:
-        return self.api._stream_lines(
-            ContainerLogEntry,
-            self._container(container_id, "output"),
-            after=after,
-            tail=None,
-            follow=follow,
+        return self.api.stream_container_output(
+            self.workspace, container_id, after=after, follow=follow
         )
 
     def start_process(self, container_id: UUID, request: ProcessRequest) -> Process:

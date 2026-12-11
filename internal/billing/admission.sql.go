@@ -257,3 +257,46 @@ func (q *Queries) WorkspaceOwner(ctx context.Context, workspaceID uuid.UUID) (uu
 	err := row.Scan(&user_id)
 	return user_id, err
 }
+
+const workspaceTerms = `-- name: WorkspaceTerms :many
+select m.workspace_id, coalesce(a.terms_version, '')::text as terms_version,
+       (a.payment_method_attached_at is not null)::bool as has_card,
+       (a.complimentary_since is not null)::bool as complimentary
+from workspace_members m
+left join billing_accounts a on a.user_id = m.user_id
+where m.role = 'owner'
+`
+
+type WorkspaceTermsRow struct {
+	WorkspaceID   uuid.UUID
+	TermsVersion  string
+	HasCard       bool
+	Complimentary bool
+}
+
+// Every owned workspace with the terms its owner's account is on; an owner
+// with no account has none.
+func (q *Queries) WorkspaceTerms(ctx context.Context) ([]WorkspaceTermsRow, error) {
+	rows, err := q.db.Query(ctx, workspaceTerms)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkspaceTermsRow
+	for rows.Next() {
+		var i WorkspaceTermsRow
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.TermsVersion,
+			&i.HasCard,
+			&i.Complimentary,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

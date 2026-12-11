@@ -23,6 +23,7 @@ from lazycloud.contracts.api import (
     AppPage,
     AppUpdate,
     Container,
+    ContainerLogEntry,
     ContainerPage,
     Deployment,
     DeploymentPlan,
@@ -540,6 +541,42 @@ class ApiClient:
     ) -> Iterator[LogEntry]:
         return self._stream_logs(
             workspace_path(workspace, "containers", str(container_id), "logs"),
+            after=after,
+            tail=tail,
+            follow=follow,
+        )
+
+    def stream_workload_output(
+        self,
+        workspace: str,
+        app: str,
+        kind: WorkloadKind,
+        name: str,
+        *,
+        after: int = 0,
+        tail: int | None = None,
+        follow: bool = False,
+    ) -> Iterator[ContainerLogEntry]:
+        return self._stream_lines(
+            ContainerLogEntry,
+            workload_path(workspace, app, kind, name, "output"),
+            after=after,
+            tail=tail,
+            follow=follow,
+        )
+
+    def stream_container_output(
+        self,
+        workspace: str,
+        container_id: UUID,
+        *,
+        after: int = 0,
+        tail: int | None = None,
+        follow: bool = False,
+    ) -> Iterator[ContainerLogEntry]:
+        return self._stream_lines(
+            ContainerLogEntry,
+            workspace_path(workspace, "containers", str(container_id), "output"),
             after=after,
             tail=tail,
             follow=follow,

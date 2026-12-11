@@ -76,7 +76,7 @@ cross join lateral (
       and not exists (
           select 1 from attempts a
           join containers ac on ac.id = a.container_id
-          where a.id = t.current_attempt_id and ac.state = 'draining'
+          where a.id = t.current_attempt_id and ac.state = 'draining' and container_leaves(ac.id, ac.host_id, r.spec)
       )
 ) run
 cross join lateral (
@@ -180,15 +180,25 @@ returning c.id, c.host_id;
 
 -- name: StopAllPendingContainers :many
 update containers
-set state = 'stopped', stop_reason = 'stopped', exit_message = 'workload stopped', stopped_at = now()
+set state = 'stopped', stop_reason = 'stopped', exit_message = @exit_message, stopped_at = now()
 where release_id = @release_id::uuid and state = 'pending'
 returning id;
 
 -- name: DrainAllContainers :many
 update containers
-set state = 'draining', drain_started_at = now(), exit_message = 'workload stopped'
+set state = 'draining', drain_started_at = now(), exit_message = @exit_message
 where release_id = @release_id::uuid and state in ('starting', 'ready')
 returning id, host_id;
+
+-- name: ResumeDrainedContainers :many
+-- Takes back the drain DrainAllContainers recorded, for a container that
+-- still runs a task: a host is told to stop a draining container only once
+-- it runs nothing, so this one has not been told.
+update containers c
+set state = 'ready', drain_started_at = null, exit_message = null
+where c.release_id = @release_id::uuid and c.state = 'draining' and c.exit_message = @exit_message
+  and exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running')
+returning c.id;
 
 -- name: CancelQueuedTasks :many
 update tasks

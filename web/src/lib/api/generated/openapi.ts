@@ -924,10 +924,35 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Log lines of the workload, one JSON LogEntry per line
-         * @description A function's lines are its tasks'. An HTTP workload, a pod and a sandbox run no task, so theirs are their containers' output. A followed stream stays open until the client closes it and writes a blank line after 15 seconds without entries.
+         * Log lines of every task of the workload, one JSON LogEntry per line
+         * @description A followed stream stays open until the client closes it and writes a blank line after 15 seconds without entries.
          */
         get: operations["streamWorkloadLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/output": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                app: components["parameters"]["AppPath"];
+                kind: components["parameters"]["KindPath"];
+                name: components["parameters"]["WorkloadPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * What the workload's containers wrote outside task attempts, one JSON ContainerLogEntry per line
+         * @description An HTTP workload and a pod run no task, so this is everything they print. A followed stream stays open until the client closes it and writes a blank line after 15 seconds without output.
+         */
+        get: operations["streamWorkloadOutput"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1091,8 +1116,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Log lines of the container, one JSON LogEntry per line
-         * @description A function's container gives the lines of the tasks it ran; any other container gives its output. A followed stream ends once the container has stopped and its lines are drained, and writes a blank line after 15 seconds without entries.
+         * Log lines of the tasks the container ran, one JSON LogEntry per line
+         * @description A followed stream ends once the container has stopped and its lines are drained, and writes a blank line after 15 seconds without entries.
          */
         get: operations["streamContainerLogs"];
         put?: never;
@@ -4376,13 +4401,12 @@ export interface components {
              */
             exception?: string;
         };
-        /** @description A line of a task carries task_id and attempt. A line a container wrote outside a task, as an HTTP workload's and a pod's are, carries neither. */
         LogEntry: {
             /** Format: int64 */
             id: number;
             /** Format: uuid */
-            task_id?: string;
-            attempt?: number;
+            task_id: string;
+            attempt: number;
             /** @enum {string} */
             stream: "stdout" | "stderr" | "system";
             /** @description One line of output without its trailing newline. */
@@ -8759,6 +8783,38 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    streamWorkloadOutput: {
+        parameters: {
+            query?: {
+                /** @description Return entries with an id greater than this. */
+                after?: components["parameters"]["LogAfter"];
+                /** @description Start with only the last this many stored entries. */
+                tail?: components["parameters"]["LogTail"];
+                follow?: boolean;
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                app: components["parameters"]["AppPath"];
+                kind: components["parameters"]["KindPath"];
+                name: components["parameters"]["WorkloadPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newline-delimited ContainerLogEntry objects */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getWorkloadPerformance: {
         parameters: {
             query?: {
@@ -12329,6 +12385,8 @@ export interface operations {
             query?: {
                 /** @description Return entries with an id greater than this. */
                 after?: components["parameters"]["LogAfter"];
+                /** @description Start with only the last this many stored entries. */
+                tail?: components["parameters"]["LogTail"];
                 follow?: boolean;
             };
             header?: never;

@@ -234,6 +234,11 @@ func (s *Server) AcquireDisk(ctx context.Context, req *hostproto.AcquireDiskRequ
 		return nil, status.Error(codes.InvalidArgument, "container_id is not a UUID")
 	}
 	lease, err := s.storage.AcquireDisk(ctx, hostFrom(ctx), container, req.GetName())
+	if apitypes.CodeOf(err) == apitypes.Conflict {
+		if err := s.execution.AwaitDisk(ctx, hostFrom(ctx), execution.ContainerID(container)); err != nil {
+			return nil, s.grpcError(ctx, err)
+		}
+	}
 	if err != nil {
 		return nil, s.diskError(ctx, err)
 	}

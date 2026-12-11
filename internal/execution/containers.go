@@ -64,8 +64,8 @@ func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container Co
 		if failQueued == nil {
 			failQueued = &Failure{Kind: FailureLoadError, Message: exit.Message}
 		}
-		// A workload that runs no task has no failed task to carry the
-		// traceback, so the container's output ends with it.
+		// The traceback ends the container's output, the one place it is
+		// kept when no queued task fails with it.
 		if failQueued.Traceback != "" && row.HostID != nil {
 			trace := ContainerLogLine{LogLine: LogLine{Stream: LogStderr, Data: failQueued.Traceback, Time: time.Now()}}
 			if err := e.appendContainerLogs(ctx, tx, compute.HostID(*row.HostID), container, []ContainerLogLine{trace}); err != nil {

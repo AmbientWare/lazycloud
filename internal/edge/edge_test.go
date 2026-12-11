@@ -424,61 +424,77 @@ select ws.id, w.id, r.id, c.id, a.id from ws, w, r, c, a`).Scan(&workspace, &wor
 	return workspace, workload, release, container, app
 }
 
+func retention(t *testing.T, pool *pgxpool.Pool, workspace uuid.UUID) time.Duration {
+	t.Helper()
+	kept, err := billing.Retention(t.Context(), pool, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kept
+}
+
+// One pass deletes everything past the retention, however many batches that
+// is. Output lines a server of the previous release wrote carry no
+// workspace and are kept seven days.
 func TestRetentionPassDeletesEveryExpiredBatch(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := newTestEdge(t, pool)
 	ctx := t.Context()
 	ws, wl, rel, c, _ := releaseFixture(t, pool)
+	dbtest.OwnWorkspaces(t, pool)
+	old := time.Now().Add(-retention(t, pool, ws) - time.Hour)
 	rows := pruneBatch*2 + 5
 	if _, err := pool.Exec(ctx, `
-insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes, expires_at)
-select gen_random_uuid(), $1, $2, $3, 'GET', '/', 200, now(), 1, 0, 0, now() from generate_series(1, $4)`, ws, wl, rel, rows); err != nil {
+insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
+select gen_random_uuid(), $1, $2, $3, 'GET', '/', 200, $4, 1, 0, 0 from generate_series(1, $5)`, ws, wl, rel, old, rows); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
-insert into container_logs (container_id, stream, data, logged_at, expires_at)
-select $1::uuid, 'stdout', 'old', now(), now() from generate_series(1, $2::int)
-union all select $1::uuid, 'stdout', 'new', now(), now() + interval '1 hour'`, c, rows); err != nil {
+insert into container_logs (container_id, workspace_id, stream, data, logged_at)
+select $1::uuid, $2::uuid, 'stdout', 'old', $3::timestamptz from generate_series(1, $4::int)
+union all select $1::uuid, $2::uuid, 'stdout', 'new', now()
+union all select $1::uuid, null, 'stdout', 'eight days old, no workspace', now() - interval '8 days'
+union all select $1::uuid, null, 'stdout', 'six days old, no workspace', now() - interval '6 days'`, c, ws, old, rows); err != nil {
 		t.Fatal(err)
 	}
 	e.prune(ctx)
-	var requests, logs int
-	if err := pool.QueryRow(ctx, `select (select count(*) from http_requests), (select count(*) from container_logs)`).Scan(&requests, &logs); err != nil {
+	requests := dbtest.One[int](t, pool, "select count(*) from http_requests")
+	rowsOf, err := pool.Query(ctx, "select data from container_logs order by id")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if requests != 0 || logs != 1 {
-		t.Fatalf("after one pass %d records and %d log lines remain; want 0 and the 1 line still kept", requests, logs)
+	logs, err := pgx.CollectRows(rowsOf, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 0 || !slices.Equal(logs, []string{"new", "six days old, no workspace"}) {
+		t.Fatalf("after one pass %d records and the lines %q remain; want no record and the two lines still kept", requests, logs)
 	}
 }
 
+// A request record is kept for the plan's retention after the request
+// ends, by the plan the workspace has when the pass runs. A workspace with
+// no owner has no plan, and its records stay.
 func TestRequestRecordsAreKeptForThePlansRetention(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := newTestEdge(t, pool)
 	ws, wl, rel, _, app := releaseFixture(t, pool)
-	dbtest.OwnWorkspaces(t, pool)
-	record := func() (id uuid.UUID, kept time.Duration) {
+	record := func(started time.Time, took time.Duration) uuid.UUID {
 		t.Helper()
-		kept, err := billing.Retention(t.Context(), pool, ws)
-		if err != nil {
-			t.Fatal(err)
+		rec := requestRecord{
+			id: uuid.New(), workspace: ws, app: app, workload: wl, release: rel, method: "GET", path: "/", status: 200,
+			started: started, duration: took,
 		}
-		rec := requestRecord{id: uuid.New(), workspace: ws, app: app, workload: wl, release: rel, method: "GET", path: "/", status: 200, started: time.Now()}
 		if err := e.insertRequests(t.Context(), []requestRecord{rec}, nil); err != nil {
 			t.Fatal(err)
 		}
-		return rec.id, kept
-	}
-	longer, long := record()
-	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = null")
-	shorter, short := record()
-	if short >= long {
-		t.Fatalf("the account's own plan keeps %s and a complimentary one %s; want the complimentary one longer", short, long)
+		return rec.id
 	}
 	remaining := func() []uuid.UUID {
 		t.Helper()
-		rows, err := pool.Query(t.Context(), "select id from http_requests order by expires_at")
+		rows, err := pool.Query(t.Context(), "select id from http_requests order by started_at, duration_ms")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -488,22 +504,33 @@ func TestRequestRecordsAreKeptForThePlansRetention(t *testing.T) {
 		}
 		return ids
 	}
-	elapse := func(d time.Duration) {
-		t.Helper()
-		dbtest.Exec(t, pool, "update http_requests set expires_at = expires_at - make_interval(secs => $1)", d.Seconds())
-		e.prune(t.Context())
+
+	ancient := record(time.Now().Add(-10*365*24*time.Hour), 0)
+	e.prune(t.Context())
+	if got := remaining(); !slices.Equal(got, []uuid.UUID{ancient}) {
+		t.Fatalf("a workspace with no owner has %v after a pass; want its one record kept", got)
 	}
-	elapse(short - time.Minute)
-	if got := remaining(); !slices.Equal(got, []uuid.UUID{shorter, longer}) {
-		t.Fatalf("within the shorter retention %v remain; want both records", got)
+	dbtest.Exec(t, pool, "delete from http_requests")
+
+	dbtest.OwnWorkspaces(t, pool)
+	long := retention(t, pool, ws)
+	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = null")
+	short := retention(t, pool, ws)
+	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = now()")
+	if short >= long {
+		t.Fatalf("the account's own plan keeps %s and a complimentary one %s; want the complimentary one longer", short, long)
 	}
-	elapse(2 * time.Minute)
-	if got := remaining(); !slices.Equal(got, []uuid.UUID{longer}) {
-		t.Fatalf("past the shorter retention %v remain; want only the record written under the longer one", got)
+	start := time.Now().Add(-short - time.Minute)
+	quick := record(start, 0)
+	streamed := record(start, 10*time.Minute)
+	e.prune(t.Context())
+	if got := remaining(); !slices.Equal(got, []uuid.UUID{quick, streamed}) {
+		t.Fatalf("on the longer plan %v remain; want both records", got)
 	}
-	elapse(long - short)
-	if got := remaining(); len(got) != 0 {
-		t.Fatalf("past the longer retention %v remain; want none", got)
+	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = null")
+	e.prune(t.Context())
+	if got := remaining(); !slices.Equal(got, []uuid.UUID{streamed}) {
+		t.Fatalf("on the shorter plan %v remain; want only the request that ended within its retention", got)
 	}
 }
 

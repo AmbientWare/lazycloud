@@ -340,6 +340,7 @@ type written func(http.ResponseWriter) error
 
 func (f written) VisitStreamTaskLogsResponse(w http.ResponseWriter) error       { return f(w) }
 func (f written) VisitStreamWorkloadLogsResponse(w http.ResponseWriter) error   { return f(w) }
+func (f written) VisitStreamWorkloadOutputResponse(w http.ResponseWriter) error { return f(w) }
 func (f written) VisitStreamContainerLogsResponse(w http.ResponseWriter) error  { return f(w) }
 func (f written) VisitStreamImageBuildLogsResponse(w http.ResponseWriter) error { return f(w) }
 func (f written) VisitStreamContainerOutputResponse(w http.ResponseWriter) error {
@@ -438,11 +439,10 @@ func ndjson[E, L any](s *server, ctx context.Context, line func(E) L, stream fun
 }
 
 func logEntryOut(e execution.LogEntry) apitypes.LogEntry {
-	out := apitypes.LogEntry{Id: e.ID, Stream: apitypes.LogEntryStream(e.Stream), Data: e.Data, Time: e.Time}
-	if e.Task != nil {
-		out.TaskId, out.Attempt = new(uuid.UUID(e.Task.ID)), &e.Task.Attempt
+	return apitypes.LogEntry{
+		Id: e.ID, TaskId: uuid.UUID(e.Task), Attempt: e.Attempt,
+		Stream: apitypes.LogEntryStream(e.Stream), Data: e.Data, Time: e.Time,
 	}
-	return out
 }
 
 func payloadFrom(p apitypes.Payload) (execution.Payload, error) {

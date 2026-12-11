@@ -159,13 +159,21 @@ func idleStop(keepWarm *int32, activeUntil *time.Time, held bool) *time.Time {
 // StopContainer stops a container now. A pending one stops at once. A
 // starting, ready or draining one drains, and its running attempts end as
 // lost and retry by policy, so its host stops it without waiting for them.
-// Planning starts a replacement when the release still has work.
+// Planning starts a replacement when the release still has work; a pod's
+// wake is not work once its container is stopped here.
 func (e *Execution) StopContainer(ctx context.Context, caller Caller, workspace identity.WorkspaceID, id ContainerID) (Container, error) {
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
-		if err := admitCaller(ctx, e.queries.WithTx(tx), caller, workspace, id); err != nil {
+		q := e.queries.WithTx(tx)
+		if err := admitCaller(ctx, q, caller, workspace, id); err != nil {
 			return err
 		}
-		return e.stopContainer(ctx, tx, workspace, id, stopCause{exit: "stopped by request", lost: "the container was stopped by request"})
+		if err := e.stopContainer(ctx, tx, workspace, id, stopCause{exit: "stopped by request", lost: "the container was stopped by request"}); err != nil {
+			return err
+		}
+		if err := q.EndWakeOfContainer(ctx, uuid.UUID(id)); err != nil {
+			return fmt.Errorf("end the pod's wake: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return Container{}, fmt.Errorf("stop container %s: %w", id, err)

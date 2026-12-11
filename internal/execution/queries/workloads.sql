@@ -79,7 +79,20 @@ where c.id in (
 returning c.id, c.host_id;
 
 -- name: PodReleases :many
-with candidates as (
+-- stalled holds the pods whose active release stopped starting, each with
+-- the release whose container was the last to turn ready.
+with stalled as (
+    select w.id as workload_id,
+           (select c.release_id from containers c
+            where c.workload_id = w.id and c.purpose = 'serve' and c.ready_at is not null
+            order by c.ready_at desc limit 1) as last_ready
+    from workloads w
+    join apps a on a.id = w.app_id
+    join releases r on r.id = w.active_release_id
+    where w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active'
+      and r.start_failures >= @start_failure_limit::int and database_of(w.id) is null
+),
+candidates as (
     select c.release_id
     from containers c
     join releases r on r.id = c.release_id
@@ -89,8 +102,10 @@ with candidates as (
     select w.active_release_id
     from pod_states s
     join workloads w on w.id = s.workload_id
-    where not s.parked and (s.replicas > 0 or s.woken_at > now() - interval '15 minutes')
+    where not s.parked and (s.replicas > 0 or s.woken_at > now() - make_interval(secs => @wake_seconds::float8))
       and w.active_release_id > @after_id
+    union
+    select last_ready from stalled where last_ready > @after_id
     union
     select w.active_release_id
     from workloads w
@@ -110,7 +125,7 @@ select a.workspace_id,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
        (r.start_failures >= @start_failure_limit::int)::bool as failed,
        s.replicas,
-       coalesce(s.woken_at > now() - interval '15 minutes', false)::bool as woken,
+       coalesce(s.woken_at > now() - make_interval(secs => @wake_seconds::float8), false)::bool as woken,
        coalesce(s.parked, false)::bool as parked,
        (coalesce((r.spec ->> 'keep_warm_seconds')::int, 0) = -1)::bool as always_on,
        coalesce(nullif((r.spec ->> 'keep_warm_seconds')::int, -1), 600)::int as keep_warm_seconds,
@@ -126,6 +141,17 @@ select a.workspace_id,
            select 1 from containers ac
            where ac.release_id = w.active_release_id and ac.state = 'ready' and ac.purpose = 'serve'
        )::bool as active_ready,
+       exists (
+           select 1 from containers ac
+           where ac.release_id = w.active_release_id and ac.state = 'starting' and ac.purpose = 'serve'
+             and ac.disk_wait_at is not null
+       )::bool as active_awaits_disk,
+       coalesce(stalled.last_ready = r.id and r.id <> w.active_release_id, false)::bool as fallback,
+       exists (
+           select 1 from containers lc
+           join container_leases l on l.container_id = lc.id
+           where lc.release_id = r.id and lc.state = 'ready' and lc.purpose = 'serve'
+       )::bool as leased,
        c.pending::int as pending,
        c.starting::int as starting,
        c.ready::int as ready,
@@ -137,6 +163,7 @@ join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
 join workspaces ws on ws.id = a.workspace_id
 left join pod_states s on s.workload_id = w.id
+left join stalled on stalled.workload_id = w.id
 join release_shapes shape on shape.id = r.id
 cross join lateral (
     select count(*) filter (where c.state = 'pending') as pending,
@@ -204,6 +231,11 @@ on conflict (workload_id) do update set woken_at = now(), parked = false;
 
 -- name: MeetPodWake :exec
 update pod_states set woken_at = null where workload_id = @workload_id;
+
+-- name: EndWakeOfContainer :exec
+update pod_states s set woken_at = null
+from containers c
+where c.id = @container_id and c.purpose = 'serve' and s.workload_id = c.workload_id and s.woken_at is not null;
 
 -- name: ParkPod :exec
 insert into pod_states (workload_id, woken_at, parked) values (@workload_id, null, true)

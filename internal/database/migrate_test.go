@@ -3,12 +3,54 @@ package database_test
 import (
 	"errors"
 	"io/fs"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/migrations"
 )
+
+// An online migration runs statement by statement outside a transaction, so
+// nothing rolls a half-applied one back: applied again, as after a build that
+// failed, it must leave every index it names there and usable.
+func TestOnlineMigrationsBuildTheirIndexes(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	files, err := fs.Glob(migrations.Files, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := regexp.MustCompile(`(?m)^create index concurrently (\w+)`)
+	var online, want []string
+	for _, name := range files {
+		body, err := fs.ReadFile(migrations.Files, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(body), database.Online) {
+			continue
+		}
+		online = append(online, name)
+		for _, match := range built.FindAllStringSubmatch(string(body), -1) {
+			want = append(want, match[1])
+		}
+	}
+	if len(want) == 0 {
+		t.Fatal("no online migration builds an index; want the ones the log retention indexes are in")
+	}
+	dbtest.Exec(t, pool, "delete from schema_migrations where name = any($1::text[])", online)
+	if err := database.Migrate(t.Context(), pool); err != nil {
+		t.Fatalf("apply the online migrations again: %v", err)
+	}
+	valid := dbtest.One[int](t, pool, `
+select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
+where c.relname = any($1::text[]) and i.indisvalid`, want)
+	if valid != len(want) {
+		t.Fatalf("%d of the %d indexes online migrations build are valid: %v", valid, len(want), want)
+	}
+}
 
 func TestMigrateIsRepeatableAndRefusesAChangedMigration(t *testing.T) {
 	t.Parallel()

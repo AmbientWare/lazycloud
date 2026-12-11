@@ -90,8 +90,8 @@ func TestWorkloadPerformanceBucketsLatencyAndColdStarts(t *testing.T) {
 
 	_, _, endpoint, endpointRel := f.addFunction("acme", "web", "api", `{}`)
 	for _, r := range []struct{ status, ms int }{{200, 100}, {200, 300}, {503, 50}, {499, 20}} {
-		dbtest.Exec(t, f.pool, `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes, expires_at)
-values (uuidv7($5::timestamptz - now()), $1, $2, $3, 'POST', '/', $4, $5, $6, 0, 0, now() + interval '1 day')`,
+		dbtest.Exec(t, f.pool, `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
+values (uuidv7($5::timestamptz - now()), $1, $2, $3, 'POST', '/', $4, $5, $6, 0, 0)`,
 			uuid.UUID(f.workspace), endpoint, endpointRel, r.status, early, r.ms)
 	}
 	perf, err = f.obs.WorkloadPerformance(t.Context(), f.workspace, endpoint, observability.RangeQuery{})

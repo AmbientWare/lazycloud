@@ -139,6 +139,24 @@ func (q *Queries) OmittedRunningAttempts(ctx context.Context, arg OmittedRunning
 	return items, nil
 }
 
+const recordDiskWait = `-- name: RecordDiskWait :one
+update containers set disk_wait_at = now()
+where id = $1 and host_id = $2 and state = 'starting' and disk_wait_at is null
+returning release_id
+`
+
+type RecordDiskWaitParams struct {
+	ID     uuid.UUID
+	HostID *uuid.UUID
+}
+
+func (q *Queries) RecordDiskWait(ctx context.Context, arg RecordDiskWaitParams) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, recordDiskWait, arg.ID, arg.HostID)
+	var release_id *uuid.UUID
+	err := row.Scan(&release_id)
+	return release_id, err
+}
+
 const recordVolumeReady = `-- name: RecordVolumeReady :exec
 update containers set volume_ready_at = now() where id = $1 and volume_wait_at is not null and volume_ready_at is null
 `

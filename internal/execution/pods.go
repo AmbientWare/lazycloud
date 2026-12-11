@@ -12,6 +12,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -23,27 +24,36 @@ import (
 //   - Otherwise an active pod runs none while parked, one always when
 //     keep_warm is -1, and one while it is woken or a container of it is
 //     still warm.
-//   - A wake asks the active release for a container until it has a ready
-//     one. From then the container's keep-warm window decides how long it
-//     runs, and stopping it is final until the next wake. A wake nothing
-//     meets ends after podWakeWindow.
+//   - A wake asks for a container until a connection holds one. From then
+//     the connection's lease and the container's keep-warm window decide how
+//     long it runs. A wake no connection meets ends after podWakeWindow, or
+//     when StopContainer stops the pod's container, so a stop is final until
+//     the next wake.
 //   - A replaced release keeps the containers the pod still asks for until
 //     the active release has a ready one, and while one of them is warm it
 //     wakes the pod for the active release.
-//   - A database has one writer and a disk one holder, so such a pod runs
-//     at most one container and its replaced release stops at once. A
-//     database's active release starts a container only when the database
-//     has no other; a disk's starts beside the drain and its host waits for
-//     the lease.
+//   - A disk has one holder, so a pod with one runs at most one container
+//     per release. The active release starts its container beside the
+//     replaced one, which keeps the disk until that container has its image
+//     and waits for nothing but the disk. Then the replaced one stops and
+//     its host saves the disk for the other to take.
 //   - A release at the start failure limit runs none until RetryStarts
-//     retries it, so a database that cannot start gives up its host.
+//     retries it. While the active release is there without ever having
+//     turned ready, the release that last ran runs in its place, with the
+//     disk.
+//   - A database has one writer, so its replaced release stops at once, its
+//     active release starts a container only when the database has no
+//     other, and no release runs in place of one that cannot start: it
+//     gives up its host.
 //
 // Containers above the count drain, idle ones first.
 func (e *Execution) PlanPods(ctx context.Context, logger *slog.Logger) (PlanResult, error) {
 	var standby map[uuid.UUID]bool
 	return planReleases(ctx, e, logger,
 		func(ctx context.Context, q *Queries, after uuid.UUID) ([]PodReleasesRow, error) {
-			rows, err := q.PodReleases(ctx, PodReleasesParams{AfterID: after, BatchSize: planningBatch, StartFailureLimit: StartFailureLimit})
+			rows, err := q.PodReleases(ctx, PodReleasesParams{
+				AfterID: after, BatchSize: planningBatch, StartFailureLimit: StartFailureLimit, WakeSeconds: podWakeWindow.Seconds(),
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -80,14 +90,13 @@ func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, 
 		return errors.New("release spec has no resources")
 	}
 	q := e.queries.WithTx(tx)
-	replaced := !row.Active && !row.Stopping
 	switch {
-	case row.Woken && row.ActiveReady:
+	case row.Woken && row.Leased && (row.Active || row.Fallback):
 		if err := q.MeetPodWake(ctx, row.WorkloadID); err != nil {
 			return fmt.Errorf("meet the wake of pod %s: %w", row.WorkloadID, err)
 		}
 		row.Woken = false
-	case replaced && row.Warm > 0 && !row.ActiveReady && !row.Woken && !row.Parked:
+	case !row.Active && !row.Stopping && !row.Fallback && row.Warm > 0 && !row.ActiveReady && !row.Woken && !row.Parked:
 		if err := q.WakePod(ctx, row.WorkloadID); err != nil {
 			return fmt.Errorf("wake pod %s for its new release: %w", row.WorkloadID, err)
 		}
@@ -139,13 +148,36 @@ func podDesired(row PodReleasesRow, active int) int {
 	case row.AlwaysOn, row.Woken:
 		asked = max(asked, 1)
 	}
-	if replaced := !row.Active; replaced {
-		if replacementReady := row.ActiveReady; replacementReady || oneHolder {
-			return 0
-		}
-		return min(active, asked)
+	switch {
+	case row.Active, row.Fallback:
+		return asked
+	case row.ActiveReady, row.Database, row.HasDisks && row.ActiveAwaitsDisk:
+		return 0
+	case row.HasDisks:
+		return min(int(row.Ready), asked)
 	}
-	return asked
+	return min(active, asked)
+}
+
+// AwaitDisk records that storage refused container, starting on host, a disk
+// another container holds. The host asks for a disk once it has the image,
+// so from here the container waits for nothing else and PlanPods has the
+// holder give the disk up.
+func (e *Execution) AwaitDisk(ctx context.Context, host compute.HostID, container ContainerID) error {
+	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		release, err := e.queries.WithTx(tx).RecordDiskWait(ctx, RecordDiskWaitParams{ID: uuid.UUID(container), HostID: host.Ref()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return database.Notify(ctx, tx, database.ChannelExecution, release.String())
+	})
+	if err != nil {
+		return fmt.Errorf("record the disk wait of container %s: %w", container, err)
+	}
+	return nil
 }
 
 func BillDatabaseNode(ctx context.Context, tx pgx.Tx, workload uuid.UUID, standby bool) error {

@@ -479,6 +479,34 @@ func Retention(ctx context.Context, db DBTX, workspace uuid.UUID) (time.Duration
 	return time.Duration(e.RetentionDays) * 24 * time.Hour, nil
 }
 
+// Retentions groups every workspace by how long its logs and request
+// records are kept, each from its owner's plan as Retention reads one, in
+// one statement. A workspace with no owner has no plan and is in no group.
+func Retentions(ctx context.Context, db DBTX) (map[time.Duration][]uuid.UUID, error) {
+	rows, err := New(db).WorkspaceTerms(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read workspace terms: %w", err)
+	}
+	kept := map[time.Duration][]uuid.UUID{}
+	for _, row := range rows {
+		terms := TermsVersion(row.TermsVersion)
+		if terms == "" {
+			terms = TermsFree
+		}
+		plan, err := planOfTerms(terms)
+		if err != nil {
+			return nil, err
+		}
+		e, err := accountEntitlements(plan, row.HasCard, row.Complimentary)
+		if err != nil {
+			return nil, err
+		}
+		retention := time.Duration(e.RetentionDays) * 24 * time.Hour
+		kept[retention] = append(kept[retention], row.WorkspaceID)
+	}
+	return kept, nil
+}
+
 func DatabaseBackups(ctx context.Context, db DBTX, workspace uuid.UUID) (int, error) {
 	e, err := workspaceEntitlements(ctx, db, workspace)
 	if err != nil {

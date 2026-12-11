@@ -436,8 +436,8 @@ class Stream(StrEnum):
 
 class LogEntry(APIModel):
     id: int
-    task_id: UUID | None = None
-    attempt: int | None = None
+    task_id: UUID
+    attempt: int
     stream: Stream
     data: Annotated[str, Field(description="One line of output without its trailing newline.")]
     time: AwareDatetime

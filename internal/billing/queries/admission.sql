@@ -1,6 +1,16 @@
 -- name: WorkspaceOwner :one
 select user_id from workspace_members where workspace_id = @workspace_id and role = 'owner';
 
+-- name: WorkspaceTerms :many
+-- Every owned workspace with the terms its owner's account is on; an owner
+-- with no account has none.
+select m.workspace_id, coalesce(a.terms_version, '')::text as terms_version,
+       (a.payment_method_attached_at is not null)::bool as has_card,
+       (a.complimentary_since is not null)::bool as complimentary
+from workspace_members m
+left join billing_accounts a on a.user_id = m.user_id
+where m.role = 'owner';
+
 -- name: AdmissionWorkspace :one
 -- The workspace's owner, and whether it lives in a connected account, whose
 -- capacity serves its containers instead of the platform fleet.

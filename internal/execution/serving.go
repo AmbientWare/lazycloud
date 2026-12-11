@@ -129,7 +129,11 @@ func (e *Execution) planServing(ctx context.Context, tx pgx.Tx, row ServingRelea
 	}
 	active, live := leave.counts(row.Pending, row.Starting, row.Ready, row.Draining)
 	desired := servingDesired(row, active)
-	pairs, grow := leave.starts(active, desired)
+	room := int(row.MaxContainers) - live
+	if row.Preview {
+		room = 1 - live
+	}
+	pairs, grow := leave.starts(active, desired, room)
 	if pairs+grow > 0 {
 		return e.start(ctx, tx, plan, shape, shape.create(row.WorkspaceID, row.Slots),
 			leave.unpaired[:pairs], pairs+grow, scaleUpFor(live == 0 && row.Demand == 0 && row.Peak == 0))
