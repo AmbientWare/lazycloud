@@ -209,6 +209,42 @@ func (q *Queries) WorkspaceAccess(ctx context.Context, arg WorkspaceAccessParams
 	return i, err
 }
 
+const workspaceAccessByID = `-- name: WorkspaceAccessByID :one
+select w.id, w.name, w.state, w.created_at, coalesce(m.role, '')::text as role,
+       viewer_apps(m.workspace_id, m.user_id)::text[] as viewer_apps
+from workspaces w
+left join workspace_members m on m.workspace_id = w.id and m.user_id = $1
+where w.id = $2
+`
+
+type WorkspaceAccessByIDParams struct {
+	UserID uuid.UUID
+	ID     uuid.UUID
+}
+
+type WorkspaceAccessByIDRow struct {
+	ID         uuid.UUID
+	Name       string
+	State      string
+	CreatedAt  time.Time
+	Role       string
+	ViewerApps []string
+}
+
+func (q *Queries) WorkspaceAccessByID(ctx context.Context, arg WorkspaceAccessByIDParams) (WorkspaceAccessByIDRow, error) {
+	row := q.db.QueryRow(ctx, workspaceAccessByID, arg.UserID, arg.ID)
+	var i WorkspaceAccessByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.State,
+		&i.CreatedAt,
+		&i.Role,
+		&i.ViewerApps,
+	)
+	return i, err
+}
+
 const workspaceByName = `-- name: WorkspaceByName :one
 select id, name from workspaces where name = $1
 `

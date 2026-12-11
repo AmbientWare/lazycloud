@@ -277,6 +277,22 @@ func (i *Identity) AuthorizeWorkspaceRole(ctx context.Context, p Principal, name
 	if err != nil {
 		return Workspace{}, err
 	}
+	return acting(p, ws, required)
+}
+
+// ReauthorizeWorkspace is AuthorizeWorkspaceRole for a workspace p was
+// already authorized in, found by its id: the name it had then may since
+// have become another workspace's.
+func (i *Identity) ReauthorizeWorkspace(ctx context.Context, p Principal, id WorkspaceID, required Role) (Workspace, error) {
+	row, err := i.queries.WorkspaceAccessByID(ctx, WorkspaceAccessByIDParams{UserID: uuid.UUID(p.User), ID: uuid.UUID(id)})
+	ws, err := reached(p, WorkspaceAccessRow(row), err)
+	if err != nil {
+		return Workspace{}, err
+	}
+	return acting(p, ws, required)
+}
+
+func acting(p Principal, ws Workspace, required Role) (Workspace, error) {
 	if ws.State == WorkspaceDeleting {
 		return Workspace{}, errWorkspaceDeleting(ws.Name)
 	}
@@ -288,6 +304,10 @@ func (i *Identity) AuthorizeWorkspaceRole(ctx context.Context, p Principal, name
 
 func (i *Identity) reachWorkspace(ctx context.Context, p Principal, name string) (Workspace, error) {
 	row, err := i.queries.WorkspaceAccess(ctx, WorkspaceAccessParams{UserID: uuid.UUID(p.User), Name: name})
+	return reached(p, row, err)
+}
+
+func reached(p Principal, row WorkspaceAccessRow, err error) (Workspace, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		if p.IsAdmin && p.TokenWorkspace == nil {
 			return Workspace{}, ErrNotFound

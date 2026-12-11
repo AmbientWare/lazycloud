@@ -84,14 +84,11 @@ func (s *server) authorizeWorkspace(next StrictHandlerFunc, operationID string) 
 		if access != viewerRefused {
 			required = identity.RoleViewer
 		}
-		app := r.PathValue("app")
-		ws, err := s.admit(ctx, func(ctx context.Context) (identity.Workspace, error) {
-			ws, err := s.workspace(ctx, name, required)
-			if err == nil && access == viewerAppInPath {
-				err = ws.Apps.Require(app)
-			}
-			return ws, err
-		})
+		var apps []string
+		if access == viewerAppInPath {
+			apps = []string{r.PathValue("app")}
+		}
+		ws, err := s.admit(ctx, name, required, apps...)
 		if err != nil {
 			return nil, err
 		}

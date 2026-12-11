@@ -14,6 +14,13 @@ from workspaces w
 left join workspace_members m on m.workspace_id = w.id and m.user_id = @user_id
 where w.name = @name;
 
+-- name: WorkspaceAccessByID :one
+select w.id, w.name, w.state, w.created_at, coalesce(m.role, '')::text as role,
+       viewer_apps(m.workspace_id, m.user_id)::text[] as viewer_apps
+from workspaces w
+left join workspace_members m on m.workspace_id = w.id and m.user_id = @user_id
+where w.id = @id;
+
 -- name: InsertUser :one
 insert into users (email, is_admin) values (@email, @is_admin) returning id;
 
