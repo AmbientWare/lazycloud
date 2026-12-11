@@ -131,6 +131,12 @@ def test_workspace_commands_leave_the_profile_on_a_workspace_the_token_can_reach
     assert len(api.calls("DELETE", "/v1/workspaces/renamed")) == 1
     assert selected() == "default"
 
+    monkeypatch.setenv("LAZYCLOUD_WORKSPACE", "team")
+    by_environment = invoke_cli("--json", "workspace", "rename", "crew")
+    assert by_environment.exit_code == 0, by_environment.output
+    assert api.calls("PATCH", "/v1/workspaces/team")[0].json() == {"name": "crew"}
+    assert selected() == "default"
+
     monkeypatch.setenv("LAZYCLOUD_WORKSPACE", "environment")
     assert invoke_cli("--json", "workspace", "create", "other").exit_code == 1
     assert len(api.calls("POST", "/v1/workspaces")) == 1
