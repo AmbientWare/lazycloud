@@ -474,6 +474,9 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, secretMissing.Error())
 	case errors.Is(err, edge.ErrContainerUnreachable):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the container is not running")
+	case errors.Is(err, edge.ErrHostFailed):
+		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the container")
 	case r.Context().Err() != nil:
 		apitypes.WriteError(w, statusClientClosed, apitypes.Unavailable, "the request ended before it was answered")
 	default:

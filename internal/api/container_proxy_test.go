@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -128,6 +129,59 @@ func (s *silentStream) Send(down *hostproto.ForwardDown) error {
 func (s *silentStream) Recv() (*hostproto.ForwardUp, error) {
 	<-s.ctx.Done()
 	return nil, s.ctx.Err()
+}
+
+// failingStream is a host stream that answers the call it takes with fail.
+type failingStream struct {
+	grpc.ServerStream
+	ctx   context.Context
+	taken chan struct{}
+	fail  func() (*hostproto.ForwardUp, error)
+}
+
+func (s *failingStream) Context() context.Context { return s.ctx }
+
+func (s *failingStream) Send(down *hostproto.ForwardDown) error {
+	if down.GetHead() != nil {
+		close(s.taken)
+	}
+	return nil
+}
+
+func (s *failingStream) Recv() (*hostproto.ForwardUp, error) {
+	select {
+	case <-s.taken:
+		return s.fail()
+	case <-s.ctx.Done():
+		return nil, s.ctx.Err()
+	}
+}
+
+// A call on a container that its host fails while the caller waits is a bad
+// gateway, as the edge answers it, not an error of the API.
+func TestACallOnAContainerItsHostFailsIsABadGateway(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		fail func() (*hostproto.ForwardUp, error)
+	}{
+		{"the host's stream breaks", func() (*hostproto.ForwardUp, error) { return nil, errors.New("the host's connection broke") }},
+		{"the container fails the request", func() (*hostproto.ForwardUp, error) {
+			return hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "the control API crashed"), nil
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			container := e.containerOnHost(t, func(ctx context.Context) hostStream {
+				return &failingStream{ctx: ctx, taken: make(chan struct{}), fail: c.fail}
+			})
+			var answer apitypes.Error
+			if status := e.do("GET", "/v1/workspaces/acme/containers/"+container.String()+"/processes", e.owner, nil, &answer); status != http.StatusBadGateway {
+				t.Fatalf("answered %d %+v; want 502", status, answer)
+			}
+		})
+	}
 }
 
 // A call on a container whose caller left before the container answered is
