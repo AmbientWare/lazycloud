@@ -363,22 +363,16 @@ func (q *Queries) ImageFrames(ctx context.Context, arg ImageFramesParams) (Image
 
 const imageHolder = `-- name: ImageHolder :one
 select a.name as app, w.kind, w.name as workload,
-       coalesce(c.id::text, '')::text as container_id, coalesce(s.id::text, '')::text as snapshot_id
-from releases r
+       coalesce(c.id::text, '')::text as container_id, coalesce(h.snapshot_id::text, '')::text as snapshot_id
+from held_releases h
+join releases r on r.id = h.id
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
 left join lateral (
     select id from containers where release_id = r.id and state <> 'stopped' order by id limit 1
 ) c on true
-left join lateral (
-    select id from memory_snapshots
-    where release_id = r.id and state = 'available' and not automatic
-      and w.desired_state <> 'deleted' and a.state <> 'deleted'
-    order by id limit 1
-) s on true
 where a.workspace_id = $1 and r.spec -> 'image' ->> 'image_id' = $2::text
-  and (s.id is not null or exists (select 1 from live_releases l where l.id = r.id))
-order by c.id is null, s.id is not null, r.id
+order by c.id is null, h.snapshot_id is not null, r.id, h.snapshot_id
 limit 1
 `
 
@@ -395,11 +389,10 @@ type ImageHolderRow struct {
 	SnapshotID  string
 }
 
-// What keeps an image of the workspace in use: a release that can still
-// start containers pins it, or one whose workload is not deleted has a
-// memory snapshot a sandbox can be restored from. A release with a
-// container that has not stopped comes first; an id is empty when there is
-// none.
+// What keeps an image of the workspace in use: a held release pins it. A
+// release with a container that has not stopped comes first, then one that
+// can still start containers, then one held by a memory snapshot; an id is
+// empty when there is none.
 func (q *Queries) ImageHolder(ctx context.Context, arg ImageHolderParams) (ImageHolderRow, error) {
 	row := q.db.QueryRow(ctx, imageHolder, arg.WorkspaceID, arg.ID)
 	var i ImageHolderRow
@@ -555,7 +548,9 @@ const keepReference = `-- name: KeepReference :exec
 delete from image_reference_deletions where reference = $1
 `
 
-// A reference published again is no longer the sweep's to delete.
+// A reference pushed again is no longer the sweep's to delete. It waits out
+// a sweep that is deleting the reference, so the caller reads the registry
+// afterwards to know the reference is there.
 func (q *Queries) KeepReference(ctx context.Context, reference string) error {
 	_, err := q.db.Exec(ctx, keepReference, reference)
 	return err
@@ -789,9 +784,6 @@ func (q *Queries) PublishImage(ctx context.Context, arg PublishImageParams) erro
 }
 
 const publishWorkspaceImage = `-- name: PublishWorkspaceImage :exec
-with kept as (
-    delete from image_reference_deletions where reference = $1::text
-)
 update workspace_images set reference = $1::text, ready_at = now()
 where workspace_id = $2 and image_digest = $3
 `

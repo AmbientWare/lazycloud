@@ -65,3 +65,40 @@ func (q *Queries) HandOffWorkspaceBuilds(ctx context.Context, workspaceID uuid.U
 	_, err := q.db.Exec(ctx, handOffWorkspaceBuilds, workspaceID)
 	return err
 }
+
+const workspaceCopies = `-- name: WorkspaceCopies :many
+select w.reference, w.kind, i.dockerfile
+from workspace_images w
+join images i on i.digest = w.image_digest
+where w.workspace_id = $1
+order by w.image_digest
+`
+
+type WorkspaceCopiesRow struct {
+	Reference  *string
+	Kind       string
+	Dockerfile string
+}
+
+// What each image of the workspace published for it alone, and the
+// Dockerfile that names the filesystem a filesystem image was published
+// from.
+func (q *Queries) WorkspaceCopies(ctx context.Context, workspaceID uuid.UUID) ([]WorkspaceCopiesRow, error) {
+	rows, err := q.db.Query(ctx, workspaceCopies, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkspaceCopiesRow
+	for rows.Next() {
+		var i WorkspaceCopiesRow
+		if err := rows.Scan(&i.Reference, &i.Kind, &i.Dockerfile); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

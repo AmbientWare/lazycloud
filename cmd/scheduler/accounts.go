@@ -124,6 +124,10 @@ func (a *accountLoops) deleteWorkspaces(ctx context.Context) (more bool) {
 			more = true
 			continue
 		}
+		if err := a.images.DeleteWorkspaceImages(ctx, ws.ID); err != nil {
+			a.logger.ErrorContext(ctx, "delete workspace images", "workspace", ws.Name, "error", err)
+			continue
+		}
 		removed, err := a.identity.FinishWorkspaceDeletion(ctx, ws.ID)
 		if err != nil {
 			a.logger.ErrorContext(ctx, "remove workspace", "workspace", ws.Name, "error", err)
