@@ -30,10 +30,11 @@ set display_name = coalesce(sqlc.narg(display_name)::text, u.display_name),
 where u.id = @id;
 
 -- name: OwnedWorkspace :one
+-- A workspace still being deleted is not one its owner can use.
 select w.id, w.name
 from workspace_members m
 join workspaces w on w.id = m.workspace_id
-where m.user_id = @user_id and m.role = 'owner'
+where m.user_id = @user_id and m.role = 'owner' and w.state = 'active'
 order by m.created_at
 limit 1;
 

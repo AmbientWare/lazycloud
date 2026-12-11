@@ -20,14 +20,15 @@ select pg_advisory_xact_lock(hashtextextended('workspace-deletion', 0));
 -- name: LockWorkspace :one
 select id, name, state, created_at from workspaces where id = @id for update;
 
--- name: CountOtherActiveWorkspaces :one
--- The other active workspaces owned_by owns, or all of them when it is null.
-select count(*)::int
-from workspaces w
-where w.state = 'active' and w.id <> @id
-  and (sqlc.narg(owned_by)::uuid is null or exists (
-      select 1 from workspace_members m
-      where m.workspace_id = w.id and m.user_id = sqlc.narg(owned_by)::uuid and m.role = 'owner'));
+-- name: OwnerKeepsAnotherWorkspace :one
+-- Whether the workspace's owner owns another active workspace.
+select not exists (
+    select 1 from workspace_members o
+    where o.workspace_id = @id and o.role = 'owner'
+      and not exists (
+          select 1 from workspace_members m
+          join workspaces w on w.id = m.workspace_id
+          where m.user_id = o.user_id and m.role = 'owner' and w.state = 'active' and w.id <> @id));
 
 -- name: MarkWorkspaceDeleting :one
 update workspaces set state = 'deleting', deletion_requested_at = now(), updated_at = now()

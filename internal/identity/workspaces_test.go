@@ -188,11 +188,15 @@ func TestOnlyItsOwnerOrAPlatformAdministratorDeletesAWorkspace(t *testing.T) {
 		t.Fatalf("the owner deletes: %+v %v", ws, err)
 	}
 
-	if _, err := f.id.CreateOwnedWorkspace(ctx, helper, "theirs", nil); err != nil {
-		t.Fatal(err)
+	for who, p := range map[string]Principal{"the owner": owner, "a platform administrator": platform} {
+		if _, err := f.id.DeleteWorkspace(ctx, p, "first"); apitypes.CodeOf(err) != apitypes.Conflict {
+			t.Fatalf("%s deletes the owner's last workspace: %v", who, err)
+		}
 	}
-	if _, err := f.id.DeleteWorkspace(ctx, owner, "first"); apitypes.CodeOf(err) != apitypes.Conflict {
-		t.Fatalf("the owner deletes their last workspace: %v", err)
+	for _, name := range []string{"theirs", "theirs-too"} {
+		if _, err := f.id.CreateOwnedWorkspace(ctx, helper, name, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if ws, err := f.id.DeleteWorkspace(ctx, platform, "theirs"); err != nil || ws.State != WorkspaceDeleting {
 		t.Fatalf("a platform administrator deletes another account's workspace: %+v %v", ws, err)

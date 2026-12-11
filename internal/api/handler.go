@@ -284,10 +284,16 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 	})
 }
 
-// accessRecheck bounds how long a request outlives access that ended with
-// no notification: a credential that expired, or a change committed between
-// the request's authorization and its subscription.
-const accessRecheck = time.Minute
+const (
+	// accessRecheck bounds how long a request outlives access that ended
+	// with no notification: a credential that expired, or a change committed
+	// while the listener was not connected or between the request's
+	// authorization and its subscription.
+	accessRecheck = time.Minute
+	// accessRetry is how soon a check that could not be made is made again.
+	// It doubles with each failure in a row, up to accessRecheck.
+	accessRetry = time.Second
+)
 
 // standing ends a request when the access that admitted it ends. A stream
 // is served long after the check that admitted it.
@@ -304,37 +310,59 @@ func (h *standing) release() {
 	h.watching.Wait()
 }
 
-// admit authorizes a request in a workspace. While the request is served,
-// each change to the caller's or the workspace's access authenticates and
-// authorizes it again, and a refusal ends the request's context. A container
-// request stands on its container's assignment instead.
-func (s *server) admit(ctx context.Context, authorize func(context.Context) (identity.Workspace, error)) (identity.Workspace, error) {
-	ws, err := authorize(ctx)
+// admit authorizes a request in the workspace named, and for a viewer in
+// these apps of it. While the request is served, each change to the caller's
+// or the workspace's access has it authenticate its credential and authorize
+// again in the workspace it was admitted to, whatever that is now named, and
+// a refusal ends the request's context. A check that could not be made ends
+// nothing: what is already open needs no database, and is checked again
+// soon. A container request stands on its container's assignment instead.
+func (s *server) admit(ctx context.Context, name string, required identity.Role, apps ...string) (identity.Workspace, error) {
+	within := func(ws identity.Workspace, err error) (identity.Workspace, error) {
+		for _, app := range apps {
+			if err == nil {
+				err = ws.Apps.Require(app)
+			}
+		}
+		return ws, err
+	}
+	ws, err := within(s.workspace(ctx, name, required))
 	held, ok := ctx.Value(standingKey{}).(*standing)
 	if err != nil || !ok {
 		return ws, err
 	}
 	p, _ := principalFrom(ctx)
-	wake, unsubscribe := s.owners.Listener.Subscribe(identity.ChannelAccess, p.User.String(), ws.ID.String())
+	notified, unsubscribe := s.owners.Listener.Notified(identity.ChannelAccess, p.User.String(), ws.ID.String())
 	held.watching.Go(func() {
 		defer unsubscribe()
-		recheck := time.NewTicker(accessRecheck)
-		defer recheck.Stop()
+		wait, retry := accessRecheck, accessRetry
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-wake:
-			case <-recheck.C:
+			case <-notified:
+			case <-timer.C:
 			}
 			p, err := held.authenticate(ctx)
 			if err == nil {
-				_, err = authorize(context.WithValue(ctx, principalKey{}, p))
+				_, err = within(s.owners.Identity.ReauthorizeWorkspace(ctx, p, ws.ID, required))
 			}
-			if err != nil {
+			var refusal *apitypes.Error
+			switch {
+			case err == nil:
+				wait, retry = accessRecheck, accessRetry
+			case errors.As(err, &refusal):
 				held.end(err)
 				return
+			default:
+				if retry == accessRetry && ctx.Err() == nil {
+					s.logger.WarnContext(ctx, "access could not be checked; the request stays open", "workspace", ws.ID, "error", err)
+				}
+				wait, retry = retry, min(2*retry, accessRecheck)
 			}
+			timer.Reset(wait)
 		}
 	})
 	return ws, nil

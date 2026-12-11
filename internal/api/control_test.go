@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -58,6 +59,9 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	var rerun apitypes.Task
 	if status := e.do("POST", "/v1/workspaces/acme/tasks/"+task.Id.String()+"/rerun", e.owner, nil, &rerun); status != 201 || rerun.Id == task.Id {
 		t.Fatalf("rerun: %d %+v", status, rerun)
+	}
+	if by := dbtest.One[*string](t, e.pool, "select u.email from tasks t left join users u on u.id = t.submitted_by where t.id = $1", rerun.Id); by == nil || *by != "owner@example.com" {
+		t.Fatalf("the rerun was started by %v, want who asked for it", by)
 	}
 
 	var workloads apitypes.WorkloadPage
@@ -189,5 +193,23 @@ where r.id = $1 and w.name = 'acme' returning id`, release.Id)
 		if status := e.do("GET", processes, e.owner, nil, &apiErr); status != c.status || apiErr.Code != c.code {
 			t.Errorf("a process call on a %s container: %d %+v, want %d %s", c.state, status, apiErr, c.status, c.code)
 		}
+	}
+
+	shell, resp, err := websocket.Dial(t.Context(), e.url+"/v1/workspaces/acme/containers/"+container.String()+"/shell",
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.owner}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shell.CloseNow() }()
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	for {
+		if _, _, err = shell.Read(t.Context()); err != nil {
+			break
+		}
+	}
+	if status := websocket.CloseStatus(err); status != websocket.StatusPolicyViolation {
+		t.Errorf("a shell on a stopped container closed with %d (%v), want %d: nothing to try again", status, err, websocket.StatusPolicyViolation)
 	}
 }

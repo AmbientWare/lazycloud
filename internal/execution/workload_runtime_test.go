@@ -9,6 +9,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
 const callbackSpec = `{"retry_policy": {"max_attempts": 2}, "callback_url": "https://hooks.example.com/t"}`
@@ -58,7 +59,14 @@ func TestSpawnedTasksRecordTheirLineage(t *testing.T) {
 	ctx := t.Context()
 	e := NewExecution(pool)
 	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	root := submit(t, e, f, 1)[0]
+	starter := identity.UserID(dbtest.One[uuid.UUID](t, pool, "insert into users (email) values ('starter@example.com') returning id"))
+	roots, err := e.Submit(ctx, SubmitRequest{
+		Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1), SubmittedBy: &starter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := roots[0]
 	if root.Root != root.ID || root.Parent != nil {
 		t.Fatalf("a root task = %+v", root)
 	}
@@ -82,6 +90,9 @@ func TestSpawnedTasksRecordTheirLineage(t *testing.T) {
 	}
 	if *view.Parent != children[0].ID || view.Root != root.ID {
 		t.Fatalf("grandchild lineage parent=%v root=%v", view.Parent, view.Root)
+	}
+	if view.SubmittedBy == nil || *view.SubmittedBy != starter {
+		t.Fatalf("the grandchild was started by %v, want its root's starter", view.SubmittedBy)
 	}
 }
 

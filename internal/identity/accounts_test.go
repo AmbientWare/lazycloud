@@ -90,6 +90,40 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
+func TestSignInGivesAnAccountAWorkspaceWhileItsOnlyOneIsBeingDeleted(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	account := signInAccount{ID: "user_201", Email: "solo@example.com", Verified: true}
+	// The account stays on the free plan, which allows one workspace.
+	signIn := func() Principal {
+		t.Helper()
+		p, err := f.id.AuthenticateSession(t.Context(), f.sessionToken(account, "code-"+account.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	signIn()
+	dbtest.Exec(t, f.pool, "update workspaces set state = 'deleting', deletion_requested_at = now()")
+
+	workspaces, err := f.id.Workspaces(t.Context(), signIn())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var active []Workspace
+	for _, ws := range workspaces {
+		if ws.State == WorkspaceActive {
+			active = append(active, ws)
+		}
+	}
+	if len(workspaces) != 2 || len(active) != 1 || active[0].Role != RoleOwner {
+		t.Fatalf("workspaces after signing in again %+v, want the one being deleted and a new one the account owns", workspaces)
+	}
+	if again, err := f.id.Workspaces(t.Context(), signIn()); err != nil || len(again) != 2 {
+		t.Fatalf("workspaces after a third sign-in %+v %v, want no more", again, err)
+	}
+}
+
 func TestSignInRefusals(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

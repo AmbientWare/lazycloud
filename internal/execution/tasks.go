@@ -49,7 +49,8 @@ type Task struct {
 	Root   TaskID
 	// ScheduledFor is the cron occurrence that admitted the task.
 	ScheduledFor *time.Time
-	// SubmittedBy is the user whose request admitted the task.
+	// SubmittedBy is the user whose request admitted the task, or the root
+	// of its call graph.
 	SubmittedBy *identity.UserID
 	// Container ran the latest attempt.
 	Container *ContainerID
@@ -433,8 +434,9 @@ func (e *Execution) TaskResult(ctx context.Context, workspace identity.Workspace
 }
 
 // RerunTask submits the task's input again, with the same upstream tasks, to
-// the release it ran on. Admission applies as for any submit.
-func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID) (Task, error) {
+// the release it ran on, as a task by starts. Admission applies as for any
+// submit.
+func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID, by *identity.UserID) (Task, error) {
 	row, err := e.queries.TaskForRerun(ctx, TaskForRerunParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Task{}, ErrNotFound
@@ -448,7 +450,7 @@ func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceI
 	}
 	release := row.ReleaseID
 	tasks, err := e.Submit(ctx, SubmitRequest{
-		Workspace: workspace, App: row.AppName, Function: row.FunctionName, Release: &release,
+		Workspace: workspace, App: row.AppName, Function: row.FunctionName, Release: &release, SubmittedBy: by,
 		Inputs: []TaskInput{{Payload: Payload{Encoding: Encoding(row.Encoding), Data: row.Data}, DependsOn: deps}},
 	})
 	if err != nil {

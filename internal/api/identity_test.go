@@ -20,8 +20,12 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // net/http's cookie jar withholds Secure cookies over plain HTTP, so browser
@@ -309,6 +313,19 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 	if status := e.do("POST", "/v1/workspaces/acme/apps/reports"+function+"/invoke?wait_seconds=0", viewer, raw, &invoked); status != 200 {
 		t.Fatalf("viewer invoke: %d", status)
 	}
+	acme := identity.WorkspaceID(dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'"))
+	// A task spawns another from its container, by no user's request.
+	spawnedBy := func(parent uuid.UUID) string {
+		t.Helper()
+		tasks, err := e.execution.Submit(t.Context(), execution.SubmitRequest{
+			Workspace: acme, App: "reports", Function: "summarize_sales", Parent: new(execution.TaskID(parent)),
+			Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: raw}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "/tasks/" + tasks[0].ID.String()
+	}
 
 	var apps apitypes.AppPage
 	if status := e.do("GET", "/v1/workspaces/acme/apps", viewer, nil, &apps); status != 200 || len(apps.Apps) != 1 || apps.Apps[0].Name != "reports" {
@@ -329,6 +346,8 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		{"GET", "/apps/reports" + function, nil, 200},
 		{"GET", "/tasks/" + mine.Tasks[0].Id.String(), nil, 200},
 		{"GET", "/tasks/" + invoked.Task.Id.String(), nil, 200},
+		{"GET", spawnedBy(mine.Tasks[0].Id), nil, 200},
+		{"GET", spawnedBy(hidden.Tasks[0].Id), nil, 404},
 		{"POST", "/tasks/wait", apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{mine.Tasks[0].Id}}, 200},
 		{"POST", "/tasks/" + mine.Tasks[0].Id.String() + "/cancel", nil, 200},
 
@@ -425,38 +444,118 @@ func TestAStreamEndsWhenTheAccessThatOpenedItDoes(t *testing.T) {
 			n++
 			email := fmt.Sprintf("member-%d@example.com", n)
 			t.Run(stream+" when "+ending, func(t *testing.T) {
-				token := e.token(email, false)
-				var me apitypes.Me
-				if status := e.do("GET", "/v1/me", token, nil, &me); status != 200 {
-					t.Fatalf("me: %d", status)
-				}
-				if _, err := e.pool.Exec(t.Context(), `insert into workspace_members (workspace_id, user_id, role)
-					select id, $1, 'member' from workspaces where name = 'acme'`, me.User.Id); err != nil {
-					t.Fatal(err)
-				}
-				resp, err := e.send("GET", "/v1/workspaces/acme"+path, token, nil, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = resp.Body.Close() }()
-				if resp.StatusCode != http.StatusOK {
-					t.Fatalf("open: %d", resp.StatusCode)
-				}
-				method, target, by, body := end(t, email, me.User.Id)
+				token, user := e.member(email)
+				ended := e.follow("/v1/workspaces/acme"+path, token)
+				method, target, by, body := end(t, email, user)
 				if status := e.do(method, target, by, body, nil); status >= 300 {
 					t.Fatalf("%s %s: %d", method, target, status)
 				}
-				ended := make(chan struct{})
-				go func() {
-					defer close(ended)
-					_, _ = io.Copy(io.Discard, resp.Body)
-				}()
-				select {
-				case <-ended:
-				case <-time.After(10 * time.Second):
-					t.Fatal("the stream outlived the access")
-				}
+				streamEnds(t, ended)
 			})
 		}
 	}
+}
+
+// member adds a new account to acme as a member.
+func (e *env) member(email string) (token string, user uuid.UUID) {
+	e.t.Helper()
+	token = e.token(email, false)
+	var me apitypes.Me
+	if status := e.do("GET", "/v1/me", token, nil, &me); status != 200 {
+		e.t.Fatalf("me: %d", status)
+	}
+	e.exec(`insert into workspace_members (workspace_id, user_id, role)
+		select id, $1, 'member' from workspaces where name = 'acme'`, me.User.Id)
+	return token, me.User.Id
+}
+
+func (e *env) exec(sql string, args ...any) {
+	e.t.Helper()
+	if _, err := e.pool.Exec(e.t.Context(), sql, args...); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// follow opens a stream and returns a channel closed when the server ends
+// it.
+func (e *env) follow(path, token string) <-chan struct{} {
+	e.t.Helper()
+	resp, err := e.send("GET", path, token, nil, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { _ = resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		e.t.Fatalf("open %s: %d", path, resp.StatusCode)
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = io.Copy(io.Discard, resp.Body)
+	}()
+	return ended
+}
+
+func streamEnds(t *testing.T, ended <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stream outlived the access")
+	}
+}
+
+func streamStays(t *testing.T, ended <-chan struct{}, when string) {
+	t.Helper()
+	select {
+	case <-ended:
+		t.Fatalf("the stream ended %s", when)
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+func TestARemovedMemberKeepsNoStreamByTakingTheWorkspacesOldName(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	token, user := e.member("member@example.com")
+	ended := e.follow("/v1/workspaces/acme/changes/stream", token)
+	if status := e.do("PATCH", "/v1/workspaces/acme", token, apitypes.WorkspaceRequest{Name: "acme-moved"}, nil); status != 200 {
+		t.Fatalf("rename: %d", status)
+	}
+	if status := e.do("POST", "/v1/workspaces", token, apitypes.WorkspaceRequest{Name: "acme"}, nil); status != 201 {
+		t.Fatalf("take the old name: %d", status)
+	}
+	if status := e.do("DELETE", "/v1/workspaces/acme-moved/members/"+user.String(), e.owner, nil, nil); status != 204 {
+		t.Fatalf("remove: %d", status)
+	}
+	streamEnds(t, ended)
+}
+
+func TestRenamingAWorkspaceLeavesItsOpenStreamsOpen(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ended := e.follow("/v1/workspaces/acme/changes/stream", e.owner)
+	var renamed apitypes.Workspace
+	if status := e.do("PATCH", "/v1/workspaces/acme", e.owner, apitypes.WorkspaceRequest{Name: "acme-moved"}, &renamed); status != 200 {
+		t.Fatalf("rename: %d", status)
+	}
+	e.exec("select pg_notify('lc_access', $1)", renamed.Id.String())
+	streamStays(t, ended, "when its workspace was renamed")
+}
+
+func TestAnOpenStreamOutlivesAnAccessCheckThatCouldNotBeMade(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	token, user := e.member("member@example.com")
+	ended := e.follow("/v1/workspaces/acme/changes/stream", token)
+	e.exec("alter table api_tokens rename to api_tokens_away")
+	e.exec("delete from workspace_members where user_id = $1", user)
+	e.exec("select pg_notify('lc_access', $1)", user.String())
+	testkit.Await(t, "the check that could not be made", func() (string, bool) {
+		logged := e.warnings.String()
+		return logged, strings.Contains(logged, "access could not be checked")
+	})
+	streamStays(t, ended, "on a check that could not be made")
+	e.exec("alter table api_tokens_away rename to api_tokens")
+	streamEnds(t, ended)
 }

@@ -85,9 +85,9 @@ func (i *Identity) RenameWorkspace(ctx context.Context, p Principal, name, newNa
 // has not finished. In one transaction the workspace becomes deleting, its
 // restricted tokens are revoked and its invitations and their unsent
 // emails are withdrawn; from then on every request to it is refused. The
-// scheduler finishes the deletion. Its owner deletes it, with an account
-// credential, and keeps one active workspace; a platform administrator
-// deletes any workspace but the platform's last active one.
+// scheduler finishes the deletion. Its owner or a platform administrator
+// deletes it, with an account credential, and whoever asks, its owner keeps
+// one active workspace.
 func (i *Identity) DeleteWorkspace(ctx context.Context, p Principal, name string) (Workspace, error) {
 	if err := p.RequireAccount("delete workspaces"); err != nil {
 		return Workspace{}, err
@@ -96,11 +96,7 @@ func (i *Identity) DeleteWorkspace(ctx context.Context, p Principal, name string
 	if err != nil {
 		return Workspace{}, err
 	}
-	var ownedBy *uuid.UUID
-	switch {
-	case ws.Role == RoleOwner:
-		ownedBy = new(uuid.UUID(p.User))
-	case !p.IsAdmin:
+	if ws.Role != RoleOwner && !p.IsAdmin {
 		return Workspace{}, &apitypes.Error{Code: apitypes.Forbidden, Message: "only its owner deletes a workspace"}
 	}
 	err = pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
@@ -119,12 +115,12 @@ func (i *Identity) DeleteWorkspace(ctx context.Context, p Principal, name string
 		if ws.State == WorkspaceDeleting {
 			return database.Notify(ctx, tx, ChannelWorkspace, ws.ID.String())
 		}
-		others, err := q.CountOtherActiveWorkspaces(ctx, CountOtherActiveWorkspacesParams{ID: row.ID, OwnedBy: ownedBy})
+		kept, err := q.OwnerKeepsAnotherWorkspace(ctx, row.ID)
 		if err != nil {
-			return fmt.Errorf("count active workspaces: %w", err)
+			return fmt.Errorf("read the owner's other workspaces: %w", err)
 		}
-		if others == 0 {
-			return &apitypes.Error{Code: apitypes.Conflict, Message: "the last workspace cannot be deleted"}
+		if !kept {
+			return &apitypes.Error{Code: apitypes.Conflict, Message: "its owner's last workspace cannot be deleted"}
 		}
 		if _, err := q.MarkWorkspaceDeleting(ctx, row.ID); err != nil {
 			return fmt.Errorf("mark workspace deleting: %w", err)
