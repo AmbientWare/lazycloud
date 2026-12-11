@@ -240,7 +240,9 @@ func TestAnExpiredLotPaysNothingForUsageAfterItExpired(t *testing.T) {
 	subscription := func(f *fixture, owner uuid.UUID, invoice string, expires time.Time) uuid.UUID {
 		return f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:" + invoice, amount: 25 * NanosPerUSD, effective: hour.Add(-24 * time.Hour), expires: &expires})
 	}
-	early := func(f *fixture, owner uuid.UUID) uuid.UUID { return f.ran(owner, hour.Add(15*time.Minute), 10*time.Minute, 250) }
+	early := func(f *fixture, owner uuid.UUID) uuid.UUID {
+		return f.ran(owner, hour.Add(15*time.Minute), 10*time.Minute, 250)
+	}
 	late := func(f *fixture, owner uuid.UUID) uuid.UUID {
 		return f.ran(owner, hour.Add(32*time.Minute+50*time.Second), 55*time.Second, 250)
 	}

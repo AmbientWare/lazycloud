@@ -2,12 +2,14 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
@@ -24,7 +26,16 @@ const (
 	// and costClientCheck how often it checks the reader is still there.
 	costReadTimeout = 30 * time.Second
 	costClientCheck = time.Second
+	// queryCanceled is the SQLSTATE of a statement PostgreSQL stopped at
+	// its statement_timeout.
+	queryCanceled = "57014"
 )
+
+// ErrCostWindowTooLarge answers a cost read the server stopped at its bound:
+// the same question would be stopped again, so the caller asks for less.
+var ErrCostWindowTooLarge error = &apitypes.Error{
+	Code: apitypes.Unavailable, Message: "this window holds too much usage to answer in time; ask for a shorter one",
+}
 
 // CostQuery selects the account's usage cost over [Start, End).
 type CostQuery struct {
@@ -75,7 +86,7 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 	size := database.PageSize[int32](q.Limit)
 	params := CostRowsParams{
 		ByWorkload: q.GroupBy != apitypes.UsageCostGroupApp, ByTask: q.GroupBy == apitypes.UsageCostGroupTask,
-		UserID: user, StartAt: q.Start, EndAt: q.End,
+		UserID: user, StartAt: q.Start, EndAt: q.End, PeriodSeconds: MeteringPeriod.Seconds(),
 		WorkspaceID: q.Workspace, AppID: q.App, WorkloadID: q.Workload, RowLimit: size + 1,
 	}
 	if q.Category != nil {
@@ -95,7 +106,7 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 	err := pgx.BeginTxFunc(ctx, b.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		read := b.queries.WithTx(tx)
 		err := read.BoundCostReads(ctx, BoundCostReadsParams{
-			TimeoutMs: strconv.FormatInt(costReadTimeout.Milliseconds(), 10), ClientCheckMs: strconv.FormatInt(costClientCheck.Milliseconds(), 10),
+			TimeoutMs: strconv.FormatInt(b.costReadTimeout.Milliseconds(), 10), ClientCheckMs: strconv.FormatInt(costClientCheck.Milliseconds(), 10),
 		})
 		if err != nil {
 			return fmt.Errorf("bound the reads: %w", err)
@@ -112,6 +123,9 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 		}
 		return nil
 	})
+	if stopped, ok := errors.AsType[*pgconn.PgError](err); ok && stopped.Code == queryCanceled && ctx.Err() == nil {
+		return apitypes.UsageCostPage{}, ErrCostWindowTooLarge
+	}
 	if err != nil {
 		return apitypes.UsageCostPage{}, fmt.Errorf("read costs: %w", err)
 	}

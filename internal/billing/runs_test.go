@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -76,10 +77,9 @@ select t.id, 1, $4, 'succeeded', $5, $3, $3 from t returning task_id`,
 	}
 }
 
-// The usage page answers for an account with thousands of entries whichever
-// plan PostgreSQL keeps for the query: an entry is split among its
-// container's runs by reading that container's attempts, never by matching
-// every entry against every other.
+// The usage page answers for an account with thousands of containers on the
+// plan PostgreSQL keeps when it does not look at the question: every run is
+// a row and the rows add up to the window.
 func TestCostsByTaskAnswerOverThousandsOfEntriesOnAGenericPlan(t *testing.T) {
 	t.Parallel()
 	const containers = 3000
@@ -105,10 +105,6 @@ select t.id, 1, c.id, 'succeeded', $4, $5, $5
 from (select id, row_number() over () as n from t) t join (select id, row_number() over () as n from c) c using (n)`,
 		ws, rel.id, host, ready, stopped, containers)
 	f.meter()
-	entries := dbtest.One[int](t, f.pool, "select count(*)::int from ledger_entries where user_id = $1", owner)
-	if entries < 11866 {
-		t.Fatalf("%d entries, want at least the 11866 the slow read was seen on", entries)
-	}
 	dbtest.Exec(t, f.pool, "alter database "+dbtest.One[string](t, f.pool, "select quote_ident(current_database())")+" set plan_cache_mode = force_generic_plan")
 	f.pool.Reset()
 
@@ -131,5 +127,95 @@ from (select id, row_number() over () as n from t) t join (select id, row_number
 			return
 		}
 		cursor = *page.NextCursor
+	}
+}
+
+// Splitting a busy account's cost among its runs reads in step with the
+// runs and the entries, never with one times the other: a container that
+// lives long and serves many short runs has each attempt read a bounded
+// number of times, and each attempt reads the entries it ran in, not the
+// entries the account's other containers wrote meanwhile.
+func TestCostsByTaskReadEachRunAndItsEntriesOnce(t *testing.T) {
+	t.Parallel()
+	const runs, others = 4000, 20
+	f := newFixture(t)
+	owner := f.user()
+	ws := f.workspace(owner)
+	rel := f.release(ws)
+	host := f.host(time.Now())
+	stopped := time.Now().UTC().Truncate(MeteringPeriod).Add(-time.Hour)
+	ready := stopped.Add(-24 * time.Hour)
+	busy := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 250, memoryBytes: 1 << 30})
+	for range others {
+		f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 250, memoryBytes: 1 << 30})
+	}
+	dbtest.Exec(t, f.pool, `
+with t as (
+    insert into tasks (workspace_id, workload_id, release_id, status, max_attempts, finished_at)
+    select $1, (select workload_id from releases where id = $2), $2, 'succeeded', 1, $4 from generate_series(1, $5::int) returning id
+)
+insert into attempts (task_id, number, container_id, state, started_at, deadline_at, finished_at)
+select t.id, 1, $3, 'succeeded', $6::timestamptz + (t.n - 1) * $7::interval, $4, $6::timestamptz + t.n * $7::interval
+from (select id, row_number() over () as n from t) t`, ws, rel.id, busy, stopped, runs, ready, stopped.Sub(ready)/runs)
+	f.meter()
+	entries := dbtest.One[int64](t, f.pool, "select count(*) from ledger_entries where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "analyze")
+
+	tx, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	// The plan PostgreSQL keeps without looking at the question, on tables
+	// too large to scan whole.
+	if _, err := tx.Exec(t.Context(), "set local plan_cache_mode = force_generic_plan; set local enable_seqscan = off"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.billing.queries.WithTx(tx).CostRows(t.Context(), CostRowsParams{
+		ByWorkload: true, ByTask: true, UserID: owner, StartAt: ready.Add(-time.Hour), EndAt: stopped.Add(time.Hour),
+		PeriodSeconds: MeteringPeriod.Seconds(), RowLimit: 2 * runs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tasks int
+	for _, r := range rows {
+		if r.TaskKey != uuid.Nil {
+			tasks++
+		}
+	}
+	read := func(table string) int64 {
+		var n int64
+		err := tx.QueryRow(t.Context(), "select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) from pg_stat_xact_user_tables where relname = $1", table).Scan(&n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if attempts, ledger := read("attempts"), read("ledger_entries"); tasks != runs || attempts > 2*runs || ledger > entries+2*runs {
+		t.Fatalf("%d runs have rows after reading %d attempts and %d entries, want each of %d runs a row, no attempt read more than twice and the %d entries read once and again by at most two for each run",
+			tasks, attempts, ledger, runs, entries)
+	}
+}
+
+// A cost read the server stops at its bound answers that the window holds
+// too much, which a caller can act on, and not as a failure of the server.
+func TestACostReadStoppedAtItsBoundAsksForAShorterWindow(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.user()
+	f.account(owner)
+	f.billing.costReadTimeout = 100 * time.Millisecond
+	tx, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := tx.Exec(t.Context(), "lock table ledger_entries in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.billing.Costs(t.Context(), owner, CostQuery{Start: time.Now().Add(-time.Hour), End: time.Now(), GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
+	if apitypes.CodeOf(err) != apitypes.Unavailable {
+		t.Fatalf("a cost read stopped at its bound answered %v (%s), want %s", err, apitypes.CodeOf(err), apitypes.Unavailable)
 	}
 }
