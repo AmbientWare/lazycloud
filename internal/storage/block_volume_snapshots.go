@@ -359,7 +359,11 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 		case !seen:
 			return p.unseen(ctx, r)
 		case snapshot.State == ec2types.SnapshotStateCompleted:
-			return p.finish(ctx, r, BlockVolumeSnapshotReady, new(int64(aws.ToInt32(snapshot.VolumeSize))<<30))
+			bytes := int64(aws.ToInt32(snapshot.VolumeSize)) << 30
+			if snapshot.FullSnapshotSizeInBytes != nil {
+				bytes = *snapshot.FullSnapshotSizeInBytes
+			}
+			return p.finish(ctx, r, BlockVolumeSnapshotReady, &bytes)
 		case snapshot.State == ec2types.SnapshotStateError:
 			return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil)
 		}
