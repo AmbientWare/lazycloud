@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -62,6 +63,9 @@ const (
 	// then mounts the layer from its grant and reports it present, so the
 	// layer is never downloaded. A layer without it unpacks as usual.
 	LazyLabel = "containerd.io/snapshot/lazycloud.lazy"
+	// ReadLimit is how long the snapshotter takes at most over one frame it
+	// does not hold: the read that needs the frame has it or fails by then.
+	ReadLimit = 2 * time.Minute
 )
 
 // Install copies the snapshotter of the agent release executable is in to

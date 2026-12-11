@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -342,9 +343,36 @@ func TestDetachFailsWhileADisksLastWritesCannotReachIt(t *testing.T) {
 	}
 }
 
-// stoppedDisk is an attached disk that holds one file, whose daemon is
-// stopped: the daemon holds each request the device is sent and answers none.
-type stoppedDisk struct {
+// testSilence stands in for silenceLimit in a test that waits it out.
+const testSilence = 20 * daemonWatch
+
+// eachDeparture runs test for each way a stopped daemon comes to be gone
+// while an operation waits on it: the test kills it, or it stays stopped
+// until the engine, given the silence limit test passes on to it, does.
+func eachDeparture(t *testing.T, test func(t *testing.T, silence time.Duration)) {
+	t.Helper()
+	for name, silence := range map[string]time.Duration{"dies": silenceLimit, "answers nothing": testSilence} {
+		t.Run(name, func(t *testing.T) { test(t, silence) })
+	}
+}
+
+// departed returns what an operation that waits on a stopped daemon reports
+// once the daemon is gone, which it is by then either way.
+func departed(t *testing.T, what string, engine *Engine, p diskPaths, pid int, done <-chan error) error {
+	t.Helper()
+	since := time.Now()
+	if engine.silence == silenceLimit {
+		since = daemonKilled(t, p, pid)
+	}
+	err := ends(t, what, done, since)
+	if daemonAlive(p, pid) {
+		t.Fatalf("%s ended and the daemon that answered nothing still runs", what)
+	}
+	return err
+}
+
+// attachedDisk is an attached disk that holds one file.
+type attachedDisk struct {
 	engine   *Engine
 	p        diskPaths
 	req      AttachRequest
@@ -353,28 +381,42 @@ type stoppedDisk struct {
 	kept     []byte
 }
 
-func stopDisk(t *testing.T) *stoppedDisk {
+func attachDisk(t *testing.T, silence time.Duration) *attachedDisk {
 	t.Helper()
 	if err := Check(); err != nil {
 		t.Fatal(err)
 	}
 	h := newHost(t, 64*frame)
+	h.engine.silence = silence
 	req := AttachRequest{DiskID: uuid.NewString(), SizeBytes: 1 << 30, Mountpoint: filepath.Join(t.TempDir(), "mnt")}
 	h.grant(t, testStore(t), req.DiskID)
 	if err := h.engine.Attach(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	p := diskPaths{root: h.engine.root, id: req.DiskID}
-	d := &stoppedDisk{engine: h.engine, p: p, req: req, attached: reload(t, p).Attachment,
+	d := &attachedDisk{engine: h.engine, p: p, req: req, attached: reload(t, p).Attachment,
 		file: filepath.Join(req.Mountpoint, "data"), kept: bytes.Repeat([]byte("lazycloud"), 100_000)}
 	t.Cleanup(func() { releaseAfterFailure(t, h.engine, p, d.attached) })
 	if err := d.rewrite(d.kept, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Kill(d.attached.DaemonPID, syscall.SIGSTOP); err != nil {
+	return d
+}
+
+// stopDisk attaches a disk and stops its daemon, which then holds each
+// request the device is sent and answers none.
+func stopDisk(t *testing.T, silence time.Duration) *attachedDisk {
+	t.Helper()
+	d := attachDisk(t, silence)
+	d.signal(t, syscall.SIGSTOP)
+	return d
+}
+
+func (d *attachedDisk) signal(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	if err := syscall.Kill(d.attached.DaemonPID, sig); err != nil {
 		t.Fatal(err)
 	}
-	return d
 }
 
 // releaseAfterFailure releases what a failed test left: an operation that
@@ -400,7 +442,7 @@ func releaseAfterFailure(t *testing.T, engine *Engine, p diskPaths, attached ...
 
 // rewrite replaces the file's contents in place. Unless it syncs it sends the
 // device nothing: the file's pages are in memory from the write before.
-func (d *stoppedDisk) rewrite(data []byte, sync bool) error {
+func (d *attachedDisk) rewrite(data []byte, sync bool) error {
 	file, err := os.OpenFile(d.file, os.O_WRONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
@@ -412,11 +454,11 @@ func (d *stoppedDisk) rewrite(data []byte, sync bool) error {
 	return errors.Join(err, file.Close())
 }
 
-func (d *stoppedDisk) unwritten() []byte { return bytes.Repeat([]byte("vanishing"), 100_000) }
+func (d *attachedDisk) unwritten() []byte { return bytes.Repeat([]byte("vanishing"), 100_000) }
 
 // rewriteHeld starts a write the stopped daemon holds, and returns what the
 // write reports once the kernel answers it.
-func (d *stoppedDisk) rewriteHeld(t *testing.T) <-chan error {
+func (d *attachedDisk) rewriteHeld(t *testing.T) <-chan error {
 	t.Helper()
 	wrote := make(chan error, 1)
 	go func() { wrote <- d.rewrite(d.unwritten(), true) }()
@@ -425,11 +467,11 @@ func (d *stoppedDisk) rewriteHeld(t *testing.T) <-chan error {
 }
 
 func holdsRequest(device string) bool {
-	inflight, err := os.ReadFile(filepath.Join(sysBlock, deviceName(device), "inflight"))
-	return err == nil && strings.Trim(string(inflight), " 0\n") != ""
+	_, waiting := nbdRequests(device)
+	return waiting
 }
 
-func killDaemon(t *testing.T, p diskPaths, pid int) time.Time {
+func daemonKilled(t *testing.T, p diskPaths, pid int) time.Time {
 	t.Helper()
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
@@ -446,11 +488,11 @@ func started(op func() error) <-chan error {
 
 // ends returns what the operation reports, which it must within a limit far
 // above the time the engine takes to see a daemon gone.
-func ends(t *testing.T, what string, done <-chan error, killed time.Time) error {
+func ends(t *testing.T, what string, done <-chan error, since time.Time) error {
 	t.Helper()
 	select {
 	case err := <-done:
-		t.Logf("%s ended %s after its daemon was gone: %v", what, time.Since(killed).Round(time.Millisecond), err)
+		t.Logf("%s ended after %s: %v", what, time.Since(since).Round(time.Millisecond), err)
 		return err
 	case <-time.After(testkit.WaitLimit):
 		t.Fatalf("%s waits on a request no daemon will answer", what)
@@ -460,7 +502,7 @@ func ends(t *testing.T, what string, done <-chan error, killed time.Time) error 
 
 // attachesAgain attaches the disk once more and requires on it what its
 // daemon had written and nothing the daemon died holding.
-func (d *stoppedDisk) attachesAgain(t *testing.T) {
+func (d *attachedDisk) attachesAgain(t *testing.T) {
 	t.Helper()
 	ctx := context.WithoutCancel(t.Context())
 	if err := d.engine.Attach(ctx, d.req); err != nil {
@@ -482,9 +524,9 @@ func (d *stoppedDisk) attachesAgain(t *testing.T) {
 }
 
 func TestDetachReleasesADiskWhoseDaemonDiedHoldingARequest(t *testing.T) {
-	d := stopDisk(t)
+	d := stopDisk(t, silenceLimit)
 	wrote := d.rewriteHeld(t)
-	killed := killDaemon(t, d.p, d.attached.DaemonPID)
+	killed := daemonKilled(t, d.p, d.attached.DaemonPID)
 	detached := started(func() error { return d.engine.Detach(context.WithoutCancel(t.Context()), d.req.DiskID) })
 	if err := ends(t, "the detach", detached, killed); err != nil {
 		t.Fatalf("detaching a disk whose daemon died holding a request: %v", err)
@@ -498,19 +540,19 @@ func TestDetachReleasesADiskWhoseDaemonDiedHoldingARequest(t *testing.T) {
 	d.attachesAgain(t)
 }
 
-func TestDetachFailsWhenTheDisksDaemonDiesWhileItWaits(t *testing.T) {
-	for name, held := range map[string]func(*testing.T, *stoppedDisk) (detached, wrote <-chan error){
-		"on a request sent before it": func(t *testing.T, d *stoppedDisk) (<-chan error, <-chan error) {
+func TestDetachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItWaits(t *testing.T) {
+	for name, held := range map[string]func(*testing.T, *attachedDisk) (detached, wrote <-chan error){
+		"on a request sent before it": func(t *testing.T, d *attachedDisk) (<-chan error, <-chan error) {
 			wrote := d.rewriteHeld(t)
 			detached := started(func() error { return d.engine.Detach(context.WithoutCancel(t.Context()), d.req.DiskID) })
 			select {
 			case err := <-detached:
-				t.Fatalf("the detach ended while the disk's daemon, stopped but there, held a request: %v", err)
-			case <-time.After(20 * daemonWatch):
+				t.Fatalf("the detach ended before the disk's daemon, stopped but there, had held a request for half the silence limit: %v", err)
+			case <-time.After(testSilence / 2):
 			}
 			return detached, wrote
 		},
-		"on its own flush": func(t *testing.T, d *stoppedDisk) (<-chan error, <-chan error) {
+		"on its own flush": func(t *testing.T, d *attachedDisk) (<-chan error, <-chan error) {
 			if err := d.rewrite(d.unwritten(), false); err != nil {
 				t.Fatal(err)
 			}
@@ -523,103 +565,183 @@ func TestDetachFailsWhenTheDisksDaemonDiesWhileItWaits(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d := stopDisk(t)
-			detached, wrote := held(t, d)
-			killed := killDaemon(t, d.p, d.attached.DaemonPID)
-			if err := ends(t, "the detach", detached, killed); err == nil {
-				t.Fatal("the detach reported success though the disk's last writes could not reach it")
-			}
-			if wrote != nil {
-				if err := <-wrote; err == nil {
-					t.Fatal("a write whose requests the daemon died holding reported success")
+			eachDeparture(t, func(t *testing.T, silence time.Duration) {
+				d := stopDisk(t, silence)
+				detached, wrote := held(t, d)
+				if err := departed(t, "the detach", d.engine, d.p, d.attached.DaemonPID, detached); err == nil {
+					t.Fatal("the detach reported success though the disk's last writes could not reach it")
 				}
-			}
-			if reload(t, d.p).Attachment == nil {
-				t.Fatal("the disk whose last writes could not reach it is no longer recorded attached")
-			}
-			d.attachesAgain(t)
+				if wrote != nil {
+					if err := <-wrote; err == nil {
+						t.Fatal("a write whose requests the daemon never answered reported success")
+					}
+				}
+				if reload(t, d.p).Attachment == nil {
+					t.Fatal("the disk whose last writes could not reach it is no longer recorded attached")
+				}
+				d.attachesAgain(t)
+			})
 		})
 	}
 }
 
-func TestStallingEndsWhenTheDisksDaemonDiesAndItsNextSealReleasesIt(t *testing.T) {
-	d := stopDisk(t)
-	if err := d.rewrite(d.unwritten(), false); err != nil {
+func TestDetachIsNotCutWhileTheDisksDaemonAnswersSlowly(t *testing.T) {
+	d := attachDisk(t, testSilence)
+	// More unwritten data than the daemon writes in the moments it runs below.
+	d.kept = bytes.Repeat([]byte("lazycloud"), 256<<20/9)
+	if err := d.rewrite(d.kept, false); err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.WithoutCancel(t.Context())
-	stalled := started(func() error { return d.engine.Stall(ctx, d.req.DiskID, true) })
-	testkit.Eventually(t, "the daemon holds a request of the freeze", func() bool { return holdsRequest(d.attached.Device) })
-	killed := killDaemon(t, d.p, d.attached.DaemonPID)
-	_ = ends(t, "the stall", stalled, killed)
-	if err := d.engine.Seal(ctx, d.req.DiskID); !errors.Is(err, ErrAttachmentLost) {
-		t.Fatalf("sealing the disk after its daemon died returned %v, want ErrAttachmentLost", err)
+	d.signal(t, syscall.SIGSTOP)
+	began := time.Now()
+	detached := started(func() error { return d.engine.Detach(context.WithoutCancel(t.Context()), d.req.DiskID) })
+	// The daemon runs until the device has one more answer and then stops
+	// for half the silence limit, for several limits on end.
+	slow := 3 * testSilence
+	early := func(err error) {
+		t.Helper()
+		t.Fatalf("the detach ended after %s, before its daemon had answered slowly for %s: %v", time.Since(began).Round(time.Millisecond), slow, err)
 	}
-	if reload(t, d.p).Attachment != nil {
-		t.Fatal("the disk is still attached")
+	// Only the engine ends the daemon.
+	signal := func(sig syscall.Signal) {
+		t.Helper()
+		if syscall.Kill(d.attached.DaemonPID, sig) != nil {
+			early(ends(t, "the detach", detached, began))
+		}
+	}
+	for time.Since(began) < slow {
+		answered, _ := nbdRequests(d.attached.Device)
+		signal(syscall.SIGCONT)
+		for now := answered; now == answered; now, _ = nbdRequests(d.attached.Device) {
+			select {
+			case err := <-detached:
+				early(err)
+			default:
+			}
+			if time.Since(began) > testkit.WaitLimit {
+				t.Fatal("the daemon answered no request once it ran again")
+			}
+		}
+		signal(syscall.SIGSTOP)
+		select {
+		case err := <-detached:
+			early(err)
+		case <-time.After(testSilence / 2):
+		}
+	}
+	signal(syscall.SIGCONT)
+	if err := ends(t, "the detach", detached, began); err != nil {
+		t.Fatalf("detaching a disk whose daemon answered slowly: %v", err)
 	}
 	d.attachesAgain(t)
 }
 
-func TestAttachFailsWhenTheDisksDaemonDiesWhileItFormatsAndTheNextAttaches(t *testing.T) {
+func TestStallingEndsWhenTheDisksDaemonDiesOrAnswersNothingAndItsNextSealReleasesIt(t *testing.T) {
+	eachDeparture(t, func(t *testing.T, silence time.Duration) {
+		d := stopDisk(t, silence)
+		if err := d.rewrite(d.unwritten(), false); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.WithoutCancel(t.Context())
+		stalled := started(func() error { return d.engine.Stall(ctx, d.req.DiskID, true) })
+		testkit.Eventually(t, "the daemon holds a request of the freeze", func() bool { return holdsRequest(d.attached.Device) })
+		_ = departed(t, "the stall", d.engine, d.p, d.attached.DaemonPID, stalled)
+		if err := d.engine.Seal(ctx, d.req.DiskID); !errors.Is(err, ErrAttachmentLost) {
+			t.Fatalf("sealing the disk after its daemon was gone returned %v, want ErrAttachmentLost", err)
+		}
+		if reload(t, d.p).Attachment != nil {
+			t.Fatal("the disk is still attached")
+		}
+		d.attachesAgain(t)
+	})
+}
+
+func TestAttachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItFormatsAndTheNextAttaches(t *testing.T) {
 	if err := Check(); err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.WithoutCancel(t.Context())
-	h := newHost(t, 64*frame)
-	req := AttachRequest{DiskID: uuid.NewString(), SizeBytes: 8 << 30, Mountpoint: filepath.Join(t.TempDir(), "mnt")}
-	h.grant(t, testStore(t), req.DiskID)
-	p := diskPaths{root: h.engine.root, id: req.DiskID}
-	var connected *attachment
-	t.Cleanup(func() {
-		if connected != nil {
-			releaseAfterFailure(t, h.engine, p, connected)
+	eachDeparture(t, func(t *testing.T, silence time.Duration) {
+		ctx := context.WithoutCancel(t.Context())
+		h := newHost(t, 64*frame)
+		h.engine.silence = silence
+		req := AttachRequest{DiskID: uuid.NewString(), SizeBytes: 8 << 30, Mountpoint: filepath.Join(t.TempDir(), "mnt")}
+		h.grant(t, testStore(t), req.DiskID)
+		p := diskPaths{root: h.engine.root, id: req.DiskID}
+		var connected *attachment
+		t.Cleanup(func() {
+			if connected != nil {
+				releaseAfterFailure(t, h.engine, p, connected)
+			}
+		})
+		attached := started(func() error { return h.engine.Attach(ctx, req) })
+		// The daemon is stopped as soon as the device connects, which is
+		// before the disk is formatted.
+		for connected == nil {
+			select {
+			case err := <-attached:
+				t.Fatalf("the attach ended before its daemon could be stopped: %v", err)
+			default:
+			}
+			if state, err := loadState(p); err == nil && state != nil && state.Attachment != nil && state.Attachment.Device != "" && nbdConnected(state.Attachment.Device) {
+				connected = state.Attachment
+			}
+		}
+		if err := syscall.Kill(connected.DaemonPID, syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Eventually(t, "the daemon holds a request of the attach", func() bool {
+			select {
+			case err := <-attached:
+				t.Fatalf("the attach ended before its daemon held a request: %v", err)
+			default:
+			}
+			return holdsRequest(connected.Device)
+		})
+		if err := departed(t, "the attach", h.engine, p, connected.DaemonPID, attached); err == nil {
+			t.Fatal("the attach reported success though the disk's daemon was gone while it was formatted")
+		}
+		if reload(t, p).Attachment != nil {
+			t.Fatal("the disk whose attach failed is still recorded attached")
+		}
+		if nbdInUse(connected.Device) {
+			t.Fatalf("%s is still in use", connected.Device)
+		}
+		if err := h.engine.Attach(ctx, req); err != nil {
+			t.Fatalf("attaching the disk again: %v", err)
+		}
+		file := filepath.Join(req.Mountpoint, "data")
+		if err := os.WriteFile(file, []byte("formatted"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.engine.Detach(ctx, req.DiskID); err != nil {
+			t.Fatal(err)
 		}
 	})
-	attached := started(func() error { return h.engine.Attach(ctx, req) })
-	// The daemon is stopped as soon as the device connects, which is before
-	// the disk is formatted.
-	for connected == nil {
-		select {
-		case err := <-attached:
-			t.Fatalf("the attach ended before its daemon could be stopped: %v", err)
-		default:
-		}
-		if state, err := loadState(p); err == nil && state != nil && state.Attachment != nil && state.Attachment.Device != "" && nbdConnected(state.Attachment.Device) {
-			connected = state.Attachment
-		}
-	}
-	if err := syscall.Kill(connected.DaemonPID, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	testkit.Eventually(t, "the daemon holds a request of the attach", func() bool {
-		select {
-		case err := <-attached:
-			t.Fatalf("the attach ended before its daemon held a request: %v", err)
-		default:
-		}
-		return holdsRequest(connected.Device)
+}
+
+func TestAnOperationIsNotCutWhileTheDisksDaemonHoldsNoRequest(t *testing.T) {
+	d := attachDisk(t, testSilence)
+	err := d.engine.served(d.p, d.attached).wait(t.Context(), func() error {
+		time.Sleep(2 * testSilence)
+		return nil
 	})
-	killed := killDaemon(t, p, connected.DaemonPID)
-	if err := ends(t, "the attach", attached, killed); err == nil {
-		t.Fatal("the attach reported success though the disk's daemon died while it was formatted")
+	if err != nil || !daemonAlive(d.p, d.attached.DaemonPID) {
+		t.Fatalf("an operation that took two silence limits on a disk whose daemon held no request was cut: %v", err)
 	}
-	if reload(t, p).Attachment != nil {
-		t.Fatal("the disk whose attach failed is still recorded attached")
-	}
-	if nbdInUse(connected.Device) {
-		t.Fatalf("%s is still in use", connected.Device)
-	}
-	if err := h.engine.Attach(ctx, req); err != nil {
-		t.Fatalf("attaching the disk again: %v", err)
-	}
-	file := filepath.Join(req.Mountpoint, "data")
-	if err := os.WriteFile(file, []byte("formatted"), 0o600); err != nil {
+	d.attachesAgain(t)
+}
+
+// silenceLimit allows a request two frames of the disk's base.
+func TestTheKernelSendsADisksDeviceRequestsSmallerThanAFrame(t *testing.T) {
+	d := attachDisk(t, silenceLimit)
+	raw, err := os.ReadFile(filepath.Join(sysBlock, deviceName(d.attached.Device), "queue", "max_sectors_kb"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.engine.Detach(ctx, req.DiskID); err != nil {
-		t.Fatal(err)
+	if kb, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err != nil || kb<<10 >= frame {
+		t.Fatalf("%s takes requests of %s KiB (%v), and a frame is %d KiB", d.attached.Device, bytes.TrimSpace(raw), err, frame>>10)
 	}
+	d.attachesAgain(t)
 }
 
 func TestSnapshotterDeathLosesTheAttachment(t *testing.T) {

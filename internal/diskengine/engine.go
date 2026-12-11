@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
@@ -80,9 +81,10 @@ type LocalDisk struct {
 
 // Engine operates the disks under one root directory.
 type Engine struct {
-	root  string
-	bases imagefsproto.DiskSourcesClient
-	log   *slog.Logger
+	root    string
+	bases   imagefsproto.DiskSourcesClient
+	log     *slog.Logger
+	silence time.Duration
 }
 
 // New returns an engine for the disks under root. bases, the host's
@@ -92,7 +94,7 @@ func New(root string, bases imagefsproto.DiskSourcesClient, logger *slog.Logger)
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Engine{root: filepath.Clean(root), bases: bases, log: logger}
+	return &Engine{root: filepath.Clean(root), bases: bases, log: logger, silence: silenceLimit}
 }
 
 const (

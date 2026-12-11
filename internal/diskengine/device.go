@@ -15,6 +15,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
+	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
 
 const sysBlock = "/sys/block"
@@ -212,33 +213,71 @@ func mountsOf(device string) ([]string, error) {
 // for the disk's daemon.
 const daemonWatch = 100 * time.Millisecond
 
+// silenceLimit is how long a disk's daemon may hold requests of its device
+// and answer none before it is taken for gone. The slowest request a working
+// daemon answers reads two frames of the disk's base, as the kernel sends the
+// device requests smaller than a frame, and the snapshotter answers or fails
+// the read of a frame within ReadLimit.
+const silenceLimit = 2*layersource.ReadLimit + layersource.ReadLimit/4
+
+// nbdRequests reads the device's own counts: the requests answered so far,
+// whatever the answer, and whether any waits for one. A device whose counts
+// cannot be read is taken to have none waiting.
+func nbdRequests(device string) (answered uint64, waiting bool) {
+	raw, err := os.ReadFile(filepath.Join(sysBlock, deviceName(device), "stat"))
+	fields := strings.Fields(string(raw))
+	if err != nil || len(fields) < 16 {
+		return 0, false
+	}
+	count := func(field int) uint64 {
+		n, _ := strconv.ParseUint(fields[field-1], 10, 64)
+		return n
+	}
+	// The kernel's block/stat.rst numbers the fields: reads, writes, discards
+	// and flushes completed are 1, 5, 12 and 16, and requests in flight 9.
+	return count(1) + count(5) + count(12) + count(16), count(9) > 0
+}
+
 // served is an attachment's device as its daemon serves it. Every operation
 // that waits on the device runs through wait.
 type served struct {
-	p diskPaths
-	a *attachment
+	p       diskPaths
+	a       *attachment
+	silence time.Duration
 }
 
-// wait runs op, which waits on the device, and returns what it returns. The
-// kernel answers a request the disk's daemon died holding only once the
-// device is disconnected, and op would wait on that request for good. So the
+func (e *Engine) served(p diskPaths, a *attachment) served { return served{p, a, e.silence} }
+
+// wait runs op, which waits on the device. The kernel answers a request the
+// disk's daemon holds only once the device is disconnected, and op would wait
+// for good on one a daemon died holding or holds and never answers. So the
 // device is disconnected as soon as the daemon is seen gone, whether it went
-// before op or during it, and op ends with the kernel's error.
+// before op or during it, and op ends with the kernel's error, which wait
+// returns. A daemon that holds requests and has answered none for the silence
+// limit is killed, so that it is gone and writes nothing more to the disk,
+// and wait then fails whatever op returns.
 func (d served) wait(ctx context.Context, op func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- op() }()
 	watch := time.NewTicker(daemonWatch)
 	defer watch.Stop()
+	var silent error
+	answered, since := uint64(0), time.Now()
 	for {
 		if !daemonAlive(d.p, d.a.DaemonPID) {
 			if err := disconnectNBD(context.WithoutCancel(ctx), d.a.Device); err != nil {
-				return err
+				return errors.Join(silent, err)
 			}
-			return <-done
+			return errors.Join(silent, <-done)
+		}
+		if count, waiting := nbdRequests(d.a.Device); !waiting || count != answered {
+			answered, since = count, time.Now()
+		} else if silent == nil && time.Since(since) > d.silence && killDaemon(d.p, d.a.DaemonPID) {
+			silent = fmt.Errorf("qemu-storage-daemon %d answered no request of %s for %s and was killed", d.a.DaemonPID, d.a.Device, d.silence)
 		}
 		select {
 		case err := <-done:
-			return err
+			return errors.Join(silent, err)
 		case <-watch.C:
 		}
 	}
