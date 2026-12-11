@@ -28,7 +28,11 @@ order by t.id
 for share of t;
 
 -- name: ParentTask :one
-select id, root_task_id from tasks where id = @id and workspace_id = @workspace_id;
+-- The parent with the user who started the root of its call graph.
+select t.id, t.root_task_id, r.submitted_by
+from tasks t
+join tasks r on r.id = coalesce(t.root_task_id, t.id)
+where t.id = @id and t.workspace_id = @workspace_id;
 
 -- name: InsertTasks :many
 with input as materialized (

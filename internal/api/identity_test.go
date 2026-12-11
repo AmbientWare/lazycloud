@@ -20,6 +20,9 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -310,6 +313,19 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 	if status := e.do("POST", "/v1/workspaces/acme/apps/reports"+function+"/invoke?wait_seconds=0", viewer, raw, &invoked); status != 200 {
 		t.Fatalf("viewer invoke: %d", status)
 	}
+	acme := identity.WorkspaceID(dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'"))
+	// A task spawns another from its container, by no user's request.
+	spawnedBy := func(parent uuid.UUID) string {
+		t.Helper()
+		tasks, err := e.execution.Submit(t.Context(), execution.SubmitRequest{
+			Workspace: acme, App: "reports", Function: "summarize_sales", Parent: new(execution.TaskID(parent)),
+			Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: raw}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "/tasks/" + tasks[0].ID.String()
+	}
 
 	var apps apitypes.AppPage
 	if status := e.do("GET", "/v1/workspaces/acme/apps", viewer, nil, &apps); status != 200 || len(apps.Apps) != 1 || apps.Apps[0].Name != "reports" {
@@ -330,6 +346,8 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		{"GET", "/apps/reports" + function, nil, 200},
 		{"GET", "/tasks/" + mine.Tasks[0].Id.String(), nil, 200},
 		{"GET", "/tasks/" + invoked.Task.Id.String(), nil, 200},
+		{"GET", spawnedBy(mine.Tasks[0].Id), nil, 200},
+		{"GET", spawnedBy(hidden.Tasks[0].Id), nil, 404},
 		{"POST", "/tasks/wait", apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{mine.Tasks[0].Id}}, 200},
 		{"POST", "/tasks/" + mine.Tasks[0].Id.String() + "/cancel", nil, 200},
 

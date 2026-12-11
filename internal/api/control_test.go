@@ -59,6 +59,9 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	if status := e.do("POST", "/v1/workspaces/acme/tasks/"+task.Id.String()+"/rerun", e.owner, nil, &rerun); status != 201 || rerun.Id == task.Id {
 		t.Fatalf("rerun: %d %+v", status, rerun)
 	}
+	if by := dbtest.One[*string](t, e.pool, "select u.email from tasks t left join users u on u.id = t.submitted_by where t.id = $1", rerun.Id); by == nil || *by != "owner@example.com" {
+		t.Fatalf("the rerun was started by %v, want who asked for it", by)
+	}
 
 	var workloads apitypes.WorkloadPage
 	if status := e.do("GET", "/v1/workspaces/acme/workloads?app=reports&kind=function", e.owner, nil, &workloads); status != 200 || len(workloads.Workloads) != 1 {

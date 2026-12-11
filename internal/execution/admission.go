@@ -56,7 +56,8 @@ type SubmitRequest struct {
 	// ScheduledFor is the cron occurrence admitting the task. One task
 	// exists per occurrence.
 	ScheduledFor *time.Time
-	// SubmittedBy is the user whose request admits the tasks.
+	// SubmittedBy is the user whose request admits the tasks. Tasks a task
+	// spawns, admitted by no user's request, carry their root's.
 	SubmittedBy *identity.UserID
 	Inputs      []TaskInput
 }
@@ -150,6 +151,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		held := retries[fn.ReleaseID]
 
 		var parent, root *uuid.UUID
+		submitter := (*uuid.UUID)(req.SubmittedBy)
 		if req.Parent != nil {
 			row, err := q.ParentTask(ctx, ParentTaskParams{ID: uuid.UUID(*req.Parent), WorkspaceID: uuid.UUID(req.Workspace)})
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -161,6 +163,9 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			parent, root = &row.ID, row.RootTaskID
 			if root == nil {
 				root = &row.ID
+			}
+			if submitter == nil {
+				submitter = row.SubmittedBy
 			}
 		}
 
@@ -204,7 +209,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			RootTaskID:   root,
 			ScheduledFor: req.ScheduledFor,
 			Traceparent:  telemetry.StoredTraceParent(ctx),
-			SubmittedBy:  (*uuid.UUID)(req.SubmittedBy),
+			SubmittedBy:  submitter,
 		})
 		if err != nil {
 			return fmt.Errorf("insert tasks: %w", err)
@@ -217,7 +222,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			tasks[n] = Task{
 				ID: TaskID(row.ID), App: fn.AppName, Function: fn.Name, Release: fn.ReleaseID, Version: fn.Version,
 				Status: TaskQueued, MaxAttempts: RetryPolicyOf(spec).MaxAttempts, Parent: (*TaskID)(parent), Root: TaskID(row.ID),
-				ScheduledFor: req.ScheduledFor, CreatedAt: row.CreatedAt,
+				ScheduledFor: req.ScheduledFor, SubmittedBy: (*identity.UserID)(submitter), CreatedAt: row.CreatedAt,
 			}
 			if root != nil {
 				tasks[n].Root = TaskID(*root)

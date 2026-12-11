@@ -225,7 +225,10 @@ func (q *Queries) LockUpstreamTasks(ctx context.Context, arg LockUpstreamTasksPa
 }
 
 const parentTask = `-- name: ParentTask :one
-select id, root_task_id from tasks where id = $1 and workspace_id = $2
+select t.id, t.root_task_id, r.submitted_by
+from tasks t
+join tasks r on r.id = coalesce(t.root_task_id, t.id)
+where t.id = $1 and t.workspace_id = $2
 `
 
 type ParentTaskParams struct {
@@ -234,13 +237,15 @@ type ParentTaskParams struct {
 }
 
 type ParentTaskRow struct {
-	ID         uuid.UUID
-	RootTaskID *uuid.UUID
+	ID          uuid.UUID
+	RootTaskID  *uuid.UUID
+	SubmittedBy *uuid.UUID
 }
 
+// The parent with the user who started the root of its call graph.
 func (q *Queries) ParentTask(ctx context.Context, arg ParentTaskParams) (ParentTaskRow, error) {
 	row := q.db.QueryRow(ctx, parentTask, arg.ID, arg.WorkspaceID)
 	var i ParentTaskRow
-	err := row.Scan(&i.ID, &i.RootTaskID)
+	err := row.Scan(&i.ID, &i.RootTaskID, &i.SubmittedBy)
 	return i, err
 }
