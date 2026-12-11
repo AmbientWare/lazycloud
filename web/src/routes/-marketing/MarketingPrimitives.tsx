@@ -1,6 +1,6 @@
 import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
-import { useEffect, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
 
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useAuthToken } from "@/hooks/use-auth-token";
 import { signInHref } from "@/lib/queries/auth";
 import { cn } from "@/lib/utils";
+import { CloudMascot, FireworksOverlay } from "./CloudMascot";
 import { MarketingReveal } from "./MarketingReveal";
 
 export type MarketingRoute =
@@ -200,7 +201,16 @@ export function SectionHeading({
   );
 }
 
-export function FinalCta({ title, body }: { title: ReactNode; body: string }) {
+export function FinalCta({
+  title,
+  body,
+  mascot = false,
+}: {
+  title: ReactNode;
+  body: string;
+  mascot?: boolean;
+}) {
+  const fireworks = useRef<HTMLCanvasElement>(null);
   return (
     <section className="relative min-h-[clamp(32rem,75svh,43.125rem)] overflow-hidden border-t border-input bg-background [@media(max-height:500px)]:min-h-[27rem]">
       <MarketingReveal
@@ -209,6 +219,7 @@ export function FinalCta({ title, body }: { title: ReactNode; body: string }) {
           "relative z-2 flex min-h-[clamp(32rem,75svh,43.125rem)] flex-col items-center justify-center py-16 text-center sm:py-20 lg:py-30 [@media(max-height:500px)]:min-h-[27rem] [@media(max-height:500px)]:py-12",
         )}
       >
+        {mascot && <CloudMascot fireworks={fireworks} className="relative mb-4 h-32 w-44" />}
         <h2 className="relative max-w-4xl text-display text-balance">{title}</h2>
         <p className="relative mt-5 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">
           {body}
@@ -217,6 +228,7 @@ export function FinalCta({ title, body }: { title: ReactNode; body: string }) {
           <GetStartedButton />
         </div>
       </MarketingReveal>
+      {mascot && <FireworksOverlay canvas={fireworks} />}
     </section>
   );
 }

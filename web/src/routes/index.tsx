@@ -7,7 +7,7 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Infrastructure for agentic development. Build and deploy Python applications, APIs, background jobs, and scheduled tasks with programmable infrastructure.",
+          "Define APIs, scheduled jobs, and GPU workloads in Python. Test locally and deploy the same code with the LazyCloud CLI, your CI pipeline, or a coding agent.",
       },
     ],
   }),
