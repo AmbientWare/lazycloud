@@ -311,7 +311,11 @@ func (sess *session) syncInternal(ctx context.Context) error {
 		sess.server.logger.WarnContext(ctx, "pods got no internal name: the name is no host name, or two pods share it in lower case",
 			"host_id", sess.host.String(), "pods", unnamed)
 	}
-	current := &hostproto.InternalNetworks{TicketKey: sess.server.config.PodTicketKey}
+	storageHosts, err := sess.server.storage.PlatformHosts()
+	if err != nil {
+		return sess.server.grpcError(ctx, err)
+	}
+	current := &hostproto.InternalNetworks{TicketKey: sess.server.config.PodTicketKey, StorageHosts: storageHosts}
 	for _, network := range networks {
 		out := &hostproto.InternalNetwork{}
 		for _, container := range network.Containers {

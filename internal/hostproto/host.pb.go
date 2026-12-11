@@ -2008,8 +2008,8 @@ func (x *ContainerMetrics) GetEgress() []*EgressCounter {
 }
 
 // EgressCounter is the running total of bytes a container sent to
-// addresses outside the fleet's private networks, as one counter counted
-// them. The host starts a new counter, with a later UUIDv7 id, whenever a
+// addresses outside the fleet's private networks and the platform's own
+// storage, as one counter counted them. The host starts a new counter, with a later UUIDv7 id, whenever a
 // count starts again from zero, such as after the agent restarts.
 type EgressCounter struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2774,7 +2774,11 @@ type InternalNetworks struct {
 	Networks []*InternalNetwork     `protobuf:"bytes,1,rep,name=networks,proto3" json:"networks,omitempty"`
 	// The Ed25519 public key that verifies the tickets of pod connections
 	// other hosts' agents open to this one.
-	TicketKey     []byte `protobuf:"bytes,2,opt,name=ticket_key,json=ticketKey,proto3" json:"ticket_key,omitempty"`
+	TicketKey []byte `protobuf:"bytes,2,opt,name=ticket_key,json=ticketKey,proto3" json:"ticket_key,omitempty"`
+	// The host names the platform's own object storage answers at, where
+	// containers send artifacts. The host leaves what a container sends there
+	// out of EgressCounter.
+	StorageHosts  []string `protobuf:"bytes,3,rep,name=storage_hosts,json=storageHosts,proto3" json:"storage_hosts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2819,6 +2823,13 @@ func (x *InternalNetworks) GetNetworks() []*InternalNetwork {
 func (x *InternalNetworks) GetTicketKey() []byte {
 	if x != nil {
 		return x.TicketKey
+	}
+	return nil
+}
+
+func (x *InternalNetworks) GetStorageHosts() []string {
+	if x != nil {
+		return x.StorageHosts
 	}
 	return nil
 }
@@ -9056,11 +9067,12 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\rUpdateNetwork\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x128\n" +
 	"\x06policy\x18\x02 \x01(\v2 .lazycloud.host.v1.NetworkPolicyR\x06policy\x12\x18\n" +
-	"\aversion\x18Z \x01(\x05R\aversion\"q\n" +
+	"\aversion\x18Z \x01(\x05R\aversion\"\x96\x01\n" +
 	"\x10InternalNetworks\x12>\n" +
 	"\bnetworks\x18\x01 \x03(\v2\".lazycloud.host.v1.InternalNetworkR\bnetworks\x12\x1d\n" +
 	"\n" +
-	"ticket_key\x18\x02 \x01(\fR\tticketKey\"j\n" +
+	"ticket_key\x18\x02 \x01(\fR\tticketKey\x12#\n" +
+	"\rstorage_hosts\x18\x03 \x03(\tR\fstorageHosts\"j\n" +
 	"\x0fInternalNetwork\x12#\n" +
 	"\rcontainer_ids\x18\x01 \x03(\tR\fcontainerIds\x122\n" +
 	"\x04pods\x18\x02 \x03(\v2\x1e.lazycloud.host.v1.InternalPodR\x04pods\";\n" +
