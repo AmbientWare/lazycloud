@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
@@ -25,10 +27,9 @@ func (e *Execution) StopHostContainers(ctx context.Context, tx pgx.Tx, host comp
 
 // stopHostContainers stops every live container on host in tx as host_lost
 // and returns them. It locks the containers in id order before finishing
-// any attempt, keeping the container, task, attempt lock order. A run
-// pinned to a machine never waits for it, so once the machine's containers
-// are stopped the queued tasks of the runs pinned to it fail, those
-// requeued by the stop included.
+// any attempt, keeping the container, task, attempt lock order. The runs
+// pinned to a machine then fail (failStrandedRuns), their tasks requeued by
+// the stop included.
 func (e *Execution) stopHostContainers(ctx context.Context, tx pgx.Tx, host compute.HostID, message string) ([]uuid.UUID, error) {
 	id := uuid.UUID(host)
 	q := e.queries.WithTx(tx)
@@ -41,21 +42,49 @@ func (e *Execution) stopHostContainers(ctx context.Context, tx pgx.Tx, host comp
 			return nil, fmt.Errorf("stop container %s: %w", container, err)
 		}
 	}
-	runs, err := q.QueuedRunsPinnedToHost(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("list runs pinned to the host: %w", err)
-	}
-	for _, run := range runs {
-		queued, err := e.lockQueuedWithDependents(ctx, q, run.ReleaseID, math.MaxInt32)
-		if err != nil {
-			return nil, err
-		}
-		failure := Failure{Kind: FailureStartFailed, Message: compute.MachineOffline(run.Name)}
-		if err := e.failQueued(ctx, tx, queued, []uuid.UUID{run.ReleaseID}, failure, cascadeDependents); err != nil {
-			return nil, err
-		}
+	if err := e.failStrandedRuns(ctx, tx, id, nil); err != nil {
+		return nil, err
 	}
 	return containers, nil
+}
+
+// isRun reports whether a release of version is a run, a working tree or a
+// preview, and not a deployment's release. A run pinned to a machine fails
+// rather than waits for it; a deployment's calls wait, whoever names the
+// release.
+func isRun(version *int) bool { return version == nil || *version <= 0 }
+
+// failStrandedRuns fails the queued tasks of the runs pinned to machine host
+// that a new run would now be refused for, with that refusal's reason. It
+// runs in the transaction that takes the machine out of service: lost,
+// removed, or dropped from workspaces, which then names them.
+func (e *Execution) failStrandedRuns(ctx context.Context, tx pgx.Tx, host uuid.UUID, workspaces []uuid.UUID) error {
+	q := e.queries.WithTx(tx)
+	pinned, err := q.QueuedReleasesPinnedToHost(ctx, QueuedReleasesPinnedToHostParams{HostID: host, WorkspaceIds: workspaces})
+	if err != nil {
+		return fmt.Errorf("list queued work pinned to the host: %w", err)
+	}
+	for _, release := range pinned {
+		if !isRun(release.Version) {
+			continue
+		}
+		var refused *apitypes.Error
+		if err := compute.CheckMachineRuns(ctx, tx, release.WorkspaceID, release.Spec); !errors.As(err, &refused) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		queued, err := e.lockQueuedWithDependents(ctx, q, release.ReleaseID, math.MaxInt32)
+		if err != nil {
+			return err
+		}
+		failure := Failure{Kind: FailureStartFailed, Message: refused.Message}
+		if err := e.failQueued(ctx, tx, queued, []uuid.UUID{release.ReleaseID}, failure, cascadeDependents); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DrainHostContainers moves the host's starting and ready containers to
@@ -65,13 +94,17 @@ func (e *Execution) DrainHostContainers(ctx context.Context, tx pgx.Tx, host com
 	return e.drainHost(ctx, tx, host, nil)
 }
 
-// DrainHostWorkspaces drains the host's containers of the given workspaces,
-// as when a machine stops serving them.
+// DrainHostWorkspaces drains the host's containers of the given workspaces
+// once a machine has stopped serving them, and fails the runs there that
+// are pinned to it (failStrandedRuns).
 func (e *Execution) DrainHostWorkspaces(ctx context.Context, tx pgx.Tx, host compute.HostID, workspaces []uuid.UUID) error {
 	if len(workspaces) == 0 {
 		return nil
 	}
-	return e.drainHost(ctx, tx, host, workspaces)
+	if err := e.drainHost(ctx, tx, host, workspaces); err != nil {
+		return err
+	}
+	return e.failStrandedRuns(ctx, tx, uuid.UUID(host), workspaces)
 }
 
 func (e *Execution) drainHost(ctx context.Context, tx pgx.Tx, host compute.HostID, workspaces []uuid.UUID) error {

@@ -114,11 +114,11 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		if err != nil {
 			return fmt.Errorf("lock function: %w", err)
 		}
-		if !accepting(fn, req.run()) {
+		if !accepting(fn, req.Release != nil) {
 			return ErrNotAccepting
 		}
 		spec := fn.Spec
-		if req.run() {
+		if isRun(fn.Version) {
 			if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(req.Workspace), spec); err != nil {
 				return err
 			}
@@ -266,15 +266,16 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 	return tasks, nil
 }
 
-func (r SubmitRequest) run() bool { return r.Release != nil }
-
-func accepting(fn LockFunctionForSubmitRow, run bool) bool {
+// accepting reports whether fn takes a submit. One that names a working
+// tree release is always taken and one that names a preview's while the
+// preview is live; any other needs the app and the function active.
+func accepting(fn LockFunctionForSubmitRow, named bool) bool {
 	workingTree := fn.Version == nil
 	preview := !workingTree && *fn.Version < 0
 	switch {
-	case run && workingTree:
+	case named && workingTree:
 		return true
-	case run && preview:
+	case named && preview:
 		return fn.PreviewLive
 	}
 	return apitypes.AppState(fn.AppState) == apitypes.AppStateActive && fn.DesiredState == "active"

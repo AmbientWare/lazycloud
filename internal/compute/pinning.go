@@ -27,8 +27,8 @@ func CheckMachineServes(ctx context.Context, db DBTX, workspace uuid.UUID, spec 
 // CheckMachineRuns refuses a run pinned to a machine CheckMachineServes
 // refuses or that cannot take work now: a run fails at once rather than
 // waiting for the machine, and never falls back to other capacity. A run
-// admitted just before the machine stops serving fails when execution
-// stops the machine's containers.
+// admitted just before the machine stops serving its workspace fails with
+// the same refusal when execution stops or drains the machine's containers.
 func CheckMachineRuns(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec) error {
 	machine, row, err := machinePin(ctx, db, workspace, spec)
 	if err != nil || machine == "" {
@@ -37,7 +37,7 @@ func CheckMachineRuns(ctx context.Context, db DBTX, workspace uuid.UUID, spec ap
 	fresh := row.LastSeenAt != nil && time.Since(*row.LastSeenAt) < LivenessTimeout
 	switch {
 	case HostState(row.State) != HostOnline || !fresh:
-		return &apitypes.Error{Code: apitypes.Conflict, Message: MachineOffline(machine)}
+		return &apitypes.Error{Code: apitypes.Conflict, Message: machineOffline(machine)}
 	case Phase(row.Phase) != PhaseReady:
 		return &apitypes.Error{Code: apitypes.Conflict, Message: notTakingWork(machine, row.Phase)}
 	case CapacityState(row.CapacityState) != CapacityAvailable:
@@ -72,9 +72,9 @@ func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes
 	return machine, row, nil
 }
 
-// MachineOffline is why a run pinned to machine fails while the machine
+// machineOffline is why a run pinned to machine fails while the machine
 // does not report.
-func MachineOffline(machine string) string {
+func machineOffline(machine string) string {
 	return fmt.Sprintf("machine %q is offline; runs pinned to it fail until it is ready", machine)
 }
 
