@@ -66,6 +66,12 @@ before its declared length, or its connection failed mid-upload. A request
 sent with `Expect: 100-continue` that the app answers before it reads the
 body gets that answer, and the upload ends there.
 
+## the request ended before it was answered
+
+A workload or a pod's port answered `499`: the client closed its sending side
+of the connection before the answer came, which the platform takes for the
+client leaving. Keep the connection open until the response arrives.
+
 ## payload exceeds 16 MiB
 
 Function arguments and results cap at 16 MiB each, and an endpoint rejects a

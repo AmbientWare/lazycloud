@@ -100,6 +100,7 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var failed *releaseFailedError
 	var refused *apitypes.Error
 	var unread *bodyError
+	var host *hostError
 	switch {
 	case errors.As(err, &unread):
 		// Before the client's leaving is looked at: a client that ended its
@@ -130,7 +131,10 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
-	case r.Context().Err() != nil:
+	case r.Context().Err() != nil && !errors.As(err, &host):
+		// The server would answer an empty 200, which a client that closed
+		// only its end of the connection reads as success.
+		writeError(w, statusClientClosed, "the request ended before it was answered")
 	default:
 		e.logger.ErrorContext(r.Context(), "edge request failed", "host", r.Host, "path", r.URL.Path, "error", err)
 		writeError(w, http.StatusBadGateway, "the request could not reach the workload")
@@ -160,6 +164,25 @@ func (b *bodyError) Error() string {
 }
 
 func (b *bodyError) Unwrap() error { return b.err }
+
+// hostError is an exchange that failed while its client was still there.
+// Ending an exchange ends the reading of a body that is still being sent,
+// which the server takes for the client leaving, so the request's context
+// no longer tells that client from one that left.
+type hostError struct{ err error }
+
+func (h *hostError) Error() string { return h.err.Error() }
+
+func (h *hostError) Unwrap() error { return h.err }
+
+// hostFailed is err as the failure of an exchange whose client had left or
+// was still there.
+func hostFailed(left bool, err error) error {
+	if left {
+		return err
+	}
+	return &hostError{err}
+}
 
 // readWhole reads a request body of at most limit bytes.
 func readWhole(r io.Reader, limit int64) ([]byte, error) {
@@ -485,9 +508,11 @@ type exchangeState struct {
 	first  *hostproto.ForwardUp
 	// sending is closed once the body's sender is done; a body that was
 	// never sent has none.
-	sending  chan struct{}
-	started  bool
-	stop     func() bool
+	sending chan struct{}
+	started bool
+	stop    func() bool
+	// stayed means the client was still there when the exchange was closed.
+	stayed   bool
 	deadline time.Time
 	// unbound stops what ends, at the deadline, a response whose client's
 	// leaving the server no longer sees, and left is the watch that sees it
@@ -507,7 +532,7 @@ func at(deadline time.Time, f func()) (stop func() bool) {
 
 // exchange sends the request head to its container on host and returns the
 // first answer: a response head or a refusal. deadline bounds the wait for
-// it, and is zero for a pod's port, which has none. The body of a request
+// it, and is zero for a request that has none. The body of a request
 // to a workload is held until the host says the container took the request,
 // so a refused request is still whole. An agent from before admission
 // cannot say: it is sent the body with the head and may refuse afterwards.
@@ -555,7 +580,7 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 		err = errors.New("the agent answered without a response head")
 	}
 	if err != nil {
-		ex.close()
+		left := ex.close()
 		if body.client != nil && body.client.failed != nil {
 			return nil, &bodyError{body.client.failed}
 		}
@@ -567,7 +592,7 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 			ex.first = hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, err.Error())
 			return ex, nil
 		}
-		return nil, fmt.Errorf("receive response head: %w", err)
+		return nil, hostFailed(left, fmt.Errorf("receive response head: %w", err))
 	}
 	ex.first = first
 	return ex, nil
@@ -587,8 +612,11 @@ func (ex *exchangeState) reading() bool {
 	}
 }
 
-func (ex *exchangeState) close() {
-	ex.stop()
+// close ends the exchange and reports whether its client had left by then.
+// That is looked at first: ending the reading of a body makes the server
+// cancel the request's context as it does when a client leaves.
+func (ex *exchangeState) close() (left bool) {
+	ex.stayed = ex.stop() || ex.stayed
 	if ex.unbound != nil {
 		ex.unbound()
 	}
@@ -603,6 +631,7 @@ func (ex *exchangeState) close() {
 	if ex.started {
 		<-ex.sending
 	}
+	return !ex.stayed
 }
 
 func sendRequestBody(p *parkedStream, body *requestBody) error {
@@ -647,7 +676,7 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 	// request's deadline bounds as well.
 	cut := r.Header.Get("Expect") != "" && ex.reading()
 	if cut {
-		ex.stop()
+		ex.stayed = ex.stop()
 		ex.unbound = at(ex.deadline, func() {
 			ex.stream.finish(status.Error(codes.DeadlineExceeded, "the response did not end before the timeout"))
 		})
@@ -674,9 +703,10 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 		break
 	}
 	ex.close()
-	if !complete && (cut || r.Context().Err() == nil) {
+	if !complete {
 		// The response broke off after its status was sent; dropping the
-		// connection is the only way to tell the client it is incomplete.
+		// connection is the only way to tell the client it is incomplete,
+		// and one that closed only its end of the connection still reads.
 		panic(http.ErrAbortHandler)
 	}
 }

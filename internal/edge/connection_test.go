@@ -520,3 +520,133 @@ func TestABodyItsCallerBreaksIsAnswered400(t *testing.T) {
 		})
 	}
 }
+
+// A request that ends because its client left is one the edge writes no
+// answer of a workload's for. The server would write an empty 200, which a
+// client that closed only its end of the connection reads as success for a
+// request that never ran, so the edge answers 499, the status such a
+// request is recorded with.
+func TestARequestThatEndsWithItsClientGoneIsNotAnsweredSuccess(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, rest string }{
+		{"a request with no body", "\r\n"},
+		{"a request with a long body, sent in part", fmt.Sprintf("Content-Length: %d\r\n\r\npart", 4*shortBodyBytes)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, hostID, 1)
+			e := servingEdge(t, pool)
+			host := newBoundedHost()
+			host.admits = true
+			host.connect(t, pool, e, hostID, 4)
+			server := listening(t, e)
+
+			held := calling(t, e, "/hold")
+			testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
+			client := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.rest)
+			testkit.Eventually(t, "the edge publishes the request as waiting", func() bool { return waitingAtEdges(t, pool) == 1 })
+			client.endSending(t)
+			if status, _ := client.next(t, "that left the line with its client gone"); status != statusClientClosed {
+				t.Fatalf("%s that left the line with its client gone was answered %d; want %d", row.name, status, statusClientClosed)
+			}
+			recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
+				b := booked(t, pool)
+				return b, b.Records == 1
+			})
+			if recorded.Status != statusClientClosed {
+				t.Fatalf("%s whose client left is recorded with status %d; want %d", row.name, recorded.Status, statusClientClosed)
+			}
+			close(host.release)
+			answered(t, held, http.StatusOK, "that held the slot")
+		})
+	}
+}
+
+// Ending an exchange ends the reading of a body still being sent, which the
+// server takes for the client leaving. A host whose stream fails, or a
+// container that fails the request, while a client is still sending is the
+// platform's fault all the same: the client, which is there, is answered
+// 502, and a workload's request is recorded with it.
+func TestARequestThatFailsPastTheEdgeWhileItsBodyIsStillSentAnswers502(t *testing.T) {
+	t.Parallel()
+	t.Run("a workload whose host's stream fails", func(t *testing.T) {
+		t.Parallel()
+		pool := dbtest.New(t)
+		hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+		sharedWorkload(t, pool, hostID, 1)
+		e := servingEdge(t, pool)
+		host := newBoundedHost()
+		host.admits = true
+		host.connect(t, pool, e, hostID, 4)
+		stillSendingAnswers502(t, host, listening(t, e), "/lost", sharedHost)
+		recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
+			b := booked(t, pool)
+			return b, b.Records == 1
+		})
+		if recorded.Status != http.StatusBadGateway {
+			t.Fatalf("a request whose host failed while its body was still being sent is recorded with status %d; want 502", recorded.Status)
+		}
+	})
+	t.Run("a port whose container fails the request", func(t *testing.T) {
+		t.Parallel()
+		host, _, server, address := portHost(t)
+		stillSendingAnswers502(t, host, server, "/failed", address)
+	})
+}
+
+// stillSendingAnswers502 sends the start of a request for path at address
+// whose body the edge reads, lets the host fail it, and wants 502.
+func stillSendingAnswers502(t *testing.T, host *boundedHost, server *httptest.Server, path, address string) {
+	t.Helper()
+	sending := start(t, server, fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", path, address, 4*shortBodyBytes))
+	sending.toldToContinue(t, "whose body is still being sent")
+	close(host.release)
+	if status, _ := sending.next(t, "that failed past the edge while its body was still being sent"); status != http.StatusBadGateway {
+		t.Fatalf("a request that failed past the edge while its body was still being sent answered %d; want 502", status)
+	}
+}
+
+// An answer that breaks off after its status was sent ends its connection,
+// which is the only way to say so. That holds whatever broke it off: the
+// host's stream failing while the request's body is still being sent, or a
+// client that closed its end of the connection and still reads.
+func TestAnAnswerThatBreaksOffNeverEndsAsAWholeOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, request string
+		// closes means the client closes its end once the answer began.
+		closes bool
+	}{
+		{"the host's stream failing while the body is still being sent",
+			fmt.Sprintf("POST /early-lost HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\npart", sharedHost, 4*shortBodyBytes), false},
+		{"its client closing its end of the connection", "GET /early-open HTTP/1.1\r\nHost: " + sharedHost + "\r\n\r\n", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, hostID, 1)
+			e := servingEdge(t, pool)
+			host := newBoundedHost()
+			host.admits = true
+			host.connect(t, pool, e, hostID, 4)
+			server := listening(t, e)
+
+			client := start(t, server, row.request)
+			testkit.Eventually(t, "the container has the request", func() bool { return host.inFlight() == 1 })
+			close(host.release)
+			status, body := client.next(t, "answered before its end")
+			if status != http.StatusUnauthorized {
+				t.Fatalf("the request answered %d; want the workload's 401", status)
+			}
+			if row.closes {
+				client.endSending(t)
+			}
+			if _, err := io.Copy(io.Discard, body); err == nil {
+				t.Fatalf("an answer broken off by %s reached the client as a whole one; want its connection dropped", row.name)
+			}
+		})
+	}
+}

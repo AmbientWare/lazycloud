@@ -1,0 +1,161 @@
+package api_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"google.golang.org/grpc"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
+)
+
+// controlCall is one call a container's control API was sent.
+type controlCall struct {
+	method, uri string
+	header      http.Header
+	body        []byte
+}
+
+// calledStream is one host stream whose container keeps the control call it
+// is sent, whole, and answers it 200 with a body and headers of its own.
+type calledStream struct {
+	grpc.ServerStream
+	ctx   context.Context
+	call  controlCall
+	whole chan struct{}
+	calls chan<- controlCall
+	sent  int
+}
+
+func (s *calledStream) Context() context.Context { return s.ctx }
+
+func (s *calledStream) Send(down *hostproto.ForwardDown) error {
+	switch body := down.GetBody().(type) {
+	case *hostproto.ForwardDown_Head:
+		request := body.Head.GetControl()
+		s.call = controlCall{method: request.GetMethod(), uri: request.GetUri(), header: http.Header{}}
+		hostproto.HeadersIn(s.call.header, request.GetHeaders())
+	case *hostproto.ForwardDown_Data:
+		s.call.body = append(s.call.body, body.Data...)
+	case *hostproto.ForwardDown_End:
+		s.calls <- s.call
+		close(s.whole)
+	}
+	return nil
+}
+
+func (s *calledStream) Recv() (*hostproto.ForwardUp, error) {
+	select {
+	case <-s.whole:
+	case <-s.ctx.Done():
+		return nil, s.ctx.Err()
+	}
+	s.sent++
+	switch s.sent {
+	case 1:
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusOK, Headers: hostproto.HeadersOut(http.Header{
+			"Content-Type": {"text/plain"}, "Content-Disposition": {"attachment"}, "X-Supervisor": {"its own"},
+		})}}}, nil
+	case 2:
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: []byte("done")}}, nil
+	case 3:
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil
+	}
+	<-s.ctx.Done()
+	return nil, s.ctx.Err()
+}
+
+// A call on a container goes to its control API as the caller sent it: an
+// upload's bytes as they are, however the caller's connection delivered
+// them, and a JSON body as JSON. The caller is answered the container's
+// status and body, and of its headers only those the API passes on.
+func TestACallOnAContainerReachesItsControlAPIWholeAndIsAnsweredByIt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	release := e.deploy().Releases[0]
+	host := dbtest.NewHost(t, e.pool, 4000, 1<<32)
+	container := dbtest.One[uuid.UUID](t, e.pool, `
+insert into containers (workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes)
+select w.id, r.id, r.workload_id, 'ready', $2, now(), 1, 1000, 1 << 28 from releases r, workspaces w
+where r.id = $1 and w.name = 'acme' returning id`, release.Id, host)
+	var running sync.WaitGroup
+	t.Cleanup(running.Wait)
+	running.Go(func() { _ = e.edge.Run(t.Context()) })
+	hosts := e.edge.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
+	calls := make(chan controlCall, 1)
+	running.Go(func() {
+		for t.Context().Err() == nil {
+			_ = hosts.Forward(&calledStream{ctx: t.Context(), whole: make(chan struct{}), calls: calls})
+		}
+	})
+	address := strings.TrimPrefix(e.url, "http://")
+	path := "/v1/workspaces/acme/containers/" + container.String()
+	upload := bytes.Repeat([]byte("u"), 128<<10)
+	for _, c := range []struct {
+		name, method, operation, contentType string
+		body                                 []byte
+		// same reports whether the container was sent the caller's body.
+		same func([]byte) bool
+	}{
+		{"an upload sent in two parts", "PUT", "/files/content?path=/data/model.bin&mode=384", "application/octet-stream", upload,
+			func(got []byte) bool { return bytes.Equal(got, upload) }},
+		{"a process to start", "POST", "/processes", "application/json", []byte(`{"args":["ls","-l"]}`), func(got []byte) bool {
+			var process apitypes.ProcessRequest
+			return json.Unmarshal(got, &process) == nil && slices.Equal(process.Args, []string{"ls", "-l"})
+		}},
+	} {
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.SetDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
+			t.Fatal(err)
+		}
+		head := fmt.Sprintf("%s %s%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n",
+			c.method, path, c.operation, address, e.owner, c.contentType, len(c.body))
+		half := len(c.body) / 2
+		if _, err := io.WriteString(conn, head+string(c.body[:half])); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write(c.body[half:]); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("no answer to %s: %v", c.name, err)
+		}
+		answer, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || string(answer) != "done" {
+			t.Fatalf("%s answered %d %q (%v); want the container's 200 and its body", c.name, resp.StatusCode, answer, err)
+		}
+		if resp.Header.Get("Content-Disposition") != "attachment" || resp.Header.Get("Content-Type") != "text/plain" || resp.Header.Get("X-Supervisor") != "" {
+			t.Fatalf("%s answered with headers %v; want the container's Content-Type and Content-Disposition and not its X-Supervisor", c.name, resp.Header)
+		}
+		got := <-calls
+		if got.method != c.method || got.uri != c.operation || got.header.Get("Content-Type") != c.contentType || !c.same(got.body) {
+			t.Fatalf("for %s the container was sent %s %s as %s with %d bytes, %.60q; want %s %s as %s with what the caller sent",
+				c.name, got.method, got.uri, got.header.Get("Content-Type"), len(got.body), got.body, c.method, c.operation, c.contentType)
+		}
+		if got.header.Get("Authorization") != "" {
+			t.Fatalf("for %s the container was sent the caller's credential", c.name)
+		}
+	}
+}

@@ -34,7 +34,7 @@ func (e *Edge) portTunnel(ctx context.Context, host, container uuid.UUID, port i
 	}
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", TunnelProtocol)
-	resp, err := e.RoundTrip(ctx, host, container, ControlAPI, req)
+	resp, err := e.RoundTrip(ctx, host, container, req)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
@@ -55,14 +57,17 @@ func servingEdge(t *testing.T, pool *pgxpool.Pool) *Edge {
 // and refuse the rest as busy, as a supervisor does, whether the request is
 // for a workload or for a port. A request to /hold
 // keeps its slot until release is closed; one to /early is answered 401
-// once release is closed, with none of its body read, and one to
-// /early-open the same with a response that never ends. A container is
-// free again when its request's stream ends, however it ends. Its agent is
-// one from before admission
-// unless admits is set: it reads a body as soon as it has the head and
-// never says a request was admitted. With oldContainers set its containers
-// are from before admission: the agent says admitted at once, and the
-// container may refuse the request after its body.
+// once release is closed, with none of its body read, one to /early-open
+// the same with a response that never ends, and one to /early-lost the
+// same with a response the host's stream fails in. Once release is closed
+// the host's stream fails a request to /lost and the container fails one to
+// /failed, before any answer. A container is free again when its request's
+// stream ends, however it ends. Its agent
+// is one from before admission unless admits is set: it reads a body as
+// soon as it has the head and never says a request was admitted. With
+// oldContainers set its containers are from before admission: the agent
+// says admitted at once, and the container may refuse the request after
+// its body.
 type boundedHost struct {
 	release       chan struct{}
 	admits        bool
@@ -151,13 +156,15 @@ type boundedStream struct {
 	sent      chan struct{}
 	container string
 	// hold keeps the slot until the host releases it. early answers before
-	// the body is read, open with a response that never ends. admitted
-	// means the container took the request and freed that it gave the slot
-	// back. held means the edge keeps the body until it is told the
-	// container took the request, which asked records.
-	hold, early, open, admitted, freed, held, asked bool
-	received                                        int
-	answered                                        int
+	// the body is read, open with a response that never ends. lost fails
+	// the stream where an answer or its end would come, and failed refuses
+	// the request as one its container failed. admitted means the container
+	// took the request and freed that it gave the slot back. held means the
+	// edge keeps the body until it is told the container took the request,
+	// which asked records.
+	hold, early, open, lost, failed, admitted, freed, held, asked bool
+	received                                                      int
+	answered                                                      int
 }
 
 func (s *boundedStream) freeLocked() {
@@ -181,7 +188,8 @@ func (s *boundedStream) Send(down *hostproto.ForwardDown) error {
 		uri := request.GetUri()
 		s.container, s.held = body.Head.GetContainerId(), body.Head.GetHeld()
 		s.hold, s.open = uri == "/hold", uri == "/early-open"
-		s.early = s.open || uri == "/early"
+		s.lost, s.failed = uri == "/lost" || uri == "/early-lost", uri == "/failed"
+		s.early = s.open || uri == "/early" || uri == "/early-lost"
 		headers := http.Header{}
 		hostproto.HeadersIn(headers, request.GetHeaders())
 		s.host.heads = append(s.host.heads, headers)
@@ -237,6 +245,16 @@ func (s *boundedStream) Recv() (*hostproto.ForwardUp, error) {
 			return nil, err
 		}
 		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusUnauthorized}}}, nil
+	case s.lost:
+		if err := s.await(s.host.release); err != nil {
+			return nil, err
+		}
+		return nil, status.Error(codes.Unavailable, "the host is gone")
+	case s.failed:
+		if err := s.await(s.host.release); err != nil {
+			return nil, err
+		}
+		return hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "connection reset by peer"), nil
 	case s.answered == 1:
 		// The workload answers once it has read the whole body.
 		if err := s.await(s.sent); err != nil {

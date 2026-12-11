@@ -205,10 +205,22 @@ where w.name = 'faults' and l.expires_at > now()`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	testkit.Eventually(t, "the request with a body without a length waits for the slot a stream holds", func() bool { return waiting() == 1 })
-	if err := late.Close(); err != nil {
+	// The client closes only its end, so it still reads what the edge says.
+	if err := late.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	testkit.Eventually(t, "the waiting request whose client left is out of the line", func() bool { return waiting() == 0 })
+	if err := late.SetReadDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
+		t.Fatal(err)
+	}
+	dropped, err := http.ReadResponse(bufio.NewReader(late), nil)
+	if err != nil {
+		t.Fatalf("read the answer to the request whose client left while it waited: %v", err)
+	}
+	_ = dropped.Body.Close()
+	if dropped.StatusCode != 499 {
+		t.Fatalf("the request whose client left while it waited answered %d; want 499, not success for a request that never ran", dropped.StatusCode)
+	}
 	release()
 	testkit.Eventually(t, "the app answers again and never saw the request whose client left", func() bool {
 		status, _, body := p.call(http.MethodGet, base+"/late-status", "")
