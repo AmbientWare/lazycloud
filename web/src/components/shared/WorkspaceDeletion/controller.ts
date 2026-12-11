@@ -74,11 +74,13 @@ export function useWorkspaceDeletionController({
     },
   });
 
+  const canDelete = (workspace: Workspace) => canManage || workspace.role === "owner";
+
   const availability = (workspace: Workspace) => {
-    if (!canManage) {
+    if (!canDelete(workspace)) {
       return {
         allowed: false as const,
-        reason: "Administrator access is required",
+        reason: "Only its owner can delete a workspace",
       };
     }
     if (workspace.state === "deleting") {
@@ -118,7 +120,7 @@ export function useWorkspaceDeletionController({
   return {
     availability,
     begin,
-    canManage,
+    canDelete,
     close,
     confirmation,
     error: remove.error,

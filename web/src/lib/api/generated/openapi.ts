@@ -204,7 +204,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create a workspace owned by the caller; platform administrators only */
+        /**
+         * Create a workspace owned by the caller
+         * @description Any account may. One past the number of workspaces the caller's plan allows is refused with `limit_reached`.
+         */
         post: operations["createWorkspace"];
         delete?: never;
         options?: never;
@@ -226,8 +229,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Delete a workspace, or resume an unfinished deletion; platform administrators only
-         * @description The workspace becomes `deleting` at once and refuses every other request. Its tasks are cancelled, its containers stopped and its data removed in the background, after which it disappears.
+         * Delete a workspace, or resume an unfinished deletion; its owner only
+         * @description The workspace becomes `deleting` at once and refuses every other request. Its tasks are cancelled, its containers stopped and its data removed in the background, after which it disappears. An owner's last active workspace is refused with `conflict`. A platform administrator may delete any workspace.
          */
         delete: operations["deleteWorkspace"];
         options?: never;

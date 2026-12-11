@@ -15,7 +15,8 @@ uv run lazycloud workspace create research             # runs on LazyCloud
 uv run lazycloud workspace create research --cloud aws  # runs in your AWS account
 ```
 
-`workspace create` needs administrator access and selects the new workspace.
+`workspace create` selects the new workspace, which you own. Your plan sets how
+many you can own.
 
 The exception is a machine you joined. A workload with `machine="gpu-1"` runs
 only there, and fails rather than running elsewhere when that machine is

@@ -13,11 +13,22 @@ import (
 )
 
 const countOtherActiveWorkspaces = `-- name: CountOtherActiveWorkspaces :one
-select count(*)::int from workspaces where state = 'active' and id <> $1
+select count(*)::int
+from workspaces w
+where w.state = 'active' and w.id <> $1
+  and ($2::uuid is null or exists (
+      select 1 from workspace_members m
+      where m.workspace_id = w.id and m.user_id = $2::uuid and m.role = 'owner'))
 `
 
-func (q *Queries) CountOtherActiveWorkspaces(ctx context.Context, id uuid.UUID) (int32, error) {
-	row := q.db.QueryRow(ctx, countOtherActiveWorkspaces, id)
+type CountOtherActiveWorkspacesParams struct {
+	ID      uuid.UUID
+	OwnedBy *uuid.UUID
+}
+
+// The other active workspaces owned_by owns, or all of them when it is null.
+func (q *Queries) CountOtherActiveWorkspaces(ctx context.Context, arg CountOtherActiveWorkspacesParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countOtherActiveWorkspaces, arg.ID, arg.OwnedBy)
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -110,20 +121,20 @@ func (q *Queries) LockDeletingWorkspace(ctx context.Context, id uuid.UUID) (uuid
 	return id_2, err
 }
 
-const lockWorkspaceByName = `-- name: LockWorkspaceByName :one
-select id, name, state, created_at from workspaces where name = $1 for update
+const lockWorkspace = `-- name: LockWorkspace :one
+select id, name, state, created_at from workspaces where id = $1 for update
 `
 
-type LockWorkspaceByNameRow struct {
+type LockWorkspaceRow struct {
 	ID        uuid.UUID
 	Name      string
 	State     string
 	CreatedAt time.Time
 }
 
-func (q *Queries) LockWorkspaceByName(ctx context.Context, name string) (LockWorkspaceByNameRow, error) {
-	row := q.db.QueryRow(ctx, lockWorkspaceByName, name)
-	var i LockWorkspaceByNameRow
+func (q *Queries) LockWorkspace(ctx context.Context, id uuid.UUID) (LockWorkspaceRow, error) {
+	row := q.db.QueryRow(ctx, lockWorkspace, id)
+	var i LockWorkspaceRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
