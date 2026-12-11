@@ -3,6 +3,7 @@
 package diskengine
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -213,6 +214,60 @@ func TestAttachMountsAndRestores(t *testing.T) {
 	}
 	if err := other.engine.Detach(ctx, diskID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDetachReleasesADiskAnotherMountNamespaceStillHolds(t *testing.T) {
+	if err := Check(); err != nil {
+		t.Skip(err)
+	}
+	requireTools(t, "unshare")
+	ctx := t.Context()
+	store := testStore(t)
+	diskID := uuid.NewString()
+	h := newHost(t, 64*frame)
+	mountpoint := filepath.Join(t.TempDir(), "mnt")
+	req := AttachRequest{DiskID: diskID, SizeBytes: 1 << 30, Mountpoint: mountpoint}
+	h.grant(t, store, diskID)
+	t.Cleanup(func() { _ = h.engine.Detach(context.Background(), diskID) })
+	if err := h.engine.Attach(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	// A sandbox started while the disk is mounted holds a copy of the mount
+	// the host cannot unmount, as this namespace does.
+	holder := exec.CommandContext(ctx, "unshare", "--mount", "--propagation", "private", "sh", "-c", "echo held; exec sleep 600")
+	out, err := holder.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = holder.Process.Kill()
+		_ = holder.Wait()
+	})
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "held\n" {
+		t.Fatalf("the other mount namespace said %q: %v", line, err)
+	}
+	content := bytes.Repeat([]byte("lazycloud"), 1_000_000)
+	if err := os.WriteFile(filepath.Join(mountpoint, "data"), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Detach(ctx, diskID); err != nil {
+		t.Fatalf("detaching a disk another mount namespace still holds: %v", err)
+	}
+
+	h.grant(t, store, diskID)
+	if err := h.engine.Attach(ctx, req); err != nil {
+		t.Fatalf("attaching the disk again while its old device is held: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(mountpoint, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sha256.Sum256(got) != sha256.Sum256(content) {
+		t.Fatal("the file written before the detach did not reach the disk")
 	}
 }
 

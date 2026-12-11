@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -17,10 +16,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 )
 
-const (
-	sysBlock             = "/sys/block"
-	nbdDisconnectTimeout = 10 * time.Second
-)
+const sysBlock = "/sys/block"
 
 func deviceName(device string) string { return filepath.Base(device) }
 
@@ -140,25 +136,16 @@ func connectNBD(ctx context.Context, p diskPaths, sizeBytes int64, record func(d
 	return "", fmt.Errorf("device busy: all %d nbd devices are connected or claimed", len(names))
 }
 
+// disconnectNBD ends the device's connection and does not wait for the kernel
+// to free the device. A sandbox started while the disk was mounted keeps a
+// copy of that mount no process can reach until it exits, and the kernel
+// shows the device as connected for as long. connectNBD passes over it.
 func disconnectNBD(ctx context.Context, device string) error {
 	if !nbdConnected(device) {
 		return nil
 	}
-	if _, err := runTool(ctx, toolNBDClient, "-d", device); err != nil {
-		return err
-	}
-	deadline := time.Now().Add(nbdDisconnectTimeout)
-	for nbdConnected(device) {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s still connected %s after disconnect", device, nbdDisconnectTimeout)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for %s to disconnect: %w", device, ctx.Err())
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	return nil
+	_, err := runTool(ctx, toolNBDClient, "-d", device)
+	return err
 }
 
 func mountsOf(device string) ([]string, error) {
