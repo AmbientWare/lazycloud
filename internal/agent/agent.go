@@ -288,6 +288,9 @@ func Run(ctx context.Context, cfg Config) error {
 	offered := resolveOffer(machine, cfg.Limits)
 	diskErr := diskengine.Check()
 	offered.capacity.DiskSlots = diskSlots(diskErr)
+	if err := isolateSandboxRuntime(ctx, docker, cfg.OCIRuntime); err != nil {
+		cfg.Logger.Warn("the sandbox runtime's binary has no mount of its own; a detached disk's device stays taken until the sandboxes started beside it exit", "error", err)
+	}
 	dockerRefusal, dockerEnabled := dockerEnabledCheck(ctx, docker, cfg)
 	offered.checks = append([]*hostproto.PreflightCheck{
 		dockerCheck(ctx, docker), snapshotterCheck(ctx, docker, cfg.DatabaseHost), bridgeTableCheck(ctx, docker), dockerEnabled,
