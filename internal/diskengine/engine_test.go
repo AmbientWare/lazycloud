@@ -10,11 +10,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -373,6 +377,8 @@ func departed(t *testing.T, what string, engine *Engine, p diskPaths, pid int, d
 
 // attachedDisk is an attached disk that holds one file.
 type attachedDisk struct {
+	host     *host
+	store    Store
 	engine   *Engine
 	p        diskPaths
 	req      AttachRequest
@@ -389,12 +395,13 @@ func attachDisk(t *testing.T, silence time.Duration) *attachedDisk {
 	h := newHost(t, 64*frame)
 	h.engine.silence = silence
 	req := AttachRequest{DiskID: uuid.NewString(), SizeBytes: 1 << 30, Mountpoint: filepath.Join(t.TempDir(), "mnt")}
-	h.grant(t, testStore(t), req.DiskID)
+	store := testStore(t)
+	h.grant(t, store, req.DiskID)
 	if err := h.engine.Attach(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	p := diskPaths{root: h.engine.root, id: req.DiskID}
-	d := &attachedDisk{engine: h.engine, p: p, req: req, attached: reload(t, p).Attachment,
+	d := &attachedDisk{host: h, store: store, engine: h.engine, p: p, req: req, attached: reload(t, p).Attachment,
 		file: filepath.Join(req.Mountpoint, "data"), kept: bytes.Repeat([]byte("lazycloud"), 100_000)}
 	t.Cleanup(func() { releaseAfterFailure(t, h.engine, p, d.attached) })
 	if err := d.rewrite(d.kept, true); err != nil {
@@ -504,8 +511,17 @@ func ends(t *testing.T, what string, done <-chan error, since time.Time) error {
 // daemon had written and nothing the daemon died holding.
 func (d *attachedDisk) attachesAgain(t *testing.T) {
 	t.Helper()
+	d.attachesOn(t, d.host)
+	if device := d.attached.Device; nbdInUse(device) {
+		t.Fatalf("%s is still in use", device)
+	}
+}
+
+func (d *attachedDisk) attachesOn(t *testing.T, h *host) {
+	t.Helper()
 	ctx := context.WithoutCancel(t.Context())
-	if err := d.engine.Attach(ctx, d.req); err != nil {
+	h.grant(t, d.store, d.req.DiskID)
+	if err := h.engine.Attach(ctx, d.req); err != nil {
 		t.Fatalf("attaching the disk again: %v", err)
 	}
 	got, err := os.ReadFile(d.file)
@@ -515,11 +531,8 @@ func (d *attachedDisk) attachesAgain(t *testing.T) {
 	if !bytes.Equal(got, d.kept) {
 		t.Fatal("the disk attached again does not hold what its daemon had written")
 	}
-	if err := d.engine.Detach(ctx, d.req.DiskID); err != nil {
+	if err := h.engine.Detach(ctx, d.req.DiskID); err != nil {
 		t.Fatalf("detaching the disk attached again: %v", err)
-	}
-	if device := d.attached.Device; nbdInUse(device) {
-		t.Fatalf("%s is still in use", device)
 	}
 }
 
@@ -719,6 +732,264 @@ func TestAttachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItFormatsAndTheNe
 	})
 }
 
+func TestSealReleasesADiskWhoseDaemonAnswersItsMonitorNothing(t *testing.T) {
+	for name, crowd := range map[string]bool{"whose queue is empty": false, "whose queue callers that gave up filled": true} {
+		t.Run(name, func(t *testing.T) {
+			d := stopDisk(t, testSilence)
+			if err := d.rewrite(d.unwritten(), false); err != nil {
+				t.Fatal(err)
+			}
+			if crowd {
+				crowdMonitor(t, d.p)
+			}
+			ctx := context.WithoutCancel(t.Context())
+			began := time.Now()
+			err := ends(t, "the seal", started(func() error { return d.engine.Seal(ctx, d.req.DiskID) }), began)
+			if !errors.Is(err, ErrAttachmentLost) || !errors.Is(err, errSilent) {
+				t.Fatalf("sealing a disk whose daemon answered nothing returned %v, want ErrAttachmentLost for its silence", err)
+			}
+			if waited := time.Since(began); waited < testSilence {
+				t.Fatalf("the seal ended after %s, before its daemon had been asked for %s", waited, testSilence)
+			}
+			if daemonAlive(d.p, d.attached.DaemonPID) {
+				t.Fatal("the daemon that answered nothing still runs")
+			}
+			if reload(t, d.p).Attachment != nil || nbdInUse(d.attached.Device) {
+				t.Fatal("the disk is still attached")
+			}
+			disks, err := d.engine.List(ctx)
+			if err != nil || len(disks) != 1 || !strings.Contains(disks[0].Lost, errSilent.Error()) {
+				t.Fatalf("the engine lists %+v, %v; want the disk with why its attachment was lost", disks, err)
+			}
+			// A release publishes what the seal kept and the disk's next
+			// holder, here or on another host, attaches that.
+			d.req.Base = baseOf(publishAndCommit(t, d.engine, d.req.DiskID, d.store, true))
+			d.attachesOn(t, newHost(t, 64*frame))
+			d.attachesAgain(t)
+			if disks, err := d.engine.List(ctx); err != nil || len(disks) != 1 || disks[0].Lost != "" {
+				t.Fatalf("after the disk attached again the engine lists %+v, %v; want no loss", disks, err)
+			}
+		})
+	}
+}
+
+// crowdMonitor connects to the stopped daemon's monitor until the daemon's
+// listener takes no more, as callers that gave up on it leave it.
+func crowdMonitor(t *testing.T, p diskPaths) {
+	t.Helper()
+	for range 64 {
+		var dialer net.Dialer
+		conn, err := dialer.DialContext(t.Context(), "unix", p.qmpSocket())
+		if errors.Is(err, syscall.EAGAIN) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+	}
+	t.Fatal("the stopped daemon's monitor took every connection")
+}
+
+// A daemon may hold no request of the device when its monitor is asked.
+func TestAMonitorThatAnswersNothingIsSilenceThoughTheDeviceWaitsOnNothing(t *testing.T) {
+	requireTools(t, toolDaemon, toolImage, toolRunUnit)
+	h := newHost(t, 64*frame)
+	h.engine.silence = testSilence
+	req := AttachRequest{DiskID: uuid.NewString(), SizeBytes: testDiskBytes, Mountpoint: "/unused"}
+	p, state := attachUnmounted(t, h, testStore(t), req)
+	pid := state.Attachment.DaemonPID
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	err := ends(t, "the exchange", started(func() error {
+		_, err := h.engine.served(p, state.Attachment).dialMonitor(context.WithoutCancel(t.Context()))
+		return err
+	}), began)
+	if !errors.Is(err, errSilent) || time.Since(began) < testSilence || daemonAlive(p, pid) {
+		t.Fatalf("an exchange with a monitor that answered nothing ended after %s with the daemon running %v: %v",
+			time.Since(began).Round(time.Millisecond), daemonAlive(p, pid), err)
+	}
+}
+
+// heldFetches holds each fetch of a disk frame until pass yields, and
+// counts the fetches it holds.
+type heldFetches struct {
+	pass chan struct{}
+	held atomic.Int64
+}
+
+func (h *heldFetches) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "/frames/") {
+		h.held.Add(1)
+		defer h.held.Add(-1)
+		select {
+		case <-h.pass:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// readDirect reads one block of the device past the page cache. It reads at
+// the offset without seeking to it: a seek on a block device waits for every
+// read of the device in flight, which here is each read the daemon holds.
+func readDirect(device string, offset int64) error {
+	fd, err := unix.Open(device, unix.O_RDONLY|unix.O_DIRECT|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", device, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	block, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_ANON|unix.MAP_PRIVATE)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Munmap(block) }()
+	if _, err := unix.Pread(fd, block, offset); err != nil {
+		return fmt.Errorf("read %s at %d: %w", device, offset, err)
+	}
+	return nil
+}
+
+// heldBase is a disk attached unmounted on a host whose snapshotter fetches
+// no frame of the disk's base until one is let through. The daemon holds a
+// read of each of the base's frames, and a seal of the disk changes the
+// daemon's nodes, which waits for the requests the daemon holds.
+type heldBase struct {
+	engine  *Engine
+	p       diskPaths
+	state   *diskState
+	device  string
+	fetches *heldFetches
+	// pass lets every fetch through from then on.
+	pass func()
+	// read yields what each read the daemon held reports.
+	read chan error
+}
+
+const heldReads = 8
+
+func holdBase(t *testing.T) *heldBase {
+	t.Helper()
+	requireTools(t, toolDaemon, toolImage, toolRunUnit, toolNBDClient, "qemu-io")
+	if err := Check(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithoutCancel(t.Context())
+	store := testStore(t)
+	req := AttachRequest{DiskID: uuid.NewString(), SizeBytes: testDiskBytes, Mountpoint: "/unused"}
+	first := newHost(t, 64*frame)
+	p, state := attachUnmounted(t, first, store, req)
+	for i := 1; i <= heldReads; i++ {
+		writeExport(t, p, int64(i)*frame, frame, byte(i))
+	}
+	if !sealUnmounted(t, p, state) {
+		t.Fatal("did not seal the written head")
+	}
+	req.Base = baseOf(publishAndCommit(t, first.engine, req.DiskID, store, false))
+
+	b := &heldBase{fetches: &heldFetches{pass: make(chan struct{})}, read: make(chan error, heldReads)}
+	b.pass = sync.OnceFunc(func() { close(b.fetches.pass) })
+	second := newHostFetching(t, 64*frame, &http.Client{Transport: b.fetches})
+	t.Cleanup(b.pass)
+	second.engine.silence = testSilence
+	b.engine = second.engine
+	b.p, b.state = attachUnmounted(t, second, store, req)
+	if err := connectNBD(ctx, b.p, b.state.SizeBytes, func(device string) error {
+		b.state.Attachment.Device = device
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.device = b.state.Attachment.Device
+	t.Cleanup(func() { _ = disconnectNBD(context.Background(), b.device) })
+	for i := 1; i <= heldReads; i++ {
+		go func() { b.read <- readDirect(b.device, int64(i)*frame) }()
+	}
+	// A probe of the new device may hold a read of its own.
+	testkit.Eventually(t, "the daemon holds every read of the base", func() bool {
+		stat, _ := os.ReadFile(filepath.Join(sysBlock, deviceName(b.device), "stat"))
+		fields := strings.Fields(string(stat))
+		if len(fields) < 9 {
+			return false
+		}
+		inFlight, err := strconv.Atoi(fields[8])
+		return err == nil && inFlight >= heldReads
+	})
+	b.state.Stalled, b.state.Head = true, headMayHoldWrites
+	return b
+}
+
+func (b *heldBase) seal(t *testing.T) <-chan error {
+	ctx := context.WithoutCancel(t.Context())
+	return started(func() error { return b.engine.seal(ctx, b.p, b.state) })
+}
+
+func TestSealIsNotCutWhileSlowReadsOfTheDisksBaseKeepItsMonitorWaiting(t *testing.T) {
+	b := holdBase(t)
+	layers := len(b.state.Layers)
+	began := time.Now()
+	sealed := b.seal(t)
+	// One read of the base is let through each half limit, for several limits.
+	slow := 3 * testSilence
+	early := func(err error) {
+		t.Helper()
+		t.Fatalf("the seal ended after %s while the daemon held reads of the base: %v", time.Since(began).Round(time.Millisecond), err)
+	}
+	for time.Since(began) < slow {
+		answered, _ := nbdRequests(b.device)
+		select {
+		case b.fetches.pass <- struct{}{}:
+		case err := <-sealed:
+			early(err)
+		}
+		testkit.Eventually(t, "the daemon answers the read let through", func() bool {
+			now, _ := nbdRequests(b.device)
+			return now != answered
+		})
+		select {
+		case err := <-sealed:
+			early(err)
+		case <-time.After(testSilence / 2):
+		}
+	}
+	b.pass()
+	if err := ends(t, "the seal", sealed, began); err != nil {
+		t.Fatalf("a seal whose monitor waited on slow reads of the base: %v", err)
+	}
+	if !daemonAlive(b.p, b.state.Attachment.DaemonPID) || len(b.state.Layers) != layers+1 {
+		t.Fatalf("the seal left %d layers of %d and the daemon running: %v", len(b.state.Layers), layers+1, daemonAlive(b.p, b.state.Attachment.DaemonPID))
+	}
+	for range heldReads {
+		if err := <-b.read; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A killed daemon keeps its monitor's socket open while a thread of it waits
+// on a read of the base, so the seal cannot wait for the monitor to close.
+func TestSealEndsOnceItsSilentDaemonIsKilledThoughAReadOfTheBaseStillHoldsTheDaemonsThreads(t *testing.T) {
+	b := holdBase(t)
+	began := time.Now()
+	err := ends(t, "the seal", b.seal(t), began)
+	if b.fetches.held.Load() == 0 {
+		t.Fatal("the seal waited for the killed daemon's reads of the base to end")
+	}
+	if !errors.Is(err, errSilent) || time.Since(began) < testSilence || daemonAlive(b.p, b.state.Attachment.DaemonPID) {
+		t.Fatalf("a seal whose daemon answered nothing ended after %s with the daemon running %v: %v",
+			time.Since(began).Round(time.Millisecond), daemonAlive(b.p, b.state.Attachment.DaemonPID), err)
+	}
+	for range heldReads {
+		if err := <-b.read; err == nil {
+			t.Fatal("a read the killed daemon held reported success")
+		}
+	}
+}
+
 func TestAnOperationIsNotCutWhileTheDisksDaemonHoldsNoRequest(t *testing.T) {
 	d := attachDisk(t, testSilence)
 	err := d.engine.served(d.p, d.attached).wait(t.Context(), func() error {
@@ -811,6 +1082,32 @@ func TestSealRecoversALostDaemon(t *testing.T) {
 	restoredReq.Base = baseOf(published)
 	q, _ := attachUnmounted(t, newHost(t, 64*frame), store, restoredReq)
 	requireSameDisk(t, readExport(t, q), want)
+}
+
+// A release deletes the local copy of a disk whose seal reports its
+// attachment lost, taking that to mean the head was sealed.
+func TestSealReportsALostAttachmentOnlyOnceItReleasedIt(t *testing.T) {
+	d := attachDisk(t, silenceLimit)
+	ctx := context.WithoutCancel(t.Context())
+	busy, err := os.Open(d.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+	daemonKilled(t, d.p, d.attached.DaemonPID)
+	if err := d.engine.Seal(ctx, d.req.DiskID); err == nil || errors.Is(err, ErrAttachmentLost) {
+		t.Fatalf("sealing a lost disk whose mount is in use returned %v, want a failure that is not ErrAttachmentLost", err)
+	}
+	if reload(t, d.p).Attachment == nil {
+		t.Fatal("the disk whose mount is in use is no longer attached")
+	}
+	if err := busy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.engine.Seal(ctx, d.req.DiskID); !errors.Is(err, ErrAttachmentLost) {
+		t.Fatalf("sealing the lost disk once its mount was free returned %v, want ErrAttachmentLost", err)
+	}
+	d.attachesAgain(t)
 }
 
 func TestDetachDropsTheGrantOfADiskNeverServed(t *testing.T) {

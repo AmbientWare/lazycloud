@@ -73,11 +73,17 @@ type host struct {
 
 func newHost(t *testing.T, cacheBytes int64) *host {
 	t.Helper()
+	return newHostFetching(t, cacheBytes, http.DefaultClient)
+}
+
+// newHostFetching is a host whose snapshotter reads the store through fetch.
+func newHostFetching(t *testing.T, cacheBytes int64, fetch *http.Client) *host {
+	t.Helper()
 	dir := testkit.ShortDir(t)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	cfg := snapshotter.Config{
 		Root: filepath.Join(dir, "sn"), CacheDir: filepath.Join(dir, "cache"), CacheBytes: cacheBytes, Fetches: 4, VolumeAddr: "127.0.0.1:0",
-		HTTP: http.DefaultClient, Logger: logger, Tracer: noop.NewTracerProvider().Tracer(""),
+		HTTP: fetch, Logger: logger, Tracer: noop.NewTracerProvider().Tracer(""),
 	}
 	socket := filepath.Join(dir, "sn.sock")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -173,7 +179,7 @@ func attachUnmounted(t *testing.T, h *host, store Store, req AttachRequest) (dis
 	}
 	pid := state.Attachment.DaemonPID
 	t.Cleanup(func() {
-		if err := stopDaemon(context.Background(), p, pid); err != nil {
+		if err := h.engine.served(p, &attachment{DaemonPID: pid}).stop(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})
@@ -182,7 +188,7 @@ func attachUnmounted(t *testing.T, h *host, store Store, req AttachRequest) (dis
 
 func sealUnmounted(t *testing.T, p diskPaths, state *diskState) bool {
 	t.Helper()
-	client, err := dialQMP(t.Context(), p.qmpSocket())
+	client, err := served{p, state.Attachment, silenceLimit}.dialMonitor(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

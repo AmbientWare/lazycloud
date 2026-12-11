@@ -209,16 +209,19 @@ func mountsOf(device string) ([]string, error) {
 	return points, nil
 }
 
-// daemonWatch is how often an operation that waits on a disk's device looks
-// for the disk's daemon.
+// daemonWatch is how often whatever waits on a disk's daemon looks for it.
 const daemonWatch = 100 * time.Millisecond
 
-// silenceLimit is how long a disk's daemon may hold requests of its device
-// and answer none before it is taken for gone. The slowest request a working
-// daemon answers reads two frames of the disk's base, as the kernel sends the
-// device requests smaller than a frame, and the snapshotter answers or fails
-// the read of a frame within ReadLimit.
+// silenceLimit is how long a disk's daemon may leave what waits on it without
+// an answer before it is taken for gone. The slowest request a working daemon
+// answers reads two frames of the disk's base, as the kernel sends the device
+// requests smaller than a frame, and the snapshotter answers or fails the
+// read of a frame within ReadLimit. A monitor command that changes the
+// daemon's nodes first waits for the requests the daemon holds, so the
+// monitor is given no less.
 const silenceLimit = 2*layersource.ReadLimit + layersource.ReadLimit/4
+
+var errSilent = errors.New("answered nothing")
 
 // nbdRequests reads the device's own counts: the requests answered so far,
 // whatever the answer, and whether any waits for one. A device whose counts
@@ -238,8 +241,9 @@ func nbdRequests(device string) (answered uint64, waiting bool) {
 	return count(1) + count(5) + count(12) + count(16), count(9) > 0
 }
 
-// served is an attachment's device as its daemon serves it. Every operation
-// that waits on the device runs through wait.
+// served is an attachment as its daemon serves it. Whatever waits on the
+// daemon, an operation on its device or an exchange with its monitor, runs
+// through await.
 type served struct {
 	p       diskPaths
 	a       *attachment
@@ -248,36 +252,62 @@ type served struct {
 
 func (e *Engine) served(p diskPaths, a *attachment) served { return served{p, a, e.silence} }
 
-// wait runs op, which waits on the device. The kernel answers a request the
-// disk's daemon holds only once the device is disconnected, and op would wait
-// for good on one a daemon died holding or holds and never answers. So the
-// device is disconnected as soon as the daemon is seen gone, whether it went
-// before op or during it, and op ends with the kernel's error, which wait
-// returns. A daemon that holds requests and has answered none for the silence
-// limit is killed, so that it is gone and writes nothing more to the disk,
-// and wait then fails whatever op returns.
+// wait runs op, which waits on the device.
 func (d served) wait(ctx context.Context, op func() error) error {
+	return d.await(ctx, false, func(context.Context) error { return op() })
+}
+
+// ask runs one exchange with the daemon's monitor: a connection, or a
+// command and its answer. The exchange ends when its context does.
+func (d served) ask(ctx context.Context, exchange func(context.Context) error) error {
+	return d.await(ctx, true, exchange)
+}
+
+// await runs op, which waits on the disk's daemon: on requests of the device,
+// or with asked set on the monitor. Neither ends with the daemon. The kernel
+// answers a request the daemon holds only once the device is disconnected,
+// and a killed daemon keeps its sockets open for as long as a thread of it
+// waits on a read of the base. So as soon as the daemon is seen gone, whether
+// it went before op or during it, the device is disconnected and op's
+// context ends, and await returns the error that brings.
+//
+// A daemon is silent when something waits on it, a request of the device or
+// the monitor's answer, and for the silence limit it has answered neither
+// the monitor nor any request of the device. A silent daemon is killed, so
+// that it is gone and writes nothing more to the disk, and await fails with
+// errSilent whatever op returns.
+func (d served) await(ctx context.Context, asked bool, op func(context.Context) error) error {
+	opCtx, gone := context.WithCancel(ctx)
+	defer gone()
 	done := make(chan error, 1)
-	go func() { done <- op() }()
+	go func() { done <- op(opCtx) }()
 	watch := time.NewTicker(daemonWatch)
 	defer watch.Stop()
 	var silent error
 	answered, since := uint64(0), time.Now()
 	for {
 		if !daemonAlive(d.p, d.a.DaemonPID) {
+			gone()
 			if err := disconnectNBD(context.WithoutCancel(ctx), d.a.Device); err != nil {
 				return errors.Join(silent, err)
 			}
-			return errors.Join(silent, <-done)
+			err := <-done
+			if silent != nil {
+				return silent
+			}
+			return err
 		}
-		if count, waiting := nbdRequests(d.a.Device); !waiting || count != answered {
+		if count, waiting := nbdRequests(d.a.Device); !asked && !waiting || count != answered {
 			answered, since = count, time.Now()
 		} else if silent == nil && time.Since(since) > d.silence && killDaemon(d.p, d.a.DaemonPID) {
-			silent = fmt.Errorf("qemu-storage-daemon %d answered no request of %s for %s and was killed", d.a.DaemonPID, d.a.Device, d.silence)
+			silent = fmt.Errorf("qemu-storage-daemon %d %w for %s and was killed", d.a.DaemonPID, errSilent, d.silence)
 		}
 		select {
 		case err := <-done:
-			return errors.Join(silent, err)
+			if silent != nil {
+				return silent
+			}
+			return err
 		case <-watch.C:
 		}
 	}

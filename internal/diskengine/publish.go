@@ -365,7 +365,7 @@ func (e *Engine) commit(ctx context.Context, p diskPaths, state *diskState, orph
 		if err != nil {
 			return err
 		}
-		if err := telemetry.Step(ctx, "diskengine.rebase", func(ctx context.Context) error { return rebase(ctx, p, state, path) }); err != nil {
+		if err := telemetry.Step(ctx, "diskengine.rebase", func(ctx context.Context) error { return e.served(p, a).rebase(ctx, state, path) }); err != nil {
 			return err
 		}
 		a.BasePath = path

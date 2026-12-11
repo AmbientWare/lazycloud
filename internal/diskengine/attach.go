@@ -51,7 +51,7 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 				return fmt.Errorf("release the previous attachment: %w", err)
 			}
 		}
-		if err := stopUnrecordedDaemon(ctx, p); err != nil {
+		if err := e.stopUnrecordedDaemon(ctx, p); err != nil {
 			return err
 		}
 
@@ -112,7 +112,7 @@ func (e *Engine) start(ctx context.Context, p diskPaths, state *diskState, req A
 	if err != nil {
 		return nil, err
 	}
-	return state, telemetry.Step(ctx, "diskengine.start_daemon", func(ctx context.Context) error { return startAttachment(ctx, p, state, target, basePath) })
+	return state, telemetry.Step(ctx, "diskengine.start_daemon", func(ctx context.Context) error { return e.startAttachment(ctx, p, state, target, basePath) })
 }
 
 func commitRecordedUpload(p diskPaths, state *diskState, base *Generation) error {
@@ -188,7 +188,7 @@ func reusable(p diskPaths, state *diskState, base *Generation) (bool, error) {
 	return true, nil
 }
 
-func startAttachment(ctx context.Context, p diskPaths, state *diskState, mountpoint, basePath string) error {
+func (e *Engine) startAttachment(ctx context.Context, p diskPaths, state *diskState, mountpoint, basePath string) error {
 	a := &attachment{Mountpoint: mountpoint}
 	if basePath != "" {
 		var err error
@@ -202,9 +202,9 @@ func startAttachment(ctx context.Context, p diskPaths, state *diskState, mountpo
 		return err
 	}
 	a.DaemonPID = pid
-	state.Attachment = a
+	state.Attachment, state.Lost = a, ""
 	if err := saveState(p, state); err != nil {
-		return errors.Join(err, stopDaemon(context.WithoutCancel(ctx), p, pid))
+		return errors.Join(err, e.served(p, a).stop(context.WithoutCancel(ctx)))
 	}
 	return nil
 }
@@ -283,8 +283,12 @@ func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) er
 	if a == nil {
 		return nil
 	}
+	d := e.served(p, a)
+	lost := attachmentLost(p, state)
+	if lost != nil && a.Mounted && state.Lost == "" {
+		state.Lost = lost.Error()
+	}
 	if a.Device != "" {
-		d := e.served(p, a)
 		points, err := mountsOf(a.Device)
 		if err != nil {
 			return err
@@ -299,7 +303,6 @@ func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) er
 			// that fails leaves the disk attached for the caller to try
 			// again, and so does one that fails because the daemon went
 			// during it. A lost attachment has nothing left to write to.
-			lost := attachmentLost(p, state)
 			if err := d.sync(ctx); err != nil {
 				if lost == nil {
 					return fmt.Errorf("the disk's last writes did not reach it: %w", err)
@@ -321,10 +324,10 @@ func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) er
 		}
 	}
 	if daemonAlive(p, a.DaemonPID) {
-		if err := recordHeadWrites(ctx, p, state); err != nil {
+		if err := d.recordHeadWrites(ctx, state); err != nil {
 			return err
 		}
-		if err := stopDaemon(ctx, p, a.DaemonPID); err != nil {
+		if err := d.stop(ctx); err != nil {
 			return err
 		}
 	} else {
