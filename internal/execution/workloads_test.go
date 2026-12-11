@@ -262,6 +262,14 @@ where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'sta
 		t.Fatalf("a woken pod has %d containers", len(live))
 	}
 	readyOnHost(t, pool, e, live[0])
+	edge := uuid.New()
+	if err := e.HoldContainers(t.Context(), edge, live); err != nil {
+		t.Fatal(err)
+	}
+	plan()
+	if err := e.ReleaseContainers(t.Context(), edge, live); err != nil {
+		t.Fatal(err)
+	}
 	plan()
 	if n := len(serve()); n != 1 {
 		t.Fatalf("a warm container was drained; %d live", n)
@@ -383,6 +391,147 @@ where id = (select id from containers where release_id = $2 and state = 'pending
 	}
 }
 
+// A pod with keep_warm 0 is not warm the moment it is ready: the connection
+// that woke it has yet to take its lease.
+func TestAWokenPodKeepsItsContainerUntilAConnectionHasIt(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	f := deployedPod(t, pool, "pod", 0)
+	wake := func() ContainerID {
+		t.Helper()
+		if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
+			t.Fatal(err)
+		}
+		planPods(t, e)
+		id := dbtest.One[uuid.UUID](t, pool, "select id from containers where release_id = $1 and state = 'pending'", f.release)
+		readyOnHost(t, pool, e, ContainerID(id))
+		planPods(t, e)
+		planPods(t, e)
+		return ContainerID(id)
+	}
+
+	container := wake()
+	if state := containerState(t, pool, uuid.UUID(container)); state != ContainerReady {
+		t.Fatalf("a woken pod's container is %s before the connection that woke it has it; want ready", state)
+	}
+	edge := uuid.New()
+	if err := e.HoldContainers(t.Context(), edge, []ContainerID{container}); err != nil {
+		t.Fatal(err)
+	}
+	planPods(t, e)
+	planPods(t, e)
+	if state := containerState(t, pool, uuid.UUID(container)); state != ContainerReady {
+		t.Fatalf("a pod's container is %s while a connection holds it; want ready", state)
+	}
+	if err := e.ReleaseContainers(t.Context(), edge, []ContainerID{container}); err != nil {
+		t.Fatal(err)
+	}
+	planPods(t, e)
+	if state := containerState(t, pool, uuid.UUID(container)); state != ContainerDraining {
+		t.Fatalf("a pod with keep_warm 0 has a %s container after its connection ended; want draining", state)
+	}
+	dbtest.Exec(t, pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", uuid.UUID(container))
+
+	unmet := wake()
+	dbtest.Exec(t, pool, "update pod_states set woken_at = now() - make_interval(secs => $2) where workload_id = $1",
+		f.workload, (podWakeWindow + time.Second).Seconds())
+	planPods(t, e)
+	if state := containerState(t, pool, uuid.UUID(unmet)); state != ContainerDraining {
+		t.Fatalf("a woken pod nothing connected to has a %s container past the wake window; want draining", state)
+	}
+}
+
+// The new release of a pod with a disk can fail before it asks for the disk
+// or after it took it. Either way the pod keeps a container: the release
+// that last ran holds the disk again.
+func TestAPodWithADiskRunsItsLastReleaseWhenTheNewOneCannotStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		tookDisk  bool
+		keepWarm  int
+		connected bool
+	}{
+		{"always on, failing before it asks for the disk", false, -1, false},
+		{"always on, failing after it took the disk", true, -1, false},
+		{"connected, failing after it took the disk", true, 600, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			e := NewExecution(pool)
+			spec := strings.Replace(fmt.Sprintf(podSpec, tc.keepWarm, "pod"), `"pod":`,
+				`"disks": [{"name": "data", "size_bytes": 1073741824, "mount_path": "/data"}], "pod":`, 1)
+			old := deployedWorkload(t, pool, "tools", "pod", "web", spec)
+			plan := func() {
+				t.Helper()
+				planPods(t, e)
+				planPods(t, e)
+			}
+			pending := func(release uuid.UUID) uuid.UUID {
+				t.Helper()
+				return dbtest.One[uuid.UUID](t, pool, "select id from containers where release_id = $1 and state = 'pending'", release)
+			}
+			if _, err := e.WakePod(t.Context(), old.workspace, old.workload); err != nil {
+				t.Fatal(err)
+			}
+			plan()
+			first := pending(old.release)
+			readyOnHost(t, pool, e, ContainerID(first))
+			edge := uuid.New()
+			if tc.connected {
+				if err := e.HoldContainers(t.Context(), edge, []ContainerID{ContainerID(first)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan()
+
+			next := newVersion(t, pool, old, spec)
+			dbtest.Exec(t, pool, "update workloads set active_release_id = $1 where id = $2", next.release, next.workload)
+			plan()
+			for attempt := range StartFailureLimit {
+				host := newHost(t, pool)
+				starting := pending(next.release)
+				dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where id = $1", starting, host)
+				if tc.tookDisk && attempt == 0 {
+					if err := e.AwaitDisk(t.Context(), compute.HostID(host), ContainerID(starting)); err != nil {
+						t.Fatal(err)
+					}
+					plan()
+					dbtest.Exec(t, pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1 and state = 'draining'", first)
+				}
+				exited(t, e, host, ContainerID(starting), ContainerExit{Reason: StopCrashed, Message: "exit code 127: command not found"})
+				dbtest.Exec(t, pool, "update containers set stopped_at = now() - interval '1 hour' where id = $1", starting)
+				plan()
+				if tc.tookDisk && attempt < StartFailureLimit-1 {
+					if live := containerStates(t, pool, old.release); live[ContainerPending]+live[ContainerStarting] != 0 {
+						t.Fatalf("the replaced release has %v while the new one is still being tried; want it to stay out of the disk's way", live)
+					}
+				}
+			}
+			if live := containerStates(t, pool, next.release); live[ContainerStopped] != StartFailureLimit || len(live) != 1 {
+				t.Fatalf("the release that cannot start has %v; want %d stopped containers and nothing else", live, StartFailureLimit)
+			}
+			if !tc.tookDisk {
+				if state := containerState(t, pool, first); state != ContainerReady {
+					t.Fatalf("the replaced release's container is %s after the new release failed before it asked for the disk; want ready", state)
+				}
+				return
+			}
+			if state := containerState(t, pool, first); state != ContainerStopped {
+				t.Fatalf("the replaced release's first container is %s; want stopped for the handover", state)
+			}
+			back := pending(old.release)
+			readyOnHost(t, pool, e, ContainerID(back))
+			plan()
+			if state := containerState(t, pool, back); state != ContainerReady {
+				t.Fatalf("the release that last ran has a %s container after the new one stopped starting; want ready", state)
+			}
+		})
+	}
+}
+
 func TestARedeployedPodHandsOverToItsNewRelease(t *testing.T) {
 	t.Parallel()
 	const disk = `"disks": [{"name": "data", "size_bytes": 1073741824, "mount_path": "/data"}], "pod":`
@@ -392,8 +541,8 @@ func TestARedeployedPodHandsOverToItsNewRelease(t *testing.T) {
 		disk     bool
 	}{
 		{"a pod keeps serving until its new release is ready", 600, false},
-		{"a pod with a disk releases it first", 600, true},
-		{"an always-on pod with a disk releases it first", -1, true},
+		{"a pod with a disk gives it up once the new release waits for it", 600, true},
+		{"an always-on pod with a disk gives it up once the new release waits for it", -1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -427,18 +576,13 @@ func TestARedeployedPodHandsOverToItsNewRelease(t *testing.T) {
 			next := newVersion(t, pool, old, spec)
 			dbtest.Exec(t, pool, "update workloads set active_release_id = $1 where id = $2", next.release, next.workload)
 			plan()
-			held := ContainerReady
-			if tc.disk {
-				held = ContainerDraining
-			}
-			if state := containerState(t, pool, first); state != held {
-				t.Fatalf("after the redeploy the replaced release's container is %s; want %s", state, held)
+			if state := containerState(t, pool, first); state != ContainerReady {
+				t.Fatalf("after the redeploy the replaced release's container is %s; want it serving", state)
 			}
 			started := containerStates(t, pool, next.release)
 			if started[ContainerPending] != 1 {
 				t.Fatalf("after the redeploy the new release has %v; want one pending container", started)
 			}
-			dbtest.Exec(t, pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1 and state = 'draining'", first)
 			var second uuid.UUID
 			if err := pool.QueryRow(t.Context(), "select id from containers where release_id = $1", next.release).Scan(&second); err != nil {
 				t.Fatal(err)
@@ -447,7 +591,27 @@ func TestARedeployedPodHandsOverToItsNewRelease(t *testing.T) {
 			if state := containerState(t, pool, second); state != ContainerPending {
 				t.Fatalf("the new release's container is %s while it waits for a host; want it kept", state)
 			}
-			readyOnHost(t, pool, e, ContainerID(second))
+			if !tc.disk {
+				readyOnHost(t, pool, e, ContainerID(second))
+			} else {
+				host := newHost(t, pool)
+				dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where id = $1", second, host)
+				plan()
+				if state := containerState(t, pool, first); state != ContainerReady {
+					t.Fatalf("the replaced release's container is %s while the new one fetches its image; want it serving", state)
+				}
+				if err := e.AwaitDisk(t.Context(), compute.HostID(host), ContainerID(second)); err != nil {
+					t.Fatal(err)
+				}
+				plan()
+				if state := containerState(t, pool, first); state != ContainerDraining {
+					t.Fatalf("the replaced release's container is %s once the new one waits for the disk; want draining", state)
+				}
+				dbtest.Exec(t, pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", first)
+				if err := e.queries.MarkContainerReady(t.Context(), second); err != nil {
+					t.Fatal(err)
+				}
+			}
 			plan()
 			if state := containerState(t, pool, first); state == ContainerReady {
 				t.Fatal("the replaced release's container still runs beside the ready new one")

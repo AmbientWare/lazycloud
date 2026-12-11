@@ -151,6 +151,17 @@ func TestDiskLeaseOverTheHostConnection(t *testing.T) {
 	if err != nil || lease.GetSizeBytes() != 1<<30 || len(lease.GetLeaseToken()) != 32 {
 		t.Fatalf("acquire: %v err=%v", lease, err)
 	}
+	second := dbtest.One[uuid.UUID](t, h.pool, `
+insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
+select workspace_id, release_id, workload_id, 'starting', host_id, slots, cpu_millis, memory_bytes, now() from containers where id = $1
+returning id`, container)
+	if _, err := h.client.AcquireDisk(ctx, &hostproto.AcquireDiskRequest{ContainerId: second.String(), Name: "root"}); status.Code(err) != codes.Aborted {
+		t.Fatalf("acquire a held disk: %v; want aborted so the host retries", err)
+	}
+	if !dbtest.One[bool](t, h.pool, "select disk_wait_at is not null from containers where id = $1", second) {
+		t.Fatal("a container refused a held disk is not recorded as waiting for it")
+	}
+	dbtest.Exec(t, h.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", second)
 	if _, err := h.client.AcquireDisk(ctx, &hostproto.AcquireDiskRequest{ContainerId: container.String(), Name: "other"}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("undeclared disk: %v", err)
 	}

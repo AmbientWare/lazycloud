@@ -327,6 +327,17 @@ func (q *Queries) EndContainerLeases(ctx context.Context, arg EndContainerLeases
 	return err
 }
 
+const endWakeOfContainer = `-- name: EndWakeOfContainer :exec
+update pod_states s set woken_at = null
+from containers c
+where c.id = $1 and c.purpose = 'serve' and s.workload_id = c.workload_id and s.woken_at is not null
+`
+
+func (q *Queries) EndWakeOfContainer(ctx context.Context, containerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, endWakeOfContainer, containerID)
+	return err
+}
+
 const exposePort = `-- name: ExposePort :one
 update containers
 set exposed_ports = case when $1::int = any(exposed_ports) then exposed_ports else array_append(exposed_ports, $1::int) end
@@ -730,29 +741,42 @@ func (q *Queries) PodRelease(ctx context.Context, id uuid.UUID) (PodReleaseRow, 
 }
 
 const podReleases = `-- name: PodReleases :many
-with candidates as (
+with stalled as (
+    select w.id as workload_id,
+           (select c.release_id from containers c
+            where c.workload_id = w.id and c.purpose = 'serve' and c.ready_at is not null
+            order by c.ready_at desc limit 1) as last_ready
+    from workloads w
+    join apps a on a.id = w.app_id
+    join releases r on r.id = w.active_release_id
+    where w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active'
+      and r.start_failures >= $1::int and database_of(w.id) is null
+),
+candidates as (
     select c.release_id
     from containers c
     join releases r on r.id = c.release_id
     join workloads w on w.id = r.workload_id
-    where c.state <> 'stopped' and c.purpose = 'serve' and w.kind = 'pod' and c.release_id > $2::uuid
+    where c.state <> 'stopped' and c.purpose = 'serve' and w.kind = 'pod' and c.release_id > $3::uuid
     union
     select w.active_release_id
     from pod_states s
     join workloads w on w.id = s.workload_id
-    where not s.parked and (s.replicas > 0 or s.woken_at > now() - interval '15 minutes')
-      and w.active_release_id > $2
+    where not s.parked and (s.replicas > 0 or s.woken_at > now() - make_interval(secs => $2::float8))
+      and w.active_release_id > $3
+    union
+    select last_ready from stalled where last_ready > $3
     union
     select w.active_release_id
     from workloads w
     join apps a on a.id = w.app_id
     join releases r on r.id = w.active_release_id
     where w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active'
-      and w.active_release_id > $2
+      and w.active_release_id > $3
       and coalesce((r.spec ->> 'keep_warm_seconds')::int, 0) = -1
 ),
 batch as (
-    select release_id from candidates order by release_id limit $3
+    select release_id from candidates order by release_id limit $4
 )
 select a.workspace_id,
        w.id as workload_id,
@@ -761,7 +785,7 @@ select a.workspace_id,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
        (r.start_failures >= $1::int)::bool as failed,
        s.replicas,
-       coalesce(s.woken_at > now() - interval '15 minutes', false)::bool as woken,
+       coalesce(s.woken_at > now() - make_interval(secs => $2::float8), false)::bool as woken,
        coalesce(s.parked, false)::bool as parked,
        (coalesce((r.spec ->> 'keep_warm_seconds')::int, 0) = -1)::bool as always_on,
        coalesce(nullif((r.spec ->> 'keep_warm_seconds')::int, -1), 600)::int as keep_warm_seconds,
@@ -777,6 +801,17 @@ select a.workspace_id,
            select 1 from containers ac
            where ac.release_id = w.active_release_id and ac.state = 'ready' and ac.purpose = 'serve'
        )::bool as active_ready,
+       exists (
+           select 1 from containers ac
+           where ac.release_id = w.active_release_id and ac.state = 'starting' and ac.purpose = 'serve'
+             and ac.disk_wait_at is not null
+       )::bool as active_awaits_disk,
+       coalesce(stalled.last_ready = r.id and r.id <> w.active_release_id, false)::bool as fallback,
+       exists (
+           select 1 from containers lc
+           join container_leases l on l.container_id = lc.id
+           where lc.release_id = r.id and lc.state = 'ready' and lc.purpose = 'serve'
+       )::bool as leased,
        c.pending::int as pending,
        c.starting::int as starting,
        c.ready::int as ready,
@@ -788,6 +823,7 @@ join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
 join workspaces ws on ws.id = a.workspace_id
 left join pod_states s on s.workload_id = w.id
+left join stalled on stalled.workload_id = w.id
 join release_shapes shape on shape.id = r.id
 cross join lateral (
     select count(*) filter (where c.state = 'pending') as pending,
@@ -807,38 +843,49 @@ order by r.id
 
 type PodReleasesParams struct {
 	StartFailureLimit int32
+	WakeSeconds       float64
 	AfterID           uuid.UUID
 	BatchSize         int32
 }
 
 type PodReleasesRow struct {
-	WorkspaceID     uuid.UUID
-	WorkloadID      uuid.UUID
-	Active          bool
-	Stopping        bool
-	Failed          bool
-	Replicas        *int32
-	Woken           bool
-	Parked          bool
-	AlwaysOn        bool
-	KeepWarmSeconds int32
-	HasDisks        bool
-	Database        bool
-	WorkloadLive    int32
-	MaxContainers   int32
-	ReleaseShape    ReleaseShape
-	BlockNetwork    bool
-	AllowList       []string
-	ActiveReady     bool
-	Pending         int32
-	Starting        int32
-	Ready           int32
-	Draining        int32
-	Warm            int32
+	WorkspaceID      uuid.UUID
+	WorkloadID       uuid.UUID
+	Active           bool
+	Stopping         bool
+	Failed           bool
+	Replicas         *int32
+	Woken            bool
+	Parked           bool
+	AlwaysOn         bool
+	KeepWarmSeconds  int32
+	HasDisks         bool
+	Database         bool
+	WorkloadLive     int32
+	MaxContainers    int32
+	ReleaseShape     ReleaseShape
+	BlockNetwork     bool
+	AllowList        []string
+	ActiveReady      bool
+	ActiveAwaitsDisk bool
+	Fallback         bool
+	Leased           bool
+	Pending          int32
+	Starting         int32
+	Ready            int32
+	Draining         int32
+	Warm             int32
 }
 
+// stalled holds the pods whose active release stopped starting, each with
+// the release whose container was the last to turn ready.
 func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]PodReleasesRow, error) {
-	rows, err := q.db.Query(ctx, podReleases, arg.StartFailureLimit, arg.AfterID, arg.BatchSize)
+	rows, err := q.db.Query(ctx, podReleases,
+		arg.StartFailureLimit,
+		arg.WakeSeconds,
+		arg.AfterID,
+		arg.BatchSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -875,6 +922,9 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 			&i.BlockNetwork,
 			&i.AllowList,
 			&i.ActiveReady,
+			&i.ActiveAwaitsDisk,
+			&i.Fallback,
+			&i.Leased,
 			&i.Pending,
 			&i.Starting,
 			&i.Ready,

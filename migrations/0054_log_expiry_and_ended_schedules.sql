@@ -29,6 +29,10 @@ alter table http_requests add column expires_at timestamptz not null default now
 alter table http_requests alter column expires_at drop default;
 create index http_requests_expiry on http_requests (expires_at);
 
+-- When storage first refused a starting container a disk another container
+-- holds: the container is placed, has its image and waits only for the disk.
+alter table containers add column disk_wait_at timestamptz;
+
 -- A pod scaled to a count holds its serving containers: they stop when the
 -- count changes, not when their timeout passes.
 create function scale_holds(c containers) returns boolean
