@@ -160,7 +160,8 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		workingDir, user = "/", "0"
 		capAdd = append(capAdd, "SYS_ADMIN")
 		securityOpt = append(securityOpt, "apparmor=unconfined")
-	} else {
+	}
+	if mountsWorkspace(spec) {
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: c.workspaceDir(), Target: containerWorkspace})
 	}
 	privileged := false

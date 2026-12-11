@@ -407,7 +407,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	imageReady := time.Now()
 	c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_IMAGE, began, imageReady, !pulled)
 
-	if !pod.GetDevbox() {
+	if mountsWorkspace(spec) {
 		if err := telemetry.Step(ctx, "agent.source", func(ctx context.Context) error { return c.prepareWorkspace(ctx, spec.GetSource()) }); err != nil {
 			return err
 		}
@@ -533,6 +533,15 @@ func (a *Agent) pythonRuntime(version string) (string, error) {
 		return "", fmt.Errorf("python runtime %s is not installed at %s", version, runtime)
 	}
 	return runtime, nil
+}
+
+// mountsWorkspace reports whether the host holds the container's workspace. A
+// pod started without a source keeps the directory in its own filesystem, so
+// a container started from a filesystem image of it finds what it wrote there.
+// A database's root is read-only.
+func mountsWorkspace(spec *hostproto.StartContainer) bool {
+	pod := spec.GetPod()
+	return !pod.GetDevbox() && (spec.GetSource() != nil || pod == nil || pod.GetDatabase())
 }
 
 func (c *container) prepareWorkspace(ctx context.Context, source *hostproto.Source) error {
