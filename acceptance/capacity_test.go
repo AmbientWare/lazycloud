@@ -175,28 +175,44 @@ func (p *platform) burst(url string, slots, maxPending, rejected int) {
 	for range maxPending + rejected {
 		requests.Go(func() { answers <- p.get(ctx, url) })
 	}
-	expect := func(want int, which string) {
-		t.Helper()
+	p.expectAnswers(answers, rejected, http.StatusTooManyRequests, "past max_pending while every slot is held")
+	p.release(held)
+	p.expectAnswers(answers, maxPending, http.StatusOK, "that waited for a slot")
+}
+
+func (p *platform) expectAnswers(answers <-chan answered, n, want int, which string) {
+	t := p.t
+	t.Helper()
+	for range n {
 		select {
 		case a := <-answers:
 			if a.err != nil || a.status != want {
-				t.Fatalf("a request %s answered %d, %v; want %d", which, a.status, a.err, want)
+				t.Fatalf("a request %s answered %d %q, %v; want %d", which, a.status, a.body, a.err, want)
 			}
 		case <-time.After(testkit.WaitLimit):
 			t.Fatalf("no answer to a request %s", which)
 		}
 	}
-	for range rejected {
-		expect(http.StatusTooManyRequests, "past max_pending while every slot is held")
-	}
+}
+
+func (p *platform) release(held []*heldRequest) {
+	p.t.Helper()
 	for _, h := range held {
 		if err := h.release(); err != nil {
-			t.Fatal(err)
+			p.t.Fatal(err)
 		}
 	}
-	for range maxPending {
-		expect(http.StatusOK, "that waited for a slot")
+}
+
+func (p *platform) endpointLoad(ctx context.Context, workload string) (inFlight, waiting int) {
+	p.t.Helper()
+	if err := p.pool.QueryRow(ctx, `
+select coalesce(sum(l.in_flight), 0), coalesce(sum(l.waiting), 0)
+from endpoint_loads l join releases r on r.id = l.release_id join workloads w on w.id = r.workload_id
+where w.name = $1 and l.expires_at > now()`, workload).Scan(&inFlight, &waiting); err != nil {
+		p.t.Fatal(err)
 	}
+	return inFlight, waiting
 }
 
 const edgesInTurn = 2
@@ -223,14 +239,8 @@ func (p *platform) queueAcrossEdges(name, url string, slots, maxPending int, bot
 			t.Fatalf("a request past capacity answered %d %q, %v while every slot was held; want it to wait", a.status, a.body, a.err)
 		default:
 		}
-		var demand int
-		if err := p.pool.QueryRow(ctx, `
-select coalesce(sum(l.in_flight + l.waiting), 0)
-from endpoint_loads l join releases r on r.id = l.release_id join workloads w on w.id = r.workload_id
-where w.name = $1 and l.expires_at > now()`, name).Scan(&demand); err != nil {
-			t.Fatal(err)
-		}
-		return demand == slots+maxPending
+		inFlight, waiting := p.endpointLoad(ctx, name)
+		return inFlight+waiting == slots+maxPending
 	})
 	testkit.Eventually(t, "both edges turn a request past max_pending away", func() bool {
 		for range edgesInTurn {
@@ -246,21 +256,8 @@ where w.name = $1 and l.expires_at > now()`, name).Scan(&demand); err != nil {
 		}
 		return true
 	})
-	for _, h := range held {
-		if err := h.release(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for range maxPending {
-		select {
-		case a := <-answers:
-			if a.err != nil || a.status != http.StatusOK {
-				t.Fatalf("a request that waited for a slot answered %d %q, %v; want 200", a.status, a.body, a.err)
-			}
-		case <-time.After(testkit.WaitLimit):
-			t.Fatal("no answer to a request that waited for a slot")
-		}
-	}
+	p.release(held)
+	p.expectAnswers(answers, maxPending, http.StatusOK, "that waited for a slot")
 }
 
 func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {

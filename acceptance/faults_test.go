@@ -163,13 +163,7 @@ func TestRequestsThatEndBadlyReleaseTheirCapacity(t *testing.T) {
 	}
 
 	waiting := func() int {
-		var n int
-		if err := p.pool.QueryRow(t.Context(), `
-select coalesce(sum(l.waiting), 0)
-from endpoint_loads l join releases r on r.id = l.release_id join workloads w on w.id = r.workload_id
-where w.name = 'faults' and l.expires_at > now()`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
+		_, n := p.endpointLoad(t.Context(), "faults")
 		return n
 	}
 	holding, release := context.WithCancel(t.Context())
