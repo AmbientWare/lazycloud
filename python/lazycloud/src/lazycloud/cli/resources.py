@@ -19,6 +19,7 @@ from lazycloud._terminal.streams import console
 from lazycloud._terminal.theme import state_style, styled
 from lazycloud.abstractions.pod import PodOperationError, attach_container
 from lazycloud.cli.components.ids import parse_id
+from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import (
     emit,
     json_output_enabled,
@@ -67,7 +68,7 @@ def _compute(workspace: str | None = None) -> ComputeApi:
 @compute_app.command("status", help="Show workspace compute capacity.")
 def compute_status(
     ctx: typer.Context,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     response = ComputeApi(client).summary(selected)
@@ -94,7 +95,7 @@ def compute_status(
 @compute_app.command("instances", help="List the connected cloud account's instances.")
 def compute_instances(
     ctx: typer.Context,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     instances = _compute(workspace).instances()
     if json_output_enabled(ctx):
@@ -123,7 +124,7 @@ def compute_instances(
 @compute_app.command("workloads", help="List workloads and the machine each is pinned to.")
 def compute_workloads(
     ctx: typer.Context,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     workloads = ComputeApi(client).workloads(selected)
@@ -356,7 +357,7 @@ def cloud_disconnect(
 @cloud_app.command("forget")
 def cloud_forget(
     ctx: typer.Context,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+    yes: YesOption = False,
 ) -> None:
     """Remove a connection whose disconnect cannot finish, and list what stays in AWS."""
     confirm_destructive(
@@ -494,7 +495,7 @@ def _print_cloud_poll(
 def container_list(
     ctx: typer.Context,
     limit: Annotated[int, typer.Option("--limit", min=1, max=1000)] = 100,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected_workspace = api_session(workspace=workspace)
     found = (
@@ -525,7 +526,7 @@ def container_list(
 def container_attach(
     ctx: typer.Context,
     container_id: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client = workloads_client(resolve_control_client_config(workspace=workspace))
     json_output = json_output_enabled(ctx)
@@ -571,7 +572,7 @@ def container_checkpoint(
     ctx: typer.Context,
     container_id: str,
     checkpoint_id: Annotated[str | None, typer.Option("--checkpoint-id")] = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client = workloads_client(resolve_control_client_config(workspace=workspace))
     snapshot_id = parse_id(checkpoint_id, "--checkpoint-id") if checkpoint_id else None
@@ -587,7 +588,7 @@ def container_checkpoint(
 def container_stop(
     ctx: typer.Context,
     container_ids: Annotated[list[str], typer.Argument()],
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected_workspace = api_session(workspace=workspace)
     results: list[dict[str, object]] = []
@@ -607,7 +608,7 @@ def container_stop(
 @machine_app.command("list", help="List joined machines.")
 def machine_list(
     ctx: typer.Context,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     machines = ComputeApi(client).machines(selected)
@@ -764,7 +765,7 @@ def machine_join(
 def machine_remove(
     ctx: typer.Context,
     machine_id: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     _compute(workspace).remove_machine(machine_id)
     emit(

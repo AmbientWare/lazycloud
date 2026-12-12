@@ -11,6 +11,7 @@ import typer
 from lazycloud._terminal.cards import empty_state
 from lazycloud._terminal.streams import console
 from lazycloud.cli.components.ids import parse_id
+from lazycloud.cli.components.options import DeploymentAppOption, WorkspaceOption
 from lazycloud.cli.components.output import (
     json_output_enabled,
     print_json_line,
@@ -31,6 +32,7 @@ def logs(
         str | None,
         typer.Option("--deployment", help="Deployment name or ID."),
     ] = None,
+    app: DeploymentAppOption = None,
     task_id: Annotated[str | None, typer.Option("--task-id")] = None,
     container_id: Annotated[str | None, typer.Option("--container-id")] = None,
     lines: Annotated[
@@ -49,7 +51,7 @@ def logs(
         int,
         typer.Option("--max-events", min=0, help="Stop after N streamed log events."),
     ] = 0,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     if sum(item is not None for item in (deployment, task_id, container_id)) != 1:
         msg = "supply exactly one of --deployment, --task-id, or --container-id"
@@ -69,7 +71,7 @@ def logs(
     # Only a function runs tasks. What any other workload prints is its
     # containers' output.
     if deployment is not None:
-        found = resolve_deployment(client, selected_workspace, deployment).deployment
+        found = resolve_deployment(client, selected_workspace, deployment, app=app).deployment
         target = (selected_workspace, found.app, found.kind, found.name)
         if found.kind is WorkloadKind.function:
             show(partial(client.stream_workload_logs, *target))

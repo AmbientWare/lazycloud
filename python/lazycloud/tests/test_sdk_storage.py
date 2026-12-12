@@ -85,3 +85,47 @@ def test_an_upload_the_object_store_keeps_dropping_fails_as_a_storage_transfer(
 
     assert raised.value.code == 1
     assert json.loads(capsys.readouterr().err)["error"]["type"] == "storage_transfer_failed"
+
+
+def test_a_file_that_shrinks_while_uploading_fails_naming_the_local_file(
+    fake_api: FakeApi, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "big.bin"
+    with source.open("wb") as file:
+        file.truncate(MULTIPART_THRESHOLD_BYTES + 1)
+
+    @fake_api.route("POST", f"{TEAM}/volumes/files/uploads")
+    def create(request: ApiRequest) -> Reply:
+        body = request.json()
+        size = int(body["size_bytes"])
+        with source.open("wb") as file:
+            file.truncate(1)
+        part: dict[str, object] = {
+            "number": 1,
+            "offset": 0,
+            "size_bytes": size,
+            "url": f"{fake_api.url}/part/1",
+        }
+        return json_reply(
+            {
+                "upload_id": "upload-1",
+                "path": body["path"],
+                "part_size_bytes": size,
+                "parts": [part],
+                "expires_at": NOW,
+            }
+        )
+
+    @fake_api.route("PUT", "/part/1")
+    def put(request: ApiRequest) -> Reply:
+        raise StreamAborted
+
+    fake_api.route("POST", f"{TEAM}/volumes/files/uploads/abort")(lambda request: (204, {}, b""))
+
+    with pytest.raises(SystemExit) as raised:
+        start(["--json", "cp", str(source), "lazycloud://files/big.bin"])
+
+    assert raised.value.code == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["type"] == "local_file_changed"
+    assert str(source) in error["message"]

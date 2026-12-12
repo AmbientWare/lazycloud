@@ -6,6 +6,7 @@ from typing import Annotated
 import typer
 
 from lazycloud._terminal.cards import result_card
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import emit
 from lazycloud.client_codegen import (
     CLIENT_PACKAGE_ROOT,
@@ -17,7 +18,7 @@ from lazycloud.client_codegen import (
 def app_export(
     ctx: typer.Context,
     app: Annotated[str, typer.Argument(help="App slug to export.")],
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
     output: Annotated[Path, typer.Option("--output", "-o")] = CLIENT_PACKAGE_ROOT,
     openapi: Annotated[
         list[str] | None,

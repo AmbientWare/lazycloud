@@ -17,6 +17,7 @@ from lazycloud.abstractions.pod import Pod
 from lazycloud.abstractions.shell import Shell, ShellSession
 from lazycloud.cli.apps import app_name
 from lazycloud.cli.components.context import current_workspace
+from lazycloud.cli.components.options import DeploymentAppOption, WorkspaceOption
 from lazycloud.cli.components.output import (
     emit,
     json_output_enabled,
@@ -54,11 +55,6 @@ from lazycloud.terminal_shell import InteractiveShell
 
 deployment_app = typer.Typer(help="Manage deployments.")
 
-DeploymentAppOption = Annotated[
-    str | None,
-    typer.Option("--app", help="App the deployment belongs to; needed when several apps share it."),
-]
-
 
 @runtime_checkable
 class RunWorkflow(Protocol):
@@ -84,7 +80,7 @@ def deploy(
     diff: Annotated[
         bool, typer.Option("--diff", "-d", help="Preview deployment actions without deploying.")
     ] = False,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
     source_root: Annotated[str | None, typer.Option("--source-root")] = None,
 ) -> None:
     with control_workspace_scope(workspace or ""):
@@ -231,7 +227,7 @@ def deployment_list(
     ctx: typer.Context,
     app: Annotated[str | None, typer.Option("--app")] = None,
     limit: Annotated[int, typer.Option("--limit", min=1)] = 100,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected_workspace = api_session(workspace=workspace)
     selected_app = app_name(client, selected_workspace, app) if app else None
@@ -253,7 +249,7 @@ def deployment_stop(
     ctx: typer.Context,
     deployment_ids_or_names: Annotated[list[str], typer.Argument()],
     app: DeploymentAppOption = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     deployments = DeploymentClient(workspace=workspace)
     responses: list[JsonValue] = [
@@ -275,7 +271,7 @@ def deployment_start(
     ctx: typer.Context,
     deployment_id_or_name: str,
     app: DeploymentAppOption = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     response = DeploymentClient(workspace=workspace).start(deployment_id_or_name, app=app)
     emit(
@@ -291,7 +287,7 @@ def deployment_scale(
     deployment_id_or_name: str,
     containers: Annotated[int, typer.Option("--containers", min=0)],
     app: DeploymentAppOption = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     response = DeploymentClient(workspace=workspace).scale(
         deployment_id_or_name, containers, app=app
@@ -308,7 +304,7 @@ def deployment_delete(
     ctx: typer.Context,
     deployment_id_or_name: str,
     app: DeploymentAppOption = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     DeploymentClient(workspace=workspace).delete(deployment_id_or_name, app=app)
     emit(
@@ -321,7 +317,7 @@ def deployment_delete(
 def run(
     ctx: typer.Context,
     command: Annotated[list[str] | None, typer.Argument()] = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
     output: Annotated[
         Path | None,
         typer.Option(
@@ -369,7 +365,7 @@ def shell(
     handler: Annotated[str | None, typer.Argument()] = None,
     container_id: Annotated[str | None, typer.Option("--container-id")] = None,
     sync_dir: Annotated[str | None, typer.Option("--sync-dir", "--sync")] = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     _require_interactive_output(ctx)
     if handler is None:

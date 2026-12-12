@@ -9,6 +9,7 @@ from pydantic import JsonValue
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud.cli.app_export import app_export
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import emit, table
 from lazycloud.cli.control import api_session
 from lazycloud.clients.api import ApiClient, pages
@@ -26,7 +27,7 @@ def app_list(
     active: Annotated[bool, typer.Option("--active")] = False,
     inactive: Annotated[bool, typer.Option("--inactive")] = False,
     all_apps: Annotated[bool, typer.Option("--all")] = False,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     if sum((active, inactive, all_apps)) > 1:
         raise typer.BadParameter("choose only one of --active, --inactive, or --all")
@@ -53,7 +54,7 @@ def app_list(
 def app_show(
     ctx: typer.Context,
     app: Annotated[str, _APP_ARGUMENT],
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected_workspace = api_session(workspace=workspace)
     response = client.get_app(selected_workspace, app)
@@ -64,7 +65,7 @@ def app_show(
 def app_pause(
     ctx: typer.Context,
     app: Annotated[str, _APP_ARGUMENT],
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected_workspace = api_session(workspace=workspace)
     response = client.update_app(selected_workspace, app, paused=True)
@@ -79,7 +80,7 @@ def app_pause(
 def app_resume(
     ctx: typer.Context,
     app: Annotated[str, _APP_ARGUMENT],
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected_workspace = api_session(workspace=workspace)
     response = client.update_app(selected_workspace, app, paused=False)
@@ -94,7 +95,7 @@ def app_resume(
 def app_delete(
     ctx: typer.Context,
     app: Annotated[str, _APP_ARGUMENT],
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected_workspace = api_session(workspace=workspace)
     response = client.delete_app(selected_workspace, app)

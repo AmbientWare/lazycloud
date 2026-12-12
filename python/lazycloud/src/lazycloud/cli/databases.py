@@ -22,6 +22,7 @@ from lazycloud.abstractions.database import (
 )
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.ids import parse_id
+from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import (
     emit,
     json_output_enabled,
@@ -43,7 +44,6 @@ database_app.add_typer(backup_app, name="backup")
 credential_app = typer.Typer(help="Manage the users a database's clients sign in as.")
 database_app.add_typer(credential_app, name="credential")
 
-WorkspaceOption = Annotated[str | None, typer.Option("--workspace")]
 SizeOption = Annotated[
     str, typer.Option("--size", help="A size from `lazycloud database options`.")
 ]
@@ -350,7 +350,7 @@ def database_update(
 def database_delete(
     ctx: typer.Context,
     name: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+    yes: YesOption = False,
     final_backup: Annotated[
         bool,
         typer.Option(
@@ -485,7 +485,7 @@ def credential_delete(
     ctx: typer.Context,
     name: str,
     credential: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+    yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
     confirm_destructive(
@@ -548,7 +548,7 @@ def backup_create(ctx: typer.Context, name: str, workspace: WorkspaceOption = No
 def backup_delete(
     ctx: typer.Context,
     backup_id: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+    yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
     backup = parse_id(backup_id, "BACKUP_ID")

@@ -170,7 +170,9 @@ def attach_container(
 def _container_lines(client: WorkloadsClient, container: ApiContainer) -> Iterator[str]:
     if container.kind in {WorkloadKind.pod, WorkloadKind.sandbox}:
         entries: Iterator[Any] = follow_log_stream(
-            lambda after: client.stream_output(container.id, after=after, follow=True)
+            lambda after: client.api.stream_container_output(
+                client.workspace, container.id, after=after, follow=True
+            )
         )
     else:
         entries = follow_log_stream(
