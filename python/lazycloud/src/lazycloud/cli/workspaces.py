@@ -6,6 +6,7 @@ import typer
 
 from lazycloud._terminal.cards import notice_card
 from lazycloud.cli.components.errors import ClientError
+from lazycloud.cli.components.options import YesOption
 from lazycloud.cli.components.output import emit, table
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError
@@ -205,7 +206,7 @@ def workspace_rename(ctx: typer.Context, name: str) -> None:
 def workspace_delete(
     ctx: typer.Context,
     name: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+    yes: YesOption = False,
 ) -> None:
     profile = get_profile()
     current = profile.workspace

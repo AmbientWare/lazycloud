@@ -111,7 +111,7 @@ func (c *Compute) PublishAgentRelease(ctx context.Context, release AgentRelease)
 		if _, err := q.SetTargetRelease(ctx, release.Version); err != nil {
 			return fmt.Errorf("set target release: %w", err)
 		}
-		return c.enterAndNotify(ctx, tx, nil)
+		return c.enterServiceAndNotify(ctx, tx, everyJoiningHost())
 	})
 	if err != nil {
 		return fmt.Errorf("publish agent release: %w", err)
@@ -119,17 +119,12 @@ func (c *Compute) PublishAgentRelease(ctx context.Context, release AgentRelease)
 	return nil
 }
 
-func (c *Compute) enterAndNotify(ctx context.Context, tx pgx.Tx, host *uuid.UUID) error {
-	entered, err := c.enterService(ctx, c.queries.WithTx(tx), host)
+func (c *Compute) enterServiceAndNotify(ctx context.Context, tx pgx.Tx, hosts joiningHosts) error {
+	entered, err := c.enterService(ctx, c.queries.WithTx(tx), hosts)
 	if err != nil {
 		return err
 	}
-	for _, id := range entered {
-		if err := notifyMachines(ctx, tx, id); err != nil {
-			return err
-		}
-	}
-	return nil
+	return notifyMachines(ctx, tx, entered...)
 }
 
 // TargetRelease returns the release agents move to, or ErrNotFound.
@@ -175,7 +170,7 @@ type AgentUpdate struct {
 func (c *Compute) OfferUpdate(ctx context.Context, host HostID) (*AgentUpdate, error) {
 	var update *AgentUpdate
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
-		if err := c.enterAndNotify(ctx, tx, new(uuid.UUID(host))); err != nil {
+		if err := c.enterServiceAndNotify(ctx, tx, joiningHost(uuid.UUID(host))); err != nil {
 			return err
 		}
 		row, err := c.queries.WithTx(tx).OfferAgentUpdate(ctx, OfferAgentUpdateParams{

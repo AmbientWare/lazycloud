@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/rand"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -78,13 +76,6 @@ func (f *fixture) task() uuid.UUID {
 	id := dbtest.One[uuid.UUID](f.t, f.pool, `insert into tasks (workspace_id, workload_id, release_id, status, max_attempts)
 		select $1, workload_id, id, 'running', 1 from releases where id = $2 returning id`, uuid.UUID(f.ws), f.release)
 	return id
-}
-
-func meter(t testing.TB, pool *pgxpool.Pool) {
-	t.Helper()
-	if _, err := billing.NewBilling(pool, billing.Config{SessionPool: pool}, slog.New(slog.DiscardHandler)).Meter(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func send(t *testing.T, url string, body []byte) (int, string) {

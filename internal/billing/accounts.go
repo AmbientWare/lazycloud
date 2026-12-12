@@ -50,14 +50,6 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 	if err != nil {
 		return apitypes.BillingAccount{}, err
 	}
-	lots, err := q.SpendableLots(ctx, user)
-	if err != nil {
-		return apitypes.BillingAccount{}, fmt.Errorf("read credit: %w", err)
-	}
-	credits := make([]apitypes.CreditLot, len(lots))
-	for n, l := range lots {
-		credits[n] = apitypes.CreditLot{Kind: apitypes.CreditKind(l.Kind), RemainingNanos: l.RemainingNanos, ExpiresAt: l.ExpiresAt}
-	}
 	balance := row.BalanceNanos
 	if !complimentary {
 		balance -= row.AccruedNanos
@@ -83,7 +75,6 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 		Entitlements:        entitlementsOut(entitlements),
 		Usage:               usage,
 		BalanceNanos:        balance,
-		Credits:             credits,
 		UsageBudget:         budget,
 		Preferences: apitypes.BillingPreferences{
 			MonthlyUsageLimitNanos: row.MonthlyUsageLimitNanos, ReloadEnabled: row.ReloadEnabled,

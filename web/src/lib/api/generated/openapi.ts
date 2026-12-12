@@ -6769,26 +6769,12 @@ export interface components {
              * @description Prepaid credit left; negative is usage the next credit covers first.
              */
             balance_nanos: number;
-            /** @description The credit that can still pay for usage, in the order it is spent. */
-            credits: components["schemas"]["CreditLot"][];
             usage_budget: components["schemas"]["UsageBudget"];
             preferences: components["schemas"]["BillingPreferences"];
             automatic_reload: components["schemas"]["AutomaticReload"];
             /** @description A plan change is waiting on Stripe's answer. */
             plan_change_pending: boolean;
         };
-        CreditLot: {
-            kind: components["schemas"]["CreditKind"];
-            /** Format: int64 */
-            remaining_nanos: number;
-            /**
-             * Format: date-time
-             * @description When what is left stops paying for usage. Purchased credit never expires.
-             */
-            expires_at?: string;
-        };
-        /** @enum {string} */
-        CreditKind: "trial" | "subscription" | "purchased";
         PlanChangeRequest: {
             plan: components["schemas"]["PlanId"];
             terms_version: components["schemas"]["TermsVersion"];
@@ -6861,10 +6847,10 @@ export interface components {
          */
         UsageCostGroup: "app" | "workload" | "task";
         /**
-         * @description Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats.
+         * @description Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats. Split by task, network marks a workload's egress, which no run owns.
          * @enum {string}
          */
-        UsageCostCategory: "database" | "image-build" | "disk" | "volume" | "seats" | "unattributed";
+        UsageCostCategory: "database" | "image-build" | "disk" | "volume" | "seats" | "unattributed" | "network";
         /**
          * @default day
          * @enum {string}

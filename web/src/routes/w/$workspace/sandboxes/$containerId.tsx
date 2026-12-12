@@ -188,7 +188,10 @@ function SandboxActions({ record }: { record: Schemas["Container"] }) {
           type="button"
           variant="destructive"
           size="sm"
-          onClick={() => setStopping(true)}
+          onClick={() => {
+            stop.reset();
+            setStopping(true);
+          }}
         >
           Stop
         </Button>

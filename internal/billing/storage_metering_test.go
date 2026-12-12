@@ -340,8 +340,11 @@ func TestAPodsAndASandboxsEgressIsPricedAndShownOnTheirCostRows(t *testing.T) {
 				t.Fatalf("a cost row by %s is %+v; want egress alone", group, r)
 			}
 			id, egress := r.AppId, row{gib: r.Components[0].Quantity, nanos: r.CostNanos}
-			if group == apitypes.UsageCostGroupWorkload {
+			if group != apitypes.UsageCostGroupApp {
 				id, egress.kind = r.WorkloadId, *r.WorkloadKind
+			}
+			if network := r.Category != nil && *r.Category == apitypes.UsageCostCategoryNetwork; network != (group == apitypes.UsageCostGroupTask) {
+				t.Fatalf("a cost row by %s is %+v; want egress marked network only when split by task, where no run owns it", group, r)
 			}
 			got[*id] = egress
 		}
@@ -352,6 +355,9 @@ func TestAPodsAndASandboxsEgressIsPricedAndShownOnTheirCostRows(t *testing.T) {
 	}
 	if got := shown(apitypes.UsageCostGroupWorkload); !maps.Equal(got, byWorkload) {
 		t.Fatalf("costs by workload show %+v; want each workload's egress %+v", got, byWorkload)
+	}
+	if got := shown(apitypes.UsageCostGroupTask); !maps.Equal(got, byWorkload) {
+		t.Fatalf("costs by task show %+v; want each workload's egress %+v", got, byWorkload)
 	}
 }
 
@@ -695,6 +701,8 @@ func TestSeatsBillTheTimeTheyAreHeld(t *testing.T) {
 	f.setAccount(owner, "terms_version = $2", string(TermsBusiness))
 	pass("a seat taken again starts at the pass that sees it", 0, 0)
 	pass("one seat again", 2*MeteringPeriod, 1)
+	dbtest.Exec(t, f.pool, "update usage_cursors set held = null where source_kind = $1 and source_id = $2", kindSeats, owner)
+	pass("a cursor written before seats were held bills on from where it stopped", 2*MeteringPeriod, 1)
 	dbtest.Exec(t, f.pool, "delete from workspace_members where user_id = $1", members[1])
 	pass("one seat until it is seen dropped", MeteringPeriod, 1)
 	pass("no seats", 2*time.Hour, 0)

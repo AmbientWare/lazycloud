@@ -3,7 +3,7 @@ import { beforeEach, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { openStreamResponse, stubFetch } from "@/test/fetch";
-import { statusCounts } from "@/test/fixtures";
+import { container, statusCounts } from "@/test/fixtures";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { renderWorkspaceRoutes } from "@/test/workspace-routes";
 
@@ -33,23 +33,14 @@ function task(overrides: Partial<Schemas["Task"]> = {}): Schemas["Task"] {
   };
 }
 
-function container(overrides: Partial<Schemas["Container"]> = {}): Schemas["Container"] {
-  return {
-    id: containerId,
-    app: "audit_k_demo",
-    function: "hello",
-    release_id: "44444444-4444-4444-8444-444444444444",
-    state: "stopped",
-    slots: 1,
-    running_tasks: 0,
-    cpu_millis: 1000,
-    memory_mib: 256,
-    created_at: "2026-12-11T06:10:00Z",
-    ...overrides,
-  };
-}
+const stoppedContainer = container({
+  id: containerId,
+  app: "audit_k_demo",
+  function: "hello",
+  state: "stopped",
+});
 
-function serve(shown: Schemas["Task"], ran: Schemas["Container"] = container()) {
+function serve(shown: Schemas["Task"], ran = stoppedContainer) {
   const reads: URL[] = [];
   const posts: string[] = [];
   fetchMock.mockImplementation(async (input) => {
@@ -100,7 +91,7 @@ it.each([
 ])("a task's container tab $name", async ({ exitCode, shows }) => {
   serve(
     task({ status: "succeeded", finished_at: "2026-12-11T06:10:04Z", container_id: containerId }),
-    container({ exit_code: exitCode }),
+    { ...stoppedContainer, exit_code: exitCode },
   );
   await renderWorkspaceRoutes(`/w/dev/tasks/${taskId}`, { "/tasks/$taskId": TaskRoute });
 
@@ -124,4 +115,23 @@ it("the tasks header counts what the app, workload and status filters select", a
     expect(metrics?.searchParams.get("app")).toBe("audit_k_demo");
     expect(metrics?.searchParams.get("function")).toBe("hello");
   });
+});
+
+it("the tasks header shows no workload totals under a version filter", async () => {
+  serve(task());
+  const router = await renderWorkspaceRoutes("/w/dev/tasks?app=audit_k_demo&workload=hello", {
+    "/tasks": TasksRoute,
+  });
+  expect(await screen.findByText("12 tasks")).toBeVisible();
+
+  await act(() =>
+    router.navigate({
+      to: "/w/$workspace/tasks",
+      params: { workspace: "dev" },
+      search: { app: "audit_k_demo", workload: "hello", version: 3 },
+    } as never),
+  );
+
+  expect(await screen.findByText("Version 3")).toBeVisible();
+  expect(screen.queryByText("12 tasks")).not.toBeInTheDocument();
 });

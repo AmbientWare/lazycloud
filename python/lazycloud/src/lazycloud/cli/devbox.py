@@ -14,6 +14,7 @@ from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import cpus
 from lazycloud.agent_harness import AGENT_INSTALLATIONS, AgentHarness
 from lazycloud.cli.components.errors import ClientError
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import (
     emit,
     json_output_enabled,
@@ -25,7 +26,6 @@ from lazycloud.cli.control import workloads
 from lazycloud.cli.disks import disk_failure
 from lazycloud.cli.ssh import (
     AppOption,
-    WorkspaceOption,
     cancel_devbox_start,
     ssh_connection,
     unreachable_pod,

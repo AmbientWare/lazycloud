@@ -25,12 +25,8 @@ def image_record(
     }
 
 
-def machine_record(
-    machine_id: str, name: str, *, architecture: str | None = None
-) -> dict[str, object]:
-    joined: dict[str, object] = {} if architecture is None else {"architecture": architecture}
+def machine_record(machine_id: str, name: str, **extra: object) -> dict[str, object]:
     return {
-        **joined,
         "id": machine_id,
         "name": name,
         "workspaces": ["dev", "team"],
@@ -52,6 +48,7 @@ def machine_record(
         "agent_version": "1.0.0",
         "created_at": NOW,
         "updated_at": NOW,
+        **extra,
     }
 
 

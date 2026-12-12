@@ -44,7 +44,7 @@ func (i *Images) List(ctx context.Context, workspace identity.WorkspaceID, curso
 	rows, more := database.Page(rows, size)
 	out := make([]Image, len(rows))
 	for n, row := range rows {
-		out[n] = viewOf(WorkspaceImageRow(row))
+		out[n] = viewOf(row)
 	}
 	next := ""
 	if more {
@@ -93,16 +93,7 @@ func (i *Images) Delete(ctx context.Context, workspace identity.WorkspaceID, id 
 		if err != nil {
 			return fmt.Errorf("drop image: %w", err)
 		}
-		if Kind(held.Kind) == KindFilesystem {
-			source := dockerfileBase(held.Dockerfile)
-			published = append(published, &source)
-		}
-		var stored []string
-		for _, reference := range published {
-			if reference != nil && i.config.storedFor(workspace, *reference) {
-				stored = append(stored, *reference)
-			}
-		}
+		stored := i.config.storedCopies(workspace, Kind(held.Kind), held.Dockerfile, published...)
 		if err := q.QueueReferenceDeletions(ctx, stored); err != nil {
 			return fmt.Errorf("queue stored references: %w", err)
 		}
@@ -130,6 +121,22 @@ func heldBy(id string, h ImageHolderRow) error {
 		id, h.Kind, h.Workload, h.App)
 }
 
+// storedCopies is what the registry stores for workspace alone among an
+// image's references and, for a filesystem, the source it was published from.
+func (c Config) storedCopies(workspace identity.WorkspaceID, kind Kind, dockerfile string, references ...*string) []string {
+	if kind == KindFilesystem {
+		source := dockerfileBase(dockerfile)
+		references = append(references, &source)
+	}
+	var stored []string
+	for _, reference := range references {
+		if reference != nil && c.storedFor(workspace, *reference) {
+			stored = append(stored, *reference)
+		}
+	}
+	return stored
+}
+
 func (c Config) storedFor(workspace identity.WorkspaceID, reference string) bool {
 	repository, ok := c.repositoryOf(reference)
 	return ok && (repository == c.filesystemRepository(workspace) ||
@@ -150,20 +157,19 @@ func (i *Images) collectUnheld(ctx context.Context, logger *slog.Logger) error {
 		return fmt.Errorf("read unheld images: %w", err)
 	}
 	for _, image := range unheld {
-		reference, err := i.takeUnheld(ctx, image.Digest, grace)
+		reference, taken, err := i.takeUnheld(ctx, image.Digest, grace)
 		switch {
 		case err != nil:
 			logger.WarnContext(ctx, "collecting an unheld image failed", "image", image.ID, "error", err)
-		case reference != "":
+		case taken:
 			logger.InfoContext(ctx, "queued an unheld image's shared registry copy for deletion", "image", image.ID, "reference", reference)
 		}
 	}
 	return nil
 }
 
-func (i *Images) takeUnheld(ctx context.Context, digest []byte, grace float64) (string, error) {
-	var reference string
-	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
+func (i *Images) takeUnheld(ctx context.Context, digest []byte, grace float64) (reference string, taken bool, err error) {
+	err = pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
 		if _, err := q.LockImage(ctx, digest); err != nil {
 			return fmt.Errorf("lock image: %w", err)
@@ -182,9 +188,10 @@ func (i *Images) takeUnheld(ctx context.Context, digest []byte, grace float64) (
 		if err := q.QueueReferenceDeletions(ctx, []string{reference}); err != nil {
 			return fmt.Errorf("queue shared reference: %w", err)
 		}
+		taken = true
 		return nil
 	})
-	return reference, err
+	return reference, taken, err
 }
 
 func (i *Images) deleteReferences(ctx context.Context, logger *slog.Logger) error {
@@ -196,21 +203,24 @@ func (i *Images) deleteReferences(ctx context.Context, logger *slog.Logger) erro
 		logger.InfoContext(ctx, "deleting queued image references from the registry", "count", len(references))
 	}
 	for _, reference := range references {
-		err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
-			claimed, err := i.queries.WithTx(tx).ClaimReferenceDeletion(ctx, reference)
-			if err != nil {
-				return fmt.Errorf("claim reference: %w", err)
-			}
-			if claimed == 0 {
-				return nil
-			}
-			return i.deleteStored(ctx, reference)
-		})
-		if err != nil {
+		if err := i.deleteHoldingQueueRow(ctx, reference); err != nil {
 			logger.WarnContext(ctx, "deleting a queued image reference from the registry failed", "reference", reference, "error", err)
 		}
 	}
 	return nil
+}
+
+func (i *Images) deleteHoldingQueueRow(ctx context.Context, reference string) error {
+	return pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
+		claimed, err := i.queries.WithTx(tx).ClaimReferenceDeletion(ctx, reference)
+		if err != nil {
+			return fmt.Errorf("claim reference: %w", err)
+		}
+		if claimed == 0 {
+			return nil
+		}
+		return i.deleteStored(ctx, reference)
+	})
 }
 
 func (i *Images) deleteStored(ctx context.Context, stored string) error {
@@ -223,11 +233,12 @@ func (i *Images) deleteStored(ctx context.Context, stored string) error {
 	case i.login.ecr != nil:
 		return i.login.deleteImage(ctx, path, digest)
 	}
-	options := []name.Option{name.WeakValidation}
-	if i.config.Insecure {
-		options = append(options, name.Insecure)
+	options := append([]name.Option{name.WeakValidation}, i.config.platformNames()...)
+	auth, err := i.login.auth(ctx)
+	if err != nil {
+		return err
 	}
-	access := []remote.Option{remote.WithContext(ctx), remote.WithAuth(i.config.Auth.authenticator()), remote.WithTransport(i.resolver.transport)}
+	access := []remote.Option{remote.WithContext(ctx), remote.WithAuth(auth.authenticator()), remote.WithTransport(i.resolver.transport)}
 	if digest != "" {
 		parsed, err := name.NewDigest(stored, options...)
 		if err != nil {

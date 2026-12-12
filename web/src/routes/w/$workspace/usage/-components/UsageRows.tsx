@@ -143,6 +143,8 @@ function UsageRuns({
             <span className="font-mono truncate text-muted-foreground">
               Run {shortId(row.task_id)}
             </span>
+          ) : row.category === "network" ? (
+            <span className="truncate text-muted-foreground">Network egress</span>
           ) : row.workload_kind === "function" ? (
             <span
               className="truncate text-muted-foreground"

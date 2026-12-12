@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
-import { stubFetch } from "@/test/fetch";
+import { apiError, stubFetch } from "@/test/fetch";
 import { queryClientWrapper } from "@/test/query-client";
 import { stubResizeObserver } from "@/test/resize-observer";
 
@@ -33,7 +33,7 @@ function serve(refusal?: string) {
     const path = new URL(request.url).pathname;
     if (request.method !== "DELETE") return Response.json({ images });
     deletes.push(path);
-    if (refusal) return Response.json({ code: "conflict", message: refusal }, { status: 409 });
+    if (refusal) return apiError(409, "conflict", refusal);
     images = images.filter((listed) => !path.endsWith(listed.id));
     return new Response(null, { status: 204 });
   });

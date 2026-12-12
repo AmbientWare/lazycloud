@@ -16,27 +16,14 @@ where workspace_images.kind = 'mirror' and excluded.kind <> 'mirror';
 -- name: WorkspaceImage :one
 -- The workspace's view of an image: its own rebuild, else the global one,
 -- and whether each has layer rows.
-select i.digest, i.id, i.python_version, i.architecture, w.kind,
-       coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
-       i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
-       exists (select 1 from image_reference_layers r where r.reference = coalesce(w.reference, i.reference))::bool as converted,
-       exists (select 1 from image_reference_layers r where r.reference = i.reference)::bool as global_converted
-from images i
-join workspace_images w on w.image_digest = i.digest
-where w.workspace_id = @workspace_id and i.id = @id;
+select * from workspace_image_views where workspace_id = @workspace_id and id = @id;
 
 -- name: ListWorkspaceImages :many
-select i.digest, i.id, i.python_version, i.architecture, w.kind,
-       coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
-       i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
-       exists (select 1 from image_reference_layers r where r.reference = coalesce(w.reference, i.reference))::bool as converted,
-       exists (select 1 from image_reference_layers r where r.reference = i.reference)::bool as global_converted
-from images i
-join workspace_images w on w.image_digest = i.digest
-where w.workspace_id = @workspace_id and w.kind <> 'mirror'
+select * from workspace_image_views
+where workspace_id = @workspace_id and kind <> 'mirror'
   and (sqlc.narg(cursor_at)::timestamptz is null
-       or (i.created_at, i.id) < (sqlc.narg(cursor_at)::timestamptz, sqlc.narg(cursor_id)::text))
-order by i.created_at desc, i.id desc
+       or (created_at, id) < (sqlc.narg(cursor_at)::timestamptz, sqlc.narg(cursor_id)::text))
+order by created_at desc, id desc
 limit @max_rows;
 
 -- name: LockWorkspaceImage :one

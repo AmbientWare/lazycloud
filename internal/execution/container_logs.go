@@ -151,7 +151,7 @@ func (e *Execution) StreamReleaseLogs(ctx context.Context, listener *database.Li
 	return IDOrderedLines[ContainerLogEntry]{
 		Channel: ChannelContainerLog, Key: release, Finished: done, ID: containerLogID,
 		After: func(ctx context.Context, after int64) ([]ContainerLogEntry, error) {
-			rows, err := e.queries.ReleaseLogsAfter(ctx, ReleaseLogsAfterParams{ReleaseID: release, After: after, MaxEntries: logBatch})
+			rows, err := e.queries.ReleaseLogsAfter(ctx, ReleaseLogsAfterParams{ReleaseID: release, After: after, MaxEntries: LogPage})
 			return containerLogEntries(rows), err
 		},
 	}.Stream(ctx, listener, LogQuery{After: after, Follow: follow, Heartbeat: heartbeat}, emit)
@@ -176,7 +176,7 @@ func (e *Execution) StreamContainerOutput(ctx context.Context, listener *databas
 			return route.State == ContainerStopped, err
 		},
 		After: func(ctx context.Context, after int64) ([]ContainerLogEntry, error) {
-			rows, err := e.queries.ContainerOutputAfter(ctx, ContainerOutputAfterParams{ContainerID: uuid.UUID(container), After: after, MaxEntries: logBatch})
+			rows, err := e.queries.ContainerOutputAfter(ctx, ContainerOutputAfterParams{ContainerID: uuid.UUID(container), After: after, MaxEntries: LogPage})
 			return containerLogEntries(rows), err
 		},
 	}.reader()

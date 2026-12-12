@@ -83,9 +83,10 @@ function TasksPage() {
         .filter((workload) => workload.kind === "function")
         .map((workload) => workload.name)
     : [];
+  const metricsCoverSearch = search.version === undefined;
   const metrics = useQuery({
     ...taskMetricsQueryOptions(workspace.name, 24, { app: search.app, function: search.workload }),
-    enabled: search.version === undefined,
+    enabled: metricsCoverSearch,
   });
   const taskList = selectTaskList(tasks.data, tasks.hasNextPage);
 
@@ -98,7 +99,7 @@ function TasksPage() {
       <WorkspacePage
         title="Tasks"
         description={
-          metrics.data ? (
+          metricsCoverSearch && metrics.data ? (
             <PageFacts
               items={[
                 ...(search.status

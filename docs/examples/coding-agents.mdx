@@ -214,5 +214,5 @@ uv run python -c "from coding_agents.app import STATE; STATE.delete()"
 
 Remove the webhook in the repository's settings, and delete the
 `agent/issue-*` branches you no longer need. Snapshot images stay in the
-workspace, since the CLI has no command to delete an image.
+workspace until `uv run lazycloud image delete <image-id>` removes them.
 `deployment stop nightly-eval` pauses only the eval.

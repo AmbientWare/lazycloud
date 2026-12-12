@@ -578,17 +578,11 @@ func (q *Queries) LatestBuild(ctx context.Context, imageDigest []byte) (LatestBu
 }
 
 const listWorkspaceImages = `-- name: ListWorkspaceImages :many
-select i.digest, i.id, i.python_version, i.architecture, w.kind,
-       coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
-       i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
-       exists (select 1 from image_reference_layers r where r.reference = coalesce(w.reference, i.reference))::bool as converted,
-       exists (select 1 from image_reference_layers r where r.reference = i.reference)::bool as global_converted
-from images i
-join workspace_images w on w.image_digest = i.digest
-where w.workspace_id = $1 and w.kind <> 'mirror'
+select workspace_id, kind, digest, id, python_version, architecture, reference, global_reference, created_at, ready_at, converted, global_converted from workspace_image_views
+where workspace_id = $1 and kind <> 'mirror'
   and ($2::timestamptz is null
-       or (i.created_at, i.id) < ($2::timestamptz, $3::text))
-order by i.created_at desc, i.id desc
+       or (created_at, id) < ($2::timestamptz, $3::text))
+order by created_at desc, id desc
 limit $4
 `
 
@@ -599,21 +593,7 @@ type ListWorkspaceImagesParams struct {
 	MaxRows     int32
 }
 
-type ListWorkspaceImagesRow struct {
-	Digest          []byte
-	ID              string
-	PythonVersion   string
-	Architecture    string
-	Kind            string
-	Reference       *string
-	GlobalReference *string
-	CreatedAt       time.Time
-	ReadyAt         *time.Time
-	Converted       bool
-	GlobalConverted bool
-}
-
-func (q *Queries) ListWorkspaceImages(ctx context.Context, arg ListWorkspaceImagesParams) ([]ListWorkspaceImagesRow, error) {
+func (q *Queries) ListWorkspaceImages(ctx context.Context, arg ListWorkspaceImagesParams) ([]WorkspaceImageView, error) {
 	rows, err := q.db.Query(ctx, listWorkspaceImages,
 		arg.WorkspaceID,
 		arg.CursorAt,
@@ -624,15 +604,16 @@ func (q *Queries) ListWorkspaceImages(ctx context.Context, arg ListWorkspaceImag
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListWorkspaceImagesRow
+	var items []WorkspaceImageView
 	for rows.Next() {
-		var i ListWorkspaceImagesRow
+		var i WorkspaceImageView
 		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.Kind,
 			&i.Digest,
 			&i.ID,
 			&i.PythonVersion,
 			&i.Architecture,
-			&i.Kind,
 			&i.Reference,
 			&i.GlobalReference,
 			&i.CreatedAt,
@@ -892,14 +873,7 @@ func (q *Queries) WorkspaceBuilding(ctx context.Context, arg WorkspaceBuildingPa
 }
 
 const workspaceImage = `-- name: WorkspaceImage :one
-select i.digest, i.id, i.python_version, i.architecture, w.kind,
-       coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
-       i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
-       exists (select 1 from image_reference_layers r where r.reference = coalesce(w.reference, i.reference))::bool as converted,
-       exists (select 1 from image_reference_layers r where r.reference = i.reference)::bool as global_converted
-from images i
-join workspace_images w on w.image_digest = i.digest
-where w.workspace_id = $1 and i.id = $2
+select workspace_id, kind, digest, id, python_version, architecture, reference, global_reference, created_at, ready_at, converted, global_converted from workspace_image_views where workspace_id = $1 and id = $2
 `
 
 type WorkspaceImageParams struct {
@@ -907,31 +881,18 @@ type WorkspaceImageParams struct {
 	ID          string
 }
 
-type WorkspaceImageRow struct {
-	Digest          []byte
-	ID              string
-	PythonVersion   string
-	Architecture    string
-	Kind            string
-	Reference       *string
-	GlobalReference *string
-	CreatedAt       time.Time
-	ReadyAt         *time.Time
-	Converted       bool
-	GlobalConverted bool
-}
-
 // The workspace's view of an image: its own rebuild, else the global one,
 // and whether each has layer rows.
-func (q *Queries) WorkspaceImage(ctx context.Context, arg WorkspaceImageParams) (WorkspaceImageRow, error) {
+func (q *Queries) WorkspaceImage(ctx context.Context, arg WorkspaceImageParams) (WorkspaceImageView, error) {
 	row := q.db.QueryRow(ctx, workspaceImage, arg.WorkspaceID, arg.ID)
-	var i WorkspaceImageRow
+	var i WorkspaceImageView
 	err := row.Scan(
+		&i.WorkspaceID,
+		&i.Kind,
 		&i.Digest,
 		&i.ID,
 		&i.PythonVersion,
 		&i.Architecture,
-		&i.Kind,
 		&i.Reference,
 		&i.GlobalReference,
 		&i.CreatedAt,

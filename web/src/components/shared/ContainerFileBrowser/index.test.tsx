@@ -1,18 +1,16 @@
 import { File as NodeFile } from "node:buffer";
 
-import { workspace } from "@/test/fixtures";
-import { queryClientWrapper, testQueryClient } from "@/test/query-client";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { testQueryClient } from "@/test/query-client";
+import { renderInWorkspace } from "@/test/workspace-routes";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
-import { WorkspaceContext } from "@/lib/workspace-context";
 
 import { ContainerFileBrowser } from ".";
 
-const workspaceValue = workspace("workspace-1", "workspace");
 let client: QueryClient;
 
 beforeEach(() => {
@@ -56,7 +54,7 @@ it("uploads a file's bytes unchanged to its path in the open directory", async (
 
   const upload = requests.find((request) => request.method === "PUT")!;
   const url = new URL(upload.url);
-  expect(url.pathname).toBe("/v1/workspaces/workspace/containers/container-1/files/content");
+  expect(url.pathname).toBe("/v1/workspaces/dev/containers/container-1/files/content");
   expect(url.searchParams.get("path")).toBe("/workspace/data.bin");
   expect(upload.headers.get("Content-Type")).toBe("application/octet-stream");
   expect(new Uint8Array(await upload.arrayBuffer())).toEqual(bytes);
@@ -86,11 +84,7 @@ it("shows no time for an entry with none recorded, and just now for one stamped 
 const file = { mode: 0o100644, permissions: 0o644, owner: "0", group: "0", is_dir: false };
 
 function renderBrowser(listed = true) {
-  const queryKey = workspaceQueryKeys.containers.files(
-    workspaceValue.name,
-    "container-1",
-    "/workspace",
-  );
+  const queryKey = workspaceQueryKeys.containers.files("dev", "container-1", "/workspace");
   const listing: Schemas["ContainerFileList"] = {
     files: [
       { ...file, name: "old.txt", size: 4 },
@@ -99,10 +93,8 @@ function renderBrowser(listed = true) {
     truncated: false,
   };
   if (listed) client.setQueryData(queryKey, listing);
-  return render(
-    <WorkspaceContext.Provider value={{ workspace: workspaceValue, workspaces: [workspaceValue] }}>
-      <ContainerFileBrowser containerId="container-1" rootPath="/workspace" writable />
-    </WorkspaceContext.Provider>,
-    { wrapper: queryClientWrapper(client) },
+  return renderInWorkspace(
+    <ContainerFileBrowser containerId="container-1" rootPath="/workspace" writable />,
+    client,
   );
 }

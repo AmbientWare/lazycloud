@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/billing/billingtest"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
@@ -78,7 +79,7 @@ func TestSweepDeletesLargePrefixesInChunks(t *testing.T) {
 	if left := countObjects(t, bucket, prefix); left != 1 {
 		t.Fatalf("%d objects after one chunk, want 1", left)
 	}
-	meter(t, f.pool)
+	billingtest.Meter(t, f.pool)
 	if _, err := s.Sweep(ctx, slog.Default()); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,7 @@ func TestSweepKeepsADeletedVolumesRowUntilItsLastUsageIsBilled(t *testing.T) {
 	if rows() != 1 {
 		t.Fatal("the row went before a metering pass billed the volume to its end")
 	}
-	meter(t, f.pool)
+	billingtest.Meter(t, f.pool)
 	if rows() != 0 {
 		t.Fatal("the row stayed after the volume's last entry was written")
 	}

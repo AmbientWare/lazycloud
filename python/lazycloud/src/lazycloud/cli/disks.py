@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-from typing import Annotated
-
 import typer
 
 from lazycloud._terminal.cards import notice_card
 from lazycloud._terminal.formatting import timestamp
-from lazycloud._terminal.streams import console
 from lazycloud.abstractions.disk import Disk
-from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
+from lazycloud.cli.components.options import WorkspaceOption, YesOption
+from lazycloud.cli.components.output import emit, table
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_storage
 from lazycloud.contracts import api
@@ -20,12 +18,9 @@ disk_app = typer.Typer(help="Manage durable disks.")
 @disk_app.command("list", help="List workspace disks.")
 def disk_list(
     ctx: typer.Context,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     disks = Disk.list(workspace=workspace)
-    if json_output_enabled(ctx):
-        print_payload(ctx, [item.model_dump(mode="json") for item in disks])
-        return
     rows = [
         [
             item.name,
@@ -38,12 +33,14 @@ def disk_list(
         ]
         for item in disks
     ]
-    console.print(
-        table(
+    emit(
+        ctx,
+        payload=[item.model_dump(mode="json") for item in disks],
+        view=table(
             "Disks",
             ["name", "status", "size", "stored", "generation", "updated", "last failure"],
             rows,
-        )
+        ),
     )
 
 
@@ -64,8 +61,8 @@ def disk_failure(failure: api.DiskFailure | None) -> str:
 def disk_delete(
     ctx: typer.Context,
     name: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    yes: YesOption = False,
+    workspace: WorkspaceOption = None,
 ) -> None:
     confirm_destructive(
         ctx,

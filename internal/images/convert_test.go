@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/billing/billingtest"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
@@ -335,9 +335,7 @@ update billing_balances set balance_nanos = 0`); err != nil {
 	}
 
 	container := placeAndStart(t, f, host)
-	if _, err := billing.NewBilling(f.pool, billing.Config{SessionPool: f.pool}, slog.New(slog.DiscardHandler)).Meter(ctx); err != nil {
-		t.Fatal(err)
-	}
+	billingtest.Meter(t, f.pool)
 	if n := dbtest.One[int](t, f.pool, "select coalesce(sum(live_containers), 0)::int from billing_balances"); n != 0 {
 		t.Fatalf("accounts hold %d live containers for the mirror", n)
 	}

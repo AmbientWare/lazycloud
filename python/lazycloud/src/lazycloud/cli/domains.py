@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from typing import Annotated
-
 import typer
 
 from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.streams import console
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import (
     emit,
     json_output_enabled,
@@ -80,7 +79,7 @@ def _print_dns_record(domain: CustomDomainResponse) -> None:
 def domain_add(
     ctx: typer.Context,
     domain: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     """Register a domain, then point it at the platform with the CNAME shown."""
 
@@ -106,7 +105,7 @@ def domain_add(
 @domain_app.command("list", help="List registered custom domains.")
 def domain_list(
     ctx: typer.Context,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     domains = list_domains(_client(workspace))
     rows = [[item.hostname, item.phase.value] for item in domains]
@@ -121,7 +120,7 @@ def domain_list(
 def domain_status(
     ctx: typer.Context,
     hostname: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     """Show one domain as the edge currently reports it.
 
@@ -136,7 +135,7 @@ def domain_status(
 def domain_remove(
     ctx: typer.Context,
     hostname: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     """Retire a domain, discarding its certificate."""
 

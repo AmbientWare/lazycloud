@@ -85,6 +85,7 @@ from lazycloud.contracts.api import (
 from lazycloud.exceptions import SdkError
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
+T = TypeVar("T")
 
 _WAIT_READ_MARGIN_SECONDS = 15.0
 _SOURCE_UPLOAD_TIMEOUT_SECONDS = 600.0
@@ -927,8 +928,30 @@ def is_transient(error: Exception) -> bool:
     return isinstance(error, ApiError) and error.status_code in {502, 503, 504}
 
 
-def retry_backoff(failures: int) -> None:
-    time.sleep(min(settings().retry_delay_seconds * 2 ** (failures - 1), 8.0))
+def retry(
+    call: Callable[[], T],
+    *,
+    transient: Callable[[Exception], bool] = is_transient,
+    attempts: int | None = None,
+    seconds: float | None = None,
+) -> T:
+    """Call until it succeeds, a failure is not transient, or the attempts or seconds run out."""
+    failures = 0
+    failing_since = 0.0
+    while True:
+        try:
+            return call()
+        except Exception as exc:
+            failures += 1
+            if failures == 1:
+                failing_since = time.monotonic()
+            if (
+                not transient(exc)
+                or failures == attempts
+                or (seconds is not None and time.monotonic() - failing_since >= seconds)
+            ):
+                raise
+        time.sleep(min(settings().retry_delay_seconds * 2 ** (failures - 1), 8.0))
 
 
 def _api_error(response: httpx.Response) -> ApiError:
@@ -972,5 +995,5 @@ __all__ = [
     "ApiError",
     "is_transient",
     "pages",
-    "retry_backoff",
+    "retry",
 ]

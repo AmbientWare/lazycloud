@@ -3,7 +3,6 @@ from __future__ import annotations
 import glob
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Annotated
 
 import typer
 
@@ -12,6 +11,7 @@ from lazycloud._terminal.formatting import timestamp
 from lazycloud._terminal.streams import console
 from lazycloud.abstractions.volume import Volume, VolumeOperationError, VolumePathInfo
 from lazycloud.cli.components.errors import ClientError
+from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_storage
@@ -26,7 +26,7 @@ volume_app = typer.Typer(help="Manage volumes.")
 @volume_app.command("list", help="List workspace volumes.")
 def volume_list(
     ctx: typer.Context,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client = workspace_storage(workspace=workspace)
     volumes = [
@@ -48,7 +48,7 @@ def volume_list(
 def volume_create(
     ctx: typer.Context,
     name: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     volume = workspace_storage(workspace=workspace).create_volume(name)
     emit(
@@ -65,8 +65,8 @@ def volume_create(
 def volume_delete(
     ctx: typer.Context,
     name: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    yes: YesOption = False,
+    workspace: WorkspaceOption = None,
 ) -> None:
     confirm_destructive(
         ctx,
@@ -85,7 +85,7 @@ def volume_delete(
 def volume_ls(
     ctx: typer.Context,
     remote_path: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     selected = parse_remote_path(remote_path)
     entries = Volume(selected.volume_name, workspace=workspace).list_path(selected.relative_path)
@@ -115,7 +115,7 @@ def volume_cp(
     ctx: typer.Context,
     source: str,
     destination: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     source_remote = parse_remote_path_if_schemed(source)
     destination_remote = parse_remote_path_if_schemed(destination)
@@ -153,7 +153,7 @@ def volume_cp(
 def volume_rm(
     ctx: typer.Context,
     remote_path: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     selected = parse_remote_path(remote_path)
     deleted = Volume(selected.volume_name, workspace=workspace).remove(selected.relative_path)
@@ -178,7 +178,7 @@ def volume_mv(
     ctx: typer.Context,
     original_path: str,
     new_path: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     original = parse_remote_path(original_path)
     new = parse_remote_path(new_path)

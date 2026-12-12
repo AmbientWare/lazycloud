@@ -9,6 +9,7 @@ from typing import Annotated
 import typer
 
 from lazycloud.cli.components.errors import ClientError
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import emit, write_stream
 from lazycloud.cli.components.progress import ConnectingIndicator
 from lazycloud.cli.control import workloads
@@ -31,7 +32,6 @@ AppOption = Annotated[
     str | None,
     typer.Option("--app", help="App the pod belongs to; needed when several apps have the pod."),
 ]
-WorkspaceOption = Annotated[str | None, typer.Option("--workspace")]
 
 
 def ssh(

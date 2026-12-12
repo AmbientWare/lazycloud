@@ -26,6 +26,7 @@ import {
   databaseBackupsQueryOptions,
   databaseOptionsQueryOptions,
   databaseQueryOptions,
+  keepDatabase,
   startDatabase,
 } from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
@@ -142,11 +143,7 @@ function DatabaseActions({ workspace, database }: { workspace: string; database:
   const [confirming, setConfirming] = useState<"stop" | "delete" | null>(null);
   const start = useMutation({
     mutationFn: () => startDatabase(workspace, database.id),
-    onSuccess: (started) =>
-      queryClient.setQueryData(
-        workspaceQueryKeys.databases.detail(workspace, database.id),
-        started,
-      ),
+    onSuccess: (started) => keepDatabase(queryClient, workspace, started),
   });
   const { phase } = database.status;
   const close = () => setConfirming(null);

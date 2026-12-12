@@ -3,7 +3,7 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
-import { stubFetch } from "@/test/fetch";
+import { apiError, stubFetch } from "@/test/fetch";
 import { workload as workloadFixture } from "@/test/fixtures";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { renderWorkspaceRoutes } from "@/test/workspace-routes";
@@ -13,7 +13,7 @@ import { Route as WorkloadRoute } from "./$app_.workloads.$kind.$name";
 const fetchMock = stubFetch();
 beforeEach(stubResizeObserver);
 
-const notFound = () => Response.json({ code: "not_found", message: "not found" }, { status: 404 });
+const notFound = () => apiError(404, "not_found", "not found");
 
 it("calls a workload the server does not deploy not found", async () => {
   fetchMock.mockImplementation(async () => notFound());

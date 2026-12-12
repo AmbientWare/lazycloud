@@ -164,7 +164,7 @@ function TokenRow({
         <div className="micro-label mb-1 lg:hidden">Status</div>
         <StatusChip status={token.status} live={active} />
       </div>
-      <TokenTime label="Expires" value={token.expires_at} />
+      <TokenTime label="Expires" value={token.expires_at} upcoming />
       <TokenTime label="Last used" value={token.last_used_at} />
       <div className="col-span-2 flex min-w-0 flex-col items-end justify-center gap-1 border-t border-border/70 pt-2 lg:col-span-2 lg:border-0 lg:pt-0">
         <ConfirmButton
@@ -180,11 +180,19 @@ function TokenRow({
   );
 }
 
-function TokenTime({ label, value }: { label: string; value: string | undefined }) {
+function TokenTime({
+  label,
+  value,
+  upcoming,
+}: {
+  label: string;
+  value: string | undefined;
+  upcoming?: boolean;
+}) {
   return (
     <div className="min-w-0 text-xs text-muted-foreground lg:col-span-2">
       <div className="micro-label mb-1 lg:hidden">{label}</div>
-      {value ? <LiveRelativeTime value={value} /> : "Never"}
+      {value ? <LiveRelativeTime value={value} upcoming={upcoming} /> : "Never"}
     </div>
   );
 }

@@ -25,6 +25,7 @@ from tests.api_server import (
     json_reply,
     press_ctrl_c,
 )
+from tests.records import container_record
 from tests.terminal import ScriptedTerminal
 
 CONTAINER = "0192f0a0-0000-7000-8000-0000000000c1"
@@ -32,19 +33,16 @@ RELEASE = "0192f0a0-0000-7000-8000-0000000000a1"
 NOW = "2026-10-01T12:00:00Z"
 
 
-STOPPED: dict[str, object] = {
-    "id": CONTAINER,
-    "release_id": RELEASE,
-    "app": "tools",
-    "function": "web",
-    "kind": "pod",
-    "state": "stopped",
-    "slots": 1,
-    "running_tasks": 0,
-    "cpu_millis": 1000,
-    "memory_mib": 128,
-    "created_at": NOW,
-}
+STOPPED = container_record(
+    CONTAINER,
+    RELEASE,
+    "stopped",
+    app="tools",
+    function="web",
+    kind="pod",
+    cpu_millis=1000,
+    memory_mib=128,
+)
 
 
 def instance(state: str = "ready") -> dict[str, object]:

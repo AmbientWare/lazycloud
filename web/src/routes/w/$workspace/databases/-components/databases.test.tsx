@@ -3,7 +3,7 @@ import { beforeEach, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { formatBytes } from "@/lib/format";
-import { openStreamResponse, stubFetch } from "@/test/fetch";
+import { apiError, openStreamResponse, stubFetch } from "@/test/fetch";
 import { queryClientWrapper } from "@/test/query-client";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { stubScrollIntoView } from "@/test/scroll-into-view";
@@ -140,12 +140,10 @@ function serve(
       writes.push({ method: request.method, url, body: text ? JSON.parse(text) : undefined });
     }
     if (addressedByName(url)) {
-      return Response.json(
-        {
-          code: "invalid_request",
-          message: "invalid request: Invalid format for parameter database",
-        },
-        { status: 400 },
+      return apiError(
+        400,
+        "invalid_request",
+        "invalid request: Invalid format for parameter database",
       );
     }
     if (request.method !== "GET") return answer();
@@ -425,12 +423,10 @@ it("rotating a credential says which workloads restarted", async () => {
 
 it("only a credential other than the default can be deleted, and a refusal says why", async () => {
   const refusal = "reporting is in use by shop/nightly_report";
-  const { writes } = serve(
-    options(),
-    () => Response.json({ code: "conflict", message: refusal }, { status: 409 }),
-    database(),
-    [credential(), reporting],
-  );
+  const { writes } = serve(options(), () => apiError(409, "conflict", refusal), database(), [
+    credential(),
+    reporting,
+  ]);
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   await screen.findByRole("list", { name: "Credentials" });

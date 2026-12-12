@@ -155,8 +155,8 @@ func (i *Images) PlatformCopies(ctx context.Context, mirrors []string) ([]Platfo
 
 func (i *Images) platformSource(reference string) (name.Digest, error) {
 	var options []name.Option
-	if strings.HasPrefix(reference, i.config.Registry+"/") && i.config.Insecure {
-		options = append(options, name.Insecure)
+	if strings.HasPrefix(reference, i.config.Registry+"/") {
+		options = i.config.platformNames()
 	}
 	parsed, err := name.NewDigest(reference, options...)
 	if err != nil {
@@ -300,11 +300,7 @@ func (i *Images) convertPlatform(ctx context.Context, source name.Digest, c plat
 	if err != nil {
 		return err
 	}
-	var options []name.Option
-	if i.config.Insecure {
-		options = append(options, name.Insecure)
-	}
-	target, err := name.NewDigest(mirror, options...)
+	target, err := name.NewDigest(mirror, i.config.platformNames()...)
 	if err != nil {
 		return fmt.Errorf("mirror reference %q: %w", mirror, err)
 	}

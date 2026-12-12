@@ -203,6 +203,14 @@ export function refreshDatabaseCredentials(
   });
 }
 
+export function keepDatabase(
+  queryClient: QueryClient,
+  workspace: string,
+  database: Schemas["Database"],
+) {
+  queryClient.setQueryData(databaseQueryOptions(workspace, database.id).queryKey, database);
+}
+
 export function refreshDatabases(queryClient: QueryClient, workspace: string) {
   return queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.databases.root(workspace) });
 }

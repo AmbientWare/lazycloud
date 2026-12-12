@@ -14,6 +14,7 @@ from pydantic import SecretStr
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.streams import console, error_console
 from lazycloud.cli.components.errors import ClientError
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
 from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError
 from lazycloud.config import (
@@ -189,7 +190,7 @@ def login(
             ),
         ),
     ] = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
     token: Annotated[str | None, typer.Option("--token")] = None,
     tls: Annotated[bool | None, typer.Option("--tls/--no-tls")] = None,
     activate: Annotated[bool, typer.Option("--activate/--no-activate")] = True,
@@ -321,7 +322,7 @@ def profile_set(
     ctx: typer.Context,
     profile: Annotated[str | None, typer.Option("--profile")] = None,
     endpoint: Annotated[str | None, typer.Option("--endpoint")] = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
     token: Annotated[str | None, typer.Option("--token")] = None,
     tls: Annotated[bool | None, typer.Option("--tls/--no-tls")] = None,
     activate: Annotated[bool, typer.Option("--activate/--no-activate")] = True,

@@ -1,7 +1,5 @@
 alter table usage_cursors add column held bigint;
 
-delete from usage_cursors where source_kind = 'seats';
-
 drop index billing_balances_live;
 create index billing_balances_live on billing_balances (user_id) where accrued_nanos <> 0 or live_containers > 0;
 
@@ -95,3 +93,28 @@ alter table images add column unheld_since timestamptz check (unheld_since is nu
 create index images_unheld on images (unheld_since) where unheld_since is not null;
 
 alter table host_data_links add column admits boolean not null default false;
+
+create function drop_invalid_index(name text) returns void
+language plpgsql as $$
+begin
+    if exists (select 1 from pg_index where indexrelid = to_regclass(name) and not indisvalid) then
+        execute format('drop index %I', name);
+    end if;
+end $$;
+
+create view workspace_image_views as
+select w.workspace_id, w.kind, i.digest, i.id, i.python_version, i.architecture,
+       coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
+       i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
+       exists (select 1 from image_reference_layers r where r.reference = coalesce(w.reference, i.reference)) as converted,
+       exists (select 1 from image_reference_layers r where r.reference = i.reference) as global_converted
+from images i
+join workspace_images w on w.image_digest = i.digest;
+
+create function backup_stored(s block_volume_snapshots) returns boolean
+language sql stable parallel safe
+return s.state = 'ready' or coalesce(s.data_bytes, s.bytes) is not null;
+
+create function run_share(ran_seconds float8, all_runs_seconds float8, entry_seconds float8) returns float8
+language sql immutable parallel safe
+return ran_seconds / greatest(entry_seconds, all_runs_seconds);

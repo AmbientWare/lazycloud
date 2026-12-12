@@ -9,6 +9,7 @@ import type { Schemas } from "@/lib/api/client";
 import { countLabel } from "@/lib/format";
 import {
   deleteDatabase,
+  keepDatabase,
   refreshDatabases,
   stopDatabase,
   updateDatabase,
@@ -90,10 +91,7 @@ export function StopDatabaseDialog({ workspace, database, onClose }: DialogProps
   const stop = useMutation({
     mutationFn: () => stopDatabase(workspace, database.id),
     onSuccess: (stopped) => {
-      queryClient.setQueryData(
-        workspaceQueryKeys.databases.detail(workspace, database.id),
-        stopped,
-      );
+      keepDatabase(queryClient, workspace, stopped);
       onClose();
     },
   });
@@ -103,11 +101,11 @@ export function StopDatabaseDialog({ workspace, database, onClose }: DialogProps
       open
       onCancel={onClose}
       title={`Stop ${database.name}?`}
-      description={
+      description={`Every connection drops, and workloads that connect to ${database.name} will fail until it starts again. ${
         database.volume
-          ? `Every connection drops, and workloads that connect to ${database.name} will fail until it starts again. Its disk and backups are kept.`
-          : `Every connection drops, and workloads that connect to ${database.name} will fail until it starts again. A cache keeps its data in memory, so the data is lost.`
-      }
+          ? "Its disk and backups are kept."
+          : "A cache keeps its data in memory, so the data is lost."
+      }`}
       confirmLabel="Stop database"
       icon={<Square className="fill-current" />}
       pending={stop.isPending}
@@ -123,10 +121,7 @@ function useUpdate({ workspace, database, onClose }: DialogProps) {
     mutationFn: (body: Schemas["UpdateDatabaseRequest"]) =>
       updateDatabase(workspace, database.id, body),
     onSuccess: (updated) => {
-      queryClient.setQueryData(
-        workspaceQueryKeys.databases.detail(workspace, database.id),
-        updated,
-      );
+      keepDatabase(queryClient, workspace, updated);
       onClose();
       return queryClient.invalidateQueries({
         queryKey: workspaceQueryKeys.databases.list(workspace),

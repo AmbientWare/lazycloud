@@ -378,9 +378,13 @@ func containsUUID(list []uuid.UUID, id uuid.UUID) bool {
 	return false
 }
 
-func notifyMachines(ctx context.Context, tx pgx.Tx, host uuid.UUID) error {
-	if err := database.Notify(ctx, tx, database.ChannelHost, host.String()); err != nil {
+func notifyMachines(ctx context.Context, tx pgx.Tx, hosts ...uuid.UUID) error {
+	ids := make([]string, len(hosts))
+	for n, host := range hosts {
+		ids[n] = host.String()
+	}
+	if err := database.NotifyAll(ctx, tx, database.ChannelHost, ids); err != nil {
 		return err
 	}
-	return database.Notify(ctx, tx, ChannelCompute, host.String())
+	return database.NotifyAll(ctx, tx, ChannelCompute, ids)
 }

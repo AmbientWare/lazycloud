@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { stubFetch } from "@/test/fetch";
+import { container } from "@/test/fixtures";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { renderWorkspaceRoutes } from "@/test/workspace-routes";
 
@@ -16,23 +17,13 @@ beforeEach(stubResizeObserver);
 const containerId = "33333333-3333-4333-8333-333333333333";
 const containerPath = `/v1/workspaces/dev/containers/${containerId}`;
 
-function sandbox(overrides: Partial<Schemas["Container"]> = {}): Schemas["Container"] {
-  return {
-    id: containerId,
-    app: "audit_k_demo",
-    function: "scratch",
-    release_id: "44444444-4444-4444-8444-444444444444",
-    state: "ready",
-    slots: 1,
-    running_tasks: 0,
-    cpu_millis: 1000,
-    memory_mib: 1024,
-    created_at: "2026-12-11T07:00:00Z",
-    ready_at: "2026-12-11T07:00:05Z",
-    expires_at: "2099-01-01T00:00:00Z",
-    ...overrides,
-  };
-}
+const sandbox = container({
+  id: containerId,
+  app: "audit_k_demo",
+  function: "scratch",
+  ready_at: "2026-01-01T09:00:05Z",
+  expires_at: "2099-01-01T00:00:00Z",
+});
 
 const processes: Schemas["ProcessSummary"][] = [
   { process_id: "p-sleep", pid: 41, command: "sleep 600", running: true },
@@ -62,7 +53,7 @@ function openSandbox() {
 }
 
 it("stops a sandbox only once the stop is confirmed", async () => {
-  const posts = serve(sandbox());
+  const posts = serve(sandbox);
   await openSandbox();
 
   fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
@@ -74,7 +65,7 @@ it("stops a sandbox only once the stop is confirmed", async () => {
 });
 
 it("stops a process only once the stop is confirmed, and marks one that exited", async () => {
-  const posts = serve(sandbox());
+  const posts = serve(sandbox);
   await openSandbox();
   fireEvent.mouseDown(await screen.findByRole("tab", { name: "Processes" }));
 
@@ -91,7 +82,7 @@ it("stops a process only once the stop is confirmed, and marks one that exited",
 });
 
 it("shows no expiry and no version for a stopped sandbox that has neither", async () => {
-  serve(sandbox({ state: "stopped", stopped_at: "2026-12-11T07:04:03Z" }));
+  serve({ ...sandbox, state: "stopped", stopped_at: "2026-01-01T09:04:03Z" });
   await openSandbox();
 
   const facts = (await screen.findByText("Uptime")).closest("dl")!;

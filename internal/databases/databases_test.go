@@ -11,6 +11,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/billing/billingtest"
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/databases"
@@ -540,9 +541,7 @@ func TestAWorkspaceLosingItsDataLosesItsDatabases(t *testing.T) {
 					if emptied, err = f.storage.DeleteWorkspaceStorage(f.t.Context(), f.logger, f.ws); err != nil {
 						f.t.Fatal(err)
 					}
-					if _, err := billing.NewBilling(f.pool, billing.Config{SessionPool: f.pool}, f.logger).Meter(f.t.Context()); err != nil {
-						f.t.Fatal(err)
-					}
+					billingtest.Meter(f.t, f.pool)
 					f.Pass()
 				}
 				if !emptied {

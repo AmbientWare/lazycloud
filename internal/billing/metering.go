@@ -31,6 +31,7 @@ const (
 	stopHostLost       = "host_lost"
 	categoryImageBuild = "image-build"
 	categoryDatabase   = "database"
+	categoryNetwork    = "network"
 	// buildBilledMemoryBytes is the most memory an image build bills as
 	// reserved. A build reserves the memory it may use, so it never takes
 	// memory a neighbour holds; that reservation places it and the
@@ -42,6 +43,7 @@ const (
 	kindArtifacts      = "artifacts"
 	kindDisk           = "disk"
 	kindSeats          = "seats"
+	kindEgress         = "egress"
 	kindDatabaseVolume = "database_volume"
 	kindDatabaseBackup = "database_backup"
 )
@@ -515,21 +517,21 @@ func (b *Billing) planOpen(src source, start, horizon time.Time, billed []span, 
 }
 
 type storedSource struct {
-	src         source
-	from        time.Time
-	cursor      *time.Time
-	billingEnds *time.Time
-	sizedAt     *time.Time
-	held        *int64
-	record      bool
-	was         pricer
+	src           source
+	from          time.Time
+	cursor        *time.Time
+	billingEnds   *time.Time
+	sizedAt       *time.Time
+	held          *int64
+	cursorStale   bool
+	priceAtCursor pricer
 }
 
 func (s storedSource) stepped(held int64, atCursor *int64, price func(held int64) pricer) storedSource {
 	s.src.price, s.held = price(held), &held
-	s.record = atCursor == nil || *atCursor != held
-	if atCursor != nil && s.record {
-		s.was = price(*atCursor)
+	s.cursorStale = atCursor == nil || *atCursor != held
+	if atCursor != nil && s.cursorStale {
+		s.priceAtCursor = price(*atCursor)
 	}
 	return s
 }
@@ -652,7 +654,7 @@ func (b *Billing) seatSources(ctx context.Context, now time.Time) ([]storedSourc
 		switch {
 		case r.BilledThrough != nil && pick.Or(r.Held, seats) > 0:
 			from = *r.BilledThrough
-		case seats == 0 && (r.BilledThrough == nil || r.Held != nil):
+		case seats == 0 && !r.HeldUnknown:
 			continue
 		}
 		out = append(out, storedSource{
@@ -674,14 +676,11 @@ func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) 
 	if s.cursor != nil && s.cursor.After(start) {
 		start = *s.cursor
 	}
-	end, stepped, complete := now.Truncate(MeteringPeriod), now, false
-	if s.sizedAt != nil {
-		end = pick.Later(s.sizedAt.Truncate(MeteringPeriod), end.Add(-MeteringPeriod))
-	}
+	end, stepped, complete := sizeKnownThrough(now, s.sizedAt), now, false
 	if s.billingEnds != nil {
 		end, stepped, complete = *s.billingEnds, *s.billingEnds, true
 	}
-	plan := sourcePlan{src: s.src, complete: complete, held: s.held, advance: s.cursor == nil || complete || s.record}
+	plan := sourcePlan{src: s.src, complete: complete, held: s.held, advance: s.cursor == nil || complete || s.cursorStale}
 	bill := func(price pricer, to time.Time) error {
 		if price == nil || !to.After(start) {
 			return nil
@@ -695,7 +694,7 @@ func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) 
 		plan.entries, plan.advance, start = append(plan.entries, entries...), true, to
 		return nil
 	}
-	if err := bill(s.was, stepped); err != nil {
+	if err := bill(s.priceAtCursor, stepped); err != nil {
 		return sourcePlan{}, err
 	}
 	if err := bill(s.src.price, end); err != nil {
@@ -703,6 +702,14 @@ func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) 
 	}
 	plan.through = start
 	return plan, nil
+}
+
+func sizeKnownThrough(now time.Time, sizedAt *time.Time) time.Time {
+	closed := now.Truncate(MeteringPeriod)
+	if sizedAt == nil {
+		return closed
+	}
+	return pick.Later(sizedAt.Truncate(MeteringPeriod), closed.Add(-MeteringPeriod))
 }
 
 func (b *Billing) entries(src source, start, end time.Time) ([]entry, error) {
@@ -882,7 +889,7 @@ func (b *Billing) meterEgressBatch(ctx context.Context, now time.Time) (int, err
 			if err != nil {
 				return err
 			}
-			src := source{kind: "egress", id: r.WorkspaceID, owner: r.OwnerID, workspace: &r.WorkspaceID}
+			src := source{kind: kindEgress, id: r.WorkspaceID, owner: r.OwnerID, workspace: &r.WorkspaceID}
 			if r.AppID != uuid.Nil {
 				app := r.AppID
 				src.app, src.id = &app, app

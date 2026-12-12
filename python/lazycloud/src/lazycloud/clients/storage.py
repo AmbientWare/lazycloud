@@ -11,7 +11,7 @@ from uuid import UUID
 
 import httpx
 
-from lazycloud.clients.api import ApiClient, ApiError, _query, retry_backoff, workspace_path
+from lazycloud.clients.api import ApiClient, ApiError, _query, retry, workspace_path
 from lazycloud.contracts.api import (
     AbortVolumeUploadRequest,
     Artifact,
@@ -64,6 +64,15 @@ class StorageTransferError(SdkError):
         self.action = action
         self.reason = reason
         super().__init__(f"storage {action} failed: {reason}")
+
+
+class LocalFileChangedError(SdkError):
+    """A local file shrank while it was uploading."""
+
+    def __init__(self, path: Path, expected_bytes: int) -> None:
+        self.path = path
+        self.expected_bytes = expected_bytes
+        super().__init__(f"{path} ended before byte {expected_bytes} while it was uploading")
 
 
 @dataclass
@@ -359,15 +368,14 @@ def _put(
 
 
 def _transfer(action: str, attempt: Callable[[], T]) -> T:
-    failures = 0
-    while True:
-        try:
-            return attempt()
-        except httpx.HTTPError as exc:
-            failures += 1
-            if not isinstance(exc, httpx.TransportError) or failures == _TRANSFER_ATTEMPTS:
-                raise StorageTransferError(action, str(exc) or type(exc).__name__) from exc
-        retry_backoff(failures)
+    try:
+        return retry(
+            attempt,
+            transient=lambda exc: isinstance(exc, httpx.TransportError),
+            attempts=_TRANSFER_ATTEMPTS,
+        )
+    except httpx.HTTPError as exc:
+        raise StorageTransferError(action, str(exc) or type(exc).__name__) from exc
 
 
 def _file_range(source: Path, offset: int, size: int) -> Iterator[bytes]:
@@ -377,7 +385,7 @@ def _file_range(source: Path, offset: int, size: int) -> Iterator[bytes]:
         while remaining > 0:
             chunk = file.read(min(_TRANSFER_CHUNK_BYTES, remaining))
             if not chunk:
-                raise StorageTransferError("upload", f"{source} ended before byte {offset + size}")
+                raise LocalFileChangedError(source, offset + size)
             remaining -= len(chunk)
             yield chunk
 
@@ -392,6 +400,7 @@ def _check_transfer(response: httpx.Response, action: str) -> None:
 
 
 __all__ = [
+    "LocalFileChangedError",
     "StorageClient",
     "StorageTransferError",
     "download_presigned",

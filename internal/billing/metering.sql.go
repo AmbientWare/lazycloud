@@ -290,13 +290,14 @@ with entry as (
     where billed_names.name <> excluded.name
 ), hour as (
     insert into billing_hours (user_id, hour, cost_nanos, seat_nanos)
-    select e.user_id,
-           greatest(date_trunc('hour', e.started_at, 'UTC'),
-                    (select max(l.expires_at) from credit_lots l
-                     where l.user_id = e.user_id and l.expires_at <= e.started_at
-                       and l.spent_nanos <> l.amount_nanos - l.reversed_nanos)),
+    select e.user_id, greatest(date_trunc('hour', e.started_at, 'UTC'), x.last_unspent_expiry) as span_start,
            sum(e.cost_nanos)::bigint, sum(e.seat_nanos)::bigint
     from entry e
+    left join lateral (
+        select max(l.expires_at) as last_unspent_expiry from credit_lots l
+        where l.user_id = e.user_id and l.expires_at <= e.started_at
+          and l.spent_nanos <> l.amount_nanos - l.reversed_nanos
+    ) x on true
     group by 1, 2
     on conflict (user_id, hour) do update
     set cost_nanos = billing_hours.cost_nanos + excluded.cost_nanos,
@@ -701,7 +702,7 @@ from (
         select k.id, k.workspace_id, k.database_id, k.taken_at, k.expires_at,
                coalesce(k.data_bytes, k.bytes, 0)::bigint as held_bytes,
                (k.state = 'ready' and (k.expires_at is null or k.expires_at > now())) as kept,
-               (k.state = 'ready' or coalesce(k.data_bytes, k.bytes) is not null) as stored
+               backup_stored(k) as stored
         from block_volume_snapshots k
     ) b
     left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = b.id
@@ -822,15 +823,17 @@ func (q *Queries) MeteredDisks(ctx context.Context) ([]MeteredDisksRow, error) {
 }
 
 const meteredSeats = `-- name: MeteredSeats :many
-select a.user_id, a.terms_version, (a.complimentary_since is not null)::bool as complimentary,
-       count(distinct m.user_id)::int as members, u.billed_through, u.held
-from billing_accounts a
-left join workspace_members o on o.user_id = a.user_id and o.role = 'owner'
-left join workspace_members m on m.workspace_id = o.workspace_id
-left join usage_cursors u on u.source_kind = 'seats' and u.source_id = a.user_id
-group by a.user_id, u.billed_through, u.held
-having count(distinct m.user_id) > $1::int or u.held > 0
-    or (u.billed_through is not null and u.held is null)
+select s.user_id, s.terms_version, s.complimentary, s.members, s.billed_through, s.held, s.held_unknown from (
+    select a.user_id, a.terms_version, (a.complimentary_since is not null)::bool as complimentary,
+           count(distinct m.user_id)::int as members, u.billed_through, u.held,
+           (u.billed_through is not null and u.held is null)::bool as held_unknown
+    from billing_accounts a
+    left join workspace_members o on o.user_id = a.user_id and o.role = 'owner'
+    left join workspace_members m on m.workspace_id = o.workspace_id
+    left join usage_cursors u on u.source_kind = 'seats' and u.source_id = a.user_id
+    group by a.user_id, u.billed_through, u.held
+) s
+where s.members > $1::int or s.held > 0 or s.held_unknown
 `
 
 type MeteredSeatsRow struct {
@@ -840,6 +843,7 @@ type MeteredSeatsRow struct {
 	Members       int32
 	BilledThrough *time.Time
 	Held          *int64
+	HeldUnknown   bool
 }
 
 func (q *Queries) MeteredSeats(ctx context.Context, leastIncluded int32) ([]MeteredSeatsRow, error) {
@@ -858,6 +862,7 @@ func (q *Queries) MeteredSeats(ctx context.Context, leastIncluded int32) ([]Mete
 			&i.Members,
 			&i.BilledThrough,
 			&i.Held,
+			&i.HeldUnknown,
 		); err != nil {
 			return nil, err
 		}
@@ -1056,7 +1061,7 @@ const sourceBilled = `-- name: SourceBilled :one
 select (exists (
     select 1 from usage_cursors u where u.source_kind = $1 and u.source_id = $2 and u.complete
 ) or ($1::text = 'database_backup' and not exists (
-    select 1 from block_volume_snapshots s where s.id = $2 and (s.state = 'ready' or coalesce(s.data_bytes, s.bytes) is not null)
+    select 1 from block_volume_snapshots s where s.id = $2 and backup_stored(s)
 )))::bool
 `
 
@@ -1114,7 +1119,7 @@ select (exists (
     select 1 from block_volume_snapshots s
     left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = s.id
     where s.workspace_id = $1 and not coalesce(u.complete, false)
-      and (s.state = 'ready' or coalesce(s.data_bytes, s.bytes) is not null)
+      and backup_stored(s)
 ) or exists (
     select 1 from egress_quarters q where q.workspace_id = $1
 ))::bool

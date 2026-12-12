@@ -1,4 +1,5 @@
 import { deferred } from "@/test/deferred";
+import { apiError } from "@/test/fetch";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -50,9 +51,7 @@ it("keeps a pending reveal masked during deletion and allows a fresh reveal afte
   });
   expect(screen.getByRole("button", { name: "Reveal secret API_KEY" })).toBeDisabled();
   await act(async () => {
-    deletion.resolve(
-      Response.json({ code: "unavailable", message: "Deletion failed" }, { status: 503 }),
-    );
+    deletion.resolve(apiError(503, "unavailable", "Deletion failed"));
     await vi.advanceTimersByTimeAsync(1);
   });
   expect(screen.getByText("Deletion failed")).toBeVisible();

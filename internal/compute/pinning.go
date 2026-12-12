@@ -23,12 +23,12 @@ import (
 // pinned to a machine that exists waits for it while it is offline. A spec
 // pinned to no machine is refused when its image is built for an
 // architecture only joined machines have.
-func CheckPlacement(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec) error {
-	machine, _, err := machinePin(ctx, db, workspace, spec)
+func (c *Compute) CheckPlacement(ctx context.Context, workspace identity.WorkspaceID, spec apitypes.WorkloadSpec) error {
+	machine, _, err := machinePin(ctx, c.pool, uuid.UUID(workspace), spec)
 	if err != nil || machine != "" || spec.Image.ImageId == nil {
 		return err
 	}
-	architecture, err := New(db).ImageArchitecture(ctx, *spec.Image.ImageId)
+	architecture, err := c.queries.ImageArchitecture(ctx, *spec.Image.ImageId)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("read image architecture: %w", err)
 	}
@@ -98,9 +98,4 @@ func machineOffline(machine string) string {
 
 func notTakingWork[S ~string](machine string, state S) string {
 	return fmt.Sprintf("machine %q is %s and takes no work; runs pinned to it fail until it is ready", machine, state)
-}
-
-// CheckPlacement is CheckPlacement over the owner's pool.
-func (c *Compute) CheckPlacement(ctx context.Context, workspace identity.WorkspaceID, spec apitypes.WorkloadSpec) error {
-	return CheckPlacement(ctx, c.pool, uuid.UUID(workspace), spec)
 }

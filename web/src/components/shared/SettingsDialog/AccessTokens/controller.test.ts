@@ -1,4 +1,5 @@
 import { deferred } from "@/test/deferred";
+import { apiError } from "@/test/fetch";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -63,7 +64,7 @@ describe("access tokens controller", () => {
       if ((input as Request).method === "DELETE") {
         revokeRequests += 1;
         return revokeRequests === 1
-          ? Response.json({ code: "unavailable", message: "revoke unavailable" }, { status: 503 })
+          ? apiError(503, "unavailable", "revoke unavailable")
           : new Response(null, { status: 204 });
       }
       return Response.json({ tokens: [target, sibling] });

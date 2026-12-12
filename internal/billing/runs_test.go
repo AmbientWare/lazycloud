@@ -195,7 +195,6 @@ func TestACostReadStoppedAtItsBoundAsksForAShorterWindow(t *testing.T) {
 	f := newFixture(t)
 	owner := f.user()
 	f.account(owner)
-	f.billing.costReadTimeout = 100 * time.Millisecond
 	tx, err := f.pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -204,8 +203,14 @@ func TestACostReadStoppedAtItsBoundAsksForAShorterWindow(t *testing.T) {
 	if _, err := tx.Exec(t.Context(), "lock table ledger_entries in access exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.billing.Costs(t.Context(), owner, CostQuery{Start: time.Now().Add(-time.Hour), End: time.Now(), GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
-	if apitypes.CodeOf(err) != apitypes.Unavailable {
+	read := make(chan error, 1)
+	go func() {
+		_, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: time.Now().Add(-time.Hour), End: time.Now(), GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
+		read <- err
+	}()
+	dbtest.WaitForLockWaits(t, f.pool, 1)
+	dbtest.Exec(t, f.pool, "select pg_cancel_backend(pid) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")
+	if err := <-read; apitypes.CodeOf(err) != apitypes.Unavailable {
 		t.Fatalf("a cost read stopped at its bound answered %v (%s), want %s", err, apitypes.CodeOf(err), apitypes.Unavailable)
 	}
 }

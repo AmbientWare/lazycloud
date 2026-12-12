@@ -1,12 +1,11 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
-import { WorkspaceContext } from "@/lib/workspace-context";
 import { stubFetch } from "@/test/fetch";
-import { billingAccount, workspace } from "@/test/fixtures";
-import { queryClientWrapper } from "@/test/query-client";
+import { billingAccount } from "@/test/fixtures";
 import { stubResizeObserver } from "@/test/resize-observer";
+import { renderInWorkspace } from "@/test/workspace-routes";
 
 import { ComputeSettings } from "./ComputeSettings";
 
@@ -63,13 +62,7 @@ function serve(listed = [machine()]) {
 
 it("removes a machine that never joined, once the removal is confirmed", async () => {
   const deletes = serve();
-  const current = workspace("workspace-1", "dev");
-  render(
-    <WorkspaceContext.Provider value={{ workspace: current, workspaces: [current] }}>
-      <ComputeSettings onUpgrade={() => {}} />
-    </WorkspaceContext.Provider>,
-    { wrapper: queryClientWrapper() },
-  );
+  renderInWorkspace(<ComputeSettings onUpgrade={() => {}} />);
 
   fireEvent.click(await screen.findByRole("button", { name: "Remove audit-k-machine" }));
   expect(screen.getByRole("dialog", { name: "Remove audit-k-machine?" })).toBeVisible();
@@ -85,13 +78,7 @@ it("lists a joined machine with the architecture it joined with", async () => {
     machine({ name: "pi", lifecycle: "ready", architecture: "arm64", cpu: 4000, memory: 8192 }),
     machine({ id: "88888888-8888-4888-8888-888888888888", name: "waiting" }),
   ]);
-  const current = workspace("workspace-1", "dev");
-  render(
-    <WorkspaceContext.Provider value={{ workspace: current, workspaces: [current] }}>
-      <ComputeSettings onUpgrade={() => {}} />
-    </WorkspaceContext.Provider>,
-    { wrapper: queryClientWrapper() },
-  );
+  renderInWorkspace(<ComputeSettings onUpgrade={() => {}} />);
 
   const joined = (await screen.findByText("pi")).closest("li");
   expect(joined).toHaveTextContent("arm64 ·");
@@ -102,13 +89,7 @@ it("lists a joined machine with the architecture it joined with", async () => {
 it("says a machine of either architecture can join", async () => {
   stubResizeObserver();
   serve([]);
-  const current = workspace("workspace-1", "dev");
-  render(
-    <WorkspaceContext.Provider value={{ workspace: current, workspaces: [current] }}>
-      <ComputeSettings onUpgrade={() => {}} />
-    </WorkspaceContext.Provider>,
-    { wrapper: queryClientWrapper() },
-  );
+  renderInWorkspace(<ComputeSettings onUpgrade={() => {}} />);
 
   fireEvent.click(await screen.findByRole("button", { name: "Join machine" }));
 

@@ -7,6 +7,7 @@ import typer
 from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
+from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import (
     emit,
     table,
@@ -24,7 +25,7 @@ secret_app = typer.Typer(help="Manage secrets.")
 @secret_app.command("list", help="List secret names and update times.")
 def secret_list(
     ctx: typer.Context,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     secrets = [
@@ -45,7 +46,7 @@ def secret_create(
     ctx: typer.Context,
     name: str,
     value: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     secret = client.set_secret(selected, name, value, exists=False)
@@ -61,7 +62,7 @@ def secret_modify(
     ctx: typer.Context,
     name: str,
     value: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     client.set_secret(selected, name, value, exists=True)
@@ -76,8 +77,8 @@ def secret_modify(
 def secret_delete(
     ctx: typer.Context,
     name: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    yes: YesOption = False,
+    workspace: WorkspaceOption = None,
 ) -> None:
     confirm_destructive(
         ctx,
@@ -102,7 +103,7 @@ def secret_show(
         bool,
         typer.Option("--reveal", help="Print the secret value."),
     ] = False,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     secret: Secret | SecretValue

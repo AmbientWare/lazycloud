@@ -5,6 +5,7 @@ from typing import Annotated
 import typer
 
 from lazycloud.cli.components.ids import parse_id
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import print_payload
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_storage
@@ -17,7 +18,7 @@ artifact_app = typer.Typer(help="Browse artifacts, inspect storage usage, and de
 @artifact_app.command("list")
 def list_artifacts(
     ctx: typer.Context,
-    workspace: Annotated[str | None, typer.Option()] = None,
+    workspace: WorkspaceOption = None,
     task_id: Annotated[str | None, typer.Option()] = None,
     search: Annotated[str, typer.Option()] = "",
     cursor: Annotated[str, typer.Option()] = "",
@@ -31,9 +32,7 @@ def list_artifacts(
 
 
 @artifact_app.command("usage")
-def artifact_usage(
-    ctx: typer.Context, workspace: Annotated[str | None, typer.Option()] = None
-) -> None:
+def artifact_usage(ctx: typer.Context, workspace: WorkspaceOption = None) -> None:
     print_payload(
         ctx, workspace_storage(workspace=workspace).get_artifact_summary().model_dump(mode="json")
     )
@@ -43,7 +42,7 @@ def artifact_usage(
 def delete_artifact(
     ctx: typer.Context,
     artifact_id: str,
-    workspace: Annotated[str | None, typer.Option()] = None,
+    workspace: WorkspaceOption = None,
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
 ) -> None:
     selected = parse_id(artifact_id, "ARTIFACT_ID")

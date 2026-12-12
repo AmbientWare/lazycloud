@@ -349,8 +349,14 @@ def test_a_command_sends_the_request_it_names(fake_api: FakeApi, command: Comman
 
 @pytest.mark.parametrize(
     "command",
-    [("stop",), ("start",), ("scale", "--containers", "2"), ("delete",)],
-    ids=lambda command: command[0],
+    [
+        ("deployment", "stop", "web"),
+        ("deployment", "start", "web"),
+        ("deployment", "scale", "web", "--containers", "2"),
+        ("deployment", "delete", "web"),
+        ("logs", "--deployment", "web"),
+    ],
+    ids=lambda command: " ".join(command[:2]),
 )
 def test_a_deployment_command_takes_the_app_when_several_apps_share_the_name(
     fake_api: FakeApi, command: tuple[str, ...]
@@ -364,13 +370,16 @@ def test_a_deployment_command_takes_the_app_when_several_apps_share_the_name(
 
     fake_api.route("POST", f"{WEB}/(stop|start|scale)")(lambda _: json_reply(WEB_POD))
     fake_api.route("DELETE", WEB)(lambda _: json_reply(WEB_POD))
+    fake_api.route("GET", f"{WEB}/output")(
+        lambda _: (200, {}, ndjson({"id": 7, "stream": "stdout", "data": "serving", "time": NOW}))
+    )
 
-    ambiguous = invoke_cli("--json", "deployment", command[0], "web", *command[1:])
-    named = invoke_cli("--json", "deployment", command[0], "web", "--app", "tools", *command[1:])
+    ambiguous = invoke_cli("--json", *command)
+    named = invoke_cli("--json", *command, "--app", "tools")
 
     assert ambiguous.exit_code != 0
     assert named.exit_code == 0, named.output
-    assert len(fake_api.calls("POST", f"{WEB}/.*") + fake_api.calls("DELETE", WEB)) == 1
+    assert len([call for call in fake_api.requests if call.path.startswith(WEB)]) == 1
 
 
 def test_version_prints_the_installed_version() -> None:
