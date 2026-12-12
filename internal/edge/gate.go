@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -158,18 +159,18 @@ func (e *Edge) completeGate(w http.ResponseWriter, r *http.Request) {
 	state := query.Get("state")
 	cookie, err := r.Cookie(gateCookiePrefix + state)
 	if err != nil || state == "" {
-		writeError(w, http.StatusBadRequest, gateExpired)
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, gateExpired)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookie.Name, Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	returnTo, err := base64.RawURLEncoding.DecodeString(cookie.Value)
 	if err != nil || identity.CheckReturnPath(string(returnTo)) != nil {
-		writeError(w, http.StatusBadRequest, gateExpired)
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, gateExpired)
 		return
 	}
 	session, err := e.identity.RedeemAppSession(r.Context(), query.Get("code"), hostName(r.Host))
 	if errors.Is(err, identity.ErrUnauthenticated) {
-		writeError(w, http.StatusBadRequest, gateExpired)
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, gateExpired)
 		return
 	}
 	if err != nil {

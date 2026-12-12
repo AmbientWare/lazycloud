@@ -304,7 +304,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 func switchProtocols(w http.ResponseWriter, header http.Header, tunnel io.ReadWriteCloser) {
 	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "the connection cannot be upgraded")
+		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, "the connection cannot be upgraded")
 		return
 	}
 	defer func() { _ = conn.Close() }()
@@ -353,9 +353,9 @@ func pipe(conn net.Conn, in io.Reader, tunnel io.ReadWriteCloser, quiet time.Dur
 func (e *Edge) failPod(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errPortNotExposed), podRefused(err):
-		writeError(w, http.StatusNotFound, err.Error())
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, err.Error())
 	case errors.Is(err, errPodNotReady), errors.Is(err, ErrContainerUnreachable), errors.Is(err, errPodStartFailed):
-		writeError(w, http.StatusServiceUnavailable, err.Error())
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
 	default:
 		e.fail(w, r, err)
 	}

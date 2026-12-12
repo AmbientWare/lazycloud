@@ -132,7 +132,7 @@ func Invoke(ctx context.Context, exec *execution.Execution, listener *database.L
 func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeError(w, http.StatusMethodNotAllowed, "a function is invoked with POST")
+		apitypes.WriteError(w, http.StatusMethodNotAllowed, apitypes.InvalidRequest, "a function is invoked with POST")
 		return
 	}
 	body, err := readWhole(r.Body, execution.MaxPayloadBytes)
@@ -142,7 +142,7 @@ func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
 	}
 	arguments, err := InvocationArguments(body, r.URL.Query())
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, err.Error())
 		return
 	}
 	out, _, err := Invoke(r.Context(), e.execution, e.listener, execution.SubmitRequest{
@@ -150,14 +150,11 @@ func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
 	}, arguments, InvokeWait)
 	var refused *apitypes.Error
 	switch {
-	case errors.As(err, &refused) && refused.Code == apitypes.TooManyPendingTasks:
-		writeError(w, http.StatusTooManyRequests, refused.Message)
-		return
-	case errors.As(err, &refused) && refused.Code == apitypes.Conflict:
-		writeError(w, http.StatusConflict, refused.Message)
+	case errors.As(err, &refused) && (refused.Code == apitypes.TooManyPendingTasks || refused.Code == apitypes.Conflict):
+		apitypes.WriteJSON(w, refused.Code.HTTPStatus(), refused)
 		return
 	case errors.Is(err, execution.ErrNotFound):
-		writeError(w, http.StatusNotFound, "the function is not deployed")
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "the function is not deployed")
 		return
 	case errors.Is(err, execution.ErrPayloadTooLarge):
 		e.fail(w, r, errBodyTooLarge)
