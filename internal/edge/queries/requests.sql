@@ -49,8 +49,6 @@ select count(*) filter (where state = 'pending')::int as queued,
 from inserted;
 
 -- name: PruneRequests :execrows
--- The workspaces' requests that ended longer ago than the retention, a
--- bounded batch at a time.
 delete from http_requests where id in (
     select old.id from http_requests old
     where old.workspace_id = any(@workspace_ids::uuid[])

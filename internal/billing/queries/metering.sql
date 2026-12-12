@@ -87,10 +87,6 @@ select user_id, @trial_nanos::bigint, date_trunc('month', created_at, 'UTC'),
 from created;
 
 -- name: InsertLedgerEntries :exec
--- Entries already written are skipped, so a repeated batch adds nothing to
--- the hourly totals. An hour's total is split where credit the account has
--- not spent expired inside it, so every total is of usage that credit either
--- may pay all of or none of. Accounts with new cost become due for a rollup.
 with entry as (
     insert into ledger_entries (
         source_kind, source_id, started_at, ended_at, user_id, workspace_id, app_id, workload_id, category,
@@ -168,8 +164,6 @@ update billing_balances set due = true
 where user_id in (select user_id from hour);
 
 -- name: LotExpiries :many
--- When credit the owners have not spent expired inside the time a pass
--- bills, in order for each owner.
 select user_id, expires_at::timestamptz as expires_at
 from credit_lots
 where user_id = any(@owners::uuid[]) and expires_at > @since::timestamptz and expires_at < @until::timestamptz
@@ -188,8 +182,6 @@ set billed_through = greatest(usage_cursors.billed_through, excluded.billed_thro
     updated_at = now();
 
 -- name: SetAccrued :exec
--- The unwritten cost and live container count of every account the pass
--- metered a container for; every other account's are zeroed.
 with metered as (
     select a.user_id, a.accrued, a.live
     from (select unnest(@user_ids::uuid[]) as user_id, unnest(@accrued::bigint[]) as accrued,
@@ -222,8 +214,6 @@ using (
 where u.source_kind = old.source_kind and u.source_id = old.source_id;
 
 -- name: MeteredVolumes :many
--- measured_at is when storage last measured size_bytes; a volume never
--- measured has no known size after its creation.
 select v.id, v.workspace_id, v.size_bytes, v.created_at,
        coalesce(v.size_measured_at, v.created_at)::timestamptz as measured_at,
        coalesce(v.deleted_at, w.deletion_requested_at) as billing_ends_at,
@@ -236,8 +226,6 @@ left join usage_cursors u on u.source_kind = 'volume' and u.source_id = v.id
 where not coalesce(u.complete, false);
 
 -- name: MeteredDisks :many
--- attached_bytes is the declared size while a container holds the disk: it
--- took the lease, has not released it and has not stopped.
 select d.id, d.workspace_id, d.stored_bytes, d.created_at,
        coalesce(d.deleted_at, w.deletion_requested_at) as billing_ends_at,
        (case when d.released_at is null and c.state <> 'stopped' then d.size_bytes else 0 end)::bigint as attached_bytes,
@@ -251,11 +239,6 @@ left join usage_cursors u on u.source_kind = 'disk' and u.source_id = d.id
 where not coalesce(u.complete, false);
 
 -- name: MeteredDatabaseStorage :many
--- A backup is kept while it is ready and has not expired. One no longer
--- kept ended when it expired, which deleting it makes now. It is read until
--- its last entry is written, whether or not a pass saw it kept, counted
--- with the kept backups taken before it. One that never became ready stored
--- nothing.
 select 'database_volume'::text as kind, v.id, v.workspace_id, (v.size_gib::bigint * 1073741824)::bigint as bytes,
        v.created_at::timestamptz as billed_from,
        coalesce(v.delete_requested_at, w.deletion_requested_at) as billing_ends_at,
@@ -348,9 +331,6 @@ select (exists (
 ))::bool;
 
 -- name: MeteredSeats :many
--- Every account with more members than the smallest plan includes, counted
--- in distinct people across the workspaces it owns, or whose seat cursor
--- holds seats or does not say what it holds, with that cursor.
 select a.user_id, a.terms_version, (a.complimentary_since is not null)::bool as complimentary,
        count(distinct m.user_id)::int as members, u.billed_through, u.held
 from billing_accounts a
@@ -362,9 +342,6 @@ having count(distinct m.user_id) > @least_included::int or u.held > 0
     or (u.billed_through is not null and u.held is null);
 
 -- name: SourceBilled :one
--- A deleted source is billed once its cursor is complete: a pass plans a
--- source it has never seen from its start to its end. A backup that never
--- became ready is not metered and has nothing to bill.
 select (exists (
     select 1 from usage_cursors u where u.source_kind = @source_kind and u.source_id = @source_id and u.complete
 ) or (@source_kind::text = 'database_backup' and not exists (

@@ -250,8 +250,7 @@ type RecordDeliveryParams struct {
 }
 
 // Provider events arrive out of order: an older event never replaces a newer
-// one, and only messages the provider accepted take delivery states. The
-// detail is the newest event's, so a delay's ends when the message arrives.
+// one, and only messages the provider accepted take delivery states.
 func (q *Queries) RecordDelivery(ctx context.Context, arg RecordDeliveryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recordDelivery,
 		arg.State,

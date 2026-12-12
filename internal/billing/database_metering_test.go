@@ -38,8 +38,6 @@ func (f *fixture) databaseNode(workspace uuid.UUID, name string, replicaOf *uuid
 
 const owed = 2 * time.Hour
 
-// aged makes the database's volume one created owed ago, 8 minutes and a
-// second into a quarter-hour, and returns when.
 func (f *fixture) aged(d testDatabase) time.Time {
 	f.t.Helper()
 	created := time.Now().UTC().Truncate(MeteringPeriod).Add(-owed + 8*time.Minute + time.Second)
@@ -92,8 +90,6 @@ func attachedRate(c RateCard) int64 { return c.Disk.AttachedGiBMonth }
 
 func volumeRate(c RateCard) int64 { return c.Platform.VolumeGiBMonth }
 
-// A database volume bills from the instant it was created to the instant
-// its deletion was asked for.
 func TestADatabaseVolumeBillsItsProvisionedSizeWhileNoContainerHoldsIt(t *testing.T) {
 	t.Parallel()
 	const gib = 40
@@ -140,8 +136,6 @@ update block_volumes set connection_id = (select id from conn) where id = $3`, o
 	}
 }
 
-// A database volume that grew bills its old size up to the pass that sees
-// the new one and the new size from there.
 func TestAGrownDatabaseVolumeBillsItsNewSizeFromWhenItGrew(t *testing.T) {
 	t.Parallel()
 	const was, grown = int64(10 << 30), int64(12 << 30)
@@ -185,8 +179,7 @@ func TestADatabasesBackupsBillPastTheStorageItsDiskIncludes(t *testing.T) {
 		state string
 		bytes int64
 		bills bool
-		// ends is how long after it was taken a backup no longer kept ended.
-		ends time.Duration
+		ends  time.Duration
 	}
 	var backups []backup
 	for range databaseBackupDisksIncluded {

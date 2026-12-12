@@ -45,8 +45,6 @@ select exists (
 )::bool;
 
 -- name: PruneContainerLogs :execrows
--- A container can run for months, so its output is a rolling window: a line
--- goes once it was written longer ago than the retention.
 delete from container_logs where id in (
     select old.id from container_logs old
     where old.workspace_id = any(@workspace_ids::uuid[])
@@ -56,16 +54,12 @@ delete from container_logs where id in (
 );
 
 -- name: PruneUnownedContainerLogs :execrows
--- Lines written before a line carried its workspace are kept seven days.
 delete from container_logs where id in (
     select old.id from container_logs old
     where old.workspace_id is null and old.logged_at < now() - interval '7 days'
     limit @max_rows
     for update skip locked
 );
-
--- A workload's lines come from several containers, each writing its own
--- batches, so they are paged by (writer, id) as task logs are.
 
 -- name: OutputCursor :one
 select writer::text::bigint as writer from container_logs where id = @id and writer is not null;

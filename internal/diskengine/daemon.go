@@ -266,10 +266,7 @@ func readPID(path string) (int, error) {
 
 // daemonAlive reports whether pid is this disk's daemon. After a restart the
 // kernel may have handed the pid to another process, so its command line must
-// name this disk's monitor socket. A process whose command line cannot be
-// read is taken to be the daemon: a device is disconnected under its
-// filesystem once its daemon is gone, and a process out of file descriptors
-// must not take a working disk for one.
+// name this disk's monitor socket.
 func daemonAlive(p diskPaths, pid int) bool {
 	args, err := processArgs(pid)
 	return err != nil || isDaemon(p, args)
@@ -296,8 +293,6 @@ func (d served) stop(ctx context.Context) error {
 			return fmt.Errorf("stop qemu-storage-daemon %d: quit failed (%w) and SIGTERM failed: %w", pid, quitErr, err)
 		}
 	}
-	// The daemon exits once it has answered what it holds; one that answers
-	// nothing meanwhile is killed, which ends it as well.
 	err := d.ask(ctx, func(ctx context.Context) error {
 		<-ctx.Done()
 		return nil

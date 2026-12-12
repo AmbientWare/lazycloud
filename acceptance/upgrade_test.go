@@ -102,8 +102,6 @@ func TestAnOldAgentWithALiveVolumeUpdates(t *testing.T) {
 	agent.stop()
 }
 
-// An agent of the release this change replaces that restarts on a ready
-// host after the target moved on takes work while it moves to the target.
 func TestAnOldAgentRestartingAfterTheTargetChangedServesWhileItUpdates(t *testing.T) {
 	t.Parallel()
 	old := oldRelease(t)

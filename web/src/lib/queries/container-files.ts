@@ -24,7 +24,6 @@ export function containerFilesQueryOptions(workspace: string, containerId: strin
           signal,
         }),
       );
-      // A filesystem that records no modification time reports the Unix epoch.
       const files = list.files.map((file) =>
         file.mod_time && Date.parse(file.mod_time) <= 0 ? { ...file, mod_time: undefined } : file,
       );

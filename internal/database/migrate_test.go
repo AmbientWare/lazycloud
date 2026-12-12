@@ -12,9 +12,6 @@ import (
 	"github.com/AmbientWare/lazycloud/migrations"
 )
 
-// An online migration runs statement by statement outside a transaction, so
-// nothing rolls a half-applied one back: applied again, as after a build that
-// failed, it must leave every index it names there and usable.
 func TestOnlineMigrationsBuildTheirIndexes(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

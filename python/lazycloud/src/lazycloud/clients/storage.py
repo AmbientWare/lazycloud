@@ -359,7 +359,6 @@ def _put(
 
 
 def _transfer(action: str, attempt: Callable[[], T]) -> T:
-    """Run one transfer, again from its first byte when the connection drops."""
     failures = 0
     while True:
         try:

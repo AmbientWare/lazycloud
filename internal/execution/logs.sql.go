@@ -208,9 +208,6 @@ type PruneTaskLogsParams struct {
 	MaxTasks         int32
 }
 
-// Deletes the lines of up to max_tasks tasks of the workspaces that ended
-// longer ago than the retention, and marks the tasks so they are not
-// visited again.
 func (q *Queries) PruneTaskLogs(ctx context.Context, arg PruneTaskLogsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneTaskLogs, arg.WorkspaceIds, arg.RetentionSeconds, arg.MaxTasks)
 	if err != nil {

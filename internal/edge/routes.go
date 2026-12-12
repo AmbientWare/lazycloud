@@ -25,11 +25,10 @@ type workload struct {
 	appID         uuid.UUID
 	app, name     string
 	kind          apitypes.WorkloadKind
-	// refusal is what a request is told while the workload takes none.
-	refusal   error
-	subdomain string
-	hostname  string
-	active    *release
+	refusal       error
+	subdomain     string
+	hostname      string
+	active        *release
 }
 
 type release struct {
@@ -268,9 +267,6 @@ func (e *Edge) readID(ctx context.Context, id uuid.UUID) (target, error) {
 
 var errStopped = errors.New("the deployment is stopped")
 
-// refusalByID is why a release reached by its own host takes no requests,
-// or nil: a preview takes them while its lease is live, caller code until
-// it is deleted, and a deployed version while its workload and app do.
 func refusalByID(r *release, row ReleaseRouteRow) error {
 	switch {
 	case r.preview && row.PreviewLive, r.workingTree && row.AppState != "deleted" && row.DesiredState != "deleted":

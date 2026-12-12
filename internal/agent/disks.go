@@ -287,14 +287,10 @@ func (c *container) publishLoop(ctx context.Context) {
 	}
 }
 
-// lostDisk tells the disk's owner that its attachment stopped working for
-// cause before the disk was released.
 func lostDisk(d *heldDisk, cause reason) reason {
 	return "disk " + reason(d.Name) + " stopped being served: " + cause + "; what reached it is saved"
 }
 
-// diskLostOf is what the disk's owner reads of err, which says the disk's
-// attachment was lost.
 func diskLostOf(d *heldDisk, err error) reason {
 	return lostDisk(d, reasonOf(err, "the machine stopped serving it"))
 }
@@ -404,7 +400,6 @@ func (a *Agent) release(ctx context.Context, container string, d *heldDisk) erro
 		if err != nil {
 			return err
 		}
-		// The publish or the detach may be what found the attachment lost.
 		if local, err = a.localDisk(ctx, d.ID); err != nil {
 			return err
 		}
@@ -441,7 +436,6 @@ func (a *Agent) reportDisk(ctx context.Context, container string, d *heldDisk, o
 	d.reported = failure == nil
 }
 
-// localDisk describes the disk's local copy, nil when the host keeps none.
 func (a *Agent) localDisk(ctx context.Context, disk string) (*diskengine.LocalDisk, error) {
 	disks, err := a.diskEngine.List(ctx)
 	if err != nil {

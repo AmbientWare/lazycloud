@@ -215,7 +215,6 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 	}
 }
 
-// warnings holds what the server logged at warning level or above.
 type warnings struct {
 	mu   sync.Mutex
 	text strings.Builder
@@ -255,9 +254,6 @@ func (e *env) do(method, path, token string, body any, out any) int {
 	return resp.StatusCode
 }
 
-// checkContract holds an operation's answer to the contract's schema for
-// it. Clients in other languages reject what decoding into Go types accepts,
-// such as null where the contract says array.
 func (e *env) checkContract(resp *http.Response, body []byte) {
 	e.t.Helper()
 	route, params, err := operations.FindRoute(resp.Request)
@@ -401,8 +397,6 @@ func TestARequestMayNameEveryContainerAPlanAllows(t *testing.T) {
 	}
 }
 
-// dial opens a connection to the API for a request sent in parts. It is
-// closed when the test ends.
 func (e *env) dial(t *testing.T) *net.TCPConn {
 	t.Helper()
 	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(e.url, "http://"))
@@ -416,9 +410,6 @@ func (e *env) dial(t *testing.T) *net.TCPConn {
 	return conn.(*net.TCPConn)
 }
 
-// A caller who may not make a request is refused before any of its body is
-// read, and a request anyone may make reads only a small body, so a caller
-// with no credential cannot make the API wait for or hold a large one.
 func TestARequestIsRefusedBeforeABodyItsCallerMayNotSend(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -453,9 +444,6 @@ func TestARequestIsRefusedBeforeABodyItsCallerMayNotSend(t *testing.T) {
 	}
 }
 
-// A token restricted to one workspace carries no authority over its account:
-// every operation that acts for the account refuses it before any of its body
-// is read, an administrator's included.
 func TestATokenRestrictedToOneWorkspaceIsRefusedEveryAccountOperationBeforeItsBody(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -505,7 +493,6 @@ func TestATokenRestrictedToOneWorkspaceIsRefusedEveryAccountOperationBeforeItsBo
 	}
 }
 
-// A body its caller breaks is a bad request, not a lost sign-in.
 func TestABodyItsCallerBreaksIsABadRequest(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -513,8 +500,7 @@ func TestABodyItsCallerBreaksIsABadRequest(t *testing.T) {
 		"Host: api.test\r\nAuthorization: Bearer " + e.owner + "\r\nContent-Type: application/octet-stream\r\n"
 	for _, c := range []struct {
 		name, request string
-		// closes is whether the caller then closes its sending side.
-		closes bool
+		closes        bool
 	}{
 		{"shorter than it said, then ended", upload + "Content-Length: 4096\r\n\r\n" + strings.Repeat("x", 1024), true},
 		{"broken chunk framing", upload + "Transfer-Encoding: chunked\r\n\r\nzz\r\n", false},
@@ -885,8 +871,6 @@ func TestEveryReadOfAnEmptyWorkspaceAnswersWithinTheContract(t *testing.T) {
 	}
 }
 
-// A request has a record once it ends. Until then it is known by the lines
-// it wrote, so a stream or a socket that is still open has readable logs.
 func TestRequestLogsAreKnownByTheRecordOrTheLines(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

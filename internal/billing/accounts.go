@@ -58,8 +58,6 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 	for n, l := range lots {
 		credits[n] = apitypes.CreditLot{Kind: apitypes.CreditKind(l.Kind), RemainingNanos: l.RemainingNanos, ExpiresAt: l.ExpiresAt}
 	}
-	// A complimentary account's accrued cost is waived when it reaches the
-	// ledger, so it never comes out of the balance.
 	balance := row.BalanceNanos
 	if !complimentary {
 		balance -= row.AccruedNanos

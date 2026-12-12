@@ -48,8 +48,7 @@ where id = @id and attempts = @attempts and state = 'queued';
 
 -- name: RecordDelivery :execrows
 -- Provider events arrive out of order: an older event never replaces a newer
--- one, and only messages the provider accepted take delivery states. The
--- detail is the newest event's, so a delay's ends when the message arrives.
+-- one, and only messages the provider accepted take delivery states.
 update email_outbox
 set state = @state, delivery_event_at = @occurred_at, last_error = @detail
 where provider_message_id = @provider_message_id

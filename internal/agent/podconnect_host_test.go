@@ -305,8 +305,6 @@ func TestOnlyAPodOfAContainersWorkspaceIsReachedAtAPodAddress(t *testing.T) {
 	control, pod, received := podRangeListener(t, e.bridgeGateway(t))
 
 	t.Run("a container that is not the agent's keeps the machine's own ports and is refused at a pod address", func(t *testing.T) {
-		// The table of an agent this test process stopped still keeps the
-		// addresses its containers had, and Docker hands those out again.
 		for range 64 {
 			name := "lazycloud-stray-" + uuid.NewString()[:8]
 			testkit.MustDocker(t, "run", "-d", "--name", name, "--label", e.label(), copyOf(t, testImage), "sleep", "600")
@@ -1025,9 +1023,6 @@ func TestAGeneralHostsWorkloadsReachATargetThatIsNotTheirHost(t *testing.T) {
 	reachFromHost(t, false, "reach open open open open ConnectionRefusedError end")
 }
 
-// awayTargets serves port 80 at a link-local, a private and a public address
-// the host routes to and does not hold: they are a network namespace's, behind
-// an interface of the host.
 func awayTargets(t *testing.T, label string) []string {
 	t.Helper()
 	run := func(name string, args ...string) {
@@ -1040,7 +1035,6 @@ func awayTargets(t *testing.T, label string) []string {
 	t.Cleanup(func() { _, _ = testkit.Docker(t, "rm", "-f", server) })
 	namespace := strings.TrimSpace(testkit.MustDocker(t, "inspect", "-f", "{{.State.Pid}}", server))
 	inside := func(args ...string) { run("nsenter", append([]string{"-t", namespace, "-n", "ip"}, args...)...) }
-	// Two tests hold these routes at once, so each takes addresses of its own.
 	id := uuid.New()
 	near, far := "lcn"+id.String()[:8], "lcf"+id.String()[:8]
 	run("ip", "link", "add", near, "type", "veth", "peer", "name", far)
@@ -1048,8 +1042,6 @@ func awayTargets(t *testing.T, label string) []string {
 	run("ip", "link", "set", far, "netns", namespace)
 	run("ip", "link", "set", near, "up")
 	inside("link", "set", far, "up")
-	// What the host forwards leaves from this address, which the namespace
-	// answers by way of the interface.
 	run("ip", "addr", "add", fmt.Sprintf("192.0.2.%d/32", 1+id[0]%250), "dev", near)
 	inside("route", "add", "default", "dev", far)
 	var targets []string
@@ -1087,8 +1079,6 @@ func reachFromHost(t *testing.T, databaseHost bool, want string) {
 	targets = append(targets, awayTargets(t, primaryHost.label())...)
 	targets = append(targets, net.JoinHostPort(primaryHost.bridgeGateway(t).String(), port))
 	if databaseHost {
-		// The forward to the platform's storage is at a pod address, which a
-		// database container may send to, and carries none of what it sends.
 		targets = append(targets, net.JoinHostPort(hostproto.StorageForwardAddress().String(), port))
 	}
 

@@ -31,8 +31,6 @@ print("sent", flush=True)
 // A datagram of 1000 bytes is 1028 on the wire: IPv4 and UDP headers.
 const publicEgressBytes = 10 * 1028
 
-// egress is the last count the agent reported of what the container sent
-// past the private networks.
 func (s *serverSession) egress(container string) (*hostproto.EgressCounter, bool) {
 	var last *hostproto.EgressCounter
 	for _, m := range s.messages() {
@@ -123,22 +121,16 @@ func TestAContainersMemorySampleHoldsWhatItHoldsAfterAFork(t *testing.T) {
 	s.send(t, start)
 	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	waitLog(t, e.server, id, "forked")
-	// The kernel's counters trail the fork. Once they have settled, the
-	// container's processes map less than it holds.
 	stat := filepath.Join(e.cgroupOf("lazycloud-"+id), "memory.stat")
 	testkit.Eventually(t, "the processes of "+id+" map less than it holds", func() bool {
 		mem := readKeyed(stat)
 		return mem["anon"] > 0 && mem["anon"]+mem["file_mapped"] < heldMemoryBytes
 	})
-	// The interpreter and, under a sandbox, the sandbox's own memory come
-	// on top of what the workload holds.
 	if got := nextMemorySample(t, s, id); got < heldMemoryBytes || got > heldMemoryBytes*3/2 {
 		t.Fatalf("a container holding %d bytes after a fork is sampled at %d", heldMemoryBytes, got)
 	}
 }
 
-// nextMemorySample is the memory of a sample the agent took of the container
-// wholly after the call.
 func nextMemorySample(t *testing.T, s *serverSession, id string) uint64 {
 	t.Helper()
 	from := len(s.messages())
@@ -184,8 +176,6 @@ func TestAContainersMemorySampleLeavesOutTheFilesItReadAndWrote(t *testing.T) {
 	s.send(t, start)
 	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	waitLog(t, e.server, id, "read")
-	// The host keeps the file's data in memory it can drop, under a sandbox
-	// too, and charges the container for it.
 	mem := readKeyed(filepath.Join(e.cgroupOf("lazycloud-"+id), "memory.stat"))
 	if cached := mem["file"] - mem["shmem"]; cached < cachedFileBytes/2 {
 		t.Fatalf("the host caches %d bytes of the %d the container wrote and read; the check needs them cached", cached, cachedFileBytes)

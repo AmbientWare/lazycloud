@@ -31,8 +31,6 @@ import (
 
 const (
 	exitStopped = 78
-	// exitRemoved ends the service as a success that disables itself: the
-	// server no longer knows the host, and would refuse it at every boot.
 	exitRemoved = 79
 	exitUsage   = 2
 )

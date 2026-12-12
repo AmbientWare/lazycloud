@@ -2,8 +2,6 @@
 select user_id from workspace_members where workspace_id = @workspace_id and role = 'owner';
 
 -- name: WorkspaceTerms :many
--- Every owned workspace with the terms its owner's account is on; an owner
--- with no account has none.
 select m.workspace_id, coalesce(a.terms_version, '')::text as terms_version,
        (a.payment_method_attached_at is not null)::bool as has_card,
        (a.complimentary_since is not null)::bool as complimentary
@@ -42,7 +40,6 @@ left join image_builds b on b.id = c.image_build_id
 where o.user_id = @user_id and o.role = 'owner' and c.state <> 'stopped' and b.mirror is not true;
 
 -- name: OwnedWorkspaceCount :one
--- A workspace being deleted is no longer one the account owns.
 select count(*)::int
 from workspace_members m
 join workspaces w on w.id = m.workspace_id

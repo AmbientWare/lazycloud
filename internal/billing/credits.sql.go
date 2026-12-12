@@ -100,7 +100,6 @@ type SpendableLotsRow struct {
 	ExpiresAt      *time.Time
 }
 
-// The credit that can pay for usage now, in the order it is spent.
 func (q *Queries) SpendableLots(ctx context.Context, userID uuid.UUID) ([]SpendableLotsRow, error) {
 	rows, err := q.db.Query(ctx, spendableLots, userID)
 	if err != nil {

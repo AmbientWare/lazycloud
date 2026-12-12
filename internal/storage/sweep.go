@@ -113,8 +113,6 @@ func (s *Storage) sweepDisks(ctx context.Context, logger *slog.Logger) (int, err
 
 func diskPrefix(disk uuid.UUID) string { return hostproto.DiskPrefix(disk.String()) }
 
-// sweepDeleted removes the bytes of deleted volumes or disks, and each row
-// once its bytes are gone and billing has written its last entry.
 func sweepDeleted[R DeletingVolumesRow | DeletingDisksRow](ctx context.Context, s *Storage, logger *slog.Logger, kind billing.StoredSource, rows []R,
 	prefix func(uuid.UUID) string, deleteRow func(context.Context, uuid.UUID) error,
 ) int {

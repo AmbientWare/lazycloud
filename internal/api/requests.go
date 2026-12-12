@@ -34,8 +34,6 @@ func (s *server) ListHttpRequestLogs(ctx context.Context, req ListHttpRequestLog
 		return nil, err
 	}
 	if len(entries) == 0 {
-		// A request has no record until it ends, so one still being served
-		// is known by the lines it wrote.
 		wrote, err := s.owners.Execution.RequestWrote(ctx, uuid.UUID(ws.ID), req.HttpRequest)
 		if err != nil {
 			return nil, err

@@ -20,9 +20,6 @@ func saysItCheckpoints(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, said bo
 	dbtest.Exec(t, pool, "update hosts set checkpoints = $2 where id = $1", host, said)
 }
 
-// A checkpoint-enabled release gets one automatic snapshot, of its oldest
-// ready container on a host that did not say it cannot checkpoint, and that
-// container's host is woken to take it.
 func TestAutomaticSnapshotTakesTheOldestReadyContainerOnce(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

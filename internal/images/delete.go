@@ -59,12 +59,6 @@ func (i *Images) List(ctx context.Context, workspace identity.WorkspaceID, curso
 // refused while the image is in use there: a build the workspace started
 // is running, a release that can still start containers pins it, or a
 // memory snapshot of one can still be restored.
-//
-// What the image stored for the workspace alone, its own builds and a
-// published filesystem, goes to the layer sweep to delete from the registry;
-// the sweep retires converted layers no other image uses. An image built
-// once for every workspace that resolves its definition stays for the
-// others, and the sweep takes its shared copy once nobody holds the image.
 func (i *Images) Delete(ctx context.Context, workspace identity.WorkspaceID, id string) error {
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
@@ -142,13 +136,6 @@ func (c Config) storedFor(workspace identity.WorkspaceID, reference string) bool
 		strings.HasPrefix(repository, c.Repository+"/workspace-images/"+uuid.UUID(workspace).String()+"/"))
 }
 
-// collectUnheld takes the shared registry copy from each published image
-// that stayed unheld through the grace period: no workspace holds the
-// image, no build of it runs, no held release pins it, nothing live runs
-// the copy, and it was not published or started within the period before.
-// The first sweep that sees an image unheld only starts its grace period,
-// and logs it. A collected image builds again when a workspace next
-// resolves its definition.
 func (i *Images) collectUnheld(ctx context.Context, logger *slog.Logger) error {
 	grace := layerGrace.Seconds()
 	marked, err := i.queries.MarkUnheldImages(ctx, MarkUnheldImagesParams{GraceSeconds: grace})
@@ -174,8 +161,6 @@ func (i *Images) collectUnheld(ctx context.Context, logger *slog.Logger) error {
 	return nil
 }
 
-// takeUnheld returns no reference when the image came to be held before it
-// was locked.
 func (i *Images) takeUnheld(ctx context.Context, digest []byte, grace float64) (string, error) {
 	var reference string
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
@@ -202,10 +187,6 @@ func (i *Images) takeUnheld(ctx context.Context, digest []byte, grace float64) (
 	return reference, err
 }
 
-// deleteReferences deletes the queued references nothing live uses from the
-// registry. Each is deleted with its queue row held, so a build that pushed
-// the reference again either keeps it first or finds it gone when it reads
-// the registry afterwards.
 func (i *Images) deleteReferences(ctx context.Context, logger *slog.Logger) error {
 	references, err := i.queries.ReferencesToDelete(ctx, layerSweepBatch)
 	if err != nil {
@@ -232,8 +213,6 @@ func (i *Images) deleteReferences(ctx context.Context, logger *slog.Logger) erro
 	return nil
 }
 
-// deleteStored deletes stored, a reference by digest or a whole repository,
-// from the platform registry. What the registry no longer holds is deleted.
 func (i *Images) deleteStored(ctx context.Context, stored string) error {
 	ctx, cancel := context.WithTimeout(ctx, registryTimeout)
 	defer cancel()

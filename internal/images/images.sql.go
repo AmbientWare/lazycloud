@@ -239,9 +239,6 @@ type DropWorkspaceImagesParams struct {
 	Mirrors     [][]byte
 }
 
-// Ends the workspace's hold on an image and on the mirrors the platform
-// made of it there, and returns the references they published for the
-// workspace alone.
 func (q *Queries) DropWorkspaceImages(ctx context.Context, arg DropWorkspaceImagesParams) ([]*string, error) {
 	rows, err := q.db.Query(ctx, dropWorkspaceImages, arg.WorkspaceID, arg.ImageDigest, arg.Mirrors)
 	if err != nil {
@@ -292,8 +289,6 @@ type GrantImageParams struct {
 	Kind        string
 }
 
-// A mirror the workspace then resolves or publishes itself becomes that
-// kind.
 func (q *Queries) GrantImage(ctx context.Context, arg GrantImageParams) error {
 	_, err := q.db.Exec(ctx, grantImage, arg.WorkspaceID, arg.ImageDigest, arg.Kind)
 	return err
@@ -389,10 +384,6 @@ type ImageHolderRow struct {
 	SnapshotID  string
 }
 
-// What keeps an image of the workspace in use: a held release pins it. A
-// release with a container that has not stopped comes first, then one that
-// can still start containers, then one held by a memory snapshot; an id is
-// empty when there is none.
 func (q *Queries) ImageHolder(ctx context.Context, arg ImageHolderParams) (ImageHolderRow, error) {
 	row := q.db.QueryRow(ctx, imageHolder, arg.WorkspaceID, arg.ID)
 	var i ImageHolderRow
@@ -548,9 +539,6 @@ const keepReference = `-- name: KeepReference :exec
 delete from image_reference_deletions where reference = $1
 `
 
-// A reference pushed again is no longer the sweep's to delete. It waits out
-// a sweep that is deleting the reference, so the caller reads the registry
-// afterwards to know the reference is there.
 func (q *Queries) KeepReference(ctx context.Context, reference string) error {
 	_, err := q.db.Exec(ctx, keepReference, reference)
 	return err
@@ -625,8 +613,6 @@ type ListWorkspaceImagesRow struct {
 	GlobalConverted bool
 }
 
-// The images the workspace built or published, newest first, each as
-// WorkspaceImage reads it. Mirrors are the platform's and are left out.
 func (q *Queries) ListWorkspaceImages(ctx context.Context, arg ListWorkspaceImagesParams) ([]ListWorkspaceImagesRow, error) {
 	rows, err := q.db.Query(ctx, listWorkspaceImages,
 		arg.WorkspaceID,
@@ -754,7 +740,6 @@ type LockWorkspaceImageRow struct {
 	Kind            string
 }
 
-// The workspace's hold on an image, locked while it is deleted.
 func (q *Queries) LockWorkspaceImage(ctx context.Context, arg LockWorkspaceImageParams) (LockWorkspaceImageRow, error) {
 	row := q.db.QueryRow(ctx, lockWorkspaceImage, arg.WorkspaceID, arg.ID)
 	var i LockWorkspaceImageRow
@@ -808,8 +793,6 @@ select unnest($1::text[])
 on conflict do nothing
 `
 
-// Hands references to the layer sweep to delete from the registry, and ends
-// the grace period their last use gave their layers.
 func (q *Queries) QueueReferenceDeletions(ctx context.Context, refs []string) error {
 	_, err := q.db.Exec(ctx, queueReferenceDeletions, refs)
 	return err
@@ -901,7 +884,6 @@ type WorkspaceBuildingParams struct {
 	WorkspaceID uuid.UUID
 }
 
-// The running build of an image that the workspace started.
 func (q *Queries) WorkspaceBuilding(ctx context.Context, arg WorkspaceBuildingParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, workspaceBuilding, arg.ImageDigest, arg.WorkspaceID)
 	var id uuid.UUID

@@ -339,10 +339,6 @@ type InsertLedgerEntriesParams struct {
 	ImageBuildIds   []uuid.UUID
 }
 
-// Entries already written are skipped, so a repeated batch adds nothing to
-// the hourly totals. An hour's total is split where credit the account has
-// not spent expired inside it, so every total is of usage that credit either
-// may pay all of or none of. Accounts with new cost become due for a rollup.
 func (q *Queries) InsertLedgerEntries(ctx context.Context, arg InsertLedgerEntriesParams) error {
 	_, err := q.db.Exec(ctx, insertLedgerEntries,
 		arg.SourceKinds,
@@ -397,8 +393,6 @@ type LotExpiriesRow struct {
 	ExpiresAt time.Time
 }
 
-// When credit the owners have not spent expired inside the time a pass
-// bills, in order for each owner.
 func (q *Queries) LotExpiries(ctx context.Context, arg LotExpiriesParams) ([]LotExpiriesRow, error) {
 	rows, err := q.db.Query(ctx, lotExpiries, arg.Owners, arg.Since, arg.Until)
 	if err != nil {
@@ -736,11 +730,6 @@ type MeteredDatabaseStorageRow struct {
 	Waived        bool
 }
 
-// A backup is kept while it is ready and has not expired. One no longer
-// kept ended when it expired, which deleting it makes now. It is read until
-// its last entry is written, whether or not a pass saw it kept, counted
-// with the kept backups taken before it. One that never became ready stored
-// nothing.
 func (q *Queries) MeteredDatabaseStorage(ctx context.Context, includedDisks int64) ([]MeteredDatabaseStorageRow, error) {
 	rows, err := q.db.Query(ctx, meteredDatabaseStorage, includedDisks)
 	if err != nil {
@@ -801,8 +790,6 @@ type MeteredDisksRow struct {
 	Waived        bool
 }
 
-// attached_bytes is the declared size while a container holds the disk: it
-// took the lease, has not released it and has not stopped.
 func (q *Queries) MeteredDisks(ctx context.Context) ([]MeteredDisksRow, error) {
 	rows, err := q.db.Query(ctx, meteredDisks)
 	if err != nil {
@@ -855,9 +842,6 @@ type MeteredSeatsRow struct {
 	Held          *int64
 }
 
-// Every account with more members than the smallest plan includes, counted
-// in distinct people across the workspaces it owns, or whose seat cursor
-// holds seats or does not say what it holds, with that cursor.
 func (q *Queries) MeteredSeats(ctx context.Context, leastIncluded int32) ([]MeteredSeatsRow, error) {
 	rows, err := q.db.Query(ctx, meteredSeats, leastIncluded)
 	if err != nil {
@@ -910,8 +894,6 @@ type MeteredVolumesRow struct {
 	Waived        bool
 }
 
-// measured_at is when storage last measured size_bytes; a volume never
-// measured has no known size after its creation.
 func (q *Queries) MeteredVolumes(ctx context.Context) ([]MeteredVolumesRow, error) {
 	rows, err := q.db.Query(ctx, meteredVolumes)
 	if err != nil {
@@ -1055,8 +1037,6 @@ type SetAccruedParams struct {
 	Live    []int32
 }
 
-// The unwritten cost and live container count of every account the pass
-// metered a container for; every other account's are zeroed.
 func (q *Queries) SetAccrued(ctx context.Context, arg SetAccruedParams) error {
 	_, err := q.db.Exec(ctx, setAccrued, arg.UserIds, arg.Accrued, arg.Live)
 	return err
@@ -1085,9 +1065,6 @@ type SourceBilledParams struct {
 	SourceID   uuid.UUID
 }
 
-// A deleted source is billed once its cursor is complete: a pass plans a
-// source it has never seen from its start to its end. A backup that never
-// became ready is not metered and has nothing to bill.
 func (q *Queries) SourceBilled(ctx context.Context, arg SourceBilledParams) (bool, error) {
 	row := q.db.QueryRow(ctx, sourceBilled, arg.SourceKind, arg.SourceID)
 	var column_1 bool

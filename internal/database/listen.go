@@ -65,8 +65,7 @@ type Listener struct {
 	channels []Channel
 	logger   *slog.Logger
 
-	mu sync.Mutex
-	// subs holds, for each subscriber, whether a reconnect wakes it.
+	mu   sync.Mutex
 	subs map[subKey]map[chan struct{}]bool
 }
 

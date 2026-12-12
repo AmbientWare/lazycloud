@@ -138,12 +138,9 @@ func (q *Queries) InsertContainerLogs(ctx context.Context, arg InsertContainerLo
 }
 
 const outputCursor = `-- name: OutputCursor :one
-
 select writer::text::bigint as writer from container_logs where id = $1 and writer is not null
 `
 
-// A workload's lines come from several containers, each writing its own
-// batches, so they are paged by (writer, id) as task logs are.
 func (q *Queries) OutputCursor(ctx context.Context, id int64) (int64, error) {
 	row := q.db.QueryRow(ctx, outputCursor, id)
 	var writer int64
@@ -167,8 +164,6 @@ type PruneContainerLogsParams struct {
 	MaxRows          int32
 }
 
-// A container can run for months, so its output is a rolling window: a line
-// goes once it was written longer ago than the retention.
 func (q *Queries) PruneContainerLogs(ctx context.Context, arg PruneContainerLogsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneContainerLogs, arg.WorkspaceIds, arg.RetentionSeconds, arg.MaxRows)
 	if err != nil {
@@ -186,7 +181,6 @@ delete from container_logs where id in (
 )
 `
 
-// Lines written before a line carried its workspace are kept seven days.
 func (q *Queries) PruneUnownedContainerLogs(ctx context.Context, maxRows int32) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneUnownedContainerLogs, maxRows)
 	if err != nil {

@@ -180,8 +180,6 @@ func runtimeDir(t *testing.T) string {
 
 func pushPythonBase() error {
 	target := "python-" + strings.ReplaceAll(pythonVersion, ".", "")
-	// The base is built for this machine alone: the other architecture
-	// would need an emulator, and no test here runs it.
 	bake := exec.CommandContext(context.Background(), "docker", "buildx", "bake", "--progress", "quiet",
 		"-f", "deploy/images/docker-bake.hcl", "--set", target+".platform=linux/"+runtime.GOARCH, target, "--push")
 	bake.Dir = ".."

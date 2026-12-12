@@ -52,8 +52,6 @@ type peerToken struct {
 	expires time.Time
 }
 
-// peerLink is the edge holding a host's data connection, when it is another
-// edge, and whether the host's agent admits.
 type peerLink struct {
 	address string
 	admits  bool

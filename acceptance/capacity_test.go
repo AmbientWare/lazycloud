@@ -122,12 +122,8 @@ func (p *platform) get(ctx context.Context, url string) answered {
 	return p.send(ctx, http.MethodGet, url, nil)
 }
 
-// streamedBodyBytes is more than an edge keeps of a body, so a request that
-// carries it can only be sent to a container once.
 const streamedBodyBytes = 256 << 10
 
-// postStreamed sends a body of streamedBodyBytes that the client sends once
-// and gives no length for.
 func (p *platform) postStreamed(ctx context.Context, url string) answered {
 	return p.send(ctx, http.MethodPost, url, io.LimitReader(endless{}, streamedBodyBytes))
 }
@@ -151,8 +147,6 @@ func (p *platform) send(ctx context.Context, method, url string, sent io.Reader)
 	return answered{status: resp.StatusCode, body: string(body), err: err}
 }
 
-// holdSlots holds every slot of the workload at once, which takes all of its
-// containers.
 func (p *platform) holdSlots(ctx context.Context, url string, slots int) []*heldRequest {
 	t := p.t
 	t.Helper()
@@ -168,9 +162,6 @@ func (p *platform) holdSlots(ctx context.Context, url string, slots int) []*held
 	return held
 }
 
-// burst holds every slot of the workload, sends maxPending+rejected more
-// requests, releases the held ones once the rejections are in, and expects
-// every other request served.
 func (p *platform) burst(url string, slots, maxPending, rejected int) {
 	t := p.t
 	t.Helper()
@@ -210,14 +201,6 @@ func (p *platform) burst(url string, slots, maxPending, rejected int) {
 
 const edgesInTurn = 2
 
-// queueAcrossEdges holds every slot of the workload through one edge, then
-// sends maxPending more requests through both in turn, each with a body its
-// client sends once. An edge counts only its own requests on a container,
-// so the other edge sends its requests to full containers. Their hosts
-// refuse them before any of the body is sent: each still waits in the one
-// line and counts in the demand the edges publish, both edges turn a
-// further request away, and every waiting one is served with its body once
-// the held are released.
 func (p *platform) queueAcrossEdges(name, url string, slots, maxPending int, both *http.Client) {
 	t := p.t
 	t.Helper()
@@ -250,8 +233,6 @@ where w.name = $1 and l.expires_at > now()`, name).Scan(&demand); err != nil {
 		return demand == slots+maxPending
 	})
 	testkit.Eventually(t, "both edges turn a request past max_pending away", func() bool {
-		// Two requests in a row reach both edges. One an edge lets wait is
-		// withdrawn, so it holds no place in the line for the next try.
 		for range edgesInTurn {
 			tryCtx, cancel := context.WithTimeout(ctx, time.Second)
 			a := p.get(tryCtx, url)
@@ -282,11 +263,6 @@ where w.name = $1 and l.expires_at > now()`, name).Scan(&demand); err != nil {
 	}
 }
 
-// Requests past a workload's capacity wait, up to max_pending, and are all
-// served once slots free; those past max_pending get 429. With two
-// containers allowed the waiting requests bring up the second, and none is
-// lost across them. The same holds when the requests arrive at two servers'
-// edges.
 func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)

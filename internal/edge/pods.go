@@ -38,8 +38,6 @@ var (
 	errPodStartFailed = errors.New("the pod failed to start")
 )
 
-// podRefusedError is a pod that takes no connections, as what an HTTP
-// caller is told: it is stopped, or its app is paused.
 type podRefusedError string
 
 func (e podRefusedError) Error() string { return string(e) }
@@ -103,8 +101,7 @@ type podTarget struct {
 	container     *uuid.UUID
 	port          int
 	spec          apitypes.WorkloadSpec
-	// refusal is why the pod takes no connections; nil while it does.
-	refusal error
+	refusal       error
 }
 
 func (t podTarget) exposing(ports []int) (podTarget, error) {
@@ -230,8 +227,6 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 	}
 }
 
-// awaitPod waits for a change to the pod's containers, or a second when no
-// notification announces one, and fails once deadline has passed.
 func awaitPod(ctx context.Context, wake <-chan struct{}, deadline time.Time) error {
 	timer := time.NewTimer(min(time.Until(deadline), time.Second))
 	defer timer.Stop()
@@ -290,7 +285,6 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 		return
 	}
 	defer e.holds.hold(uuid.UUID(container))()
-	// A pod's request has no deadline: its port answers when it answers.
 	ex, err := e.reach(ctx, host, &hostproto.RequestHead{ContainerId: container.String(), Kind: &hostproto.RequestHead_Port{Port: &hostproto.PortRequest{
 		Port: arith.ClampInt32(port), Http: e.requestHead(r, platformTokenConsumed, body, ""),
 	}}}, rc, body)

@@ -15,8 +15,6 @@ where c.host_id = any(@host_ids::uuid[]) and c.state <> 'stopped' and c.purpose 
 select id from containers where id = any(@ids::uuid[]) and state = 'stopped';
 
 -- name: QueuedReleasesPinnedToHost :many
--- The releases with queued tasks that name the machine host, in the given
--- workspaces or else in those the host serves.
 select distinct on (t.release_id) t.release_id, t.workspace_id, r.version, r.spec
 from hosts h
 join tasks t on t.status = 'queued' and t.workspace_id = any(coalesce(

@@ -77,9 +77,6 @@ select t.id, 1, $4, 'succeeded', $5, $3, $3 from t returning task_id`,
 	}
 }
 
-// The usage page answers for an account with thousands of containers on the
-// plan PostgreSQL keeps when it does not look at the question: every run is
-// a row and the rows add up to the window.
 func TestCostsByTaskAnswerOverThousandsOfEntriesOnAGenericPlan(t *testing.T) {
 	t.Parallel()
 	const containers = 3000
@@ -130,10 +127,6 @@ from (select id, row_number() over () as n from t) t join (select id, row_number
 	}
 }
 
-// Splitting a busy account's cost among its runs reads in step with the
-// runs and the entries, never with one times the other: a container that
-// lives long and serves many short runs has each attempt read a bounded
-// number of times, and each attempt reads only the entries it ran in.
 func TestCostsByTaskReadEachRunAndItsEntriesOnce(t *testing.T) {
 	t.Parallel()
 	const runs, others = 4000, 20
@@ -197,8 +190,6 @@ from (select id, row_number() over () as n from t) t`, ws, rel.id, busy, stopped
 	}
 }
 
-// A cost read the server stops at its bound answers that the window holds
-// too much, which a caller can act on.
 func TestACostReadStoppedAtItsBoundAsksForAShorterWindow(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

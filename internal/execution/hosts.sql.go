@@ -101,8 +101,6 @@ type QueuedReleasesPinnedToHostRow struct {
 	Spec        apitypes.WorkloadSpec
 }
 
-// The releases with queued tasks that name the machine host, in the given
-// workspaces or else in those the host serves.
 func (q *Queries) QueuedReleasesPinnedToHost(ctx context.Context, arg QueuedReleasesPinnedToHostParams) ([]QueuedReleasesPinnedToHostRow, error) {
 	rows, err := q.db.Query(ctx, queuedReleasesPinnedToHost, arg.WorkspaceIds, arg.HostID)
 	if err != nil {

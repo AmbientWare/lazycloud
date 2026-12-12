@@ -24,9 +24,6 @@ func onlyAddress(address netip.Addr) *net.IPNet {
 	return &net.IPNet{IP: address.AsSlice(), Mask: net.CIDRMask(32, 32)}
 }
 
-// awayListener listens at address in a network namespace of its own, which
-// the machine routes to from near. What a container sends there the machine
-// forwards, as it forwards what a container sends to the internet.
 func awayListener(t *testing.T, address, near netip.Addr) net.Listener {
 	t.Helper()
 	suffix := uuid.NewString()[:8]
@@ -146,9 +143,6 @@ time.sleep(600)
 func TestWhatAContainerSendsThePlatformsStorageIsCarriedByItsHostAndCountedOnlyWhenSentPastIt(t *testing.T) {
 	t.Parallel()
 	const platform, workspace, customer = "platform.store.test", "workspace.store.test", "customer.store.test"
-	// The store answers at an address of the documentation range, as the
-	// platform's does at a public one, and for every bucket there: a
-	// customer's is at the same address and port as the platform's.
 	address := netip.MustParseAddr("203.0.113.200")
 	listener := awayListener(t, address, netip.MustParseAddr("203.0.113.201"))
 	certificate, requests := tlsStore(t, listener, platform, workspace, customer)
@@ -192,7 +186,6 @@ func TestWhatAContainerSendsThePlatformsStorageIsCarriedByItsHostAndCountedOnlyW
 					t.Fatalf("the container wrote %q; want %q in it", log, want)
 				}
 			}
-			// The customer's name asked for at the forward's address reached no store.
 			if got, want := requests()[before:], []storeRequest{{name: platform, bytes: sent}, {name: workspace, bytes: sent}}; !slices.Equal(got, want) {
 				t.Fatalf("the store answered %v; want %v", got, want)
 			}
@@ -282,7 +275,6 @@ time.sleep(600)
 		s.phase(t, spec.GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 		return spec.GetContainerId()
 	}
-	// The list names a range the store is not in, and not the forward.
 	listed := started(&hostproto.NetworkPolicy{Allow: []string{"192.0.2.0/24"}})
 	waitLog(t, e.server, listed, "platform stored "+strconv.Itoa(sent))
 	blocked := started(&hostproto.NetworkPolicy{Block: true})

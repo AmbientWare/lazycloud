@@ -58,14 +58,13 @@ func ConfigFromEnv(publicURL string, session *pgxpool.Pool) Config {
 }
 
 type Billing struct {
-	pool    *pgxpool.Pool
-	session *pgxpool.Pool
-	queries *Queries
-	rates   rates
-	stripe  *stripeProvider
-	cfg     Config
-	logger  *slog.Logger
-	// costReadTimeout bounds one cost read.
+	pool            *pgxpool.Pool
+	session         *pgxpool.Pool
+	queries         *Queries
+	rates           rates
+	stripe          *stripeProvider
+	cfg             Config
+	logger          *slog.Logger
 	costReadTimeout time.Duration
 }
 

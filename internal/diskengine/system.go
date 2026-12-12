@@ -64,7 +64,6 @@ func servingMount(path string) (uint64, error) {
 	return st.Dev, nil
 }
 
-// processArgs is the command line of pid, and nil when no such process runs.
 func processArgs(pid int) ([]string, error) {
 	if pid <= 0 {
 		return nil, nil

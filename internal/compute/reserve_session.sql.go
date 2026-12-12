@@ -78,9 +78,6 @@ type HostsEnteringServiceRow struct {
 	Enters bool
 }
 
-// One host or all of them: joining with an open session and not bought for
-// the reserve. enters is whether it takes work now: its agent runs the
-// release it should, or it has been joining for longer than the limit.
 func (q *Queries) HostsEnteringService(ctx context.Context, arg HostsEnteringServiceParams) ([]HostsEnteringServiceRow, error) {
 	rows, err := q.db.Query(ctx, hostsEnteringService, arg.LimitSeconds, arg.ID)
 	if err != nil {

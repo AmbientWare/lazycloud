@@ -34,8 +34,7 @@ func (c *control) archiveFilesystem(w http.ResponseWriter, _ *http.Request) erro
 	}
 	skip := mountSet(mounts)
 	// gVisor mounts a tmpfs at /tmp when the image's is empty; what the
-	// workload wrote there is its own, as under runc. So is the workspace,
-	// which the host mounts for a container started with a source.
+	// workload wrote there is its own, as under runc.
 	delete(skip, "/tmp")
 	delete(skip, workspaceDir)
 	w.Header().Set("Content-Type", "application/x-tar")

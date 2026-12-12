@@ -110,8 +110,6 @@ type Edge struct {
 	records        chan requestRecord
 	droppedRecords atomic.Int64
 
-	// mu guards releases, versions, workloads, loads, others and misses, and is
-	// held only for map and counter updates, never across I/O.
 	mu        sync.Mutex
 	releases  map[uuid.UUID]*release
 	versions  map[versionKey]uuid.UUID

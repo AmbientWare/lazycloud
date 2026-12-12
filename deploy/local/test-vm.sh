@@ -61,8 +61,6 @@ install_virtiofsd() {
   chmod 0755 "$virtiofsd/bin/virtiofsd"
 }
 
-# Acceptance builds the Python base with buildx, which CI's runners carry
-# and the node image does not.
 BUILDX_VERSION=0.39.1
 BUILDX_SHA256=903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4
 buildx_plugin=/usr/local/lib/docker/cli-plugins/docker-buildx

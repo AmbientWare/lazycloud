@@ -61,8 +61,6 @@ func CheckMachineRuns(ctx context.Context, db DBTX, workspace uuid.UUID, spec ap
 	return nil
 }
 
-// machinePin returns the machine spec pins and its host, or "" when spec
-// pins none.
 func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec) (string, PinnedMachineRow, error) {
 	if spec.Placement == nil || spec.Placement.Machine == nil || *spec.Placement.Machine == "" {
 		return "", PinnedMachineRow{}, nil
@@ -94,8 +92,6 @@ func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes
 	return machine, row, nil
 }
 
-// machineOffline is why a run pinned to machine fails while the machine
-// does not report.
 func machineOffline(machine string) string {
 	return fmt.Sprintf("machine %q is offline; runs pinned to it fail until it is ready", machine)
 }

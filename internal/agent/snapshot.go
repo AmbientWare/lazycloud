@@ -56,8 +56,7 @@ type restorePoint struct {
 	snapshot  string
 	dir       string
 	automatic bool
-	// layout is nil for a snapshot that carries none.
-	layout *snapshotLayout
+	layout    *snapshotLayout
 }
 
 // snapshotLayout is what a snapshot records of its container's mounts, in a
@@ -65,7 +64,6 @@ type restorePoint struct {
 // container with the mounts it was taken with, and which those are changes
 // from one release to the next.
 type snapshotLayout struct {
-	// HostWorkspace says the host held the container's workspace.
 	HostWorkspace bool `json:"host_workspace"`
 }
 
@@ -74,9 +72,6 @@ const (
 	maxSnapshotLayout  = 4 << 10
 )
 
-// hostWorkspace reports whether the snapshot's container had its workspace
-// held by the host. A snapshot with no layout is from a release whose hosts
-// held the workspace of every container but a devbox.
 func (p *restorePoint) hostWorkspace(spec *hostproto.StartContainer) bool {
 	if p.layout == nil {
 		return !spec.GetPod().GetDevbox()
@@ -104,7 +99,7 @@ func (c *container) recordLayout(ctx context.Context, dir string) error {
 }
 
 func readLayout(dir string) (*snapshotLayout, error) {
-	file, err := os.Open(filepath.Join(dir, snapshotLayoutFile)) //nolint:gosec // a path under the agent's own directory
+	file, err := os.Open(filepath.Join(dir, snapshotLayoutFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

@@ -19,7 +19,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// sharedHost is the Host of a request for the shared workload.
 const sharedHost = sharedSubdomain + ".lazycloud.localhost:8082"
 
 // listening serves e on connections, as the server does. The tests here
@@ -38,14 +37,11 @@ func listening(t *testing.T, e *Edge) *httptest.Server {
 	return server
 }
 
-// caller is a client's connection to the edge.
 type caller struct {
 	net.Conn
 	answers *bufio.Reader
 }
 
-// start opens a connection to server and writes raw: a request, or the
-// start of one.
 func start(t *testing.T, server *httptest.Server, raw string) *caller {
 	t.Helper()
 	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
@@ -62,8 +58,6 @@ func start(t *testing.T, server *httptest.Server, raw string) *caller {
 	return &caller{Conn: conn, answers: bufio.NewReader(conn)}
 }
 
-// next reads the next response on the connection and returns its status
-// and its body, still to be read.
 func (c *caller) next(t *testing.T, which string) (int, io.Reader) {
 	t.Helper()
 	resp, err := http.ReadResponse(c.answers, nil)
@@ -74,7 +68,6 @@ func (c *caller) next(t *testing.T, which string) (int, io.Reader) {
 	return resp.StatusCode, resp.Body
 }
 
-// leave resets the connection.
 func (c *caller) leave(t *testing.T) {
 	t.Helper()
 	if err := c.Conn.(*net.TCPConn).SetLinger(0); err != nil {
@@ -85,8 +78,6 @@ func (c *caller) leave(t *testing.T) {
 	}
 }
 
-// endSending closes the client's end of the connection, which stays open
-// for an answer.
 func (c *caller) endSending(t *testing.T) {
 	t.Helper()
 	if err := c.Conn.(*net.TCPConn).CloseWrite(); err != nil {
@@ -94,8 +85,6 @@ func (c *caller) endSending(t *testing.T) {
 	}
 }
 
-// portHost is a host with one ready container of a pod, its streams parked
-// at an edge that serves connections, and the Host of the pod's port.
 func portHost(t *testing.T) (host *boundedHost, e *Edge, server *httptest.Server, address string) {
 	t.Helper()
 	pool := dbtest.New(t)
@@ -117,11 +106,6 @@ func (c *caller) toldToContinue(t *testing.T, which string) {
 	}
 }
 
-// A body the client sends once is sent to the host only after the host
-// says the container took the request. Over a connection, with a body of
-// no declared length: the request another edge's request keeps out of the
-// container waits in line with its body unread, and is served with all of
-// it.
 func TestAStreamedBodySentOverAConnectionWaitsForASlotAndArrivesWhole(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -163,11 +147,6 @@ func TestAStreamedBodySentOverAConnectionWaitsForASlotAndArrivesWhole(t *testing
 	}
 }
 
-// The server watches a connection for a client that left only once the
-// request's body is read to its end. A short body is read before the
-// request waits, so a request whose client leaves while it waits leaves
-// the line then: it holds no place against max_pending_tasks, is not
-// published as demand, and is not run when a slot frees.
 func TestARequestWithAShortBodyLeavesTheLineWhenItsClientLeaves(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -196,12 +175,6 @@ func TestARequestWithAShortBodyLeavesTheLineWhenItsClientLeaves(t *testing.T) {
 	}
 }
 
-// A client that declares a short body and does not send it keeps nothing
-// of the workload's: the request takes a slot only once its body is whole,
-// whether or not the host's agent admits. Other requests are served by the
-// container meanwhile, and the request is served when its body comes. The
-// client here sends Expect, so that the edge's 100 Continue says when the
-// edge is waiting for the body.
 func TestADeclaredBodyThatIsNotSentTakesNoSlot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -238,12 +211,6 @@ func TestADeclaredBodyThatIsNotSentTakesNoSlot(t *testing.T) {
 	}
 }
 
-// The server writes no response head while it waits to read a body its
-// client sent with Expect. A workload that answers before such a body came
-// is therefore answered through by ending the body, and the client gets
-// the answer. From then on the edge no longer sees the client leave, so
-// the request's deadline ends an answer that does not end itself. Either
-// way the container is free again.
 func TestAnAnswerBeforeTheBodyOfARequestSentWithExpectReachesTheClient(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -291,9 +258,6 @@ func TestAnAnswerBeforeTheBodyOfARequestSentWithExpectReachesTheClient(t *testin
 	}
 }
 
-// A body the edge cannot read to its end will never be whole. The host
-// keeps a worker for it until the request's stream ends, so the edge ends
-// the stream then and the container is free at once, not at the deadline.
 func TestABodyThatCannotBeReadGivesItsContainerBackAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -324,9 +288,6 @@ func TestABodyThatCannotBeReadGivesItsContainerBackAtOnce(t *testing.T) {
 	}
 }
 
-// Expect is the edge's server's to answer, and only an agent asks a
-// supervisor to say when a worker has a request: the host is sent neither
-// header from a caller.
 func TestACallersExpectAndAdmissionHeadersStayAtTheEdge(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -350,14 +311,6 @@ func TestACallersExpectAndAdmissionHeadersStayAtTheEdge(t *testing.T) {
 	}
 }
 
-// The server sees a client leave only once the request's body is read to
-// its end, and a body without a length or a long one is not read before
-// its request has a slot. Its connection is watched instead, with nothing
-// read from it, so such a request leaves the line when its client closes
-// or resets the connection, as one with a short body does. The client's
-// end of the connection closing is all the edge sees of a client that
-// closed, so the clients here close only that end: a kernel resets a
-// connection its client closed whole and left unanswered for a minute.
 func TestARequestWithAnUnreadBodyLeavesTheLineWhenItsClientLeaves(t *testing.T) {
 	t.Parallel()
 	part := strings.Repeat("b", 1<<10)
@@ -402,10 +355,6 @@ func TestARequestWithAnUnreadBodyLeavesTheLineWhenItsClientLeaves(t *testing.T) 
 	}
 }
 
-// A pod's or sandbox's port answers through the edge as a workload does: an
-// answer that comes while the request's body is still awaited reaches the
-// client, with or without Expect, and the port's container has the request
-// no longer.
 func TestAPortsAnswerBeforeTheBodyOfItsRequestReachesTheClient(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, expect string }{
@@ -440,10 +389,6 @@ func TestAPortsAnswerBeforeTheBodyOfItsRequestReachesTheClient(t *testing.T) {
 	}
 }
 
-// An answer that ended the body of a request sent with Expect leaves the
-// server blind to the client, and a port's request has no deadline. The
-// edge watches the connection from then on, so an answer that never ends
-// is over when its client leaves.
 func TestAnAnswerThatEndedItsRequestsBodyIsOverWhenTheClientLeaves(t *testing.T) {
 	t.Parallel()
 	host, _, server, address := portHost(t)
@@ -460,17 +405,11 @@ func TestAnAnswerThatEndedItsRequestsBodyIsOverWhenTheClientLeaves(t *testing.T)
 	testkit.Eventually(t, "the host has the container back once the client left", func() bool { return host.inFlight() == 0 })
 }
 
-// A body the edge cannot read to its end is its caller's fault: one that
-// breaks its framing, one that ends before its declared length, and one
-// whose connection is reset answer 400, not the 502 of a fault on the
-// platform's side. A caller that ended its body early still reads that
-// answer; one that reset its connection has it in the request's record.
 func TestABodyItsCallerBreaksIsAnswered400(t *testing.T) {
 	t.Parallel()
 	long := fmt.Sprintf("Expect: 100-continue\r\nContent-Length: %d\r\n\r\n", 4*shortBodyBytes)
 	for _, row := range []struct {
 		name, head, sent string
-		// continued means the edge reads the body before the rest is sent.
 		continued, reset bool
 	}{
 		{name: "a streamed body that breaks its framing", head: "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nnot a chunk\r\n"},
@@ -521,11 +460,6 @@ func TestABodyItsCallerBreaksIsAnswered400(t *testing.T) {
 	}
 }
 
-// A request that ends because its client left is one the edge writes no
-// answer of a workload's for. The server would write an empty 200, which a
-// client that closed only its end of the connection reads as success for a
-// request that never ran, so the edge answers 499, the status such a
-// request is recorded with.
 func TestARequestThatEndsWithItsClientGoneIsNotAnsweredSuccess(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, rest string }{
@@ -564,11 +498,6 @@ func TestARequestThatEndsWithItsClientGoneIsNotAnsweredSuccess(t *testing.T) {
 	}
 }
 
-// Ending an exchange ends the reading of a body still being sent, which the
-// server takes for the client leaving. A host whose stream fails, or a
-// container that fails the request, while a client is still sending is the
-// platform's fault all the same: the client, which is there, is answered
-// 502, and a workload's request is recorded with it.
 func TestARequestThatFailsPastTheEdgeWhileItsBodyIsStillSentAnswers502(t *testing.T) {
 	t.Parallel()
 	t.Run("a workload whose host's stream fails", func(t *testing.T) {
@@ -596,8 +525,6 @@ func TestARequestThatFailsPastTheEdgeWhileItsBodyIsStillSentAnswers502(t *testin
 	})
 }
 
-// stillSendingAnswers502 sends the start of a request for path at address
-// whose body the edge reads, lets the host fail it, and wants 502.
 func stillSendingAnswers502(t *testing.T, host *boundedHost, server *httptest.Server, path, address string) {
 	t.Helper()
 	sending := start(t, server, fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", path, address, 4*shortBodyBytes))
@@ -608,16 +535,11 @@ func stillSendingAnswers502(t *testing.T, host *boundedHost, server *httptest.Se
 	}
 }
 
-// An answer that breaks off after its status was sent ends its connection,
-// which is the only way to say so. That holds whatever broke it off: the
-// host's stream failing while the request's body is still being sent, or a
-// client that closed its end of the connection and still reads.
 func TestAnAnswerThatBreaksOffNeverEndsAsAWholeOne(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, request string
-		// closes means the client closes its end once the answer began.
-		closes bool
+		closes        bool
 	}{
 		{"the host's stream failing while the body is still being sent",
 			fmt.Sprintf("POST /early-lost HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\npart", sharedHost, 4*shortBodyBytes), false},

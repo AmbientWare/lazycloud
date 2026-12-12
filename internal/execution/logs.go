@@ -241,19 +241,13 @@ type storedLine[E any] struct {
 	settled bool
 }
 
-// lineReader reads the lines stored under key, whose followers wake on
-// channel.
 type lineReader[E any] struct {
-	channel database.Channel
-	key     uuid.UUID
-	// finished reports whether no more lines will be written, and
-	// ErrNotFound for a key outside the caller's workspace.
+	channel  database.Channel
+	key      uuid.UUID
 	finished func(context.Context) (bool, error)
-	// writerOf is the writer of the line with an id, or pgx.ErrNoRows.
 	writerOf func(ctx context.Context, id int64) (int64, error)
-	// tail is the position of the nth line from the end, or pgx.ErrNoRows.
-	tail  func(ctx context.Context, n int32) (logPosition, error)
-	after func(context.Context, logPosition) ([]storedLine[E], error)
+	tail     func(ctx context.Context, n int32) (logPosition, error)
+	after    func(context.Context, logPosition) ([]storedLine[E], error)
 }
 
 func streamLines[E any](ctx context.Context, listener *database.Listener, settle time.Duration, query LogQuery, r lineReader[E], emit func([]E) error) error {

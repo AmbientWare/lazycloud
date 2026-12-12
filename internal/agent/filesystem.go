@@ -167,9 +167,6 @@ func encodeLogin(auth *hostproto.RegistryAuth) (string, error) {
 	return encoded, nil
 }
 
-// archiveBound is the most a container's filesystem archive may hold: its
-// disk limit, its disks, and its workspace where the host keeps that, which
-// the disk limit does not count.
 func (c *container) archiveBound(host *containertypes.HostConfig) int64 {
 	bound := int64(unlimitedDiskArchiveBytes)
 	if host != nil {
@@ -197,13 +194,11 @@ func (c *container) archiveBound(host *containertypes.HostConfig) int64 {
 // name's or an attribute's extended record.
 const archiveEntryBytes = 4 << 10
 
-// archivedBytes is the room a directory takes in an archive, counted by what
-// each entry stores, so a sparse file adds what it holds and not its length.
 func archivedBytes(dir string) int64 {
 	var total int64
 	_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
 		if err != nil {
-			return nil //nolint:nilerr // what cannot be read is not archived either
+			return nil
 		}
 		total += archiveEntryBytes
 		if info, err := entry.Info(); err == nil {

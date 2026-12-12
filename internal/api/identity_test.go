@@ -314,7 +314,6 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		t.Fatalf("viewer invoke: %d", status)
 	}
 	acme := identity.WorkspaceID(dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'"))
-	// A task spawns another from its container, by no user's request.
 	spawnedBy := func(parent uuid.UUID) string {
 		t.Helper()
 		tasks, err := e.execution.Submit(t.Context(), execution.SubmitRequest{
@@ -456,7 +455,6 @@ func TestAStreamEndsWhenTheAccessThatOpenedItDoes(t *testing.T) {
 	}
 }
 
-// member adds a new account to acme as a member.
 func (e *env) member(email string) (token string, user uuid.UUID) {
 	e.t.Helper()
 	token = e.token(email, false)
@@ -476,8 +474,6 @@ func (e *env) exec(sql string, args ...any) {
 	}
 }
 
-// follow opens a stream and returns a channel closed when the server ends
-// it.
 func (e *env) follow(path, token string) <-chan struct{} {
 	e.t.Helper()
 	resp, err := e.send("GET", path, token, nil, nil)

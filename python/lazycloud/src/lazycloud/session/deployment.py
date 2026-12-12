@@ -605,11 +605,6 @@ def _prepare_images(
 def _machine_architectures(
     functions: Sequence[WorkloadDefinition], *, client: ApiClient, workspace: str
 ) -> dict[str | None, LinuxArchitecture]:
-    """The architecture of each joined machine an image is to follow.
-
-    A machine that has not joined has none yet, so its images are built for
-    amd64.
-    """
     pinned = {
         function.machine
         for function in functions

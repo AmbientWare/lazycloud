@@ -191,9 +191,6 @@ where release_id = @release_id::uuid and state in ('starting', 'ready')
 returning id, host_id;
 
 -- name: ResumeDrainedContainers :many
--- Takes back the drain DrainAllContainers recorded, for a container that
--- still runs a task: a host is told to stop a draining container only once
--- it runs nothing, so this one has not been told.
 update containers c
 set state = 'ready', drain_started_at = null, exit_message = null
 where c.release_id = @release_id::uuid and c.state = 'draining' and c.exit_message = @exit_message

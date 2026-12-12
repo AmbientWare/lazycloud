@@ -40,8 +40,6 @@ func isolateSandboxRuntime(ctx context.Context, docker *client.Client, runtime s
 		return fmt.Errorf("find the runtime's binary: %w", err)
 	}
 	dir := filepath.Dir(binary)
-	// Agents that start together mount the directory once: each holds its
-	// lock while it looks and mounts.
 	held, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", dir, err)

@@ -61,29 +61,25 @@ type podEndpoint struct {
 	admissions  chan struct{}
 	filter      *bridgeFilter
 	adoptedHeld chan struct{}
-	// removed: the server no longer knows the host, and no agent follows
-	// this one to keep its containers.
-	removed  atomic.Bool
-	dialing  atomic.Bool
-	attaches atomic.Int64
-	wake     chan struct{}
-	rounds   chan chan error
-	used     chan struct{}
-	sessions chan struct{}
-	nonces   podNonces
-	admits   hostproto.Shares[uuid.UUID]
+	removed     atomic.Bool
+	dialing     atomic.Bool
+	attaches    atomic.Int64
+	wake        chan struct{}
+	rounds      chan chan error
+	used        chan struct{}
+	sessions    chan struct{}
+	nonces      podNonces
+	admits      hostproto.Shares[uuid.UUID]
 
 	mu        sync.Mutex
 	address   string
 	ticketKey ed25519.PublicKey
 	reached   map[string]*podReach
 	reaches   int
-	// named is the reach the bridge table redirects, so a container's hosts
-	// file never names a pod whose address is still refused.
-	named   map[string]*podReach
-	sources map[netip.Addr]*container
-	uses    map[string]int
-	down    map[string]time.Time
+	named     map[string]*podReach
+	sources   map[netip.Addr]*container
+	uses      map[string]int
+	down      map[string]time.Time
 }
 
 type podReach struct {
@@ -343,13 +339,9 @@ func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwor
 
 func (p *podEndpoint) reconcile(ctx context.Context) {
 	named := 0
-	// The tables are a projection of what the agent holds: one that is
-	// behind, or was removed under the agent, is brought back without
-	// waiting for a container to change.
 	watch := time.NewTicker(bridgeTableWatch)
 	defer watch.Stop()
 	behind := false
-	// A failure that lasts is tried again at every watch and logged once.
 	failures := map[string]string{}
 	failed := func(what string, err error) bool {
 		text := ""
@@ -368,10 +360,6 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			if p.filter != nil {
-				// The table stays for the containers it keeps from the
-				// host while the agent is away. One that keeps none
-				// would only hold their old addresses against the
-				// machine's next containers.
 				leave := p.filter.redirectNothing
 				if p.removed.Load() || !slices.ContainsFunc(p.a.trackedContainers(), func(c *container) bool { return c.podNetwork.Load() != nil }) {
 					leave = p.filter.remove

@@ -581,8 +581,6 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 	}
 }
 
-// withoutLayout is a snapshot's archive as a release that recorded no
-// layout uploaded it.
 func withoutLayout(t *testing.T, archive []byte) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -620,8 +618,6 @@ func TestASnapshotRestoresIntoTheMountsItsContainerHadWhateverTheStartWouldMount
 	e.startAgent()
 	session := e.session()
 	target := startTargetServer(t, e.label())
-	// The host holds the workspace of a pod with a source, as it held every
-	// pod's before a pod without a source kept its own.
 	pod := func() *hostproto.ServerMessage {
 		start := e.podCommand(&hostproto.PodWorkload{Command: countingPod(target), Ports: []int32{8000}})
 		start.GetStart().Checkpointable = true
@@ -665,8 +661,6 @@ func TestASnapshotRestoresIntoTheMountsItsContainerHadWhateverTheStartWouldMount
 		mu.Lock()
 		sum := sha256.Sum256(archives[path])
 		mu.Unlock()
-		// A pod without a source keeps its own workspace, so its start
-		// mounts none.
 		restored := pod()
 		restored.GetStart().Source = nil
 		restored.GetStart().Restore = &hostproto.SnapshotRestore{SnapshotId: snapshotID, Url: store.URL + path, Sha256: hex.EncodeToString(sum[:])}
@@ -774,8 +768,6 @@ func TestPublishFilesystemPushesAnImage(t *testing.T) {
 	if err != nil || !strings.Contains(string(config), `["sh"] /srv`) {
 		t.Fatalf("published image config %s: %v", config, err)
 	}
-	// The first container's workspace was a mount holding its source. One
-	// started from the image without a source finds what was written there.
 	from := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "echo workspace holds $(cat /workspace/marker); exec sleep 600"}})
 	from.GetStart().Image, from.GetStart().Source = result.GetReference(), nil
 	next := from.GetStart().GetContainerId()

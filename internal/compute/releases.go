@@ -84,8 +84,7 @@ func ReleaseBuild(archives map[string]io.Reader) (string, error) {
 
 // PublishAgentRelease records a release and makes it the target every
 // updatable agent moves to. A version is immutable: republishing it with
-// other digests is a conflict. Joining hosts the new target finds on the
-// release they should run enter service.
+// other digests is a conflict.
 func (c *Compute) PublishAgentRelease(ctx context.Context, release AgentRelease) error {
 	digest := func(arch string) *string {
 		if d, ok := release.SHA256[arch]; ok {
@@ -172,8 +171,7 @@ type AgentUpdate struct {
 // restarts into the release. An agent that has not moved by then failed to
 // install it. A ready host takes work throughout, has updateWindow, and is
 // offered the update once more after updateRetry or as soon as it opens a
-// new session. A joining host first enters service if enterService says so;
-// otherwise it has joinUpdateWindow and is offered again when that passes.
+// new session.
 func (c *Compute) OfferUpdate(ctx context.Context, host HostID) (*AgentUpdate, error) {
 	var update *AgentUpdate
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {

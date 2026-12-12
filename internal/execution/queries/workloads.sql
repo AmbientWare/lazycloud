@@ -80,8 +80,6 @@ where c.id in (
 returning c.id, c.host_id;
 
 -- name: PodReleases :many
--- stalled holds the pods whose active release stopped starting, each with
--- the release whose container was the last to turn ready.
 with stalled as (
     select w.id as workload_id,
            (select c.release_id from containers c

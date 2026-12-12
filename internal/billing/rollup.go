@@ -92,12 +92,6 @@ type lot struct {
 	spent     int64
 }
 
-// usable reports whether the lot may cover the usage totalled from at,
-// given it is spent at now: it exists by now and had not expired when the
-// usage happened. A total holds no usage from after an expiry that follows
-// its start, so a lot pays up to the instant it expires and nothing after,
-// however late it is spent. Credit granted after the usage still pays it,
-// which is how new credit covers a negative balance first.
 func (l *lot) usable(at, now time.Time) bool {
 	return l.remaining > 0 && !l.effective.After(now) && (l.expires == nil || l.expires.After(at))
 }
@@ -106,8 +100,6 @@ func (l *lot) live(now time.Time) bool {
 	return !l.effective.After(now) && (l.expires == nil || l.expires.After(now))
 }
 
-// hour is one total of an account's cost: a UTC hour's, or a part of one
-// from where unspent credit expired inside it.
 type hour struct {
 	at        time.Time
 	uncovered int64

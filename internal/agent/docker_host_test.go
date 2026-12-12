@@ -25,8 +25,6 @@ func TestAnImagesHealthCheckRunsInNoContainer(t *testing.T) {
 	session := e.session()
 	control, accepted := echoListener(t, "tcp4", netip.AddrPortFrom(e.bridgeGateway(t), 0).String())
 	host, port, _ := net.SplitHostPort(control)
-	// Docker runs a health check from the moment a container starts, which
-	// is before the agent has attached, isolated and filtered it.
 	image := builtImage(t, "lazycloud-agent-test-health:"+uuid.NewString()[:8], fmt.Sprintf(
 		"FROM %s\nHEALTHCHECK --interval=1ms --timeout=2s CMD bash -c 'touch /tmp/checked; echo > /dev/tcp/%s/%s'\n",
 		copyOf(t, testImage), host, port), "--label", e.label())
@@ -45,9 +43,7 @@ func TestAnImagesHealthCheckRunsInNoContainer(t *testing.T) {
 	}
 }
 
-// Not parallel: every agent removes the tables of agents that are gone, and
-// the one this test leaves must stay until its own agent removes it.
-func TestAnAdoptedContainerThatDoesNotAttachIsStoppedBeforeTheStaleTableGoes(t *testing.T) { //nolint:paralleltest // see above
+func TestAnAdoptedContainerThatDoesNotAttachIsStoppedBeforeTheStaleTableGoes(t *testing.T) {
 	e := newEnv(t)
 	first := e.startAgent()
 	session := e.session()
@@ -56,8 +52,6 @@ func TestAnAdoptedContainerThatDoesNotAttachIsStoppedBeforeTheStaleTableGoes(t *
 	session.send(t, start)
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	first.stop()
-	// On another network the container is isolated as before, and the
-	// bridge table does not take it.
 	name, network := "lazycloud-"+id, "lazycloud-test-"+uuid.NewString()[:8]
 	testkit.MustDocker(t, "network", "create", "--label", e.label(), network)
 	t.Cleanup(func() {

@@ -10,8 +10,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// ran adds a container of owner that ran for d from ready. A pass meters a
-// container that stopped long ago only if no earlier pass came first.
 func (f *fixture) ran(owner uuid.UUID, ready time.Time, d time.Duration, cpuMillis int64) uuid.UUID {
 	f.t.Helper()
 	ws := f.workspace(owner)
@@ -20,7 +18,6 @@ func (f *fixture) ran(owner uuid.UUID, ready time.Time, d time.Duration, cpuMill
 	return f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: cpuMillis, memoryBytes: 1 << 30})
 }
 
-// cost is what the ledger holds for a metered container.
 func (f *fixture) cost(container uuid.UUID) int64 {
 	f.t.Helper()
 	var cost int64
@@ -33,7 +30,6 @@ func (f *fixture) cost(container uuid.UUID) int64 {
 	return cost
 }
 
-// usage meters one stopped container of owner and returns its cost.
 func (f *fixture) usage(owner uuid.UUID, ready time.Time, d time.Duration, cpuMillis int64) int64 {
 	f.t.Helper()
 	c := f.ran(owner, ready, d, cpuMillis)
@@ -230,9 +226,6 @@ from credit_lots where user_id = $1`, owner).Scan(&expiring, &purchased); err !=
 	}
 }
 
-// A lot pays for usage up to the instant it expires and none after it,
-// whatever else the hour holds, however the usage reaches the ledger and
-// however late the rollup runs.
 func TestAnExpiredLotPaysNothingForUsageAfterItExpired(t *testing.T) {
 	t.Parallel()
 	hour := time.Now().UTC().Truncate(time.Hour).Add(-3 * time.Hour)
@@ -246,8 +239,6 @@ func TestAnExpiredLotPaysNothingForUsageAfterItExpired(t *testing.T) {
 	late := func(f *fixture, owner uuid.UUID) uuid.UUID {
 		return f.ran(owner, hour.Add(32*time.Minute+50*time.Second), 55*time.Second, 250)
 	}
-	// paid is what each expiring lot should have paid, and the trial, which
-	// outlives them all.
 	type paid struct {
 		owner uuid.UUID
 		lots  map[uuid.UUID]int64
@@ -354,8 +345,6 @@ func TestAnAccountShowsEachCreditWithItsExpiryAndNoDebtForWaivedCost(t *testing.
 		t.Fatalf("credit shown %+v, want the trial's %d until %s then 5 USD purchased with no expiry", c, TrialNanos, trialEnds)
 	}
 
-	// The open cost of a complimentary account's containers is waived when
-	// it reaches the ledger.
 	const accrued, credit = 90_488_904, TrialNanos + 5*NanosPerUSD
 	dbtest.Exec(t, f.pool, "update billing_balances set accrued_nanos = $2 where user_id = $1", owner, accrued)
 	if account, err = f.billing.Account(t.Context(), owner); err != nil || account.BalanceNanos != credit-accrued {

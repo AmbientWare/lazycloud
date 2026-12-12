@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// install runs install.sh as an unprivileged user on a Linux host of the
-// given `uname -m`, and reports its output and whether it asked the gateway
-// for anything.
 func install(t *testing.T, machine string, args ...string) (output string, downloaded bool) {
 	t.Helper()
 	bin := t.TempDir()

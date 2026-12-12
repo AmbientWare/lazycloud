@@ -24,17 +24,8 @@ const (
 	storageDialTimeout  = 10 * time.Second
 )
 
-// storageForwards is where a container reaches the platform's own object
-// storage: each destination the bridge table redirects to the agent for it,
-// and the host names a connection there may ask for. The agent opens the
-// connection to the store itself, so nothing the container sends through it
-// passes the forward hook, where its egress is counted. A destination with no
-// names is the store's own address.
 type storageForwards map[netip.AddrPort][]string
 
-// parseStorageForwards reads the endpoints of a start, each a host:port. A
-// host name is reached at hostproto.StorageForwardAddress, which the
-// container's hosts file gives it.
 func parseStorageForwards(endpoints []string) (storageForwards, error) {
 	if len(endpoints) > maxStorageEndpoints {
 		return nil, fmt.Errorf("the start names %d storage endpoints, more than %d", len(endpoints), maxStorageEndpoints)
@@ -68,7 +59,6 @@ func parseStorageForwards(endpoints []string) (storageForwards, error) {
 	return forwards, nil
 }
 
-// A name goes into a hosts file and a label as it is.
 func isHostName(name string) bool {
 	if name == "" || len(name) > 253 || name[0] == '.' || name[0] == '-' {
 		return false
@@ -81,7 +71,6 @@ func isHostName(name string) bool {
 	return true
 }
 
-// endpoints is the forwards as parseStorageForwards reads them.
 func (s storageForwards) endpoints() []string {
 	var out []string
 	for at, names := range s {
@@ -96,8 +85,6 @@ func (s storageForwards) endpoints() []string {
 	return out
 }
 
-// hosts lists the names with the forward address, as Docker writes extra
-// hosts into a container's hosts file before its first process runs.
 func (s storageForwards) hosts() []string {
 	names := map[string]struct{}{}
 	for _, named := range s {
@@ -108,9 +95,6 @@ func (s storageForwards) hosts() []string {
 	return slices.Sorted(maps.Keys(names))
 }
 
-// ranges are the destinations' addresses, each a range of one: what a
-// container held to an allow list reaches of the platform's without
-// listing it.
 func (s storageForwards) ranges() []string {
 	ranges := map[string]struct{}{}
 	for at := range s {
@@ -119,9 +103,6 @@ func (s storageForwards) ranges() []string {
 	return slices.Sorted(maps.Keys(ranges))
 }
 
-// forwarder admits a connection from source to one of its container's
-// storage destinations, and reports the names it may ask for there. A
-// destination that is none of them is not a storage connection.
 func (p *podEndpoint) forwarder(source netip.Addr, destination netip.AddrPort) (names []string, done func(), ok bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -148,9 +129,6 @@ func (p *podEndpoint) forwarder(source netip.Addr, destination netip.AddrPort) (
 	}, true, nil
 }
 
-// forwardStorage carries conn to the store behind destination. A store with
-// names is reached by the one the connection's TLS hello asks for, so the
-// host holds no key and reads nothing past the hello.
 func forwardStorage(ctx context.Context, resolver *net.Resolver, conn *net.TCPConn, destination netip.AddrPort, names []string) error {
 	target := destination.String()
 	var hello []byte
@@ -185,8 +163,6 @@ func forwardStorage(ctx context.Context, resolver *net.Resolver, conn *net.TCPCo
 
 var errHelloRead = errors.New("the hello was read")
 
-// helloName reads a TLS connection's hello and returns the server name in
-// it with every byte read, which the server is still owed.
 func helloName(ctx context.Context, conn net.Conn) (string, []byte, error) {
 	_ = conn.SetReadDeadline(time.Now().Add(storageHelloTimeout))
 	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()

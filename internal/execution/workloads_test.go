@@ -414,8 +414,6 @@ where id = (select id from containers where release_id = $2 and state = 'pending
 	}
 }
 
-// A pod with keep_warm 0 is not warm the moment it is ready: the connection
-// that woke it has yet to take its lease.
 func TestAWokenPodKeepsItsContainerUntilAConnectionHasIt(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -465,9 +463,6 @@ func TestAWokenPodKeepsItsContainerUntilAConnectionHasIt(t *testing.T) {
 	}
 }
 
-// The new release of a pod with a disk can fail before it asks for the disk
-// or after it took it. Either way the pod keeps a container: the release
-// that last ran holds the disk again.
 func TestAPodWithADiskRunsItsLastReleaseWhenTheNewOneCannotStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -173,7 +173,6 @@ type AgentFeature string
 
 const AgentDatabaseIdentity AgentFeature = "database_identity"
 
-// Abilities is what a host's setup lets its containers do.
 type Abilities struct {
 	// Docker: the host runs docker_enabled containers.
 	Docker bool
@@ -220,9 +219,9 @@ type PodListener struct {
 const MaxPodCertificate = 4096
 
 // OpenSession brings host online with the capacity it reported and returns
-// the epoch that supersedes every earlier session; the host's phase moves
-// are settleSession's. An agent whose database role differs from what the
-// host was launched as gets ErrHostRole, and the host ends.
+// the epoch that supersedes every earlier session. An agent whose database
+// role differs from what the host was launched as gets ErrHostRole, and the
+// host ends.
 func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen) (SessionEpoch, error) {
 	if err := c.checkRole(ctx, host, open.DatabaseHost); err != nil {
 		return 0, fmt.Errorf("open session: %w", err)

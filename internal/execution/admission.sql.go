@@ -242,7 +242,6 @@ type ParentTaskRow struct {
 	SubmittedBy *uuid.UUID
 }
 
-// The parent with the user who started the root of its call graph.
 func (q *Queries) ParentTask(ctx context.Context, arg ParentTaskParams) (ParentTaskRow, error) {
 	row := q.db.QueryRow(ctx, parentTask, arg.ID, arg.WorkspaceID)
 	var i ParentTaskRow

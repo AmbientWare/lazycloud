@@ -300,10 +300,7 @@ func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) er
 			}
 			// Unmounting flushes a filesystem only when it removes its last
 			// mount, which a copy kept in another mount namespace is not, so
-			// the flush is asked for here. While the attachment works, one
-			// that fails leaves the disk attached for the caller to try
-			// again, and so does one that fails because the daemon went
-			// during it. A lost attachment has nothing left to write to.
+			// the flush is asked for here.
 			if err := d.sync(ctx); err != nil {
 				if lost == nil {
 					return fmt.Errorf("the disk's last writes did not reach it: %w", err)

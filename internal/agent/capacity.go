@@ -195,9 +195,6 @@ func selectGPUs(gpus []gpuDevice, limits Limits) ([]gpuDevice, *hostproto.Prefli
 	return nil, nil
 }
 
-// runtimeCheck fails a workload host whose agent release carries no managed
-// Python runtime to mount into containers, as a release built for its
-// architecture's database pool hosts alone.
 func runtimeCheck(runtimeDir, architecture string) *hostproto.PreflightCheck {
 	entries, _ := os.ReadDir(runtimeDir)
 	if len(entries) == 0 {

@@ -83,7 +83,6 @@ function TasksPage() {
         .filter((workload) => workload.kind === "function")
         .map((workload) => workload.name)
     : [];
-  // The metrics cannot be narrowed to one version, so that filter shows no totals.
   const metrics = useQuery({
     ...taskMetricsQueryOptions(workspace.name, 24, { app: search.app, function: search.workload }),
     enabled: search.version === undefined,

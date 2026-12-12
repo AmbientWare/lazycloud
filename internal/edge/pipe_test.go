@@ -10,8 +10,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// quietTunnel is a container that sends only what the test hands it and
-// never closes on its own.
 type quietTunnel struct {
 	reply  chan []byte
 	closed chan struct{}
@@ -44,8 +42,6 @@ func TestATunnelWhoseCallerEndedLastsWhileItsContainerSendsAndNoLonger(t *testin
 		parts int
 	}{
 		{name: "a container that says nothing"},
-		// The reply takes longer than the bound in all, and no part of it
-		// leaves the container quiet for that long.
 		{name: "a container that replies in parts", parts: 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -21,7 +21,6 @@ select pg_advisory_xact_lock(hashtextextended('workspace-deletion', 0));
 select id, name, state, created_at from workspaces where id = @id for update;
 
 -- name: OwnerKeepsAnotherWorkspace :one
--- Whether the workspace's owner owns another active workspace.
 select not exists (
     select 1 from workspace_members o
     where o.workspace_id = @id and o.role = 'owner'

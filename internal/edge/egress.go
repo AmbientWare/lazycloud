@@ -29,10 +29,9 @@ type egressKey struct {
 // while it is open, into the quarter they are sent in: a long one outlives
 // the quarters metering has already priced.
 type Flow struct {
-	flows *egressFlows
-	key   egressKey
-	sent  atomic.Int64
-	// booked is how much of sent a drain has returned; flows.mu guards it.
+	flows  *egressFlows
+	key    egressKey
+	sent   atomic.Int64
 	booked int64
 }
 
@@ -61,7 +60,6 @@ func (f *Flow) unbookedLocked() int64 {
 	return unbooked
 }
 
-// meteredWriter counts a response's bytes on its flow and keeps its status.
 type meteredWriter struct {
 	http.ResponseWriter
 	flow   *Flow
@@ -84,8 +82,6 @@ func (w *meteredWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Hijack takes over the connection of an upgraded exchange. What the
-// workload then sends the client counts as the response's bytes.
 func (w *meteredWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
@@ -98,7 +94,6 @@ func (w *meteredWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // Unwrap lets http.ResponseController reach the connection.
 func (w *meteredWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// countedConn counts the bytes written to the client on flow.
 type countedConn struct {
 	net.Conn
 	flow *Flow
@@ -139,7 +134,6 @@ func (f *egressFlows) close(flow *Flow) {
 	}
 }
 
-// drain returns the bytes sent since the last drain, by workload.
 func (f *egressFlows) drain() map[egressKey]int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()

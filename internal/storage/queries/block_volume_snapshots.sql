@@ -30,7 +30,6 @@ limit @max_rows;
 select s.id from block_volume_snapshots s where s.id = @id and s.workspace_id = @workspace_id for update;
 
 -- name: MarkBlockVolumeSnapshotDeleting :execrows
--- A deleted backup is kept no longer, which is where its billing ends.
 update block_volume_snapshots s
 set state = 'deleting', expires_at = least(s.expires_at, now())
 where s.id = @id and s.workspace_id = @workspace_id and s.state <> 'deleting'

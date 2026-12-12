@@ -192,8 +192,6 @@ func TestSSHAcceptsOnlyAuthorityCertificatesForRoot(t *testing.T) {
 	}
 }
 
-// endOfInput ends what a client sends and leaves the channel open for the
-// exit status, as an scp client does.
 type endOfInput struct{ ssh.Channel }
 
 func (e endOfInput) Close() error { return e.CloseWrite() }

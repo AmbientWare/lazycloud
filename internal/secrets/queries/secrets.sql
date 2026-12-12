@@ -40,8 +40,6 @@ limit @max_rows;
 delete from secrets where workspace_id = @workspace_id and name = @name;
 
 -- name: SecretUsers :many
--- Workloads whose active release receives one of the named secrets, in its
--- environment or as a key of a cloud bucket it mounts.
 select s.name::text as secret, a.name as app, w.kind, w.name as workload, r.id as release_id
 from apps a
 join workloads w on w.app_id = a.id

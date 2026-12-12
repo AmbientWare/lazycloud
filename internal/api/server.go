@@ -71,8 +71,6 @@ func viewerAccessTo(operationID string) viewerAccess {
 
 type workspaceKey struct{}
 
-// scopeExtension names the scope of an operation of the document; an
-// operation of the account scope acts for the caller's account.
 const scopeExtension = "x-lazycloud-scope"
 
 func (s *server) authorize(ctx context.Context, operation *openapi3.Operation, params map[string]string) (context.Context, error) {
@@ -125,8 +123,6 @@ func (s *server) workspace(ctx context.Context, name string, required identity.R
 	return s.owners.Identity.AuthorizeWorkspaceRole(ctx, p, name, required)
 }
 
-// taskInReach holds a viewer to the tasks they submitted in the apps they
-// were given.
 func (s *server) taskInReach(ctx context.Context, ws identity.Workspace, id execution.TaskID) error {
 	if !ws.Apps.Limited {
 		return nil
@@ -265,8 +261,6 @@ func (s *server) GetTaskResult(ctx context.Context, req GetTaskResultRequestObje
 	return s.resultSent(ctx, ws.ID, result, payload.VisitGetTaskResultResponse), nil
 }
 
-// resultSent sends a response that carries result, counted as the egress of
-// the function that returned it.
 func (s *server) resultSent(ctx context.Context, workspace identity.WorkspaceID, result execution.Result, send written) written {
 	return func(w http.ResponseWriter) error {
 		w, done := s.egressOf(ctx, w, workspace, result.App, result.Workload)
@@ -275,9 +269,6 @@ func (s *server) resultSent(ctx context.Context, workspace identity.WorkspaceID,
 	}
 }
 
-// egressOf returns w counting what it sends as workload's egress, and what
-// ends the count. What a container is sent stays on the platform, as when a
-// pod reaches a pod.
 func (s *server) egressOf(ctx context.Context, w http.ResponseWriter, workspace identity.WorkspaceID, app, workload uuid.UUID) (http.ResponseWriter, func()) {
 	if _, inside := containerFrom(ctx); inside {
 		return w, func() {}
@@ -313,9 +304,6 @@ func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (Wai
 	return s.finishedSent(ctx, ws.ID, found.Finished, missing), nil
 }
 
-// finishedSent sends finished and missing as a WaitTasksResponse. A task
-// that carries its result is counted as the egress of the function that
-// returned it, so the body is framed here and sent task by task.
 func (s *server) finishedSent(ctx context.Context, workspace identity.WorkspaceID, finished []execution.FinishedTask, missing []uuid.UUID) written {
 	return func(w http.ResponseWriter) error {
 		var body bytes.Buffer

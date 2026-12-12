@@ -197,9 +197,6 @@ func (c *container) resumeNetwork() {
 
 func (c *container) holdsRawSockets() bool { return c.docker }
 
-// keepAdopted holds a container the agent adopted to its network again, and
-// stops one it cannot hold: it would run on reaching what it must not. It
-// returns once the container is held or its work has ended.
 func (c *container) keepAdopted(ctx context.Context, hold func(context.Context) error) {
 	retry := hostproto.NewBackoff(callRetryFirst, callRetryLimit)
 	for attempt := 1; ; attempt++ {

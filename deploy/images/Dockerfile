@@ -51,15 +51,11 @@ FROM --platform=linux/arm64 quay.io/pypa/manylinux2014_aarch64@sha256:0cc97fd7dd
 COPY deploy/agent/volume-cache/volume_cache.c /src/volume_cache.c
 RUN gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out-volume-cache.so /src/volume_cache.c -ldl
 
-# GeeseFS mounts volumes on hosts; the script pins its release and digests.
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS geesefs
 WORKDIR /src
 COPY deploy/local/fetch-geesefs.sh deploy/local/fetch-geesefs.sh
 RUN deploy/local/fetch-geesefs.sh amd64 && deploy/local/fetch-geesefs.sh arm64
 
-# Managed Python runtimes of PYTHON_VERSIONS for each host architecture,
-# which the agent bind-mounts into workload containers. Dependency versions
-# come from uv.lock.
 FROM --platform=$BUILDPLATFORM docker.io/library/python:3.12-slim-trixie@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f AS runtimes
 COPY --from=ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c /uv /usr/local/bin/uv
 WORKDIR /src

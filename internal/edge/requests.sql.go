@@ -266,8 +266,6 @@ type PruneRequestsParams struct {
 	MaxRows          int32
 }
 
-// The workspaces' requests that ended longer ago than the retention, a
-// bounded batch at a time.
 func (q *Queries) PruneRequests(ctx context.Context, arg PruneRequestsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneRequests, arg.WorkspaceIds, arg.RetentionSeconds, arg.MaxRows)
 	if err != nil {

@@ -28,7 +28,6 @@ order by t.id
 for share of t;
 
 -- name: ParentTask :one
--- The parent with the user who started the root of its call graph.
 select t.id, t.root_task_id, r.submitted_by
 from tasks t
 join tasks r on r.id = coalesce(t.root_task_id, t.id)

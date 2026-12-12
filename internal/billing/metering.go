@@ -71,14 +71,10 @@ type source struct {
 	imageBuild *uuid.UUID
 	price      pricer
 	// shape is what a container prices; storage sources leave it zero.
-	shape Shape
-	// expired is when credit the owner has not spent expired inside the time
-	// the pass bills. Entries end there, so none holds usage from both sides
-	// of an expiry.
+	shape   Shape
 	expired []time.Time
 }
 
-// pricer prices holding a source for d under card.
 type pricer func(card RateCard, d time.Duration) (Charge, error)
 
 // entry is one priced interval of one source.
@@ -98,8 +94,7 @@ type sourcePlan struct {
 	complete bool
 	accrued  int64
 	advance  bool
-	// held is what a source that bills in steps holds from through on.
-	held *int64
+	held     *int64
 }
 
 // meteredContainer is one container a pass reads, live or recently
@@ -341,14 +336,11 @@ func Billed(ctx context.Context, db DBTX, kind StoredSource, id uuid.UUID) (bool
 	return billed, nil
 }
 
-// billedTime is whose usage a pass bills and over what time.
 type billedTime struct {
 	owners       []uuid.UUID
 	since, until time.Time
 }
 
-// add counts a source of owner billed from start, or from where its cursor
-// stands.
 func (b *billedTime) add(owner uuid.UUID, start time.Time, cursor *time.Time) {
 	from := pick.Later(start, pick.Value(cursor))
 	if len(b.owners) == 0 || from.Before(b.since) {
@@ -522,27 +514,17 @@ func (b *Billing) planOpen(src source, start, horizon time.Time, billed []span, 
 	return plan, nil
 }
 
-// storedSource is a stored source or an account's seats, with where its
-// billing starts and ends. Storage keeps a deleted source's row until Billed
-// reports its last entry written, so no end is lost.
 type storedSource struct {
 	src         source
 	from        time.Time
 	cursor      *time.Time
 	billingEnds *time.Time
-	// sizedAt is when the size src prices was measured, for a size that is
-	// not recorded as it changes; nil is the pass's own instant.
-	sizedAt *time.Time
-	// held is the amount a source bills in steps. record says its cursor
-	// does not hold that amount, and was prices the source at the amount
-	// the cursor does hold.
-	held   *int64
-	record bool
-	was    pricer
+	sizedAt     *time.Time
+	held        *int64
+	record      bool
+	was         pricer
 }
 
-// stepped makes s a source that holds held now, priced by price. A cursor
-// that does not say what it held is taken to have held the same.
 func (s storedSource) stepped(held int64, atCursor *int64, price func(held int64) pricer) storedSource {
 	s.src.price, s.held = price(held), &held
 	s.record = atCursor == nil || *atCursor != held
@@ -552,13 +534,6 @@ func (s storedSource) stepped(held int64, atCursor *int64, price func(held int64
 	return s
 }
 
-// storageSources reads every volume, disk, app's artifacts, database volume
-// and database backup with their size now. Artifacts and a disk's stored
-// bytes are recorded exactly and sampled when a quarter-hour closes; a
-// volume is measured by storage's sweep. A disk's declared size bills while
-// a container holds it, and a database volume its provisioned size at that
-// rate whether or not one does. A source whose owner is in an unfunded
-// retention period stores free.
 func (b *Billing) storageSources(ctx context.Context) ([]storedSource, error) {
 	var out []storedSource
 	volumes, err := b.queries.MeteredVolumes(ctx)
@@ -638,8 +613,6 @@ func volumePrice(bytes int64, waived bool) pricer {
 	}
 }
 
-// diskPrice prices the bytes a disk holds and its declared size while
-// attached.
 func diskPrice(holds Charge, waived bool) pricer {
 	return func(card RateCard, d time.Duration) (Charge, error) {
 		if card.Disk == nil {
@@ -655,9 +628,6 @@ func diskPrice(holds Charge, waived bool) pricer {
 	}
 }
 
-// seatSources reads the seats of every account that holds some now, or
-// whose cursor says it held some or does not say. Seats start at the pass
-// that first sees them.
 func (b *Billing) seatSources(ctx context.Context, now time.Time) ([]storedSource, error) {
 	least := slices.MinFunc(Plans(), func(a, b Plan) int { return a.Entitlements.MaxMembers - b.Entitlements.MaxMembers })
 	rows, err := b.queries.MeteredSeats(ctx, arith.ClampInt32(least.Entitlements.MaxMembers))
@@ -699,13 +669,6 @@ func seatPrice(seats int64) pricer {
 	}
 }
 
-// planStored bills s from its start, or where its cursor stands, to the
-// last quarter-hour that closed, or to its end. A quarter-hour whose size
-// was measured before it closed waits one more for a later measurement and
-// then bills at the size last measured, so a source storage cannot measure
-// is still billed. When what s holds changed since its cursor, the time up
-// to this pass bills at what it held before. A pass writes the cursor of a
-// source that has none or whose cursor does not hold what it holds now.
 func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) {
 	start := s.from
 	if s.cursor != nil && s.cursor.After(start) {
@@ -742,8 +705,6 @@ func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) 
 	return plan, nil
 }
 
-// entries prices [start, end) of src in pieces that end on the metering
-// grid, on published rate changes and where the owner's credit expired.
 func (b *Billing) entries(src source, start, end time.Time) ([]entry, error) {
 	var out []entry
 	cuts := slices.Concat(b.rates.changesBetween(start, end), src.expired)

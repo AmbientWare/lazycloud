@@ -12,12 +12,7 @@ import (
 const (
 	publishInterval = time.Second
 	renewAfter      = execution.EndpointLoadTTL / 3
-	// lineShare is how long one read of what the other edges published
-	// serves every request for the release. The others publish once a
-	// publishInterval, so a read this old is nearly as good as a new one,
-	// and a flood at a full line costs PostgreSQL one read per lineShare
-	// instead of one per request.
-	lineShare = publishInterval / 5
+	lineShare       = publishInterval / 5
 )
 
 type releaseLoad struct {
@@ -33,19 +28,12 @@ type releaseLoad struct {
 	everPushed bool
 }
 
-// otherEdges is the requests for one release waiting at the other edges, as
-// last read.
 type otherEdges struct {
 	waiting int
 	at      time.Time
-	// reading is open while a read is in flight.
 	reading chan struct{}
 }
 
-// lineFull reports whether the release's line is full by what waits here
-// and a read of the other edges no older than lineShare. It costs no query,
-// so it turns a request away before its body is read; acquire reads the
-// other edges when a request has to wait.
 func (e *Edge) lineFull(r *release) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -56,11 +44,6 @@ func (e *Edge) lineFull(r *release) bool {
 	return e.lineFullLocked(r, elsewhere)
 }
 
-// waitingElsewhere returns the requests for release that wait at the other
-// edges. Requests within lineShare of one read share it. A read that fails,
-// or outlasts the request's deadline or the time the others take to publish
-// again, counts as the last one: the line then admits by an older count
-// rather than fail the request.
 func (e *Edge) waitingElsewhere(ctx context.Context, release uuid.UUID, deadline time.Time) int {
 	for {
 		e.mu.Lock()
@@ -105,9 +88,6 @@ func (e *Edge) waitingElsewhere(ctx context.Context, release uuid.UUID, deadline
 	}
 }
 
-// lineFullLocked reports whether the release's line is full. The line is
-// one across edges: the requests waiting here and elsewhere, those the
-// other edges last published.
 func (e *Edge) lineFullLocked(r *release, elsewhere int) bool {
 	waiting := elsewhere
 	if l := e.loads[r.id]; l != nil {

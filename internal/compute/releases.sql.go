@@ -68,8 +68,6 @@ type OfferAgentUpdateRow struct {
 	Sha256       string
 }
 
-// A joining host gets its own window and is offered the update again as soon
-// as that passes; any other waits out the retry after its window.
 func (q *Queries) OfferAgentUpdate(ctx context.Context, arg OfferAgentUpdateParams) (OfferAgentUpdateRow, error) {
 	row := q.db.QueryRow(ctx, offerAgentUpdate,
 		arg.JoinWindowSeconds,

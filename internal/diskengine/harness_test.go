@@ -76,7 +76,6 @@ func newHost(t *testing.T, cacheBytes int64) *host {
 	return newHostFetching(t, cacheBytes, http.DefaultClient)
 }
 
-// newHostFetching is a host whose snapshotter reads the store through fetch.
 func newHostFetching(t *testing.T, cacheBytes int64, fetch *http.Client) *host {
 	t.Helper()
 	dir := testkit.ShortDir(t)

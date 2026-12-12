@@ -1,6 +1,4 @@
 -- name: WorkspaceCompute :one
--- The connection a workspace lives in, if any, and how many of its workloads
--- are deployed and accepting work.
 select cc.id as connection_id, cc.aws_account_id, cc.phase as connection_phase,
        (select count(*)
         from workloads wl join apps a on a.id = wl.app_id
@@ -21,9 +19,6 @@ order by a.name, wl.name
 limit @max_rows;
 
 -- name: ConnectionInstances :many
--- The cloud hosts a connection's account is shown, newest first: live ones,
--- and those that ended in the last day other than launches refused for
--- capacity.
 select h.id, h.region, h.availability_zone, h.instance_id, h.instance_type, h.market,
        h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at, h.capacity_state,
        h.capacity_reason, h.gpu_type, h.gpu_count, h.cpu_millis, h.memory_bytes, h.launch_attempts,

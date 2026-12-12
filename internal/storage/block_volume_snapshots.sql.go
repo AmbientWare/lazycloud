@@ -373,7 +373,6 @@ type MarkBlockVolumeSnapshotDeletingParams struct {
 	WorkspaceID uuid.UUID
 }
 
-// A deleted backup is kept no longer, which is where its billing ends.
 func (q *Queries) MarkBlockVolumeSnapshotDeleting(ctx context.Context, arg MarkBlockVolumeSnapshotDeletingParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markBlockVolumeSnapshotDeleting, arg.ID, arg.WorkspaceID)
 	if err != nil {

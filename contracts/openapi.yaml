@@ -3309,11 +3309,6 @@ paths:
               schema: { $ref: "#/components/schemas/BillingAccountAdmin" }
         default: { $ref: "#/components/responses/Error" }
 
-  # Compute: workspace capacity, the account's AWS connection and joined
-  # machines. Agent installs (/install/agent and
-  # /install/agent/{version}/{os}/{arch}) are unauthenticated downloads
-  # served outside this document.
-
   /v1/workspaces/{workspace}/compute:
     parameters:
       - $ref: "#/components/parameters/WorkspacePath"

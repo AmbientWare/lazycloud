@@ -34,9 +34,6 @@ where d.reference = $1
   and not exists (select 1 from live_image_references l where l.reference = d.reference)
 `
 
-// Takes a queued reference to delete it from the registry within the
-// caller's transaction, unless it was pushed again or something live came
-// to use it since it was listed.
 func (q *Queries) ClaimReferenceDeletion(ctx context.Context, reference string) (int64, error) {
 	result, err := q.db.Exec(ctx, claimReferenceDeletion, reference)
 	if err != nil {
@@ -264,10 +261,6 @@ type MarkUnheldImagesParams struct {
 	Digest       []byte
 }
 
-// Starts the grace period of published images nobody holds and ends it for
-// images held again, for one image or for all, and returns the images whose
-// grace period started. Held is held_images, and an image whose shared copy
-// was published or started within the grace period.
 func (q *Queries) MarkUnheldImages(ctx context.Context, arg MarkUnheldImagesParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, markUnheldImages, arg.GraceSeconds, arg.Digest)
 	if err != nil {
@@ -307,10 +300,6 @@ set unreferenced_since = case when id in (select layer_id from used) then null e
 where (id in (select layer_id from used)) = (unreferenced_since is not null)
 `
 
-// Starts the grace period of pairs no live reference uses and ends it for
-// pairs one uses again. Live references are live_image_references, the
-// newest converted managed image of each Python version and architecture,
-// and references published or started within the grace period.
 func (q *Queries) MarkUnreferencedLayers(ctx context.Context, graceSeconds float64) error {
 	_, err := q.db.Exec(ctx, markUnreferencedLayers, graceSeconds)
 	return err
@@ -483,8 +472,6 @@ order by d.created_at, d.reference
 limit $1
 `
 
-// The queued references that nothing live uses, oldest first. One a deploy
-// pinned as its image was deleted waits until that release ends.
 func (q *Queries) ReferencesToDelete(ctx context.Context, batchSize int32) ([]string, error) {
 	rows, err := q.db.Query(ctx, referencesToDelete, batchSize)
 	if err != nil {
@@ -603,9 +590,6 @@ type TakeUnheldReferenceParams struct {
 	GraceSeconds float64
 }
 
-// Takes the shared copy from an image unheld through the grace period and
-// returns its reference. The caller holds the image locked and has marked
-// it again, so no workspace resolves the image in between.
 func (q *Queries) TakeUnheldReference(ctx context.Context, arg TakeUnheldReferenceParams) (string, error) {
 	row := q.db.QueryRow(ctx, takeUnheldReference, arg.Digest, arg.GraceSeconds)
 	var reference string
@@ -630,7 +614,6 @@ type UnheldImagesRow struct {
 	ID     string
 }
 
-// The images unheld through the grace period, longest first.
 func (q *Queries) UnheldImages(ctx context.Context, arg UnheldImagesParams) ([]UnheldImagesRow, error) {
 	rows, err := q.db.Query(ctx, unheldImages, arg.GraceSeconds, arg.BatchSize)
 	if err != nil {

@@ -451,8 +451,6 @@ type ReleaseDiskParams struct {
 	LeaseToken  []byte
 }
 
-// A release clears the holder's last failure. One that lost the disk's last
-// writes records that as its own failure, which stays until the next lease.
 func (q *Queries) ReleaseDisk(ctx context.Context, arg ReleaseDiskParams) (int64, error) {
 	result, err := q.db.Exec(ctx, releaseDisk,
 		arg.Operation,

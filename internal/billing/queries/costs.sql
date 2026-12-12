@@ -10,12 +10,6 @@ select set_config('statement_timeout', @timeout_ms::text, true),
        set_config('jit', 'off', true);
 
 -- name: CostRows :many
--- The window's entries are read once through the payer index. Grouped by
--- task, a container's entries are split among its runs from the runs' side:
--- each attempt of a container the window bills reads the entries it ran in
--- through the ledger's key, which works because no entry is longer than
--- @period_seconds. The read grows with the window's entries and with those
--- containers' attempts, never with one times the other.
 with entry as (
     select e.*
     from ledger_entries e
@@ -60,9 +54,6 @@ with entry as (
         offset 0
     ) a
 ), split as (
-    -- Each entry of a container once with no task, for the time no run
-    -- used, and once for each attempt that ran in it. Runs that add up to
-    -- more than the length of the entry share it in proportion.
     select u.*,
            (case when u.task_id is null
                  then 1 - sum(u.ran_seconds) over (partition by u.source_id, u.started_at)
@@ -85,11 +76,6 @@ with entry as (
               and o.started_at > a.entries_after and o.started_at < a.finished_at and o.ended_at > a.started_at
             offset 0
         ) e
-        -- The entries of a container share its workspace, app and workload,
-        -- so those of a container the window kept pass its other filters.
-        -- These stay outside the read by key, which the payer index must
-        -- not serve: it would read all the entries of the account in the
-        -- time of each attempt.
         where e.user_id = @user_id and e.started_at >= @start_at and e.started_at < @end_at and e.category is null
     ) u
 ), page as (

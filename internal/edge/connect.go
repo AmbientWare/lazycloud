@@ -20,8 +20,6 @@ import (
 // no data connection here, or the agent does not run it.
 var ErrContainerUnreachable = errors.New("the container cannot be reached")
 
-// reach is exchange for a request that is sent to its container once and
-// has no deadline: a refusal is its error.
 func (e *Edge) reach(ctx context.Context, host uuid.UUID, head *hostproto.RequestHead, rc *http.ResponseController, body *requestBody) (*exchangeState, error) {
 	ex, err := e.exchange(ctx, host, head, rc, body, time.Time{})
 	if err != nil {
@@ -38,9 +36,6 @@ func (e *Edge) reach(ctx context.Context, host uuid.UUID, head *hostproto.Reques
 	return nil, hostFailed(left, fmt.Errorf("the container failed the request: %s", refusal.GetMessage()))
 }
 
-// call sends req to the control API of the container on host and returns
-// the exchange once the container answered. An upgrade request sends no
-// body.
 func (e *Edge) call(ctx context.Context, host, container uuid.UUID, req *http.Request, rc *http.ResponseController) (*exchangeState, error) {
 	body := &requestBody{
 		upgrade: strings.EqualFold(req.Header.Get("Connection"), "upgrade") || req.Header.Get("Upgrade") != "",

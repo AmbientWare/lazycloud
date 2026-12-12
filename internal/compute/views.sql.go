@@ -117,9 +117,6 @@ type ConnectionInstancesRow struct {
 	HourlyMicros     int64
 }
 
-// The cloud hosts a connection's account is shown, newest first: live ones,
-// and those that ended in the last day other than launches refused for
-// capacity.
 func (q *Queries) ConnectionInstances(ctx context.Context, arg ConnectionInstancesParams) ([]ConnectionInstancesRow, error) {
 	rows, err := q.db.Query(ctx, connectionInstances, arg.ConnectionID, arg.BeforeID, arg.MaxRows)
 	if err != nil {
@@ -182,8 +179,6 @@ type WorkspaceComputeRow struct {
 	WorkloadCount   int32
 }
 
-// The connection a workspace lives in, if any, and how many of its workloads
-// are deployed and accepting work.
 func (q *Queries) WorkspaceCompute(ctx context.Context, workspaceID uuid.UUID) (WorkspaceComputeRow, error) {
 	row := q.db.QueryRow(ctx, workspaceCompute, workspaceID)
 	var i WorkspaceComputeRow

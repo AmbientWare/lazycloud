@@ -29,10 +29,6 @@ func newForwardingAgent(t *testing.T) (*dataServer, *container) {
 	return forwardingAgent(t, nil)
 }
 
-// forwardingAgent is an agent with one container. With serving nil the
-// container is ready. Otherwise it serves HTTP and is as the agent holds
-// one it started, adopted or restored from a memory snapshot, before the
-// container's supervisor has connected: supervisorReady makes it ready.
 func forwardingAgent(t *testing.T, serving *hostproto.HttpServing) (*dataServer, *container) {
 	t.Helper()
 	server := newHostServer()
@@ -56,9 +52,6 @@ func forwardingAgent(t *testing.T, serving *hostproto.HttpServing) (*dataServer,
 	return server.data, c
 }
 
-// supervisorReady connects to the container's link as its supervisor does
-// and says that its slots are ready, and whether it admits. Whatever
-// started the supervisor's process, this is all the agent hears of it.
 func supervisorReady(t *testing.T, c *container, admits bool) {
 	t.Helper()
 	conn, err := grpc.NewClient("unix:"+c.link.path, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -296,11 +289,6 @@ func TestPortTunnelKeepsBytesSentWithTheUpgrade(t *testing.T) {
 	}
 }
 
-// supervisorFront answers on the container's HTTP socket as the supervisor
-// does: while full it refuses as busy without reading the body, otherwise
-// it says that a worker has the request when asked, reads the body and
-// answers with its length. One from before admission is never heard to
-// say. asked counts the requests that asked.
 func supervisorFront(t *testing.T, c *container, beforeAdmission bool) (full *atomic.Bool, asked *atomic.Int64) {
 	t.Helper()
 	full, asked = &atomic.Bool{}, &atomic.Int64{}
@@ -323,12 +311,8 @@ func supervisorFront(t *testing.T, c *container, beforeAdmission bool) (full *at
 	return full, asked
 }
 
-// postedBytes is the length of the body the posts below carry: more than the
-// edge keeps to send again.
 const postedBytes = 256 << 10
 
-// postHead is the head of a POST with a body of postedBytes to the
-// container's workload, held by the edge or not.
 func postHead(container string, held bool) *hostproto.RequestHead {
 	return &hostproto.RequestHead{ContainerId: container, Held: held, Kind: &hostproto.RequestHead_Http{Http: &hostproto.HttpRequest{
 		Method: http.MethodPost, Uri: "/upload", Host: "app.example",
@@ -336,7 +320,6 @@ func postHead(container string, held bool) *hostproto.RequestHead {
 	}}}
 }
 
-// next returns the agent's next message on the call.
 func (c *forwardCall) next(t *testing.T) *hostproto.ForwardUp {
 	t.Helper()
 	type received struct {
@@ -360,7 +343,6 @@ func (c *forwardCall) next(t *testing.T) *hostproto.ForwardUp {
 	}
 }
 
-// sendBody sends the call a body of size bytes and its end.
 func (c *forwardCall) sendBody(t *testing.T, size int) {
 	t.Helper()
 	for sent := 0; sent < size; sent += hostproto.ForwardChunk {
@@ -374,10 +356,6 @@ func (c *forwardCall) sendBody(t *testing.T, size int) {
 	}
 }
 
-// The edge holds a request's body until the agent says the container took
-// the request, so that a refused request is still whole. The agent answers
-// with nothing of the body sent: busy for a full container, admitted for
-// one with room, and only then is it sent the body.
 func TestAHeldRequestIsRefusedOrAdmittedBeforeItsBodyIsSent(t *testing.T) {
 	t.Parallel()
 	data, c := forwardingAgent(t, &hostproto.HttpServing{})
@@ -404,9 +382,6 @@ func TestAHeldRequestIsRefusedOrAdmittedBeforeItsBodyIsSent(t *testing.T) {
 	}
 }
 
-// An edge from before admission sends the body with the head and takes the
-// first message as the response: the agent reads the body at once and never
-// says admitted.
 func TestARequestThatIsNotHeldIsAnsweredWithItsResponseFirst(t *testing.T) {
 	t.Parallel()
 	data, c := forwardingAgent(t, &hostproto.HttpServing{})
@@ -425,15 +400,6 @@ func TestARequestThatIsNotHeldIsAnsweredWithItsResponseFirst(t *testing.T) {
 	}
 }
 
-// Whether a container's supervisor says when a worker has a request is the
-// supervisor's to tell, each time it connects: its process can be older
-// than the agent that holds it, in a container adopted after the agent's
-// update or restored from a memory snapshot taken before it, whichever
-// agent started or restored the container. The agent asks only a
-// supervisor that said it admits. For any other it says admitted at once,
-// so the edge sends the body as it does to an agent from before admission,
-// and never asks: such a supervisor would pass the question to the
-// workload and say nothing.
 func TestAHeldRequestIsAskedOnlyOfASupervisorThatSaysItAdmits(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

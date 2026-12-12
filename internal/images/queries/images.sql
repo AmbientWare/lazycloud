@@ -8,8 +8,6 @@ on conflict do nothing
 returning id;
 
 -- name: GrantImage :exec
--- A mirror the workspace then resolves or publishes itself becomes that
--- kind.
 insert into workspace_images (workspace_id, image_digest, kind)
 values (@workspace_id, @image_digest, @kind)
 on conflict (workspace_id, image_digest) do update set kind = excluded.kind
@@ -28,8 +26,6 @@ join workspace_images w on w.image_digest = i.digest
 where w.workspace_id = @workspace_id and i.id = @id;
 
 -- name: ListWorkspaceImages :many
--- The images the workspace built or published, newest first, each as
--- WorkspaceImage reads it. Mirrors are the platform's and are left out.
 select i.digest, i.id, i.python_version, i.architecture, w.kind,
        coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
        i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
@@ -44,7 +40,6 @@ order by i.created_at desc, i.id desc
 limit @max_rows;
 
 -- name: LockWorkspaceImage :one
--- The workspace's hold on an image, locked while it is deleted.
 select i.digest, i.dockerfile, i.architecture, i.reference as shared_reference, w.reference, w.kind
 from workspace_images w
 join images i on i.digest = w.image_digest
@@ -52,16 +47,11 @@ where w.workspace_id = @workspace_id and i.id = @id
 for update of w;
 
 -- name: WorkspaceBuilding :one
--- The running build of an image that the workspace started.
 select id from image_builds
 where image_digest = @image_digest and workspace_id = @workspace_id and state = 'building'
 order by id limit 1;
 
 -- name: ImageHolder :one
--- What keeps an image of the workspace in use: a held release pins it. A
--- release with a container that has not stopped comes first, then one that
--- can still start containers, then one held by a memory snapshot; an id is
--- empty when there is none.
 select a.name as app, w.kind, w.name as workload,
        coalesce(c.id::text, '')::text as container_id, coalesce(h.snapshot_id::text, '')::text as snapshot_id
 from held_releases h
@@ -76,17 +66,12 @@ order by c.id is null, h.snapshot_id is not null, r.id, h.snapshot_id
 limit 1;
 
 -- name: DropWorkspaceImages :many
--- Ends the workspace's hold on an image and on the mirrors the platform
--- made of it there, and returns the references they published for the
--- workspace alone.
 delete from workspace_images
 where workspace_id = @workspace_id
   and (image_digest = @image_digest or (kind = 'mirror' and image_digest = any(@mirrors::bytea[])))
 returning reference;
 
 -- name: QueueReferenceDeletions :exec
--- Hands references to the layer sweep to delete from the registry, and ends
--- the grace period their last use gave their layers.
 with unused as (
     delete from image_reference_uses where reference = any(@refs::text[])
 )
@@ -95,9 +80,6 @@ select unnest(@refs::text[])
 on conflict do nothing;
 
 -- name: KeepReference :exec
--- A reference pushed again is no longer the sweep's to delete. It waits out
--- a sweep that is deleting the reference, so the caller reads the registry
--- afterwards to know the reference is there.
 delete from image_reference_deletions where reference = @reference;
 
 -- name: WorkspaceOnCustomerHosts :one

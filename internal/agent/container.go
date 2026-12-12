@@ -102,12 +102,9 @@ type container struct {
 	restoreFailed string
 	lost          reason
 	link          *link
-	// admits is what the container's supervisor last said of itself: it
-	// says when a worker has a held request. The process may be older than
-	// this agent, in a container adopted or restored from a memory snapshot.
-	admits   bool
-	claiming bool
-	isBuild  bool
+	admits        bool
+	claiming      bool
+	isBuild       bool
 
 	startup   []*hostproto.StartupStage
 	created   time.Time
@@ -117,8 +114,7 @@ type container struct {
 	usage           atomic.Pointer[usageSource]
 	podNetwork      atomic.Pointer[podNetwork]
 	networkEndpoint atomic.Pointer[containerEndpoint]
-	// storage is set before the container is attached and never after.
-	storage storageForwards
+	storage         storageForwards
 }
 
 func dockerName(container string) string { return "lazycloud-" + container }
@@ -360,7 +356,6 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	if err := startRefusal(spec, c.a.dockerRefusal, c.a.cfg.DatabaseHost); err != nil {
 		return err
 	}
-	// A database host's containers send only to pods.
 	if !c.a.cfg.DatabaseHost {
 		if c.storage, err = parseStorageForwards(spec.GetStorageEndpoints()); err != nil {
 			return err
@@ -547,10 +542,6 @@ func (a *Agent) pythonRuntime(version string) (string, error) {
 	return runtime, nil
 }
 
-// mountsWorkspace reports whether the host holds the container's workspace. A
-// pod started without a source keeps the directory in its own filesystem, so
-// a container started from a filesystem image of it finds what it wrote there.
-// A database's root is read-only.
 func mountsWorkspace(spec *hostproto.StartContainer) bool {
 	pod := spec.GetPod()
 	return !pod.GetDevbox() && (spec.GetSource() != nil || pod == nil || pod.GetDatabase())
@@ -783,8 +774,6 @@ func (c *container) reload() {
 	}
 }
 
-// servesHTTP reports whether the container serves HTTP requests now, and
-// whether its supervisor says when a worker has one.
 func (c *container) servesHTTP() (serves, admits bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -41,7 +41,6 @@ type connWatch struct {
 	done chan struct{}
 }
 
-// longAgo is a read deadline that ends a wait on a connection at once.
 var longAgo = time.Unix(1, 0) //nolint:gochecknoglobals // a constant value
 
 // watchConn calls gone once if the client of conn leaves before stop.
@@ -58,7 +57,7 @@ func watchConn(conn net.Conn, gone func()) *connWatch {
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 	w := &connWatch{conn: conn, done: make(chan struct{})}
-	go func() { // stop waits for it
+	go func() {
 		defer close(w.done)
 		left := false
 		// Returns once the client left, or with an error at stop's deadline.
@@ -73,7 +72,6 @@ func watchConn(conn net.Conn, gone func()) *connWatch {
 	return w
 }
 
-// stop ends the watch and leaves the connection's read deadline at then.
 func (w *connWatch) stop(then time.Time) {
 	if w == nil {
 		return

@@ -191,8 +191,6 @@ func (f *fixture) seatAccount(extra int) (owner, workspace uuid.UUID, members []
 	return owner, workspace, members
 }
 
-// elapse moves what a source has billed, its cursor and its entries, back by
-// d, as if d had passed since, and returns where its cursor then stands.
 func (f *fixture) elapse(kind string, id uuid.UUID, d time.Duration) time.Time {
 	f.t.Helper()
 	dbtest.Exec(f.t, f.pool, "update ledger_entries set started_at = started_at - make_interval(secs => $3), ended_at = ended_at - make_interval(secs => $3) where source_kind = $1 and source_id = $2",
@@ -215,15 +213,11 @@ func (f *fixture) closed(kind string, id uuid.UUID) bool {
 	return billed
 }
 
-// stretch is a run of a source's entries, end to start, that hold one
-// amount.
 type stretch struct {
 	from, to time.Time
 	held     int64
 }
 
-// stretches reads a source's entries as stretches of the amount in column,
-// checking each entry costs what cost says of its amount and time.
 func (f *fixture) stretches(kind string, id uuid.UUID, column string, cost func(held int64, d time.Duration) int64) []stretch {
 	f.t.Helper()
 	rows, err := f.pool.Query(f.t.Context(),

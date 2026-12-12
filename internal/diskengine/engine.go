@@ -46,7 +46,6 @@ var (
 	ErrAttachmentLost = errors.New("disk attachment lost")
 )
 
-// What a disk's owner reads of a lost attachment.
 const (
 	lostBase    = "the machine's storage service restarted"
 	lostChecked = "the machine could not check the disk"
@@ -55,8 +54,6 @@ const (
 	lostSilent  = "the machine's disk service stopped responding"
 )
 
-// lostError is an attachment that stopped working: reason says what
-// happened to the disk in words for its owner, err how the host found it.
 type lostError struct {
 	reason string
 	err    error

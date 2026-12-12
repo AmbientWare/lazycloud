@@ -106,7 +106,6 @@ join workspaces w on w.id = m.workspace_id
 where m.user_id = $1 and m.role = 'owner' and w.state = 'active'
 `
 
-// A workspace being deleted is no longer one the account owns.
 func (q *Queries) OwnedWorkspaceCount(ctx context.Context, userID uuid.UUID) (int32, error) {
 	row := q.db.QueryRow(ctx, ownedWorkspaceCount, userID)
 	var column_1 int32
@@ -274,8 +273,6 @@ type WorkspaceTermsRow struct {
 	Complimentary bool
 }
 
-// Every owned workspace with the terms its owner's account is on; an owner
-// with no account has none.
 func (q *Queries) WorkspaceTerms(ctx context.Context) ([]WorkspaceTermsRow, error) {
 	rows, err := q.db.Query(ctx, workspaceTerms)
 	if err != nil {

@@ -10,9 +10,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// Only the active release keeps containers warm. A release a deploy replaced
-// follows the requests still on it: once they end its container drains,
-// however much of its keep-warm window an edge still publishes.
 func TestOnlyTheActiveReleaseKeepsAContainerWarm(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

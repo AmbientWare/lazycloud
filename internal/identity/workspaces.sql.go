@@ -218,7 +218,6 @@ select not exists (
           where m.user_id = o.user_id and m.role = 'owner' and w.state = 'active' and w.id <> $1))
 `
 
-// Whether the workspace's owner owns another active workspace.
 func (q *Queries) OwnerKeepsAnotherWorkspace(ctx context.Context, id uuid.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, ownerKeepsAnotherWorkspace, id)
 	var not_exists bool

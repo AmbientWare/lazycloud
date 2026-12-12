@@ -119,8 +119,6 @@ type Server struct {
 	logger    *slog.Logger
 	tracer    trace.Tracer
 
-	// platformStorage is where the platform's own bucket answers, which is
-	// configuration and the same for every host.
 	platformStorage []string
 
 	lifetime    context.Context // The server's own lifetime, cancelled by Shutdown.

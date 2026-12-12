@@ -13,8 +13,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// Callers of an app's host parse the platform's own refusals as the API's:
-// every error the edge answers there is the contract's Error.
 func TestAnErrorTheEdgeAnswersOnAnAppHostIsTheContractsError(t *testing.T) {
 	t.Parallel()
 	document, err := openapi3.NewLoader().LoadFromFile("../../contracts/openapi.yaml")

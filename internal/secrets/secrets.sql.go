@@ -246,8 +246,6 @@ type SecretUsersRow struct {
 	ReleaseID uuid.UUID
 }
 
-// Workloads whose active release receives one of the named secrets, in its
-// environment or as a key of a cloud bucket it mounts.
 func (q *Queries) SecretUsers(ctx context.Context, arg SecretUsersParams) ([]SecretUsersRow, error) {
 	rows, err := q.db.Query(ctx, secretUsers, arg.WorkspaceID, arg.Names)
 	if err != nil {

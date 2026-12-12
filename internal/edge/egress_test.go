@@ -19,8 +19,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// sendingStream is one host stream whose container answers 200 with a body
-// of size bytes.
 type sendingStream struct {
 	grpc.ServerStream
 	ctx      context.Context
@@ -45,8 +43,6 @@ func (s *sendingStream) Recv() (*hostproto.ForwardUp, error) {
 	return nil, io.EOF
 }
 
-// portContainer inserts a workload of kind that exposes podFixturePort, with
-// one ready container on host, and returns both.
 func portContainer(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, kind string) (workload, container uuid.UUID) {
 	t.Helper()
 	workload, _ = podFixture(t, pool, host, kind, 1)
@@ -54,7 +50,6 @@ func portContainer(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, kind string
 	return workload, readyPodContainer(t, pool, workload, host)
 }
 
-// billedTo returns the egress recorded, by the workload it is billed to.
 func billedTo(t *testing.T, pool *pgxpool.Pool) map[egressKey]int64 {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select workspace_id, app_id, workload_id, sum(bytes)::bigint from egress_quarters group by 1, 2, 3`)
@@ -73,8 +68,6 @@ func billedTo(t *testing.T, pool *pgxpool.Pool) map[egressKey]int64 {
 	return billed
 }
 
-// awaitBilled waits until size bytes are billed and fails unless they are
-// all billed to workload.
 func awaitBilled(t *testing.T, pool *pgxpool.Pool, workload uuid.UUID, size int64) {
 	t.Helper()
 	want := egressKey{workload: workload}
@@ -91,8 +84,6 @@ select a.workspace_id, a.id from workloads w join apps a on a.id = w.app_id wher
 	}
 }
 
-// A pod's or sandbox's port answers through the edge as an endpoint does, so
-// what it sends is its workload's egress the same way.
 func TestWhatAPodOrSandboxPortSendsItsCallerIsBilledAsItsEgress(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"pod", "sandbox"} {

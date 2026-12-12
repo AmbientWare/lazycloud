@@ -552,9 +552,6 @@ type ResumeDrainedContainersParams struct {
 	ExitMessage *string
 }
 
-// Takes back the drain DrainAllContainers recorded, for a container that
-// still runs a task: a host is told to stop a draining container only once
-// it runs nothing, so this one has not been told.
 func (q *Queries) ResumeDrainedContainers(ctx context.Context, arg ResumeDrainedContainersParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, resumeDrainedContainers, arg.ReleaseID, arg.ExitMessage)
 	if err != nil {

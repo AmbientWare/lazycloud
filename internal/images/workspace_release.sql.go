@@ -80,9 +80,6 @@ type WorkspaceCopiesRow struct {
 	Dockerfile string
 }
 
-// What each image of the workspace published for it alone, and the
-// Dockerfile that names the filesystem a filesystem image was published
-// from.
 func (q *Queries) WorkspaceCopies(ctx context.Context, workspaceID uuid.UUID) ([]WorkspaceCopiesRow, error) {
 	rows, err := q.db.Query(ctx, workspaceCopies, workspaceID)
 	if err != nil {

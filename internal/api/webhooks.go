@@ -12,8 +12,7 @@ import (
 
 // Resend holds no token: the Svix signature stands in for one. Resend
 // retries every delivery not acknowledged, including event types delivery
-// records ignore. A refused delivery is logged with its id, so a message
-// with no delivery report can be matched to the delivery that was refused.
+// records ignore.
 func (s *server) receiveResendWebhook(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.ResendWebhookSecret == "" {
 		s.logger.ErrorContext(r.Context(), "a resend delivery arrived but LAZYCLOUD_RESEND_WEBHOOK_SECRET is not set")

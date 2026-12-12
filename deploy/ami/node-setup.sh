@@ -34,10 +34,6 @@ docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=u
   'mkdir /m && exec 3<>/dev/fuse && mount -t fuse -o fd=3,rootmode=40000,user_id=0,group_id=0 fuse /m && grep -q " /m fuse " /proc/mounts && umount -l /m'
 docker rmi "$FUSE_CHECK_IMAGE"
 
-# The agent keeps containers from the host with nftables rules that match
-# on connection tracking, reset connections and redirect them
-# (internal/agent/podfilter.go). Docker's own rules load none of these, so a
-# kernel that lacks one fails the bake here and not a host's first start.
 nft_modules=(nft_ct nft_reject_ipv4 nft_reject_ipv6 nft_redir nft_chain_nat)
 printf '%s\n' "${nft_modules[@]}" >/etc/modules-load.d/lazycloud-nftables.conf
 modprobe -a "${nft_modules[@]}"

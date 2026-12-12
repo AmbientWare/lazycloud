@@ -202,7 +202,6 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 		}
 		held := head.GetHeld()
 		if held && !admits {
-			// Its supervisor would never say that a worker has the request.
 			held = false
 			if stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Admitted{Admitted: &hostproto.Admitted{}}}) != nil {
 				break
@@ -235,10 +234,6 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 	}
 }
 
-// forwardHTTP sends the edge's request to the container and its answer
-// back. busy means the supervisor's own refusal is passed on as one. held
-// means the edge keeps the body until it is told a worker has the request:
-// the supervisor is asked to say so, and refuses without reading a body.
 func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transport http.RoundTripper, origin string, head *hostproto.HttpRequest, busy, held bool) {
 	req, err := http.NewRequestWithContext(ctx, head.GetMethod(), origin+head.GetUri(), in)
 	if err != nil {
@@ -296,8 +291,6 @@ func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transpo
 	if conn, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
 		tunnel.Go(func() {
 			_, err := io.Copy(conn, in)
-			// A caller that ends what it sends still reads the reply, for
-			// as long as its stream lasts.
 			if half, ok := dialed.(interface{ CloseWrite() error }); ok && err == nil && half.CloseWrite() == nil {
 				select {
 				case <-in.stopped:

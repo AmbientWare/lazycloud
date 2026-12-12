@@ -126,8 +126,6 @@ func TestSweepMeasuresPastVolumesItCannotMeasure(t *testing.T) {
 	}
 	putFile(t, s, f, "kept.txt", []byte("measured"))
 	dbtest.Exec(t, f.pool, "update volumes set size_measured_at = now() - interval '1 hour', size_checked_at = now() - interval '1 hour' where id = $1", volume.Id)
-	// More volumes than two sweeps measure, in a bucket that is gone, all
-	// ahead of the one that can be measured.
 	gone := f.workspace("gone")
 	dbtest.Exec(t, f.pool, `
 with bucket as (

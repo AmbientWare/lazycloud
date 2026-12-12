@@ -19,8 +19,6 @@ update agent_releases set target = false where target and version <> @version;
 update agent_releases set target = true where version = @version;
 
 -- name: OfferAgentUpdate :one
--- A joining host gets its own window and is offered the update again as soon
--- as that passes; any other waits out the retry after its window.
 update hosts h
 set updating_until = now() + make_interval(secs => case when h.phase = 'joining' then @join_window_seconds::float8 else @window_seconds::float8 end)
 from agent_updates u

@@ -94,7 +94,6 @@ func TestSignInGivesAnAccountAWorkspaceWhileItsOnlyOneIsBeingDeleted(t *testing.
 	t.Parallel()
 	f := newFixture(t)
 	account := signInAccount{ID: "user_201", Email: "solo@example.com", Verified: true}
-	// The account stays on the free plan, which allows one workspace.
 	signIn := func() Principal {
 		t.Helper()
 		p, err := f.id.AuthenticateSession(t.Context(), f.sessionToken(account, "code-"+account.ID))

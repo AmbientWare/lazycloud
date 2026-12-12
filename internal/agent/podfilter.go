@@ -48,7 +48,6 @@ const (
 	replyDirection = 1
 )
 
-// podPair is a container's address and the address of a pod it reaches.
 type podPair struct{ container, pod netip.Addr }
 
 func (p podPair) key() []byte {
@@ -56,8 +55,6 @@ func (p podPair) key() []byte {
 	return append(container[:], pod[:]...)
 }
 
-// storageForward is a container's address and a destination the platform's
-// storage answers it at.
 type storageForward struct {
 	container   netip.Addr
 	destination netip.AddrPort
@@ -82,13 +79,11 @@ type bridgeFilter struct {
 	port      uint16
 	fleet     bool
 
-	table     *nftables.Table
-	pods      *nftables.Set
-	held      map[podPair]struct{}
-	storage   *nftables.Set
-	forwarded map[storageForward]struct{}
-	// The agent's containers are kept from the host by address: on a joined
-	// machine its owner's containers share the bridge and keep their network.
+	table      *nftables.Table
+	pods       *nftables.Set
+	held       map[podPair]struct{}
+	storage    *nftables.Set
+	forwarded  map[storageForward]struct{}
 	containers *nftables.Set
 	kept       map[netip.Addr]struct{}
 	// Over IPv6 a container also sends from a link-local address Docker does
@@ -123,9 +118,6 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 	return f, f.install()
 }
 
-// probeBridgeFilter asks the kernel for the tables an agent installs on
-// workloads, under name, and leaves none of them. While the kernel takes
-// them, one that lists tables may see them.
 func probeBridgeFilter(name string, workloads containerBridge) error {
 	f := newBridgeFilter(name, workloads, []containerBridge{workloads}, 1, true)
 	conn, err := nftables.New()
@@ -144,8 +136,6 @@ func probeBridgeFilter(name string, workloads containerBridge) error {
 	return nil
 }
 
-// install puts the tables in place with no container in them, whether or
-// not they are there already.
 func (f *bridgeFilter) install() error {
 	conn, err := nftables.New()
 	if err != nil {
@@ -165,8 +155,6 @@ func (f *bridgeFilter) install() error {
 	return nil
 }
 
-// restore installs the tables again when one of them is gone, as after a
-// firewall reload that flushes every table, and reports whether it did.
 func (f *bridgeFilter) restore() (bool, error) {
 	conn, err := nftables.New()
 	if err != nil {
@@ -184,8 +172,6 @@ func (f *bridgeFilter) restore() (bool, error) {
 	return false, nil
 }
 
-// remove takes the tables away. An agent that is gone for good leaves none:
-// Docker gives the addresses they keep to the machine's next containers.
 func (f *bridgeFilter) remove() error {
 	conn, err := nftables.New()
 	if err != nil {
@@ -278,10 +264,6 @@ func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 			}
 		}
 	}
-	// A pod address the table does not redirect has no pod behind it for
-	// the container that asks. The storage forward's address is in a
-	// container's hosts file before the table redirects it, so a connection
-	// to it waits there until its first packet is sent again.
 	unreached := conn.AddChain(&nftables.Chain{Name: "unreached", Table: table})
 	forward := hostproto.StorageForwardAddress().As4()
 	rule(unreached, []expr.Any{
@@ -290,10 +272,6 @@ func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 	}, dropped)
 	rule(unreached, tcp, refused())
 	rule(unreached, dropped)
-	// Over IPv4 the host serves a container one thing: the listener that
-	// carries its connections to pods and to the platform's storage, to
-	// connections the host itself redirected, by this table or the next
-	// agent's beside it.
 	toServed := serve(conn, table, refused(), tcp, conntrack(expr.CtKeySTATUS, destinationRewritten))
 	host := conn.AddChain(&nftables.Chain{
 		Name: "host", Table: table, Type: nftables.ChainTypeFilter,
@@ -375,10 +353,6 @@ func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 	return nil
 }
 
-// serve adds the chain of what the host takes from a container, and returns
-// the jump to it: answers to what the host itself opened, and what passes. A
-// flow the container opened is no answer, however long it has been open, and
-// a TCP connection it opens is refused.
 func serve(conn *nftables.Conn, table *nftables.Table, refusal []expr.Any, passes ...[]expr.Any) []expr.Any {
 	served := conn.AddChain(&nftables.Chain{Name: "served", Table: table})
 	accepted := []expr.Any{&expr.Verdict{Kind: expr.VerdictAccept}}
@@ -403,9 +377,6 @@ func protocol(number byte) []expr.Any {
 	}
 }
 
-// removeStaleTables removes the tables of agents that are gone. Such a table
-// keeps its agent's containers from the host, so it goes only once the agent
-// that adopted them keeps them itself.
 func removeStaleTables() error {
 	conn, err := nftables.New()
 	if err != nil {
@@ -475,9 +446,6 @@ func in(offset uint32, subnet netip.Prefix) []expr.Any {
 	}
 }
 
-// redirect makes the tables redirect exactly pods and storage, and keep
-// exactly the containers at these addresses and hardware addresses from the
-// host.
 func (f *bridgeFilter) redirect(pods map[podPair]struct{}, storage map[storageForward]struct{}, containers map[netip.Addr]struct{}, hardware map[hardwareAddress]struct{}) error {
 	conn, err := nftables.New()
 	if err != nil {
@@ -536,10 +504,6 @@ func replaceElements[K comparable](conn *nftables.Conn, set *nftables.Set, befor
 	return len(added)+len(removed) > 0, nil
 }
 
-// redirectNothing is the table of an agent that is away. Its containers run
-// on, so those kept from the host stay kept, and a connection to a pod or to
-// the storage forward waits unanswered for the next agent instead of being
-// refused.
 func (f *bridgeFilter) redirectNothing() error {
 	conn, err := nftables.New()
 	if err != nil {

@@ -67,9 +67,6 @@ func faultSpec(source string) apitypes.WorkloadSpec {
 	return s
 }
 
-// answeredEarly sends url the head of a POST and the start of a body it
-// never finishes, with or without Expect, and returns the status the
-// client is answered while the body stalls.
 func answeredEarly(t *testing.T, p *platform, url, expect string) int {
 	t.Helper()
 	host, path, _ := strings.Cut(strings.TrimPrefix(url, "http://"), "/")
@@ -115,12 +112,6 @@ func expectOK(t *testing.T, p *platform, url, why string) {
 	}
 }
 
-// Requests that end badly free the container capacity they held: a
-// response that breaks off mid-body, a client that leaves, which cancels
-// the request in the container, and a client that stalls its body after
-// the app answered, whether or not it sent the body with Expect. One whose
-// client leaves while it waits for a slot with its body unread leaves the
-// line and never reaches the app.
 func TestRequestsThatEndBadlyReleaseTheirCapacity(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
@@ -205,7 +196,6 @@ where w.name = 'faults' and l.expires_at > now()`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	testkit.Eventually(t, "the request with a body without a length waits for the slot a stream holds", func() bool { return waiting() == 1 })
-	// The client closes only its end, so it still reads what the edge says.
 	if err := late.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}

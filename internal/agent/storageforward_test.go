@@ -71,7 +71,6 @@ func TestAStartsStorageEndpointsAreTheDestinationsItsContainerIsForwardedFrom(t 
 	}
 }
 
-// storeResolver answers the names with their addresses and knows no other.
 func storeResolver(addresses map[string]netip.Addr) *net.Resolver {
 	answer := func(query []byte) []byte {
 		var m dnsmessage.Message
@@ -127,9 +126,6 @@ type storeRequest struct {
 	bytes int64
 }
 
-// tlsStore serves an object store over TLS on listener, under one
-// certificate for every name as a store has for every bucket. It returns
-// the certificate and the requests the store has answered.
 func tlsStore(t *testing.T, listener net.Listener, names ...string) (certificate []byte, requests func() []storeRequest) {
 	t.Helper()
 	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -176,15 +172,13 @@ func TestAStorageConnectionReachesTheStoreItsHelloNamesAndNoOther(t *testing.T) 
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = listener.Close() })
-		return listener.(*net.TCPListener) //nolint:forcetypeassert // a tcp4 listener
+		return listener.(*net.TCPListener)
 	}
 	store := listen()
-	// The store answers for the customer's bucket at the address it answers
-	// for the platform's, under one certificate.
 	certificate, requests := tlsStore(t, store, platform, customer)
 	loopback := netip.MustParseAddr("127.0.0.1")
 	resolver := storeResolver(map[string]netip.Addr{platform: loopback, customer: loopback})
-	port := store.Addr().(*net.TCPAddr).AddrPort().Port() //nolint:forcetypeassert // a tcp4 listener
+	port := store.Addr().(*net.TCPAddr).AddrPort().Port()
 	forward := listen()
 	go func() {
 		for {
@@ -200,8 +194,6 @@ func TestAStorageConnectionReachesTheStoreItsHelloNamesAndNoOther(t *testing.T) 
 	}()
 	trusted := x509.NewCertPool()
 	trusted.AppendCertsFromPEM(certificate)
-	// The client trusts only the store's certificate, so a request that is
-	// answered was read by the store alone.
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp4", forward.Addr().String())

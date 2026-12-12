@@ -391,7 +391,7 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			attached.Add(1)
 			a.goOwned(func(context.Context) {
 				defer attached.Done()
-				c.keepAdopted(c.work, func(ctx context.Context) error { return a.pods.attach(ctx, c) }) //nolint:contextcheck // attaching lasts as long as the container's work
+				c.keepAdopted(c.work, func(ctx context.Context) error { return a.pods.attach(ctx, c) })
 			})
 			a.goOwned(c.watch)
 			continue
@@ -421,9 +421,6 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			return
 		}
 		close(a.pods.adoptedHeld)
-		// A stale table is all that keeps an adopted container from the
-		// host until this agent's own holds it, so it stays until each
-		// one is attached or has exited.
 		attached.Wait()
 		if a.pods.filter == nil || ctx.Err() != nil {
 			return
@@ -465,7 +462,6 @@ func awaitRelinked(ctx context.Context, adopted []*container) {
 	}
 }
 
-// A container on its holder's network has the holder's hosts file.
 func extraHosts(c *container) []string {
 	if c.checkpointable {
 		return nil

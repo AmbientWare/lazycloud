@@ -101,9 +101,6 @@ from generate_series(0, 179) g`, c, base)
 	}
 }
 
-// A stopped container's cost is accrued while its entries wait for the
-// watermark and no longer once they are written, so the balance counts it
-// once.
 func TestAccruedCostEndsWhenItsEntriesAreWritten(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -135,8 +132,6 @@ func TestAccruedCostEndsWhenItsEntriesAreWritten(t *testing.T) {
 	}
 }
 
-// A pass clears accrued cost that no container explains, so an account
-// with credit left leaves its retention period and its work is admitted.
 func TestAPassClearsAccruedCostNoContainerExplains(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

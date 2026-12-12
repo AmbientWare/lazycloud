@@ -197,8 +197,6 @@ func TestSupervisorAdmitsWorkersTimesConcurrencyAndAnswersBusy(t *testing.T) {
 	}
 }
 
-// asking is a request that asked to be told when a worker has it, its body
-// not yet sent.
 type asking struct {
 	body   *io.PipeWriter
 	told   chan struct{}
@@ -238,10 +236,6 @@ func (h *httpHarness) ask(t *testing.T) *asking {
 	return a
 }
 
-// The agent holds a request's body until it is told a worker has the
-// request. A request that asks is told before any of its body is sent, and
-// the workload does not see that it asked; one the container has no room
-// for is refused as busy and told nothing.
 func TestARequestThatAsksIsToldAWorkerHasItBeforeItsBodyIsSent(t *testing.T) {
 	h := startHTTP(t, "app:sized", hostproto.HttpKind_HTTP_KIND_ASGI, 1, 1)
 	const size = 256 << 10
@@ -276,9 +270,6 @@ func TestARequestThatAsksIsToldAWorkerHasItBeforeItsBodyIsSent(t *testing.T) {
 	}
 }
 
-// A worker that fails a request it took is answered by the supervisor, and
-// that answer reaches the caller as the workload's: it is the contract's
-// Error, so the caller reads it as the platform's.
 func TestAWorkerThatFailsARequestIsAnsweredTheContractsError(t *testing.T) {
 	document, err := openapi3.NewLoader().LoadFromFile("../../contracts/openapi.yaml")
 	if err != nil {

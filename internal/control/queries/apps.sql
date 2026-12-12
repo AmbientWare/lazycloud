@@ -1,7 +1,6 @@
 -- name: ListApps :many
--- Live apps by name after the cursor. Reads the live-name index of the
--- workspace. state <> 'stopped' lets the running count read the
--- live-container index of each release.
+-- state <> 'stopped' lets the running count read the live-container index
+-- of each release.
 select a.id, a.name, a.state, a.created_at,
        (select count(*) from workloads w
         where w.app_id = a.id and w.desired_state <> 'deleted' and w.active_release_id is not null)::int as workloads,

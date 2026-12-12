@@ -177,15 +177,12 @@ data "aws_iam_policy_document" "control_plane" {
     resources = [local.workload_arn, local.core.release_repositories["python"]]
   }
 
-  # The layer sweep deletes what a deleted image stored for its workspace
-  # alone and the shared copy of an image nobody holds.
   statement {
     sid       = "DeleteWorkloadImages"
     actions   = ["ecr:BatchDeleteImage"]
     resources = [local.workload_arn]
   }
 
-  # The layer sweep deletes a deleted workspace's repositories whole.
   statement {
     sid     = "DeleteWorkspaceRepositories"
     actions = ["ecr:DeleteRepository"]

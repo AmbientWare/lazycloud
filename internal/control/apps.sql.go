@@ -118,9 +118,8 @@ type ListAppsRow struct {
 	RunningContainers int32
 }
 
-// Live apps by name after the cursor. Reads the live-name index of the
-// workspace. state <> 'stopped' lets the running count read the
-// live-container index of each release.
+// state <> 'stopped' lets the running count read the live-container index
+// of each release.
 func (q *Queries) ListApps(ctx context.Context, arg ListAppsParams) ([]ListAppsRow, error) {
 	rows, err := q.db.Query(ctx, listApps,
 		arg.WorkspaceID,

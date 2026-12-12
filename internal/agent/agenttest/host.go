@@ -113,11 +113,6 @@ func (s *Suite) Close() error {
 	return errors.Join(removed, removeBridgeTables(), s.marker.Close())
 }
 
-// A suite stops an agent while its containers run and then removes the
-// containers itself. The agent leaves its tables to keep those containers
-// from the host until the next agent takes them, and none follows on a
-// machine that is the suite's, so every agent's table is the suite's to
-// remove, whichever process the agent ran in.
 func removeBridgeTables() error {
 	conn, err := nftables.New()
 	if err != nil {
@@ -272,10 +267,6 @@ func refuseStrangers(ctx context.Context, docker *client.Client, ctrd *container
 	return nil
 }
 
-// removeImages removes every image on a lazily pulled layer and every image
-// no container uses, with the snapshots only they held. A layer an earlier
-// run left, however it was pulled, is one this run would find where it
-// expects to pull its own.
 func removeImages(ctx context.Context, docker *client.Client, ctrd *containerd.Client) error {
 	lazy, err := onLazyLayers(ctx, ctrd)
 	if err != nil {

@@ -309,9 +309,6 @@ func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.R
 	})
 }
 
-// pullError tells the customer the part of a failed pull that is theirs to
-// fix: an image its registry does not have for the platform, or will not
-// give these credentials. Any other failure is the machine's.
 func pullError(ref, platform string, err error) error {
 	err = fmt.Errorf("pull image %s: %w", ref, err)
 	var refused remoteerrors.ErrUnexpectedStatus

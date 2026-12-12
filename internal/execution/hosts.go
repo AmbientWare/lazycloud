@@ -25,11 +25,6 @@ func (e *Execution) StopHostContainers(ctx context.Context, tx pgx.Tx, host comp
 	return len(containers), err
 }
 
-// stopHostContainers stops every live container on host in tx as host_lost
-// and returns them. It locks the containers in id order before finishing
-// any attempt, keeping the container, task, attempt lock order. The runs
-// pinned to a machine then fail (failStrandedRuns), their tasks requeued by
-// the stop included.
 func (e *Execution) stopHostContainers(ctx context.Context, tx pgx.Tx, host compute.HostID, message string) ([]uuid.UUID, error) {
 	id := uuid.UUID(host)
 	q := e.queries.WithTx(tx)
@@ -48,16 +43,8 @@ func (e *Execution) stopHostContainers(ctx context.Context, tx pgx.Tx, host comp
 	return containers, nil
 }
 
-// isRun reports whether a release of version is a run, a working tree or a
-// preview, and not a deployment's release. A run pinned to a machine fails
-// rather than waits for it; a deployment's calls wait, whoever names the
-// release.
 func isRun(version *int) bool { return version == nil || *version <= 0 }
 
-// failStrandedRuns fails the queued tasks of the runs pinned to machine host
-// that a new run would now be refused for, with that refusal's reason. It
-// runs in the transaction that takes the machine out of service: lost,
-// removed, or dropped from workspaces, which then names them.
 func (e *Execution) failStrandedRuns(ctx context.Context, tx pgx.Tx, host uuid.UUID, workspaces []uuid.UUID) error {
 	q := e.queries.WithTx(tx)
 	pinned, err := q.QueuedReleasesPinnedToHost(ctx, QueuedReleasesPinnedToHostParams{HostID: host, WorkspaceIds: workspaces})

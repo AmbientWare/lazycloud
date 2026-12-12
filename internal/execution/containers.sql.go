@@ -238,8 +238,6 @@ type StopContainerParams struct {
 	ID          uuid.UUID
 }
 
-// A drain records why the platform stops the container, and the host's
-// report of that stop keeps it.
 func (q *Queries) StopContainer(ctx context.Context, arg StopContainerParams) error {
 	_, err := q.db.Exec(ctx, stopContainer,
 		arg.StopReason,

@@ -102,9 +102,6 @@ func connectHost(t *testing.T, e *Edge, host uuid.UUID) <-chan string {
 	return heads
 }
 
-// parkStreams keeps one stream of host parked at e, each made by next. A
-// stream's context ends when the edge ends its call, as a gRPC stream's
-// does.
 func parkStreams(t *testing.T, e *Edge, host uuid.UUID, next func(context.Context) hostproto.HostData_ForwardServer) {
 	t.Helper()
 	s := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
@@ -438,9 +435,6 @@ func retention(t *testing.T, pool *pgxpool.Pool, workspace uuid.UUID) time.Durat
 	return kept
 }
 
-// One pass deletes everything past the retention, however many batches that
-// is. Output lines a server of the previous release wrote carry no
-// workspace and are kept seven days.
 func TestRetentionPassDeletesEveryExpiredBatch(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -478,9 +472,6 @@ union all select $1::uuid, null, 'stdout', 'six days old, no workspace', now() -
 	}
 }
 
-// A request record is kept for the plan's retention after the request
-// ends, by the plan the workspace has when the pass runs. A workspace with
-// no owner has no plan, and its records stay.
 func TestRequestRecordsAreKeptForThePlansRetention(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -833,7 +824,6 @@ update releases set load_error = $2 where id = $1`, rel, message); err != nil {
 	}
 }
 
-// containerReads counts the statements a pool finished that name container.
 type containerReads struct {
 	container uuid.UUID
 	finished  atomic.Int64
@@ -873,8 +863,6 @@ from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`, p
 		e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, e.ContainerPortURL(container, podFixturePort), nil))
 		answer <- w.Code
 	}()
-	// The edge reads the container once to find its pod and again to find
-	// its state, so after two reads it has seen the container starting.
 	testkit.Eventually(t, "the edge has read the starting container and not answered", func() bool {
 		select {
 		case code := <-answer:
@@ -896,8 +884,6 @@ from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`, p
 	}
 }
 
-// upgradingStream is one host stream whose container accepts an upgrade,
-// then sends a frame of each size it is given and closes on a size of zero.
 type upgradingStream struct {
 	grpc.ServerStream
 	ctx      context.Context
@@ -927,10 +913,6 @@ func (s *upgradingStream) Recv() (*hostproto.ForwardUp, error) {
 	}
 }
 
-// upgradedConnection has host's containers upgrade their connections, opens
-// one through e to the workload answering at address, and returns a func
-// that has the workload send size bytes and reads them; a size of zero
-// closes.
 func upgradedConnection(t *testing.T, e *Edge, host uuid.UUID, address string) (receive func(size int)) {
 	t.Helper()
 	frames := make(chan int)
@@ -967,8 +949,6 @@ func upgradedConnection(t *testing.T, e *Edge, host uuid.UUID, address string) (
 
 const routedAddress = "web-0123abcd.lazycloud.localhost:8082"
 
-// routedHost inserts a workload answering at routedAddress with one ready
-// container on a new host, and returns the host.
 func routedHost(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	t.Helper()
 	host := dbtest.NewHost(t, pool, 4000, 1<<32)
@@ -976,8 +956,6 @@ func routedHost(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	return host
 }
 
-// writingRequests has e write its request records and egress until the
-// test ends.
 func writingRequests(t *testing.T, e *Edge) {
 	t.Helper()
 	written := make(chan struct{})
@@ -1006,9 +984,6 @@ from http_requests`).Scan(&b.Records, &b.Status, &b.ResponseBytes, &b.Egress); e
 	return b
 }
 
-// A connection's bytes are billed while it is open, into the quarter they
-// are sent in: a long WebSocket outlives the quarters metering has already
-// priced. Its record shows the total once it closes and bills nothing more.
 func TestAnUpgradedConnectionsBytesAreBilledWhileItIsOpen(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -1036,8 +1011,6 @@ func TestAnUpgradedConnectionsBytesAreBilledWhileItIsOpen(t *testing.T) {
 	}
 }
 
-// A connection still open when the server stops never writes its record, so
-// the last flush bills what it sent.
 func TestAnOpenConnectionsBytesAreBilledWhenTheServerStops(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -1053,7 +1026,6 @@ func TestAnOpenConnectionsBytesAreBilledWhenTheServerStops(t *testing.T) {
 
 	const frame = 1 << 20
 	receive(frame)
-	// The edge has counted a frame once the client reads the next one.
 	receive(1)
 	stop()
 	<-stopped

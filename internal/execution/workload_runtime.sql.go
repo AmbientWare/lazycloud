@@ -89,8 +89,6 @@ type EnqueueTaskWebhooksParams struct {
 	TaskIds []uuid.UUID
 }
 
-// finished_at is written as the API and the event's own created_at write a
-// time: UTC ending in Z, with no trailing zeros in the fraction.
 func (q *Queries) EnqueueTaskWebhooks(ctx context.Context, arg EnqueueTaskWebhooksParams) error {
 	_, err := q.db.Exec(ctx, enqueueTaskWebhooks, arg.Event, arg.TaskIds)
 	return err

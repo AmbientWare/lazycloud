@@ -222,8 +222,6 @@ func (f *httpFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer worker.release()
 	if r.Header.Get(hostproto.AdmitHeader) != "" {
 		r.Header.Del(hostproto.AdmitHeader)
-		// A worker that is restarting fails the dial and is answered busy,
-		// so the request is the worker's once its connection is.
 		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
 			GotConn: func(httptrace.GotConnInfo) { w.WriteHeader(http.StatusContinue) },
 		}))
@@ -354,8 +352,6 @@ func (h *httpWorker) open(addr string, concurrency int) {
 				http.Error(w, "the worker is restarting", http.StatusServiceUnavailable)
 				return
 			}
-			// The agent turns only a busy 503 into a refusal; this answer
-			// reaches the caller as the workload's, so it is the API's Error.
 			apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the worker failed: "+err.Error())
 		},
 	}

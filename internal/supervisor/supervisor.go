@@ -497,9 +497,6 @@ func (s *Supervisor) slotLoaded(sl *slot) {
 	}
 }
 
-// slotsReady is the supervisor's statement that it serves, with the
-// attempts that hold its slots. It says what this process does for a
-// request, so the agent never assumes it from who started the container.
 func slotsReady(running []string) *hostproto.SupervisorMessage {
 	return &hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{RunningAttempts: running, Admits: true}}}
 }

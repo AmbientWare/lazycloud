@@ -270,9 +270,6 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 	return tasks, nil
 }
 
-// submitRefusal is why fn takes no submit, or nil. One that names a working
-// tree release is always taken and one that names a preview's while the
-// preview is live; any other needs the app and the function active.
 func submitRefusal(fn LockFunctionForSubmitRow, named bool) error {
 	workingTree := fn.Version == nil
 	preview := !workingTree && *fn.Version < 0

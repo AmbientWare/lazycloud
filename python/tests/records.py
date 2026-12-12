@@ -28,7 +28,6 @@ def image_record(
 def machine_record(
     machine_id: str, name: str, *, architecture: str | None = None
 ) -> dict[str, object]:
-    """A machine as the API lists it; one that has not joined has no architecture."""
     joined: dict[str, object] = {} if architecture is None else {"architecture": architecture}
     return {
         **joined,

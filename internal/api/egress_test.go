@@ -29,12 +29,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// relayed is how many bytes a container of containerStream sends its caller.
 const relayed = 32 << 10
 
-// containerStream is one host stream whose container sends relayed bytes:
-// as a response body, as one WebSocket message, or down a raw tunnel, by
-// what the request asks for.
 type containerStream struct {
 	grpc.ServerStream
 	ctx context.Context
@@ -79,9 +75,6 @@ func (s *containerStream) Recv() (*hostproto.ForwardUp, error) {
 	}
 }
 
-// The API relays what a container sends its caller as the edge relays a
-// response, so those bytes are the workload's egress the same way. What it
-// sends another container of the platform never leaves the platform.
 func TestWhatAContainerSendsACallerThroughTheAPIIsBilledAsItsEgress(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -112,8 +105,6 @@ select workload_id from r`, function, host)
 		}
 	})
 
-	// socket opens the socket at path, reads one message and closes, which
-	// gives the host stream back.
 	socket := func(path string) int {
 		t.Helper()
 		conn, resp, err := websocket.Dial(t.Context(), e.url+path, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.owner}}})
@@ -132,8 +123,6 @@ select workload_id from r`, function, host)
 		return len(data)
 	}
 	containerPath := "/v1/workspaces/acme/containers/" + container.String()
-	// The container's own read of an instance it started comes first: were
-	// it billed, its bytes would be written no later than the next read's.
 	creator := dbtest.One[uuid.UUID](t, e.pool, `
 with c as (insert into containers (workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes)
            select workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes
@@ -182,8 +171,6 @@ select id from c`, container)
 	}
 }
 
-// awaitEgress returns what workload is billed for egress once that is at
-// least want bytes.
 func (e *env) awaitEgress(what string, workspace, workload uuid.UUID, want int64) int64 {
 	e.t.Helper()
 	return testkit.Await(e.t, what, func() (int64, bool) {
@@ -196,10 +183,8 @@ where q.workload_id = $1 and q.workspace_id = $2`, workload, workspace)
 
 const functionPath = "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales"
 
-// returned is the JSON value every task of a resultFunction returns.
 var returned = `"` + strings.Repeat("r", relayed) + `"`
 
-// resultFunction is a deployed function whose egress is being written.
 type resultFunction struct {
 	*env
 	workspace, workload, container uuid.UUID
@@ -228,7 +213,6 @@ where r.id = $1 and w.name = 'acme' returning id`, release.Id, host),
 	return f
 }
 
-// finish runs the function's one queued task, which returns returned.
 func (f resultFunction) finish() {
 	f.t.Helper()
 	container := execution.ContainerID(f.container)
@@ -247,7 +231,6 @@ func (f resultFunction) finish() {
 	}
 }
 
-// finished submits a task of the function and runs it.
 func (f resultFunction) finished() uuid.UUID {
 	f.t.Helper()
 	var submitted apitypes.SubmitTasksResponse
@@ -263,7 +246,6 @@ func functionInput() apitypes.TaskInput {
 	return apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: &arguments}
 }
 
-// answered sends the owner's request and returns what its 200 carried.
 func (f resultFunction) answered(method, path string, body any) []byte {
 	resp, err := f.send(method, path, f.owner, body, nil)
 	if err != nil {
@@ -278,8 +260,6 @@ func (f resultFunction) answered(method, path string, body any) []byte {
 	return data
 }
 
-// answeredOnceRun posts a request that admits a task and holds for it, runs
-// the task, and returns what the request was answered.
 func (f resultFunction) answeredOnceRun(path string, body any) []byte {
 	f.t.Helper()
 	answer := make(chan []byte, 1)
@@ -288,17 +268,12 @@ func (f resultFunction) answeredOnceRun(path string, body any) []byte {
 	return <-answer
 }
 
-// A result leaves the platform by whichever API operation hands it to the
-// caller, as it does in the answer at the function's URL. Each counts the
-// part of its answer that carries the result: the task records and lines
-// around it are the platform's own.
 func TestAFunctionsResultSentToACallerIsBilledAsItsEgress(t *testing.T) {
 	t.Parallel()
 	f := newResultFunction(t)
 	var want int64
 	for _, door := range []struct {
-		name string
-		// carried reads the result and returns the bytes that carried it.
+		name    string
 		carried func() []byte
 	}{
 		{"a task's result", func() []byte {
@@ -337,8 +312,6 @@ func TestAFunctionsResultSentToACallerIsBilledAsItsEgress(t *testing.T) {
 	}
 }
 
-// A container's calls reach the API over its host's link, so a result it
-// fetches never leaves the platform.
 func TestAResultAContainerFetchesIsNotEgress(t *testing.T) {
 	t.Parallel()
 	f := newResultFunction(t)
@@ -361,8 +334,6 @@ func TestAResultAContainerFetchesIsNotEgress(t *testing.T) {
 			t.Fatalf("the container's %s %s answered %d with %d bytes; want 200 with the result", fetch.Method, fetch.URL.Path, fetched.Code, fetched.Body.Len())
 		}
 	}
-	// A billed fetch of the container's would be written no later than
-	// this one from outside.
 	outside := int64(len(f.answered("GET", "/v1/workspaces/acme/tasks/"+task.String()+"/result", nil)))
 	if billed := f.awaitEgress("the caller's fetch is billed", f.workspace, f.workload, outside); billed != outside {
 		t.Fatalf("the function is billed %d bytes of egress; want the %d a caller outside the platform was sent and none of what its container fetched", billed, outside)

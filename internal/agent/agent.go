@@ -530,8 +530,6 @@ func snapshotterCheck(ctx context.Context, docker *client.Client, databaseHost b
 	return check("snapshotter", true, "Docker stores images on lazycloud-snapshotter", "")
 }
 
-// bridgeTableCheck finds out before the host is offered work whether the
-// kernel takes the tables that keep containers from the host.
 func bridgeTableCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
 	const name = "container-network"
 	bridge, err := bridgeOf(ctx, docker, dockerBridge)

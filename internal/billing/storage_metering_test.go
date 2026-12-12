@@ -430,8 +430,6 @@ func TestHeldDisksPayForTheirSizeAndRetainedDataIsFree(t *testing.T) {
 	if entries, cost := volumeBilled(); attachedCost() != 0 || entries == 0 || cost != 0 {
 		t.Fatalf("during unfunded retention the disk cost %d attached and the volume %d over %d entries, want entries that cost nothing", attachedCost(), cost, entries)
 	}
-	// With credit the held disk pays for its declared size and the volume
-	// for what it stores.
 	dbtest.Exec(t, f.pool, "delete from unfunded_periods")
 	dbtest.Exec(t, f.pool, "delete from ledger_entries; delete from usage_cursors")
 	f.meter()
@@ -448,9 +446,6 @@ func TestHeldDisksPayForTheirSizeAndRetainedDataIsFree(t *testing.T) {
 	}
 }
 
-// A disk's declared size bills while a container holds it. From the pass
-// that sees the container let go, by releasing the disk or by stopping
-// before its release went through, only the stored bytes bill.
 func TestADiskPaysForItsSizeOnlyWhileAContainerHoldsIt(t *testing.T) {
 	t.Parallel()
 	const size, stored = int64(1 << 30), int64(100 << 20)
@@ -497,9 +492,6 @@ func TestADiskPaysForItsSizeOnlyWhileAContainerHoldsIt(t *testing.T) {
 	}
 }
 
-// A quarter-hour of a volume is priced at a size measured after it closed:
-// a new volume measured empty and then written to bills its first part of
-// a quarter at the bytes it held.
 func TestAVolumesQuarterWaitsForASizeMeasuredAfterItClosed(t *testing.T) {
 	t.Parallel()
 	const written = int64(100663296)
@@ -530,8 +522,6 @@ func TestAVolumesQuarterWaitsForASizeMeasuredAfterItClosed(t *testing.T) {
 	}
 }
 
-// A volume storage has stopped measuring still bills: a quarter-hour waits
-// one more for a measurement and then bills at the size last measured.
 func TestAVolumeStorageDoesNotMeasureBillsAtItsLastSizeAQuarterHourLate(t *testing.T) {
 	t.Parallel()
 	const size = int64(10 << 30)
@@ -554,13 +544,9 @@ func TestAVolumeStorageDoesNotMeasureBillsAtItsLastSizeAQuarterHourLate(t *testi
 	}
 }
 
-// A cursor written without what its source held is taken to have held what
-// the source holds now, and the pass that reads it writes that down, so the
-// source bills from where the cursor stands and its next step is seen.
 func TestACursorThatDoesNotSayWhatItHeldBillsOnAndIsRewritten(t *testing.T) {
 	t.Parallel()
 	at := time.Now().UTC().Truncate(MeteringPeriod).Add(-2 * time.Hour)
-	// held is what a cursor says its source held, or -1 when it does not.
 	held := func(f *fixture, kind string, id uuid.UUID) int64 {
 		return dbtest.One[int64](t, f.pool, "select coalesce(held, -1) from usage_cursors where source_kind = $1 and source_id = $2", kind, id)
 	}
@@ -599,9 +585,6 @@ func TestACursorThatDoesNotSayWhatItHeldBillsOnAndIsRewritten(t *testing.T) {
 	})
 }
 
-// A deleted source bills to the instant it was deleted, whether or not a
-// pass saw it before, and billing reports it billed, which is when storage
-// may remove its row, only once that last entry is written.
 func TestADeletedSourceBillsToItsEndBeforeItsRowMayGo(t *testing.T) {
 	t.Parallel()
 	const bytes = int64(100663296)
@@ -630,7 +613,6 @@ func TestADeletedSourceBillsToItsEndBeforeItsRowMayGo(t *testing.T) {
 				t.Parallel()
 				f := newFixture(t)
 				ws := f.workspace(f.user())
-				// Deleted, a database includes no backup storage.
 				gone := f.database(ws, 1)
 				dbtest.Exec(t, f.pool, "update databases set deleted_at = now() where id = $1", gone.id)
 				id := dbtest.One[uuid.UUID](t, f.pool, c.insert, ws, created, bytes)
@@ -662,18 +644,12 @@ func TestADeletedSourceBillsToItsEndBeforeItsRowMayGo(t *testing.T) {
 	}
 }
 
-// Seats bill for the time they are held: from the pass that first sees a
-// seat taken to the pass that first sees it dropped, each stretch at the
-// seats held through it, and never the time the account held none.
 func TestSeatsBillTheTimeTheyAreHeld(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	rate := f.seatRate(time.Now().Add(-24 * time.Hour))
 	owner, ws, members := f.seatAccount(2)
 	var want []stretch
-	// pass lets d go by, meters, and expects the seats held until then, or
-	// until the quarter-hour that closed when they are still held, to have
-	// billed.
 	pass := func(what string, d time.Duration, held int64) {
 		t.Helper()
 		for n := range want {

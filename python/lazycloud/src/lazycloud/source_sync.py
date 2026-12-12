@@ -247,11 +247,6 @@ def _collect_source_files(
 
 
 def _own_output_files() -> frozenset[tuple[int, int]]:
-    """The files this process's output is redirected into.
-
-    They are never source: a synced tree that held one would change with every
-    line printed about syncing it.
-    """
     files: set[tuple[int, int]] = set()
     for descriptor in (1, 2):
         try:

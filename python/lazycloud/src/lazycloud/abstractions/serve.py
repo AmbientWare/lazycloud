@@ -215,7 +215,6 @@ _METHODS_WITH_A_BODY = frozenset({"POST", "PUT", "PATCH"})
 
 
 def _curl_method(http: HttpSpec | None) -> str:
-    """An ASGI or realtime app serves routes of its own, so its command only reads the URL."""
     if http is None:
         return "POST"
     if http.kind is not HttpKind.endpoint:

@@ -148,9 +148,6 @@ func (e *Edge) writeRequests(ctx context.Context) {
 	batch.Run(ctx, e.records, e.requestFlush, finalFlush, take, write)
 }
 
-// prune deletes the request records and logs the workspaces' plans no
-// longer keep. The plans are read once a pass, so a plan change applies to
-// what is already stored, and a workspace with no owner keeps everything.
 func (e *Edge) prune(ctx context.Context) {
 	failed := func(what string, err error) {
 		if ctx.Err() == nil {
@@ -205,9 +202,6 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, egress
 		p.RequestBytes = append(p.RequestBytes, rec.requestBytes)
 		p.ResponseBytes = append(p.ResponseBytes, rec.responseBytes)
 	}
-	// The records, their callbacks and the egress commit together, so a
-	// batch written again after a failure never counts its bytes twice or
-	// calls back twice.
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		if len(batch) > 0 {
 			if err := e.insertRecords(ctx, tx, p); err != nil {

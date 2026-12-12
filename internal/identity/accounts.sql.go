@@ -198,7 +198,6 @@ type OwnedWorkspaceRow struct {
 	Name string
 }
 
-// A workspace still being deleted is not one its owner can use.
 func (q *Queries) OwnedWorkspace(ctx context.Context, userID uuid.UUID) (OwnedWorkspaceRow, error) {
 	row := q.db.QueryRow(ctx, ownedWorkspace, userID)
 	var i OwnedWorkspaceRow

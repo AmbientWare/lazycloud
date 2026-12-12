@@ -341,11 +341,6 @@ func TestSupervisorRunsAttemptsWithTheirOutput(t *testing.T) {
 	})
 }
 
-// What a supervisor does for a request belongs to its process, which can be
-// older than the agent it connects to: in a container adopted after the
-// agent's update, or restored from a memory snapshot. So it says that it
-// admits each time it says its slots are ready, on its first connection
-// and on every later one.
 func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
 	h := startSupervisor(t)
 	c := h.accept()

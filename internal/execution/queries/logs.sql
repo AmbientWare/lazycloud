@@ -79,9 +79,6 @@ with line as (
 select distinct task_id, workload_id from inserted;
 
 -- name: PruneTaskLogs :execrows
--- Deletes the lines of up to max_tasks tasks of the workspaces that ended
--- longer ago than the retention, and marks the tasks so they are not
--- visited again.
 with due as (
     select t.id from tasks t
     where t.workspace_id = any(@workspace_ids::uuid[]) and not t.logs_pruned

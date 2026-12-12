@@ -80,8 +80,6 @@ func (f *fixture) task() uuid.UUID {
 	return id
 }
 
-// meter runs one metering pass, which is what bills a deleted source to
-// its end so storage may remove its row.
 func meter(t testing.TB, pool *pgxpool.Pool) {
 	t.Helper()
 	if _, err := billing.NewBilling(pool, billing.Config{SessionPool: pool}, slog.New(slog.DiscardHandler)).Meter(t.Context()); err != nil {

@@ -147,8 +147,6 @@ func containerFrom(row ContainerViewsRow) Container {
 	return c
 }
 
-// idleStop is when a container with a timeout stops unless it is used again:
-// nil with no timeout and while its pod's scale holds it.
 func idleStop(keepWarm *int32, activeUntil *time.Time, held bool) *time.Time {
 	if keepWarm == nil || held {
 		return nil

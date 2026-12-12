@@ -381,8 +381,6 @@ func (e *Execution) drainIdle(ctx context.Context, tx pgx.Tx, plan *releasePlan,
 	return plan.record(ctx, tx, len(rows), func(n int) drainedContainer { return drainedContainer{rows[n].ID, rows[n].HostID} })
 }
 
-// drainedWithWorkload is the cause a container records when its release
-// stops with its workload or app.
 const drainedWithWorkload = "workload stopped"
 
 func (e *Execution) stopRelease(ctx context.Context, tx pgx.Tx, retiring bool, plan *releasePlan) error {

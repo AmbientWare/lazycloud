@@ -117,10 +117,6 @@ values (@reference::text, now())
 on conflict (reference) do update set used_at = excluded.used_at;
 
 -- name: MarkUnreferencedLayers :exec
--- Starts the grace period of pairs no live reference uses and ends it for
--- pairs one uses again. Live references are live_image_references, the
--- newest converted managed image of each Python version and architecture,
--- and references published or started within the grace period.
 with live as (
     select reference from live_image_references
     union
@@ -182,10 +178,6 @@ select id, upload_id from image_layer_uploads where expires_at < now() order by 
 delete from image_layer_uploads where id = any(@ids::uuid[]) and expires_at < now();
 
 -- name: MarkUnheldImages :many
--- Starts the grace period of published images nobody holds and ends it for
--- images held again, for one image or for all, and returns the images whose
--- grace period started. Held is held_images, and an image whose shared copy
--- was published or started within the grace period.
 with held as (
     select h.digest from (
         select digest from held_images
@@ -205,16 +197,12 @@ with held as (
 select id from marked where unheld_since is not null order by id;
 
 -- name: UnheldImages :many
--- The images unheld through the grace period, longest first.
 select digest, id from images
 where unheld_since < now() - make_interval(secs => @grace_seconds::float8)
 order by unheld_since, digest
 limit @batch_size;
 
 -- name: TakeUnheldReference :one
--- Takes the shared copy from an image unheld through the grace period and
--- returns its reference. The caller holds the image locked and has marked
--- it again, so no workspace resolves the image in between.
 with unheld as (
     select i.digest, i.reference from images i
     where i.digest = @digest and i.unheld_since < now() - make_interval(secs => @grace_seconds::float8)
@@ -225,17 +213,12 @@ with unheld as (
 select reference::text from unheld;
 
 -- name: ReferencesToDelete :many
--- The queued references that nothing live uses, oldest first. One a deploy
--- pinned as its image was deleted waits until that release ends.
 select d.reference from image_reference_deletions d
 where not exists (select 1 from live_image_references l where l.reference = d.reference)
 order by d.created_at, d.reference
 limit @batch_size;
 
 -- name: ClaimReferenceDeletion :execrows
--- Takes a queued reference to delete it from the registry within the
--- caller's transaction, unless it was pushed again or something live came
--- to use it since it was listed.
 delete from image_reference_deletions d
 where d.reference = @reference
   and not exists (select 1 from live_image_references l where l.reference = d.reference);

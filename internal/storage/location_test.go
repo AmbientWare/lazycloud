@@ -13,7 +13,6 @@ import (
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// signedTo is the host:port a signed URL is sent to.
 func signedTo(t *testing.T, signed string) string {
 	t.Helper()
 	to, err := url.Parse(signed)
@@ -49,11 +48,8 @@ func TestPlatformEndpointsAreWhereASignedUploadGoes(t *testing.T) {
 		})
 	}
 	for name, cfg := range map[string]Config{
-		"a server without a bucket": {Region: "eu-west-3"},
-		// Nothing in a connection without TLS says which name it was opened
-		// for, so a host has no way to forward only this one.
-		"a named store without TLS": {Endpoint: "http://store.example:3900", Region: "garage", Bucket: "platform", AccessKeyID: "k", SecretAccessKey: "s"},
-		// A host forwards what its containers send over IPv4.
+		"a server without a bucket":  {Region: "eu-west-3"},
+		"a named store without TLS":  {Endpoint: "http://store.example:3900", Region: "garage", Bucket: "platform", AccessKeyID: "k", SecretAccessKey: "s"},
 		"a store at an IPv6 address": {Endpoint: "http://[fd00::1]:3900", Region: "garage", Bucket: "platform", AccessKeyID: "k", SecretAccessKey: "s"},
 	} {
 		if endpoints, err := NewStorage(nil, cfg, nil).PlatformEndpoints(); err != nil || len(endpoints) != 0 {

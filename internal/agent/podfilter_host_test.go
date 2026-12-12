@@ -27,8 +27,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// tablesKeeping names the bridge tables of a family whose set holds an
-// element that starts with key.
 func tablesKeeping(t *testing.T, family nftables.TableFamily, set string, key []byte) []string {
 	t.Helper()
 	conn, err := nftables.New()
@@ -48,7 +46,6 @@ func tablesKeeping(t *testing.T, family nftables.TableFamily, set string, key []
 		if err != nil {
 			continue
 		}
-		// A table another test's agent removes meanwhile has no elements to read.
 		elements, err := conn.GetSetElements(held)
 		if err != nil {
 			continue
@@ -60,9 +57,6 @@ func tablesKeeping(t *testing.T, family nftables.TableFamily, set string, key []
 	return keeping
 }
 
-// tableHolds reports whether a bridge table's set holds an element that
-// starts with the container's address: "pods" for the pod addresses redirected
-// for it, "containers" for the containers kept from the host.
 func tableHolds(t *testing.T, name string, address netip.Addr) bool {
 	t.Helper()
 	return len(tablesKeeping(t, nftables.TableFamilyIPv4, name, address.AsSlice())) > 0
@@ -87,7 +81,6 @@ func bridgeTables(t *testing.T, family nftables.TableFamily, prefix string) []st
 	return names
 }
 
-// staleTable leaves the table of an agent whose process is gone.
 func staleTable(t *testing.T) string {
 	t.Helper()
 	gone := exec.CommandContext(t.Context(), "true")
@@ -106,8 +99,6 @@ func staleTable(t *testing.T) string {
 	return stale
 }
 
-// changeElements adds or removes key in set of every bridge table of the
-// family that this process's agents hold.
 func changeElements(t *testing.T, family nftables.TableFamily, tables []string, set string, key []byte, add bool) {
 	t.Helper()
 	conn, err := nftables.New()
@@ -132,7 +123,6 @@ func changeElements(t *testing.T, family nftables.TableFamily, tables []string, 
 	}
 }
 
-// echoListener answers each connection with what it receives and counts them.
 func echoListener(t *testing.T, network, address string) (string, func() int32) {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), network, address)
@@ -157,8 +147,6 @@ func echoListener(t *testing.T, network, address string) (string, func() int32) 
 	return listener.Addr().String(), accepted.Load
 }
 
-// said waits until the container's script has written a line that starts
-// with prefix and returns that line.
 func said(t *testing.T, container, prefix string) string {
 	t.Helper()
 	var line string
@@ -211,8 +199,6 @@ func TestAnAdoptedContainerKeepsNoConnectionItOpenedToItsHostAndOpensNone(t *tes
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	address := e.bridgeAddress(t, id)
 	first.stop()
-	// The container of an agent whose release kept none from its host: no
-	// table holds its address.
 	changeElements(t, nftables.TableFamilyIPv4, tablesKeeping(t, nftables.TableFamilyIPv4, "containers", address.AsSlice()), "containers", address.AsSlice(), false)
 	name := "lazycloud-" + id
 	testkit.MustDocker(t, "exec", name, "touch", "/tmp/open")
@@ -251,7 +237,6 @@ func TestABridgeTableRemovedUnderItsAgentIsInstalledAgainWithItsContainers(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A firewall reload that flushes every table takes the agent's with it.
 	for _, name := range tablesKeeping(t, nftables.TableFamilyIPv4, "pods", address.AsSlice()) {
 		for _, family := range bridgeTableFamilies() {
 			conn.DelTable(&nftables.Table{Family: family, Name: name})
@@ -402,8 +387,6 @@ func TestTheKernelTakesTheTablesAnAgentInstallsAndTheProbeLeavesNone(t *testing.
 	if check := bridgeTableCheck(t.Context(), docker); !check.GetOk() {
 		t.Fatalf("the check failed on a host the agent runs on: %s", check.GetMessage())
 	}
-	// Every agent of this process probes as it starts, and its tables show
-	// while the kernel takes them, so the probe looked for is this one.
 	bridge, err := bridgeOf(t.Context(), docker, dockerBridge)
 	if err != nil {
 		t.Fatal(err)
@@ -466,8 +449,6 @@ func TestARemovedMachinesAgentLeavesNoTable(t *testing.T) {
 	session.send(t, start)
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	address := e.bridgeAddress(t, id)
-	// Only a running agent's table redirects: the tables of agents this
-	// test process stopped stay, and may keep the container's address.
 	var own []string
 	testkit.Eventually(t, "the agent's table redirects its container's pod address", func() bool {
 		own = tablesKeeping(t, nftables.TableFamilyIPv4, "pods", address.AsSlice())

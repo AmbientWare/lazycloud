@@ -336,8 +336,6 @@ func printed(data ...string) []ContainerLogLine {
 	return lines
 }
 
-// An HTTP workload and a pod run no task: what they print is read as the
-// workload's output.
 func TestAWorkloadsOutputIsWhatItsContainersPrint(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -388,8 +386,6 @@ func TestAWorkloadsOutputIsWhatItsContainersPrint(t *testing.T) {
 	}
 }
 
-// Servers of the previous release keep writing while this one rolls out,
-// with statements that name none of the columns added since.
 func TestThePreviousReleasesLogWritesStillWork(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -409,8 +405,6 @@ insert into http_requests (id, workspace_id, workload_id, release_id, container_
 values (uuidv7(), $1, $2, $3, $4, 'GET', '/', 200, now(), 1, 0, 0)`, uuid.UUID(f.workspace), f.workload, f.release, uuid.UUID(container))
 }
 
-// Each container of a workload writes its own batches, so one container's
-// lines can take their ids first and commit second.
 func TestWorkloadOutputNeverSkipsLinesThatCommitOutOfOrder(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -463,9 +457,6 @@ func TestWorkloadOutputNeverSkipsLinesThatCommitOutOfOrder(t *testing.T) {
 	}
 }
 
-// A task's lines are kept for the plan's retention after the task ends,
-// however long ago they were written, and output for the retention after it
-// was written. A workspace with no owner has no plan and keeps everything.
 func TestLogsAreKeptForThePlansRetention(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -511,7 +502,6 @@ func TestLogsAreKeptForThePlansRetention(t *testing.T) {
 			dbtest.One[int](t, pool, "select count(*) from container_logs where workload_id = $1", f.workload),
 		}
 	}
-	// after puts every task's end and every output line that long ago, then prunes.
 	after := func(ago time.Duration) {
 		t.Helper()
 		dbtest.Exec(t, pool, "update tasks set status = 'succeeded', finished_at = now() - make_interval(secs => $1)", ago.Seconds())

@@ -9,7 +9,6 @@ from rich.table import Table
 from lazycloud._terminal import formatting, theme
 from lazycloud._terminal.cards import empty_state
 
-# What a person copies into the next command is never split across lines.
 _WHOLE_COLUMNS = frozenset({"id", "name"})
 
 

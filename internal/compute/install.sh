@@ -147,9 +147,6 @@ placeholder() {
   esac
 }
 
-# resolve_release settles the version and the digest of its archive for this
-# host's architecture before anything is downloaded: an archive with no
-# digest to check it against is never installed.
 resolve_release() {
   if [ -z "$AGENT_SHA256" ]; then
     case "$ARCH" in

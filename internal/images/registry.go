@@ -210,12 +210,11 @@ func (r *resolver) layers(ctx context.Context, ref string, auth *Auth, insecure 
 	return imageLayers(ref, img, architecture)
 }
 
-// imageLayers returns the layers of img, the image the registry gave for
-// architecture. A reference to one image and not an index of them gives
-// that image whatever was asked for, so one whose config names another
-// architecture is refused here and never started on a host that cannot run
-// it. The registry checks each blob against its digest; the diff_ids are
-// only what the config claims.
+// A reference to one image and not an index of them gives that image
+// whatever was asked for, so one whose config names another architecture is
+// refused here and never started on a host that cannot run it. The registry
+// checks each blob against its digest; the diff_ids are only what the config
+// claims.
 func imageLayers(ref string, img v1.Image, architecture string) ([]registryLayer, error) {
 	manifest, err := img.Manifest()
 	if err != nil {

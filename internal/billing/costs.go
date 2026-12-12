@@ -22,10 +22,8 @@ const (
 	// the payer index.
 	maxCostWindow    = 400 * 24 * time.Hour
 	maxCostIntervals = 400
-	// costReadTimeout is the longest the server works on one cost read,
-	// and costClientCheck how often it checks the reader is still there.
-	costReadTimeout = 30 * time.Second
-	costClientCheck = time.Second
+	costReadTimeout  = 30 * time.Second
+	costClientCheck  = time.Second
 	// queryCanceled is the SQLSTATE of a statement PostgreSQL stopped at
 	// its statement_timeout.
 	queryCanceled = "57014"

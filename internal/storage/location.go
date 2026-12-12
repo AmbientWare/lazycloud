@@ -43,10 +43,8 @@ func locate(endpoint, region, bucket string, pathStyle bool) (Location, error) {
 	return Location{Endpoint: endpoint, Region: region, Bucket: bucket, PathStyle: pathStyle || strings.Contains(bucket, ".")}, nil
 }
 
-// forward is the host:port requests for the bucket go to, as a host forwards
-// a container's connections there. A host name without TLS has none: nothing
-// in such a connection says which name it was opened for. Nor has an IPv6
-// address: a host forwards what its containers send over IPv4.
+// A host name without TLS has no forward: nothing in such a connection says
+// which name it was opened for.
 func (l Location) forward() (string, bool, error) {
 	endpoint, err := url.Parse(l.Endpoint)
 	if err != nil || endpoint.Hostname() == "" {

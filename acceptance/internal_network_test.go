@@ -52,9 +52,6 @@ func TestAContainerReachesAPodOfItsWorkspaceByName(t *testing.T) {
 		t.Fatalf("the endpoint read %d %s; want the pod's address and the pod's copy of app.py", status, body)
 	}
 
-	// The pod's port answers through the edge too. Its server refuses a
-	// POST without reading the body, and that answer reaches a client
-	// whose body stalls, sent with Expect or without.
 	ctx := t.Context()
 	id, err := p.control.FindWorkload(ctx, p.workspace.ID, control.WorkloadRef{App: "tools", Kind: apitypes.WorkloadKindPod, Name: "web"})
 	if err != nil {

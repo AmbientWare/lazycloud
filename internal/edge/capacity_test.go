@@ -28,8 +28,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// servingEdge runs an edge with its relay served, as a server does, and
-// returns once it is registered.
 func servingEdge(t *testing.T, pool *pgxpool.Pool) *Edge {
 	t.Helper()
 	listener := testkit.Listen(t)
@@ -53,33 +51,15 @@ func servingEdge(t *testing.T, pool *pgxpool.Pool) *Edge {
 	return e
 }
 
-// boundedHost is a host whose containers each serve one request at a time
-// and refuse the rest as busy, as a supervisor does, whether the request is
-// for a workload or for a port. A request to /hold
-// keeps its slot until release is closed; one to /early is answered 401
-// once release is closed, with none of its body read, one to /early-open
-// the same with a response that never ends, and one to /early-lost the
-// same with a response the host's stream fails in. Once release is closed
-// the host's stream fails a request to /lost and the container fails one to
-// /failed, before any answer. A container is free again when its request's
-// stream ends, however it ends. Its agent
-// is one from before admission unless admits is set: it reads a body as
-// soon as it has the head and never says a request was admitted. With
-// oldContainers set its containers are from before admission: the agent
-// says admitted at once, and the container may refuse the request after
-// its body.
 type boundedHost struct {
 	release       chan struct{}
 	admits        bool
 	oldContainers bool
 	mu            sync.Mutex
 	serving       map[string]bool
-	// bodies is the length of the body of each request served.
-	bodies []int
-	// heads is the headers of each request the host was sent.
-	heads []http.Header
-	// broke is how the edge first broke the protocol with this agent.
-	broke string
+	bodies        []int
+	heads         []http.Header
+	broke         string
 }
 
 func newBoundedHost() *boundedHost {
@@ -92,8 +72,6 @@ func (h *boundedHost) inFlight() int {
 	return len(h.serving)
 }
 
-// served returns the length of each body the host's containers were sent
-// whole, and how the edge broke the protocol, if it did.
 func (h *boundedHost) served() (bodies []int, broke string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -106,7 +84,6 @@ func (h *boundedHost) breakLocked(how string) {
 	}
 }
 
-// sent returns the headers of the last request the host was sent.
 func (h *boundedHost) sent(t *testing.T) http.Header {
 	t.Helper()
 	h.mu.Lock()
@@ -117,7 +94,6 @@ func (h *boundedHost) sent(t *testing.T) http.Header {
 	return h.heads[len(h.heads)-1]
 }
 
-// park keeps streams streams of the host parked at e.
 func (h *boundedHost) park(t *testing.T, e *Edge, id uuid.UUID, streams int) {
 	t.Helper()
 	for range streams {
@@ -127,7 +103,6 @@ func (h *boundedHost) park(t *testing.T, e *Edge, id uuid.UUID, streams int) {
 	}
 }
 
-// connect holds the host's data connection at e with streams parked.
 func (h *boundedHost) connect(t *testing.T, pool *pgxpool.Pool, e *Edge, id uuid.UUID, streams int) {
 	t.Helper()
 	h.park(t, e, id, streams)
@@ -149,19 +124,12 @@ func (h *boundedHost) connect(t *testing.T, pool *pgxpool.Pool, e *Edge, id uuid
 
 type boundedStream struct {
 	grpc.ServerStream
-	ctx    context.Context
-	host   *boundedHost
-	headed chan struct{}
-	// sent is closed when the edge ends the request's body.
+	ctx       context.Context
+	host      *boundedHost
+	headed    chan struct{}
 	sent      chan struct{}
 	container string
-	// hold keeps the slot until the host releases it. early answers before
-	// the body is read, open with a response that never ends. lost fails
-	// the stream where an answer or its end would come, and failed refuses
-	// the request as one its container failed. admitted means the container
-	// took the request and freed that it gave the slot back. held means the
-	// edge keeps the body until it is told the container took the request,
-	// which asked records.
+
 	hold, early, open, lost, failed, admitted, freed, held, asked bool
 	received                                                      int
 	answered                                                      int
@@ -256,7 +224,6 @@ func (s *boundedStream) Recv() (*hostproto.ForwardUp, error) {
 		}
 		return hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "connection reset by peer"), nil
 	case s.answered == 1:
-		// The workload answers once it has read the whole body.
 		if err := s.await(s.sent); err != nil {
 			return nil, err
 		}
@@ -283,8 +250,6 @@ func (s *boundedStream) Recv() (*hostproto.ForwardUp, error) {
 
 const sharedSubdomain = "web-0123abcd"
 
-// sharedWorkload inserts the shared workload with containers ready
-// containers of its active release on host.
 func sharedWorkload(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, containers int) {
 	t.Helper()
 	routedWorkload(t, pool, host, sharedSubdomain, 1, 1)
@@ -294,15 +259,11 @@ select c.workspace_id, c.release_id, c.workload_id, 'ready', c.host_id, now(), 1
 from containers c, generate_series(2, $1::int)`, containers)
 }
 
-// calling sends a GET of path on the shared workload's host to e and returns
-// where its status arrives.
 func calling(t *testing.T, e *Edge, path string) <-chan int {
 	t.Helper()
 	return requesting(t, e, http.MethodGet, path, nil)
 }
 
-// posting sends a POST of size bytes to the shared workload's host at e and
-// returns where its status arrives.
 func posting(t *testing.T, e *Edge, size int) <-chan int {
 	t.Helper()
 	return requesting(t, e, http.MethodPost, "/", bytes.NewReader(bytes.Repeat([]byte("b"), size)))
@@ -319,8 +280,6 @@ func requesting(t *testing.T, e *Edge, method, path string, body io.Reader) <-ch
 	return answer
 }
 
-// waitingUnanswered waits until the edges publish one request as waiting
-// and fails if the request is answered first.
 func waitingUnanswered(t *testing.T, pool *pgxpool.Pool, answer <-chan int, which string) {
 	t.Helper()
 	testkit.Eventually(t, "the edge publishes the request "+which+" as waiting", func() bool {
@@ -345,8 +304,6 @@ func answered(t *testing.T, answer <-chan int, want int, which string) {
 	}
 }
 
-// waitingAtEdges is how many requests the edges publish as waiting for a
-// slot.
 func waitingAtEdges(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	var n int
@@ -356,10 +313,6 @@ func waitingAtEdges(t *testing.T, pool *pgxpool.Pool) int {
 	return n
 }
 
-// An edge counts only its own requests on a container, so it sends a request
-// to containers another edge's requests fill. However many of them refuse
-// it, the request waits in line, is published as waiting so the planner
-// scales, and is served once a slot frees.
 func TestARequestWaitsWhileAnotherEdgesRequestsFillEveryContainer(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -384,9 +337,6 @@ func TestARequestWaitsWhileAnotherEdgesRequestsFillEveryContainer(t *testing.T) 
 	answered(t, waiting, http.StatusOK, "that waited for a slot another edge's request held")
 }
 
-// max_pending_tasks bounds the requests waiting at every edge together: an
-// edge turns a request away once its own line and the lines the other edges
-// published reach it.
 func TestMaxPendingTasksCountsTheRequestsWaitingAtEveryEdge(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -404,8 +354,6 @@ func TestMaxPendingTasksCountsTheRequestsWaitingAtEveryEdge(t *testing.T) {
 	testkit.Eventually(t, "each edge publishes its waiting request", func() bool { return waitingAtEdges(t, pool) == maxPending })
 	for _, e := range []*Edge{first, second} {
 		testkit.Eventually(t, "an edge with one of the two waiting requests turns the next away", func() bool {
-			// A request the edge lets wait is withdrawn, so it does not
-			// hold a place in the line for the next try.
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			defer cancel()
 			return get(ctx, e, sharedSubdomain) == http.StatusTooManyRequests
@@ -418,9 +366,6 @@ func TestMaxPendingTasksCountsTheRequestsWaitingAtEveryEdge(t *testing.T) {
 	}
 }
 
-// A host that keeps saying a container does not run there contradicts
-// PostgreSQL, and waiting in line does not settle that: the request fails
-// after a few tries instead of trying until its timeout.
 func TestARequestFailsWhenItsContainersKeepNotRunningOnTheirHost(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -438,10 +383,6 @@ func TestARequestFailsWhenItsContainersKeepNotRunningOnTheirHost(t *testing.T) {
 	answered(t, calling(t, e, "/"), http.StatusServiceUnavailable, "whose containers never ran on their host")
 }
 
-// A request's body is sent only once the host says the container took the
-// request. A body the client sends once, here one far too long for the edge
-// to keep, is therefore still whole after another edge's request filled the
-// container: the request waits in line and is served with all of it.
 func TestARequestWithAStreamedBodyWaitsWhileAnotherEdgesRequestFillsItsContainer(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -466,10 +407,6 @@ func TestARequestWithAStreamedBodyWaitsWhileAnotherEdgesRequestFillsItsContainer
 	}
 }
 
-// An agent from before admission reads the body as soon as it has the head
-// and never says a request was admitted, so the edge sends it the body at
-// once. A body short enough to keep is sent again after a refusal, as
-// before; a long one is served when the container has room.
 func TestAnAgentFromBeforeAdmissionIsSentTheBodyWithTheHead(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -497,11 +434,6 @@ func TestAnAgentFromBeforeAdmissionIsSentTheBodyWithTheHead(t *testing.T) {
 	}
 }
 
-// A container whose supervisor is from before admission cannot say whether
-// it takes a request before the body is sent: its agent says admitted at
-// once and the container may refuse afterwards. A short body is one the
-// edge read whole before the request took a slot, so the refused request
-// is sent again and still waits.
 func TestARequestRefusedAfterItWasAdmittedStillWaits(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -525,8 +457,6 @@ func TestARequestRefusedAfterItWasAdmittedStillWaits(t *testing.T) {
 	}
 }
 
-// lineReads counts the reads of what the other edges published as waiting,
-// and fails them while failing is set.
 type lineReads struct {
 	n       atomic.Int64
 	failing atomic.Bool
@@ -547,8 +477,6 @@ func (r *lineReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 
 func (*lineReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// countedBody is a request body that counts itself in read once any of it
-// is read.
 type countedBody struct {
 	io.Reader
 	read    *atomic.Int64
@@ -563,14 +491,6 @@ func (b *countedBody) Read(p []byte) (int, error) {
 	return b.Reader.Read(p)
 }
 
-// A request that has to wait is let into the line by what the other edges
-// have published, so the line passes max_pending_tasks only by what arrives
-// before an edge next publishes. A request that finds a free container
-// reads nothing. Requests that come together share one read: a flood at a
-// full line costs PostgreSQL a read per lineShare, not one per request,
-// and once a read says the line is full a request is turned away before
-// its body is read. The edge's own loops do not run here: no timer reads
-// the line for it.
 func TestRequestsAboutToWaitShareOneReadOfWhatTheOtherEdgesPublished(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -613,8 +533,6 @@ select w.active_release_id from workloads w join http_routes r on r.workload_id 
 		})
 	}
 	flood.Wait()
-	// One read serves for lineShare after it ends, so the reads are that far
-	// apart, and each caller can have read one body before each of them.
 	most := 1 + int64(time.Since(began)/lineShare)
 	if n := reads.n.Load(); n < 1 || n > most {
 		t.Fatalf("%d requests turned away at a full line in %s read the line %d times; want from 1 to %d, a read per %s",
@@ -628,9 +546,6 @@ select w.active_release_id from workloads w join http_routes r on r.workload_id 
 	answered(t, held, http.StatusOK, "that held the slot")
 }
 
-// The line is PostgreSQL's to tell, and a read of it can fail. A request
-// that has to wait then counts what the other edges last said and waits,
-// as it did when a timer read the line: it does not fail for the read.
 func TestARequestWaitsWhenWhatTheOtherEdgesPublishedCannotBeRead(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

@@ -24,8 +24,6 @@ where r.spec ->> 'callback_url' is not null
 on conflict (task_id, event, attempt) do nothing;
 
 -- name: EnqueueTaskWebhooks :exec
--- finished_at is written as the API and the event's own created_at write a
--- time: UTC ending in Z, with no trailing zeros in the fraction.
 select lc_webhook_event(t.workspace_id, a.name, @event::text, jsonb_build_object(
     'task_id', t.id, 'root_task_id', coalesce(t.root_task_id, t.id), 'status', t.status,
     'app', a.name, 'workload', jsonb_build_object('kind', w.kind, 'name', w.name, 'version', r.version),

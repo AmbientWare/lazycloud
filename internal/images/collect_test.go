@@ -14,8 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// removeWorkspace removes a workspace's rows the way the end of its deletion
-// does, and ages every other use of a reference out of the grace period.
 func (f fixture) removeWorkspace(t *testing.T, ws identity.WorkspaceID, recent ...string) {
 	t.Helper()
 	dbtest.Exec(t, f.pool, "delete from workspaces where id = $1", uuid.UUID(ws))
@@ -37,15 +35,12 @@ func TestOnlySharedCopiesNobodyHoldsAreCollected(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	gone, live := f.workspace(t, "gone"), f.workspace(t, "live")
-	// One host with room for every build container at once.
 	host := compute.HostID(dbtest.NewHost(t, f.pool, 64000, 1<<40))
 	holds := []string{"held", "deployed", "referenced", "running", "previewed", "queued", "restorable", "building", "started"}
 	ids, references := map[string]string{}, map[string]string{}
 	for _, name := range append(holds, "orphan") {
 		ids[name], references[name] = f.built(t, gone, host, withEnv(name))
 	}
-	// One workspace built every image and is deleted. Another still needs
-	// each but the orphan, in every way an image is needed.
 	if _, err := f.images.Resolve(ctx, live, withEnv("held")); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +69,6 @@ func TestOnlySharedCopiesNobodyHoldsAreCollected(t *testing.T) {
 		select digest, 'building', $1, now() + interval '1 hour' from images where id = $2`, uuid.UUID(live), ids["building"])
 	f.removeWorkspace(t, gone, references["started"])
 
-	// The first sweep deletes nothing: it starts the orphan's grace period.
 	f.sweep(t)
 	f.sweep(t)
 	if got := f.unheld(t); !slices.Equal(got, []string{ids["orphan"]}) {
@@ -98,7 +92,6 @@ func TestOnlySharedCopiesNobodyHoldsAreCollected(t *testing.T) {
 		t.Fatal("the shared copy of an image nobody holds is still in the registry after its grace period")
 	}
 
-	// The definition builds again for the next workspace that resolves it.
 	again, err := f.images.Resolve(ctx, live, withEnv("orphan"))
 	if err != nil || again.Image.ID != ids["orphan"] || again.Image.Reference != nil || again.Build != nil {
 		t.Fatalf("a collected image resolves as %+v %v, want it unbuilt", again, err)
@@ -123,7 +116,6 @@ func TestAnImageResolvedAsItIsCollectedKeepsItsCopy(t *testing.T) {
 	f.sweep(t)
 	f.passGrace(t)
 
-	// A workspace resolving the definition locks the image, then holds it.
 	tx, err := f.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +155,6 @@ func TestADeletedWorkspacesCopiesLeaveTheRegistry(t *testing.T) {
 	}
 	_, source, reference := f.filesystem(t, doomed, host)
 	_, keptSource, keptReference := f.filesystem(t, kept, host)
-	// A host pushes an image by digest alone, so only its reference finds it.
 	for pushed, tag := range map[string]string{source: ":snap", reference: ":mirror"} {
 		repository, _, _ := strings.Cut(pushed, "@")
 		if err := remote.Delete(mustRef(t, repository+tag), remote.WithContext(ctx)); err != nil {
@@ -208,8 +199,6 @@ func TestAReferencePushedAgainAsTheSweepRunsIsKept(t *testing.T) {
 	reference := repository + "@" + pushRandom(t, repository+":built")
 	dbtest.Exec(t, f.pool, "insert into image_reference_deletions (reference) values ($1)", reference)
 
-	// A build that pushed the reference again keeps it, then reads the
-	// registry for it.
 	tx, err := f.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

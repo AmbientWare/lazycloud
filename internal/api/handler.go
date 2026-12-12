@@ -39,9 +39,8 @@ const (
 	base64InputBytes        = (execution.MaxPayloadBytes + 2) / 3 * 4
 	largestInputsPerRequest = 3
 	maxRequestBytes         = largestInputsPerRequest * base64InputBytes
-	// maxPublicRequestBytes bounds the body of a request anyone may send.
-	maxPublicRequestBytes = 1 << 20
-	statusClientClosed    = 499
+	maxPublicRequestBytes   = 1 << 20
+	statusClientClosed      = 499
 )
 
 type Owners struct {
@@ -148,8 +147,6 @@ func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Log
 	return s, s.admitThenValidate(router, holds, handler), nil
 }
 
-// schemeHolder reports whether the caller in ctx holds the credential a
-// security scheme of the document names.
 type schemeHolder func(ctx context.Context, scheme string) bool
 
 func (holds schemeHolder) meets(ctx context.Context) func(openapi3.SecurityRequirement) bool {
@@ -163,9 +160,6 @@ func (holds schemeHolder) meets(ctx context.Context) func(openapi3.SecurityRequi
 	}
 }
 
-// admitThenValidate decides whether the caller may make the request before
-// any of its body is read, so a caller who may not is never made to wait for
-// or buffer one; then it checks the request against the document.
 func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route, params, err := router.FindRoute(r)
@@ -215,8 +209,6 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 	})
 }
 
-// unreadBody refuses a request whose body could not be read: one past its
-// bound is too large, and any other its caller broke.
 func unreadBody(err error) *apitypes.Error {
 	if _, over := errors.AsType[*http.MaxBytesError](err); over {
 		return &apitypes.Error{Code: apitypes.PayloadTooLarge, Message: "the request or a payload in it is too large"}
@@ -338,18 +330,10 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 }
 
 const (
-	// accessRecheck bounds how long a request outlives access that ended
-	// with no notification: a credential that expired, or a change committed
-	// while the listener was not connected or between the request's
-	// authorization and its subscription.
 	accessRecheck = time.Minute
-	// accessRetry is how soon a check that could not be made is made again.
-	// It doubles with each failure in a row, up to accessRecheck.
-	accessRetry = time.Second
+	accessRetry   = time.Second
 )
 
-// standing ends a request when the access that admitted it ends. A stream
-// is served long after the check that admitted it.
 type standing struct {
 	authenticate func(context.Context) (identity.Principal, error)
 	end          context.CancelCauseFunc
@@ -363,13 +347,6 @@ func (h *standing) release() {
 	h.watching.Wait()
 }
 
-// admit authorizes a request in the workspace named, and for a viewer in
-// these apps of it. While the request is served, each change to the caller's
-// or the workspace's access has it authenticate its credential and authorize
-// again in the workspace it was admitted to, whatever that is now named, and
-// a refusal ends the request's context. A check that could not be made ends
-// nothing: what is already open needs no database, and is checked again
-// soon. A container request stands on its container's assignment instead.
 func (s *server) admit(ctx context.Context, name string, required identity.Role, apps ...string) (identity.Workspace, error) {
 	within := func(ws identity.Workspace, err error) (identity.Workspace, error) {
 		for _, app := range apps {

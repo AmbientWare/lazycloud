@@ -25,8 +25,6 @@ import (
 
 var errContainerNotRunning error = &apitypes.Error{Code: apitypes.Unavailable, Message: "the container is not running"}
 
-// notReady answers a call that needs a ready container. Unavailable invites
-// a retry, so only a container that can still become ready answers it.
 func notReady(state execution.ContainerState) error {
 	switch state {
 	case execution.ContainerStopped, execution.ContainerDraining:
@@ -259,7 +257,6 @@ func (sh shellSocket) VisitOpenContainerShellResponse(w http.ResponseWriter) err
 	route, err := s.waitReady(ctx, sh.container)
 	if err != nil {
 		sendSocketError(ctx, client, err.Error())
-		// Try again later invites a retry, as unavailable does.
 		status := websocket.StatusTryAgainLater
 		if code := apitypes.CodeOf(err); code != apitypes.Unavailable && code != apitypes.Internal {
 			status = websocket.StatusPolicyViolation

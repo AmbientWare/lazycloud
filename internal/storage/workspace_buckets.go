@@ -175,8 +175,6 @@ func (s *Storage) workspaceStore(ctx context.Context, workspace identity.Workspa
 	return s.createWorkspaceBucket(ctx, workspace, store)
 }
 
-// workspaceBucket is the workspace's bucket, and whether it is made yet. One
-// that is not has the name and place it will be made with.
 func (s *Storage) workspaceBucket(ctx context.Context, workspace identity.WorkspaceID) (bucketClient, bool, error) {
 	row, err := s.queries.WorkspaceBucket(ctx, uuid.UUID(workspace))
 	if errors.Is(err, pgx.ErrNoRows) {

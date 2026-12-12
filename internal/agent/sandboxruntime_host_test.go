@@ -25,8 +25,6 @@ func TestASandboxKeepsNoMountTheHostUnmountsWhileItRuns(t *testing.T) {
 	e := newEnv(t)
 	e.startAgent()
 	session := e.session()
-	// A filesystem on a loop device, as a disk's is on its own device: the
-	// kernel frees the device once nothing holds the filesystem.
 	dir := t.TempDir()
 	image, mountpoint := filepath.Join(dir, "disk.img"), filepath.Join(dir, "mnt")
 	if err := os.Mkdir(mountpoint, 0o700); err != nil {

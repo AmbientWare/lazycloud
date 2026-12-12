@@ -880,8 +880,6 @@ type PodReleasesRow struct {
 	Warm             int32
 }
 
-// stalled holds the pods whose active release stopped starting, each with
-// the release whose container was the last to turn ready.
 func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]PodReleasesRow, error) {
 	rows, err := q.db.Query(ctx, podReleases,
 		arg.StartFailureLimit,

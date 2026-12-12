@@ -62,7 +62,6 @@ func (f fixture) filesystem(t *testing.T, ws identity.WorkspaceID, host compute.
 	return id, source, repository + "@" + digest
 }
 
-// deploy makes a workload whose active release pins image id at reference.
 func (f fixture) deploy(t *testing.T, ws identity.WorkspaceID, app, kind, name, id, reference string) (workload, release uuid.UUID) {
 	t.Helper()
 	appID := dbtest.One[uuid.UUID](t, f.pool, "insert into apps (workspace_id, name, state) values ($1, $2, 'active') returning id", uuid.UUID(ws), app)
@@ -138,8 +137,6 @@ func TestAnImageInUseIsNotDeleted(t *testing.T) {
 		values ($1, 'ready', 1, 100, 100, $2, $3, $4) returning id`, uuid.UUID(ws), uuid.UUID(host), release, workload)
 	refused("a container runs it", "container "+running.String())
 
-	// The function is deployed again with another image, and its last
-	// container of this one stops.
 	dbtest.Exec(t, f.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", running)
 	next := dbtest.One[uuid.UUID](t, f.pool, `insert into releases (workload_id, version, spec, spec_digest, source_sha256)
 		values ($1, 2, '{}', sha256('t'::bytea), sha256('t'::bytea)) returning id`, workload)
@@ -166,8 +163,6 @@ func TestADeletedImagesOwnCopiesLeaveTheRegistry(t *testing.T) {
 	ws, host := f.workspace(t, "a"), f.host(t)
 	id, source, reference := f.filesystem(t, ws, host)
 
-	// Its layers were retired, so a deploy mirrors the workspace's copy to
-	// convert it again.
 	dbtest.Exec(t, f.pool, "delete from image_reference_layers where reference = $1", reference)
 	_, err := f.images.Deployable(ctx, ws, id, "3.12")
 	var waiting *images.BuildWaitError
@@ -197,8 +192,6 @@ func TestADeletedImagesOwnCopiesLeaveTheRegistry(t *testing.T) {
 		t.Fatalf("%d of the deleted image's references keep their layers through a grace period", n)
 	}
 
-	// A deploy that pinned the image as it was deleted keeps its copy until
-	// that release ends.
 	dbtest.Exec(t, f.pool, "update workloads set active_release_id = $1 where id = $2", release, workload)
 	f.sweep(t)
 	if !f.stored(t, reference) || f.stored(t, source) || f.stored(t, mirror) {

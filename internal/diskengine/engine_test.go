@@ -299,9 +299,6 @@ func TestDetachFailsWhileADisksLastWritesCannotReachIt(t *testing.T) {
 	store := testStore(t)
 	diskID := uuid.NewString()
 	h := newHost(t, 64*frame)
-	// The engine keeps the disk's writes on a filesystem with little room,
-	// so the daemon's writes fail while the daemon, the device and the mount
-	// all stay as they are.
 	dir := testkit.ShortDir(t)
 	image, root := filepath.Join(dir, "small.img"), filepath.Join(dir, "d")
 	run(t, "truncate", "-s", "96M", image)
@@ -311,7 +308,6 @@ func TestDetachFailsWhileADisksLastWritesCannotReachIt(t *testing.T) {
 	}
 	run(t, "mount", "-o", "loop", image, root)
 	t.Cleanup(func() { _ = unix.Unmount(root, unix.MNT_DETACH) })
-	// Room the engine gets back to record the disk's release.
 	reserve := filepath.Join(root, "reserve")
 	if err := os.WriteFile(reserve, make([]byte, 4<<20), 0o600); err != nil {
 		t.Fatal(err)
@@ -326,8 +322,6 @@ func TestDetachFailsWhileADisksLastWritesCannotReachIt(t *testing.T) {
 	attached := reload(t, p).Attachment
 	daemon := attached.DaemonPID
 	t.Cleanup(func() {
-		// Without its daemon the attachment is lost, and a lost one is
-		// released whatever it could not write.
 		_ = syscall.Kill(daemon, syscall.SIGKILL)
 		testkit.Eventually(t, "the killed daemon exits", func() bool { return !daemonAlive(p, daemon) })
 		if err := os.Remove(reserve); err != nil {
@@ -347,12 +341,8 @@ func TestDetachFailsWhileADisksLastWritesCannotReachIt(t *testing.T) {
 	}
 }
 
-// testSilence stands in for silenceLimit in a test that waits it out.
 const testSilence = 20 * daemonWatch
 
-// eachDeparture runs test for each way a stopped daemon comes to be gone
-// while an operation waits on it: the test kills it, or it stays stopped
-// until the engine, given the silence limit test passes on to it, does.
 func eachDeparture(t *testing.T, test func(t *testing.T, silence time.Duration)) {
 	t.Helper()
 	for name, silence := range map[string]time.Duration{"dies": silenceLimit, "answers nothing": testSilence} {
@@ -360,8 +350,6 @@ func eachDeparture(t *testing.T, test func(t *testing.T, silence time.Duration))
 	}
 }
 
-// departed returns what an operation that waits on a stopped daemon reports
-// once the daemon is gone, which it is by then either way.
 func departed(t *testing.T, what string, engine *Engine, p diskPaths, pid int, done <-chan error) error {
 	t.Helper()
 	since := time.Now()
@@ -375,7 +363,6 @@ func departed(t *testing.T, what string, engine *Engine, p diskPaths, pid int, d
 	return err
 }
 
-// attachedDisk is an attached disk that holds one file.
 type attachedDisk struct {
 	host     *host
 	store    Store
@@ -410,8 +397,6 @@ func attachDisk(t *testing.T, silence time.Duration) *attachedDisk {
 	return d
 }
 
-// stopDisk attaches a disk and stops its daemon, which then holds each
-// request the device is sent and answers none.
 func stopDisk(t *testing.T, silence time.Duration) *attachedDisk {
 	t.Helper()
 	d := attachDisk(t, silence)
@@ -426,9 +411,6 @@ func (d *attachedDisk) signal(t *testing.T, sig syscall.Signal) {
 	}
 }
 
-// releaseAfterFailure releases what a failed test left: an operation that
-// waits on a daemon's request ends once the daemon is gone and the device is
-// disconnected, and the disk then detaches as a lost one.
 func releaseAfterFailure(t *testing.T, engine *Engine, p diskPaths, attached ...*attachment) {
 	if !t.Failed() {
 		return
@@ -463,8 +445,6 @@ func (d *attachedDisk) rewrite(data []byte, sync bool) error {
 
 func (d *attachedDisk) unwritten() []byte { return bytes.Repeat([]byte("vanishing"), 100_000) }
 
-// rewriteHeld starts a write the stopped daemon holds, and returns what the
-// write reports once the kernel answers it.
 func (d *attachedDisk) rewriteHeld(t *testing.T) <-chan error {
 	t.Helper()
 	wrote := make(chan error, 1)
@@ -493,8 +473,6 @@ func started(op func() error) <-chan error {
 	return done
 }
 
-// ends returns what the operation reports, which it must within a limit far
-// above the time the engine takes to see a daemon gone.
 func ends(t *testing.T, what string, done <-chan error, since time.Time) error {
 	t.Helper()
 	select {
@@ -507,8 +485,6 @@ func ends(t *testing.T, what string, done <-chan error, since time.Time) error {
 	}
 }
 
-// attachesAgain attaches the disk once more and requires on it what its
-// daemon had written and nothing the daemon died holding.
 func (d *attachedDisk) attachesAgain(t *testing.T) {
 	t.Helper()
 	d.attachesOn(t, d.host)
@@ -592,8 +568,6 @@ func TestDetachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItWaits(t *testin
 				if reload(t, d.p).Attachment == nil {
 					t.Fatal("the disk whose last writes could not reach it is no longer recorded attached")
 				}
-				// The next round's seal releases the lost attachment and
-				// records why it went.
 				ctx := context.WithoutCancel(t.Context())
 				if err := d.engine.Seal(ctx, d.req.DiskID); !errors.Is(err, ErrAttachmentLost) {
 					t.Fatalf("sealing the disk after its daemon was gone returned %v, want ErrAttachmentLost", err)
@@ -613,7 +587,6 @@ func TestDetachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItWaits(t *testin
 
 func TestDetachIsNotCutWhileTheDisksDaemonAnswersSlowly(t *testing.T) {
 	d := attachDisk(t, testSilence)
-	// More unwritten data than the daemon writes in the moments it runs below.
 	d.kept = bytes.Repeat([]byte("lazycloud"), 256<<20/9)
 	if err := d.rewrite(d.kept, false); err != nil {
 		t.Fatal(err)
@@ -621,14 +594,11 @@ func TestDetachIsNotCutWhileTheDisksDaemonAnswersSlowly(t *testing.T) {
 	d.signal(t, syscall.SIGSTOP)
 	began := time.Now()
 	detached := started(func() error { return d.engine.Detach(context.WithoutCancel(t.Context()), d.req.DiskID) })
-	// The daemon runs until the device has one more answer and then stops
-	// for half the silence limit, for several limits on end.
 	slow := 3 * testSilence
 	early := func(err error) {
 		t.Helper()
 		t.Fatalf("the detach ended after %s, before its daemon had answered slowly for %s: %v", time.Since(began).Round(time.Millisecond), slow, err)
 	}
-	// Only the engine ends the daemon.
 	signal := func(sig syscall.Signal) {
 		t.Helper()
 		if syscall.Kill(d.attached.DaemonPID, sig) != nil {
@@ -700,8 +670,6 @@ func TestAttachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItFormatsAndTheNe
 			}
 		})
 		attached := started(func() error { return h.engine.Attach(ctx, req) })
-		// The daemon is stopped as soon as the device connects, which is
-		// before the disk is formatted.
 		for connected == nil {
 			select {
 			case err := <-attached:
@@ -774,8 +742,6 @@ func TestSealReleasesADiskWhoseDaemonAnswersItsMonitorNothing(t *testing.T) {
 			if err != nil || len(disks) != 1 || disks[0].Lost != lostSilent {
 				t.Fatalf("the engine lists %+v, %v; want the disk with why its attachment was lost", disks, err)
 			}
-			// A release publishes what the seal kept and the disk's next
-			// holder, here or on another host, attaches that.
 			d.req.Base = baseOf(publishAndCommit(t, d.engine, d.req.DiskID, d.store, true))
 			d.attachesOn(t, newHost(t, 64*frame))
 			d.attachesAgain(t)
@@ -804,7 +770,6 @@ func crowdMonitor(t *testing.T, p diskPaths) {
 	t.Fatal("the stopped daemon's monitor took every connection")
 }
 
-// A daemon may hold no request of the device when its monitor is asked.
 func TestAMonitorThatAnswersNothingIsSilenceThoughTheDeviceWaitsOnNothing(t *testing.T) {
 	requireTools(t, toolDaemon, toolImage, toolRunUnit)
 	h := newHost(t, 64*frame)
@@ -827,8 +792,6 @@ func TestAMonitorThatAnswersNothingIsSilenceThoughTheDeviceWaitsOnNothing(t *tes
 	}
 }
 
-// heldFetches holds each fetch of a disk frame until pass yields, and
-// counts the fetches it holds.
 type heldFetches struct {
 	pass chan struct{}
 	held atomic.Int64
@@ -878,10 +841,8 @@ type heldBase struct {
 	state   *diskState
 	device  string
 	fetches *heldFetches
-	// pass lets every fetch through from then on.
-	pass func()
-	// read yields what each read the daemon held reports.
-	read chan error
+	pass    func()
+	read    chan error
 }
 
 const heldReads = 8
@@ -942,9 +903,6 @@ func (b *heldBase) seal(t *testing.T) <-chan error {
 	return started(func() error { return b.engine.seal(ctx, b.p, b.state) })
 }
 
-// trickle lets one held read of the base through each half limit, once the
-// daemon has answered the one before, until what waits on the daemon ends,
-// and returns what it ended with.
 func (b *heldBase) trickle(t *testing.T, ended <-chan error) error {
 	t.Helper()
 	d := b.engine.served(b.p, b.state.Attachment)
@@ -997,10 +955,6 @@ func (b *heldBase) stop(t *testing.T) <-chan error {
 	return started(func() error { return b.engine.served(b.p, b.state.Attachment).stop(ctx) })
 }
 
-// A daemon told to quit, by its monitor or by a signal when its monitor
-// cannot be reached, first drains the reads of the base it holds. One that
-// drains them slowly is waited for as long as it makes progress, here over
-// half a minute, and one that makes none is killed.
 func TestStopWaitsForADaemonWhileItDrainsAndKillsItWhenItStopsAnswering(t *testing.T) {
 	for name, row := range map[string]struct{ drains, signalled bool }{
 		"draining slowly":                  {drains: true},
@@ -1065,7 +1019,6 @@ func TestAnOperationIsNotCutWhileTheDisksDaemonHoldsNoRequest(t *testing.T) {
 	d.attachesAgain(t)
 }
 
-// silenceLimit allows a request two frames of the disk's base.
 func TestTheKernelSendsADisksDeviceRequestsSmallerThanAFrame(t *testing.T) {
 	d := attachDisk(t, silenceLimit)
 	raw, err := os.ReadFile(filepath.Join(sysBlock, deviceName(d.attached.Device), "queue", "max_sectors_kb"))
@@ -1147,8 +1100,6 @@ func TestSealRecoversALostDaemon(t *testing.T) {
 	requireSameDisk(t, readExport(t, q), want)
 }
 
-// A release deletes the local copy of a disk whose seal reports its
-// attachment lost, taking that to mean the head was sealed.
 func TestSealReportsALostAttachmentOnlyOnceItReleasedIt(t *testing.T) {
 	d := attachDisk(t, silenceLimit)
 	ctx := context.WithoutCancel(t.Context())

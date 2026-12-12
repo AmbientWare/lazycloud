@@ -26,15 +26,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// controlCall is one call a container's control API was sent.
 type controlCall struct {
 	method, uri string
 	header      http.Header
 	body        []byte
 }
 
-// calledStream is one host stream whose container keeps the control call it
-// is sent, whole, and answers it 200 with a body and headers of its own.
 type calledStream struct {
 	grpc.ServerStream
 	ctx   context.Context
@@ -84,9 +81,6 @@ func (s *calledStream) Recv() (*hostproto.ForwardUp, error) {
 
 type hostStream = grpc.BidiStreamingServer[hostproto.ForwardUp, hostproto.ForwardDown]
 
-// containerOnHost makes a ready container of the deployed release on a host
-// whose data connection serves each stream newStream makes. A stream's
-// context ends when the edge is done with it.
 func (e *env) containerOnHost(t *testing.T, newStream func(context.Context) hostStream) uuid.UUID {
 	t.Helper()
 	release := e.deploy().Releases[0]
@@ -109,8 +103,6 @@ where r.id = $1 and w.name = 'acme' returning id`, release.Id, host)
 	return container
 }
 
-// silentStream is a host stream whose container takes a call and never
-// answers it.
 type silentStream struct {
 	grpc.ServerStream
 	ctx   context.Context
@@ -131,7 +123,6 @@ func (s *silentStream) Recv() (*hostproto.ForwardUp, error) {
 	return nil, s.ctx.Err()
 }
 
-// failingStream is a host stream that answers the call it takes with fail.
 type failingStream struct {
 	grpc.ServerStream
 	ctx   context.Context
@@ -157,8 +148,6 @@ func (s *failingStream) Recv() (*hostproto.ForwardUp, error) {
 	}
 }
 
-// A call on a container that its host fails while the caller waits is a bad
-// gateway, as the edge answers it, not an error of the API.
 func TestACallOnAContainerItsHostFailsIsABadGateway(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -184,8 +173,6 @@ func TestACallOnAContainerItsHostFailsIsABadGateway(t *testing.T) {
 	}
 }
 
-// A call on a container whose caller left before the container answered is
-// recorded as ended by its client, not as a failure of the API.
 func TestACallOnAContainerWhoseCallerLeftIsNotAFailure(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -209,10 +196,6 @@ func TestACallOnAContainerWhoseCallerLeftIsNotAFailure(t *testing.T) {
 	}
 }
 
-// A call on a container goes to its control API as the caller sent it: an
-// upload's bytes as they are, however the caller's connection delivered
-// them, and a JSON body as JSON. The caller is answered the container's
-// status and body, and of its headers only those the API passes on.
 func TestACallOnAContainerReachesItsControlAPIWholeAndIsAnsweredByIt(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -226,8 +209,7 @@ func TestACallOnAContainerReachesItsControlAPIWholeAndIsAnsweredByIt(t *testing.
 	for _, c := range []struct {
 		name, method, operation, contentType string
 		body                                 []byte
-		// same reports whether the container was sent the caller's body.
-		same func([]byte) bool
+		same                                 func([]byte) bool
 	}{
 		{"an upload sent in two parts", "PUT", "/files/content?path=/data/model.bin&mode=384", "application/octet-stream", upload,
 			func(got []byte) bool { return bytes.Equal(got, upload) }},
@@ -269,9 +251,6 @@ func TestACallOnAContainerReachesItsControlAPIWholeAndIsAnsweredByIt(t *testing.
 	}
 }
 
-// A request to an app through the API whose access ends while it is served
-// is answered and recorded with the refusal a new request would get, not as
-// one its client left.
 func TestAnAppRequestWhoseAccessEndsIsAnsweredItsRefusal(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -352,8 +331,6 @@ select 1`, control.Subdomain(workspace, "reports", "web", apitypes.WorkloadKindA
 	}
 }
 
-// A caller of the API host parses the platform's refusal of a request to an
-// app or a container as it parses every other: as the contract's Error.
 func TestAnErrorOfAnAppOrContainerCallThroughTheAPIIsTheContractsError(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
