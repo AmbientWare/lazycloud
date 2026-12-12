@@ -53,9 +53,9 @@ type peerToken struct {
 }
 
 type peerLink struct {
-	address string
-	admits  bool
-	at      time.Time
+	address    string
+	heldBodies admission
+	at         time.Time
 }
 
 func newRelaying(address string) (*relaying, error) {
@@ -160,7 +160,7 @@ func (e *Edge) peerFor(ctx context.Context, host uuid.UUID) (peerLink, error) {
 	case err != nil:
 		return peerLink{}, fmt.Errorf("read the host's edge: %w", err)
 	case row.ID != e.id:
-		link.address, link.admits = row.RelayAddress, row.Admits
+		link.address, link.heldBodies = row.RelayAddress, admission(row.Admits)
 	}
 	r.mu.Lock()
 	putCapped(r.links, host, link, maxCachedReleases)
@@ -204,7 +204,7 @@ func (e *Edge) relayTo(ctx context.Context, peer peerLink, host uuid.UUID) (*par
 		return nil, fmt.Errorf("relay to edge %s: %w", address, err)
 	}
 	relayed := &relayedStream{BidiStreamingClient: stream}
-	p := &parkedStream{stream: relayed, done: make(chan struct{}), relayed: true, admits: peer.admits}
+	p := &parkedStream{stream: relayed, done: make(chan struct{}), relayed: true, heldBodies: peer.heldBodies}
 	p.onFinish = func(err error) {
 		if err != nil {
 			cancel()
