@@ -93,3 +93,11 @@ alter table images add column unheld_since timestamptz check (unheld_since is nu
 create index images_unheld on images (unheld_since) where unheld_since is not null;
 
 alter table host_data_links add column admits boolean not null default false;
+
+create function drop_invalid_index(name text) returns void
+language plpgsql as $$
+begin
+    if exists (select 1 from pg_index where indexrelid = to_regclass(name) and not indisvalid) then
+        execute format('drop index %I', name);
+    end if;
+end $$;

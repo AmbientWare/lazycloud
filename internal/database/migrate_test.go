@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,7 +20,7 @@ func TestOnlineMigrationsBuildTheirIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	built := regexp.MustCompile(`(?m)^create index concurrently (\w+)`)
+	built := regexp.MustCompile(`(?m)^create index concurrently if not exists (\w+)`)
 	var online, want []string
 	for _, name := range files {
 		body, err := fs.ReadFile(migrations.Files, name)
@@ -37,9 +38,14 @@ func TestOnlineMigrationsBuildTheirIndexes(t *testing.T) {
 	if len(want) == 0 {
 		t.Fatal("no online migration builds an index; want the ones the log retention indexes are in")
 	}
+	kept := dbtest.One[[]uint32](t, pool, "select array_agg(oid order by relname)::oid[] from pg_class where relname = any($1::text[]) and relname <> $2", want, want[0])
+	dbtest.Exec(t, pool, "update pg_index set indisvalid = false where indexrelid = $1::regclass", want[0])
 	dbtest.Exec(t, pool, "delete from schema_migrations where name = any($1::text[])", online)
 	if err := database.Migrate(t.Context(), pool); err != nil {
 		t.Fatalf("apply the online migrations again: %v", err)
+	}
+	if again := dbtest.One[[]uint32](t, pool, "select array_agg(oid order by relname)::oid[] from pg_class where relname = any($1::text[]) and relname <> $2", want, want[0]); !slices.Equal(again, kept) {
+		t.Fatalf("applying the online migrations again rebuilt valid indexes: %v, were %v", again, kept)
 	}
 	valid := dbtest.One[int](t, pool, `
 select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
