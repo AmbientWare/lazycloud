@@ -5,10 +5,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/binary"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -19,8 +19,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
@@ -68,56 +66,6 @@ func TestAStartsStorageEndpointsAreTheDestinationsItsContainerIsForwardedFrom(t 
 	}
 }
 
-func storeResolver(addresses map[string]netip.Addr) *net.Resolver {
-	answer := func(query []byte) []byte {
-		var m dnsmessage.Message
-		if err := m.Unpack(query); err != nil || len(m.Questions) != 1 {
-			return nil
-		}
-		question := m.Questions[0]
-		m.Response, m.Authoritative, m.RecursionAvailable, m.Additionals = true, true, true, nil
-		address, known := addresses[strings.TrimSuffix(question.Name.String(), ".")]
-		switch {
-		case !known:
-			m.RCode = dnsmessage.RCodeNameError
-		case question.Type == dnsmessage.TypeA:
-			m.Answers = []dnsmessage.Resource{{
-				Header: dnsmessage.ResourceHeader{Name: question.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 1},
-				Body:   &dnsmessage.AResource{A: address.As4()},
-			}}
-		}
-		packed, err := m.Pack()
-		if err != nil {
-			return nil
-		}
-		return packed
-	}
-	return &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
-		asking, answering := net.Pipe()
-		go func() {
-			defer func() { _ = answering.Close() }()
-			for {
-				var size [2]byte
-				if _, err := io.ReadFull(answering, size[:]); err != nil {
-					return
-				}
-				query := make([]byte, binary.BigEndian.Uint16(size[:]))
-				if _, err := io.ReadFull(answering, query); err != nil {
-					return
-				}
-				reply := answer(query)
-				if reply == nil {
-					return
-				}
-				if _, err := answering.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(reply))), reply...)); err != nil {
-					return
-				}
-			}
-		}()
-		return asking, nil
-	}}
-}
-
 type storeRequest struct {
 	name  string
 	bytes int64
@@ -154,7 +102,7 @@ func tlsStore(t *testing.T, listener net.Listener, names ...string) (certificate
 
 func TestAStorageConnectionReachesTheStoreItsHelloNamesAndNoOther(t *testing.T) {
 	t.Parallel()
-	const platform, customer = "platform.store.test", "customer.store.test"
+	const platform, customer = "localhost", "customer.store.test"
 	listen := func() *net.TCPListener {
 		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
 		if err != nil {
@@ -165,8 +113,6 @@ func TestAStorageConnectionReachesTheStoreItsHelloNamesAndNoOther(t *testing.T) 
 	}
 	store := listen()
 	certificate, requests := tlsStore(t, store, platform, customer)
-	loopback := netip.MustParseAddr("127.0.0.1")
-	resolver := storeResolver(map[string]netip.Addr{platform: loopback, customer: loopback})
 	port := store.Addr().(*net.TCPAddr).AddrPort().Port()
 	forward := listen()
 	go func() {
@@ -177,7 +123,7 @@ func TestAStorageConnectionReachesTheStoreItsHelloNamesAndNoOther(t *testing.T) 
 			}
 			go func() {
 				defer func() { _ = conn.Close() }()
-				_ = forwardStorage(t.Context(), resolver, conn, netip.AddrPortFrom(hostproto.StorageForwardAddress(), port), []string{platform})
+				_ = newStoreReach(slog.Default()).forward(t.Context(), conn, netip.AddrPortFrom(hostproto.StorageForwardAddress(), port), []string{platform})
 			}()
 		}
 	}()
@@ -222,5 +168,42 @@ func TestAStorageConnectionReachesTheStoreItsHelloNamesAndNoOther(t *testing.T) 
 	}
 	if got, want := requests(), []storeRequest{{name: platform, bytes: 6}}; !slices.Equal(got, want) {
 		t.Fatalf("the store answered %v; want only %v", got, want)
+	}
+}
+
+func TestAStoreTheHostCannotReachIsWarnedOfOncePerDestinationAndFailure(t *testing.T) {
+	t.Parallel()
+	closedPort := func() netip.AddrPort {
+		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := listener.Addr().(*net.TCPAddr).AddrPort()
+		_ = listener.Close()
+		return at
+	}
+	container := func() *net.TCPConn {
+		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp4", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn.(*net.TCPConn)
+	}
+	var logged bytes.Buffer
+	stores := newStoreReach(slog.New(slog.NewTextHandler(&logged, nil)))
+	first, second := closedPort(), closedPort()
+	for _, destination := range []netip.AddrPort{first, first, second, first} {
+		if err := stores.forward(t.Context(), container(), destination, nil); err == nil {
+			t.Fatalf("a connection was carried to %s, where nothing listens", destination)
+		}
+	}
+	if warned := strings.Count(logged.String(), "level=WARN"); warned != 2 {
+		t.Fatalf("the host log holds %d warnings of the stores it could not reach; want one for each of the 2:\n%s", warned, logged.String())
 	}
 }

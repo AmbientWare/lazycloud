@@ -70,6 +70,7 @@ type podEndpoint struct {
 	sessions    chan struct{}
 	nonces      podNonces
 	admits      hostproto.Shares[uuid.UUID]
+	stores      *storeReach
 
 	mu        sync.Mutex
 	address   string
@@ -129,6 +130,7 @@ func newPodEndpoint(a *Agent, client hostproto.HostDataClient) (*podEndpoint, er
 		used:        make(chan struct{}, 1),
 		sessions:    make(chan struct{}, 1),
 		nonces:      podNonces{seen: map[[16]byte]struct{}{}},
+		stores:      newStoreReach(a.log),
 		sources:     map[netip.Addr]*container{},
 		uses:        map[string]int{},
 		down:        map[string]time.Time{},
@@ -473,7 +475,7 @@ func (p *podEndpoint) dial(ctx context.Context, conn *net.TCPConn) error {
 			return err
 		}
 		defer done()
-		return forwardStorage(ctx, p.a.cfg.storageResolver, conn, pod, names)
+		return p.stores.forward(ctx, conn, pod, names)
 	}
 	container, done, err := p.dialer(source, pod.Addr())
 	if err != nil {

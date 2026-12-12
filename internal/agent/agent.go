@@ -156,9 +156,6 @@ type Config struct {
 	CommitAfter  time.Duration
 	clock        sleepClock
 	blockDevices string
-	// storageResolver finds the platform's storage by name; nil is the
-	// machine's own resolver.
-	storageResolver *net.Resolver
 }
 
 // Agent owns one host's connection and containers.
