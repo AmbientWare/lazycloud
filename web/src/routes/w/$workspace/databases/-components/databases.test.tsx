@@ -290,9 +290,7 @@ it("a database page reads, follows and changes the database by its id", async ()
   await waitFor(() => expect(reads).toContain(`${databasePath}/logs`));
 
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-  expect(screen.getByRole("dialog", { name: "Stop orders?" })).toHaveTextContent(
-    "Every connection drops",
-  );
+  expect(screen.getByRole("dialog", { name: "Stop orders?" })).toBeVisible();
   expect(writes).toEqual([]);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop database" })));
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Backups" }));

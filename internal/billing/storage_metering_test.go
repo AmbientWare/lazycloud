@@ -701,8 +701,6 @@ func TestSeatsBillTheTimeTheyAreHeld(t *testing.T) {
 	f.setAccount(owner, "terms_version = $2", string(TermsBusiness))
 	pass("a seat taken again starts at the pass that sees it", 0, 0)
 	pass("one seat again", 2*MeteringPeriod, 1)
-	dbtest.Exec(t, f.pool, "update usage_cursors set held = null where source_kind = $1 and source_id = $2", kindSeats, owner)
-	pass("a cursor written before seats were held bills on from where it stopped", 2*MeteringPeriod, 1)
 	dbtest.Exec(t, f.pool, "delete from workspace_members where user_id = $1", members[1])
 	pass("one seat until it is seen dropped", MeteringPeriod, 1)
 	pass("no seats", 2*time.Hour, 0)

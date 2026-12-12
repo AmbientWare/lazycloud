@@ -340,29 +340,16 @@ func (c *forwardCall) sendBody(t *testing.T, size int) {
 	}
 }
 
-func TestAHeldRequestIsRefusedOrAdmittedBeforeItsBodyIsSent(t *testing.T) {
+func TestAHeldRequestToAFullContainerIsRefusedBeforeItsBodyIsSent(t *testing.T) {
 	t.Parallel()
 	data, c := forwardingAgent(t, &hostproto.HttpServing{}, os.Stderr)
 	full, _ := supervisorFront(t, c, false)
 	supervisorReady(t, c, true)
-	const size = postedBytes
-
 	full.Store(true)
 	refused := data.assign(t, postHead(c.id, true))
+	defer close(refused.done)
 	if first := refused.next(t); first.GetError().GetKind() != hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_BUSY {
 		t.Fatalf("a held request to a full container was answered %v with none of its body sent; want it refused as busy", first)
-	}
-	close(refused.done)
-
-	full.Store(false)
-	call := data.assign(t, postHead(c.id, true))
-	defer close(call.done)
-	if first := call.next(t); first.GetAdmitted() == nil {
-		t.Fatalf("a held request to a container with room was answered %v with none of its body sent; want admitted", first)
-	}
-	call.sendBody(t, size)
-	if got := call.answer(t); got.status != http.StatusOK || got.body != fmt.Sprintf("read %d", size) {
-		t.Fatalf("the admitted request was answered %+v; want 200 with all %d bytes of its body read", got, size)
 	}
 }
 

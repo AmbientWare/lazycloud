@@ -118,16 +118,17 @@ image = Image.from_uv(".").add_commands([
 ])
 ```
 
-All four also accept `base_image`, `base_image_creds`, and `architecture`.
-Leave `architecture` unset and the image builds for amd64, or for the
-[machine](/platform/compute#your-own-machines) its workload is pinned to.
-arm64 images run only on a joined arm64 machine:
+All four also accept `base_image`, `base_image_creds`, and `architecture`:
 
 ```python
 image = Image.from_uv(
     ".", base_image="nvidia/cuda:12.3.1-runtime-ubuntu22.04"
 )
 ```
+
+Leave `architecture` unset and the image builds for amd64, or for the
+[machine](/platform/compute#your-own-machines) its workload is pinned to.
+arm64 images run only on a joined arm64 machine.
 
 The CLI still imports your module locally, so top-level imports need to resolve
 on your machine. Remote-only packages can be imported inside the function.

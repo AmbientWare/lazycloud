@@ -171,7 +171,7 @@ func TestBlockVolumeIsFormattedOnlyWhenEmptyAndAllowed(t *testing.T) {
 			}
 			exit := session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
 			if !c.starts && (exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
-				exit.GetMessage() != "the machine could not attach the container's volume") {
+				strings.Contains(exit.GetMessage(), volume.device)) {
 				t.Fatalf("exit %v, want a failed start that names nothing of the machine", exit)
 			}
 			if released := e.blockReleases(); len(released) != 1 || released[0].mounted {

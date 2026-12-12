@@ -37,8 +37,9 @@ mounted, so `git clone` your code onto the disk. The image needs no `sshd`.
 `disk=` sizes the root disk, which is named after the devbox. It takes at
 least `10Gi`, plus room for the image's unpacked root, which the first start
 copies onto it. A disk too small for its image fails the deploy with the size
-to set. Disks bill for what they store, not their size, so headroom costs
-nothing. [Disk pricing](/concepts/disks#pricing) covers the rates.
+to set. A disk bills for what it stores, and for its size only while a
+container holds it, so headroom costs nothing while the box is stopped.
+[Disk pricing](/concepts/disks#pricing) covers the rates.
 
 ## Find and inspect boxes
 

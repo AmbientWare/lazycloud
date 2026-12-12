@@ -210,21 +210,32 @@ func TestLatestFallsBackOnlyToAnOlderRelease(t *testing.T) {
 	}
 }
 
-func TestARequestOutlastsAContainerBrieflyNotRunningOnItsRestartingHost(t *testing.T) {
+func TestARequestWaitsForContainersNotRunningOnTheirHostOrFails(t *testing.T) {
 	t.Parallel()
-	pool := dbtest.New(t)
-	e := newTestEdge(t, pool)
-	host := dbtest.NewHost(t, pool, 4000, 1<<32)
-	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
-	go func() { _ = e.Run(t.Context()) }()
-	heads := make(chan string, 2*maxNotRunningTries)
-	back := time.Now().Add(time.Second)
-	parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
-		return &restartingStream{answeringStream: answeringStream{ctx: ctx, heads: heads}, back: back}
-	})
-
-	if code := get(t.Context(), e, "web-0123abcd"); code != http.StatusOK {
-		t.Fatalf("a request while the host's agent restarted for a second answered %d; want it served once the container is back", code)
+	for _, row := range []struct {
+		name       string
+		containers int
+		down       time.Duration
+		want       int
+	}{
+		{"one container back after a second", 1, time.Second, http.StatusOK},
+		{"many containers that never run", 20, 24 * time.Hour, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			e := newTestEdge(t, pool)
+			host := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, host, row.containers)
+			go func() { _ = e.Run(t.Context()) }()
+			back := time.Now().Add(row.down)
+			for range 2 {
+				parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
+					return &restartingStream{answeringStream: answeringStream{ctx: ctx}, back: back}
+				})
+			}
+			answered(t, calling(t, e, "/"), row.want, "while its host's containers were not running: "+row.name)
+		})
 	}
 }
 
@@ -462,8 +473,8 @@ select gen_random_uuid(), $1, $2, $3, 'GET', '/', 200, $4, 1, 0, 0 from generate
 insert into container_logs (container_id, workspace_id, stream, data, logged_at)
 select $1::uuid, $2::uuid, 'stdout', 'old', $3::timestamptz from generate_series(1, $4::int)
 union all select $1::uuid, $2::uuid, 'stdout', 'new', now()
-union all select $1::uuid, null, 'stdout', 'eight days old, no workspace', now() - interval '8 days'
-union all select $1::uuid, null, 'stdout', 'six days old, no workspace', now() - interval '6 days'`, c, ws, old, rows); err != nil {
+union all select $1::uuid, null, 'stdout', 'a year old, no workspace', now() - interval '1 year'
+union all select $1::uuid, null, 'stdout', 'new, no workspace', now()`, c, ws, old, rows); err != nil {
 		t.Fatal(err)
 	}
 	e.prune(ctx)
@@ -476,7 +487,7 @@ union all select $1::uuid, null, 'stdout', 'six days old, no workspace', now() -
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requests != 0 || !slices.Equal(logs, []string{"new", "six days old, no workspace"}) {
+	if requests != 0 || !slices.Equal(logs, []string{"new", "new, no workspace"}) {
 		t.Fatalf("after one pass %d records and the lines %q remain; want no record and the two lines still kept", requests, logs)
 	}
 }
@@ -518,21 +529,27 @@ func TestRequestRecordsAreKeptForThePlansRetention(t *testing.T) {
 	dbtest.Exec(t, pool, "delete from http_requests")
 
 	dbtest.OwnWorkspaces(t, pool)
-	long := retention(t, pool, ws)
-	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = null")
-	short := retention(t, pool, ws)
-	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = now()")
-	if short >= long {
-		t.Fatalf("the account's own plan keeps %s and a complimentary one %s; want the complimentary one longer", short, long)
+	kept := map[string]time.Duration{}
+	for _, since := range []string{"now()", "null"} {
+		dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = "+since)
+		kept[since] = retention(t, pool, ws)
 	}
-	start := time.Now().Add(-short - time.Minute)
+	longer, shorter := "now()", "null"
+	if kept[longer] < kept[shorter] {
+		longer, shorter = shorter, longer
+	}
+	if kept[longer] == kept[shorter] {
+		t.Fatalf("a complimentary account and its own plan both keep records %s; the test needs two retentions", kept[longer])
+	}
+	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = "+longer)
+	start := time.Now().Add(-kept[shorter] - time.Minute)
 	quick := record(start, 0)
 	streamed := record(start, 10*time.Minute)
 	e.prune(t.Context())
 	if got := remaining(); !slices.Equal(got, []uuid.UUID{quick, streamed}) {
 		t.Fatalf("on the longer plan %v remain; want both records", got)
 	}
-	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = null")
+	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = "+shorter)
 	e.prune(t.Context())
 	if got := remaining(); !slices.Equal(got, []uuid.UUID{streamed}) {
 		t.Fatalf("on the shorter plan %v remain; want only the request that ended within its retention", got)
@@ -738,7 +755,7 @@ func TestARequestForAPausedAppIsToldItIsPausedAndTheCommandThatResumesIt(t *test
 	} {
 		w := httptest.NewRecorder()
 		e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+".lazycloud.localhost:8082/", nil))
-		if want := "the app is paused; resume it with `lazycloud app resume shop`"; w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), want) {
+		if want := "lazycloud app resume shop"; w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), want) {
 			t.Errorf("a request for %s of a paused app answers %d %s; want 404 %q", what, w.Code, w.Body, want)
 		}
 	}

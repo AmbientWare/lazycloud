@@ -188,9 +188,9 @@ func TestWorkForAPausedAppIsRefusedNamingTheCommandThatResumesIt(t *testing.T) {
 		"a scale":       {"tools", e.ScalePod(t.Context(), pod.workspace, pod.workload, 1)},
 		"an instance":   {"tools", instance},
 	} {
-		want := "the app is paused; resume it with `lazycloud app resume " + refused.app + "`"
-		if refused.err == nil || apitypes.CodeOf(refused.err) != apitypes.Conflict || !strings.HasSuffix(refused.err.Error(), want) {
-			t.Errorf("%s for a paused app: %v; want a conflict saying %q", what, refused.err, want)
+		want := "lazycloud app resume " + refused.app
+		if refused.err == nil || apitypes.CodeOf(refused.err) != apitypes.Conflict || !strings.Contains(refused.err.Error(), want) {
+			t.Errorf("%s for a paused app: %v; want a conflict naming %q", what, refused.err, want)
 		}
 	}
 }

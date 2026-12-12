@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/control"
 )
 
 const podCallerApp = `
@@ -52,16 +51,11 @@ func TestAContainerReachesAPodOfItsWorkspaceByName(t *testing.T) {
 		t.Fatalf("the endpoint read %d %s; want the pod's address and the pod's copy of app.py", status, body)
 	}
 
-	ctx := t.Context()
-	id, err := p.control.FindWorkload(ctx, p.workspace.ID, control.WorkloadRef{App: "tools", Kind: apitypes.WorkloadKindPod, Name: "web"})
-	if err != nil {
-		t.Fatal(err)
+	var pod apitypes.WorkloadDetail
+	if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/apps/tools/workloads/pod/web", nil, &pod); status != http.StatusOK || pod.Workload.Url == nil {
+		t.Fatalf("describe the pod: %d %+v", status, pod.Workload)
 	}
-	release, err := p.control.Release(ctx, p.workspace.ID, id, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := p.edge.PodURL(release.Id, release.Spec)
+	port := *pod.Workload.Url
 	for _, expect := range []string{"", "Expect: 100-continue\r\n"} {
 		if status := answeredEarly(t, p, port+"/app.py", expect); status != http.StatusNotImplemented {
 			t.Fatalf("the pod's port answered a POST whose body stalls, sent with %q, %d; want its server's 501", expect, status)

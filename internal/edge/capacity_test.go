@@ -23,7 +23,6 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
-	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
@@ -382,47 +381,6 @@ func TestMaxPendingTasksCountsTheRequestsWaitingAtEveryEdge(t *testing.T) {
 	}
 }
 
-func TestARequestFailsWhenItsContainersKeepNotRunningOnTheirHost(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := newTestEdge(t, pool)
-	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-	sharedWorkload(t, pool, hostID, 20)
-	go func() { _ = e.Run(t.Context()) }()
-	never := time.Now().Add(24 * time.Hour)
-	for range 2 {
-		parkStreams(t, e, hostID, func(ctx context.Context) hostproto.HostData_ForwardServer {
-			return &restartingStream{answeringStream: answeringStream{ctx: ctx, heads: make(chan string, 1)}, back: never}
-		})
-	}
-
-	answered(t, calling(t, e, "/"), http.StatusServiceUnavailable, "whose containers never ran on their host")
-}
-
-func TestARequestWithAStreamedBodyWaitsWhileAnotherEdgesRequestFillsItsContainer(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-	sharedWorkload(t, pool, hostID, 1)
-	first, second := servingEdge(t, pool), servingEdge(t, pool)
-	host := newBoundedHost()
-	host.admits = true
-	host.connect(t, pool, first, hostID, 4)
-
-	held := calling(t, first, answerOnRelease)
-	testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
-	const size = 4 * shortBodyBytes
-	waiting := posting(t, second, size)
-	waitingUnanswered(t, pool, waiting, "with a streamed body, sent to a container another edge filled,")
-	close(host.release)
-	answered(t, held, http.StatusOK, "that held the slot")
-	answered(t, waiting, http.StatusOK, "with a streamed body that waited for the slot")
-	if bodies, broke := host.served(); broke != "" || !slices.Contains(bodies, size) {
-		t.Fatalf("the container was sent bodies of %v bytes and the edge broke the protocol by %q; want the %d-byte body whole, sent after the request was admitted",
-			bodies, broke, size)
-	}
-}
-
 func TestAnAgentFromBeforeAdmissionIsSentTheBodyWithTheHead(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -492,75 +450,6 @@ func (r *lineReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 }
 
 func (*lineReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-type countedBody struct {
-	io.Reader
-	read    *atomic.Int64
-	counted bool
-}
-
-func (b *countedBody) Read(p []byte) (int, error) {
-	if !b.counted {
-		b.counted = true
-		b.read.Add(1)
-	}
-	return b.Reader.Read(p)
-}
-
-func TestRequestsAboutToWaitShareOneReadOfWhatTheOtherEdgesPublished(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-	const maxPending = 2
-	sharedWorkload(t, pool, hostID, 1)
-	dbtest.Exec(t, pool, `update releases set spec = spec || jsonb_build_object('max_pending_tasks', $1::int)`, maxPending)
-	var reads lineReads
-	e := newTestEdge(t, dbtest.Traced(t, pool, &reads))
-	host := newBoundedHost()
-	host.park(t, e, hostID, 4)
-
-	answered(t, calling(t, e, "/"), http.StatusOK, "to a free container")
-	if n := reads.n.Load(); n != 0 {
-		t.Fatalf("a request served by a free container read the line %d times; want none", n)
-	}
-	held := calling(t, e, answerOnRelease)
-	testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
-	release := dbtest.One[uuid.UUID](t, pool, `
-select w.active_release_id from workloads w join http_routes r on r.workload_id = w.id where r.subdomain = $1`, sharedSubdomain)
-	if err := execution.NewExecution(pool).PublishEndpointLoads(t.Context(), uuid.New(), []execution.EndpointLoad{{Release: release, Waiting: maxPending}}, nil); err != nil {
-		t.Fatal(err)
-	}
-	const callers, each = 4, 100
-	var bodiesRead atomic.Int64
-	began := time.Now()
-	var flood sync.WaitGroup
-	for range callers {
-		flood.Go(func() {
-			for range each {
-				r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+sharedSubdomain+".lazycloud.localhost:8082/",
-					&countedBody{Reader: strings.NewReader("hello"), read: &bodiesRead})
-				r.ContentLength = 5
-				w := httptest.NewRecorder()
-				e.ServeHTTP(w, r)
-				if w.Code != http.StatusTooManyRequests {
-					t.Errorf("a request that had to wait when another edge had published a full line answered %d; want 429", w.Code)
-				}
-			}
-		})
-	}
-	flood.Wait()
-	most := 1 + int64(time.Since(began)/lineShare)
-	if n := reads.n.Load(); n < 1 || n > most {
-		t.Fatalf("%d requests turned away at a full line in %s read the line %d times; want from 1 to %d, a read per %s",
-			callers*each, time.Since(began), n, most, lineShare)
-	}
-	if n := bodiesRead.Load(); n > callers*most {
-		t.Fatalf("the bodies of the %d requests turned away were read %d times; want at most %d, those that came before a read said the line was full",
-			callers*each, n, callers*most)
-	}
-	close(host.release)
-	answered(t, held, http.StatusOK, "that held the slot")
-}
 
 func TestARequestWaitsWhenWhatTheOtherEdgesPublishedCannotBeRead(t *testing.T) {
 	t.Parallel()

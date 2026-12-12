@@ -202,8 +202,8 @@ func TestRequestsThatEndBadlyReleaseTheirCapacity(t *testing.T) {
 		t.Fatalf("read the answer to the request whose client left while it waited: %v", err)
 	}
 	_ = dropped.Body.Close()
-	if dropped.StatusCode != 499 {
-		t.Fatalf("the request whose client left while it waited answered %d; want 499, not success for a request that never ran", dropped.StatusCode)
+	if dropped.StatusCode != apitypes.StatusClientClosed {
+		t.Fatalf("the request whose client left while it waited answered %d; want %d, not success for a request that never ran", dropped.StatusCode, apitypes.StatusClientClosed)
 	}
 	release()
 	testkit.Eventually(t, "the app answers again and never saw the request whose client left", func() bool {

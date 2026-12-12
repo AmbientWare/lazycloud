@@ -4,7 +4,8 @@ description: "The messages the CLI, SDK, and endpoints return most, what each me
 ---
 
 Each heading is the message as it appears. The CLI prints an API error as its
-message; with `--json` it is one JSON error document on stdout.
+message; with `--json` it is one JSON error document, the last line of
+stderr.
 
 ## a valid bearer token or session is required
 
@@ -72,6 +73,16 @@ A workload, a pod's port or an API call answered `499`: the client closed its
 sending side of the connection before the answer came, which the platform
 takes for the client leaving. Keep the connection open until the response
 arrives.
+
+## the request could not reach the workload
+
+A workload or a pod's port answered `502`: the machine running its container
+failed the request after the edge sent it on, for example when the container
+stopped mid-request. `502 the workload's container failed` carries the
+container's own reason, and a call to a container through the API answers
+`502 the request could not reach the container` for the same cause. The
+request may have reached your code, so a retry fits work that is safe to
+repeat, and the container's logs show whether it stopped.
 
 ## payload exceeds 16 MiB
 

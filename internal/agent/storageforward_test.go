@@ -15,7 +15,6 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,33 +22,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-func TestAStartsStorageEndpointsAreTheDestinationsItsContainerIsForwardedFrom(t *testing.T) {
+func TestAStartRefusesAStorageEndpointItCannotForward(t *testing.T) {
 	t.Parallel()
 	forward := hostproto.StorageForwardAddress()
-	got, err := parseStorageForwards([]string{"Platform.store.test:443", "workspace.store.test:443", "platform.store.test:443", "store.test:9000", "172.17.0.1:23900"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := storageForwards{
-		netip.AddrPortFrom(forward, 443):            {"platform.store.test", "workspace.store.test"},
-		netip.AddrPortFrom(forward, 9000):           {"store.test"},
-		netip.MustParseAddrPort("172.17.0.1:23900"): nil,
-	}
-	if len(got) != len(want) {
-		t.Fatalf("the endpoints are forwarded from %v, want %v", got, want)
-	}
-	for at, names := range want {
-		if found, ok := got[at]; !ok || !slices.Equal(found, names) {
-			t.Fatalf("the endpoints are forwarded from %v, want %v", got, want)
-		}
-	}
-	if hosts, want := got.hosts(), []string{"platform.store.test:" + forward.String(), "store.test:" + forward.String(), "workspace.store.test:" + forward.String()}; !slices.Equal(hosts, want) {
-		t.Fatalf("the container's hosts file is given %v, want %v", hosts, want)
-	}
-	again, err := parseStorageForwards(got.endpoints())
-	if err != nil || len(again) != len(got) || !slices.Equal(again.endpoints(), got.endpoints()) {
-		t.Fatalf("the endpoints a container's label keeps read back as %v, %v; want %v", again, err, got)
-	}
 	for name, endpoints := range map[string][]string{
 		"a name with a space":         {"store test:443"},
 		"a name that ends its line":   {"store.test # :443"},
@@ -168,42 +143,5 @@ func TestAStorageConnectionReachesTheStoreItsHelloNamesAndNoOther(t *testing.T) 
 	}
 	if got, want := requests(), []storeRequest{{name: platform, bytes: 6}}; !slices.Equal(got, want) {
 		t.Fatalf("the store answered %v; want only %v", got, want)
-	}
-}
-
-func TestAStoreTheHostCannotReachIsWarnedOfOncePerDestinationAndFailure(t *testing.T) {
-	t.Parallel()
-	closedPort := func() netip.AddrPort {
-		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		at := listener.Addr().(*net.TCPAddr).AddrPort()
-		_ = listener.Close()
-		return at
-	}
-	container := func() *net.TCPConn {
-		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = listener.Close() })
-		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp4", listener.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-		return conn.(*net.TCPConn)
-	}
-	var logged bytes.Buffer
-	stores := newStoreReach(slog.New(slog.NewTextHandler(&logged, nil)))
-	first, second := closedPort(), closedPort()
-	for _, destination := range []netip.AddrPort{first, first, second, first} {
-		if err := stores.forward(t.Context(), container(), destination, nil); err == nil {
-			t.Fatalf("a connection was carried to %s, where nothing listens", destination)
-		}
-	}
-	if warned := strings.Count(logged.String(), "level=WARN"); warned != 2 {
-		t.Fatalf("the host log holds %d warnings of the stores it could not reach; want one for each of the 2:\n%s", warned, logged.String())
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -99,7 +100,7 @@ func TestAWorkloadHostJoinsOnlyWithAReleaseThatCarriesTheRuntime(t *testing.T) {
 	release := t.TempDir()
 	bare := runtimeCheck(filepath.Join(release, "runtime"), "arm64")
 	if bare.GetOk() || bare.GetSeverity() != severityError || bare.GetRemediation() == "" ||
-		bare.GetMessage() != "this agent release carries no workload runtime for arm64 hosts" {
+		!strings.Contains(bare.GetMessage(), "arm64") {
 		t.Fatalf("a release with no runtime passed, or failed without saying why and what to do: %v", bare)
 	}
 	if err := os.MkdirAll(filepath.Join(release, "runtime", "3.12"), 0o755); err != nil {

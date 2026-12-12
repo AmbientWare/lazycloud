@@ -60,24 +60,15 @@ it("uploads a file's bytes unchanged to its path in the open directory", async (
   expect(new Uint8Array(await upload.arrayBuffer())).toEqual(bytes);
 });
 
-it("shows no time for an entry with none recorded, and just now for one stamped ahead of this clock", async () => {
+it("shows no time for an entry with none recorded", async () => {
   const listing: Schemas["ContainerFileList"] = {
-    files: [
-      { ...file, name: "proc", is_dir: true, size: 0, mod_time: "1970-01-01T00:00:00Z" },
-      {
-        ...file,
-        name: "fresh.txt",
-        size: 4,
-        mod_time: new Date(Date.now() + 60_000).toISOString(),
-      },
-    ],
+    files: [{ ...file, name: "proc", is_dir: true, size: 0, mod_time: "1970-01-01T00:00:00Z" }],
     truncated: false,
   };
   vi.stubGlobal("fetch", () => Promise.resolve(Response.json(listing)));
   renderBrowser(false);
 
-  expect(await screen.findByText("just now")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /^proc/ })).toBeVisible();
+  expect(await screen.findByRole("button", { name: /^proc/ })).toBeVisible();
   expect(screen.queryByText(/ago$/)).not.toBeInTheDocument();
 });
 

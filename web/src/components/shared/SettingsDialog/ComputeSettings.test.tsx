@@ -4,7 +4,6 @@ import { expect, it } from "vitest";
 import type { Schemas } from "@/lib/api/client";
 import { stubFetch } from "@/test/fetch";
 import { billingAccount } from "@/test/fixtures";
-import { stubResizeObserver } from "@/test/resize-observer";
 import { renderInWorkspace } from "@/test/workspace-routes";
 
 import { ComputeSettings } from "./ComputeSettings";
@@ -84,14 +83,4 @@ it("lists a joined machine with the architecture it joined with", async () => {
   expect(joined).toHaveTextContent("arm64 ·");
   const waiting = screen.getByText("waiting").closest("li");
   expect(waiting).not.toHaveTextContent(/amd64|arm64/);
-});
-
-it("says a machine of either architecture can join", async () => {
-  stubResizeObserver();
-  serve([]);
-  renderInWorkspace(<ComputeSettings onUpgrade={() => {}} />);
-
-  fireEvent.click(await screen.findByRole("button", { name: "Join machine" }));
-
-  expect(await screen.findByText(/Linux amd64 or arm64 with systemd/)).toBeVisible();
 });

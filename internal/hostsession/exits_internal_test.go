@@ -1,6 +1,8 @@
 package hostsession
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/execution"
@@ -13,18 +15,19 @@ func TestAnExitShowsItsCodeOnlyWhenTheProcessEndedOnItsOwn(t *testing.T) {
 		reason  hostproto.ExitReason
 		code    int32
 		message string
-		want    string
+		shown   bool
 		stop    execution.StopReason
 	}{
-		{hostproto.ExitReason_EXIT_REASON_CRASHED, 139, "the container exited", "exit code 139: the container exited", execution.StopCrashed},
-		{hostproto.ExitReason_EXIT_REASON_LOST, 143, "disk data stopped being served", "disk data stopped being served", execution.StopCrashed},
-		{hostproto.ExitReason_EXIT_REASON_STOPPED, 143, "the container was stopped", "the container was stopped", execution.StopRequested},
-		{hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY, 137, "the container ran out of memory", "the container ran out of memory", execution.StopOutOfMemory},
-		{hostproto.ExitReason_EXIT_REASON_EXITED, 7, "the command exited with code 7", "the command exited with code 7", execution.StopExited},
+		{hostproto.ExitReason_EXIT_REASON_CRASHED, 139, "the container exited", true, execution.StopCrashed},
+		{hostproto.ExitReason_EXIT_REASON_LOST, 143, "disk data stopped being served", false, execution.StopCrashed},
+		{hostproto.ExitReason_EXIT_REASON_STOPPED, 143, "the container was stopped", false, execution.StopRequested},
+		{hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY, 137, "the container ran out of memory", false, execution.StopOutOfMemory},
+		{hostproto.ExitReason_EXIT_REASON_EXITED, 7, "the command exited with code 7", true, execution.StopExited},
 	} {
 		exit := exitIn(&hostproto.ContainerExit{Reason: row.reason, ExitCode: row.code, Message: row.message})
-		if exit.Message != row.want || exit.Reason != row.stop {
-			t.Errorf("%v: %s %q; want %s %q", row.reason, exit.Reason, exit.Message, row.stop, row.want)
+		shown := strings.Contains(exit.Message, strconv.Itoa(int(row.code)))
+		if exit.Reason != row.stop || !strings.Contains(exit.Message, row.message) || shown != row.shown {
+			t.Errorf("%v: %s %q; want %s, the agent's message, and the code shown %v", row.reason, exit.Reason, exit.Message, row.stop, row.shown)
 		}
 	}
 }

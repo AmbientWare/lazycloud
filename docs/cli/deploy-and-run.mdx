@@ -87,8 +87,8 @@ uv run lazycloud shell HANDLER [--sync-dir <dir>] [options]
 uv run lazycloud shell --container-id <id>
 ```
 
-Opens a shell in the handler's image, or attaches one to a running
-container.
+Opens a shell in a new container of the handler's image, which stops when
+its last shell closes, or attaches one to a running container.
 
 ## lazycloud ssh
 

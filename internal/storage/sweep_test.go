@@ -16,6 +16,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func countObjects(t *testing.T, bucket, prefix string) int {
@@ -134,12 +135,17 @@ with bucket as (
     select $1::uuid, 'gone-' || $1::uuid::text, region from workspace_buckets where workspace_id = $2
 )
 insert into volumes (workspace_id, name) select $1::uuid, 'v' || n from generate_series(1, 15) n`, uuid.UUID(gone), uuid.UUID(f.ws))
-	for range 2 {
+	testkit.Eventually(t, "a sweep measures the volume past the ones it cannot measure", func() bool {
 		if _, err := s.Sweep(ctx, slog.New(slog.DiscardHandler)); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if size := dbtest.One[int64](t, f.pool, "select size_bytes from volumes where id = $1 and size_measured_at > now() - interval '1 minute'", volume.Id); size != int64(len("measured")) {
+		var measured bool
+		if err := f.pool.QueryRow(ctx, "select size_measured_at > now() - interval '1 minute' from volumes where id = $1", volume.Id).Scan(&measured); err != nil {
+			t.Fatal(err)
+		}
+		return measured
+	})
+	if size := dbtest.One[int64](t, f.pool, "select size_bytes from volumes where id = $1", volume.Id); size != int64(len("measured")) {
 		t.Fatalf("the volume measured %d bytes, want %d", size, len("measured"))
 	}
 }

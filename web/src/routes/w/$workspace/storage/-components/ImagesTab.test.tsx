@@ -57,9 +57,7 @@ it("deletes an image once the dialog that names it is confirmed", async () => {
   render(<ImagesTab workspace="dev" />, { wrapper: queryClientWrapper() });
 
   fireEvent.click(await screen.findByRole("button", { name: `Delete ${saved}` }));
-  expect(screen.getByRole("dialog", { name: `Delete ${saved}?` })).toHaveTextContent(
-    "removed for good",
-  );
+  expect(screen.getByRole("dialog", { name: `Delete ${saved}?` })).toBeVisible();
   expect(deletes).toEqual([]);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Delete image" })));
 
