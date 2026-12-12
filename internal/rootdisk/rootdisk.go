@@ -36,10 +36,10 @@ func GiB(bytes int64) string {
 	return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(bytes)/float64(gib)), ".0")
 }
 
-// Tree is what a directory tree holds: Bytes of regular file content and
-// Allocated bytes of the blocks its entries take on disk.
+// Tree is what a directory tree holds: Bytes of regular file content,
+// Allocated bytes of the blocks its entries take on disk, and its Entries.
 type Tree struct {
-	Bytes, Allocated int64
+	Bytes, Allocated, Entries int64
 }
 
 // MeasureTree measures the tree under base without the paths in skip.
@@ -65,6 +65,7 @@ func MeasureTree(base string, skip map[string]bool) (Tree, error) {
 			return fmt.Errorf("stat %s: %w", path, err)
 		}
 		tree.Allocated += st.Blocks * 512
+		tree.Entries++
 		if entry.Type().IsRegular() {
 			tree.Bytes += st.Size
 		}
