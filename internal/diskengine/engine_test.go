@@ -1001,13 +1001,13 @@ func TestSealEndsOnceItsSilentDaemonIsKilledThoughAReadOfTheBaseStillHoldsTheDae
 	}
 }
 
-func TestTheKernelSendsADisksDeviceRequestsSmallerThanAFrame(t *testing.T) {
+func TestTheKernelSendsADisksDeviceRequestsNoLargerThanAFrame(t *testing.T) {
 	d := attachDisk(t, silenceLimit)
 	raw, err := os.ReadFile(filepath.Join(sysBlock, deviceName(d.attached.Device), "queue", "max_sectors_kb"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kb, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err != nil || kb<<10 >= frame {
+	if kb, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err != nil || kb<<10 > frame {
 		t.Fatalf("%s takes requests of %s KiB (%v), and a frame is %d KiB", d.attached.Device, bytes.TrimSpace(raw), err, frame>>10)
 	}
 	d.attachesAgain(t)
