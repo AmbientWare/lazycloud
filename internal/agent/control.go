@@ -21,10 +21,12 @@ import (
 
 const maxPortErrorBytes = 1 << 10
 
-func socketTransport(socket string) *http.Transport {
+type supervisorDial func(ctx context.Context) (net.Conn, error)
+
+func socketTransport(dial supervisorDial) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialSupervisor(ctx, socket)
+			return dial(ctx)
 		},
 		MaxIdleConnsPerHost: maxIdleRequestConns,
 		IdleConnTimeout:     90 * time.Second,
@@ -32,7 +34,7 @@ func socketTransport(socket string) *http.Transport {
 	}
 }
 
-func portTransport(control string) *http.Transport {
+func portTransport(control supervisorDial) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
 			_, portText, err := net.SplitHostPort(address)
@@ -55,8 +57,8 @@ func portTransport(control string) *http.Transport {
 	}
 }
 
-func dialPort(ctx context.Context, control string, port int) (*hostproto.BufferedConn, error) {
-	conn, err := dialSupervisor(ctx, control)
+func dialPort(ctx context.Context, control supervisorDial, port int) (*hostproto.BufferedConn, error) {
+	conn, err := control(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reach the supervisor: %w", err)
 	}

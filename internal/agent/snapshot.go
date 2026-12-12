@@ -11,6 +11,7 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -324,6 +325,11 @@ const detachTimeout = 10 * time.Second
 func (c *container) detachForCheckpoint(ctx context.Context) func() {
 	c.mu.Lock()
 	l := c.link
+	if c.away == nil {
+		c.away = &supervisorAway{back: make(chan struct{})}
+	}
+	away := c.away
+	away.linkStopped = false
 	c.mu.Unlock()
 	select {
 	case <-c.detached:
@@ -339,6 +345,9 @@ func (c *container) detachForCheckpoint(ctx context.Context) func() {
 	}
 	timer.Stop()
 	l.pause()
+	c.mu.Lock()
+	away.linkStopped = true
+	c.mu.Unlock()
 	for _, t := range []*http.Transport{c.control, c.ports, c.requests} {
 		if t != nil {
 			t.CloseIdleConnections()
@@ -348,6 +357,39 @@ func (c *container) detachForCheckpoint(ctx context.Context) func() {
 		if err := l.resume(c.work); err != nil {
 			c.log.Error("reopening the link after a checkpoint failed", "error", err)
 		}
+	}
+}
+
+type supervisorAway struct {
+	back        chan struct{}
+	linkStopped bool
+}
+
+func (c *container) dialer(socket string) supervisorDial {
+	path := filepath.Join(c.linkDir(), socket)
+	return func(ctx context.Context) (net.Conn, error) {
+		if err := c.awaitSupervisor(ctx); err != nil {
+			return nil, &net.OpError{Op: "dial", Net: "unix", Addr: &net.UnixAddr{Name: path, Net: "unix"}, Err: err}
+		}
+		return dialSupervisor(ctx, path)
+	}
+}
+
+func (c *container) awaitSupervisor(ctx context.Context) error {
+	c.mu.Lock()
+	away := c.away
+	c.mu.Unlock()
+	if away == nil {
+		return nil
+	}
+	c.log.Debug("a connection waits for the supervisor to reattach after a checkpoint")
+	select {
+	case <-away.back:
+		return nil
+	case <-c.gone:
+		return errors.New("the container exited")
+	case <-ctx.Done():
+		return fmt.Errorf("wait for the supervisor to reattach: %w", ctx.Err())
 	}
 }
 

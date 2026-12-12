@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -57,7 +58,7 @@ func echoListener(t *testing.T, network, address string) (string, *atomic.Int32)
 
 func newPodHost(t *testing.T) *podHost {
 	t.Helper()
-	data, c := forwardingAgent(t, nil)
+	data, c := forwardingAgent(t, nil, os.Stderr)
 	app, _ := echoListener(t, "tcp", "127.0.0.1:0")
 	port := netip.MustParseAddrPort(app).Port()
 	serveSocket(t, c, controlSocketName, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

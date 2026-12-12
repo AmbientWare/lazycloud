@@ -450,6 +450,9 @@ func TestAHostThatReportsNoCheckpointingFailsASnapshotAndKeepsThePodServing(t *t
 		t.Fatalf("snapshot outcome %v on a host that reported no checkpointing", r)
 	}
 	t.Logf("probe and checkpoint attempt took %s", time.Since(began))
+	if listing := e.server.data.forward(t, portHead(id, 8000, "/"), ""); listing.status != http.StatusOK {
+		t.Fatalf("a request as the failed checkpoint ended was answered %d, refused %v; want it served once the supervisor reattached", listing.status, listing.err)
+	}
 	r = snapshot(&hostproto.ReadinessProbe{Path: "/", Port: 8001, TimeoutSeconds: 1, IntervalSeconds: 0.2})
 	if !strings.Contains(r.GetFailure(), "not ready") {
 		t.Fatalf("snapshot of an unready container %v", r)
@@ -458,9 +461,6 @@ func TestAHostThatReportsNoCheckpointingFailsASnapshotAndKeepsThePodServing(t *t
 	case <-uploads:
 		t.Fatal("a failed snapshot uploaded something")
 	default:
-	}
-	if listing := e.server.data.forward(t, portHead(id, 8000, "/"), ""); listing.status != http.StatusOK {
-		t.Fatalf("the pod stopped serving after the snapshot: %+v", listing)
 	}
 }
 
