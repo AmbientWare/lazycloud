@@ -101,3 +101,12 @@ begin
         execute format('drop index %I', name);
     end if;
 end $$;
+
+create view workspace_image_views as
+select w.workspace_id, w.kind, i.digest, i.id, i.python_version, i.architecture,
+       coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
+       i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
+       exists (select 1 from image_reference_layers r where r.reference = coalesce(w.reference, i.reference)) as converted,
+       exists (select 1 from image_reference_layers r where r.reference = i.reference) as global_converted
+from images i
+join workspace_images w on w.image_digest = i.digest;

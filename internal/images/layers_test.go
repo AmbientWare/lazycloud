@@ -641,22 +641,8 @@ func TestSweepRetiresOnlyPairsNoLiveImageUses(t *testing.T) {
 	ws := f.workspace(t, "a")
 	logger := slog.New(slog.DiscardHandler)
 
-	var app, workload, release uuid.UUID
-	if err := f.pool.QueryRow(ctx, "insert into apps (workspace_id, name, state) values ($1, 'app', 'active') returning id", uuid.UUID(ws)).Scan(&app); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.pool.QueryRow(ctx, "insert into workloads (app_id, kind, name, desired_state) values ($1, 'function', 'f', 'active') returning id", app).Scan(&workload); err != nil {
-		t.Fatal(err)
-	}
 	pinned := "registry.test/lazycloud/workspace-images/old@sha256:" + hex64("1")
-	if err := f.pool.QueryRow(ctx, `insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-		values ($1, 1, jsonb_build_object('image', jsonb_build_object('reference', $2::text)), sha256('s'::bytea), sha256('s'::bytea)) returning id`,
-		workload, pinned).Scan(&release); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.pool.Exec(ctx, "update workloads set active_release_id = $1 where id = $2", release, workload); err != nil {
-		t.Fatal(err)
-	}
+	_, release := f.deploy(t, ws, "app", "function", "f", "img_"+strings.Repeat("0", 24), pinned)
 
 	use := func(reference string, position int, id uuid.UUID) {
 		if _, err := f.pool.Exec(ctx, "insert into image_reference_layers (reference, position, layer_id) values ($1, $2, $3)", reference, position, id); err != nil {

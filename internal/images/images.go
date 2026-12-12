@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -119,6 +120,13 @@ func (c Config) cacheRepository(workspace uuid.UUID) string {
 
 func (c Config) filesystemRepository(workspace identity.WorkspaceID) string {
 	return c.Repository + "/filesystems/" + workspace.String()
+}
+
+func (c Config) platformNames() []name.Option {
+	if c.Insecure {
+		return []name.Option{name.Insecure}
+	}
+	return nil
 }
 
 func (c Config) repositoryOf(reference string) (string, bool) {
@@ -537,7 +545,7 @@ func (i *Images) workspaceImage(ctx context.Context, q *Queries, workspace ident
 	return viewOf(row), nil
 }
 
-func viewOf(row WorkspaceImageRow) Image {
+func viewOf(row WorkspaceImageView) Image {
 	image := Image{
 		ID: row.ID, Kind: Kind(row.Kind), PythonVersion: row.PythonVersion, Architecture: row.Architecture, digest: row.Digest,
 		Reference: row.Reference, globalReference: row.GlobalReference, CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt,
