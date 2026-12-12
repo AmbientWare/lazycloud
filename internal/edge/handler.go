@@ -91,9 +91,11 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var failed *releaseFailedError
 	var refused *apitypes.Error
 	var unread *bodyError
+	if ended, ok := apitypes.EndedFor(r.Context()); ok {
+		apitypes.WriteJSON(w, ended.Code.HTTPStatus(), ended)
+		return
+	}
 	switch {
-	case errors.As(context.Cause(r.Context()), &refused):
-		apitypes.WriteJSON(w, refused.Code.HTTPStatus(), refused)
 	case errors.As(err, &unread):
 		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, unread.Error())
 	case errors.As(err, &refused) && (refused.Code == apitypes.Unsupported || refused.Code == apitypes.PaymentRequired ||
@@ -119,9 +121,7 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
 	case r.Context().Err() != nil && !errors.Is(err, ErrHostFailed):
-		// The server would answer an empty 200, which a client that closed
-		// only its end of the connection reads as success.
-		apitypes.WriteError(w, statusClientClosed, apitypes.Unavailable, "the request ended before it was answered")
+		apitypes.WriteClientClosed(w)
 	default:
 		e.logger.ErrorContext(r.Context(), "edge request failed", "host", r.Host, "path", r.URL.Path, "error", err)
 		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the workload")

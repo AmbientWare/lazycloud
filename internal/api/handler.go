@@ -40,7 +40,6 @@ const (
 	largestInputsPerRequest = 3
 	maxRequestBytes         = largestInputsPerRequest * base64InputBytes
 	maxPublicRequestBytes   = 1 << 20
-	statusClientClosed      = 499
 )
 
 type Owners struct {
@@ -209,12 +208,9 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 	})
 }
 
-func unreadBody(err error) *apitypes.Error {
-	if _, over := errors.AsType[*http.MaxBytesError](err); over {
-		return &apitypes.Error{Code: apitypes.PayloadTooLarge, Message: "the request or a payload in it is too large"}
-	}
-	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the request body could not be read"}
-}
+var errUnreadBody = errors.New("the request body could not be read")
+
+func unreadBody(err error) error { return fmt.Errorf("%w: %w", errUnreadBody, err) }
 
 func nameOperation(next StrictHandlerFunc, operationID string) StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
@@ -413,7 +409,7 @@ func safeMethod(method string) bool {
 var errInvalidRequest = errors.New("invalid request")
 
 func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
-	if ended := context.Cause(r.Context()); ended != nil && !errors.Is(ended, context.Canceled) {
+	if ended, ok := apitypes.EndedFor(r.Context()); ok {
 		err = ended
 	}
 	var (
@@ -447,6 +443,8 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the sign-in service did not answer")
 	case errors.As(err, &tooLarge), errors.Is(err, execution.ErrPayloadTooLarge):
 		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the request or a payload in it is too large")
+	case errors.Is(err, errUnreadBody):
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, errUnreadBody.Error())
 	case errors.Is(err, storage.ErrBucketsUnconfigured):
 		apitypes.WriteError(w, http.StatusNotImplemented, apitypes.Unsupported, "this server has no workspace bucket provider")
 	case errors.As(err, &unsupported):
@@ -459,7 +457,7 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the container")
 	case r.Context().Err() != nil:
-		apitypes.WriteError(w, statusClientClosed, apitypes.Unavailable, "the request ended before it was answered")
+		apitypes.WriteClientClosed(w)
 	default:
 		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, "internal error")

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -482,15 +483,15 @@ func TestARequestThatEndsWithItsClientGoneIsNotAnsweredSuccess(t *testing.T) {
 			client := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.rest)
 			testkit.Eventually(t, "the edge publishes the request as waiting", func() bool { return waitingAtEdges(t, pool) == 1 })
 			client.endSending(t)
-			if status, _ := client.next(t, "that left the line with its client gone"); status != statusClientClosed {
-				t.Fatalf("%s that left the line with its client gone was answered %d; want %d", row.name, status, statusClientClosed)
+			if status, _ := client.next(t, "that left the line with its client gone"); status != apitypes.StatusClientClosed {
+				t.Fatalf("%s that left the line with its client gone was answered %d; want %d", row.name, status, apitypes.StatusClientClosed)
 			}
 			recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
 				b := booked(t, pool)
 				return b, b.Records == 1
 			})
-			if recorded.Status != statusClientClosed {
-				t.Fatalf("%s whose client left is recorded with status %d; want %d", row.name, recorded.Status, statusClientClosed)
+			if recorded.Status != apitypes.StatusClientClosed {
+				t.Fatalf("%s whose client left is recorded with status %d; want %d", row.name, recorded.Status, apitypes.StatusClientClosed)
 			}
 			close(host.release)
 			answered(t, held, http.StatusOK, "that held the slot")

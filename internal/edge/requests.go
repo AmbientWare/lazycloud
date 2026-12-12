@@ -31,7 +31,6 @@ const (
 	pruneBudget         = time.Minute
 	finalFlush          = 5 * time.Second
 	maxPathLength       = 1024
-	statusClientClosed  = 499
 )
 
 type requestRecord struct {
@@ -83,7 +82,7 @@ func (e *Edge) serveRecorded(w *meteredWriter, r *http.Request, t target, serve 
 		rec.duration = time.Since(rec.started)
 		rec.status = w.status
 		if rec.status == 0 {
-			rec.status = statusClientClosed
+			rec.status = apitypes.StatusClientClosed
 		}
 		rec.responseBytes = w.flow.sent.Load()
 		if body != nil {
