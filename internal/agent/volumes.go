@@ -886,7 +886,7 @@ func (v *volumes) watch(ctx context.Context, m *mounter) {
 	output := v.a.containerOutput(ctx, m.name)
 	v.a.log.Error("volume mount exited; stopping its container", "mount", m.name, "container", m.container, "output", output)
 	if c := v.a.lookup(m.container); c != nil {
-		c.fail(ctx, "the volume mount "+m.name+" exited: "+output)
+		c.fail(ctx, "the machine stopped serving the container's volumes")
 	}
 }
 

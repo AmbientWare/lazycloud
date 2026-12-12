@@ -159,7 +159,7 @@ func TestAnExitReportsItsMostSpecificCause(t *testing.T) {
 			if row.causes.loadError != nil && exit.GetError() != row.causes.loadError {
 				t.Fatalf("the exit lost the load error: %v", exit)
 			}
-			if row.causes.lost != "" && exit.GetMessage() != row.causes.lost {
+			if row.causes.lost != "" && exit.GetMessage() != string(row.causes.lost) {
 				t.Fatalf("the exit does not say its volume was lost: %v", exit)
 			}
 		})

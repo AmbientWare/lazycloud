@@ -30,6 +30,9 @@ func (p diskPaths) qmpSocket() string { return filepath.Join(p.runDir(), "qmp.so
 func (p diskPaths) nbdSocket() string { return filepath.Join(p.runDir(), "nbd.sock") }
 func (p diskPaths) pidFile() string   { return filepath.Join(p.runDir(), "qsd.pid") }
 
+// silencedFile says why the disk's daemon was killed for answering nothing.
+func (p diskPaths) silencedFile() string { return filepath.Join(p.runDir(), "silenced") }
+
 func (p diskPaths) baseIndex() string    { return filepath.Join(p.dir(), "base.index") }
 func (p diskPaths) pendingIndex() string { return filepath.Join(p.dir(), "pending.index") }
 
@@ -117,8 +120,9 @@ type diskState struct {
 	Pending        *pendingPublish `json:"pending_publish,omitempty"`
 	Collect        *collection     `json:"collect,omitempty"`
 	Attachment     *attachment     `json:"attachment,omitempty"`
-	// Lost is why the disk's last attachment stopped working before it was
-	// released, which the disk's last writes may not have survived.
+	// Lost is what the disk's owner reads of why its last attachment stopped
+	// working before it was released, which the disk's last writes may not
+	// have survived.
 	Lost string `json:"lost,omitempty"`
 }
 

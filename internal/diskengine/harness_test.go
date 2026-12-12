@@ -188,7 +188,7 @@ func attachUnmounted(t *testing.T, h *host, store Store, req AttachRequest) (dis
 
 func sealUnmounted(t *testing.T, p diskPaths, state *diskState) bool {
 	t.Helper()
-	client, err := served{p, state.Attachment, silenceLimit}.dialMonitor(t.Context())
+	client, err := served{p: p, a: state.Attachment, silence: silenceLimit, log: slog.Default()}.dialMonitor(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -289,8 +289,14 @@ func (c *container) publishLoop(ctx context.Context) {
 
 // lostDisk tells the disk's owner that its attachment stopped working for
 // cause before the disk was released.
-func lostDisk(d *heldDisk, cause string) string {
-	return "disk " + d.Name + " stopped being served (" + cause + "); what reached it is saved"
+func lostDisk(d *heldDisk, cause reason) reason {
+	return "disk " + reason(d.Name) + " stopped being served: " + cause + "; what reached it is saved"
+}
+
+// diskLostOf is what the disk's owner reads of err, which says the disk's
+// attachment was lost.
+func diskLostOf(d *heldDisk, err error) reason {
+	return lostDisk(d, reasonOf(err, "the machine stopped serving it"))
 }
 
 func (c *container) tendDisk(ctx context.Context, d *heldDisk, now bool) bool {
@@ -298,7 +304,7 @@ func (c *container) tendDisk(ctx context.Context, d *heldDisk, now bool) bool {
 	lost := errors.Is(err, diskengine.ErrAttachmentLost)
 	switch {
 	case lost:
-		c.fail(ctx, lostDisk(d, err.Error()))
+		c.fail(ctx, diskLostOf(d, err))
 	case err != nil:
 		c.log.Warn("reading a disk's status failed", "disk", d.Name, "error", err)
 		return true
@@ -312,7 +318,7 @@ func (c *container) tendDisk(ctx context.Context, d *heldDisk, now bool) bool {
 			c.log.Warn("publishing disk failed; retrying next round", "disk", d.Name, "error", err)
 		}
 		if errors.Is(err, diskengine.ErrAttachmentLost) {
-			c.fail(ctx, lostDisk(d, err.Error()))
+			c.fail(ctx, diskLostOf(d, err))
 		}
 		c.a.reportDisk(ctx, c.id, d, hostproto.DiskOperation_DISK_OPERATION_PUBLISH, err)
 		if dirty, stalled, err = c.a.diskEngine.Status(ctx, d.ID); err != nil {
@@ -405,7 +411,7 @@ func (a *Agent) release(ctx context.Context, container string, d *heldDisk) erro
 	}
 	req := &hostproto.ReleaseDiskRequest{ContainerId: container, DiskId: d.ID, LeaseToken: d.Token}
 	if local != nil && local.Lost != "" {
-		req.Lost = lostDisk(d, local.Lost)
+		req.Lost = string(lostDisk(d, reason(local.Lost)))
 	}
 	_, err := a.payload.ReleaseDisk(ctx, req)
 	if err != nil && !fenced(err) {
@@ -425,7 +431,8 @@ func (a *Agent) reportDisk(ctx context.Context, container string, d *heldDisk, o
 	}
 	req := &hostproto.RecordDiskFailureRequest{ContainerId: container, DiskId: d.ID, LeaseToken: d.Token}
 	if failure != nil {
-		req.Failure = &hostproto.DiskFailure{Operation: operation, Message: failure.Error()}
+		why := reasonOf(failure, "the machine could not save the disk's latest writes and will try again")
+		req.Failure = &hostproto.DiskFailure{Operation: operation, Message: string(why)}
 	}
 	if _, err := a.payload.RecordDiskFailure(ctx, req); err != nil && !fenced(err) {
 		a.log.Warn("recording a disk failure failed", "disk_id", d.ID, "error", err)

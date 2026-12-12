@@ -37,36 +37,34 @@ func (e *Engine) Seal(ctx context.Context, diskID string) error {
 			if lost = attachmentLost(p, state); lost == nil {
 				return err
 			}
-			if errors.Is(err, errSilent) {
-				lost = fmt.Errorf("%w: %w", ErrAttachmentLost, err)
-			}
 		}
 		mountpoint := state.Attachment.Mountpoint
-		state.Lost = lost.Error()
 		if err := e.releaseAttachment(ctx, p, state); err != nil {
 			return fmt.Errorf("release disk %s, whose attachment was lost (%s): %w", p.id, lost.Error(), err)
 		}
-		e.log.WarnContext(ctx, "disk attachment lost; sealed what reached it", "disk_id", p.id, "cause", lost)
 		return fmt.Errorf("disk %s at %s: %w", p.id, mountpoint, lost)
 	})
 }
 
-func attachmentLost(p diskPaths, state *diskState) error {
+func attachmentLost(p diskPaths, state *diskState) *lostError {
 	a := state.Attachment
 	if err := baseLost(a); err != nil {
-		return fmt.Errorf("%w: %w", ErrAttachmentLost, err)
+		return &lostError{lostBase, err}
 	}
 	healthy, err := attachmentHealthy(p, state)
 	switch {
 	case err != nil:
-		return fmt.Errorf("%w: %w", ErrAttachmentLost, err)
+		return &lostError{lostChecked, err}
 	case healthy:
 		return nil
 	}
-	if !daemonAlive(p, a.DaemonPID) {
-		return fmt.Errorf("%w: qemu-storage-daemon %d stopped", ErrAttachmentLost, a.DaemonPID)
+	if daemonAlive(p, a.DaemonPID) {
+		return &lostError{lostDevice, fmt.Errorf("its NBD device %s or mount at %s went", a.Device, a.Mountpoint)}
 	}
-	return fmt.Errorf("%w: its NBD device %s or mount at %s went", ErrAttachmentLost, a.Device, a.Mountpoint)
+	if why, err := os.ReadFile(p.silencedFile()); err == nil {
+		return &lostError{lostSilent, errors.New(string(why))}
+	}
+	return &lostError{lostDaemon, fmt.Errorf("qemu-storage-daemon %d stopped", a.DaemonPID)}
 }
 
 // Status reports the bytes of the frames the disk's layers write that no

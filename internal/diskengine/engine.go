@@ -46,6 +46,29 @@ var (
 	ErrAttachmentLost = errors.New("disk attachment lost")
 )
 
+// What a disk's owner reads of a lost attachment.
+const (
+	lostBase    = "the machine's storage service restarted"
+	lostChecked = "the machine could not check the disk"
+	lostDevice  = "the disk's connection on the machine closed"
+	lostDaemon  = "the machine's disk service stopped"
+	lostSilent  = "the machine's disk service stopped responding"
+)
+
+// lostError is an attachment that stopped working: reason says what
+// happened to the disk in words for its owner, err how the host found it.
+type lostError struct {
+	reason string
+	err    error
+}
+
+func (e *lostError) Error() string        { return "disk attachment lost: " + e.err.Error() }
+func (e *lostError) Unwrap() error        { return e.err }
+func (e *lostError) Is(target error) bool { return target == ErrAttachmentLost }
+
+// Reason is what the disk's owner reads of the loss.
+func (e *lostError) Reason() string { return e.reason }
+
 // Generation is a published generation of a disk: its number and the sha256
 // of its stored index, which hostproto.DiskIndexKey names.
 type Generation struct {
@@ -77,9 +100,9 @@ type Published struct {
 type LocalDisk struct {
 	DiskID   string
 	Attached bool
-	// Lost is why the disk's last attachment stopped working before it was
-	// released, and empty when it was released whole or is still attached.
-	// The disk holds what had reached it.
+	// Lost is what the disk's owner reads of why its last attachment stopped
+	// working before it was released, and empty when it was released whole
+	// or is still attached. The disk holds what had reached it.
 	Lost string
 }
 

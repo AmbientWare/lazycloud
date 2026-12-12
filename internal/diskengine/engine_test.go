@@ -592,6 +592,19 @@ func TestDetachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItWaits(t *testin
 				if reload(t, d.p).Attachment == nil {
 					t.Fatal("the disk whose last writes could not reach it is no longer recorded attached")
 				}
+				// The next round's seal releases the lost attachment and
+				// records why it went.
+				ctx := context.WithoutCancel(t.Context())
+				if err := d.engine.Seal(ctx, d.req.DiskID); !errors.Is(err, ErrAttachmentLost) {
+					t.Fatalf("sealing the disk after its daemon was gone returned %v, want ErrAttachmentLost", err)
+				}
+				want := lostDaemon
+				if silence != silenceLimit {
+					want = lostSilent
+				}
+				if disks, err := d.engine.List(ctx); err != nil || len(disks) != 1 || disks[0].Lost != want {
+					t.Fatalf("the engine lists %+v, %v; want the disk's loss recorded as %q", disks, err, want)
+				}
 				d.attachesAgain(t)
 			})
 		})
@@ -745,7 +758,7 @@ func TestSealReleasesADiskWhoseDaemonAnswersItsMonitorNothing(t *testing.T) {
 			ctx := context.WithoutCancel(t.Context())
 			began := time.Now()
 			err := ends(t, "the seal", started(func() error { return d.engine.Seal(ctx, d.req.DiskID) }), began)
-			if !errors.Is(err, ErrAttachmentLost) || !errors.Is(err, errSilent) {
+			if !errors.Is(err, ErrAttachmentLost) {
 				t.Fatalf("sealing a disk whose daemon answered nothing returned %v, want ErrAttachmentLost for its silence", err)
 			}
 			if waited := time.Since(began); waited < testSilence {
@@ -758,7 +771,7 @@ func TestSealReleasesADiskWhoseDaemonAnswersItsMonitorNothing(t *testing.T) {
 				t.Fatal("the disk is still attached")
 			}
 			disks, err := d.engine.List(ctx)
-			if err != nil || len(disks) != 1 || !strings.Contains(disks[0].Lost, errSilent.Error()) {
+			if err != nil || len(disks) != 1 || disks[0].Lost != lostSilent {
 				t.Fatalf("the engine lists %+v, %v; want the disk with why its attachment was lost", disks, err)
 			}
 			// A release publishes what the seal kept and the disk's next
@@ -860,6 +873,7 @@ func readDirect(device string, offset int64) error {
 // daemon's nodes, which waits for the requests the daemon holds.
 type heldBase struct {
 	engine  *Engine
+	silence time.Duration
 	p       diskPaths
 	state   *diskState
 	device  string
@@ -872,7 +886,7 @@ type heldBase struct {
 
 const heldReads = 8
 
-func holdBase(t *testing.T) *heldBase {
+func holdBase(t *testing.T, silence time.Duration) *heldBase {
 	t.Helper()
 	requireTools(t, toolDaemon, toolImage, toolRunUnit, toolNBDClient, "qemu-io")
 	if err := Check(); err != nil {
@@ -895,8 +909,8 @@ func holdBase(t *testing.T) *heldBase {
 	b.pass = sync.OnceFunc(func() { close(b.fetches.pass) })
 	second := newHostFetching(t, 64*frame, &http.Client{Transport: b.fetches})
 	t.Cleanup(b.pass)
-	second.engine.silence = testSilence
-	b.engine = second.engine
+	second.engine.silence = silence
+	b.engine, b.silence = second.engine, silence
 	b.p, b.state = attachUnmounted(t, second, store, req)
 	if err := connectNBD(ctx, b.p, b.state.SizeBytes, func(device string) error {
 		b.state.Attachment.Device = device
@@ -928,36 +942,44 @@ func (b *heldBase) seal(t *testing.T) <-chan error {
 	return started(func() error { return b.engine.seal(ctx, b.p, b.state) })
 }
 
+// trickle lets one held read of the base through each half limit, once the
+// daemon has answered the one before, until what waits on the daemon ends,
+// and returns what it ended with.
+func (b *heldBase) trickle(t *testing.T, ended <-chan error) error {
+	t.Helper()
+	d := b.engine.served(b.p, b.state.Attachment)
+	limit := time.After(testkit.WaitLimit)
+	after := func(c <-chan time.Time, pass chan<- struct{}) (bool, error) {
+		select {
+		case err := <-ended:
+			return true, err
+		case <-limit:
+			t.Fatal("what waits on the daemon did not end")
+		case pass <- struct{}{}:
+		case <-c:
+		}
+		return false, nil
+	}
+	for {
+		answered, _ := d.progress()
+		if done, err := after(nil, b.fetches.pass); done {
+			return err
+		}
+		for now := answered; now == answered; now, _ = d.progress() {
+			if done, err := after(time.After(daemonWatch), nil); done {
+				return err
+			}
+		}
+		if done, err := after(time.After(b.silence/2), nil); done {
+			return err
+		}
+	}
+}
+
 func TestSealIsNotCutWhileSlowReadsOfTheDisksBaseKeepItsMonitorWaiting(t *testing.T) {
-	b := holdBase(t)
+	b := holdBase(t, testSilence)
 	layers := len(b.state.Layers)
-	began := time.Now()
-	sealed := b.seal(t)
-	// One read of the base is let through each half limit, for several limits.
-	slow := 3 * testSilence
-	early := func(err error) {
-		t.Helper()
-		t.Fatalf("the seal ended after %s while the daemon held reads of the base: %v", time.Since(began).Round(time.Millisecond), err)
-	}
-	for time.Since(began) < slow {
-		answered, _ := nbdRequests(b.device)
-		select {
-		case b.fetches.pass <- struct{}{}:
-		case err := <-sealed:
-			early(err)
-		}
-		testkit.Eventually(t, "the daemon answers the read let through", func() bool {
-			now, _ := nbdRequests(b.device)
-			return now != answered
-		})
-		select {
-		case err := <-sealed:
-			early(err)
-		case <-time.After(testSilence / 2):
-		}
-	}
-	b.pass()
-	if err := ends(t, "the seal", sealed, began); err != nil {
+	if err := b.trickle(t, b.seal(t)); err != nil {
 		t.Fatalf("a seal whose monitor waited on slow reads of the base: %v", err)
 	}
 	if !daemonAlive(b.p, b.state.Attachment.DaemonPID) || len(b.state.Layers) != layers+1 {
@@ -970,10 +992,51 @@ func TestSealIsNotCutWhileSlowReadsOfTheDisksBaseKeepItsMonitorWaiting(t *testin
 	}
 }
 
+func (b *heldBase) stop(t *testing.T) <-chan error {
+	ctx := context.WithoutCancel(t.Context())
+	return started(func() error { return b.engine.served(b.p, b.state.Attachment).stop(ctx) })
+}
+
+// A daemon told to quit, by its monitor or by a signal when its monitor
+// cannot be reached, first drains the reads of the base it holds. One that
+// drains them slowly is waited for as long as it makes progress, here over
+// half a minute, and one that makes none is killed.
+func TestStopWaitsForADaemonWhileItDrainsAndKillsItWhenItStopsAnswering(t *testing.T) {
+	for name, row := range map[string]struct{ drains, signalled bool }{
+		"draining slowly":                  {drains: true},
+		"draining slowly after a signal":   {drains: true, signalled: true},
+		"answering nothing after a signal": {signalled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			drains := row.drains
+			b := holdBase(t, 5*testSilence)
+			pid := b.state.Attachment.DaemonPID
+			if row.signalled {
+				if err := os.Remove(b.p.qmpSocket()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stopped := b.stop(t)
+			var err error
+			if drains {
+				err = b.trickle(t, stopped)
+			} else {
+				err = ends(t, "the stop", stopped, time.Now())
+			}
+			if err != nil || daemonAlive(b.p, pid) {
+				t.Fatalf("the stop returned %v with the daemon running %v", err, daemonAlive(b.p, pid))
+			}
+			if _, err := os.Stat(b.p.silencedFile()); (err == nil) == drains {
+				t.Fatalf("a daemon %s was killed for answering nothing: %v", name, err == nil)
+			}
+		})
+	}
+}
+
 // A killed daemon keeps its monitor's socket open while a thread of it waits
 // on a read of the base, so the seal cannot wait for the monitor to close.
 func TestSealEndsOnceItsSilentDaemonIsKilledThoughAReadOfTheBaseStillHoldsTheDaemonsThreads(t *testing.T) {
-	b := holdBase(t)
+	b := holdBase(t, testSilence)
 	began := time.Now()
 	err := ends(t, "the seal", b.seal(t), began)
 	if b.fetches.held.Load() == 0 {

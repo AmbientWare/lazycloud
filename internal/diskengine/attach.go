@@ -285,8 +285,9 @@ func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) er
 	}
 	d := e.served(p, a)
 	lost := attachmentLost(p, state)
-	if lost != nil && a.Mounted && state.Lost == "" {
-		state.Lost = lost.Error()
+	if lost != nil && a.Mounted {
+		state.Lost = lost.reason
+		e.log.WarnContext(ctx, "disk attachment lost", "disk_id", p.id, "cause", lost)
 	}
 	if a.Device != "" {
 		points, err := mountsOf(a.Device)
