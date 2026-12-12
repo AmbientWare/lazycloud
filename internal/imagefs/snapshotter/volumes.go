@@ -35,6 +35,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
+	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/limitio"
 )
 
@@ -441,7 +442,7 @@ func (v *volumes) listed(f forwarded, prefix string, body []byte, whole bool) {
 		b.listed[prefix] = f.sent
 	}
 	for p, sent := range b.listed {
-		if time.Since(sent) > fetchTimeout {
+		if time.Since(sent) > layersource.ReadLimit {
 			delete(b.listed, p)
 		}
 	}
@@ -467,7 +468,7 @@ func (v *volumes) forget(name, key string) string {
 	b.written[key] = now
 	delete(b.seen, key)
 	for k, at := range b.written {
-		if now.Sub(at) > fetchTimeout {
+		if now.Sub(at) > layersource.ReadLimit {
 			delete(b.written, k)
 		}
 	}
@@ -480,7 +481,7 @@ func (v *volumes) version(ctx context.Context, f forwarded) (observation, bool) 
 	}
 	_, err, _ := v.heads.Do(f.grant.name+"/"+f.key, func() (any, error) {
 		f.sent = time.Now()
-		ctx, cancel := context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), forwardedKey{}, f), fetchTimeout)
+		ctx, cancel := context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), forwardedKey{}, f), layersource.ReadLimit)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodHead, f.grant.url(f.path, "").String(), nil)
 		if err != nil {

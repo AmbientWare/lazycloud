@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/nftables"
@@ -121,30 +119,6 @@ func changeElements(t *testing.T, family nftables.TableFamily, tables []string, 
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func echoListener(t *testing.T, network, address string) (string, func() int32) {
-	t.Helper()
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), network, address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	var accepted atomic.Int32
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			accepted.Add(1)
-			go func() {
-				_, _ = io.Copy(conn, conn)
-				_ = conn.Close()
-			}()
-		}
-	}()
-	return listener.Addr().String(), accepted.Load
 }
 
 func said(t *testing.T, container, prefix string) string {

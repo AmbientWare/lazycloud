@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -30,33 +31,41 @@ type podHost struct {
 	workspace uuid.UUID
 }
 
-func newPodHost(t *testing.T) *podHost {
+func echoListener(t *testing.T, network, address string) (string, *atomic.Int32) {
 	t.Helper()
-	data, c := newForwardingAgent(t)
-	app, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), network, address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = app.Close() })
+	t.Cleanup(func() { _ = listener.Close() })
+	accepted := &atomic.Int32{}
 	go func() {
 		for {
-			conn, err := app.Accept()
+			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
+			accepted.Add(1)
 			go func() {
 				_, _ = io.Copy(conn, conn)
 				_ = conn.Close()
 			}()
 		}
 	}()
-	port := app.Addr().(*net.TCPAddr).AddrPort().Port()
-	serveControl(t, c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return listener.Addr().String(), accepted
+}
+
+func newPodHost(t *testing.T) *podHost {
+	t.Helper()
+	data, c := forwardingAgent(t, nil)
+	app, _ := echoListener(t, "tcp", "127.0.0.1:0")
+	port := netip.MustParseAddrPort(app).Port()
+	serveSocket(t, c, controlSocketName, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/ports/"+strconv.Itoa(int(port)) || r.Header.Get("Upgrade") != supervisor.TunnelProtocol {
 			http.Error(w, "connection refused", http.StatusBadGateway)
 			return
 		}
-		tunnelTo(t, w, r, app.Addr().String())
+		tunnelTo(t, w, r, app)
 	}))
 	listener, err := c.a.pods.listen(t.Context(), "127.0.0.1:0")
 	if err != nil {
