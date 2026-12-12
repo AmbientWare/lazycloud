@@ -206,7 +206,7 @@ func (c *Compute) settleSession(ctx context.Context, q *Queries, host uuid.UUID,
 	case boughtForReserve:
 		return movePhase(ctx, q, host, PhaseJoining, PhasePreparing)
 	default:
-		_, err := c.enterService(ctx, q, &host)
+		_, err := c.enterService(ctx, q, joiningHost(host))
 		return err
 	}
 	return nil
@@ -214,10 +214,27 @@ func (c *Compute) settleSession(ctx context.Context, q *Queries, host uuid.UUID,
 
 const updatingBeforeWork = "Updating its agent before it takes work"
 
-func (c *Compute) joinUpdateWindow() time.Duration { return c.fleet.BootTimeout / 5 }
+const (
+	joinUpdateWindowsPerBoot     = 5
+	joinUpdateWindowsBeforeServe = 2
+)
 
-func (c *Compute) enterService(ctx context.Context, q *Queries, host *uuid.UUID) ([]uuid.UUID, error) {
-	joining, err := q.HostsEnteringService(ctx, HostsEnteringServiceParams{ID: host, LimitSeconds: (2 * c.joinUpdateWindow()).Seconds()})
+func (c *Compute) joinUpdateWindow() time.Duration {
+	return c.fleet.BootTimeout / joinUpdateWindowsPerBoot
+}
+
+func (c *Compute) joinUpdateLimit() time.Duration {
+	return joinUpdateWindowsBeforeServe * c.joinUpdateWindow()
+}
+
+type joiningHosts struct{ only *uuid.UUID }
+
+func everyJoiningHost() joiningHosts { return joiningHosts{} }
+
+func joiningHost(id uuid.UUID) joiningHosts { return joiningHosts{only: &id} }
+
+func (c *Compute) enterService(ctx context.Context, q *Queries, hosts joiningHosts) ([]uuid.UUID, error) {
+	joining, err := q.HostsEnteringService(ctx, HostsEnteringServiceParams{ID: hosts.only, LimitSeconds: c.joinUpdateLimit().Seconds()})
 	if err != nil {
 		return nil, fmt.Errorf("read joining hosts: %w", err)
 	}
