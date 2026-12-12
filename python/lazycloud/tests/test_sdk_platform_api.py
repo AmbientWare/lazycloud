@@ -1088,6 +1088,17 @@ def test_an_interrupted_or_lost_call_cancels_every_task_it_started(
 
 
 def _me(*workspaces: str, owned: str = "") -> Reply:
+    listed: list[dict[str, object]] = [
+        {
+            "id": record_id(index),
+            "name": name,
+            "state": "active",
+            "role": "owner" if name == owned else "member",
+            "created_at": NOW,
+            "deletable": False,
+        }
+        for index, name in enumerate(workspaces)
+    ]
     return json_reply(
         {
             "user": {
@@ -1099,16 +1110,7 @@ def _me(*workspaces: str, owned: str = "") -> Reply:
                 "status": "active",
                 "created_at": NOW,
             },
-            "workspaces": [
-                {
-                    "id": record_id(index),
-                    "name": name,
-                    "state": "active",
-                    "role": "owner" if name == owned else "member",
-                    "created_at": NOW,
-                }
-                for index, name in enumerate(workspaces)
-            ],
+            "workspaces": listed,
         }
     )
 

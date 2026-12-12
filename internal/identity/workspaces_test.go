@@ -159,7 +159,7 @@ func TestAnAccountCreatesWorkspacesUpToItsPlan(t *testing.T) {
 	}
 }
 
-func TestOnlyItsOwnerOrAPlatformAdministratorDeletesAWorkspace(t *testing.T) {
+func TestOnlyItsOwnerOrAPlatformAdministratorDeletesAWorkspaceAndItShowsWhoMay(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
@@ -174,6 +174,28 @@ func TestOnlyItsOwnerOrAPlatformAdministratorDeletesAWorkspace(t *testing.T) {
 	}
 	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role)
 		select w.id, $1, 'administrator' from workspaces w where w.name = 'second'`, uuid.UUID(helper.User))
+	shows := func(who string, p Principal, name string, want bool) {
+		t.Helper()
+		ws, err := f.id.GetWorkspace(ctx, p, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed, err := f.id.Workspaces(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range listed {
+			if l.Name == name && l.Deletion != ws.Deletion {
+				t.Fatalf("%s is listed to %s as %+v but shown as %+v", name, who, l.Deletion, ws.Deletion)
+			}
+		}
+		if ws.Deletion.Allowed != want || (ws.Deletion.Refusal == "") != want {
+			t.Fatalf("%s is shown to %s as %+v; want deletable %t, with a refusal when not", name, who, ws.Deletion, want)
+		}
+	}
+	shows("its owner, who keeps another", owner, "second", true)
+	shows("a workspace administrator", helper, "second", false)
+	shows("the owner's workspace token", f.tokenPrincipal("owner@example.com", "second"), "second", false)
 
 	if _, err := f.id.DeleteWorkspace(ctx, outsider, "second"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("an outsider deletes: %v", err)
@@ -187,8 +209,10 @@ func TestOnlyItsOwnerOrAPlatformAdministratorDeletesAWorkspace(t *testing.T) {
 	if ws, err := f.id.DeleteWorkspace(ctx, owner, "second"); err != nil || ws.State != WorkspaceDeleting {
 		t.Fatalf("the owner deletes: %+v %v", ws, err)
 	}
+	shows("its owner, resuming", owner, "second", true)
 
 	for who, p := range map[string]Principal{"the owner": owner, "a platform administrator": platform} {
+		shows(who, p, "first", false)
 		if _, err := f.id.DeleteWorkspace(ctx, p, "first"); apitypes.CodeOf(err) != apitypes.Conflict {
 			t.Fatalf("%s deletes the owner's last workspace: %v", who, err)
 		}
@@ -198,6 +222,7 @@ func TestOnlyItsOwnerOrAPlatformAdministratorDeletesAWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	shows("a platform administrator", platform, "theirs", true)
 	if ws, err := f.id.DeleteWorkspace(ctx, platform, "theirs"); err != nil || ws.State != WorkspaceDeleting {
 		t.Fatalf("a platform administrator deletes another account's workspace: %+v %v", ws, err)
 	}

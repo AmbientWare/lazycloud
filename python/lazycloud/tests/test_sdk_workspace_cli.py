@@ -43,6 +43,7 @@ class _Workspaces:
             "state": "active",
             "role": "owner",
             "created_at": "2026-09-01T00:00:00Z",
+            "deletable": True,
         }
         self.items[name] = item
         return item

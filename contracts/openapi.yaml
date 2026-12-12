@@ -4701,7 +4701,7 @@ components:
 
     Workspace:
       type: object
-      required: [id, name, state, created_at]
+      required: [id, name, state, created_at, deletable]
       properties:
         id: { type: string, format: uuid }
         name: { $ref: "#/components/schemas/Name" }
@@ -4710,6 +4710,12 @@ components:
           description: The caller's role; absent for an administrator who is not a member.
           allOf: [{ $ref: "#/components/schemas/WorkspaceRole" }]
         created_at: { type: string, format: date-time }
+        deletable:
+          description: Whether the caller may delete the workspace, or resume its deletion.
+          type: boolean
+        undeletable_message:
+          description: Why the caller may not, in words, for people. Present when not deletable.
+          type: string
 
     WorkspaceState:
       type: string

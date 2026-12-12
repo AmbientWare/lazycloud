@@ -6807,13 +6807,19 @@ type WorkloadState string
 
 // Workspace defines model for Workspace.
 type Workspace struct {
-	CreatedAt time.Time          `json:"created_at"`
+	CreatedAt time.Time `json:"created_at"`
+
+	// Deletable Whether the caller may delete the workspace, or resume its deletion.
+	Deletable bool               `json:"deletable"`
 	Id        openapi_types.UUID `json:"id"`
 	Name      Name               `json:"name"`
 
 	// Role The caller's role; absent for an administrator who is not a member.
 	Role  *WorkspaceRole `json:"role,omitempty"`
 	State WorkspaceState `json:"state"`
+
+	// UndeletableMessage Why the caller may not, in words, for people. Present when not deletable.
+	UndeletableMessage *string `json:"undeletable_message,omitempty"`
 }
 
 // WorkspaceRequest defines model for WorkspaceRequest.

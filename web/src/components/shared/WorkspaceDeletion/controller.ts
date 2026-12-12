@@ -5,7 +5,6 @@ import type { Schemas } from "@/lib/api/client";
 import { currentSessionQueryOptions } from "@/lib/queries/auth";
 import { deleteWorkspace } from "@/lib/queries/workspace";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
-import { workspaceDeleteAvailability } from "@/lib/workspace-deletion";
 
 type Workspace = Schemas["Workspace"];
 
@@ -15,7 +14,6 @@ type WorkspaceDeletionTarget = {
 };
 
 type WorkspaceDeletionControllerOptions = {
-  canManage: boolean;
   lastWorkspaceName: string | null;
   rememberWorkspaceName: (workspaceName: string) => void;
   replacePath: (path: string) => void;
@@ -24,7 +22,6 @@ type WorkspaceDeletionControllerOptions = {
 };
 
 export function useWorkspaceDeletionController({
-  canManage,
   lastWorkspaceName,
   rememberWorkspaceName,
   replacePath,
@@ -74,24 +71,8 @@ export function useWorkspaceDeletionController({
     },
   });
 
-  const canDelete = (workspace: Workspace) => canManage || workspace.role === "owner";
-
-  const availability = (workspace: Workspace) => {
-    if (!canDelete(workspace)) {
-      return {
-        allowed: false as const,
-        reason: "Only its owner can delete a workspace",
-      };
-    }
-    if (workspace.state === "deleting") {
-      return { allowed: true as const };
-    }
-    const activeWorkspaceCount = workspaces.filter((item) => item.state === "active").length;
-    return workspaceDeleteAvailability(workspace, activeWorkspaceCount);
-  };
-
   const begin = (workspace: Workspace, selected: boolean) => {
-    if (!availability(workspace).allowed) return;
+    if (!workspace.deletable) return;
     remove.reset();
     setConfirmation("");
     setTarget({ workspace, selected });
@@ -118,9 +99,7 @@ export function useWorkspaceDeletionController({
   };
 
   return {
-    availability,
     begin,
-    canDelete,
     close,
     confirmation,
     error: remove.error,

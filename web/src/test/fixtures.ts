@@ -24,6 +24,7 @@ export function workspace(
     state: "active",
     role: "owner",
     created_at: "2026-07-21T10:00:00Z",
+    deletable: true,
     ...overrides,
   };
 }
