@@ -3311,6 +3311,16 @@ class Workspace(APIModel):
         Field(description="The caller's role; absent for an administrator who is not a member."),
     ] = None
     created_at: AwareDatetime
+    deletable: Annotated[
+        bool,
+        Field(description="Whether the caller may delete the workspace, or resume its deletion."),
+    ]
+    undeletable_message: Annotated[
+        str | None,
+        Field(
+            description="Why the caller may not, in words, for people. Present when not deletable."
+        ),
+    ] = None
 
 
 class MemberRoleRequest(APIModel):

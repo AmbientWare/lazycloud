@@ -25,7 +25,6 @@ describe("workspace deletion controller", () => {
     queryClient.setQueryData(workspaceQueryKeys.apps.root(sibling.name), ["sibling"]);
     queryClient.setQueryData(["global", "health"], "healthy");
     const { result } = renderController({
-      canManage: true,
       deleteCommand,
       lastWorkspaceName: target.name,
       queryClient,
@@ -53,20 +52,24 @@ describe("workspace deletion controller", () => {
     expect(replacePath).toHaveBeenCalledWith("/w/default/map");
   });
 
-  it("lets an account that is not a platform administrator delete only a workspace it owns", () => {
-    const owned = workspace("workspace-1", "mine");
-    const joined = workspace("workspace-2", "shared", { role: "administrator" });
+  it("asks to confirm deleting only a workspace the server says the caller may delete", () => {
+    const kept = workspace("workspace-1", "kept", {
+      deletable: false,
+      undeletable_message: "its owner's last workspace cannot be deleted",
+    });
+    const spare = workspace("workspace-2", "spare");
     const { result } = renderController({
-      canManage: false,
       lastWorkspaceName: null,
       queryClient: testQueryClient(),
       rememberWorkspaceName: vi.fn(),
       replacePath: vi.fn(),
-      workspaces: [owned, joined],
+      workspaces: [kept, spare],
     });
 
-    expect(result.current.availability(owned).allowed).toBe(true);
-    expect(result.current.availability(joined).allowed).toBe(false);
+    act(() => result.current.begin(kept, false));
+    expect(result.current.target).toBeNull();
+    act(() => result.current.begin(spare, false));
+    expect(result.current.target?.workspace).toBe(spare);
   });
 });
 

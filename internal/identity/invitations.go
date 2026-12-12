@@ -331,7 +331,7 @@ func (i *Identity) AcceptInvitation(ctx context.Context, p Principal, token stri
 		}
 		ws = Workspace{ID: WorkspaceID(active.ID), Name: active.Name, State: WorkspaceActive, Role: role, CreatedAt: active.CreatedAt}
 		member = Member{User: p.User, DisplayName: profile.DisplayName, Email: pick.Value(profile.Email), Role: role, Apps: apps, CreatedAt: since}
-		return nil
+		return decideDeletion(ctx, q, p, &ws)
 	})
 	if err != nil {
 		return Workspace{}, Member{}, fmt.Errorf("accept invitation: %w", err)

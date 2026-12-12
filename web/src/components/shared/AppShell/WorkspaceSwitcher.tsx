@@ -78,57 +78,52 @@ export function WorkspaceSwitcher({
           <div className="px-2 pb-1.5 pt-1 text-2xs font-medium text-muted-foreground">
             Workspaces
           </div>
-          {workspaces.map((item) => {
-            const availability = deletion.availability(item);
-            return (
-              <div key={item.id} className="flex items-center gap-0.5">
-                <DropdownMenuItem
-                  className="min-h-10 min-w-0 flex-1"
-                  onSelect={() => switchWorkspace(item.name)}
+          {workspaces.map((item) => (
+            <div key={item.id} className="flex items-center gap-0.5">
+              <DropdownMenuItem
+                className="min-h-10 min-w-0 flex-1"
+                onSelect={() => switchWorkspace(item.name)}
+              >
+                <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                {item.state === "active" ? null : (
+                  <span className="shrink-0 text-2xs text-muted-foreground">{item.state}</span>
+                )}
+                {item.id === workspace.id ? (
+                  <Check className="text-brand" aria-label="Selected" />
+                ) : null}
+              </DropdownMenuItem>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger
+                  aria-label={`Manage ${item.name} workspace`}
+                  className="size-10 justify-center p-0"
+                  title={`Manage ${item.name}`}
                 >
-                  <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                  {item.state === "active" ? null : (
-                    <span className="shrink-0 text-2xs text-muted-foreground">{item.state}</span>
-                  )}
-                  {item.id === workspace.id ? (
-                    <Check className="text-brand" aria-label="Selected" />
-                  ) : null}
-                </DropdownMenuItem>
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger
-                    aria-label={`Manage ${item.name} workspace`}
-                    className="size-10 justify-center p-0"
-                    title={`Manage ${item.name}`}
-                  >
-                    <MoreHorizontal />
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent>
-                    <DropdownMenuItem onSelect={() => setViewingMembers(item)}>
-                      <Users />
-                      Members
+                  <MoreHorizontal />
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  <DropdownMenuItem onSelect={() => setViewingMembers(item)}>
+                    <Users />
+                    Members
+                  </DropdownMenuItem>
+                  {item.role === "viewer" ? null : (
+                    <DropdownMenuItem onSelect={() => setRenaming(item)}>
+                      <Pencil />
+                      Rename
                     </DropdownMenuItem>
-                    {item.role === "viewer" ? null : (
-                      <DropdownMenuItem onSelect={() => setRenaming(item)}>
-                        <Pencil />
-                        Rename
-                      </DropdownMenuItem>
-                    )}
-                    {deletion.canDelete(item) ? (
-                      <DropdownMenuItem
-                        variant="destructive"
-                        disabled={!availability.allowed}
-                        title={availability.allowed ? undefined : availability.reason}
-                        onSelect={() => deletion.begin(item, item.id === workspace.id)}
-                      >
-                        <Trash2 />
-                        {item.state === "deleting" ? "Resume deleting" : "Delete"}
-                      </DropdownMenuItem>
-                    ) : null}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              </div>
-            );
-          })}
+                  )}
+                  <DropdownMenuItem
+                    variant="destructive"
+                    disabled={!item.deletable}
+                    title={item.undeletable_message}
+                    onSelect={() => deletion.begin(item, item.id === workspace.id)}
+                  >
+                    <Trash2 />
+                    {item.state === "deleting" ? "Resume deleting" : "Delete"}
+                  </DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            </div>
+          ))}
         </DropdownMenuContent>
       </DropdownMenu>
       {renaming ? (

@@ -208,21 +208,40 @@ func (q *Queries) MemberWorkspaces(ctx context.Context, arg MemberWorkspacesPara
 	return items, nil
 }
 
-const ownerKeepsAnotherWorkspace = `-- name: OwnerKeepsAnotherWorkspace :one
-select not exists (
+const ownersKeepOtherWorkspaces = `-- name: OwnersKeepOtherWorkspaces :many
+select t.id::uuid as id, not exists (
     select 1 from workspace_members o
-    where o.workspace_id = $1 and o.role = 'owner'
+    where o.workspace_id = t.id and o.role = 'owner'
       and not exists (
           select 1 from workspace_members m
           join workspaces w on w.id = m.workspace_id
-          where m.user_id = o.user_id and m.role = 'owner' and w.state = 'active' and w.id <> $1))
+          where m.user_id = o.user_id and m.role = 'owner' and w.state = 'active' and w.id <> t.id)) as kept
+from unnest($1::uuid[]) as t(id)
 `
 
-func (q *Queries) OwnerKeepsAnotherWorkspace(ctx context.Context, id uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, ownerKeepsAnotherWorkspace, id)
-	var not_exists bool
-	err := row.Scan(&not_exists)
-	return not_exists, err
+type OwnersKeepOtherWorkspacesRow struct {
+	ID   uuid.UUID
+	Kept bool
+}
+
+func (q *Queries) OwnersKeepOtherWorkspaces(ctx context.Context, ids []uuid.UUID) ([]OwnersKeepOtherWorkspacesRow, error) {
+	rows, err := q.db.Query(ctx, ownersKeepOtherWorkspaces, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OwnersKeepOtherWorkspacesRow
+	for rows.Next() {
+		var i OwnersKeepOtherWorkspacesRow
+		if err := rows.Scan(&i.ID, &i.Kept); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const renameWorkspace = `-- name: RenameWorkspace :one

@@ -3876,6 +3876,10 @@ export interface components {
             role?: components["schemas"]["WorkspaceRole"];
             /** Format: date-time */
             created_at: string;
+            /** @description Whether the caller may delete the workspace, or resume its deletion. */
+            deletable: boolean;
+            /** @description Why the caller may not, in words, for people. Present when not deletable. */
+            undeletable_message?: string;
         };
         /** @enum {string} */
         WorkspaceState: "active" | "deleting";

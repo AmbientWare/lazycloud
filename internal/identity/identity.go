@@ -135,6 +135,16 @@ type Workspace struct {
 	Role      Role
 	CreatedAt time.Time
 	Apps      AppScope
+	// Deletion is set on the workspaces identity returns to show.
+	Deletion Deletion
+}
+
+// Deletion is whether a caller may delete a workspace or resume its
+// deletion. The zero value refuses.
+type Deletion struct {
+	Allowed bool
+	// Refusal is why not, for people.
+	Refusal string
 }
 
 // AppScope is the apps a caller reaches in a workspace: every app, or for a
@@ -342,8 +352,13 @@ func (i *Identity) Workspaces(ctx context.Context, p Principal) ([]Workspace, er
 		return nil, fmt.Errorf("list workspaces: %w", err)
 	}
 	out := make([]Workspace, len(rows))
+	shown := make([]*Workspace, len(rows))
 	for n, row := range rows {
 		out[n] = Workspace{ID: WorkspaceID(row.ID), Name: row.Name, State: WorkspaceState(row.State), Role: Role(row.Role), CreatedAt: row.CreatedAt}
+		shown[n] = &out[n]
+	}
+	if err := decideDeletion(ctx, i.queries, p, shown...); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -12,12 +12,10 @@ import { WorkspaceDeletionContext } from "./context";
 
 export function WorkspaceDeletionProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const { user, workspaces } = useSession();
+  const { workspaces } = useSession();
   const lastWorkspaceName = useWorkspaceSelection((state) => state.lastWorkspaceName);
   const rememberWorkspaceName = useWorkspaceSelection((state) => state.rememberWorkspaceName);
-  const canManage = user.is_admin;
   const controller = useWorkspaceDeletionController({
-    canManage,
     lastWorkspaceName,
     rememberWorkspaceName,
     replacePath: (path) => router.history.replace(path),

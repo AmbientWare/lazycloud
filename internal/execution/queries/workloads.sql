@@ -37,9 +37,22 @@ insert into container_leases (container_id, holder_id, expires_at)
 select unnest(@container_ids::uuid[]), @holder_id, now() + make_interval(secs => @ttl_seconds::float8)
 on conflict (container_id, holder_id) do update set expires_at = excluded.expires_at;
 
+-- name: LockShellContainers :exec
+select id from containers
+where id = any(@container_ids::uuid[]) and purpose = 'shell'
+order by id
+for update;
+
 -- name: EndContainerLeases :exec
 update container_leases set expires_at = least(expires_at, now())
 where holder_id = @holder_id and container_id = any(@container_ids::uuid[]);
+
+-- name: DrainClosedShells :many
+update containers c
+set state = 'draining', drain_started_at = now(), exit_message = 'its last shell closed'
+where c.id = any(@container_ids::uuid[]) and c.purpose = 'shell' and c.state = 'ready'
+  and not exists (select 1 from container_leases l where l.container_id = c.id and l.expires_at > now())
+returning c.id, c.host_id;
 
 -- name: DeleteOldContainerLeases :exec
 delete from container_leases l

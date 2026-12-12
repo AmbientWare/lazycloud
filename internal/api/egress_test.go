@@ -40,6 +40,10 @@ type containerStream struct {
 func (s *containerStream) Context() context.Context { return s.ctx }
 
 func (s *containerStream) Send(down *hostproto.ForwardDown) error {
+	if data := down.GetData(); len(data) > 0 && data[0]&0x0f == 0x8 {
+		s.up <- &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: []byte{0x88, 0}}}
+		return nil
+	}
 	request := down.GetHead().GetControl()
 	if request == nil {
 		return nil

@@ -402,6 +402,10 @@ func userOut(u identity.User) apitypes.User {
 func workspaceOut(ws identity.Workspace) apitypes.Workspace {
 	out := apitypes.Workspace{
 		Id: uuid.UUID(ws.ID), Name: ws.Name, State: apitypes.WorkspaceState(ws.State), CreatedAt: ws.CreatedAt,
+		Deletable: ws.Deletion.Allowed,
+	}
+	if !ws.Deletion.Allowed {
+		out.UndeletableMessage = &ws.Deletion.Refusal
 	}
 	if ws.Role != "" {
 		role := apitypes.WorkspaceRole(ws.Role)

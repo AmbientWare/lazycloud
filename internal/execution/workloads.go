@@ -31,8 +31,8 @@ const (
 	// PurposeInstance containers were started on request (Pod.create,
 	// Sandbox.create) and stop once idle.
 	PurposeInstance ContainerPurpose = "instance"
-	// PurposeShell containers idle for shells and stop shortly after the
-	// last one closes.
+	// PurposeShell containers idle for shells and stop when the last one
+	// closes.
 	PurposeShell ContainerPurpose = "shell"
 )
 
@@ -288,15 +288,33 @@ func (e *Execution) HoldContainers(ctx context.Context, holder uuid.UUID, contai
 	return nil
 }
 
-// ReleaseContainers ends holder's connections to containers. Each stays
-// active for its keep-warm window from now.
+// ReleaseContainers ends holder's connections to containers. A shell
+// container drains once its last connection ends; any other stays active
+// for its keep-warm window from now.
 func (e *Execution) ReleaseContainers(ctx context.Context, holder uuid.UUID, containers []ContainerID) error {
 	if len(containers) == 0 {
 		return nil
 	}
-	if err := e.queries.EndContainerLeases(ctx, EndContainerLeasesParams{
-		HolderID: holder, ContainerIds: database.IDs[uuid.UUID](containers),
-	}); err != nil {
+	ids := database.IDs[uuid.UUID](containers)
+	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		q := e.queries.WithTx(tx)
+		if err := q.LockShellContainers(ctx, ids); err != nil {
+			return fmt.Errorf("lock shell containers: %w", err)
+		}
+		if err := q.EndContainerLeases(ctx, EndContainerLeasesParams{HolderID: holder, ContainerIds: ids}); err != nil {
+			return fmt.Errorf("end leases: %w", err)
+		}
+		rows, err := q.DrainClosedShells(ctx, ids)
+		if err != nil {
+			return fmt.Errorf("drain closed shells: %w", err)
+		}
+		drained := make([]drainedContainer, 0, len(rows))
+		for _, row := range rows {
+			drained = append(drained, drainedContainer{id: row.ID, host: row.HostID})
+		}
+		return notifyHosts(ctx, tx, drained)
+	})
+	if err != nil {
 		return fmt.Errorf("release containers: %w", err)
 	}
 	return nil
