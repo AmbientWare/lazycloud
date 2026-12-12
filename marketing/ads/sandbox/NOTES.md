@@ -2,7 +2,7 @@
 Opening: an agent's `rm -rf ~/projects` stopped in a laptop terminal. Device: a glass box in 3D that closes around a
 terminal. Payoff: `8 passed in 0.12s` inside the sealed box. Way out: the idle box shrinks away and an outline square lands as
 the mark. Sound moment: the box sealing as a heavy door closing and locking.
-`out.mp4`: 15.13 s picture, 1920x1080, 30 fps, H.264 + AAC 48k. Remotion (video-shotcraft), source in this folder. Render: `.agents/skills/video-ads/scripts/render.sh marketing/ads/sandbox`.
+`out.mp4`: 15.13 s picture, 1920x1080, 30 fps, H.264 + AAC 48k. Remotion (video-shotcraft), source in this folder. Render: `marketing/scripts/render.sh marketing/ads/sandbox`.
 Picture: camera grammar of shot cards `terminal-3d` and `basic-3d-scene`; real 4x capture of
 `docs.lazycloud.dev/concepts/sandboxes`; grain and vignette behind all text; every label the viewer reads is 40 px or more. Facts: `docs/concepts/sandboxes.mdx`, `docs/index.mdx`.
 ## Beats (seconds)

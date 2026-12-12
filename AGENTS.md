@@ -181,9 +181,10 @@ came with.
 - `simple` for every chat reply.
 - `web-design` before building, restyling or reviewing anything a person sees
   in the dashboard or website.
-- `video-ads` when asked for an ad, a spot, a bumper or a new cut of one.
-- `ad-sound` before placing, changing or reviewing any sound in an ad.
-- `ad-judge` to judge an ad before the owner sees it.
+- [`lazycloud-video`](.agents/skills/lazycloud-video/SKILL.md) for creating,
+  recutting, scoring or reviewing LazyCloud video ads and bumpers. Use the
+  [video playbook](marketing/PLAYBOOK.md) for the visual style and a fresh,
+  understated soundtrack for each story.
 - `caucus` when asked for a panel of reviewers on code, a design, a document
   or marketing content.
 

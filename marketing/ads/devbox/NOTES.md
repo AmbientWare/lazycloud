@@ -3,7 +3,7 @@ Opening: the question on paper, four agent chips under it. Device: three pain ca
 on a dark 3D stage. Payoff: `lazycloud devbox box ssh` landing in `root@box:~#`, up behind both captions. Way out: the
 terminal settles under the end card. Sound moment: the music, a murmur since the first pain card, opening as the shell lands.
 `out.mp4`: 17.8 s (owner's choice to run slow), 1920x1080, 30fps, H.264 + AAC, -15.3 LUFS, -1.7 dBTP.
-Render: `.agents/skills/video-ads/scripts/render.sh marketing/ads/devbox`.
+Render: `marketing/scripts/render.sh marketing/ads/devbox`.
 Shot cards: `title-demote-to-label`, `marker-underline-title`, `card-stack`, `terminal-3d`. Grain and vignette sit in the background layer, below all text.
 ## Beats
 | Beat | Start | End | Sec | Words on screen |

@@ -14,7 +14,7 @@ The owner preferred the first cut's sound and pacing to the second's, so cut 3 i
 | End card (settled 4.80, held 1.20) | 4.50 | 6.00 | 1.50 | LazyCloud / lazycloud.dev |
 
 Hook, typing and `✓ live` are at the first cut's times. The holds are under the skill's Pace rules, as a 6 s bumper has to be.
-Render: `.agents/skills/video-ads/scripts/render.sh marketing/ads/bumper`. Source: `index.html`, one timeline.
+Render: `marketing/scripts/render.sh marketing/ads/bumper`. Source: `index.html`, one timeline.
 ## Features used
 - From `ads/agent-hyperframes`: fonts, logo, typing technique, block-to-world and pill-to-world transitions.
 - Registry: `fractal-noise` shader (the grain overlay was removed at the owner's request). `data-motion-blur="on"` blurs only the two zoom-throughs.
@@ -33,7 +33,7 @@ All from HyperFrames' bundled set, Pixabay Content License per its `CREDITS.md` 
 Four events besides typing. Mix measured, not heard: -14.1 LUFS integrated, -1.6 dBTP.
 `ears.sh` segments: 0–2 s -30.0 dB (Crackle); 2–4 s -12.3 dB (Music 0.10, Sound effect); 4–6 s -16.7 dB (Whoosh 0.23, Music 0.12). The loudest segment holds the hit, 17.7 dB over the typing segment; no Speech; the weak `Music` tag is the tonal hit, there is no music.
 ## Weak
-- Nobody has listened to it. Both hits are mostly sub-bass and may vanish on phone speakers; the first 0.7 s is silent, against ad-sound's half-second rule, as in the approved cut.
+- Nobody has listened to it. Both hits are mostly sub-bass and may vanish on phone speakers; the first 0.7 s is silent, as in the approved cut.
 - "Now it can deploy it." holds 0.89 s settled, the end card 1.2 s.
 - The logo mark is the 128 px PNG, small beside the wordmark; the end card has no line.
 - The name is off screen for about 0.3 s during the flood.

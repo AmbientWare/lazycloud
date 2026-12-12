@@ -1,6 +1,6 @@
 # HyperFrames trial notes
 Result: `out.mp4`, 14.0 s, 1920x1080, 30 fps, H.264 yuv420p + AAC. Source: `index.html`.
-Render: `.agents/skills/video-ads/scripts/render.sh marketing/ads/agent-hyperframes`. JetBrains Mono is bundled.
+Render: `marketing/scripts/render.sh marketing/ads/agent-hyperframes`. JetBrains Mono is bundled.
 ## Skill features actually used
 - Render contract, `check`, `snapshot`, `render`, `audio` (measuring where each sound peaks), `catalog`/`add`, `media-use resolve`.
 - Registry: the `fractal-noise` WebGPU shader (dark cloud deck behind the terminal, pale one on the end card), `grain-overlay` (made finite) and the typing technique from `code-terminal-run` (rewritten for three commands in one window), both inlined in `index.html`.

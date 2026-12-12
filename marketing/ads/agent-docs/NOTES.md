@@ -1,6 +1,6 @@
 # agent-docs: "A cloud your agent already knows how to use"
 
-`out.mp4`: 14.0 s, 1920x1080, 30 fps, H.264 yuv420p + AAC. Toolchain: HyperFrames. Source: `index.html`. Render: `.agents/skills/video-ads/scripts/render.sh marketing/ads/agent-docs`. Idea: an agent guesses flags on some other cloud and fails; LazyCloud lists every docs page in one file and its CLI needs no browser or prompt, so the agent deploys first time. Facts: `docs/getting-started/agents.mdx`, `quickstart.mdx`, `cli/overview.mdx`, the published llms.txt.
+`out.mp4`: 14.0 s, 1920x1080, 30 fps, H.264 yuv420p + AAC. Toolchain: HyperFrames. Source: `index.html`. Render: `marketing/scripts/render.sh marketing/ads/agent-docs`. Idea: an agent guesses flags on some other cloud and fails; LazyCloud lists every docs page in one file and its CLI needs no browser or prompt, so the agent deploys first time. Facts: `docs/getting-started/agents.mdx`, `quickstart.mdx`, `cli/overview.mdx`, the published llms.txt.
 ## Beats
 | Beat | Start | End | Seconds | On screen |
 |---|---|---|---|---|
@@ -11,7 +11,7 @@
 | 3. Hero, after a 0.4 s camera drop, no cut | 7.5 | 11.0 | 3.5 | `quickstart.py`: decorator, `def hello`, `return` typed 8.0 to 8.85; `lazycloud deploy quickstart` 9.1 to 9.6; `✓ live` 10.0, held 1.0 |
 | End card out of the pill | 11.0 | 14.0 | 3.0 | LazyCloud, "Built for agents to use.", `lazycloud.dev`; landed 11.95, held 2.05 |
 Features: FractalNoise shader behind the content (registry); no grain layer over the frame, caret-as-curtain, whip, camera drop, pill-as-iris flood; motion blur on the moves only.
-## Sound plan (ad-sound recipe: designed base, no real-world sounds, one continuous music stretch; 7 events besides typing)
+## Sound plan (designed base, no real-world sounds, one continuous music stretch; 7 events besides typing)
 | Time | On screen | Layer | Sound, source | Level vs big moment |
 |---|---|---|---|---|
 | 0.45, 1.2, 1.9 | each failed flag | designed | `error` blip at 1.0, 0.88, 0.78 speed (HyperFrames bundled) | about -10 dB |

@@ -1,8 +1,8 @@
-# cron: "It's 3am. Your job ran." (fourth cut, ad-sound recipe)
+# cron: "It's 3am. Your job ran." (fourth cut)
 
 `out.mp4`: 14.0s (420 frames), 1920x1080, 30fps, H.264 yuv420p bt709 + AAC 48k stereo, -15.5 LUFS, -1.3 dBTP. Toolchain: video-shotcraft (Remotion), source in this folder.
 Idea: a bedside clock in a dark room turns to 03:00; one line of cron is typed into a decorator; on a rail of nightly runs one attempt fails and the task retries on its own; "Crons in one line of Python."
-Render: `.agents/skills/video-ads/scripts/render.sh marketing/ads/cron`.
+Render: `marketing/scripts/render.sh marketing/ads/cron`.
 ## Beats
 | Beat | Start | End | Seconds | Words on screen |
 |---|---|---|---|---|
