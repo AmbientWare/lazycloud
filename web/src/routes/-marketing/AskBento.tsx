@@ -206,10 +206,10 @@ export function AskBento() {
         <SectionHeading
           title={
             <>
-              Everyone <em>is a builder.</em>
+              What will your <em>team build?</em>
             </>
           }
-          body="If your agent can build it, LazyCloud can run it."
+          body="Each example includes the source code and the commands to run it."
         />
         <BentoGrid>
           {(tick) => (
@@ -217,7 +217,7 @@ export function AskBento() {
               <BentoCell
                 size="large"
                 title="Internal tools"
-                body="Approvals, request queues and admin panels, built by the people who use them."
+                body="Review purchase requests in a web app and post each decision to Slack."
                 example={{ app: "purchase-approvals", workload: "Web app" }}
               >
                 <ToolVisual tick={tick} />
@@ -225,7 +225,7 @@ export function AskBento() {
               <BentoCell
                 size="large"
                 title="Live dashboards"
-                body="Sales, pipeline and inventory figures that update on their own."
+                body="Compare weekly revenue with fresh data from Stripe every 15 minutes."
                 example={{ app: "revenue-dashboard", workload: "Web app" }}
               >
                 <DashboardVisual />
@@ -233,23 +233,23 @@ export function AskBento() {
               <BentoCell
                 size="small"
                 title="Scheduled reports"
-                body="Summaries, reminders and syncs that run on a schedule."
+                body="Query Postgres every Monday and send a sales report by email and Slack."
                 example={{ app: "weekly-reports", workload: "Schedule" }}
               >
                 <ScheduleVisual tick={tick} />
               </BentoCell>
               <BentoCell
                 size="small"
-                title="Data scrape"
-                body="Invoices, contracts and tickets turned into rows you can use."
+                title="Document processing"
+                body="Extract invoice totals from PDFs, flag errors, and export a CSV."
                 example={{ app: "invoice-reader", workload: "API" }}
               >
                 <DocumentVisual tick={tick} />
               </BentoCell>
               <BentoCell
                 size="small"
-                title="Pipelines and model training"
-                body="Nightly data jobs and GPU runs for the technical team."
+                title="GPU training"
+                body="Fine-tune a model with LoRA and compare it with the base model."
                 example={{ app: "lora-fine-tune", workload: "GPU job" }}
               >
                 <TrainingVisual />

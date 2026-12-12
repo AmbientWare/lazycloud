@@ -1,62 +1,30 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EXAMPLES_URL } from "@/lib/env";
+import { CloudMascot, FireworksOverlay } from "./CloudMascot";
 import { GetStartedButton, MarketingHero } from "./MarketingPrimitives";
 import "./cloudHero.css";
 
 export function CloudHero() {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
   const fireworks = useRef<HTMLCanvasElement>(null);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    const target = canvas.current;
-    const frame = stage.current;
-    const sparks = fireworks.current;
-    if (!target || !frame || !sparks) return;
-    let disposed = false;
-    let instance: { dispose: () => void } | undefined;
-    void import("./cloudMascotScene")
-      .then(({ createCloudMascotScene }) => {
-        if (disposed) return;
-        instance = createCloudMascotScene(target, frame, sparks);
-      })
-      .catch((cause: unknown) => {
-        console.error("Hero animation could not load", cause);
-        if (!disposed) setError(true);
-      });
-    return () => {
-      disposed = true;
-      instance?.dispose();
-    };
-  }, []);
 
   return (
-    <MarketingHero
-      className="cloud-hero"
-      overlay={
-        <canvas
-          ref={fireworks}
-          className="pointer-events-none absolute inset-0 z-3 h-full w-full"
-          data-marketing-overlay=""
-          aria-hidden="true"
-        />
-      }
-    >
+    <MarketingHero className="cloud-hero" overlay={<FireworksOverlay canvas={fireworks} />}>
       <div>
-        <h1 className="text-display">
+        <h1 className="text-display max-[340px]:text-title">
           Infrastructure
           <br />
-          <em>
-            for agentic
+          for{" "}
+          <span className="text-brand">
+            agentic
             <br />
             development.
-          </em>
+          </span>
         </h1>
-        <p className="mt-6 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-8 sm:text-lg">
-          Building with agents is fast. Deploying with LazyCloud is too.
+        <p className="mt-6 max-w-lg text-base leading-relaxed text-pretty text-muted-foreground sm:text-lg">
+          Define APIs, scheduled jobs, and GPU workloads in Python. Test locally, then deploy the
+          same code from your terminal, CI, or coding agent.
         </p>
         <div className="cloud-actions">
           <GetStartedButton />
@@ -67,18 +35,7 @@ export function CloudHero() {
           </Button>
         </div>
       </div>
-      <div ref={stage} className="cloud-stage">
-        <canvas
-          ref={canvas}
-          role="img"
-          aria-label="A blue ASCII cloud friend. It looks around, follows your cursor, and laughs at fireworks when you tap or click the hero background."
-        />
-        {error && (
-          <p className="cloud-error" role="status">
-            The cloud could not load. Please reload the page.
-          </p>
-        )}
-      </div>
+      <CloudMascot fireworks={fireworks} className="cloud-stage" />
     </MarketingHero>
   );
 }

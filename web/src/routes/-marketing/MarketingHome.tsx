@@ -88,10 +88,10 @@ export function MarketingHome() {
         <FinalCta
           title={
             <>
-              Build it with your agent. <em>Ship it today.</em>
+              Deploy your first <em>Python app.</em>
             </>
           }
-          body="Sign in, install the CLI and tell your agent what you want online."
+          body="Start with the quickstart project or deploy an existing app with the CLI."
         />
       </main>
     </MarketingLayout>

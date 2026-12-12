@@ -6,10 +6,20 @@ import { REDUCED_MOTION_QUERY } from "@/hooks/use-media-query";
 import { watchOnScreen } from "@/lib/on-screen";
 
 const IDLE_AFTER = 2500;
-const WAVE_FIRST = 2.5;
-const WAVE_EVERY = 18;
 const WAVE_FOR = 1.5;
 const WAVE_EASE = 0.16;
+
+type Gesture = "wave" | "wink" | "hop" | "fireworks";
+
+function shuffledGestures() {
+  const gestures: Gesture[] = ["wave", "wink", "hop", "fireworks"];
+  for (let i = gestures.length - 1; i > 0; i--) {
+    const j = THREE.MathUtils.randInt(0, i);
+    [gestures[i], gestures[j]] = [gestures[j], gestures[i]];
+  }
+  if (gestures[gestures.indexOf("wave") + 1] === "fireworks") gestures.reverse();
+  return gestures;
+}
 
 export function createCloudMascotScene(
   canvas: HTMLCanvasElement,
@@ -170,6 +180,12 @@ export function createCloudMascotScene(
   let animation = 0;
   let previousTime = 0;
   let elapsed = 0;
+  const gestures = shuffledGestures();
+  let gesture: Gesture | undefined;
+  let startedAt = 0;
+  let nextGestureAt = 2.5 + Math.random() * 2;
+  let nextBlinkAt = 1 + Math.random() * 2;
+
   let celebrationAt = -Infinity;
   let celebrationCount = 0;
   let reactionTimer = 0;
@@ -191,12 +207,9 @@ export function createCloudMascotScene(
     cloud.position.y = 0.18 + (motion.matches ? 0 : Math.sin(elapsed * 1.4) * 0.08);
     face.position.x = look.x * 0.085;
     face.position.y = look.y * 0.055;
-    const cycle = elapsed % 7.6;
-    const blinkAt = (start: number) => {
-      const phase = (cycle - start) / 0.24;
-      return phase > 0 && phase < 1 ? Math.sin(phase * Math.PI) ** 2 : 0;
-    };
-    const blink = motion.matches ? 0 : Math.max(blinkAt(2.8), blinkAt(6.5), blinkAt(6.86));
+    if (elapsed > nextBlinkAt + 0.24) nextBlinkAt = elapsed + 2 + Math.random() * 4;
+    const blinkPhase = (elapsed - nextBlinkAt) / 0.24;
+    const blink = !motion.matches && blinkPhase > 0 ? Math.sin(blinkPhase * Math.PI) ** 2 : 0;
     const age = (performance.now() - celebrationAt) / 1000;
     const celebrating = age < 1.65;
     const surprisedNow = celebrating && age < 0.2 && !motion.matches;
@@ -219,15 +232,31 @@ export function createCloudMascotScene(
       cloud.scale.set(1 - chuckle * 0.025, 1 + chuckle * 0.035, 1);
       laugh.scale.y = 1 + chuckle * 0.2;
     } else laugh.scale.y = 1;
-    const waveAge = (elapsed - WAVE_FIRST) % WAVE_EVERY;
-    hand.visible = !motion.matches && !celebrating && elapsed >= WAVE_FIRST && waveAge < WAVE_FOR;
+    const gestureAge = elapsed - startedAt;
+    if (gesture === "wink" && gestureAge < 0.9) {
+      const tilt = Math.sin((Math.PI * gestureAge) / 0.9);
+      cloud.rotation.z += tilt * 0.16;
+      eyes[0].scale.y = 1 - Math.min(1, tilt * 1.8) * 0.95;
+      eyes[1].scale.y = 1;
+    }
+    if (gesture === "hop" && gestureAge < 1.1) {
+      const jump = THREE.MathUtils.clamp((gestureAge - 0.2) / 0.7, 0, 1);
+      const height = 4 * jump * (1 - jump);
+      const landing = Math.min(gestureAge, 1.1 - gestureAge);
+      const squash = landing < 0.2 ? Math.sin((Math.PI * landing) / 0.2) : 0;
+      const stretch = height * 0.035 - squash * 0.1;
+      cloud.position.y += height * 0.23 + stretch;
+      cloud.rotation.z -= height * 0.11;
+      cloud.scale.set(1 - stretch, 1 + stretch, 1);
+    }
+    hand.visible = gesture === "wave" && gestureAge < WAVE_FOR;
     if (hand.visible) {
       const reach = Math.sin(
-        (Math.min(1, waveAge / WAVE_EASE, (WAVE_FOR - waveAge) / WAVE_EASE) * Math.PI) / 2,
+        (Math.min(1, gestureAge / WAVE_EASE, (WAVE_FOR - gestureAge) / WAVE_EASE) * Math.PI) / 2,
       );
       hand.scale.setScalar(1.35 * reach * (1 + 0.18 * Math.sin(reach * Math.PI)) + 0.01);
       hand.position.y = -1.2 + reach * 0.4;
-      hand.rotation.z = -0.15 + Math.sin(waveAge * 22) * 0.3 * reach;
+      hand.rotation.z = -0.15 + Math.sin(gestureAge * 22) * 0.3 * reach;
       cloud.rotation.z += reach * 0.045;
       for (const [index, eye] of eyes.entries()) {
         eye.visible = false;
@@ -241,13 +270,29 @@ export function createCloudMascotScene(
     const delta = previousTime ? Math.min((now - previousTime) / 1000, 0.05) : 0;
     previousTime = now;
     elapsed += delta;
+    if (gestures.length && elapsed >= nextGestureAt) {
+      gesture = gestures.shift();
+      startedAt = elapsed;
+      nextGestureAt = elapsed + 7 + Math.random() * 5;
+      if (gesture === "fireworks") {
+        const rect = stage.getBoundingClientRect();
+        const unit = rect.height / (camera.top - camera.bottom);
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        fireworks.spray(x, y, unit);
+        celebrate(x, y - 2 * unit);
+      }
+    }
     draw(delta);
     animation = requestAnimationFrame(tick);
   }
   function syncMotion() {
     cancelAnimationFrame(animation);
     previousTime = 0;
-    if (!visible) celebrationAt = -Infinity;
+    if (!visible || motion.matches) {
+      gesture = undefined;
+      celebrationAt = -Infinity;
+    }
     if (!disposed && visible && !motion.matches) animation = requestAnimationFrame(tick);
     draw();
   }
@@ -255,7 +300,7 @@ export function createCloudMascotScene(
     const { width, height } = canvas.getBoundingClientRect();
     if (!width || !height) return;
     const aspect = width / height;
-    const halfHeight = Math.max(2.05, 2.65 / aspect);
+    const halfHeight = Math.max(2.2, 2.65 / aspect);
     camera.left = -halfHeight * aspect;
     camera.right = halfHeight * aspect;
     camera.top = halfHeight;
@@ -264,18 +309,15 @@ export function createCloudMascotScene(
     renderer.resize(width, height);
     draw();
   }
+  function pointAt(x: number, y: number) {
+    const rect = stage.getBoundingClientRect();
+    pointer.set((2 * (x - rect.left)) / rect.width - 1, 1 - (2 * (y - rect.top)) / rect.height);
+    pointer.clampScalar(-1, 1);
+  }
   function follow(event: PointerEvent) {
     if (event.pointerType === "touch" || motion.matches) return;
     hovering = true;
-    const rect = stage.getBoundingClientRect();
-    pointer.set(
-      THREE.MathUtils.clamp((event.clientX - rect.left - rect.width / 2) / (rect.width / 2), -1, 1),
-      THREE.MathUtils.clamp(
-        -(event.clientY - rect.top - rect.height / 2) / (rect.height / 2),
-        -1,
-        1,
-      ),
-    );
+    pointAt(event.clientX, event.clientY);
   }
   function reset() {
     pointer.set(0, 0);
@@ -283,21 +325,19 @@ export function createCloudMascotScene(
     pointerSeenAt = performance.now() - IDLE_AFTER + 1200;
   }
   function celebrate(x: number, y: number) {
+    gesture = undefined;
+    nextGestureAt = Math.max(nextGestureAt, elapsed + 6);
     celebrationAt = performance.now();
     pointerSeenAt = celebrationAt;
     celebrationCount++;
-    const rect = stage.getBoundingClientRect();
-    pointer.set(
-      THREE.MathUtils.clamp((x - rect.left - rect.width / 2) / (rect.width / 2), -1, 1),
-      THREE.MathUtils.clamp(-(y - rect.top - rect.height / 2) / (rect.height / 2), -1, 1),
-    );
+    pointAt(x, y);
     window.clearTimeout(reactionTimer);
     reactionTimer = window.setTimeout(() => {
       celebrationAt = -Infinity;
       reset();
-      draw();
+      if (motion.matches) draw();
     }, 1650);
-    draw();
+    if (motion.matches) draw();
   }
   const fireworks = createHeroFireworks(fireworksCanvas, hero, celebrate);
   const resizeObserver = new ResizeObserver(resize);

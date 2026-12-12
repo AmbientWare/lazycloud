@@ -252,6 +252,7 @@ function MarketingPricing() {
         </section>
 
         <FinalCta
+          mascot
           title={
             <>
               Choose a plan <em>and start deploying.</em>

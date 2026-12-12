@@ -323,7 +323,7 @@ export function createAsciiRenderer(canvas: HTMLCanvasElement) {
       renderer.setSize(width, height, false);
       resolution.set(Math.round(width * ratio), Math.round(height * ratio));
       target.setSize(resolution.x, resolution.y);
-      const glyphHeight = (width < 450 ? 8 : 10) * ratio;
+      const glyphHeight = THREE.MathUtils.clamp(width / 55, 4, 10) * ratio;
       cellPx.set(glyphHeight * 0.6, glyphHeight);
       grid.set(Math.ceil(resolution.x / cellPx.x), Math.ceil(resolution.y / cellPx.y));
       cells.setSize(grid.x, grid.y);
