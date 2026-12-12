@@ -68,7 +68,7 @@ func (e *Edge) serveTarget(out http.ResponseWriter, r *http.Request, t target, p
 	defer flow.Close()
 	w := flow.meter(out)
 	if refusal := t.workload.refusal; refusal != nil {
-		writeError(w, http.StatusNotFound, refusal.Error())
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, refusal.Error())
 		return
 	}
 	switch t.workload.kind {
@@ -76,12 +76,12 @@ func (e *Edge) serveTarget(out http.ResponseWriter, r *http.Request, t target, p
 		e.invoke(w, r, t)
 	case apitypes.WorkloadKindEndpoint:
 		if r.URL.Path != t.release.route {
-			writeError(w, http.StatusNotFound, "endpoint route not found")
+			apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "endpoint route not found")
 			return
 		}
 		if !t.release.allows(r.Method) {
 			w.Header().Set("Allow", strings.Join(t.release.methods, ", "))
-			writeError(w, http.StatusMethodNotAllowed, "endpoint method not allowed")
+			apitypes.WriteError(w, http.StatusMethodNotAllowed, apitypes.InvalidRequest, "endpoint method not allowed")
 			return
 		}
 		fallthrough
@@ -90,9 +90,9 @@ func (e *Edge) serveTarget(out http.ResponseWriter, r *http.Request, t target, p
 			e.proxy(w, r, t, platformTokenConsumed, rec)
 		})
 	case apitypes.WorkloadKindPod, apitypes.WorkloadKindSandbox:
-		writeError(w, http.StatusNotFound, "pods answer on <id>-<port> hosts")
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "pods answer on <id>-<port> hosts")
 	default:
-		writeError(w, http.StatusNotFound, "no workload answers on this host")
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "no workload answers on this host")
 	}
 }
 
@@ -108,44 +108,37 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &unread):
 		// Before the client's leaving is looked at: a client that ended its
 		// body early may still read the answer.
-		writeError(w, http.StatusBadRequest, unread.Error())
-	case errors.As(err, &refused) && refused.Code == apitypes.Unsupported:
-		writeError(w, http.StatusBadRequest, refused.Message)
-	case errors.As(err, &refused) && refused.Code == apitypes.PaymentRequired:
-		writeError(w, http.StatusPaymentRequired, refused.Message)
-	case errors.As(err, &refused) && refused.Code == apitypes.LimitReached:
-		writeError(w, http.StatusConflict, refused.Message)
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, unread.Error())
+	case errors.As(err, &refused) && (refused.Code == apitypes.Unsupported || refused.Code == apitypes.PaymentRequired ||
+		refused.Code == apitypes.LimitReached):
+		apitypes.WriteJSON(w, refused.Code.HTTPStatus(), refused)
 	case errors.Is(err, errNoRoute):
-		writeError(w, http.StatusNotFound, err.Error())
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, err.Error())
 	case errors.Is(err, identity.ErrUnauthenticated):
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+		apitypes.WriteError(w, http.StatusUnauthorized, apitypes.Unauthenticated, "a valid bearer token is required")
 	case errors.Is(err, identity.ErrForbidden), errors.Is(err, identity.ErrNotFound):
-		writeError(w, http.StatusForbidden, "the token cannot reach this workspace")
+		apitypes.WriteError(w, http.StatusForbidden, apitypes.Forbidden, "the token cannot reach this workspace")
 	case errors.Is(err, errCrossOrigin):
-		writeError(w, http.StatusForbidden, err.Error())
+		apitypes.WriteError(w, http.StatusForbidden, apitypes.Forbidden, err.Error())
 	case errors.Is(err, errTooManyWait):
-		writeError(w, http.StatusTooManyRequests, "endpoint request buffer is full")
+		apitypes.WriteError(w, http.StatusTooManyRequests, apitypes.Unavailable, "endpoint request buffer is full")
 	case errors.Is(err, errNoCapacity):
-		writeError(w, http.StatusGatewayTimeout, err.Error())
+		apitypes.WriteError(w, http.StatusGatewayTimeout, apitypes.Unavailable, err.Error())
 	case errors.As(err, &failed):
-		writeError(w, http.StatusInternalServerError, failed.Error())
+		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, failed.Error())
 	case errors.Is(err, errBodyTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, err.Error())
 	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull):
-		writeError(w, http.StatusServiceUnavailable, err.Error())
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
 	case r.Context().Err() != nil && !errors.Is(err, ErrHostFailed):
 		// The server would answer an empty 200, which a client that closed
 		// only its end of the connection reads as success.
-		writeError(w, statusClientClosed, "the request ended before it was answered")
+		apitypes.WriteError(w, statusClientClosed, apitypes.Unavailable, "the request ended before it was answered")
 	default:
 		e.logger.ErrorContext(r.Context(), "edge request failed", "host", r.Host, "path", r.URL.Path, "error", err)
-		writeError(w, http.StatusBadGateway, "the request could not reach the workload")
+		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the workload")
 	}
-}
-
-func writeError(w http.ResponseWriter, status int, message string) {
-	apitypes.WriteJSON(w, status, map[string]string{"error": message})
 }
 
 var (
@@ -410,7 +403,7 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 			gone := refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING
 			if !busy && !gone {
 				e.logger.WarnContext(ctx, "forward failed", "container_id", held.slot.id, "message", refusal.GetMessage())
-				writeError(w, http.StatusBadGateway, "the workload's container failed: "+refusal.GetMessage())
+				apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the workload's container failed: "+refusal.GetMessage())
 				return
 			}
 			if gone {
