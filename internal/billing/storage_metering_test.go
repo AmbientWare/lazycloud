@@ -340,8 +340,11 @@ func TestAPodsAndASandboxsEgressIsPricedAndShownOnTheirCostRows(t *testing.T) {
 				t.Fatalf("a cost row by %s is %+v; want egress alone", group, r)
 			}
 			id, egress := r.AppId, row{gib: r.Components[0].Quantity, nanos: r.CostNanos}
-			if group == apitypes.UsageCostGroupWorkload {
+			if group != apitypes.UsageCostGroupApp {
 				id, egress.kind = r.WorkloadId, *r.WorkloadKind
+			}
+			if network := r.Category != nil && *r.Category == apitypes.UsageCostCategoryNetwork; network != (group == apitypes.UsageCostGroupTask) {
+				t.Fatalf("a cost row by %s is %+v; want egress marked network only when split by task, where no run owns it", group, r)
 			}
 			got[*id] = egress
 		}
@@ -352,6 +355,9 @@ func TestAPodsAndASandboxsEgressIsPricedAndShownOnTheirCostRows(t *testing.T) {
 	}
 	if got := shown(apitypes.UsageCostGroupWorkload); !maps.Equal(got, byWorkload) {
 		t.Fatalf("costs by workload show %+v; want each workload's egress %+v", got, byWorkload)
+	}
+	if got := shown(apitypes.UsageCostGroupTask); !maps.Equal(got, byWorkload) {
+		t.Fatalf("costs by task show %+v; want each workload's egress %+v", got, byWorkload)
 	}
 }
 

@@ -9207,9 +9207,10 @@ components:
     UsageCostCategory:
       description: >-
         Usage no app explains: databases, image builds, disks, volumes,
-        other usage outside any app, and the account's seats.
+        other usage outside any app, and the account's seats. Split by
+        task, network marks a workload's egress, which no run owns.
       type: string
-      enum: [database, image-build, disk, volume, seats, unattributed]
+      enum: [database, image-build, disk, volume, seats, unattributed, network]
 
     UsageCostBucket:
       type: string

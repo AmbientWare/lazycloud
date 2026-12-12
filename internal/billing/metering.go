@@ -31,6 +31,7 @@ const (
 	stopHostLost       = "host_lost"
 	categoryImageBuild = "image-build"
 	categoryDatabase   = "database"
+	categoryNetwork    = "network"
 	// buildBilledMemoryBytes is the most memory an image build bills as
 	// reserved. A build reserves the memory it may use, so it never takes
 	// memory a neighbour holds; that reservation places it and the
@@ -42,6 +43,7 @@ const (
 	kindArtifacts      = "artifacts"
 	kindDisk           = "disk"
 	kindSeats          = "seats"
+	kindEgress         = "egress"
 	kindDatabaseVolume = "database_volume"
 	kindDatabaseBackup = "database_backup"
 )
@@ -882,7 +884,7 @@ func (b *Billing) meterEgressBatch(ctx context.Context, now time.Time) (int, err
 			if err != nil {
 				return err
 			}
-			src := source{kind: "egress", id: r.WorkspaceID, owner: r.OwnerID, workspace: &r.WorkspaceID}
+			src := source{kind: kindEgress, id: r.WorkspaceID, owner: r.OwnerID, workspace: &r.WorkspaceID}
 			if r.AppID != uuid.Nil {
 				app := r.AppID
 				src.app, src.id = &app, app

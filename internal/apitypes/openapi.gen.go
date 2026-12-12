@@ -2562,6 +2562,7 @@ const (
 	UsageCostCategoryDatabase     UsageCostCategory = "database"
 	UsageCostCategoryDisk         UsageCostCategory = "disk"
 	UsageCostCategoryImageBuild   UsageCostCategory = "image-build"
+	UsageCostCategoryNetwork      UsageCostCategory = "network"
 	UsageCostCategorySeats        UsageCostCategory = "seats"
 	UsageCostCategoryUnattributed UsageCostCategory = "unattributed"
 	UsageCostCategoryVolume       UsageCostCategory = "volume"
@@ -2575,6 +2576,8 @@ func (e UsageCostCategory) Valid() bool {
 	case UsageCostCategoryDisk:
 		return true
 	case UsageCostCategoryImageBuild:
+		return true
+	case UsageCostCategoryNetwork:
 		return true
 	case UsageCostCategorySeats:
 		return true
@@ -6325,7 +6328,7 @@ type UsageBudget struct {
 // UsageCostBucket defines model for UsageCostBucket.
 type UsageCostBucket string
 
-// UsageCostCategory Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats.
+// UsageCostCategory Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats. Split by task, network marks a workload's egress, which no run owns.
 type UsageCostCategory string
 
 // UsageCostComponent defines model for UsageCostComponent.
@@ -6384,7 +6387,7 @@ type UsageCostRow struct {
 	AppId      *openapi_types.UUID `json:"app_id,omitempty"`
 	AppName    *string             `json:"app_name,omitempty"`
 
-	// Category Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats.
+	// Category Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats. Split by task, network marks a workload's egress, which no run owns.
 	Category   *UsageCostCategory   `json:"category,omitempty"`
 	Components []UsageCostComponent `json:"components"`
 	CostNanos  int64                `json:"cost_nanos"`

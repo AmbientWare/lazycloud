@@ -22,6 +22,7 @@ with entry as (
            or (@category::text = 'disk' and e.category = 'disk')
            or (@category::text = 'volume' and e.category = 'volume')
            or (@category::text = 'seats' and e.category = 'seats')
+           or (@category::text = 'network' and e.source_kind = 'egress')
            or (@category::text = 'database' and e.database_id is not null)
            or (@category::text = 'unattributed' and e.app_id is null
                and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
@@ -108,6 +109,7 @@ from (
            (case when e.database_id is not null then 'database'
                  when e.category in ('image-build', 'disk', 'volume', 'seats') then e.category
                  when e.category = 'artifacts' and @by_workload::bool then 'artifacts'
+                 when e.source_kind = 'egress' and @by_task::bool then 'network'
                  else '' end)::text as category,
            (case when e.database_id is not null then e.database_id
                  when e.category in ('disk', 'volume') then e.source_id
@@ -184,6 +186,7 @@ where e.user_id = @user_id and e.started_at >= @start_at and e.started_at < @end
        or (@category::text = 'disk' and e.category = 'disk')
        or (@category::text = 'volume' and e.category = 'volume')
        or (@category::text = 'seats' and e.category = 'seats')
+       or (@category::text = 'network' and e.source_kind = 'egress')
        or (@category::text = 'database' and e.database_id is not null)
        or (@category::text = 'unattributed' and e.app_id is null
            and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')));

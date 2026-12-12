@@ -23,15 +23,17 @@ const hello = {
   components: [],
 } satisfies Partial<Schemas["UsageCostRow"]>;
 
-it("a function's runs and its idle time add up to the function's row", async () => {
+it("a function's runs, its idle time and its egress add up to the function's row", async () => {
   const runs = [1_301, 1_190, 1_098];
+  const egress = 4_000;
   const billed = 167_172;
-  const idle = billed - runs.reduce((sum, cost) => sum + cost, 0);
+  const idle = billed - egress - runs.reduce((sum, cost) => sum + cost, 0);
   fetchMock.mockImplementation(async (input) => {
     const byTask = new URL((input as Request).url).searchParams.get("group_by") === "task";
     const rows: Schemas["UsageCostRow"][] = byTask
       ? [
           { ...hello, cost_nanos: idle },
+          { ...hello, category: "network", cost_nanos: egress },
           ...runs.map((cost, n) => ({
             ...hello,
             task_id: `00000000-0000-4000-8000-0000000001${n}0`,
@@ -65,5 +67,6 @@ it("a function's runs and its idle time add up to the function's row", async () 
   fireEvent(row, new Event("toggle"));
 
   expect(await within(row).findAllByText(/^Run /)).toHaveLength(3);
-  expect(within(row).getByText("Idle").parentElement).toHaveTextContent("$0.000163583");
+  expect(within(row).getByText("Idle").parentElement).toHaveTextContent("$0.000159583");
+  expect(within(row).getByText("Network egress").parentElement).toHaveTextContent("$0.000004");
 });

@@ -2810,6 +2810,7 @@ class UsageCostCategory(StrEnum):
     volume = "volume"
     seats = "seats"
     unattributed = "unattributed"
+    network = "network"
 
 
 class UsageCostBucket(StrEnum):

@@ -6847,10 +6847,10 @@ export interface components {
          */
         UsageCostGroup: "app" | "workload" | "task";
         /**
-         * @description Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats.
+         * @description Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats. Split by task, network marks a workload's egress, which no run owns.
          * @enum {string}
          */
-        UsageCostCategory: "database" | "image-build" | "disk" | "volume" | "seats" | "unattributed";
+        UsageCostCategory: "database" | "image-build" | "disk" | "volume" | "seats" | "unattributed" | "network";
         /**
          * @default day
          * @enum {string}

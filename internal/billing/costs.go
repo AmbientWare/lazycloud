@@ -76,7 +76,8 @@ func checkWindow(start, end time.Time) error {
 // compute, its volumes and its backups. The account's seats are one row in
 // no workspace, left out when the query names one. Grouping by task splits
 // image builds by build and each workload's container cost among its runs
-// by the time they ran, leaving idle container time on the workload's row.
+// by the time they ran, leaving idle container time on the workload's row
+// and its network egress on a row of its own.
 func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apitypes.UsageCostPage, error) {
 	if err := checkWindow(q.Start, q.End); err != nil {
 		return apitypes.UsageCostPage{}, err
@@ -188,6 +189,9 @@ func costRow(r CostRowsRow) apitypes.UsageCostRow {
 		out.DatabaseId, out.DatabaseName, out.DatabaseDeleted = &id, r.DatabaseName, &r.DatabaseDeleted
 	case kindSeats:
 		c := apitypes.UsageCostCategorySeats
+		out.Category = &c
+	case categoryNetwork:
+		c := apitypes.UsageCostCategoryNetwork
 		out.Category = &c
 	case kindArtifacts:
 		name, kind := "Artifacts", kindArtifacts

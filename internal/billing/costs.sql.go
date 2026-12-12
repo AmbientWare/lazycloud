@@ -98,6 +98,7 @@ with entry as (
            or ($7::text = 'disk' and e.category = 'disk')
            or ($7::text = 'volume' and e.category = 'volume')
            or ($7::text = 'seats' and e.category = 'seats')
+           or ($7::text = 'network' and e.source_kind = 'egress')
            or ($7::text = 'database' and e.database_id is not null)
            or ($7::text = 'unattributed' and e.app_id is null
                and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
@@ -184,6 +185,7 @@ from (
            (case when e.database_id is not null then 'database'
                  when e.category in ('image-build', 'disk', 'volume', 'seats') then e.category
                  when e.category = 'artifacts' and $10::bool then 'artifacts'
+                 when e.source_kind = 'egress' and $8::bool then 'network'
                  else '' end)::text as category,
            (case when e.database_id is not null then e.database_id
                  when e.category in ('disk', 'volume') then e.source_id
@@ -420,6 +422,7 @@ where e.user_id = $1 and e.started_at >= $2 and e.started_at < $3
        or ($7::text = 'disk' and e.category = 'disk')
        or ($7::text = 'volume' and e.category = 'volume')
        or ($7::text = 'seats' and e.category = 'seats')
+       or ($7::text = 'network' and e.source_kind = 'egress')
        or ($7::text = 'database' and e.database_id is not null)
        or ($7::text = 'unattributed' and e.app_id is null
            and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
