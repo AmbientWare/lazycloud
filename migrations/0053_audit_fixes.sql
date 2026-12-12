@@ -110,3 +110,7 @@ select w.workspace_id, w.kind, i.digest, i.id, i.python_version, i.architecture,
        exists (select 1 from image_reference_layers r where r.reference = i.reference) as global_converted
 from images i
 join workspace_images w on w.image_digest = i.digest;
+
+create function backup_stored(s block_volume_snapshots) returns boolean
+language sql stable parallel safe
+return s.state = 'ready' or coalesce(s.data_bytes, s.bytes) is not null;

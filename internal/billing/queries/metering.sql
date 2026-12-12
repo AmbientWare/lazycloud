@@ -270,7 +270,7 @@ from (
         select k.id, k.workspace_id, k.database_id, k.taken_at, k.expires_at,
                coalesce(k.data_bytes, k.bytes, 0)::bigint as held_bytes,
                (k.state = 'ready' and (k.expires_at is null or k.expires_at > now())) as kept,
-               (k.state = 'ready' or coalesce(k.data_bytes, k.bytes) is not null) as stored
+               backup_stored(k) as stored
         from block_volume_snapshots k
     ) b
     left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = b.id
@@ -325,7 +325,7 @@ select (exists (
     select 1 from block_volume_snapshots s
     left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = s.id
     where s.workspace_id = @workspace_id and not coalesce(u.complete, false)
-      and (s.state = 'ready' or coalesce(s.data_bytes, s.bytes) is not null)
+      and backup_stored(s)
 ) or exists (
     select 1 from egress_quarters q where q.workspace_id = @workspace_id
 ))::bool;
@@ -345,7 +345,7 @@ having count(distinct m.user_id) > @least_included::int or u.held > 0
 select (exists (
     select 1 from usage_cursors u where u.source_kind = @source_kind and u.source_id = @source_id and u.complete
 ) or (@source_kind::text = 'database_backup' and not exists (
-    select 1 from block_volume_snapshots s where s.id = @source_id and (s.state = 'ready' or coalesce(s.data_bytes, s.bytes) is not null)
+    select 1 from block_volume_snapshots s where s.id = @source_id and backup_stored(s)
 )))::bool;
 
 -- name: RecordEgress :exec
