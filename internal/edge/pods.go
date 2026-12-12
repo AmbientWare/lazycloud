@@ -255,7 +255,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	}
 	flow := e.OpenFlow(t.workspace, t.appID, t.workload)
 	defer flow.Close()
-	w = flow.meter(w)
+	w = flow.Writer(w)
 	ctx, left := context.WithCancel(ctx)
 	defer left()
 	r = r.WithContext(ctx)

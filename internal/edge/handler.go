@@ -57,7 +57,7 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (e *Edge) serveTarget(out http.ResponseWriter, r *http.Request, t target, platformTokenConsumed bool) {
 	flow := e.OpenFlow(t.workload.workspace, t.workload.appID, t.workload.id)
 	defer flow.Close()
-	w := flow.meter(out)
+	w := flow.Writer(out)
 	if refusal := t.workload.refusal; refusal != nil {
 		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, refusal.Error())
 		return

@@ -58,7 +58,7 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (e *Edge) serveRecorded(w *meteredWriter, r *http.Request, t target, serve func(http.ResponseWriter, *http.Request, *requestRecord)) {
+func (e *Edge) serveRecorded(w *MeteredWriter, r *http.Request, t target, serve func(http.ResponseWriter, *http.Request, *requestRecord)) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		id = uuid.New()
