@@ -148,14 +148,13 @@ func (e *Execution) ReleaseLogTail(ctx context.Context, release uuid.UUID, tail 
 // reports true or ctx ends, and emits an empty batch whenever heartbeat
 // passes without one. The listener must listen on ChannelContainerLog.
 func (e *Execution) StreamReleaseLogs(ctx context.Context, listener *database.Listener, release uuid.UUID, after int64, follow bool, heartbeat time.Duration, done func(context.Context) (bool, error), emit func([]ContainerLogEntry) error) error {
-	return streamContainerLogs(ctx, listener, release, after, follow, heartbeat, nil, done,
-		func(after int64) ([]ContainerLogEntry, error) {
+	return IDOrderedLines[ContainerLogEntry]{
+		Channel: ChannelContainerLog, Key: release, Finished: done, ID: containerLogID,
+		After: func(ctx context.Context, after int64) ([]ContainerLogEntry, error) {
 			rows, err := e.queries.ReleaseLogsAfter(ctx, ReleaseLogsAfterParams{ReleaseID: release, After: after, MaxEntries: logBatch})
-			if err != nil {
-				return nil, fmt.Errorf("read container logs: %w", err)
-			}
-			return containerLogEntries(rows), nil
-		}, emit)
+			return containerLogEntries(rows), err
+		},
+	}.Stream(ctx, listener, LogQuery{After: after, Follow: follow, Heartbeat: heartbeat}, emit)
 }
 
 // StreamContainerOutput passes what a container wrote outside attempts from
@@ -166,90 +165,27 @@ func (e *Execution) StreamContainerOutput(ctx context.Context, listener *databas
 	if _, err := e.RouteFor(ctx, caller, workspace, container); err != nil {
 		return err
 	}
-	after := query.After
-	if query.Tail > 0 {
-		first, err := e.queries.ContainerOutputTail(ctx, ContainerOutputTailParams{
-			ContainerID: uuid.UUID(container), Tail: arith.ClampInt32(min(query.Tail, database.MaxPage)),
-		})
-		if err != nil {
-			return fmt.Errorf("read container output tail: %w", err)
-		}
-		after = max(after, first-1)
-	}
 	release, err := e.queries.ContainerReleaseOf(ctx, uuid.UUID(container))
 	if err != nil {
 		return fmt.Errorf("read container release: %w", err)
 	}
-	done := func(ctx context.Context) (bool, error) {
-		r, err := e.Route(ctx, container)
-		if err != nil {
-			return false, err
-		}
-		return r.State == ContainerStopped, nil
-	}
-	poll := time.NewTicker(time.Second)
-	defer poll.Stop()
-	return streamContainerLogs(ctx, listener, release, after, query.Follow, query.Heartbeat, poll.C, done,
-		func(after int64) ([]ContainerLogEntry, error) {
+	r := IDOrderedLines[ContainerLogEntry]{
+		Channel: ChannelContainerLog, Key: release, ID: containerLogID,
+		Finished: func(ctx context.Context) (bool, error) {
+			route, err := e.Route(ctx, container)
+			return route.State == ContainerStopped, err
+		},
+		After: func(ctx context.Context, after int64) ([]ContainerLogEntry, error) {
 			rows, err := e.queries.ContainerOutputAfter(ctx, ContainerOutputAfterParams{ContainerID: uuid.UUID(container), After: after, MaxEntries: logBatch})
-			if err != nil {
-				return nil, fmt.Errorf("read container output: %w", err)
-			}
-			return containerLogEntries(rows), nil
-		}, emit)
+			return containerLogEntries(rows), err
+		},
+	}.reader()
+	r.pollFinished = time.Second
+	r.tail = func(ctx context.Context, n int32) (logPosition, error) {
+		first, err := e.queries.ContainerOutputTail(ctx, ContainerOutputTailParams{ContainerID: uuid.UUID(container), Tail: n})
+		return logPosition{id: first}, err
+	}
+	return streamLines(ctx, listener, 0, query, r, emit)
 }
 
-func streamContainerLogs(ctx context.Context, listener *database.Listener, release uuid.UUID, after int64, follow bool, heartbeat time.Duration,
-	poll <-chan time.Time, done func(context.Context) (bool, error), read func(after int64) ([]ContainerLogEntry, error), emit func([]ContainerLogEntry) error,
-) error {
-	var wake <-chan struct{}
-	var idle *time.Timer
-	if follow {
-		var cancel func()
-		wake, cancel = listener.Subscribe(ChannelContainerLog, release.String())
-		defer cancel()
-		idle = time.NewTimer(heartbeat)
-		defer idle.Stop()
-	}
-	for {
-		finishedBeforeRead := !follow
-		if follow {
-			var err error
-			if finishedBeforeRead, err = done(ctx); err != nil {
-				return err
-			}
-		}
-		for {
-			batch, err := read(after)
-			if err != nil {
-				return err
-			}
-			if len(batch) > 0 {
-				if err := emit(batch); err != nil {
-					return err
-				}
-				if idle != nil {
-					idle.Reset(heartbeat)
-				}
-				after = batch[len(batch)-1].ID
-			}
-			if len(batch) < logBatch {
-				break
-			}
-		}
-		if finishedBeforeRead {
-			return nil
-		}
-		select {
-		case <-wake:
-		case <-poll:
-		case <-idle.C:
-			if err := emit(nil); err != nil {
-				return err
-			}
-			idle.Reset(heartbeat)
-		case <-ctx.Done():
-			return nil
-		}
-	}
-}
+func containerLogID(entry ContainerLogEntry) int64 { return entry.ID }
