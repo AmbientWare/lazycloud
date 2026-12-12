@@ -58,7 +58,7 @@ func attachmentLost(p diskPaths, state *diskState) *lostError {
 	case healthy:
 		return nil
 	}
-	if daemonAlive(p, a.DaemonPID) {
+	if daemonMayRun(p, a.DaemonPID) {
 		return &lostError{lostDevice, fmt.Errorf("its NBD device %s or mount at %s went", a.Device, a.Mountpoint)}
 	}
 	if why, err := os.ReadFile(p.silencedFile()); err == nil {

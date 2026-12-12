@@ -1,13 +1,22 @@
 package diskengine
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"os"
+	"os/exec"
 	"syscall"
 	"testing"
+	"time"
 )
 
-func TestAProcessWhoseCommandLineCannotBeReadIsTakenForTheDaemon(t *testing.T) {
+func TestAProcessWhoseCommandLineCannotBeReadIsNeitherTakenForGoneNorSignalled(t *testing.T) {
+	other := exec.CommandContext(t.Context(), "sleep", "60")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p := diskPaths{root: "/disks", id: "disk"}
 	var limit syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
 		t.Fatal(err)
@@ -17,15 +26,28 @@ func TestAProcessWhoseCommandLineCannotBeReadIsTakenForTheDaemon(t *testing.T) {
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &none); err != nil {
 		t.Fatal(err)
 	}
-	alive := daemonAlive(diskPaths{root: "/disks", id: "disk"}, os.Getpid())
+	mayRun := daemonMayRun(p, os.Getpid())
+	stopping, cancel := context.WithTimeout(t.Context(), time.Second)
+	stopErr := New(t.TempDir(), nil, slog.Default()).served(p, &attachment{DaemonPID: other.Process.Pid}).stop(stopping)
+	cancel()
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
 		t.Fatal(err)
 	}
-	if !alive {
+	if !mayRun {
 		t.Fatal("a process that could open no file took a daemon it could not read for gone")
 	}
-	if daemonAlive(diskPaths{root: "/disks", id: "disk"}, os.Getpid()) {
+	if daemonMayRun(p, os.Getpid()) {
 		t.Fatal("this test's process was taken for a disk's daemon")
+	}
+	if err := other.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = other.Wait()
+	if status, ok := other.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("a stop that could not read the process at the daemon's pid returned %v and ended it with %v; want an error and no signal", stopErr, other.ProcessState)
+	}
+	if stopErr == nil {
+		t.Fatal("a stop that could not read the process at the daemon's pid returned no error to try again on")
 	}
 }
 

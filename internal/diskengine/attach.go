@@ -254,7 +254,7 @@ func growHead(ctx context.Context, p diskPaths, state *diskState, size int64) er
 
 func attachmentHealthy(p diskPaths, state *diskState) (bool, error) {
 	a := state.Attachment
-	if !a.Mounted || a.Device == "" || !daemonAlive(p, a.DaemonPID) || !nbdConnected(a.Device) {
+	if !a.Mounted || a.Device == "" || !daemonMayRun(p, a.DaemonPID) || !nbdConnected(a.Device) {
 		return false, nil
 	}
 	points, err := mountsOf(a.Device)
@@ -321,7 +321,7 @@ func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) er
 			return err
 		}
 	}
-	if daemonAlive(p, a.DaemonPID) {
+	if daemonMayRun(p, a.DaemonPID) {
 		if err := d.recordHeadWrites(ctx, state); err != nil {
 			return err
 		}
