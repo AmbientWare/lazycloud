@@ -312,6 +312,11 @@ select $1, id, workload_id, 'pending', 1, 1000, 1 << 30, now() - interval '1 hou
 		}
 	})
 
+	planWithFullHost := func(t *testing.T, o owners, host compute.HostID) compute.PlanResult {
+		t.Helper()
+		dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(host))
+		return planCapacity(t, o)
+	}
 	for name, takeSlot := range map[string]func(*testing.T, owners, uuid.UUID, managedDB, compute.HostID){
 		"running databases": func(t *testing.T, o owners, dev uuid.UUID, db managedDB, host compute.HostID) {
 			dbtest.Exec(t, o.pool, "update containers set cpu_millis = 1, memory_bytes = 1 where id = $1", db.running(t, o, dev, host))
@@ -334,7 +339,7 @@ where id = (select block_volume_id from databases where id = $1)`, db.id, uuid.U
 			}
 			container := pendingSmall(t, o, dev)
 
-			if result := planCapacity(t, o); result.Requested != 1 {
+			if result := planWithFullHost(t, o, host); result.Requested != 1 {
 				t.Fatalf("plan %+v, want a new host for the database the host has no volume slot for", result)
 			}
 			if got := capacityHost(t, o, container); got == nil || *got == uuid.UUID(host) {
@@ -374,7 +379,7 @@ where id = (select block_volume_id from databases where id = $1)`, attached.id, 
 			}
 			container := pendingOn(t, o, dev, attached)
 
-			if result := planCapacity(t, o); result.Requested != 0 {
+			if result := planWithFullHost(t, o, host); result.Requested != 0 {
 				t.Fatalf("plan %+v, want nothing bought for a database that needs no new volume slot", result)
 			}
 			if got := capacityHost(t, o, container); got == nil || *got != uuid.UUID(host) {
