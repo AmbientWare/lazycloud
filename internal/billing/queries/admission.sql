@@ -2,12 +2,12 @@
 select user_id from workspace_members where workspace_id = @workspace_id and role = 'owner';
 
 -- name: WorkspaceTerms :many
-select m.workspace_id, coalesce(a.terms_version, '')::text as terms_version,
+select m.workspace_id, a.terms_version,
        (a.payment_method_attached_at is not null)::bool as has_card,
        (a.complimentary_since is not null)::bool as complimentary
 from workspace_members m
 left join billing_accounts a on a.user_id = m.user_id
-where m.role = 'owner';
+where m.role = 'owner' and (sqlc.narg(workspace_id)::uuid is null or m.workspace_id = sqlc.narg(workspace_id)::uuid);
 
 -- name: AdmissionWorkspace :one
 -- The workspace's owner, and whether it lives in a connected account, whose

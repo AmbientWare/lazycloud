@@ -258,23 +258,23 @@ func (q *Queries) WorkspaceOwner(ctx context.Context, workspaceID uuid.UUID) (uu
 }
 
 const workspaceTerms = `-- name: WorkspaceTerms :many
-select m.workspace_id, coalesce(a.terms_version, '')::text as terms_version,
+select m.workspace_id, a.terms_version,
        (a.payment_method_attached_at is not null)::bool as has_card,
        (a.complimentary_since is not null)::bool as complimentary
 from workspace_members m
 left join billing_accounts a on a.user_id = m.user_id
-where m.role = 'owner'
+where m.role = 'owner' and ($1::uuid is null or m.workspace_id = $1::uuid)
 `
 
 type WorkspaceTermsRow struct {
 	WorkspaceID   uuid.UUID
-	TermsVersion  string
+	TermsVersion  *string
 	HasCard       bool
 	Complimentary bool
 }
 
-func (q *Queries) WorkspaceTerms(ctx context.Context) ([]WorkspaceTermsRow, error) {
-	rows, err := q.db.Query(ctx, workspaceTerms)
+func (q *Queries) WorkspaceTerms(ctx context.Context, workspaceID *uuid.UUID) ([]WorkspaceTermsRow, error) {
+	rows, err := q.db.Query(ctx, workspaceTerms, workspaceID)
 	if err != nil {
 		return nil, err
 	}
