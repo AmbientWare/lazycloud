@@ -236,7 +236,7 @@ func (c *container) failUnheld(ctx context.Context, err error) {
 	retry := time.NewTicker(stopUnheldEvery)
 	defer retry.Stop()
 	for {
-		c.fail(ctx, "the host could not confirm the container's network filter after its agent restarted")
+		c.fail(ctx, "the machine could not confirm the container's network filter after restarting its services")
 		select {
 		case <-ctx.Done():
 			return

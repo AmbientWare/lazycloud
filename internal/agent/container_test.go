@@ -140,7 +140,7 @@ func TestAnExitReportsItsMostSpecificCause(t *testing.T) {
 		{name: "its command ended", causes: exitCauses{commandExit: code(0)},
 			reason: hostproto.ExitReason_EXIT_REASON_EXITED},
 		{name: "its volume mount died", state: containertypes.State{ExitCode: 137}, causes: exitCauses{lost: "a volume mount stopped"},
-			reason: hostproto.ExitReason_EXIT_REASON_CRASHED, code: 137},
+			reason: hostproto.ExitReason_EXIT_REASON_LOST, code: 137},
 		{name: "its exit could not be read", inspect: errors.New("no such container"),
 			reason: hostproto.ExitReason_EXIT_REASON_CRASHED},
 		{name: "it was stopped while its command failed", state: containertypes.State{ExitCode: 143}, causes: exitCauses{stopping: true, commandExit: code(7)},

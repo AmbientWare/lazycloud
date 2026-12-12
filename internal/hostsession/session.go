@@ -732,7 +732,7 @@ func reportIn(c *hostproto.ContainerReport) (execution.ContainerReport, error) {
 
 func exitIn(e *hostproto.ContainerExit) execution.ContainerExit {
 	message := e.GetMessage()
-	if e.GetExitCode() != 0 && e.GetReason() != hostproto.ExitReason_EXIT_REASON_LOAD_ERROR {
+	if e.GetExitCode() != 0 && e.GetReason() == hostproto.ExitReason_EXIT_REASON_CRASHED {
 		message = fmt.Sprintf("exit code %d: %s", e.GetExitCode(), message)
 	}
 	exit := execution.ContainerExit{Message: message}
@@ -756,7 +756,7 @@ func exitIn(e *hostproto.ContainerExit) execution.ContainerExit {
 		exit.Reason = execution.StopExited
 		code := int(e.GetExitCode())
 		exit.ExitCode = &code
-	case hostproto.ExitReason_EXIT_REASON_CRASHED, hostproto.ExitReason_EXIT_REASON_UNSPECIFIED:
+	case hostproto.ExitReason_EXIT_REASON_CRASHED, hostproto.ExitReason_EXIT_REASON_LOST, hostproto.ExitReason_EXIT_REASON_UNSPECIFIED:
 		exit.Reason = execution.StopCrashed
 	}
 	return exit

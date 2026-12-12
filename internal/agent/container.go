@@ -270,9 +270,9 @@ func (c *container) launch(ctx context.Context, spec *hostproto.StartContainer) 
 		}
 		c.log.Warn("container did not start", "error", err, "reason", reason)
 		c.mu.Lock()
-		message := cmp.Or(string(c.lost), err.Error())
+		message := cmp.Or(c.lost, reasonOf(err, "the machine could not start the container"))
 		c.mu.Unlock()
-		c.exited(&hostproto.ContainerExit{Reason: reason, Message: message})
+		c.exited(&hostproto.ContainerExit{Reason: reason, Message: string(message)})
 		return
 	}
 	c.mu.Lock()
@@ -421,14 +421,14 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 
 	if mountsWorkspace(spec) {
 		if err := telemetry.Step(ctx, "agent.source", func(ctx context.Context) error { return c.prepareWorkspace(ctx, spec.GetSource()) }); err != nil {
-			return err
+			return failing(err, "the machine could not fetch the container's source")
 		}
 	}
 	stageEnd := time.Now()
 	c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_SOURCE, imageReady, stageEnd, false)
 
 	if pod.GetDevbox() && !slices.ContainsFunc(spec.GetDisks(), func(d *hostproto.DiskAttachment) bool { return d.GetMountPath() == "/" }) {
-		return fmt.Errorf("a devbox needs a disk mounted at /")
+		return tell("a devbox needs a disk mounted at /", nil)
 	}
 	var diskBinds []mount.Mount
 	if len(spec.GetDisks()) > 0 {
@@ -455,7 +455,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 			return nil
 		})
 		if err != nil {
-			return err
+			return failing(err, "the machine could not attach the container's volume")
 		}
 		stageEnd = time.Now()
 		c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_DISK, volumeStart, stageEnd, false)
@@ -476,7 +476,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		return err
 	}, attribute.Int("lazycloud.volumes", len(spec.GetVolumes())))
 	if err != nil {
-		return err
+		return failing(err, "the machine could not mount the container's volumes")
 	}
 	binds = append(binds, diskBinds...)
 	var restore *restorePoint
@@ -490,17 +490,17 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		restore, err = c.prepareRestore(ctx, nil)
 	}
 	if err != nil {
-		return err
+		return failing(err, "the machine could not fetch the container's saved state")
 	}
 	if holder != nil {
 		if err := holder.await(); err != nil {
 			return err
 		}
 		if err := c.applyStartNetwork(ctx, pod.GetNetwork()); err != nil {
-			return err
+			return failing(err, "the machine could not set up the container's network")
 		}
 		if err := c.a.pods.attach(ctx, c); err != nil {
-			return err
+			return failing(err, "the machine could not set up the container's network")
 		}
 	}
 	if err := c.confirmBlockVolume(); err != nil {
@@ -510,11 +510,11 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		return c.a.createAndStart(ctx, c, spec, runtime, slice, binds, gpus, restore)
 	}, attribute.Bool("lazycloud.restore", restore != nil))
 	if err != nil {
-		return err
+		return failing(err, "the machine could not create the container")
 	}
 	if !c.checkpointable {
 		if err := c.applyStartNetwork(ctx, pod.GetNetwork()); err != nil {
-			return err
+			return failing(err, "the machine could not set up the container's network")
 		}
 	}
 	created := time.Now()
@@ -524,7 +524,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_CREATE, stageEnd, created, false)
 	if holder == nil {
 		if err := c.a.pods.attach(ctx, c); err != nil {
-			return err
+			return failing(err, "the machine could not set up the container's network")
 		}
 	}
 	c.watchUsage(ctx)
@@ -542,7 +542,7 @@ func (a *Agent) pythonRuntime(version string) (string, error) {
 	}
 	runtime := filepath.Join(a.cfg.RuntimeDir, version)
 	if info, err := os.Stat(runtime); err != nil || !info.IsDir() {
-		return "", fmt.Errorf("python runtime %s is not installed at %s", version, runtime)
+		return "", tell(reason(fmt.Sprintf("this machine has no Python %s runtime", version)), fmt.Errorf("python runtime %s is not installed at %s", version, runtime))
 	}
 	return runtime, nil
 }
@@ -615,6 +615,11 @@ func (c *container) observeExit(ctx context.Context) {
 	c.mu.Lock()
 	causes := exitCauses{stopping: c.stopping, loadError: c.loadError, commandExit: c.commandExit, lost: c.lost}
 	c.mu.Unlock()
+	if inspectErr != nil {
+		c.log.Warn("reading the container's exit failed", "error", inspectErr)
+	} else if state.Error != "" {
+		c.log.Warn("the runtime reported an error at exit", "error", state.Error)
+	}
 	c.exited(exitOf(state, inspectErr, causes))
 }
 
@@ -626,31 +631,27 @@ type exitCauses struct {
 }
 
 func exitOf(state *containertypes.State, inspectErr error, causes exitCauses) *hostproto.ContainerExit {
-	exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED}
+	exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: "the container exited"}
 	if inspectErr != nil {
-		exit.Message = inspectErr.Error()
+		exit.Message = "the machine could not read how the container exited"
 	} else {
 		exit.ExitCode = arith.ClampInt32(state.ExitCode)
-		exit.Message = fmt.Sprintf("container exited with code %d", state.ExitCode)
-		if state.Error != "" {
-			exit.Message += ": " + state.Error
-		}
 	}
 	switch {
 	case causes.stopping:
-		exit.Reason = hostproto.ExitReason_EXIT_REASON_STOPPED
+		exit.Reason, exit.Message = hostproto.ExitReason_EXIT_REASON_STOPPED, "the container was stopped"
 	case causes.loadError != nil:
 		exit.Reason = hostproto.ExitReason_EXIT_REASON_LOAD_ERROR
 		exit.Error = causes.loadError
 		exit.Message = causes.loadError.GetMessage()
 	case inspectErr == nil && state.OOMKilled:
-		exit.Reason = hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY
+		exit.Reason, exit.Message = hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY, "the container ran out of memory"
 	case causes.commandExit != nil:
 		exit.Reason = hostproto.ExitReason_EXIT_REASON_EXITED
 		exit.ExitCode = *causes.commandExit
 		exit.Message = fmt.Sprintf("the command exited with code %d", *causes.commandExit)
 	case causes.lost != "":
-		exit.Message = string(causes.lost)
+		exit.Reason, exit.Message = hostproto.ExitReason_EXIT_REASON_LOST, string(causes.lost)
 	}
 	return exit
 }

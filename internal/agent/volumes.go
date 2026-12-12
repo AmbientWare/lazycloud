@@ -490,6 +490,9 @@ func (v *volumes) bind(m *mounter, n int, dir string) (string, error) {
 				next, err = unix.Openat2(fd, name, how)
 			}
 		}
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) {
+			return "", tell(reason(fmt.Sprintf("the volume's directory %q is a link or leads outside the volume", dir)), err)
+		}
 		if err != nil {
 			return "", fmt.Errorf("open %q beneath the mount: %w", name, err)
 		}
@@ -704,6 +707,7 @@ func (v *volumes) start(ctx context.Context, m *mounter, image string, spec moun
 	printed := time.NewTicker(mountOutputPoll)
 	defer printed.Stop()
 	var failure string
+	untrusted := false
 	for failure == "" {
 		if mounted(m.dir) && v.markUp(m) {
 			return nil
@@ -712,7 +716,7 @@ func (v *volumes) start(ctx context.Context, m *mounter, image string, spec moun
 		case <-poll.C:
 		case now := <-printed.C:
 			if v.printedSince(ctx, m.name, since, certificateFailure) {
-				failure = "cannot verify its store's certificate"
+				failure, untrusted = "cannot verify its store's certificate", true
 			}
 			since = now
 		case <-m.exited:
@@ -724,7 +728,11 @@ func (v *volumes) start(ctx context.Context, m *mounter, image string, spec moun
 		}
 	}
 	output := cmp.Or(v.a.containerOutput(context.WithoutCancel(ctx), m.name), "it printed nothing")
-	return fmt.Errorf("%s %s: %s", spec.what, failure, output)
+	err := fmt.Errorf("%s %s: %s", spec.what, failure, output)
+	if untrusted {
+		return tell(reason(spec.what+" "+failure), err)
+	}
+	return err
 }
 
 func (v *volumes) printedSince(ctx context.Context, name string, since time.Time, text string) bool {
@@ -1018,7 +1026,7 @@ func (v *volumes) adopt(ctx context.Context, summaries []containertypes.Summary)
 	}
 	for _, id := range lost {
 		if c := v.a.lookup(id); c != nil {
-			c.fail(ctx, "a volume mount of this container stopped while the agent was away")
+			c.fail(ctx, "the machine stopped serving the container's volumes")
 		}
 	}
 	v.a.goOwned(func(ctx context.Context) { v.stopAll(ctx, dead, orphans...) })

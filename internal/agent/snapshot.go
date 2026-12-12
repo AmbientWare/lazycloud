@@ -252,7 +252,7 @@ func (a *Agent) snapshot(request *hostproto.SnapshotContainer) {
 		cancel()
 		result := &hostproto.CompleteSnapshotRequest{ContainerId: request.GetContainerId(), SnapshotId: request.GetSnapshotId(), SizeBytes: size, Sha256: sum}
 		if err != nil {
-			result = &hostproto.CompleteSnapshotRequest{ContainerId: request.GetContainerId(), SnapshotId: request.GetSnapshotId(), Failure: err.Error()}
+			result = &hostproto.CompleteSnapshotRequest{ContainerId: request.GetContainerId(), SnapshotId: request.GetSnapshotId(), Failure: string(reasonOf(err, "the machine could not save the container's snapshot"))}
 			a.log.Warn("snapshot failed", "container_id", request.GetContainerId(), "snapshot_id", request.GetSnapshotId(), "error", err)
 		} else {
 			a.log.Info("snapshot uploaded", "container_id", request.GetContainerId(), "snapshot_id", request.GetSnapshotId(), "bytes", size)
@@ -405,7 +405,7 @@ func (c *container) waitReady(ctx context.Context, probe *hostproto.ReadinessPro
 		}
 		last = err
 		if !hostproto.Sleep(ctx, interval) {
-			return fmt.Errorf("the container was not ready within %v: %w", timeout, last)
+			return tell(reason(fmt.Sprintf("the container was not ready within %v", timeout)), last)
 		}
 	}
 }

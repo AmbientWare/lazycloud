@@ -334,7 +334,7 @@ func (a *Agent) stop(stop *hostproto.StopContainer) {
 	c, known := a.containers[id]
 	if !known {
 		c = a.newContainer(id, "", 0, nil, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-		c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, Message: "not running on this host"}
+		c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, Message: "the container is not running on its machine"}
 		c.exitedAt = time.Now()
 		a.containers[id] = c
 	}

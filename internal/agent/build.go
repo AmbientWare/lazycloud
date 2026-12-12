@@ -114,7 +114,7 @@ func (a *Agent) startBuild(spec *hostproto.StartContainer) {
 	a.mu.Unlock()
 	c.report()
 	if !known && a.cfg.DatabaseHost {
-		c.exited(&hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_START_FAILED, Message: errWorkloadOnDatabaseHost.Error()})
+		c.exited(c.buildStartFailure(errWorkloadOnDatabaseHost))
 		return
 	}
 	if !known {
@@ -292,11 +292,13 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 			}
 			return builderResult{report: failedBuild(c.id, exit.Message, lines), exit: exit}
 		}
-		return exited(&hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: fmt.Sprintf("waiting for the builder failed: %v", err)})
+		c.log.Warn("waiting for the builder failed", "error", err)
+		return exited(&hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: "the machine lost track of the build"})
 	}
 	state, err := c.a.exitState(context.WithoutCancel(ctx), c.dockerName())
 	if err != nil {
-		return exited(&hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: err.Error()})
+		c.log.Warn("reading the builder's exit failed", "error", err)
+		return exited(&hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: "the machine could not read how the build ended"})
 	}
 	lines := tail()
 	exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, ExitCode: arith.ClampInt32(state.ExitCode)}
@@ -312,7 +314,7 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 		}
 		return exited(exit)
 	case strconv.Itoa(state.ExitCode) == builderHostFailed:
-		exit.Message = "BuildKit could not run on this host"
+		exit.Message = "the builder could not run on its machine"
 		failure := failedBuild(c.id, exit.Message, lines)
 		failure.FailureTransient = true
 		return builderResult{report: failure, exit: exit}
@@ -322,8 +324,9 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 	}
 	digest, err := readBuildDigest(metadata)
 	if err != nil {
-		exit.Message = err.Error()
-		return builderResult{report: failedBuild(c.id, err.Error(), lines), exit: exit}
+		c.log.Warn("the built image's metadata is unreadable", "error", err)
+		exit.Message = "the machine could not read the built image's digest"
+		return builderResult{report: failedBuild(c.id, exit.Message, lines), exit: exit}
 	}
 	logs.add(ctx, "pushed "+build.GetPushRepository()+"@"+digest)
 	exit.Message = "build finished"
@@ -336,7 +339,7 @@ func (c *container) buildStartFailure(err error) *hostproto.ContainerExit {
 		reason = hostproto.ExitReason_EXIT_REASON_STOPPED
 	}
 	c.log.Warn("build container did not start", "error", err)
-	return &hostproto.ContainerExit{Reason: reason, Message: err.Error()}
+	return &hostproto.ContainerExit{Reason: reason, Message: string(reasonOf(err, "the machine could not start the build"))}
 }
 
 func pushedBuild(container, digest string) *hostproto.CompleteImageBuildRequest {

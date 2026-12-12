@@ -400,9 +400,9 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 		c.holdExitForBlockVolume()
 		c.checkpointable = summary.Labels[labelCheckpointable] == "true"
 		c.exitedAt = time.Now()
-		c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: "exited while the agent was away"}
+		c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: "the container exited"}
 		if summary.State == containertypes.StateCreated {
-			c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_START_FAILED, Message: "the agent restarted before the container started"}
+			c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_START_FAILED, Message: "the machine restarted its services before the container started"}
 		} else if state, err := a.exitState(ctx, c.dockerName()); err == nil {
 			c.exit.ExitCode = arith.ClampInt32(state.ExitCode)
 			if state.OOMKilled {

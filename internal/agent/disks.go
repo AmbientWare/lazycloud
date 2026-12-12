@@ -121,7 +121,7 @@ func (c *container) attachDisks(ctx context.Context, specs []*hostproto.DiskAtta
 		return nil, nil
 	}
 	if c.a.diskErr != nil {
-		return nil, fmt.Errorf("this host cannot attach disks: %w", c.a.diskErr)
+		return nil, tell("this machine cannot attach disks", fmt.Errorf("this host cannot attach disks: %w", c.a.diskErr))
 	}
 	var binds []mount.Mount
 	for _, spec := range specs {
@@ -130,13 +130,13 @@ func (c *container) attachDisks(ctx context.Context, specs []*hostproto.DiskAtta
 		case target == "/" && devbox:
 			target = devboxRoot
 		case target == "/" || !filepath.IsAbs(target):
-			return nil, fmt.Errorf("disk %s: Docker hosts mount disks at an absolute directory, not %q", spec.GetName(), spec.GetMountPath())
+			return nil, tell(reason(fmt.Sprintf("disk %s mounts at an absolute directory, not %q", spec.GetName(), spec.GetMountPath())), nil)
 		}
 		ctx, span := telemetry.Start(ctx, "agent.disk_attach", trace.WithAttributes(attribute.String("lazycloud.disk", spec.GetName())))
 		source, err := c.attachDisk(ctx, spec.GetName())
 		telemetry.Fail(span, err)
 		if err != nil {
-			return nil, fmt.Errorf("attach disk %s: %w", spec.GetName(), err)
+			return nil, failing(fmt.Errorf("attach disk %s: %w", spec.GetName(), err), reason(fmt.Sprintf("disk %s could not be attached on its machine", spec.GetName())))
 		}
 		binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: source, Target: target})
 	}
@@ -213,7 +213,7 @@ func (c *container) acquire(ctx context.Context, name string) (*hostproto.Acquir
 			return lease, nil
 		}
 		if (status.Code(err) != codes.Aborted && !retryable(err)) || time.Now().After(deadline) {
-			return nil, fmt.Errorf("acquire disk %s: %w", name, err)
+			return nil, fmt.Errorf("acquire disk %s: %w", name, refusalOf(err))
 		}
 		c.log.Info("disk is held elsewhere; waiting", "disk", name, "error", err)
 		if !hostproto.Sleep(ctx, retry.Next()) {

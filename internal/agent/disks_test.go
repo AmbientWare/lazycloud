@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -46,7 +45,7 @@ func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 	reported := slices.Clone(view.diskFailures)
 	view.mu.Unlock()
 	if len(reported) != 1 || reported[0].GetOperation() != hostproto.DiskOperation_DISK_OPERATION_RELEASE ||
-		!strings.Contains(reported[0].GetMessage(), "release refused for the test") {
+		reported[0].GetMessage() != "the machine could not save the disk's latest writes and will try again" {
 		t.Fatalf("reported failures %v, want the refused release", reported)
 	}
 
