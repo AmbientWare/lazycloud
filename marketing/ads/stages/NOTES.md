@@ -1,5 +1,5 @@
 # stages: "Same file. Laptop to production." (fifth cut)
-`out.mp4`: 14.0 s, 1920x1080, 30 fps, H.264 + AAC. Source `index.html`. Render: `.agents/skills/video-ads/scripts/render.sh marketing/ads/stages`.
+`out.mp4`: 14.0 s, 1920x1080, 30 fps, H.264 + AAC. Source `index.html`. Render: `marketing/scripts/render.sh marketing/ads/stages`.
 Idea: the `reports.py` card sits at the same pixels for the whole film and nothing in it animates; the world behind it changes on each command's Enter. The file is `docs/index.mdx`'s cut down to be valid at 38 px: `summarize` returns `sum(amounts)` as a float (no `Summary` model), so the result is `50.5`. Texture is only behind the text (the FractalNoise skies); there is no grain layer over the frame.
 ## Beats
 | Beat | Start | End | Seconds | Words on screen |

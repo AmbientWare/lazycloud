@@ -4,7 +4,7 @@ Idea: whatever the length, you pay per second while it runs. The amount in the h
 1 day, 1 hour, 1 minute and lands on 40 seconds; one decorator line asks for the GPU, one `lazycloud run`
 starts it, a clock runs 00:00 to 00:40 and stops dead, and its 40 ticks become the end card. The chip, the
 clock, the 40-tick meter and the 40 end-card ticks agree. No price, no claim that exactly 40 seconds are billed.
-Render: `.agents/skills/video-ads/scripts/render.sh marketing/ads/gpu`. Music: `assets/music/bed.mp3`.
+Render: `marketing/scripts/render.sh marketing/ads/gpu`. Music: `assets/music/bed.mp3`.
 ## Beats
 | Beat | Start | End | s | On screen |
 |---|---|---|---|---|

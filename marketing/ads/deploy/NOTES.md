@@ -5,7 +5,7 @@ Payoff: `lazycloud deploy api` resolves to `✓ live`, then "With LazyCloud, it 
 Way out: the camera pulls back to both windows and the paper wipes up over them.
 Sound moment: a riser climbing through the deploy command into a low hit on `✓ live`, its tail under the turn line.
 `out.mp4`: 14.08s, 1920x1080, 30fps, H.264 + AAC, -15.8 LUFS, peak -1.7 dB. Remotion (video-shotcraft), source in this folder.
-Render: `.agents/skills/video-ads/scripts/render.sh marketing/ads/deploy`.
+Render: `marketing/scripts/render.sh marketing/ads/deploy`.
 | Beat | Start | End | Secs | On screen |
 |---|---|---|---|---|
 | Hook | 0.0 | 2.5 | 2.5 | line 1 lands 0.3; "Shipping isn't." lands 1.2; marker on "isn't." 1.5; flood 2.2 |

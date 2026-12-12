@@ -19,8 +19,8 @@ wants the work thrown out and rethought, skip this.
 ## Seats
 
 Three delegates, started in parallel as fresh subagents (not forks: a fork carries your
-conclusions). If the user or another skill names the seats, use those: the `ad-judge` skill
-defines the three for a video ad. Otherwise choose three views that would disagree usefully about
+conclusions). If the user or another skill names the seats, use those.
+Otherwise choose three views that would disagree usefully about
 this work, and say what each is accountable for. For code: correctness (does it do what it
 claims, under failure and concurrency), design (is this the simplest shape that fits the
 codebase's rules), and the operator or user (what breaks for the person who runs or calls it).

@@ -6,7 +6,7 @@ Way out: cut from the held result to the end card; a cyan rule lands and the loc
 Sound moment: the song, already murmuring under the hook, opens up on the beat the pile becomes the line.
 
 `out.mp4`: 14.06s, 1920x1080, 30fps, H.264 + AAC, -14.8 LUFS, -1.3 dBTP. Render:
-`.agents/skills/video-ads/scripts/render.sh marketing/ads/one-line`. Source: `src/`.
+`marketing/scripts/render.sh marketing/ads/one-line`. Source: `src/`.
 Features (video-shotcraft): one 3D world with an inverse-pose camera (terminal-3d card), card-stack landings, Look/Polish
 stage light. Grain and vignette sit under all content. The camera holds the line at 0.56 scale and the deploy at 0.53, and
 the labels are 96 px in world space ("memory" sits 70 px right of its argument so it clears "CPU").
@@ -18,7 +18,7 @@ the labels are 96 px in world space ("memory" sits 70 px right of its argument s
 | Arguments | 5.0 | 8.3 | 3.3 | "packages + Python version", "CPU", "memory" light 5.5 to 6.1, held 2.2 |
 | Deploy | 8.3 | 11.2 | 2.9 | command typed 8.8 to 9.5, `✓ live` at 10.0, held 1.2 |
 | End card | 11.2 | 14.0 | 2.8 | lockup, "Say what your code needs. LazyCloud runs it.", lazycloud.dev by 11.8, held 2.2 |
-## Sound plan (ad-sound recipe; 5 events besides typing; level is relative to the music's lift)
+## Sound plan (5 events besides typing; level is relative to the music's lift)
 | s | on screen | layer | sound | source, licence | dB |
 |---|---|---|---|---|---|
 | 0-14 | whole ad | music | House 02, one stretch from 66.47 s: murmur (380 Hz low-pass) to 2.3, swell to 3.83, lift on the song's downbeat at 3.83, settles 5 dB from 6.5, fades from 12.5 | Lily J, Mixkit 744, Mixkit free licence | 0 |

@@ -1,7 +1,7 @@
 # workloads: "One app. Every workload."
 
 `out.mp4`: 16.5 s, 1920x1080, 30 fps, H.264 yuv420p + AAC. Source: `index.html` (HyperFrames).
-Render: `.agents/skills/video-ads/scripts/render.sh marketing/ads/workloads`. One file, `product.py`: four calls each turn part of it into a workload in one
+Render: `marketing/scripts/render.sh marketing/ads/workloads`. One file, `product.py`: four calls each turn part of it into a workload in one
 shot with no cut (the hero, 9.2 s), then one `lazycloud deploy product` brings all four on.
 | Beat | Start | End | s | On screen |
 |---|---|---|---|---|
@@ -15,7 +15,7 @@ shot with no cut (the hero, 9.2 s), then one `lazycloud deploy product` brings a
 
 Features: registry `fractal-noise` behind the content, no grain layer over the frame; motion blur on moves;
 `clip-path` world changes. Facts: a deploy starts every kind except sandboxes, so that chip reads "on demand".
-## Sound (ad-sound recipe; measured, not heard: -15.3 LUFS, -1.3 dBTP).
+## Sound (measured, not heard: -15.3 LUFS, -1.3 dBTP).
 | s | On screen | Layer | Sound | Level vs open music |
 |---|---|---|---|---|
 | 0-4.2 | hook | designed | quiet bed: `drone.mp3` ("drone_11.wav", myluckyfeet, CC0, Freesound 277369) | about -15 dB |

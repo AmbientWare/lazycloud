@@ -1,13 +1,14 @@
 #!/bin/sh
 set -eu
 AD="$(cd "$1" && pwd)"
-TOOLS="$(cd "$(dirname "$0")/../../../../marketing/.tools" && pwd)"
+shift
+TOOLS="$(cd "$(dirname "$0")/../.tools" && pwd)"
 mkdir -p "$AD/work"
 if [ -f "$AD/hyperframes.json" ]; then
-  (cd "$AD" && "$TOOLS/hf.sh" render -q high -o work/render.mp4)
+  (cd "$AD" && "$TOOLS/hf.sh" render -q high -o work/render.mp4 "$@")
 elif [ -f "$AD/remotion.config.ts" ]; then
   ln -sfn "$TOOLS/remotion/node_modules" "$AD/node_modules"
-  (cd "$AD" && npx remotion render src/index.ts Ad work/render.mp4 --color-space=bt709 --image-format=png --log=error)
+  (cd "$AD" && npx remotion render src/index.ts Ad work/render.mp4 --color-space=bt709 --image-format=png "$@")
 else
   echo "$AD has neither hyperframes.json nor remotion.config.ts" >&2; exit 1
 fi
