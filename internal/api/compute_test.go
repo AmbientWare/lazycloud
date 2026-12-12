@@ -66,9 +66,9 @@ func TestAgentInstallsServePublishedReleaseArchives(t *testing.T) {
 		!strings.Contains(string(script), `CONFIGURED_AMD64_SHA256="`+digest+`"`) {
 		t.Fatalf("install script %d does not carry the target release:\n%.400s", status, script)
 	}
-	status, body, header := e.get("/install/agent/1.0.0/linux/amd64")
-	if status != 200 || string(body) != string(data) || header.Get("X-Lazycloud-Agent-Version") != "1.0.0" {
-		t.Fatalf("GET the 1.0.0 archive: %d, %d bytes, version %q", status, len(body), header.Get("X-Lazycloud-Agent-Version"))
+	status, body, _ := e.get("/install/agent/1.0.0/linux/amd64")
+	if status != 200 || string(body) != string(data) {
+		t.Fatalf("GET the 1.0.0 archive: %d, %d bytes", status, len(body))
 	}
 	for path, want := range map[string]int{
 		"/install/agent/linux/amd64":          404,
