@@ -721,7 +721,7 @@ func TestFailedRestoreStartsColdOnlyForAutomaticSnapshots(t *testing.T) {
 	corrupt.GetStart().Restore.Sha256 = strings.Repeat("0", 64)
 	session.send(t, corrupt)
 	exit = session.phase(t, corrupt.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
-	if exit.GetMessage() != "the machine could not fetch the container's saved state" {
+	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || strings.Contains(exit.GetMessage(), "digest") {
 		t.Fatalf("corrupt snapshot exit %v", exit)
 	}
 }

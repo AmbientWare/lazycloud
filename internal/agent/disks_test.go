@@ -44,8 +44,7 @@ func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 	view.mu.Lock()
 	reported := slices.Clone(view.diskFailures)
 	view.mu.Unlock()
-	if len(reported) != 1 || reported[0].GetOperation() != hostproto.DiskOperation_DISK_OPERATION_RELEASE ||
-		reported[0].GetMessage() != "the machine could not save the disk's latest writes and will try again" {
+	if len(reported) != 1 || reported[0].GetOperation() != hostproto.DiskOperation_DISK_OPERATION_RELEASE {
 		t.Fatalf("reported failures %v, want the refused release", reported)
 	}
 

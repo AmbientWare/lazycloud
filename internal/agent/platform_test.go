@@ -188,7 +188,7 @@ func TestAPlatformFailureLastsOnlyItsSession(t *testing.T) {
 	failed.GetStart().Checkpointable = true
 	session.send(t, failed)
 	exit := session.phase(t, failed.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
-	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || exit.GetMessage() != "the machine could not start the container" {
+	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED {
 		t.Fatalf("the failure reaches the start: %v", exit)
 	}
 

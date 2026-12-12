@@ -60,39 +60,36 @@ select a.workspace_id, a.id from workloads w join apps a on a.id = w.app_id wher
 
 func TestWhatAPodOrSandboxPortSendsItsCallerIsBilledAsItsEgress(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"pod", "sandbox"} {
-		t.Run(kind, func(t *testing.T) {
+	const size = 1 << 20
+	for _, row := range []struct {
+		name, kind string
+		upgraded   bool
+	}{
+		{"pod", "pod", false},
+		{"sandbox", "sandbox", false},
+		{"pod, on an upgraded connection", "pod", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool := dbtest.New(t)
 			host := dbtest.NewHost(t, pool, 4000, 1<<32)
-			workload, container := portContainer(t, pool, host, kind)
+			workload, container := portContainer(t, pool, host, row.kind)
 			e := newTestEdge(t, pool)
 			writingRequests(t, e)
-			const size = 1 << 20
-			parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
-				return &answeringStream{ctx: ctx, answers: answering(make([]byte, size))}
-			})
-
-			w := httptest.NewRecorder()
-			e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, e.ContainerPortURL(container, podFixturePort), nil))
-			if w.Code != http.StatusOK || w.Body.Len() != size {
-				t.Fatalf("the %s's port answered %d with %d bytes; want 200 with %d", kind, w.Code, w.Body.Len(), size)
+			address := e.ContainerPortURL(container, podFixturePort)
+			if row.upgraded {
+				upgradedConnection(t, e, host, strings.TrimPrefix(address, "http://"))(size)
+			} else {
+				parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
+					return &answeringStream{ctx: ctx, answers: answering(make([]byte, size))}
+				})
+				w := httptest.NewRecorder()
+				e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, address, nil))
+				if w.Code != http.StatusOK || w.Body.Len() != size {
+					t.Fatalf("the %s's port answered %d with %d bytes; want 200 with %d", row.name, w.Code, w.Body.Len(), size)
+				}
 			}
 			awaitBilled(t, pool, workload, size)
 		})
 	}
-}
-
-func TestWhatAPodPortSendsOnAnUpgradedConnectionIsBilledAsItsEgress(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	host := dbtest.NewHost(t, pool, 4000, 1<<32)
-	workload, container := portContainer(t, pool, host, "pod")
-	e := newTestEdge(t, pool)
-	writingRequests(t, e)
-	receive := upgradedConnection(t, e, host, strings.TrimPrefix(e.ContainerPortURL(container, podFixturePort), "http://"))
-
-	const frame = 1 << 20
-	receive(frame)
-	awaitBilled(t, pool, workload, frame)
 }
