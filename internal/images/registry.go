@@ -207,12 +207,15 @@ func (r *resolver) layers(ctx context.Context, ref string, auth *Auth, insecure 
 	if err != nil {
 		return nil, fmt.Errorf("%w: read %s: %w", ErrRegistryUnavailable, ref, err)
 	}
-	return imageLayers(ref, img)
+	return imageLayers(ref, img, architecture)
 }
 
-// The registry checks each blob against its digest; the diff_ids are only
-// what the config claims.
-func imageLayers(ref string, img v1.Image) ([]registryLayer, error) {
+// A reference to one image and not an index of them gives that image
+// whatever was asked for, so one whose config names another architecture is
+// refused here and never started on a host that cannot run it. The registry
+// checks each blob against its digest; the diff_ids are only what the config
+// claims.
+func imageLayers(ref string, img v1.Image, architecture string) ([]registryLayer, error) {
 	manifest, err := img.Manifest()
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the manifest of %s: %w", ErrRegistryUnavailable, ref, err)
@@ -220,6 +223,9 @@ func imageLayers(ref string, img v1.Image) ([]registryLayer, error) {
 	config, err := img.ConfigFile()
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the config of %s: %w", ErrRegistryUnavailable, ref, err)
+	}
+	if config.Architecture != "" && config.Architecture != architecture {
+		return nil, apitypes.Invalid("%s is built for %s and has no %s build", ref, config.Architecture, architecture)
 	}
 	if len(manifest.Layers) > maxImageLayers {
 		return nil, apitypes.Invalid("the image has %d layers; at most %d are supported", len(manifest.Layers), maxImageLayers)

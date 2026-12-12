@@ -121,7 +121,7 @@ func (c *container) attachDisks(ctx context.Context, specs []*hostproto.DiskAtta
 		return nil, nil
 	}
 	if c.a.diskErr != nil {
-		return nil, fmt.Errorf("this host cannot attach disks: %w", c.a.diskErr)
+		return nil, tell("this machine cannot attach disks", fmt.Errorf("this host cannot attach disks: %w", c.a.diskErr))
 	}
 	var binds []mount.Mount
 	for _, spec := range specs {
@@ -130,17 +130,17 @@ func (c *container) attachDisks(ctx context.Context, specs []*hostproto.DiskAtta
 		case target == "/" && devbox:
 			target = devboxRoot
 		case target == "/" || !filepath.IsAbs(target):
-			return nil, fmt.Errorf("disk %s: Docker hosts mount disks at an absolute directory, not %q", spec.GetName(), spec.GetMountPath())
+			return nil, tell(reasonf("disk %s mounts at an absolute directory, not %q", spec.GetName(), spec.GetMountPath()), nil)
 		}
 		ctx, span := telemetry.Start(ctx, "agent.disk_attach", trace.WithAttributes(attribute.String("lazycloud.disk", spec.GetName())))
 		source, err := c.attachDisk(ctx, spec.GetName())
 		telemetry.Fail(span, err)
 		if err != nil {
-			return nil, fmt.Errorf("attach disk %s: %w", spec.GetName(), err)
+			return nil, failing(fmt.Errorf("attach disk %s: %w", spec.GetName(), err), reasonf("disk %s could not be attached on its machine", spec.GetName()))
 		}
 		binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: source, Target: target})
 	}
-	c.a.goOwned(func(context.Context) { c.publishLoop(c.work) }) //nolint:contextcheck // Publishing lasts as long as the container's work.
+	c.goWork(c.publishLoop)
 	return binds, nil
 }
 
@@ -213,7 +213,7 @@ func (c *container) acquire(ctx context.Context, name string) (*hostproto.Acquir
 			return lease, nil
 		}
 		if (status.Code(err) != codes.Aborted && !retryable(err)) || time.Now().After(deadline) {
-			return nil, fmt.Errorf("acquire disk %s: %w", name, err)
+			return nil, fmt.Errorf("acquire disk %s: %w", name, refusalOf(err))
 		}
 		c.log.Info("disk is held elsewhere; waiting", "disk", name, "error", err)
 		if !hostproto.Sleep(ctx, retry.Next()) {
@@ -287,12 +287,20 @@ func (c *container) publishLoop(ctx context.Context) {
 	}
 }
 
+func lostDisk(d *heldDisk, cause reason) reason {
+	return reasonf("disk %s stopped being served: %s; what reached it is saved", d.Name, string(cause))
+}
+
+func diskLostOf(d *heldDisk, err error) reason {
+	return lostDisk(d, reasonOf(err, "the machine stopped serving it"))
+}
+
 func (c *container) tendDisk(ctx context.Context, d *heldDisk, now bool) bool {
 	dirty, stalled, err := c.a.diskEngine.Status(ctx, d.ID)
 	lost := errors.Is(err, diskengine.ErrAttachmentLost)
 	switch {
 	case lost:
-		c.fail(ctx, "disk "+d.Name+" stopped being served ("+err.Error()+"); what reached it is saved")
+		c.fail(ctx, diskLostOf(d, err))
 	case err != nil:
 		c.log.Warn("reading a disk's status failed", "disk", d.Name, "error", err)
 		return true
@@ -306,7 +314,7 @@ func (c *container) tendDisk(ctx context.Context, d *heldDisk, now bool) bool {
 			c.log.Warn("publishing disk failed; retrying next round", "disk", d.Name, "error", err)
 		}
 		if errors.Is(err, diskengine.ErrAttachmentLost) {
-			c.fail(ctx, "disk "+d.Name+" stopped being served ("+err.Error()+"); what reached it is saved")
+			c.fail(ctx, diskLostOf(d, err))
 		}
 		c.a.reportDisk(ctx, c.id, d, hostproto.DiskOperation_DISK_OPERATION_PUBLISH, err)
 		if dirty, stalled, err = c.a.diskEngine.Status(ctx, d.ID); err != nil {
@@ -375,13 +383,13 @@ func nothingLeftToPublish(err error) bool {
 }
 
 func (a *Agent) release(ctx context.Context, container string, d *heldDisk) error {
-	local := false
+	var local *diskengine.LocalDisk
 	if a.diskErr == nil {
 		var err error
-		if local, err = a.hasLocalDisk(ctx, d.ID); err != nil {
+		if local, err = a.localDisk(ctx, d.ID); err != nil {
 			return err
 		}
-		if local {
+		if local != nil {
 			if err = a.publish(ctx, container, d, true); nothingLeftToPublish(err) {
 				err = nil
 			}
@@ -392,12 +400,19 @@ func (a *Agent) release(ctx context.Context, container string, d *heldDisk) erro
 		if err != nil {
 			return err
 		}
+		if local, err = a.localDisk(ctx, d.ID); err != nil {
+			return err
+		}
 	}
-	_, err := a.payload.ReleaseDisk(ctx, &hostproto.ReleaseDiskRequest{ContainerId: container, DiskId: d.ID, LeaseToken: d.Token})
+	req := &hostproto.ReleaseDiskRequest{ContainerId: container, DiskId: d.ID, LeaseToken: d.Token}
+	if local != nil && local.Lost != "" {
+		req.Lost = string(lostDisk(d, relayed(local.Lost)))
+	}
+	_, err := a.payload.ReleaseDisk(ctx, req)
 	if err != nil && !fenced(err) {
 		return fmt.Errorf("release: %w", err)
 	}
-	if local {
+	if local != nil {
 		if err := a.diskEngine.Evict(d.ID); err != nil { //nolint:contextcheck // A local file removal.
 			return fmt.Errorf("delete the local copy: %w", err)
 		}
@@ -411,7 +426,8 @@ func (a *Agent) reportDisk(ctx context.Context, container string, d *heldDisk, o
 	}
 	req := &hostproto.RecordDiskFailureRequest{ContainerId: container, DiskId: d.ID, LeaseToken: d.Token}
 	if failure != nil {
-		req.Failure = &hostproto.DiskFailure{Operation: operation, Message: failure.Error()}
+		why := reasonOf(failure, "the machine could not save the disk's latest writes and will try again")
+		req.Failure = &hostproto.DiskFailure{Operation: operation, Message: string(why)}
 	}
 	if _, err := a.payload.RecordDiskFailure(ctx, req); err != nil && !fenced(err) {
 		a.log.Warn("recording a disk failure failed", "disk_id", d.ID, "error", err)
@@ -420,17 +436,17 @@ func (a *Agent) reportDisk(ctx context.Context, container string, d *heldDisk, o
 	d.reported = failure == nil
 }
 
-func (a *Agent) hasLocalDisk(ctx context.Context, disk string) (bool, error) {
+func (a *Agent) localDisk(ctx context.Context, disk string) (*diskengine.LocalDisk, error) {
 	disks, err := a.diskEngine.List(ctx)
 	if err != nil {
-		return false, fmt.Errorf("list local disks: %w", err)
+		return nil, fmt.Errorf("list local disks: %w", err)
 	}
 	for _, d := range disks {
 		if d.DiskID == disk {
-			return true, nil
+			return &d, nil
 		}
 	}
-	return false, nil
+	return nil, nil
 }
 
 func (a *Agent) releaseLeases(ctx context.Context) {

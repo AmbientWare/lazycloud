@@ -345,7 +345,9 @@ func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
 	h := startSupervisor(t)
 	c := h.accept()
 	c.configure(t, "app:handle", 2)
-	c.until(t, isReady)
+	if m, _ := c.until(t, isReady); !m.GetReady().GetAdmits() {
+		t.Fatalf("the supervisor's first ready message %v; want it to say it admits", m.GetReady())
+	}
 	dir := t.TempDir()
 	awayGate, awayDone, backGate := filepath.Join(dir, "away"), filepath.Join(dir, "away-done"), filepath.Join(dir, "back")
 	c.run(t, "away", `{"args": ["wait", "`+awayGate+`", "`+awayDone+`"]}`)
@@ -368,6 +370,9 @@ func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
 	running := slices.Sorted(slices.Values(m.GetReady().GetRunningAttempts()))
 	if !slices.Equal(running, []string{"away", "back"}) {
 		t.Fatalf("restated running attempts %v", running)
+	}
+	if !m.GetReady().GetAdmits() {
+		t.Fatalf("the supervisor's ready message after it connected again %v; want it to say it admits", m.GetReady())
 	}
 	release(t, backGate)
 	c.until(t, each(succeeded(t, "away"), succeeded(t, "back")))

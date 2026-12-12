@@ -272,7 +272,7 @@ func (q *Queries) KnownBlockVolumeSnapshots(ctx context.Context, ids []uuid.UUID
 
 const listBlockVolumeSnapshots = `-- name: ListBlockVolumeSnapshots :many
 select s.id, s.block_volume_id, s.database_id, s.database_name, s.engine, s.major_version, s.kind, s.state, s.taken_at,
-       s.expires_at, s.bytes
+       s.expires_at, s.bytes, coalesce(s.data_bytes, s.bytes) as data_bytes
 from block_volume_snapshots s
 where s.workspace_id = $1 and s.state <> 'deleting'
   and ($2::uuid is null or s.id < $2::uuid)
@@ -302,6 +302,7 @@ type ListBlockVolumeSnapshotsRow struct {
 	TakenAt       time.Time
 	ExpiresAt     *time.Time
 	Bytes         *int64
+	DataBytes     *int64
 }
 
 func (q *Queries) ListBlockVolumeSnapshots(ctx context.Context, arg ListBlockVolumeSnapshotsParams) ([]ListBlockVolumeSnapshotsRow, error) {
@@ -331,6 +332,7 @@ func (q *Queries) ListBlockVolumeSnapshots(ctx context.Context, arg ListBlockVol
 			&i.TakenAt,
 			&i.ExpiresAt,
 			&i.Bytes,
+			&i.DataBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -360,7 +362,7 @@ func (q *Queries) LockBlockVolumeSnapshot(ctx context.Context, arg LockBlockVolu
 
 const markBlockVolumeSnapshotDeleting = `-- name: MarkBlockVolumeSnapshotDeleting :execrows
 update block_volume_snapshots s
-set state = 'deleting'
+set state = 'deleting', expires_at = least(s.expires_at, now())
 where s.id = $1 and s.workspace_id = $2 and s.state <> 'deleting'
   and not exists (
       select 1 from block_volumes v where v.source_snapshot_id = s.id and v.state in ('pending', 'creating'))
@@ -380,7 +382,7 @@ func (q *Queries) MarkBlockVolumeSnapshotDeleting(ctx context.Context, arg MarkB
 }
 
 const markWorkspaceBlockVolumeSnapshotsDeleting = `-- name: MarkWorkspaceBlockVolumeSnapshotsDeleting :execrows
-update block_volume_snapshots set state = 'deleting'
+update block_volume_snapshots set state = 'deleting', expires_at = least(expires_at, now())
 where workspace_id = $1 and state <> 'deleting'
   and (not $2::bool or connection_id is null)
 `

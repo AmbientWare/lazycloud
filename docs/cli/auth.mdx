@@ -16,6 +16,11 @@ you, with access to every workspace your account belongs to. An expired code
 needs a fresh `lazycloud login`. The credential lives in
 `~/.lazycloud/config.yaml`.
 
+Use an account sign-in for `workspace create`, `workspace delete`,
+`compute instances`, and the `cloud`, `machine`, and `domain` commands.
+A token restricted to one workspace can run `compute status` and
+`compute workloads` there.
+
 CI needs no login step. It reads `LAZYCLOUD_TOKEN` from your secret store and
 `LAZYCLOUD_WORKSPACE` for the target workspace. To save a token in a local
 profile:
@@ -31,9 +36,14 @@ uv run lazycloud login --token "$LAZYCLOUD_TOKEN" --workspace <name>
 
 ```bash
 uv run lazycloud workspace list
-uv run lazycloud workspace use NAME        # the workspace later commands act in
-uv run lazycloud workspace rename NAME     # renames the current workspace
+uv run lazycloud workspace create NAME [--cloud aws]   # creates and selects it
+uv run lazycloud workspace use NAME                    # the workspace later commands act in
+uv run lazycloud workspace rename NAME                 # renames the current workspace
+uv run lazycloud workspace delete NAME [-y]            # deletes everything in it; -y skips the prompt
 ```
+
+[Compute](/platform/compute#where-a-workload-runs) covers where a new
+workspace runs and the plan limit on how many you own.
 
 `LAZYCLOUD_WORKSPACE` overrides the stored choice for every command, and
 `--workspace <name>` overrides it for one.

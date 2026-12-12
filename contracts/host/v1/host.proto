@@ -253,6 +253,16 @@ message Hello {
   bool database_host = 112;
   // What this agent's containers can run that an older agent's cannot.
   repeated AgentFeature features = 113;
+  // What the host's setup lets its containers do. Unset by an agent that
+  // does not say, which the server takes as neither yes nor no.
+  HostAbilities abilities = 114;
+}
+
+message HostAbilities {
+  // The host runs docker_enabled containers.
+  bool docker = 1;
+  // The host's Docker checkpoints and restores containers.
+  bool checkpoint = 2;
 }
 
 enum AgentFeature {
@@ -289,6 +299,9 @@ enum ExitReason {
   // The container or supervisor died unexpectedly.
   EXIT_REASON_CRASHED = 4;
   EXIT_REASON_OUT_OF_MEMORY = 5;
+  // The host stopped the container because something it needs there failed;
+  // message says what, and exit_code is only the signal it was stopped with.
+  EXIT_REASON_LOST = 6;
   // A pod's command ended on its own; exit_code is its status.
   EXIT_REASON_EXITED = 90;
 }
@@ -341,8 +354,10 @@ message ContainerMetrics {
 
 // EgressCounter is the running total of bytes a container sent to
 // addresses outside the fleet's private networks, as one counter counted
-// them. The host starts a new counter, with a later UUIDv7 id, whenever a
-// count starts again from zero, such as after the agent restarts.
+// them. What its host carries to the platform's own storage for it, at
+// StartContainer.storage_endpoints, is not among them. The host starts a
+// new counter, with a later UUIDv7 id, whenever a count starts again from
+// zero, such as after the agent restarts.
 message EgressCounter {
   string container_id = 1;
   string counter_id = 2;
@@ -596,6 +611,13 @@ message StartContainer {
   // Peer addresses of the region's hosts that hold the workspace's grant,
   // whose volume caches a frame is asked of before the store.
   repeated string volume_peers = 124;
+  // Where the platform's own object storage answers the container, each a
+  // host:port: the platform's bucket, which holds artifacts, and the
+  // workspace's, which holds volume files. The host forwards the
+  // container's connections there itself and counts none of them in
+  // EgressCounter. A host name is reached over TLS that names it; an
+  // address is reached as it is.
+  repeated string storage_endpoints = 125;
   reserved 123;
   // The W3C traceparent of the server's span that sent the start, when it
   // was sampled. The host's spans of the start are its children.
@@ -795,7 +817,8 @@ message SshServer {
 }
 
 // NetworkPolicy limits a container's outbound traffic. An allow list wins
-// over block: only those CIDR ranges are reachable.
+// over block: only those CIDR ranges are reachable, and the storage
+// endpoints of the container's start beside them.
 message NetworkPolicy {
   bool block = 1;
   repeated string allow = 2;
@@ -1147,6 +1170,10 @@ message ReleaseDiskRequest {
   string container_id = 1;
   string disk_id = 2;
   bytes lease_token = 3;
+  // Why the host stopped serving the disk before it released it, which lost
+  // the writes that had not reached the disk; empty when it served it to the
+  // end.
+  string lost = 4;
 }
 
 message ReleaseDiskResponse {}
@@ -1307,8 +1334,8 @@ message CompleteSnapshotRequest {
   string sha256 = 4;
   // Set when the snapshot failed.
   string failure = 5;
-  // The host cannot checkpoint, such as a runc host without CRIU.
-  bool unsupported = 6;
+  reserved 6;
+  reserved "unsupported";
 }
 
 message CompleteSnapshotResponse {}

@@ -20,6 +20,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { ApiError, type Schemas } from "@/lib/api/client";
 import { exactTime } from "@/lib/format";
+import { resourceNameError } from "@/lib/resource-name";
 import {
   createDatabase,
   databaseOptionsQueryOptions,
@@ -127,8 +128,9 @@ function DatabaseForm({
     disk === undefined
       ? Boolean(backup)
       : Number.isInteger(disk) && disk >= minGib && disk <= maxGib;
+  const nameError = resourceNameError(name.trim());
   const ready =
-    Boolean(name.trim()) &&
+    nameError === null &&
     size !== undefined &&
     (backup !== undefined || engine !== undefined) &&
     (cache || diskValid);
@@ -202,7 +204,11 @@ function DatabaseForm({
             onChange={(event) => setName(event.target.value)}
             placeholder="database-name"
             className="font-mono mt-1"
+            aria-invalid={name !== "" && nameError !== null}
           />
+          {name !== "" && nameError ? (
+            <span className="mt-1 block font-normal">{nameError}</span>
+          ) : null}
         </label>
         <DatabaseSizeOptions
           sizes={options.sizes}

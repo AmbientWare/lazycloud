@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,9 +29,8 @@ import (
 )
 
 const (
-	replayBytes     = 64 << 10
-	maxForwardTries = 16
-	bodyChunk       = 32 << 10
+	shortBodyBytes     = 64 << 10
+	maxNotRunningTries = 16
 )
 
 // ServeHTTP serves workload traffic: it resolves the host, authenticates,
@@ -54,9 +54,12 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e.serveTarget(w, r, t, t.authorized)
 }
 
-func (e *Edge) serveTarget(w http.ResponseWriter, r *http.Request, t target, platformTokenConsumed bool) {
-	if !t.workload.accepting {
-		writeError(w, http.StatusNotFound, "the deployment is stopped")
+func (e *Edge) serveTarget(out http.ResponseWriter, r *http.Request, t target, platformTokenConsumed bool) {
+	flow := e.OpenFlow(t.workload.workspace, t.workload.appID, t.workload.id)
+	defer flow.Close()
+	w := flow.Writer(out)
+	if refusal := t.workload.refusal; refusal != nil {
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, refusal.Error())
 		return
 	}
 	switch t.workload.kind {
@@ -64,12 +67,12 @@ func (e *Edge) serveTarget(w http.ResponseWriter, r *http.Request, t target, pla
 		e.invoke(w, r, t)
 	case apitypes.WorkloadKindEndpoint:
 		if r.URL.Path != t.release.route {
-			writeError(w, http.StatusNotFound, "endpoint route not found")
+			apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "endpoint route not found")
 			return
 		}
 		if !t.release.allows(r.Method) {
 			w.Header().Set("Allow", strings.Join(t.release.methods, ", "))
-			writeError(w, http.StatusMethodNotAllowed, "endpoint method not allowed")
+			apitypes.WriteError(w, http.StatusMethodNotAllowed, apitypes.InvalidRequest, "endpoint method not allowed")
 			return
 		}
 		fallthrough
@@ -78,50 +81,51 @@ func (e *Edge) serveTarget(w http.ResponseWriter, r *http.Request, t target, pla
 			e.proxy(w, r, t, platformTokenConsumed, rec)
 		})
 	case apitypes.WorkloadKindPod, apitypes.WorkloadKindSandbox:
-		writeError(w, http.StatusNotFound, "pods answer on <id>-<port> hosts")
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "pods answer on <id>-<port> hosts")
 	default:
-		writeError(w, http.StatusNotFound, "no workload answers on this host")
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "no workload answers on this host")
 	}
 }
 
 func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var failed *releaseFailedError
 	var refused *apitypes.Error
+	var unread *bodyError
+	if ended, ok := apitypes.EndedFor(r.Context()); ok {
+		apitypes.WriteJSON(w, ended.Code.HTTPStatus(), ended)
+		return
+	}
 	switch {
-	case errors.As(err, &refused) && refused.Code == apitypes.Unsupported:
-		writeError(w, http.StatusBadRequest, refused.Message)
-	case errors.As(err, &refused) && refused.Code == apitypes.PaymentRequired:
-		writeError(w, http.StatusPaymentRequired, refused.Message)
-	case errors.As(err, &refused) && refused.Code == apitypes.LimitReached:
-		writeError(w, http.StatusConflict, refused.Message)
+	case errors.As(err, &unread):
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, unread.Error())
+	case errors.As(err, &refused) && (refused.Code == apitypes.Unsupported || refused.Code == apitypes.PaymentRequired ||
+		refused.Code == apitypes.LimitReached):
+		apitypes.WriteJSON(w, refused.Code.HTTPStatus(), refused)
 	case errors.Is(err, errNoRoute):
-		writeError(w, http.StatusNotFound, err.Error())
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, err.Error())
 	case errors.Is(err, identity.ErrUnauthenticated):
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+		apitypes.WriteError(w, http.StatusUnauthorized, apitypes.Unauthenticated, "a valid bearer token is required")
 	case errors.Is(err, identity.ErrForbidden), errors.Is(err, identity.ErrNotFound):
-		writeError(w, http.StatusForbidden, "the token cannot reach this workspace")
+		apitypes.WriteError(w, http.StatusForbidden, apitypes.Forbidden, "the token cannot reach this workspace")
 	case errors.Is(err, errCrossOrigin):
-		writeError(w, http.StatusForbidden, err.Error())
+		apitypes.WriteError(w, http.StatusForbidden, apitypes.Forbidden, err.Error())
 	case errors.Is(err, errTooManyWait):
-		writeError(w, http.StatusTooManyRequests, "endpoint request buffer is full")
+		apitypes.WriteError(w, http.StatusTooManyRequests, apitypes.Unavailable, "endpoint request buffer is full")
 	case errors.Is(err, errNoCapacity):
-		writeError(w, http.StatusGatewayTimeout, err.Error())
+		apitypes.WriteError(w, http.StatusGatewayTimeout, apitypes.Unavailable, err.Error())
 	case errors.As(err, &failed):
-		writeError(w, http.StatusInternalServerError, failed.Error())
+		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, failed.Error())
 	case errors.Is(err, errBodyTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, err.Error())
 	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull):
-		writeError(w, http.StatusServiceUnavailable, err.Error())
-	case r.Context().Err() != nil:
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
+	case clientLeft(r, err):
+		apitypes.WriteClientClosed(w)
 	default:
 		e.logger.ErrorContext(r.Context(), "edge request failed", "host", r.Host, "path", r.URL.Path, "error", err)
-		writeError(w, http.StatusBadGateway, "the request could not reach the workload")
+		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the workload")
 	}
-}
-
-func writeError(w http.ResponseWriter, status int, message string) {
-	apitypes.WriteJSON(w, status, map[string]string{"error": message})
 }
 
 var (
@@ -129,6 +133,48 @@ var (
 	errBusy         = errors.New("every container is busy")
 	errBufferFull   = errors.New("the edge holds too many request bodies; try again")
 )
+
+type bodyError struct{ err error }
+
+func (b *bodyError) Error() string {
+	if _, network := errors.AsType[net.Error](b.err); network {
+		return "the request body could not be read: its connection failed"
+	}
+	return "the request body could not be read: " + b.err.Error()
+}
+
+func (b *bodyError) Unwrap() error { return b.err }
+
+// ErrHostFailed is the failure of an exchange whose client was still there.
+// Ending an exchange ends the reading of a body that is still being sent,
+// which the server takes for the client leaving, so the request's context
+// no longer tells that client from one that left.
+var ErrHostFailed = errors.New("the host failed the request")
+
+func hostFailed(left bool, err error) error {
+	if left {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrHostFailed, err)
+}
+
+func readWhole(r io.Reader, limit int64) ([]byte, error) {
+	data, err := limitio.ReadAtMost(r, limit)
+	switch {
+	case errors.Is(err, limitio.ErrTooLarge):
+		return nil, errBodyTooLarge
+	case errors.Is(err, errBufferFull):
+		return nil, errBufferFull
+	case err != nil:
+		return nil, &bodyError{err}
+	}
+	return data, nil
+}
+
+func clientLeft(r *http.Request, err error) bool {
+	_, endedBody := errors.AsType[*bodyError](err)
+	return r.Context().Err() != nil && !errors.Is(err, ErrHostFailed) && !endedBody
+}
 
 func isPlatformToken(value string) bool {
 	_, credential, found := strings.Cut(strings.TrimSpace(value), " ")
@@ -141,11 +187,56 @@ func isPlatformToken(value string) bool {
 type requestBody struct {
 	buffered []byte
 	stream   io.Reader
+	client   *clientBody
+	started  bool
 	upgrade  bool
 	release  func()
 }
 
-func (b *requestBody) replayable() bool { return b.stream == nil }
+type clientBody struct {
+	r       io.Reader
+	rc      *http.ResponseController
+	conn    net.Conn
+	unread  *connWatch
+	reading sync.Mutex
+	ended   atomic.Bool
+	failed  error
+}
+
+var errBodyEnded = errors.New("the reading of the request body was ended")
+
+func (b *clientBody) Read(p []byte) (int, error) {
+	b.reading.Lock()
+	defer b.reading.Unlock()
+	if b.ended.Load() {
+		return 0, errBodyEnded
+	}
+	n, err := b.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && !b.ended.Load() {
+		b.failed = err
+	}
+	return n, err
+}
+
+// end stops the reading for good: a read in flight returns and none starts.
+// Only a read deadline in the past ends a read of the connection, and the
+// server takes that failed read for the client leaving: it cancels the
+// request's context and stops watching the connection.
+func (b *clientBody) end() {
+	b.ended.Store(true)
+	_ = b.rc.SetReadDeadline(time.Now())
+	b.reading.Lock()
+	defer b.reading.Unlock()
+}
+
+func (b *clientBody) unwatch() {
+	b.unread.stop(time.Time{})
+	b.unread = nil
+}
+
+func (b *requestBody) resendable() bool { return b.stream == nil || !b.started }
+
+func (b *requestBody) empty() bool { return b.stream == nil && len(b.buffered) == 0 }
 
 const maxBufferedBodyBytes = 512 << 20
 
@@ -176,69 +267,88 @@ func (br *budgetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (e *Edge) readBody(r *http.Request, endpoint bool) (*requestBody, error) {
-	limit := int64(replayBytes)
-	if endpoint {
-		limit = execution.MaxPayloadBytes
-	}
+// readBody returns r's body on its way to a container. The server sees a
+// client leave only once the body is read to its end, so until a body left
+// unread here is read its connection is watched instead, and left is
+// called if the client leaves meanwhile.
+func (e *Edge) readBody(r *http.Request, rc *http.ResponseController, endpoint bool, left func()) (*requestBody, error) {
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
 		return &requestBody{release: func() {}}, nil
 	}
-	if endpoint || (r.ContentLength > 0 && r.ContentLength <= limit) {
-		reader := &budgetReader{r: r.Body, budget: &e.bodies}
-		release := func() { e.bodies.used.Add(-reader.reserved) }
-		data, err := limitio.ReadAtMost(reader, limit)
-		switch {
-		case errors.Is(err, limitio.ErrTooLarge):
-			release()
-			return nil, errBodyTooLarge
-		case errors.Is(err, errBufferFull):
-			release()
-			return nil, errBufferFull
-		case err != nil:
-			release()
-			return nil, fmt.Errorf("read request body: %w", err)
-		}
-		return &requestBody{buffered: data, release: release}, nil
+	body := &requestBody{stream: r.Body, release: func() {}}
+	var err error
+	switch {
+	case endpoint:
+		err = e.keep(body, execution.MaxPayloadBytes)
+	case r.ContentLength > 0 && r.ContentLength <= shortBodyBytes:
+		err = e.keep(body, shortBodyBytes)
+	default:
+		_ = rc.EnableFullDuplex()
+		client := &clientBody{r: r.Body, rc: rc, conn: connOf(r)}
+		client.unread = watchConn(client.conn, left)
+		body.client, body.stream = client, client
+		body.release = client.unwatch
 	}
-	return &requestBody{stream: r.Body, release: func() {}}, nil
+	if err != nil {
+		body.release()
+		return nil, err
+	}
+	return body, nil
+}
+
+func (e *Edge) keep(body *requestBody, limit int64) error {
+	reader := &budgetReader{r: body.stream, budget: &e.bodies}
+	body.release = func() { e.bodies.used.Add(-reader.reserved) }
+	data, err := readWhole(reader, limit)
+	if err != nil {
+		return err
+	}
+	body.buffered, body.stream = data, nil
+	return nil
 }
 
 func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformTokenConsumed bool, rec *requestRecord) {
-	ctx := r.Context()
-	if e.overPending(t.release) {
+	if e.lineFull(t.release) {
 		e.fail(w, r, errTooManyWait)
 		return
 	}
-	upgrade := r.Header.Get("Upgrade") != ""
-	body, err := e.readBody(r, t.workload.kind == apitypes.WorkloadKindEndpoint)
+	ctx, left := context.WithCancel(r.Context())
+	defer left()
+	r = r.WithContext(ctx)
+	rc := http.NewResponseController(w)
+	body, err := e.readBody(r, rc, t.workload.kind == apitypes.WorkloadKindEndpoint, left)
 	if err != nil {
 		e.fail(w, r, err)
 		return
 	}
 	defer body.release()
-	body.upgrade = upgrade
-	rc := http.NewResponseController(w)
-	// A streamed body is still being sent while the response comes back.
-	_ = rc.EnableFullDuplex()
-	head := e.requestHead(r, platformTokenConsumed, upgrade, body, rec.id)
+	body.upgrade = r.Header.Get("Upgrade") != ""
+	head := e.requestHead(r, platformTokenConsumed, body, rec.id.String())
 	deadline := time.Now().Add(t.release.timeout)
 	attempts := 1
 	if t.workload.kind == apitypes.WorkloadKindEndpoint {
 		attempts = t.release.attempts
 	}
 	policy := execution.RetryPolicyOf(t.release.spec)
-	for attempt, tries := 1, 0; ; tries++ {
-		lease, err := e.tracedAcquire(ctx, t, deadline)
+	var held, turnedAway *lease
+	defer func() {
+		if held != nil {
+			held.end()
+		}
+	}()
+	for attempt, tries, notRunning := 1, 0, 0; ; tries++ {
+		next, err := e.tracedAcquire(ctx, t, deadline, turnedAway)
 		if err != nil {
 			e.fail(w, r, err)
 			return
 		}
-		defer lease.end()
-		rec.container = lease.slot.id
+		held, turnedAway = next, nil
+		rec.container = held.slot.id
 		forwardCtx, forward := telemetry.Start(ctx, "edge.forward", trace.WithAttributes(
-			telemetry.Container(lease.slot.id.String()), attribute.Int("lazycloud.try", tries+1)))
-		ex, err := e.exchange(forwardCtx, lease, rc, head, body, deadline)
+			telemetry.Container(held.slot.id.String()), attribute.Int("lazycloud.try", tries+1)))
+		ex, err := e.exchange(forwardCtx, held.slot.host, &hostproto.RequestHead{
+			ContainerId: held.slot.id.String(), Kind: &hostproto.RequestHead_Http{Http: head},
+		}, rc, body, deadline)
 		if err == nil {
 			forward.SetAttributes(attribute.Int("http.response.status_code", int(ex.first.GetHead().GetStatus())))
 			if refusal := ex.first.GetError(); refusal != nil {
@@ -247,33 +357,33 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 		}
 		telemetry.Fail(forward, err)
 		if err != nil {
-			lease.end()
 			e.fail(w, r, err)
 			return
 		}
 		if refusal := ex.first.GetError(); refusal != nil {
-			refused := refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_BUSY ||
-				refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING
-			if refused {
-				lease.refused(refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING)
-			} else {
-				lease.end()
-			}
 			ex.close()
-			if refused && body.replayable() && tries < maxForwardTries {
-				continue
-			}
-			if refused {
-				e.fail(w, r, errBusy)
+			busy := refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_BUSY
+			gone := refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING
+			if !busy && !gone {
+				e.logger.WarnContext(ctx, "forward failed", "container_id", held.slot.id, "message", refusal.GetMessage())
+				apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the workload's container failed: "+refusal.GetMessage())
 				return
 			}
-			e.logger.WarnContext(ctx, "forward failed", "container_id", lease.slot.id, "message", refusal.GetMessage())
-			writeError(w, http.StatusBadGateway, "the workload's container failed: "+refusal.GetMessage())
+			if gone {
+				notRunning++
+				e.markChanged(t.workload.id)
+			}
+			if body.resendable() && notRunning <= maxNotRunningTries {
+				turnedAway = held
+				continue
+			}
+			held.turnedAway()
+			e.fail(w, r, errBusy)
 			return
 		}
 		status := int(ex.first.GetHead().GetStatus())
-		if (status < 200 || status >= 400) && status != http.StatusSwitchingProtocols && attempt < attempts && body.replayable() {
-			lease.end()
+		if (status < 200 || status >= 400) && status != http.StatusSwitchingProtocols && attempt < attempts && body.resendable() {
+			held.end()
 			ex.close()
 			attempt++
 			if !sleepUntil(ctx, policy.NextAttemptDelay(attempt), deadline) {
@@ -283,14 +393,13 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 			continue
 		}
 		e.respond(w, r, ex)
-		lease.end()
 		return
 	}
 }
 
-func (e *Edge) tracedAcquire(ctx context.Context, t target, deadline time.Time) (*lease, error) {
+func (e *Edge) tracedAcquire(ctx context.Context, t target, deadline time.Time, turnedAway *lease) (*lease, error) {
 	ctx, span := telemetry.Start(ctx, "edge.acquire", trace.WithAttributes(attribute.String(telemetry.AttrRelease, t.release.id.String())))
-	l, err := e.acquire(ctx, t, deadline)
+	l, err := e.acquire(ctx, t, deadline, turnedAway)
 	if err == nil {
 		span.SetAttributes(telemetry.Container(l.slot.id.String()), attribute.Bool("lazycloud.cold", l.cold))
 		if l.cold {
@@ -301,12 +410,16 @@ func (e *Edge) tracedAcquire(ctx context.Context, t target, deadline time.Time) 
 	return l, err
 }
 
-func (e *Edge) requestHead(r *http.Request, platformTokenConsumed, upgrade bool, body *requestBody, request uuid.UUID) *hostproto.HttpRequest {
+func (e *Edge) requestHead(r *http.Request, platformTokenConsumed bool, body *requestBody, request string) *hostproto.HttpRequest {
 	header := r.Header.Clone()
-	header.Set(RequestIDHeader, request.String())
+	header.Del(RequestIDHeader)
+	if request != "" {
+		header.Set(RequestIDHeader, request)
+	}
 	hostproto.DropHopHeaders(header)
+	header.Del(hostproto.AdmitHeader)
 	DropCookies(header, isGateCookie)
-	if upgrade {
+	if body.upgrade {
 		header.Set("Connection", "Upgrade")
 		header.Set("Upgrade", r.Header.Get("Upgrade"))
 	}
@@ -333,85 +446,134 @@ func (e *Edge) requestHead(r *http.Request, platformTokenConsumed, upgrade bool,
 	header.Set("X-Forwarded-Host", r.Host)
 	header.Set("X-Forwarded-Proto", e.urls.scheme)
 	header.Del("Content-Length")
-	if body.replayable() && len(body.buffered) > 0 {
+	if len(body.buffered) > 0 {
 		header.Set("Content-Length", fmt.Sprint(len(body.buffered)))
-	} else if !body.replayable() && r.ContentLength > 0 {
+	} else if body.stream != nil && r.ContentLength > 0 {
 		header.Set("Content-Length", fmt.Sprint(r.ContentLength))
 	}
 	return &hostproto.HttpRequest{Method: r.Method, Uri: r.URL.RequestURI(), Host: r.Host, Headers: hostproto.HeadersOut(header)}
 }
 
 type exchangeState struct {
-	stream  *parkedStream
-	body    *requestBody
-	rc      *http.ResponseController
-	first   *hostproto.ForwardUp
-	sending chan struct{}
-	started bool
-	stop    func() bool
+	stream   *parkedStream
+	body     *requestBody
+	rc       *http.ResponseController
+	first    *hostproto.ForwardUp
+	sending  chan struct{}
+	started  bool
+	stop     func() bool
+	stayed   bool
+	deadline time.Time
+	unbound  func() bool
+	left     *connWatch
 }
 
-func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseController, head *hostproto.HttpRequest, body *requestBody, deadline time.Time) (*exchangeState, error) {
-	p, err := e.stream(ctx, l.slot.host)
+func at(deadline time.Time, f func()) (stop func() bool) {
+	if deadline.IsZero() {
+		return func() bool { return false }
+	}
+	return time.AfterFunc(time.Until(deadline), f).Stop
+}
+
+func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.RequestHead, rc *http.ResponseController, body *requestBody, deadline time.Time) (*exchangeState, error) {
+	p, err := e.stream(ctx, host)
 	if err != nil {
 		return nil, err
 	}
-	ex := &exchangeState{stream: p, body: body, rc: rc, sending: make(chan struct{})}
+	ex := &exchangeState{stream: p, body: body, rc: rc, sending: make(chan struct{}), deadline: deadline}
 	ex.stop = context.AfterFunc(ctx, func() { p.finish(status.Error(codes.Canceled, "the client left")) })
-	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: &hostproto.RequestHead{
-		ContainerId: l.slot.id.String(), Kind: &hostproto.RequestHead_Http{Http: head},
-	}}}); err != nil {
+	held := p.heldBodies == admitsHeldBodies && head.GetHttp() != nil && !body.upgrade && !body.empty()
+	head.Held = held
+	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: head}}); err != nil {
 		ex.close()
 		return nil, fmt.Errorf("send request head: %w", err)
 	}
-	ex.started = true
-	go func() { // ex.close waits on sending
-		defer close(ex.sending)
-		_ = sendRequestBody(p, body)
-	}()
-	timer := time.AfterFunc(time.Until(deadline), func() { p.finish(status.Error(codes.DeadlineExceeded, "no response before the timeout")) })
+	send := func() {
+		if body.client != nil && !body.upgrade {
+			body.client.unwatch()
+		}
+		ex.started, body.started = true, true
+		go func() {
+			defer close(ex.sending)
+			if sendRequestBody(p, body) != nil && body.client != nil && body.client.failed != nil {
+				p.finish(status.Error(codes.Canceled, "the request body could not be read"))
+			}
+		}()
+	}
+	if !held {
+		send()
+	}
+	late := at(deadline, func() { p.finish(status.Error(codes.DeadlineExceeded, "no response before the timeout")) })
 	first, err := p.stream.Recv()
-	timer.Stop()
+	if err == nil && held && first.GetAdmitted() != nil {
+		send()
+		first, err = p.stream.Recv()
+	}
+	late()
+	if !ex.started {
+		close(ex.sending)
+	}
+	if err == nil && first.GetHead() == nil && first.GetError() == nil {
+		err = errors.New("the agent answered without a response head")
+	}
 	if err != nil {
-		ex.close()
-		if time.Now().After(deadline) {
+		left := ex.close()
+		if body.client != nil && body.client.failed != nil {
+			return nil, &bodyError{body.client.failed}
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
 			return nil, errNoCapacity
 		}
 		if p.relayed && status.Code(err) == codes.Unavailable {
-			e.forgetPeer(l.slot.host)
+			e.forgetPeer(host)
 			ex.first = hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, err.Error())
 			return ex, nil
 		}
-		return nil, fmt.Errorf("receive response head: %w", err)
+		return nil, hostFailed(left, fmt.Errorf("receive response head: %w", err))
 	}
 	ex.first = first
 	return ex, nil
 }
 
-// A sender still reading a streamed body may block on a client that stopped
-// sending; a read deadline in the past ends that read.
-func (ex *exchangeState) close() {
-	ex.stop()
-	ex.stream.finish(nil)
-	if !ex.started {
-		return
+func (ex *exchangeState) reading() bool {
+	if !ex.started || ex.body.client == nil || ex.body.upgrade {
+		return false
 	}
 	select {
 	case <-ex.sending:
-		return
+		return false
 	default:
+		return true
 	}
-	if !ex.body.replayable() && !ex.body.upgrade && ex.rc != nil {
-		_ = ex.rc.SetReadDeadline(time.Now())
+}
+
+// close ends the exchange and reports whether its client had left by then.
+// That is looked at first: ending the reading of a body makes the server
+// cancel the request's context as it does when a client leaves.
+func (ex *exchangeState) close() (left bool) {
+	ex.stayed = ex.stop() || ex.stayed
+	if ex.unbound != nil {
+		ex.unbound()
 	}
-	<-ex.sending
+	// The server's own read of what is left of the body, once the request
+	// returns, fails at once under this deadline.
+	ex.left.stop(longAgo)
+	ex.left = nil
+	ex.stream.finish(nil)
+	if ex.reading() {
+		ex.body.client.end()
+	}
+	if ex.started {
+		<-ex.sending
+	}
+	return !ex.stayed
 }
 
 func sendRequestBody(p *parkedStream, body *requestBody) error {
 	if body.upgrade {
 		return nil
 	}
-	if body.replayable() {
+	if body.stream == nil {
 		if _, err := p.sendData(body.buffered); err != nil {
 			return err
 		}
@@ -440,6 +602,22 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 		header.Set(RequestIDHeader, ours)
 	}
 	hostproto.DropHopHeaders(header)
+	// The server writes no response head while a read of a body sent with
+	// Expect waits for the client, so an answer that comes before the end
+	// of such a body ends the body; the server closes the connection after
+	// that answer for the same reason. The server takes the ended read for
+	// the client leaving and sees nothing of the client from then on, so
+	// the connection is watched for the rest of the answer, which the
+	// request's deadline bounds as well.
+	cut := r.Header.Get("Expect") != "" && ex.reading()
+	if cut {
+		ex.stayed = ex.stop()
+		ex.unbound = at(ex.deadline, func() {
+			ex.stream.finish(status.Error(codes.DeadlineExceeded, "the response did not end before the timeout"))
+		})
+		ex.body.client.end()
+		ex.left = watchConn(ex.body.client.conn, func() { ex.stream.finish(status.Error(codes.Canceled, "the client left")) })
+	}
 	w.WriteHeader(int(head.GetStatus()))
 	rc := ex.rc
 	_ = rc.Flush()
@@ -450,7 +628,7 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 			break
 		}
 		if data := msg.GetData(); data != nil {
-			if _, err := w.Write(data); err != nil { //nolint:gosec // the workload's own response, passed through
+			if _, err := w.Write(data); err != nil {
 				break
 			}
 			_ = rc.Flush()
@@ -460,9 +638,10 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 		break
 	}
 	ex.close()
-	if !complete && r.Context().Err() == nil {
+	if !complete {
 		// The response broke off after its status was sent; dropping the
-		// connection is the only way to tell the client it is incomplete.
+		// connection is the only way to tell the client it is incomplete,
+		// and one that closed only its end of the connection still reads.
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -470,15 +649,14 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 func (e *Edge) tunnel(w http.ResponseWriter, ex *exchangeState) {
 	defer ex.close()
 	header := http.Header{}
-	for _, h := range ex.first.GetHead().GetHeaders() {
-		if !strings.EqualFold(h.GetName(), RequestIDHeader) {
-			header.Add(h.GetName(), h.GetValue())
-		}
-	}
-	if id := w.Header().Get(RequestIDHeader); id != "" {
-		header.Set(RequestIDHeader, id)
+	hostproto.HeadersIn(header, ex.first.GetHead().GetHeaders())
+	if ours := w.Header().Get(RequestIDHeader); ours != "" {
+		header.Set(RequestIDHeader, ours)
 	}
 	<-ex.sending
+	if ex.body.client != nil {
+		ex.body.client.unwatch()
+	}
 	switchProtocols(w, header, &streamTunnel{stream: ex.stream})
 }
 

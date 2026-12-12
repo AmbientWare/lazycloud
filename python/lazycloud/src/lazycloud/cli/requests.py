@@ -6,6 +6,7 @@ import typer
 
 from lazycloud._terminal.streams import console
 from lazycloud.cli.components.ids import parse_id
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
 from lazycloud.cli.control import api_session
 from lazycloud.clients.endpoints import http_request_logs, list_http_requests
@@ -18,7 +19,7 @@ def requests_list(
     ctx: typer.Context,
     app: Annotated[str, typer.Argument(help="The app, or APP:NAME for one endpoint or ASGI app.")],
     limit: Annotated[int, typer.Option("--limit", min=1, max=1000)] = 50,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     app_name, _, name = app.partition(":")
@@ -46,7 +47,7 @@ def requests_list(
 def requests_logs(
     ctx: typer.Context,
     request_id: Annotated[str, typer.Argument(help="The request's X-Request-Id.")],
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     entries = http_request_logs(client, selected, parse_id(request_id, "REQUEST_ID"))

@@ -3,9 +3,12 @@
 package agent
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -413,14 +417,14 @@ func waitLog(t *testing.T, s *hostServer, container, text string) {
 	})
 }
 
-func TestSnapshotWithoutCheckpointSupportIsUnsupported(t *testing.T) {
+func TestAHostThatReportsNoCheckpointingFailsASnapshotAndKeepsThePodServing(t *testing.T) {
 	t.Parallel()
-	if imagefstest.OCIRuntime() != "runc" {
-		t.Skip("this runtime checkpoints")
-	}
 	e := newEnv(t)
 	e.startAgent()
 	session := e.session()
+	if session.hello.GetAbilities().GetCheckpoint() {
+		t.Skip("this host checkpoints")
+	}
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "sleep 1; exec python3 -m http.server 8000"}})
 	id := start.GetStart().GetContainerId()
 	session.send(t, start)
@@ -442,21 +446,21 @@ func TestSnapshotWithoutCheckpointSupportIsUnsupported(t *testing.T) {
 	}
 	began := time.Now()
 	r := snapshot(&hostproto.ReadinessProbe{Path: "/", Port: 8000, TimeoutSeconds: int32(testkit.WaitLimit.Seconds()), IntervalSeconds: 0.2})
-	if !r.GetUnsupported() {
-		t.Fatalf("snapshot outcome %v", r)
+	if r.GetFailure() == "" {
+		t.Fatalf("snapshot outcome %v on a host that reported no checkpointing", r)
 	}
 	t.Logf("probe and checkpoint attempt took %s", time.Since(began))
+	if listing := e.server.data.forward(t, portHead(id, 8000, "/"), ""); listing.status != http.StatusOK {
+		t.Fatalf("a request as the failed checkpoint ended was answered %d, refused %v; want it served once the supervisor reattached", listing.status, listing.err)
+	}
 	r = snapshot(&hostproto.ReadinessProbe{Path: "/", Port: 8001, TimeoutSeconds: 1, IntervalSeconds: 0.2})
-	if r.GetUnsupported() || !strings.Contains(r.GetFailure(), "not ready") {
+	if !strings.Contains(r.GetFailure(), "not ready") {
 		t.Fatalf("snapshot of an unready container %v", r)
 	}
 	select {
 	case <-uploads:
 		t.Fatal("a failed snapshot uploaded something")
 	default:
-	}
-	if listing := e.server.data.forward(t, portHead(id, 8000, "/"), ""); listing.status != http.StatusOK {
-		t.Fatalf("the pod stopped serving after the snapshot: %+v", listing)
 	}
 }
 
@@ -577,6 +581,105 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 	}
 }
 
+func withoutLayout(t *testing.T, archive []byte) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	reader, writer := tar.NewReader(bytes.NewReader(archive)), tar.NewWriter(&out)
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Name == snapshotLayoutFile {
+			continue
+		}
+		if err := writer.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(writer, reader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestASnapshotRestoresIntoTheMountsItsContainerHadWhateverTheStartWouldMount(t *testing.T) {
+	t.Parallel()
+	if imagefstest.OCIRuntime() != "runsc" {
+		t.Skip("needs LAZYCLOUD_TEST_OCI_RUNTIME=runsc")
+	}
+	e := newEnv(t)
+	e.startAgent()
+	session := e.session()
+	target := startTargetServer(t, e.label())
+	pod := func() *hostproto.ServerMessage {
+		start := e.podCommand(&hostproto.PodWorkload{Command: countingPod(target), Ports: []int32{8000}})
+		start.GetStart().Checkpointable = true
+		return start
+	}
+	start := pod()
+	id := start.GetStart().GetContainerId()
+	session.send(t, start)
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	waitLog(t, e.server, id, "count 5 open")
+	var mu sync.Mutex
+	archives := map[string][]byte{}
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPut {
+			archives[r.URL.Path], _ = io.ReadAll(r.Body)
+			return
+		}
+		_, _ = w.Write(archives[r.URL.Path])
+	}))
+	t.Cleanup(store.Close)
+	const recorded, before = "/recorded", "/before"
+	snapshotID := uuid.NewString()
+	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Snapshot{Snapshot: &hostproto.SnapshotContainer{
+		ContainerId: id, SnapshotId: snapshotID, UploadUrl: store.URL + recorded, Deadline: timestamppb.New(time.Now().Add(testkit.WaitLimit)),
+		Ready: &hostproto.ReadinessProbe{Path: "/", Port: 8000, TimeoutSeconds: int32(testkit.WaitLimit.Seconds()), IntervalSeconds: 0.2},
+	}}})
+	if r := e.snapshotOutcome(snapshotID); r.GetFailure() != "" {
+		t.Fatalf("snapshot outcome %v", r)
+	}
+	atSnapshot := lastCount(e.server.containerLog(id))
+	mu.Lock()
+	archives[before] = withoutLayout(t, archives[recorded])
+	if len(archives[before]) == len(archives[recorded]) {
+		t.Fatal("the snapshot records no layout")
+	}
+	mu.Unlock()
+
+	for _, path := range []string{recorded, before} {
+		mu.Lock()
+		sum := sha256.Sum256(archives[path])
+		mu.Unlock()
+		restored := pod()
+		restored.GetStart().Source = nil
+		restored.GetStart().Restore = &hostproto.SnapshotRestore{SnapshotId: snapshotID, Url: store.URL + path, Sha256: hex.EncodeToString(sum[:])}
+		restoredID := restored.GetStart().GetContainerId()
+		session.send(t, restored)
+		if ready := session.phase(t, restoredID, hostproto.ContainerPhase_CONTAINER_PHASE_READY); ready.GetRestoreFailed() != "" {
+			t.Fatalf("restoring %s: %v", path, ready)
+		}
+		testkit.Eventually(t, "the pod restored from "+path+" counts on from its snapshot", func() bool {
+			return lastCount(e.server.containerLog(restoredID)) > atSnapshot
+		})
+		if strings.Contains(e.server.containerLog(restoredID), "count 1 ") {
+			t.Fatalf("the pod restored from %s started counting over", path)
+		}
+		session.send(t, stopCommand(restoredID, 0))
+		session.phase(t, restoredID, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+	}
+}
+
 func TestFailedRestoreStartsColdOnlyForAutomaticSnapshots(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -618,7 +721,7 @@ func TestFailedRestoreStartsColdOnlyForAutomaticSnapshots(t *testing.T) {
 	corrupt.GetStart().Restore.Sha256 = strings.Repeat("0", 64)
 	session.send(t, corrupt)
 	exit = session.phase(t, corrupt.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
-	if !strings.Contains(exit.GetMessage(), "digest mismatch") {
+	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || strings.Contains(exit.GetMessage(), "digest") {
 		t.Fatalf("corrupt snapshot exit %v", exit)
 	}
 }
@@ -629,11 +732,14 @@ func TestPublishFilesystemPushesAnImage(t *testing.T) {
 	e := newEnv(t)
 	e.startAgent()
 	session := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "echo published > /tmp/proof && exec sleep 600"}})
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{
+		"sh", "-c", "echo published > /tmp/proof && echo kept > /workspace/marker && echo written && exec sleep 600",
+	}})
 	start.GetStart().Image = readableImage(t, e.label())
 	id := start.GetStart().GetContainerId()
 	session.send(t, start)
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	waitLog(t, e.server, id, "written")
 	requestID := uuid.NewString()
 	repository := registry + "/lazycloud/filesystems"
 	began := time.Now()
@@ -661,6 +767,18 @@ func TestPublishFilesystemPushesAnImage(t *testing.T) {
 	config, err := exec.CommandContext(t.Context(), "docker", "image", "inspect", "-f", "{{json .Config.Cmd}} {{.Config.WorkingDir}}", result.GetReference()).Output()
 	if err != nil || !strings.Contains(string(config), `["sh"] /srv`) {
 		t.Fatalf("published image config %s: %v", config, err)
+	}
+	from := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "echo workspace holds $(cat /workspace/marker); exec sleep 600"}})
+	from.GetStart().Image, from.GetStart().Source = result.GetReference(), nil
+	next := from.GetStart().GetContainerId()
+	// Docker keeps an image a container still uses, so the container goes
+	// before the cleanup above removes the image.
+	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", "lazycloud-"+next).Run() })
+	session.send(t, from)
+	session.phase(t, next, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	waitLog(t, e.server, next, "workspace holds")
+	if log := e.server.containerLog(next); !strings.Contains(log, "workspace holds kept") {
+		t.Fatalf("a container started from the filesystem image logged %q", log)
 	}
 }
 

@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 
 	"github.com/google/uuid"
 
@@ -27,6 +31,34 @@ func (i *Images) ReleaseWorkspace(ctx context.Context, workspace identity.Worksp
 	}
 	if err := i.queries.HandOffWorkspaceBuilds(ctx, uuid.UUID(workspace)); err != nil {
 		return fmt.Errorf("hand off builds: %w", err)
+	}
+	return nil
+}
+
+// DeleteWorkspaceImages hands the layer sweep everything the registry
+// stores for workspace alone: its build cache, its own builds, the
+// filesystems it published and the mirrors made there, each by reference
+// and as the repository that holds it. The caller has stopped the
+// workspace's containers, so nothing pushes there again, and calls it
+// before the workspace's rows go. Repeating it is harmless.
+func (i *Images) DeleteWorkspaceImages(ctx context.Context, workspace identity.WorkspaceID) error {
+	copies, err := i.queries.WorkspaceCopies(ctx, uuid.UUID(workspace))
+	if err != nil {
+		return fmt.Errorf("list workspace images: %w", err)
+	}
+	stored := []string{
+		i.config.Registry + "/" + i.config.cacheRepository(uuid.UUID(workspace)),
+		i.config.Registry + "/" + i.config.filesystemRepository(workspace),
+	}
+	for _, held := range copies {
+		for _, reference := range i.config.workspaceOwnedReferences(workspace, apitypes.ImageKind(held.Kind), held.Dockerfile, held.Reference) {
+			repository, _, _ := strings.Cut(reference, "@")
+			stored = append(stored, reference, repository)
+		}
+	}
+	slices.Sort(stored)
+	if err := i.queries.QueueReferenceDeletions(ctx, slices.Compact(stored)); err != nil {
+		return fmt.Errorf("queue workspace images: %w", err)
 	}
 	return nil
 }

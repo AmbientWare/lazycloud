@@ -14,8 +14,8 @@ export const CONTAINER_FILE_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024;
 export function containerFilesQueryOptions(workspace: string, containerId: string, path: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.containers.files(workspace, containerId, path),
-    queryFn: ({ signal }) =>
-      ok(
+    queryFn: async ({ signal }) => {
+      const list = await ok(
         api.GET("/v1/workspaces/{workspace}/containers/{container}/files", {
           params: {
             path: { workspace, container: containerId },
@@ -23,7 +23,12 @@ export function containerFilesQueryOptions(workspace: string, containerId: strin
           },
           signal,
         }),
-      ),
+      );
+      const files = list.files.map((file) =>
+        file.mod_time && Date.parse(file.mod_time) <= 0 ? { ...file, mod_time: undefined } : file,
+      );
+      return { ...list, files };
+    },
     refetchInterval: 15_000,
   });
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/pkg/authconfig"
+	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
@@ -22,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/rootdisk"
 )
 
 const maxPublishes = 2
@@ -46,7 +48,7 @@ func (a *Agent) publishFilesystem(request *hostproto.PublishFilesystem) {
 		result := &hostproto.CompleteFilesystemImageRequest{ContainerId: request.GetContainerId(), RequestId: request.GetRequestId(),
 			Reference: reference, Architecture: architecture}
 		if err != nil {
-			result = &hostproto.CompleteFilesystemImageRequest{ContainerId: request.GetContainerId(), RequestId: request.GetRequestId(), Failure: err.Error()}
+			result = &hostproto.CompleteFilesystemImageRequest{ContainerId: request.GetContainerId(), RequestId: request.GetRequestId(), Failure: string(reasonOf(err, "the machine could not save the container's filesystem"))}
 			a.log.Warn("filesystem publish failed", "container_id", request.GetContainerId(), "request_id", request.GetRequestId(), "error", err)
 		}
 		a.deliver(ctx, deadline, "filesystem image", func(ctx context.Context) error {
@@ -98,11 +100,11 @@ func (a *Agent) pushFilesystem(ctx context.Context, request *hostproto.PublishFi
 
 	tag := request.GetRepository() + ":fs-" + request.GetRequestId()
 	began := time.Now()
-	var storage map[string]string
-	if inspect.Container.HostConfig != nil {
-		storage = inspect.Container.HostConfig.StorageOpt
+	bound, err := archiveBound(inspect.Container.HostConfig)
+	if err != nil {
+		return "", "", err
 	}
-	archive := &countingReader{r: response.Body, max: c.archiveBound(storage)}
+	archive := &countingReader{r: response.Body, max: bound}
 	imported, err := a.docker.ImageImport(ctx, client.ImageImportSource{Source: archive, SourceName: "-"}, tag, client.ImageImportOptions{
 		Changes:  changes,
 		Message:  "lazycloud filesystem of container " + c.id,
@@ -167,21 +169,34 @@ func encodeLogin(auth *hostproto.RegistryAuth) (string, error) {
 	return encoded, nil
 }
 
-func (c *container) archiveBound(storage map[string]string) int64 {
-	bound := int64(unlimitedDiskArchiveBytes)
-	if size, err := strconv.ParseInt(storage["size"], 10, 64); err == nil && size > 0 {
-		bound = size
+func diskLimitBytes(host *containertypes.HostConfig) int64 {
+	if size, err := strconv.ParseInt(host.StorageOpt["size"], 10, 64); err == nil && size > 0 {
+		return size
 	}
-	c.disks.mu.Lock()
-	defer c.disks.mu.Unlock()
-	for _, d := range c.disks.disks {
-		var fs unix.Statfs_t
-		if err := unix.Statfs(c.a.diskMount(c.id, d.Name), &fs); err == nil {
-			bound += statfsBytes(&fs)
-		}
-	}
-	return bound
+	return unlimitedDiskArchiveBytes
 }
+
+func archiveBound(host *containertypes.HostConfig) (int64, error) {
+	if host == nil {
+		return unlimitedDiskArchiveBytes, nil
+	}
+	total := diskLimitBytes(host)
+	for _, m := range host.Mounts {
+		if m.Target != containerWorkspace {
+			continue
+		}
+		tree, err := rootdisk.MeasureTree(m.Source, nil)
+		if err != nil {
+			return 0, fmt.Errorf("measure the container's workspace: %w", err)
+		}
+		total += tree.Allocated + tree.Entries*archiveEntryBytes
+	}
+	return total, nil
+}
+
+// archiveEntryBytes allows for an entry's header, its padding and a long
+// name's or an attribute's extended record.
+const archiveEntryBytes = 4 << 10
 
 var errArchiveTooLarge = errors.New("the filesystem archive is larger than the container's disks")
 

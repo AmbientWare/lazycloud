@@ -1,10 +1,9 @@
 package agent
 
 import (
-	"context"
 	"fmt"
 
-	"github.com/moby/moby/client"
+	"github.com/moby/moby/api/types/system"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
@@ -12,20 +11,16 @@ import (
 // detectDiskQuota reports whether Docker can limit a container's writable
 // layer: overlay2 enforces --storage-opt size only on XFS with project
 // quotas. Other hosts run without the limit, and say so once at startup.
-func detectDiskQuota(ctx context.Context, docker *client.Client) (bool, error) {
-	info, err := docker.Info(ctx, client.InfoOptions{})
-	if err != nil {
-		return false, fmt.Errorf("read docker info: %w", err)
+func detectDiskQuota(info system.Info) bool {
+	if info.Driver != "overlay2" {
+		return false
 	}
-	if info.Info.Driver != "overlay2" {
-		return false, nil
-	}
-	for _, kv := range info.Info.DriverStatus {
+	for _, kv := range info.DriverStatus {
 		if kv[0] == "Backing Filesystem" {
-			return kv[1] == "xfs", nil
+			return kv[1] == "xfs"
 		}
 	}
-	return false, nil
+	return false
 }
 
 func (a *Agent) diskLimit(r *hostproto.Resources) map[string]string {

@@ -17,11 +17,18 @@ returning id, name, state, created_at;
 -- concurrent requests that each see the other's target still active.
 select pg_advisory_xact_lock(hashtextextended('workspace-deletion', 0));
 
--- name: LockWorkspaceByName :one
-select id, name, state, created_at from workspaces where name = @name for update;
+-- name: LockWorkspace :one
+select id, name, state, created_at from workspaces where id = @id for update;
 
--- name: CountOtherActiveWorkspaces :one
-select count(*)::int from workspaces where state = 'active' and id <> @id;
+-- name: OwnersKeepOtherWorkspaces :many
+select t.id::uuid as id, not exists (
+    select 1 from workspace_members o
+    where o.workspace_id = t.id and o.role = 'owner'
+      and not exists (
+          select 1 from workspace_members m
+          join workspaces w on w.id = m.workspace_id
+          where m.user_id = o.user_id and m.role = 'owner' and w.state = 'active' and w.id <> t.id)) as kept
+from unnest(@ids::uuid[]) as t(id);
 
 -- name: MarkWorkspaceDeleting :one
 update workspaces set state = 'deleting', deletion_requested_at = now(), updated_at = now()

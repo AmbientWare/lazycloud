@@ -31,8 +31,8 @@ const (
 	// PurposeInstance containers were started on request (Pod.create,
 	// Sandbox.create) and stop once idle.
 	PurposeInstance ContainerPurpose = "instance"
-	// PurposeShell containers idle for shells and stop shortly after the
-	// last one closes.
+	// PurposeShell containers idle for shells and stop when the last one
+	// closes.
 	PurposeShell ContainerPurpose = "shell"
 )
 
@@ -62,15 +62,17 @@ type InstanceRequest struct {
 
 // Instance is a container started on request, as its caller sees it.
 type Instance struct {
-	ID          ContainerID
-	Release     uuid.UUID
-	App         string
-	Name        string
-	Kind        apitypes.WorkloadKind
-	State       ContainerState
-	Purpose     ContainerPurpose
-	KeepWarm    *int
-	ActiveUntil *time.Time
+	ID       ContainerID
+	Release  uuid.UUID
+	App      string
+	Name     string
+	Kind     apitypes.WorkloadKind
+	State    ContainerState
+	Purpose  ContainerPurpose
+	KeepWarm *int
+	// ExpiresAt is when the instance stops unless it is used again; nil
+	// with no timeout or while its pod's scale holds it.
+	ExpiresAt   *time.Time
 	StopReason  *StopReason
 	ExitMessage *string
 	ExitCode    *int
@@ -116,10 +118,19 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 		if err != nil {
 			return fmt.Errorf("read release: %w", err)
 		}
-		if !row.Live {
-			return &apitypes.Error{Code: apitypes.Conflict, Message: "the workload is deleted or its app is paused"}
+		switch {
+		case row.AppState == "paused":
+			return appPaused(row.AppName)
+		case !row.Live:
+			return &apitypes.Error{Code: apitypes.Conflict, Message: "the workload is deleted"}
 		}
 		spec := row.Spec
+		if err := HoldWorkspaceImages(ctx, tx, workspace, spec); err != nil {
+			return err
+		}
+		if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(workspace), spec); err != nil {
+			return err
+		}
 		if req.Snapshot != nil && DockerEnabled(spec) {
 			return apitypes.Invalid("a snapshot of a container with docker_enabled cannot be restored: %s", DockerNotCheckpointable)
 		}
@@ -213,8 +224,9 @@ func (e *Execution) Instance(ctx context.Context, workspace identity.WorkspaceID
 	out := Instance{
 		ID: ContainerID(row.ID), Release: row.ReleaseID, App: row.AppName, Name: row.WorkloadName,
 		Kind: apitypes.WorkloadKind(row.Kind), State: ContainerState(row.State), Purpose: ContainerPurpose(row.Purpose),
-		KeepWarm: database.IntOf(row.KeepWarmSeconds), ActiveUntil: row.ActiveUntil, ExitMessage: row.ExitMessage,
+		KeepWarm: database.IntOf(row.KeepWarmSeconds), ExitMessage: row.ExitMessage,
 		ExitCode: database.IntOf(row.ExitCode), CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt, Host: row.HostID,
+		ExpiresAt: idleStop(row.KeepWarmSeconds, row.ActiveUntil, row.Held),
 	}
 	if row.StopReason != nil {
 		reason := StopReason(*row.StopReason)
@@ -279,15 +291,33 @@ func (e *Execution) HoldContainers(ctx context.Context, holder uuid.UUID, contai
 	return nil
 }
 
-// ReleaseContainers ends holder's connections to containers. Each stays
-// active for its keep-warm window from now.
+// ReleaseContainers ends holder's connections to containers. A shell
+// container drains once its last connection ends; any other stays active
+// for its keep-warm window from now.
 func (e *Execution) ReleaseContainers(ctx context.Context, holder uuid.UUID, containers []ContainerID) error {
 	if len(containers) == 0 {
 		return nil
 	}
-	if err := e.queries.EndContainerLeases(ctx, EndContainerLeasesParams{
-		HolderID: holder, ContainerIds: database.IDs[uuid.UUID](containers),
-	}); err != nil {
+	ids := database.IDs[uuid.UUID](containers)
+	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		q := e.queries.WithTx(tx)
+		if err := q.LockShellContainers(ctx, ids); err != nil {
+			return fmt.Errorf("lock shell containers: %w", err)
+		}
+		if err := q.UpsertContainerLeases(ctx, UpsertContainerLeasesParams{HolderID: holder, ContainerIds: ids, TtlSeconds: 0}); err != nil {
+			return fmt.Errorf("end leases: %w", err)
+		}
+		rows, err := q.DrainClosedShells(ctx, ids)
+		if err != nil {
+			return fmt.Errorf("drain closed shells: %w", err)
+		}
+		drained := make([]drainedContainer, 0, len(rows))
+		for _, row := range rows {
+			drained = append(drained, drainedContainer{id: row.ID, host: row.HostID})
+		}
+		return notifyHosts(ctx, tx, drained)
+	})
+	if err != nil {
 		return fmt.Errorf("release containers: %w", err)
 	}
 	return nil
@@ -520,10 +550,8 @@ type ContainerRoute struct {
 	AppID         uuid.UUID
 	Workload      uuid.UUID
 	Kind          apitypes.WorkloadKind
-	// Accepting is false once the workload is stopped or its app paused.
-	Accepting bool
-	Ports     []int
-	Spec      apitypes.WorkloadSpec
+	Ports         []int
+	Spec          apitypes.WorkloadSpec
 	// CreatedBy is the function container that started the instance.
 	CreatedBy *ContainerID
 	System    bool
@@ -558,7 +586,7 @@ func (e *Execution) route(ctx context.Context, container ContainerID) (Container
 	out := ContainerRoute{
 		ID: ContainerID(row.ID), Host: row.HostID, State: ContainerState(row.State), Purpose: ContainerPurpose(row.Purpose),
 		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, App: row.AppName,
-		AppID: row.AppID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind), Accepting: row.AppState == "active" && row.DesiredState == "active",
+		AppID: row.AppID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind),
 	}
 	if row.CreatedByContainer != nil {
 		by := ContainerID(*row.CreatedByContainer)
@@ -578,8 +606,9 @@ type PodRoute struct {
 	Workspace     identity.WorkspaceID
 	WorkspaceName string
 	App           string
-	Accepting     bool
-	Spec          apitypes.WorkloadSpec
+	// Refusal is why the pod takes no connections; nil while it does.
+	Refusal error
+	Spec    apitypes.WorkloadSpec
 }
 
 // PodRelease reads a pod or sandbox release for routing; ErrNotFound for
@@ -595,7 +624,7 @@ func (e *Execution) PodRelease(ctx context.Context, release uuid.UUID) (PodRoute
 	out := PodRoute{
 		Release: row.ID, AppID: row.AppID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind),
 		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, App: row.AppName,
-		Accepting: row.Accepting,
+		Refusal: Refusal(row.AppName, row.AppState, row.DesiredState, ErrPodStopped),
 	}
 	out.Spec = row.Spec
 	return out, nil

@@ -3,8 +3,9 @@ select id, release_id, image_build_id, state, host_id, volume_wait_at, volume_re
 
 -- name: StopContainer :exec
 update containers
-set state = 'stopped', stop_reason = @stop_reason, exit_message = @exit_message, exit_code = sqlc.narg('exit_code'),
-    stopped_at = now()
+set state = 'stopped', stop_reason = @stop_reason,
+    exit_message = case when @stop_reason::text = 'stopped' then coalesce(exit_message, @exit_message) else @exit_message end,
+    exit_code = sqlc.narg('exit_code'), stopped_at = now()
 where id = @id;
 
 -- name: RunningAttemptsOnContainer :many

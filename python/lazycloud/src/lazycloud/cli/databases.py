@@ -22,6 +22,7 @@ from lazycloud.abstractions.database import (
 )
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.ids import parse_id
+from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import (
     emit,
     json_output_enabled,
@@ -43,7 +44,6 @@ database_app.add_typer(backup_app, name="backup")
 credential_app = typer.Typer(help="Manage the users a database's clients sign in as.")
 database_app.add_typer(credential_app, name="credential")
 
-WorkspaceOption = Annotated[str | None, typer.Option("--workspace")]
 SizeOption = Annotated[
     str, typer.Option("--size", help="A size from `lazycloud database options`.")
 ]
@@ -177,7 +177,7 @@ def database_create(
 @database_app.command("get", help="Show a database's status, size, nodes and credentials.")
 def database_get(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
     client = workspace_databases(workspace=workspace)
-    database = _named(client, name)
+    database = client.get_database(_named(client, name).id)
     credentials = client.all_credentials(database.id)
     emit(
         ctx,
@@ -244,6 +244,9 @@ def database_url(
         )
         return
     write_stream(f"{url}\n")
+    if database.engine is api.DatabaseEngine.valkey:
+        host = database.public_read_host if read else database.public_host
+        write_stream(f"valkey-cli and redis-cli also need `--sni {host}`.\n", error=True)
 
 
 @database_app.command("start", help="Run a stopped database again.")
@@ -347,7 +350,7 @@ def database_update(
 def database_delete(
     ctx: typer.Context,
     name: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+    yes: YesOption = False,
     final_backup: Annotated[
         bool,
         typer.Option(
@@ -361,9 +364,10 @@ def database_delete(
         ctx,
         subject=f"database delete `{name}`",
         consequence=(
-            "Deleting this database removes its data and its secrets; a final backup is kept."
+            "This removes the database and its secrets. A final backup replaces earlier backups. "
+            "A lost disk keeps only the latest available backup. Caches have no backup."
             if final_backup
-            else "Deleting this database removes its data, its secrets and every backup of it."
+            else "This removes the database, its secrets and every backup."
         ),
         yes=yes,
     )
@@ -482,7 +486,7 @@ def credential_delete(
     ctx: typer.Context,
     name: str,
     credential: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+    yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
     confirm_destructive(
@@ -514,13 +518,19 @@ def backup_list(
         for item in page.backups
     ]
     rows = [
-        [item.database_name, item.state.value, timestamp(item.taken_at), str(item.id)]
+        [
+            item.database_name,
+            item.state.value,
+            timestamp(item.taken_at),
+            "" if item.data_bytes is None else _binary_size(item.data_bytes),
+            str(item.id),
+        ]
         for item in backups
     ]
     emit(
         ctx,
         payload=[item.model_dump(mode="json") for item in backups],
-        view=table("Backups", ["database", "state", "taken", "id"], rows),
+        view=table("Backups", ["database", "state", "taken", "size", "id"], rows),
     )
 
 
@@ -539,7 +549,7 @@ def backup_create(ctx: typer.Context, name: str, workspace: WorkspaceOption = No
 def backup_delete(
     ctx: typer.Context,
     backup_id: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+    yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
     backup = parse_id(backup_id, "BACKUP_ID")

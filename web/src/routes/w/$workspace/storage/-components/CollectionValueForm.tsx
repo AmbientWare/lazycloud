@@ -82,6 +82,7 @@ export function CollectionValueForm({
         ...mapValueQueryOptions(workspace, name, key),
         staleTime: 0,
       });
+      if (value === null) throw new Error("This key is gone. It was deleted or it expired.");
       onReload?.(value);
     },
   });

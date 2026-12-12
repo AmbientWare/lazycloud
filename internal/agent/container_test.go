@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -37,7 +38,7 @@ func dialHost(t *testing.T, server *hostServer) *grpc.ClientConn {
 	return conn
 }
 
-func newTestAgent(t *testing.T, server *hostServer) (*Agent, *grpc.ClientConn) {
+func newTestAgent(t *testing.T, server *hostServer, logs io.Writer) (*Agent, *grpc.ClientConn) {
 	t.Helper()
 	conn := dialHost(t, server)
 	dir := testkit.ShortDir(t)
@@ -45,7 +46,7 @@ func newTestAgent(t *testing.T, server *hostServer) (*Agent, *grpc.ClientConn) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		cfg:        Config{StateDir: dir, SocketDir: filepath.Join(dir, "s")},
-		log:        slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		log:        slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		payload:    hostproto.NewHostServiceClient(conn),
 		http:       http.DefaultClient,
 		layers:     layers,
@@ -67,7 +68,7 @@ func newTestAgent(t *testing.T, server *hostServer) (*Agent, *grpc.ClientConn) {
 
 func newTestContainer(t *testing.T, server *hostServer) *container {
 	t.Helper()
-	a, _ := newTestAgent(t, server)
+	a, _ := newTestAgent(t, server, os.Stderr)
 	c := a.newContainer(uuid.NewString(), "app:handle", 1, nil, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	l, err := c.listenLink(t.Context())
 	if err != nil {
@@ -140,7 +141,7 @@ func TestAnExitReportsItsMostSpecificCause(t *testing.T) {
 		{name: "its command ended", causes: exitCauses{commandExit: code(0)},
 			reason: hostproto.ExitReason_EXIT_REASON_EXITED},
 		{name: "its volume mount died", state: containertypes.State{ExitCode: 137}, causes: exitCauses{lost: "a volume mount stopped"},
-			reason: hostproto.ExitReason_EXIT_REASON_CRASHED, code: 137},
+			reason: hostproto.ExitReason_EXIT_REASON_LOST, code: 137},
 		{name: "its exit could not be read", inspect: errors.New("no such container"),
 			reason: hostproto.ExitReason_EXIT_REASON_CRASHED},
 		{name: "it was stopped while its command failed", state: containertypes.State{ExitCode: 143}, causes: exitCauses{stopping: true, commandExit: code(7)},
@@ -159,7 +160,7 @@ func TestAnExitReportsItsMostSpecificCause(t *testing.T) {
 			if row.causes.loadError != nil && exit.GetError() != row.causes.loadError {
 				t.Fatalf("the exit lost the load error: %v", exit)
 			}
-			if row.causes.lost != "" && exit.GetMessage() != row.causes.lost {
+			if row.causes.lost != "" && exit.GetMessage() != string(row.causes.lost) {
 				t.Fatalf("the exit does not say its volume was lost: %v", exit)
 			}
 		})
@@ -206,12 +207,7 @@ func TestLinkDeliversEveryCommandAcrossReconnects(t *testing.T) {
 	}
 	l.serve()
 	t.Cleanup(func() { l.close(0) })
-	conn, err := grpc.NewClient("unix:"+l.path, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	client := hostproto.NewContainerLinkClient(conn)
+	client := linkClient(t, l.path)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	var readers sync.WaitGroup
@@ -269,12 +265,17 @@ func newDatabaseNodeLink(t *testing.T) (*hostView, *container, hostproto.Contain
 	server := newHostServer()
 	c := newTestContainer(t, server)
 	c.link.serve()
-	conn, err := grpc.NewClient("unix:"+c.link.path, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	return server.view, c, linkClient(t, c.link.path)
+}
+
+func linkClient(t *testing.T, path string) hostproto.ContainerLinkClient {
+	t.Helper()
+	conn, err := grpc.NewClient("unix:"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return server.view, c, hostproto.NewContainerLinkClient(conn)
+	return hostproto.NewContainerLinkClient(conn)
 }
 
 func TestDatabaseNodeReportReachesTheServerUnderItsOwnContainer(t *testing.T) {

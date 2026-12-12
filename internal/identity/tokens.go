@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -45,7 +46,7 @@ type TokenPage struct {
 // CreateAccountToken mints a token that reaches every workspace the account
 // belongs to. lifetime nil means no expiry. The secret is returned once.
 func (i *Identity) CreateAccountToken(ctx context.Context, p Principal, name string, lifetime *time.Duration) (string, Token, error) {
-	if err := p.RequireAccount("create tokens"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return "", Token{}, err
 	}
 	var expires *time.Time
@@ -78,7 +79,7 @@ func mintToken(ctx context.Context, q *Queries, user UserID, name string, expire
 // ListTokens pages through the caller's unrevoked tokens, newest first.
 // Expired tokens are listed until revoked so their owner sees them lapse.
 func (i *Identity) ListTokens(ctx context.Context, p Principal, includeDevice bool, before *TokenID, limit int) (TokenPage, error) {
-	if err := p.RequireAccount("list tokens"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return TokenPage{}, err
 	}
 	size := database.PageSize[int32](limit)
@@ -105,18 +106,24 @@ func (i *Identity) ListTokens(ctx context.Context, p Principal, includeDevice bo
 // RevokeToken revokes one of the caller's tokens. The token making the
 // request cannot revoke itself; signing out ends a session.
 func (i *Identity) RevokeToken(ctx context.Context, p Principal, id TokenID) error {
-	if err := p.RequireAccount("revoke tokens"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return err
 	}
 	if p.Token != nil && *p.Token == id {
 		return &apitypes.Error{Code: apitypes.Conflict, Message: "a token cannot revoke itself"}
 	}
-	revoked, err := i.queries.RevokeUserToken(ctx, RevokeUserTokenParams{ID: uuid.UUID(id), UserID: uuid.UUID(p.User)})
+	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
+		revoked, err := i.queries.WithTx(tx).RevokeUserToken(ctx, RevokeUserTokenParams{ID: uuid.UUID(id), UserID: uuid.UUID(p.User)})
+		if err != nil {
+			return err
+		}
+		if revoked == 0 {
+			return ErrNotFound
+		}
+		return database.Notify(ctx, tx, ChannelAccess, p.User.String())
+	})
 	if err != nil {
 		return fmt.Errorf("revoke token: %w", err)
-	}
-	if revoked == 0 {
-		return ErrNotFound
 	}
 	return nil
 }

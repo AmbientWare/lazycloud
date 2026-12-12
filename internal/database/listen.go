@@ -53,8 +53,8 @@ const (
 
 // Listener holds one connection that LISTENs on a fixed set of channels and
 // wakes subscribers. A wake means "re-read durable state"; it carries no data.
-// After a reconnect every subscriber is woken because notifications sent while
-// disconnected are lost.
+// Notifications sent while disconnected are lost, so a reconnect wakes every
+// subscriber that did not subscribe with Notified.
 type Listener struct {
 	// Reconnect is how long Run waits before it connects again after a
 	// connection failure. NewListener sets DefaultReconnect; change it
@@ -66,7 +66,7 @@ type Listener struct {
 	logger   *slog.Logger
 
 	mu   sync.Mutex
-	subs map[subKey]map[chan struct{}]struct{}
+	subs map[subKey]map[chan struct{}]onReconnect
 }
 
 type subKey struct {
@@ -86,7 +86,7 @@ func NewListener(pool *pgxpool.Pool, logger *slog.Logger, channels ...Channel) *
 		pool:      pool,
 		channels:  channels,
 		logger:    logger,
-		subs:      map[subKey]map[chan struct{}]struct{}{},
+		subs:      map[subKey]map[chan struct{}]onReconnect{},
 	}
 }
 
@@ -110,16 +110,41 @@ func (l *Listener) Require(channels ...Channel) error {
 // Wakes coalesce: the channel holds at most one pending value. Call cancel to
 // stop.
 func (l *Listener) Subscribe(channel Channel, payloads ...string) (wake <-chan struct{}, cancel func()) {
+	return l.subscribe(wakeOnReconnect, channel, payloads)
+}
+
+// Notified is Subscribe without the wake after a reconnect. It is for
+// subscribers too many to wake at once, each of which bounds what it misses
+// by reading durable state on a schedule of its own.
+func (l *Listener) Notified(channel Channel, payloads ...string) (wake <-chan struct{}, cancel func()) {
+	return l.subscribe(sleepThroughReconnect, channel, payloads)
+}
+
+type onReconnect bool
+
+const (
+	wakeOnReconnect       onReconnect = true
+	sleepThroughReconnect onReconnect = false
+)
+
+type wakeCause int
+
+const (
+	causeNotified wakeCause = iota
+	causeReconnected
+)
+
+func (l *Listener) subscribe(reconnect onReconnect, channel Channel, payloads []string) (wake <-chan struct{}, cancel func()) {
 	sub := make(chan struct{}, 1)
 	l.mu.Lock()
 	for _, payload := range payloads {
 		key := subKey{channel: channel, payload: payload}
 		set, ok := l.subs[key]
 		if !ok {
-			set = map[chan struct{}]struct{}{}
+			set = map[chan struct{}]onReconnect{}
 			l.subs[key] = set
 		}
-		set[sub] = struct{}{}
+		set[sub] = reconnect
 	}
 	l.mu.Unlock()
 	return sub, func() {
@@ -205,14 +230,17 @@ func (l *Listener) wake(channel Channel, payload string) {
 	defer l.mu.Unlock()
 	if payload != "" {
 		for id := range strings.SplitSeq(payload, payloadSeparator) {
-			l.wakeKey(subKey{channel: channel, payload: id})
+			l.wakeKey(subKey{channel: channel, payload: id}, causeNotified)
 		}
 	}
-	l.wakeKey(subKey{channel: channel})
+	l.wakeKey(subKey{channel: channel}, causeNotified)
 }
 
-func (l *Listener) wakeKey(key subKey) {
-	for sub := range l.subs[key] {
+func (l *Listener) wakeKey(key subKey, cause wakeCause) {
+	for sub, reconnect := range l.subs[key] {
+		if cause == causeReconnected && reconnect == sleepThroughReconnect {
+			continue
+		}
 		select {
 		case sub <- struct{}{}:
 		default:
@@ -224,6 +252,6 @@ func (l *Listener) wakeAll() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for key := range l.subs {
-		l.wakeKey(key)
+		l.wakeKey(key, causeReconnected)
 	}
 }

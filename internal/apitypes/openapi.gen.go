@@ -1624,6 +1624,27 @@ func (e ImageDefinitionArchitecture) Valid() bool {
 	}
 }
 
+// Defines values for ImageKind.
+const (
+	Built      ImageKind = "built"
+	Filesystem ImageKind = "filesystem"
+	Mirror     ImageKind = "mirror"
+)
+
+// Valid indicates whether the value is a known member of the ImageKind enum.
+func (e ImageKind) Valid() bool {
+	switch e {
+	case Built:
+		return true
+	case Filesystem:
+		return true
+	case Mirror:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ImageSpecPythonVersion.
 const (
 	N311 ImageSpecPythonVersion = "3.11"
@@ -1892,6 +1913,8 @@ const (
 	MachineLifecycleDraining     MachineLifecycle = "draining"
 	MachineLifecycleFailed       MachineLifecycle = "failed"
 	MachineLifecycleJoining      MachineLifecycle = "joining"
+	MachineLifecycleOffline      MachineLifecycle = "offline"
+	MachineLifecyclePreparing    MachineLifecycle = "preparing"
 	MachineLifecycleProvisioning MachineLifecycle = "provisioning"
 	MachineLifecycleReady        MachineLifecycle = "ready"
 	MachineLifecycleRequested    MachineLifecycle = "requested"
@@ -1913,6 +1936,10 @@ func (e MachineLifecycle) Valid() bool {
 	case MachineLifecycleFailed:
 		return true
 	case MachineLifecycleJoining:
+		return true
+	case MachineLifecycleOffline:
+		return true
+	case MachineLifecyclePreparing:
 		return true
 	case MachineLifecycleProvisioning:
 		return true
@@ -2535,6 +2562,7 @@ const (
 	UsageCostCategoryDatabase     UsageCostCategory = "database"
 	UsageCostCategoryDisk         UsageCostCategory = "disk"
 	UsageCostCategoryImageBuild   UsageCostCategory = "image-build"
+	UsageCostCategoryNetwork      UsageCostCategory = "network"
 	UsageCostCategorySeats        UsageCostCategory = "seats"
 	UsageCostCategoryUnattributed UsageCostCategory = "unattributed"
 	UsageCostCategoryVolume       UsageCostCategory = "volume"
@@ -2548,6 +2576,8 @@ func (e UsageCostCategory) Valid() bool {
 	case UsageCostCategoryDisk:
 		return true
 	case UsageCostCategoryImageBuild:
+		return true
+	case UsageCostCategoryNetwork:
 		return true
 	case UsageCostCategorySeats:
 		return true
@@ -2714,6 +2744,7 @@ func (e WorkloadKind) Valid() bool {
 const (
 	WorkloadStateActive  WorkloadState = "active"
 	WorkloadStateDeleted WorkloadState = "deleted"
+	WorkloadStatePaused  WorkloadState = "paused"
 	WorkloadStateStopped WorkloadState = "stopped"
 )
 
@@ -2723,6 +2754,8 @@ func (e WorkloadState) Valid() bool {
 	case WorkloadStateActive:
 		return true
 	case WorkloadStateDeleted:
+		return true
+	case WorkloadStatePaused:
 		return true
 	case WorkloadStateStopped:
 		return true
@@ -3433,25 +3466,27 @@ type ComputeInstance struct {
 	AvailabilityZone string `json:"availability_zone"`
 
 	// BootedTemplateVersion The agent release the instance runs.
-	BootedTemplateVersion string                 `json:"booted_template_version"`
-	CapacityReason        string                 `json:"capacity_reason"`
-	CapacityState         CapacityState          `json:"capacity_state"`
-	Connected             bool                   `json:"connected"`
-	CpuMillicores         int64                  `json:"cpu_millicores"`
-	CreatedAt             time.Time              `json:"created_at"`
-	Gpu                   *string                `json:"gpu,omitempty"`
-	GpuCount              int                    `json:"gpu_count"`
-	Id                    openapi_types.UUID     `json:"id"`
-	InstanceId            string                 `json:"instance_id"`
-	InstanceType          string                 `json:"instance_type"`
-	LaunchAttempt         int                    `json:"launch_attempt"`
-	LaunchedAt            *time.Time             `json:"launched_at,omitempty"`
-	Lifecycle             MachineLifecycle       `json:"lifecycle"`
-	LifecycleAt           time.Time              `json:"lifecycle_at"`
-	LifecycleFailure      *MachineFailure        `json:"lifecycle_failure,omitempty"`
-	LifecycleMessage      string                 `json:"lifecycle_message"`
-	Market                *ComputeInstanceMarket `json:"market,omitempty"`
-	MemoryMb              int64                  `json:"memory_mb"`
+	BootedTemplateVersion string             `json:"booted_template_version"`
+	CapacityReason        string             `json:"capacity_reason"`
+	CapacityState         CapacityState      `json:"capacity_state"`
+	Connected             bool               `json:"connected"`
+	CpuMillicores         int64              `json:"cpu_millicores"`
+	CreatedAt             time.Time          `json:"created_at"`
+	Gpu                   *string            `json:"gpu,omitempty"`
+	GpuCount              int                `json:"gpu_count"`
+	Id                    openapi_types.UUID `json:"id"`
+	InstanceId            string             `json:"instance_id"`
+	InstanceType          string             `json:"instance_type"`
+	LaunchAttempt         int                `json:"launch_attempt"`
+	LaunchedAt            *time.Time         `json:"launched_at,omitempty"`
+
+	// Lifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects. `preparing` is a machine about to stop into the reserve.
+	Lifecycle        MachineLifecycle       `json:"lifecycle"`
+	LifecycleAt      time.Time              `json:"lifecycle_at"`
+	LifecycleFailure *MachineFailure        `json:"lifecycle_failure,omitempty"`
+	LifecycleMessage string                 `json:"lifecycle_message"`
+	Market           *ComputeInstanceMarket `json:"market,omitempty"`
+	MemoryMb         int64                  `json:"memory_mb"`
 
 	// Placement connection:<id>
 	Placement string                  `json:"placement"`
@@ -3494,11 +3529,18 @@ type ComputeSummary struct {
 		Estimated    bool                       `json:"estimated"`
 		HourlyMicros *int64                     `json:"hourly_micros,omitempty"`
 	} `json:"cost"`
+
+	// Instances Counts over the instances /v1/compute/instances lists.
 	Instances struct {
+		// Degraded Failed or offline.
 		Degraded int `json:"degraded"`
-		Pending  int `json:"pending"`
-		Ready    int `json:"ready"`
-		Total    int `json:"total"`
+
+		// Pending Requested, provisioning, booting or joining.
+		Pending int `json:"pending"`
+		Ready   int `json:"ready"`
+
+		// Total Listed instances that are not deleted.
+		Total int `json:"total"`
 	} `json:"instances"`
 	WorkloadCount int `json:"workload_count"`
 }
@@ -3880,8 +3922,11 @@ type Database struct {
 
 // DatabaseBackup A backup outlives its database until it expires or is deleted.
 type DatabaseBackup struct {
-	// Bytes Present once the backup is ready.
-	Bytes        *int64             `json:"bytes,omitempty"`
+	// Bytes The disk size the backup restores to. Present once the backup is ready.
+	Bytes *int64 `json:"bytes,omitempty"`
+
+	// DataBytes The bytes the backup holds, which count toward backup storage, once ready.
+	DataBytes    *int64             `json:"data_bytes,omitempty"`
 	DatabaseId   openapi_types.UUID `json:"database_id"`
 	DatabaseName DatabaseName       `json:"database_name"`
 	Engine       DatabaseEngine     `json:"engine"`
@@ -4273,7 +4318,7 @@ type Devbox struct {
 
 // DevboxDisk defines model for DevboxDisk.
 type DevboxDisk struct {
-	// Failure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving.
+	// Failure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving. A release that lost the disk's last writes, because its machine stopped serving the disk, says so here until the disk's next start.
 	Failure     *DiskFailure `json:"failure,omitempty"`
 	Generation  int64        `json:"generation"`
 	Name        DiskName     `json:"name"`
@@ -4343,7 +4388,7 @@ type DeviceTokenStatus string
 type Disk struct {
 	CreatedAt time.Time `json:"created_at"`
 
-	// Failure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving.
+	// Failure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving. A release that lost the disk's last writes, because its machine stopped serving the disk, says so here until the disk's next start.
 	Failure *DiskFailure `json:"failure,omitempty"`
 
 	// Generation The newest published generation; 0 before the first.
@@ -4364,7 +4409,7 @@ type Disk struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// DiskFailure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving.
+// DiskFailure Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving. A release that lost the disk's last writes, because its machine stopped serving the disk, says so here until the disk's next start.
 type DiskFailure struct {
 	FailedAt time.Time `json:"failed_at"`
 	Message  string    `json:"message"`
@@ -4781,10 +4826,13 @@ type HttpUrls struct {
 
 // Image defines model for Image.
 type Image struct {
-	Architecture  ImageArchitecture `json:"architecture"`
-	CreatedAt     time.Time         `json:"created_at"`
-	Id            ImageId           `json:"id"`
-	PythonVersion string            `json:"python_version"`
+	Architecture ImageArchitecture `json:"architecture"`
+	CreatedAt    time.Time         `json:"created_at"`
+	Id           ImageId           `json:"id"`
+
+	// Kind built comes from a definition and filesystem from a sandbox's published filesystem. mirror is a copy the platform made to convert another image; lists leave it out.
+	Kind          ImageKind `json:"kind"`
+	PythonVersion string    `json:"python_version"`
 
 	// Ready The image is published and can be deployed.
 	Ready   bool       `json:"ready"`
@@ -4861,6 +4909,15 @@ type ImageDefinitionArchitecture string
 
 // ImageId defines model for ImageId.
 type ImageId = string
+
+// ImageKind built comes from a definition and filesystem from a sandbox's published filesystem. mirror is a copy the platform made to convert another image; lists leave it out.
+type ImageKind string
+
+// ImagePage defines model for ImagePage.
+type ImagePage struct {
+	Images     []Image `json:"images"`
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
 
 // ImageResolution defines model for ImageResolution.
 type ImageResolution struct {
@@ -5041,24 +5098,29 @@ type LogEntryStream string
 
 // Machine defines model for Machine.
 type Machine struct {
-	AgentVersion   string        `json:"agent_version"`
-	CapacityReason string        `json:"capacity_reason"`
-	CapacityState  CapacityState `json:"capacity_state"`
+	AgentVersion string `json:"agent_version"`
+
+	// Architecture The CPU architecture the machine joined with; absent until it has joined.
+	Architecture   *ImageArchitecture `json:"architecture,omitempty"`
+	CapacityReason string             `json:"capacity_reason"`
+	CapacityState  CapacityState      `json:"capacity_state"`
 
 	// Connected The agent's session is open and reported within the liveness timeout.
 	Connected bool `json:"connected"`
 
 	// Cpu Offered CPU in millicores.
-	Cpu              int64              `json:"cpu"`
-	CreatedAt        time.Time          `json:"created_at"`
-	Gpu              string             `json:"gpu"`
-	GpuCount         int                `json:"gpu_count"`
-	Id               openapi_types.UUID `json:"id"`
-	LastSeenAt       *time.Time         `json:"last_seen_at,omitempty"`
-	Lifecycle        MachineLifecycle   `json:"lifecycle"`
-	LifecycleAt      time.Time          `json:"lifecycle_at"`
-	LifecycleFailure *MachineFailure    `json:"lifecycle_failure,omitempty"`
-	LifecycleMessage string             `json:"lifecycle_message"`
+	Cpu        int64              `json:"cpu"`
+	CreatedAt  time.Time          `json:"created_at"`
+	Gpu        string             `json:"gpu"`
+	GpuCount   int                `json:"gpu_count"`
+	Id         openapi_types.UUID `json:"id"`
+	LastSeenAt *time.Time         `json:"last_seen_at,omitempty"`
+
+	// Lifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects. `preparing` is a machine about to stop into the reserve.
+	Lifecycle        MachineLifecycle `json:"lifecycle"`
+	LifecycleAt      time.Time        `json:"lifecycle_at"`
+	LifecycleFailure *MachineFailure  `json:"lifecycle_failure,omitempty"`
+	LifecycleMessage string           `json:"lifecycle_message"`
 
 	// Memory Offered memory in MiB.
 	Memory int64  `json:"memory"`
@@ -5101,7 +5163,7 @@ type MachineJoinRequest struct {
 	Workspaces []Name `json:"workspaces"`
 }
 
-// MachineLifecycle defines model for MachineLifecycle.
+// MachineLifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects. `preparing` is a machine about to stop into the reserve.
 type MachineLifecycle string
 
 // MachinePage defines model for MachinePage.
@@ -5178,7 +5240,7 @@ type Member struct {
 	DisplayName string    `json:"display_name"`
 	Email       string    `json:"email"`
 
-	// Role `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them and read the tasks they run, and change nothing.
+	// Role `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them, read and cancel the tasks they themselves start, and change nothing else.
 	Role   WorkspaceRole      `json:"role"`
 	UserId openapi_types.UUID `json:"user_id"`
 }
@@ -6266,7 +6328,7 @@ type UsageBudget struct {
 // UsageCostBucket defines model for UsageCostBucket.
 type UsageCostBucket string
 
-// UsageCostCategory Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats.
+// UsageCostCategory Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats. Split by task, network marks a workload's egress, which no run owns.
 type UsageCostCategory string
 
 // UsageCostComponent defines model for UsageCostComponent.
@@ -6325,7 +6387,7 @@ type UsageCostRow struct {
 	AppId      *openapi_types.UUID `json:"app_id,omitempty"`
 	AppName    *string             `json:"app_name,omitempty"`
 
-	// Category Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats.
+	// Category Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats. Split by task, network marks a workload's egress, which no run owns.
 	Category   *UsageCostCategory   `json:"category,omitempty"`
 	Components []UsageCostComponent `json:"components"`
 	CostNanos  int64                `json:"cost_nanos"`
@@ -6616,7 +6678,7 @@ type Workload struct {
 	// Scaling The containers a pod keeps, from min to max; a scale sets both.
 	Scaling *Scaling `json:"scaling,omitempty"`
 
-	// State Desired state. A paused app stops its active workloads too.
+	// State `paused` is an active workload whose app is paused; it is active again when the app resumes. Every workload of a deleted app is `deleted`.
 	State WorkloadState `json:"state"`
 
 	// Url Where a pod or HTTP workload answers.
@@ -6740,18 +6802,24 @@ type WorkloadSpec struct {
 	Volumes        *[]VolumeMountSpec `json:"volumes,omitempty"`
 }
 
-// WorkloadState Desired state. A paused app stops its active workloads too.
+// WorkloadState `paused` is an active workload whose app is paused; it is active again when the app resumes. Every workload of a deleted app is `deleted`.
 type WorkloadState string
 
 // Workspace defines model for Workspace.
 type Workspace struct {
-	CreatedAt time.Time          `json:"created_at"`
+	CreatedAt time.Time `json:"created_at"`
+
+	// Deletable Whether the caller may delete the workspace, or resume its deletion.
+	Deletable bool               `json:"deletable"`
 	Id        openapi_types.UUID `json:"id"`
 	Name      Name               `json:"name"`
 
 	// Role The caller's role; absent for an administrator who is not a member.
 	Role  *WorkspaceRole `json:"role,omitempty"`
 	State WorkspaceState `json:"state"`
+
+	// UndeletableMessage Why the caller may not, in words, for people. Present when not deletable.
+	UndeletableMessage *string `json:"undeletable_message,omitempty"`
 }
 
 // WorkspaceRequest defines model for WorkspaceRequest.
@@ -6764,7 +6832,7 @@ type WorkspaceRequest struct {
 // WorkspaceRequestCloud aws places the workspace in the caller's ready AWS connection, for good.
 type WorkspaceRequestCloud string
 
-// WorkspaceRole `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them and read the tasks they run, and change nothing.
+// WorkspaceRole `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them, read and cancel the tasks they themselves start, and change nothing else.
 type WorkspaceRole string
 
 // WorkspaceState defines model for WorkspaceState.
@@ -7058,6 +7126,16 @@ type StreamWorkloadLogsParams struct {
 	Follow *bool    `form:"follow,omitempty" json:"follow,omitempty"`
 }
 
+// StreamWorkloadOutputParams defines parameters for StreamWorkloadOutput.
+type StreamWorkloadOutputParams struct {
+	// After Return entries with an id greater than this.
+	After *LogAfter `form:"after,omitempty" json:"after,omitempty"`
+
+	// Tail Start with only the last this many stored entries.
+	Tail   *LogTail `form:"tail,omitempty" json:"tail,omitempty"`
+	Follow *bool    `form:"follow,omitempty" json:"follow,omitempty"`
+}
+
 // GetWorkloadPerformanceParams defines parameters for GetWorkloadPerformance.
 type GetWorkloadPerformanceParams struct {
 	// WindowSeconds Seconds per bucket. A range holds at most 500 buckets and 31 days.
@@ -7211,8 +7289,11 @@ type GetContainerMetricsParams struct {
 // StreamContainerOutputParams defines parameters for StreamContainerOutput.
 type StreamContainerOutputParams struct {
 	// After Return entries with an id greater than this.
-	After  *LogAfter `form:"after,omitempty" json:"after,omitempty"`
-	Follow *bool     `form:"follow,omitempty" json:"follow,omitempty"`
+	After *LogAfter `form:"after,omitempty" json:"after,omitempty"`
+
+	// Tail Start with only the last this many stored entries.
+	Tail   *LogTail `form:"tail,omitempty" json:"tail,omitempty"`
+	Follow *bool    `form:"follow,omitempty" json:"follow,omitempty"`
 }
 
 // GetProcessParams defines parameters for GetProcess.
@@ -7291,6 +7372,13 @@ type StreamImageBuildLogsParams struct {
 
 	// Follow Keep the stream open until the build finishes.
 	Follow *bool `form:"follow,omitempty" json:"follow,omitempty"`
+}
+
+// ListImagesParams defines parameters for ListImages.
+type ListImagesParams struct {
+	// Cursor The next_cursor of the previous page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // BuildImageParams defines parameters for BuildImage.

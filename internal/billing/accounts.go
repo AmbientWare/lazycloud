@@ -50,6 +50,10 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 	if err != nil {
 		return apitypes.BillingAccount{}, err
 	}
+	balance := row.BalanceNanos
+	if !complimentary {
+		balance -= row.AccruedNanos
+	}
 	month := monthStart(row.Now)
 	spent := spentThisMonth(row.Now, row.MonthStartedAt, row.MonthSpentNanos, row.AccruedNanos)
 	budget := apitypes.UsageBudget{MonthStartedAt: month, MonthEndedAt: month.AddDate(0, 1, 0), SpentNanos: spent, LimitNanos: row.MonthlyUsageLimitNanos}
@@ -70,7 +74,7 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 		ComplimentarySince:  row.ComplimentarySince,
 		Entitlements:        entitlementsOut(entitlements),
 		Usage:               usage,
-		BalanceNanos:        row.BalanceNanos - row.AccruedNanos,
+		BalanceNanos:        balance,
 		UsageBudget:         budget,
 		Preferences: apitypes.BillingPreferences{
 			MonthlyUsageLimitNanos: row.MonthlyUsageLimitNanos, ReloadEnabled: row.ReloadEnabled,

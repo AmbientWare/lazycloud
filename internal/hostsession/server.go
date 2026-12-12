@@ -119,6 +119,8 @@ type Server struct {
 	logger    *slog.Logger
 	tracer    trace.Tracer
 
+	platformStorage []string
+
 	lifetime    context.Context // The server's own lifetime, cancelled by Shutdown.
 	shutdown    context.CancelFunc
 	receivers   sync.WaitGroup
@@ -132,6 +134,10 @@ type Server struct {
 func NewServer(c *compute.Compute, e *execution.Execution, s *storage.Storage, im *images.Images, listener *database.Listener, config Config, logger *slog.Logger) (*Server, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
+	}
+	platformStorage, err := s.PlatformEndpoints()
+	if err != nil {
+		return nil, fmt.Errorf("hostsession: %w", err)
 	}
 	lifetime, shutdown := context.WithCancel(context.Background())
 	failures := prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -147,7 +153,8 @@ func NewServer(c *compute.Compute, e *execution.Execution, s *storage.Storage, i
 	}
 	return &Server{
 		compute: c, execution: e, storage: s, images: im, listener: listener, config: config, logger: logger, tracer: tracer,
-		lifetime: lifetime, shutdown: shutdown,
+		platformStorage: platformStorage,
+		lifetime:        lifetime, shutdown: shutdown,
 		completions: completions{queues: map[compute.HostID][]*pendingCompletion{}},
 		platform:    platformConversions{running: map[string]bool{}, slots: make(chan struct{}, maxPlatformConversions), failures: failures},
 		replicas:    replicaChecks{running: map[string]bool{}},

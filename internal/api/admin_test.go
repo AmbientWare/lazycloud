@@ -31,8 +31,6 @@ func TestAccountAdministrationOverHTTP(t *testing.T) {
 		{"PUT", "/v1/billing/accounts/" + outsiderMe.User.Id.String() + "/complimentary", apitypes.ComplimentaryRequest{Complimentary: true}},
 		{"GET", "/v1/fleet", nil},
 		{"GET", "/v1/fleet/nodes", nil},
-		{"POST", "/v1/workspaces", map[string]string{"name": "more"}},
-		{"DELETE", "/v1/workspaces/acme", nil},
 	} {
 		for name, token := range map[string]string{"member": e.owner, "restricted admin token": restricted} {
 			if status := e.do(op.method, op.path, token, op.body, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
@@ -54,5 +52,21 @@ func TestAccountAdministrationOverHTTP(t *testing.T) {
 	}
 	if status := e.do("GET", "/v1/me", e.outsider, nil, &apiErr); status != 401 {
 		t.Fatalf("disabled account's token: %d", status)
+	}
+}
+
+func TestAnAccountCreatesAndDeletesItsOwnWorkspaceOverHTTP(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	var ws apitypes.Workspace
+	if status := e.do("POST", "/v1/workspaces", e.owner, apitypes.WorkspaceRequest{Name: "more"}, &ws); status != 201 || ws.Role == nil || *ws.Role != apitypes.WorkspaceRoleOwner {
+		t.Fatalf("an account creates: %d %+v", status, ws)
+	}
+	var apiErr apitypes.Error
+	if status := e.do("DELETE", "/v1/workspaces/more", e.outsider, nil, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
+		t.Errorf("another account deletes: %d %+v", status, apiErr)
+	}
+	if status := e.do("DELETE", "/v1/workspaces/more", e.owner, nil, &ws); status != 202 || ws.State != apitypes.WorkspaceStateDeleting {
+		t.Fatalf("its owner deletes: %d %+v", status, ws)
 	}
 }

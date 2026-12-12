@@ -1,6 +1,6 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 
-import { api, ApiError, ok, type Schemas } from "@/lib/api/client";
+import { api, notFound, ok, type Schemas } from "@/lib/api/client";
 
 import { allPages } from "./infinite-list";
 import { criticalLiveQueryMeta, workspaceQueryKeys } from "./workspace-keys";
@@ -38,10 +38,6 @@ export function databasesQueryOptions(workspace: string) {
   });
 }
 
-function databaseNotFound(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404;
-}
-
 export function databaseQueryOptions(workspace: string, databaseId: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.databases.detail(workspace, databaseId),
@@ -52,7 +48,7 @@ export function databaseQueryOptions(workspace: string, databaseId: string) {
           signal,
         }),
       ),
-    retry: (failures, error) => !databaseNotFound(error) && failures < 2,
+    retry: (failures, error) => !notFound(error) && failures < 2,
     meta: criticalLiveQueryMeta,
   });
 }
@@ -205,6 +201,14 @@ export function refreshDatabaseCredentials(
   return queryClient.invalidateQueries({
     queryKey: workspaceQueryKeys.databases.credentials(workspace, databaseId),
   });
+}
+
+export function keepDatabase(
+  queryClient: QueryClient,
+  workspace: string,
+  database: Schemas["Database"],
+) {
+  queryClient.setQueryData(databaseQueryOptions(workspace, database.id).queryKey, database);
 }
 
 export function refreshDatabases(queryClient: QueryClient, workspace: string) {

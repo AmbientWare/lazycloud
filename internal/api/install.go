@@ -13,7 +13,6 @@ import (
 
 func (s *server) installRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /install/agent", s.installScript)
-	mux.HandleFunc("GET /install/agent/{os}/{arch}", s.installArchive)
 	mux.HandleFunc("GET /install/agent/{version}/{os}/{arch}", s.installArchive)
 }
 
@@ -40,14 +39,10 @@ func (s *server) installArchive(w http.ResponseWriter, r *http.Request) {
 		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "agent binary artifacts are not configured")
 		return
 	}
+	err := compute.ErrNotFound
 	var release compute.AgentRelease
-	var err error
-	if version == "" {
-		release, err = s.owners.Compute.TargetRelease(ctx)
-	} else if compute.ValidVersion(version) {
+	if compute.ValidVersion(version) {
 		release, err = s.owners.Compute.Release(ctx, version)
-	} else {
-		err = compute.ErrNotFound
 	}
 	if errors.Is(err, compute.ErrNotFound) {
 		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "agent binary version not found")
@@ -75,11 +70,6 @@ func (s *server) installArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Lazycloud-Agent-Version", release.Version)
-	if version != "" {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else {
-		w.Header().Set("Cache-Control", "no-store")
-	}
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	http.ServeContent(w, r, compute.ArchiveName(arch), info.ModTime(), f)
 }

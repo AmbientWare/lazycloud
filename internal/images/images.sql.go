@@ -226,6 +226,53 @@ func (q *Queries) CountBuildLogs(ctx context.Context, arg CountBuildLogsParams) 
 	return err
 }
 
+const dequeueReference = `-- name: DequeueReference :exec
+delete from image_reference_deletions where reference = $1
+`
+
+func (q *Queries) DequeueReference(ctx context.Context, reference string) error {
+	_, err := q.db.Exec(ctx, dequeueReference, reference)
+	return err
+}
+
+const dropWorkspaceImages = `-- name: DropWorkspaceImages :many
+with dropped as (
+    delete from workspace_images w
+    where w.workspace_id = $1
+      and (w.image_digest = $2 or (w.kind = 'mirror' and w.image_digest = any($3::bytea[])))
+    returning w.workspace_id, w.image_digest, w.reference
+)
+select reference from dropped
+union
+select v.reference from workspace_image_revisions v join dropped d using (workspace_id, image_digest)
+`
+
+type DropWorkspaceImagesParams struct {
+	WorkspaceID uuid.UUID
+	ImageDigest []byte
+	Mirrors     [][]byte
+}
+
+func (q *Queries) DropWorkspaceImages(ctx context.Context, arg DropWorkspaceImagesParams) ([]*string, error) {
+	rows, err := q.db.Query(ctx, dropWorkspaceImages, arg.WorkspaceID, arg.ImageDigest, arg.Mirrors)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*string
+	for rows.Next() {
+		var reference *string
+		if err := rows.Scan(&reference); err != nil {
+			return nil, err
+		}
+		items = append(items, reference)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const failBuild = `-- name: FailBuild :exec
 update image_builds
 set state = 'failed', failure = $1::text, failure_transient = $2, registry_auth = null, finished_at = now()
@@ -244,19 +291,44 @@ func (q *Queries) FailBuild(ctx context.Context, arg FailBuildParams) error {
 }
 
 const grantImage = `-- name: GrantImage :exec
-insert into workspace_images (workspace_id, image_digest)
-values ($1, $2)
-on conflict do nothing
+insert into workspace_images (workspace_id, image_digest, kind)
+values ($1, $2, $3)
+on conflict (workspace_id, image_digest) do update set kind = excluded.kind
+where workspace_images.kind = 'mirror' and excluded.kind <> 'mirror'
 `
 
 type GrantImageParams struct {
 	WorkspaceID uuid.UUID
 	ImageDigest []byte
+	Kind        string
 }
 
 func (q *Queries) GrantImage(ctx context.Context, arg GrantImageParams) error {
-	_, err := q.db.Exec(ctx, grantImage, arg.WorkspaceID, arg.ImageDigest)
+	_, err := q.db.Exec(ctx, grantImage, arg.WorkspaceID, arg.ImageDigest, arg.Kind)
 	return err
+}
+
+const imageAndHostArchitecture = `-- name: ImageAndHostArchitecture :one
+select i.architecture as image, h.architecture as host
+from images i, hosts h
+where i.id = $1 and h.id = $2
+`
+
+type ImageAndHostArchitectureParams struct {
+	ID   string
+	Host uuid.UUID
+}
+
+type ImageAndHostArchitectureRow struct {
+	Image string
+	Host  string
+}
+
+func (q *Queries) ImageAndHostArchitecture(ctx context.Context, arg ImageAndHostArchitectureParams) (ImageAndHostArchitectureRow, error) {
+	row := q.db.QueryRow(ctx, imageAndHostArchitecture, arg.ID, arg.Host)
+	var i ImageAndHostArchitectureRow
+	err := row.Scan(&i.Image, &i.Host)
+	return i, err
 }
 
 const imageBuildGPU = `-- name: ImageBuildGPU :one
@@ -295,6 +367,47 @@ func (q *Queries) ImageFrames(ctx context.Context, arg ImageFramesParams) (Image
 	row := q.db.QueryRow(ctx, imageFrames, arg.WorkspaceID, arg.ID)
 	var i ImageFramesRow
 	err := row.Scan(&i.Frames, &i.Layers)
+	return i, err
+}
+
+const imageHolder = `-- name: ImageHolder :one
+select a.name as app, w.kind, w.name as workload,
+       coalesce(c.id::text, '')::text as container_id, coalesce(h.snapshot_id::text, '')::text as snapshot_id
+from held_releases h
+join releases r on r.id = h.id
+join workloads w on w.id = r.workload_id
+join apps a on a.id = w.app_id
+left join lateral (
+    select id from containers where release_id = r.id and state <> 'stopped' order by id limit 1
+) c on true
+where a.workspace_id = $1 and r.spec -> 'image' ->> 'image_id' = $2::text
+order by c.id is null, h.snapshot_id is not null, r.id, h.snapshot_id
+limit 1
+`
+
+type ImageHolderParams struct {
+	WorkspaceID uuid.UUID
+	ID          string
+}
+
+type ImageHolderRow struct {
+	App         string
+	Kind        string
+	Workload    string
+	ContainerID string
+	SnapshotID  string
+}
+
+func (q *Queries) ImageHolder(ctx context.Context, arg ImageHolderParams) (ImageHolderRow, error) {
+	row := q.db.QueryRow(ctx, imageHolder, arg.WorkspaceID, arg.ID)
+	var i ImageHolderRow
+	err := row.Scan(
+		&i.App,
+		&i.Kind,
+		&i.Workload,
+		&i.ContainerID,
+		&i.SnapshotID,
+	)
 	return i, err
 }
 
@@ -469,6 +582,60 @@ func (q *Queries) LatestBuild(ctx context.Context, imageDigest []byte) (LatestBu
 	return i, err
 }
 
+const listWorkspaceImages = `-- name: ListWorkspaceImages :many
+select workspace_id, kind, digest, id, python_version, architecture, reference, global_reference, created_at, ready_at, converted, global_converted from workspace_image_views
+where workspace_id = $1 and kind <> 'mirror'
+  and ($2::timestamptz is null
+       or (created_at, id) < ($2::timestamptz, $3::text))
+order by created_at desc, id desc
+limit $4
+`
+
+type ListWorkspaceImagesParams struct {
+	WorkspaceID uuid.UUID
+	CursorAt    *time.Time
+	CursorID    *string
+	MaxRows     int32
+}
+
+func (q *Queries) ListWorkspaceImages(ctx context.Context, arg ListWorkspaceImagesParams) ([]WorkspaceImageView, error) {
+	rows, err := q.db.Query(ctx, listWorkspaceImages,
+		arg.WorkspaceID,
+		arg.CursorAt,
+		arg.CursorID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkspaceImageView
+	for rows.Next() {
+		var i WorkspaceImageView
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.Kind,
+			&i.Digest,
+			&i.ID,
+			&i.PythonVersion,
+			&i.Architecture,
+			&i.Reference,
+			&i.GlobalReference,
+			&i.CreatedAt,
+			&i.ReadyAt,
+			&i.Converted,
+			&i.GlobalConverted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockBuild = `-- name: LockBuild :one
 select id, image_digest, state, workspace_id, forced, mirror, deadline_at, log_bytes, log_lines, created_at, traceparent
 from image_builds where id = $1 for update
@@ -537,6 +704,42 @@ func (q *Queries) LockImage(ctx context.Context, digest []byte) (LockImageRow, e
 	return i, err
 }
 
+const lockWorkspaceImage = `-- name: LockWorkspaceImage :one
+select i.digest, i.dockerfile, i.architecture, i.reference as shared_reference, w.reference, w.kind
+from workspace_images w
+join images i on i.digest = w.image_digest
+where w.workspace_id = $1 and i.id = $2
+for update of w
+`
+
+type LockWorkspaceImageParams struct {
+	WorkspaceID uuid.UUID
+	ID          string
+}
+
+type LockWorkspaceImageRow struct {
+	Digest          []byte
+	Dockerfile      string
+	Architecture    string
+	SharedReference *string
+	Reference       *string
+	Kind            string
+}
+
+func (q *Queries) LockWorkspaceImage(ctx context.Context, arg LockWorkspaceImageParams) (LockWorkspaceImageRow, error) {
+	row := q.db.QueryRow(ctx, lockWorkspaceImage, arg.WorkspaceID, arg.ID)
+	var i LockWorkspaceImageRow
+	err := row.Scan(
+		&i.Digest,
+		&i.Dockerfile,
+		&i.Architecture,
+		&i.SharedReference,
+		&i.Reference,
+		&i.Kind,
+	)
+	return i, err
+}
+
 const publishImage = `-- name: PublishImage :exec
 update images set reference = $1, ready_at = now() where digest = $2
 `
@@ -552,8 +755,14 @@ func (q *Queries) PublishImage(ctx context.Context, arg PublishImageParams) erro
 }
 
 const publishWorkspaceImage = `-- name: PublishWorkspaceImage :exec
-update workspace_images set reference = $1::text, ready_at = now()
-where workspace_id = $2 and image_digest = $3
+with retained as (
+    insert into workspace_image_revisions (workspace_id, image_digest, reference)
+    select w.workspace_id, w.image_digest, w.reference from workspace_images w
+    where w.workspace_id = $2 and w.image_digest = $3 and w.reference <> $1::text
+    on conflict do nothing
+)
+update workspace_images w set reference = $1::text, ready_at = now()
+where w.workspace_id = $2 and w.image_digest = $3
 `
 
 type PublishWorkspaceImageParams struct {
@@ -564,6 +773,20 @@ type PublishWorkspaceImageParams struct {
 
 func (q *Queries) PublishWorkspaceImage(ctx context.Context, arg PublishWorkspaceImageParams) error {
 	_, err := q.db.Exec(ctx, publishWorkspaceImage, arg.Reference, arg.WorkspaceID, arg.ImageDigest)
+	return err
+}
+
+const queueReferenceDeletions = `-- name: QueueReferenceDeletions :exec
+with unused as (
+    delete from image_reference_uses where reference = any($1::text[])
+)
+insert into image_reference_deletions (reference)
+select unnest($1::text[])
+on conflict do nothing
+`
+
+func (q *Queries) QueueReferenceDeletions(ctx context.Context, refs []string) error {
+	_, err := q.db.Exec(ctx, queueReferenceDeletions, refs)
 	return err
 }
 
@@ -642,15 +865,26 @@ func (q *Queries) WorkspaceBuild(ctx context.Context, arg WorkspaceBuildParams) 
 	return i, err
 }
 
+const workspaceBuilding = `-- name: WorkspaceBuilding :one
+select id from image_builds
+where image_digest = $1 and workspace_id = $2 and state = 'building'
+order by id limit 1
+`
+
+type WorkspaceBuildingParams struct {
+	ImageDigest []byte
+	WorkspaceID uuid.UUID
+}
+
+func (q *Queries) WorkspaceBuilding(ctx context.Context, arg WorkspaceBuildingParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, workspaceBuilding, arg.ImageDigest, arg.WorkspaceID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const workspaceImage = `-- name: WorkspaceImage :one
-select i.digest, i.id, i.python_version, i.architecture,
-       coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
-       i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
-       exists (select 1 from image_reference_layers r where r.reference = coalesce(w.reference, i.reference))::bool as converted,
-       exists (select 1 from image_reference_layers r where r.reference = i.reference)::bool as global_converted
-from images i
-join workspace_images w on w.image_digest = i.digest
-where w.workspace_id = $1 and i.id = $2
+select workspace_id, kind, digest, id, python_version, architecture, reference, global_reference, created_at, ready_at, converted, global_converted from workspace_image_views where workspace_id = $1 and id = $2
 `
 
 type WorkspaceImageParams struct {
@@ -658,25 +892,14 @@ type WorkspaceImageParams struct {
 	ID          string
 }
 
-type WorkspaceImageRow struct {
-	Digest          []byte
-	ID              string
-	PythonVersion   string
-	Architecture    string
-	Reference       *string
-	GlobalReference *string
-	CreatedAt       time.Time
-	ReadyAt         *time.Time
-	Converted       bool
-	GlobalConverted bool
-}
-
 // The workspace's view of an image: its own rebuild, else the global one,
 // and whether each has layer rows.
-func (q *Queries) WorkspaceImage(ctx context.Context, arg WorkspaceImageParams) (WorkspaceImageRow, error) {
+func (q *Queries) WorkspaceImage(ctx context.Context, arg WorkspaceImageParams) (WorkspaceImageView, error) {
 	row := q.db.QueryRow(ctx, workspaceImage, arg.WorkspaceID, arg.ID)
-	var i WorkspaceImageRow
+	var i WorkspaceImageView
 	err := row.Scan(
+		&i.WorkspaceID,
+		&i.Kind,
 		&i.Digest,
 		&i.ID,
 		&i.PythonVersion,

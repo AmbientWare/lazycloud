@@ -28,6 +28,21 @@ func (q *Queries) AbandonUpload(ctx context.Context, arg AbandonUploadParams) er
 	return err
 }
 
+const claimReferenceDeletion = `-- name: ClaimReferenceDeletion :execrows
+update image_reference_deletions d set created_at = now()
+where d.reference = $1
+  and not exists (select 1 from live_image_references l where l.reference = d.reference)
+`
+
+// A registry refusal moves the reference behind the rest of the queue.
+func (q *Queries) ClaimReferenceDeletion(ctx context.Context, reference string) (int64, error) {
+	result, err := q.db.Exec(ctx, claimReferenceDeletion, reference)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimReplicaChecks = `-- name: ClaimReplicaChecks :many
 insert into image_layer_replicas (layer_id, region, checked_at)
 select r.layer_id, $1, now() from image_reference_layers r where r.reference = $2
@@ -222,21 +237,54 @@ func (q *Queries) LayerReadsFor(ctx context.Context, arg LayerReadsForParams) ([
 	return items, nil
 }
 
+const markUnheldImages = `-- name: MarkUnheldImages :many
+with held as (
+    select h.digest from (
+        select digest from held_images
+        union
+        select i.digest from images i
+        join image_reference_uses u on u.reference = i.reference
+        where u.used_at > now() - make_interval(secs => $1::float8)
+    ) h
+    where $2::bytea is null or h.digest = $2::bytea
+), marked as (
+    update images
+    set unheld_since = case when digest in (select digest from held) then null else now() end
+    where (reference is not null and digest not in (select digest from held)) <> (unheld_since is not null)
+      and ($2::bytea is null or digest = $2::bytea)
+    returning id, unheld_since
+)
+select id from marked where unheld_since is not null order by id
+`
+
+type MarkUnheldImagesParams struct {
+	GraceSeconds float64
+	Digest       []byte
+}
+
+func (q *Queries) MarkUnheldImages(ctx context.Context, arg MarkUnheldImagesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, markUnheldImages, arg.GraceSeconds, arg.Digest)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markUnreferencedLayers = `-- name: MarkUnreferencedLayers :exec
-with live_releases as (
-    select w.active_release_id as id from workloads w
-    join apps a on a.id = w.app_id
-    where w.desired_state <> 'deleted' and a.state <> 'deleted' and w.active_release_id is not null
-    union
-    select release_id from previews where stopped_at is null
-    union
-    select release_id from containers where state <> 'stopped' and release_id is not null
-    union
-    select release_id from tasks where status in ('queued', 'running')
-), live as (
-    select r.spec -> 'image' ->> 'reference' as reference from releases r join live_releases l on l.id = r.id
-    union
-    select image_reference from containers where state <> 'stopped' and image_reference is not null
+with live as (
+    select reference from live_image_references
     union
     (select distinct on (m.python_version, p.architecture) p.mirror
      from managed_images m join platform_images p on p.reference = m.source
@@ -253,13 +301,6 @@ set unreferenced_since = case when id in (select layer_id from used) then null e
 where (id in (select layer_id from used)) = (unreferenced_since is not null)
 `
 
-// Starts the grace period of pairs no live reference uses and ends it for
-// pairs one uses again. Live references are those pinned by releases that
-// can still start containers (active releases of workloads and apps not
-// deleted, live previews, releases with containers or tasks under way),
-// the images containers not stopped run, the newest converted managed
-// image of each Python version and architecture, and references published
-// or started within the grace period.
 func (q *Queries) MarkUnreferencedLayers(ctx context.Context, graceSeconds float64) error {
 	_, err := q.db.Exec(ctx, markUnreferencedLayers, graceSeconds)
 	return err
@@ -425,6 +466,33 @@ func (q *Queries) ReferenceLayers(ctx context.Context, reference string) ([]Refe
 	return items, nil
 }
 
+const referencesToDelete = `-- name: ReferencesToDelete :many
+select d.reference from image_reference_deletions d
+where not exists (select 1 from live_image_references l where l.reference = d.reference)
+order by d.created_at, d.reference
+limit $1
+`
+
+func (q *Queries) ReferencesToDelete(ctx context.Context, batchSize int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, referencesToDelete, batchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var reference string
+		if err := rows.Scan(&reference); err != nil {
+			return nil, err
+		}
+		items = append(items, reference)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const replicasPending = `-- name: ReplicasPending :one
 select exists (
     select 1 from image_reference_layers r
@@ -505,6 +573,66 @@ func (q *Queries) StartUpload(ctx context.Context, arg StartUploadParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const takeUnheldReference = `-- name: TakeUnheldReference :one
+with unheld as (
+    select i.digest, i.reference from images i
+    where i.digest = $1 and i.unheld_since < now() - make_interval(secs => $2::float8)
+), taken as (
+    update images set reference = null, ready_at = null, unheld_since = null
+    from unheld where images.digest = unheld.digest
+)
+select reference::text from unheld
+`
+
+type TakeUnheldReferenceParams struct {
+	Digest       []byte
+	GraceSeconds float64
+}
+
+func (q *Queries) TakeUnheldReference(ctx context.Context, arg TakeUnheldReferenceParams) (string, error) {
+	row := q.db.QueryRow(ctx, takeUnheldReference, arg.Digest, arg.GraceSeconds)
+	var reference string
+	err := row.Scan(&reference)
+	return reference, err
+}
+
+const unheldImages = `-- name: UnheldImages :many
+select digest, id from images
+where unheld_since < now() - make_interval(secs => $1::float8)
+order by unheld_since, digest
+limit $2
+`
+
+type UnheldImagesParams struct {
+	GraceSeconds float64
+	BatchSize    int32
+}
+
+type UnheldImagesRow struct {
+	Digest []byte
+	ID     string
+}
+
+func (q *Queries) UnheldImages(ctx context.Context, arg UnheldImagesParams) ([]UnheldImagesRow, error) {
+	rows, err := q.db.Query(ctx, unheldImages, arg.GraceSeconds, arg.BatchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UnheldImagesRow
+	for rows.Next() {
+		var i UnheldImagesRow
+		if err := rows.Scan(&i.Digest, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const unreferencedLayers = `-- name: UnreferencedLayers :many

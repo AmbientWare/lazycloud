@@ -7,6 +7,8 @@ servers:
 security:
   - bearer: []
   - session: []
+# An operation with x-lazycloud-scope: account acts for the caller's account.
+# A token restricted to one workspace, or a container, is refused it.
 paths:
   # Identity: accounts, sessions, tokens, device login, workspaces, members
   # and invitations. Browser sign-in (/auth/start and
@@ -32,6 +34,7 @@ paths:
   /v1/me/sign-in-providers:
     get:
       operationId: listSignInProviders
+      x-lazycloud-scope: account
       summary: The outside accounts the caller's account signs in with
       description: >-
         Read from the sign-in service on each request. An account that signs
@@ -62,6 +65,7 @@ paths:
   /v1/tokens:
     get:
       operationId: listTokens
+      x-lazycloud-scope: account
       summary: The caller's unrevoked access tokens, newest first
       parameters:
         - name: include_device
@@ -82,6 +86,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: createToken
+      x-lazycloud-scope: account
       summary: Create an access token that reaches every workspace of the account
       requestBody:
         required: true
@@ -104,6 +109,7 @@ paths:
         schema: { type: string, format: uuid }
     delete:
       operationId: revokeToken
+      x-lazycloud-scope: account
       summary: Revoke one of the caller's tokens; a token cannot revoke itself
       responses:
         "204":
@@ -155,6 +161,7 @@ paths:
       - $ref: "#/components/parameters/UserCodePath"
     get:
       operationId: getDeviceLogin
+      x-lazycloud-scope: account
       summary: The device-code login a user code names
       responses:
         "200":
@@ -169,6 +176,7 @@ paths:
       - $ref: "#/components/parameters/UserCodePath"
     post:
       operationId: approveDeviceLogin
+      x-lazycloud-scope: account
       summary: Approve a waiting CLI for the caller's account
       responses:
         "200":
@@ -183,6 +191,7 @@ paths:
       - $ref: "#/components/parameters/UserCodePath"
     post:
       operationId: denyDeviceLogin
+      x-lazycloud-scope: account
       summary: Refuse a waiting CLI
       responses:
         "200":
@@ -195,7 +204,11 @@ paths:
   /v1/workspaces:
     post:
       operationId: createWorkspace
-      summary: Create a workspace owned by the caller; platform administrators only
+      x-lazycloud-scope: account
+      summary: Create a workspace owned by the caller
+      description: >-
+        Any account may. One past the number of workspaces the caller's plan
+        allows is refused with `limit_reached`.
       requestBody:
         required: true
         content:
@@ -239,11 +252,14 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteWorkspace
-      summary: Delete a workspace, or resume an unfinished deletion; platform administrators only
+      x-lazycloud-scope: account
+      summary: Delete a workspace, or resume an unfinished deletion; its owner only
       description: >-
         The workspace becomes `deleting` at once and refuses every other
         request. Its tasks are cancelled, its containers stopped and its
-        data removed in the background, after which it disappears.
+        data removed in the background, after which it disappears. A
+        platform administrator may delete any workspace. Whoever asks, an
+        owner's last active workspace is refused with `conflict`.
       responses:
         "202":
           description: Deletion is under way
@@ -401,6 +417,7 @@ paths:
       - $ref: "#/components/parameters/InvitationTokenPath"
     post:
       operationId: acceptInvitation
+      x-lazycloud-scope: account
       summary: Join the workspace as the signed-in account
       responses:
         "201":
@@ -429,6 +446,7 @@ paths:
       - $ref: "#/components/parameters/UserPath"
     patch:
       operationId: updateUser
+      x-lazycloud-scope: account
       tags: [admin]
       summary: Change an account's platform role or status; never your own
       description: >-
@@ -451,6 +469,7 @@ paths:
   /v1/feedback:
     get:
       operationId: listFeedback
+      x-lazycloud-scope: account
       tags: [admin]
       summary: Every account's feedback, newest first
       description: Platform administrators only.
@@ -476,6 +495,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: submitFeedback
+      x-lazycloud-scope: account
       summary: Send a feature request, bug report or support question to the platform's administrators
       description: >-
         An account sends at most 5 an hour and 20 a day; past either it gets
@@ -498,6 +518,7 @@ paths:
         schema: { type: string, format: uuid }
     delete:
       operationId: deleteFeedback
+      x-lazycloud-scope: account
       tags: [admin]
       summary: Delete a piece of feedback
       description: Platform administrators only.
@@ -704,7 +725,7 @@ paths:
     get:
       operationId: listApps
       tags: [control]
-      summary: Apps with at least one deployed workload, by name
+      summary: Apps by name, whether or not anything in them is deployed
       parameters:
         - name: state
           in: query
@@ -1001,6 +1022,34 @@ paths:
       responses:
         "200":
           description: Newline-delimited LogEntry objects
+          content:
+            application/x-ndjson:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/output:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/AppPath"
+      - $ref: "#/components/parameters/KindPath"
+      - $ref: "#/components/parameters/WorkloadPath"
+    get:
+      operationId: streamWorkloadOutput
+      tags: [control]
+      summary: What the workload's containers wrote outside task attempts, one JSON ContainerLogEntry per line
+      description: >-
+        An HTTP workload and a pod run no task, so this is everything they
+        print. A followed stream stays open until the client closes it and
+        writes a blank line after 15 seconds without output.
+      parameters:
+        - $ref: "#/components/parameters/LogAfter"
+        - $ref: "#/components/parameters/LogTail"
+        - name: follow
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Newline-delimited ContainerLogEntry objects
           content:
             application/x-ndjson:
               schema: { type: string, format: binary }
@@ -2351,6 +2400,20 @@ paths:
   /v1/workspaces/{workspace}/images:
     parameters:
       - $ref: "#/components/parameters/WorkspacePath"
+    get:
+      tags: [images]
+      operationId: listImages
+      summary: The images the workspace built or published, newest first
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of images
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImagePage" }
+        default: { $ref: "#/components/responses/Error" }
     post:
       tags: [images]
       operationId: buildImage
@@ -2390,6 +2453,20 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Image" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [images]
+      operationId: deleteImage
+      summary: Delete an image from the workspace
+      description: >-
+        Refused with `conflict` while the image is in use: a build the
+        workspace started is running, a deployed workload, a live preview, a
+        container that has not stopped or a queued task uses it, or a memory
+        snapshot of it can still be restored. What the image stored for the
+        workspace alone is removed in the background. Resolving the same
+        definition again holds the image again.
+      responses:
+        "204": { description: Deleted }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{workspace}/images/{image}/prepare:
@@ -2525,6 +2602,7 @@ paths:
   /v1/domains:
     get:
       operationId: listDomains
+      x-lazycloud-scope: account
       summary: Domains the caller registered, by hostname
       parameters:
         - name: after
@@ -2543,6 +2621,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: registerDomain
+      x-lazycloud-scope: account
       summary: Register a hostname the caller's workspaces may serve from
       requestBody:
         required: true
@@ -2565,6 +2644,7 @@ paths:
         schema: { type: string, maxLength: 253 }
     get:
       operationId: getDomain
+      x-lazycloud-scope: account
       summary: One registration, re-read from the provider while it is unsettled
       responses:
         "200":
@@ -2575,6 +2655,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: removeDomain
+      x-lazycloud-scope: account
       summary: Retire a registration no deployment serves from
       responses:
         "204":
@@ -2766,8 +2847,8 @@ paths:
         events that followed it, or a `reset` event (data ChangeReset) when
         the server no longer holds them or the client fell behind; the client
         then reloads what it shows. A comment line arrives every 15 seconds
-        without events. The server ends a stream after 10 minutes; clients
-        reconnect with Last-Event-ID.
+        without events. The stream ends when the caller's access to the
+        workspace does.
       parameters:
         - name: Last-Event-ID
           in: header
@@ -2972,6 +3053,7 @@ paths:
     get:
       tags: [billing]
       operationId: getBilling
+      x-lazycloud-scope: account
       summary: The caller's plan, payment standing, credit and limits
       responses:
         "200":
@@ -2985,6 +3067,7 @@ paths:
     put:
       tags: [billing]
       operationId: setBillingPreferences
+      x-lazycloud-scope: account
       summary: Set the monthly usage limit and automatic reload
       description: >-
         Turning automatic reload on needs a saved payment method. A limit of
@@ -3006,6 +3089,7 @@ paths:
     post:
       tags: [billing]
       operationId: resumeAutomaticReload
+      x-lazycloud-scope: account
       summary: Resume automatic reload after a declined or unauthenticated payment
       responses:
         "200":
@@ -3019,6 +3103,7 @@ paths:
     put:
       tags: [billing]
       operationId: changePlan
+      x-lazycloud-scope: account
       summary: Move the account onto published plan terms
       description: >-
         A dearer plan applies at once and charges the prorated difference; a
@@ -3044,6 +3129,7 @@ paths:
     post:
       tags: [billing]
       operationId: startPaymentMethodSetup
+      x-lazycloud-scope: account
       summary: Open Stripe's page for saving a card
       requestBody:
         required: true
@@ -3062,6 +3148,7 @@ paths:
     post:
       tags: [billing]
       operationId: startBillingPortal
+      x-lazycloud-scope: account
       summary: Open Stripe's page for invoices and the saved card
       description: Responds 404 for an account with no Stripe customer yet.
       requestBody:
@@ -3081,6 +3168,7 @@ paths:
     post:
       tags: [billing]
       operationId: createCreditPurchase
+      x-lazycloud-scope: account
       summary: Buy prepaid credit through Stripe Checkout
       description: >-
         Needs a saved payment method. Repeating a request_key returns the
@@ -3102,6 +3190,7 @@ paths:
     get:
       tags: [billing]
       operationId: listCosts
+      x-lazycloud-scope: account
       summary: What the account's usage cost, grouped by app, workload or task
       description: >-
         Covers every workspace the account pays for, and its seats unless
@@ -3143,6 +3232,7 @@ paths:
     get:
       tags: [billing]
       operationId: getCostSeries
+      x-lazycloud-scope: account
       summary: The account's spend over a window, interval by interval
       description: >-
         Intervals are whole buckets from start; every interval is present,
@@ -3165,6 +3255,7 @@ paths:
     get:
       tags: [billing]
       operationId: listBillingAccounts
+      x-lazycloud-scope: account
       summary: Every user with their billing standing and recent spend
       description: >-
         Platform administrators only. Users that billing has no account for
@@ -3200,6 +3291,7 @@ paths:
     put:
       tags: [billing]
       operationId: setComplimentary
+      x-lazycloud-scope: account
       summary: Waive a user's usage charges, or stop waiving them
       description: >-
         Platform administrators only. Usage keeps its price; while waived it
@@ -3216,11 +3308,6 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/BillingAccountAdmin" }
         default: { $ref: "#/components/responses/Error" }
-
-  # Compute: workspace capacity, the account's AWS connection and joined
-  # machines. Agent installs (/install/agent, /install/agent/{os}/{arch} and
-  # /install/agent/{version}/{os}/{arch}) are unauthenticated downloads
-  # served outside this document.
 
   /v1/workspaces/{workspace}/compute:
     parameters:
@@ -3276,6 +3363,7 @@ paths:
   /v1/compute/instances:
     get:
       operationId: listComputeInstances
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Instances running in the account's connected AWS account
       parameters:
@@ -3292,6 +3380,7 @@ paths:
   /v1/aws-connection:
     get:
       operationId: getAwsConnection
+      x-lazycloud-scope: account
       tags: [compute]
       summary: The account's AWS connection
       responses:
@@ -3303,6 +3392,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: connectAws
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Connect an AWS account to back the workspaces the account owns
       description: >-
@@ -3325,6 +3415,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: disconnectAws
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Disconnect the AWS account
       description: >-
@@ -3343,6 +3434,7 @@ paths:
   /v1/aws-connection/validate:
     post:
       operationId: validateAwsConnection
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Check the pending or active authorization now
       description: >-
@@ -3359,6 +3451,7 @@ paths:
   /v1/aws-connection/reconnect:
     post:
       operationId: reconnectAws
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Start a replacement authorization while the current one keeps serving
       requestBody:
@@ -3374,6 +3467,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: cancelAwsReconnect
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Cancel a pending replacement authorization
       responses:
@@ -3387,6 +3481,7 @@ paths:
   /v1/aws-connection/retry:
     post:
       operationId: retryAwsConnection
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Retry the step the connection is waiting on
       responses:
@@ -3400,6 +3495,7 @@ paths:
   /v1/aws-connection/forget:
     post:
       operationId: forgetAwsConnection
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Remove a connection whose cleanup cannot finish
       description: >-
@@ -3417,6 +3513,7 @@ paths:
   /v1/fleet:
     get:
       operationId: getFleet
+      x-lazycloud-scope: account
       tags: [compute]
       summary: The platform fleet's capacity by market and the agent release rollout
       description: Platform administrators only.
@@ -3431,6 +3528,7 @@ paths:
   /v1/fleet/nodes:
     get:
       operationId: listFleetNodes
+      x-lazycloud-scope: account
       tags: [compute]
       summary: The platform's live hosts with their state, capacity and load
       description: Platform administrators only.
@@ -3448,6 +3546,7 @@ paths:
   /v1/fleet/spend:
     get:
       operationId: getFleetSpend
+      x-lazycloud-scope: account
       tags: [compute]
       summary: What the platform's cloud hosts cost now and over the last 24 hours
       description: >-
@@ -3464,6 +3563,7 @@ paths:
   /v1/admin-alerts:
     get:
       operationId: getAdminAlerts
+      x-lazycloud-scope: account
       tags: [admin]
       summary: Where administrator alerts go and the fleet spend that raises them
       description: Platform administrators only.
@@ -3476,6 +3576,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     put:
       operationId: setAdminAlerts
+      x-lazycloud-scope: account
       tags: [admin]
       summary: Replace the alert settings
       description: >-
@@ -3497,6 +3598,7 @@ paths:
   /v1/admin-metrics:
     get:
       operationId: getAdminMetrics
+      x-lazycloud-scope: account
       tags: [admin]
       summary: The platform's accounts and activity now and over a range
       description: >-
@@ -3518,6 +3620,7 @@ paths:
   /v1/machines:
     get:
       operationId: listMachines
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Machines the account joined
       parameters:
@@ -3536,6 +3639,7 @@ paths:
   /v1/machines/join-command:
     post:
       operationId: createMachineJoinCommand
+      x-lazycloud-scope: account
       tags: [compute]
       summary: The command that joins a host to the account as a named machine
       description: >-
@@ -3564,6 +3668,7 @@ paths:
         schema: { type: string, minLength: 1, maxLength: 64 }
     patch:
       operationId: updateMachine
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Change the workspaces a machine serves
       requestBody:
@@ -3580,6 +3685,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: removeMachine
+      x-lazycloud-scope: account
       tags: [compute]
       summary: Remove a machine and revoke its host credential
       description: >-
@@ -3706,6 +3812,7 @@ paths:
         is drained, and writes a blank line after 15 seconds without output.
       parameters:
         - $ref: "#/components/parameters/LogAfter"
+        - $ref: "#/components/parameters/LogTail"
         - name: follow
           in: query
           schema: { type: boolean, default: false }
@@ -4594,7 +4701,7 @@ components:
 
     Workspace:
       type: object
-      required: [id, name, state, created_at]
+      required: [id, name, state, created_at, deletable]
       properties:
         id: { type: string, format: uuid }
         name: { $ref: "#/components/schemas/Name" }
@@ -4603,6 +4710,12 @@ components:
           description: The caller's role; absent for an administrator who is not a member.
           allOf: [{ $ref: "#/components/schemas/WorkspaceRole" }]
         created_at: { type: string, format: date-time }
+        deletable:
+          description: Whether the caller may delete the workspace, or resume its deletion.
+          type: boolean
+        undeletable_message:
+          description: Why the caller may not, in words, for people. Present when not deletable.
+          type: string
 
     WorkspaceState:
       type: string
@@ -4613,8 +4726,8 @@ components:
         `owner` and `administrator` also manage members and invitations.
         `member` deploys, runs and changes everything in the workspace. A
         `viewer` sees only the apps they were given: they read those apps
-        and their deployments, call them and read the tasks they run, and
-        change nothing.
+        and their deployments, call them, read and cancel the tasks they
+        themselves start, and change nothing else.
       type: string
       enum: [owner, administrator, member, viewer]
 
@@ -5178,12 +5291,12 @@ components:
         min_containers:
           type: integer
           minimum: 0
-          maximum: 1000
+          maximum: 10000
           default: 0
         max_containers:
           type: integer
           minimum: 1
-          maximum: 1000
+          maximum: 10000
           default: 1
         tasks_per_container:
           type: integer
@@ -6017,7 +6130,9 @@ components:
     DiskFailure:
       description: >-
         Why the holder's last publish or release failed. It clears once a later
-        one succeeds; until a release succeeds the disk stays saving.
+        one succeeds; until a release succeeds the disk stays saving. A release
+        that lost the disk's last writes, because its machine stopped serving
+        the disk, says so here until the disk's next start.
       type: object
       required: [operation, message, failed_at]
       properties:
@@ -6531,7 +6646,11 @@ components:
         taken_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }
         bytes:
-          description: Present once the backup is ready.
+          description: The disk size the backup restores to. Present once the backup is ready.
+          type: integer
+          format: int64
+        data_bytes:
+          description: The bytes the backup holds, which count toward backup storage, once ready.
           type: integer
           format: int64
 
@@ -6798,9 +6917,12 @@ components:
       enum: [active, paused]
 
     WorkloadState:
-      description: Desired state. A paused app stops its active workloads too.
+      description: >-
+        `paused` is an active workload whose app is paused; it is active
+        again when the app resumes. Every workload of a deleted app is
+        `deleted`.
       type: string
-      enum: [active, stopped, deleted]
+      enum: [active, paused, stopped, deleted]
 
     DeploymentPlanAction:
       description: >-
@@ -7202,11 +7324,20 @@ components:
           maxItems: 64
           items: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$" }
 
+    ImageKind:
+      description: >-
+        built comes from a definition and filesystem from a sandbox's
+        published filesystem. mirror is a copy the platform made to convert
+        another image; lists leave it out.
+      type: string
+      enum: [built, filesystem, mirror]
+
     Image:
       type: object
-      required: [id, python_version, architecture, ready, created_at]
+      required: [id, kind, python_version, architecture, ready, created_at]
       properties:
         id: { $ref: "#/components/schemas/ImageId" }
+        kind: { $ref: "#/components/schemas/ImageKind" }
         python_version: { type: string }
         architecture: { $ref: "#/components/schemas/ImageArchitecture" }
         ready:
@@ -7214,6 +7345,15 @@ components:
           type: boolean
         created_at: { type: string, format: date-time }
         ready_at: { type: string, format: date-time }
+
+    ImagePage:
+      type: object
+      required: [images]
+      properties:
+        images:
+          type: array
+          items: { $ref: "#/components/schemas/Image" }
+        next_cursor: { type: string }
 
     ImageResolution:
       type: object
@@ -7912,8 +8052,12 @@ components:
           default: true
 
     MachineLifecycle:
+      description: >-
+        `offline` is a machine that became ready and is not reporting; it
+        takes no work until its agent reconnects. `preparing` is a machine
+        about to stop into the reserve.
       type: string
-      enum: [requested, provisioning, booting, joining, ready, draining, stopping, stopped, resuming, terminating, deleted, failed]
+      enum: [requested, provisioning, booting, joining, ready, offline, draining, preparing, stopping, stopped, resuming, terminating, deleted, failed]
 
     MachineFailure:
       type: string
@@ -7982,6 +8126,9 @@ components:
           format: int64
         gpu: { type: string }
         gpu_count: { type: integer }
+        architecture:
+          description: The CPU architecture the machine joined with; absent until it has joined.
+          allOf: [{ $ref: "#/components/schemas/ImageArchitecture" }]
         connected:
           description: The agent's session is open and reported within the liveness timeout.
           type: boolean
@@ -8109,13 +8256,20 @@ components:
           description: The connected account the workspace lives in; absent on platform compute.
           allOf: [{ $ref: "#/components/schemas/ComputeConnection" }]
         instances:
+          description: Counts over the instances /v1/compute/instances lists.
           type: object
           required: [total, ready, pending, degraded]
           properties:
-            total: { type: integer }
+            total:
+              description: Listed instances that are not deleted.
+              type: integer
             ready: { type: integer }
-            pending: { type: integer }
-            degraded: { type: integer }
+            pending:
+              description: Requested, provisioning, booting or joining.
+              type: integer
+            degraded:
+              description: Failed or offline.
+              type: integer
         cost:
           type: object
           required: [currency, estimated]
@@ -9059,9 +9213,10 @@ components:
     UsageCostCategory:
       description: >-
         Usage no app explains: databases, image builds, disks, volumes,
-        other usage outside any app, and the account's seats.
+        other usage outside any app, and the account's seats. Split by
+        task, network marks a workload's egress, which no run owns.
       type: string
-      enum: [database, image-build, disk, volume, seats, unattributed]
+      enum: [database, image-build, disk, volume, seats, unattributed, network]
 
     UsageCostBucket:
       type: string
@@ -9350,7 +9505,7 @@ components:
         containers:
           type: integer
           minimum: 0
-          maximum: 1000
+          maximum: 10000
 
     DevboxState:
       type: string
@@ -9420,7 +9575,7 @@ components:
           type: integer
           minimum: -1
           maximum: 604800
-        # The container stops 30 seconds after the last shell closes.
+        # The container stops when its last shell closes.
         shell:
           description: Start an idle container of the release for shells.
           type: boolean

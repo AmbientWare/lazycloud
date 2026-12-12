@@ -44,7 +44,7 @@ func (q *Queries) AttemptStates(ctx context.Context, ids []uuid.UUID) ([]Attempt
 
 const drainUnhealthyDatabaseContainer = `-- name: DrainUnhealthyDatabaseContainer :one
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'the database failed its health check'
 where id = $1 and state in ('starting', 'ready') and database_of(workload_id) is not null
 returning host_id
 `
@@ -137,6 +137,24 @@ func (q *Queries) OmittedRunningAttempts(ctx context.Context, arg OmittedRunning
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordDiskWait = `-- name: RecordDiskWait :one
+update containers set disk_wait_at = now()
+where id = $1 and host_id = $2 and state = 'starting' and disk_wait_at is null
+returning release_id
+`
+
+type RecordDiskWaitParams struct {
+	ID     uuid.UUID
+	HostID *uuid.UUID
+}
+
+func (q *Queries) RecordDiskWait(ctx context.Context, arg RecordDiskWaitParams) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, recordDiskWait, arg.ID, arg.HostID)
+	var release_id *uuid.UUID
+	err := row.Scan(&release_id)
+	return release_id, err
 }
 
 const recordVolumeReady = `-- name: RecordVolumeReady :exec

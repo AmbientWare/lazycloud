@@ -32,6 +32,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/databases"
+	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/hostsession"
@@ -109,6 +110,7 @@ type harness struct {
 	t         *testing.T
 	pool      *pgxpool.Pool
 	client    hostproto.HostServiceClient
+	data      hostproto.HostDataClient
 	compute   *compute.Compute
 	execution *execution.Execution
 	secrets   *secrets.Secrets
@@ -134,9 +136,21 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	c := compute.NewCompute(pool, e, compute.Config{})
 	store := storage.NewStorage(pool, cfg, c)
 	vault := secretstest.New(t, pool)
+	podTickets, podTicketSigner, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ident := identity.NewIdentity(pool, identity.Config{})
+	edges, err := edge.NewEdge(pool, ident, e, listener, edge.Config{
+		URL: "https://lazycloud.test", SessionPool: pool, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush,
+		MissReloadInterval: edge.MissReloadInterval, PodTicketKey: podTicketSigner,
+	}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
 	containerAPI, err := api.NewContainerHandler(document, api.Owners{
-		Identity: identity.NewIdentity(pool, identity.Config{}), Control: control.NewControl(pool), Storage: store, Execution: e,
-		Secrets: vault, Schedules: schedules.NewSchedules(pool, e), Listener: listener,
+		Identity: ident, Control: control.NewControl(pool), Storage: store, Execution: e,
+		Secrets: vault, Schedules: schedules.NewSchedules(pool, e), Listener: listener, Edge: edges,
 	}, api.Config{}, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -149,10 +163,6 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	}
 	publishManagedImage(t, pool, "3.12")
 	obs := observability.NewObservability(pool, nil, logger)
-	podTickets, _, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	config := hostsession.Config{
 		PodTicketKey:   podTickets,
 		TouchInterval:  100 * time.Millisecond,
@@ -176,12 +186,14 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	}
 	g := grpc.NewServer(srv.ServerOptions()...)
 	hostproto.RegisterHostServiceServer(g, srv)
+	hostproto.RegisterHostDataServer(g, edges.DataServer(hostsession.HostFrom))
 	lis := testkit.Listen(t)
 	runCtx, stop := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = listener.Run(runCtx) })
 	wg.Go(func() { _ = obs.RunIngest(runCtx) })
 	wg.Go(func() { _ = obs.RunStartedPublisher(runCtx) })
+	wg.Go(func() { _ = edges.Run(runCtx) })
 	wg.Go(func() { _ = g.Serve(lis) })
 	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -190,13 +202,14 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	t.Cleanup(func() {
 		_ = conn.Close()
 		srv.Shutdown()
+		edges.Shutdown()
 		g.GracefulStop()
 		srv.Wait()
 		stop()
 		wg.Wait()
 	})
 	return &harness{
-		t: t, pool: pool, client: hostproto.NewHostServiceClient(conn), compute: c, execution: e, secrets: vault, obs: obs, listener: listener,
+		t: t, pool: pool, client: hostproto.NewHostServiceClient(conn), data: hostproto.NewHostDataClient(conn), compute: c, execution: e, secrets: vault, obs: obs, listener: listener,
 		store: store,
 	}
 }
@@ -450,6 +463,36 @@ func TestAHostKeepsTheFeaturesItsAgentLastReported(t *testing.T) {
 		h.helloSettled(sessionCtx, host, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Features: c.features})
 		if got := dbtest.One[[]string](t, h.pool, "select agent_features from hosts where id = $1", uuid.UUID(host)); !slices.Equal(got, c.want) {
 			t.Errorf("%s: the host has features %v, want %v", c.name, got, c.want)
+		}
+		cancel()
+	}
+}
+
+func TestAHostsAbilitiesAreWhatItsAgentLastSaidOrUnknown(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	host, ctx := h.enroll()
+	abilities := func() string {
+		t.Helper()
+		return dbtest.One[string](t, h.pool, `
+select coalesce(runs_docker::text, 'unknown') || ' ' || coalesce(checkpoints::text, 'unknown') from hosts where id = $1`, uuid.UUID(host))
+	}
+	if got := abilities(); got != "unknown unknown" {
+		t.Fatalf("a host that has not connected: docker and checkpoint are %q, want both unknown", got)
+	}
+	for _, c := range []struct {
+		name string
+		said *hostproto.HostAbilities
+		want string
+	}{
+		{"a host that runs Docker workloads and cannot checkpoint", &hostproto.HostAbilities{Docker: true}, "true false"},
+		{"a host that checkpoints and cannot run Docker workloads", &hostproto.HostAbilities{Checkpoint: true}, "false true"},
+		{"an agent that does not say", nil, "unknown unknown"},
+	} {
+		sessionCtx, cancel := context.WithCancel(ctx)
+		h.helloSettled(sessionCtx, host, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Abilities: c.said})
+		if got := abilities(); got != c.want {
+			t.Errorf("%s: docker and checkpoint are %q, want %q", c.name, got, c.want)
 		}
 		cancel()
 	}

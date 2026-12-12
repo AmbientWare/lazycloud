@@ -18,7 +18,6 @@ import (
 const (
 	egressPrefix         = "egress-"
 	shortestHostNetwork  = 8
-	egressCounterSetID   = 2
 	maxFinalEgressCounts = 4096
 )
 
@@ -71,17 +70,17 @@ func privateDestinations(bridges []containerBridge) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// Traffic the host routes for a container passes the forward
-// hook before Docker masquerades it, so its source is still the
-// container's address; what a container sends the host itself, such as pod
-// connections and the edge's tunnels, does not pass it.
-func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads containerBridge, private []netip.Prefix) (*nftables.Set, error) {
+// Traffic the host routes for a container passes the forward hook before
+// Docker masquerades it, so its source is still the container's address.
+// What a container sends the host itself does not pass it: pod connections,
+// the edge's tunnels, and what the agent carries to the platform's storage.
+func (f *bridgeFilter) queueEgressCount(conn *nftables.Conn, table *nftables.Table, private []netip.Prefix) error {
 	counted := &nftables.Set{
 		Table: table, Name: "egress", ID: egressCounterSetID,
 		KeyType: nftables.TypeIPAddr, DataType: nftables.TypeVerdict, IsMap: true,
 	}
 	if err := conn.AddSet(counted, nil); err != nil {
-		return nil, fmt.Errorf("add the egress counter map: %w", err)
+		return fmt.Errorf("add the egress counter map: %w", err)
 	}
 	accept := nftables.ChainPolicyAccept
 	chain := conn.AddChain(&nftables.Chain{
@@ -89,7 +88,7 @@ func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads contai
 		Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter, Policy: &accept,
 	})
 	back := []expr.Any{&expr.Verdict{Kind: expr.VerdictReturn}}
-	addRule(conn, chain, inputDevice(expr.CmpOpNeq, workloads.device), back)
+	addRule(conn, chain, inputDevice(expr.CmpOpNeq, f.workloads.device), back)
 	for _, prefix := range private {
 		addRule(conn, chain, in(ipv4DestinationOffset, prefix), back)
 	}
@@ -97,7 +96,8 @@ func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads contai
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: ipv4SourceOffset, Len: 4},
 		&expr.Lookup{SourceRegister: 1, SetName: counted.Name, SetID: counted.ID, IsDestRegSet: true},
 	})
-	return counted, nil
+	f.egress.set = counted
+	return nil
 }
 
 func (f *bridgeFilter) count(sources map[netip.Addr]*container) error {

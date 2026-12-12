@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -180,7 +181,7 @@ func runtimeDir(t *testing.T) string {
 func pushPythonBase() error {
 	target := "python-" + strings.ReplaceAll(pythonVersion, ".", "")
 	bake := exec.CommandContext(context.Background(), "docker", "buildx", "bake", "--progress", "quiet",
-		"-f", "deploy/images/docker-bake.hcl", target, "--push")
+		"-f", "deploy/images/docker-bake.hcl", "--set", target+".platform=linux/"+runtime.GOARCH, target, "--push")
 	bake.Dir = ".."
 	bake.Env = append(os.Environ(), "REGISTRY="+registry+"/release", "VERSION=acceptance")
 	bake.Stdout, bake.Stderr = os.Stdout, os.Stderr
@@ -314,8 +315,8 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	hostproto.RegisterHostDataServer(grpcServer, p.edge.DataServer(hostsession.HostFrom))
 	grpcListener := testkit.Listen(t)
 	p.hosts = grpcListener.Addr().String()
-	edgeServer := &http.Server{Handler: tel.EdgeHandler(p.edge), ReadHeaderTimeout: 10 * time.Second}
-	apiServer := &http.Server{Handler: tel.HTTPHandler(apiHandler), ReadHeaderTimeout: 10 * time.Second}
+	edgeServer := &http.Server{Handler: tel.EdgeHandler(p.edge), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
+	apiServer := &http.Server{Handler: tel.HTTPHandler(apiHandler), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
 	sched := scheduling.NewScheduling(pool, p.execution, logger)
 	planWake, cancelWake := listener.Subscribe(database.ChannelExecution, "")
 	deliveryConfig := callbacks.DefaultCallbackConfig()
@@ -639,7 +640,7 @@ func (p *platform) startEdge() string {
 	}
 	relayServer := grpc.NewServer()
 	hostproto.RegisterEdgeRelayServer(relayServer, e.RelayServer())
-	server := &http.Server{Handler: e, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: e, ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = e.Run(ctx) })
 	wg.Go(func() { _ = relayServer.Serve(relay) })

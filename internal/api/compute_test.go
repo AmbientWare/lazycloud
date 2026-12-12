@@ -5,17 +5,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func (e *env) get(path string) (int, []byte, http.Header) {
+func (e *env) get(path string) (int, []byte) {
 	e.t.Helper()
 	resp, err := e.send(http.MethodGet, path, "", nil, nil)
 	if err != nil {
@@ -26,7 +30,7 @@ func (e *env) get(path string) (int, []byte, http.Header) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return resp.StatusCode, body, resp.Header
+	return resp.StatusCode, body
 }
 
 func (e *env) archive(version string, data []byte) string {
@@ -57,16 +61,14 @@ func TestAgentInstallsServePublishedReleaseArchives(t *testing.T) {
 		t.Fatalf("republish 1.0.0 with another digest: %v, want Conflict", err)
 	}
 
-	status, script, _ := e.get("/install/agent")
+	status, script := e.get("/install/agent")
 	if status != 200 || !strings.Contains(string(script), `CONFIGURED_VERSION="1.0.0"`) ||
 		!strings.Contains(string(script), `CONFIGURED_AMD64_SHA256="`+digest+`"`) {
 		t.Fatalf("install script %d does not carry the target release:\n%.400s", status, script)
 	}
-	for _, path := range []string{"/install/agent/1.0.0/linux/amd64", "/install/agent/linux/amd64"} {
-		status, body, header := e.get(path)
-		if status != 200 || string(body) != string(data) || header.Get("X-Lazycloud-Agent-Version") != "1.0.0" {
-			t.Fatalf("GET %s: %d, %d bytes, version %q", path, status, len(body), header.Get("X-Lazycloud-Agent-Version"))
-		}
+	status, body := e.get("/install/agent/1.0.0/linux/amd64")
+	if status != 200 || string(body) != string(data) {
+		t.Fatalf("GET the 1.0.0 archive: %d, %d bytes", status, len(body))
 	}
 	for path, want := range map[string]int{
 		"/install/agent/2.0.0/linux/amd64":    404,
@@ -74,7 +76,7 @@ func TestAgentInstallsServePublishedReleaseArchives(t *testing.T) {
 		"/install/agent/1.0.0/darwin/amd64":   404,
 		"/install/agent/..%2Fetc/linux/amd64": 404,
 	} {
-		if status, _, _ := e.get(path); status != want {
+		if status, _ := e.get(path); status != want {
 			t.Errorf("GET %s: %d, want %d", path, status, want)
 		}
 	}
@@ -130,5 +132,188 @@ func TestAccountComputeRefusesWorkspaceTokensAndForeignWorkspaces(t *testing.T) 
 	}
 	if status := e.do("POST", "/v1/machines/join-command", e.owner, join, nil); status != 201 {
 		t.Fatalf("owner's join command: %d", status)
+	}
+}
+
+func TestComputeStatusCountsTheInstancesTheListShows(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.deploy()
+	read := func() (apitypes.ComputeSummary, map[apitypes.MachineLifecycle]int) {
+		t.Helper()
+		var status apitypes.ComputeSummary
+		var page apitypes.ComputeInstancePage
+		if code := e.do("GET", "/v1/workspaces/acme/compute", e.owner, nil, &status); code != 200 {
+			t.Fatalf("compute status: %d", code)
+		}
+		if code := e.do("GET", "/v1/compute/instances", e.owner, nil, &page); code != 200 || page.NextCursor != nil {
+			t.Fatalf("compute instances: %d %+v", code, page)
+		}
+		listed := map[apitypes.MachineLifecycle]int{}
+		for _, i := range page.Instances {
+			listed[i.Lifecycle]++
+		}
+		return status, listed
+	}
+
+	dbtest.Exec(t, e.pool, `
+with host as (insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes)
+              values ('platform', sha256('platform'), 'online', now(), 4000, 1 << 32) returning id)
+insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
+select w.id, r.id, r.workload_id, 'ready', host.id, 1, 1000, 1 << 28 from workspaces w, releases r, host where w.name = 'acme'`)
+	if status, listed := read(); status.Instances.Total != 0 || status.Instances.Ready != 0 || len(listed) != 0 {
+		t.Fatalf("on platform compute the status counts %+v and the list shows %v, want neither to name the platform's hosts", status.Instances, listed)
+	}
+
+	e.connectAccount()
+	for _, h := range []struct {
+		phase, state string
+		silent       time.Duration
+		failure      *string
+	}{
+		{phase: "ready", state: "online"},
+		{phase: "ready", state: "online", silent: compute.LivenessTimeout + time.Second},
+		{phase: "provisioning", state: "offline"},
+		{phase: "failed", state: "offline", failure: new("service_lost")},
+		{phase: "failed", state: "offline", failure: new("no_capacity")},
+		{phase: "deleted", state: "retired"},
+	} {
+		dbtest.Exec(t, e.pool, `
+insert into hosts (name, state, last_seen_at, cpu_millis, memory_bytes, kind, provider, connection_id, phase, failure,
+                   region, instance_type, market)
+select 'lazycloud-m7i.xlarge', $1, now() - make_interval(secs => $2::float8), 4000, 16::bigint << 30, 'connection', 'aws', id, $3, $4,
+       'us-east-2', 'm7i.xlarge', 'on_demand'
+from cloud_connections`, h.state, h.silent.Seconds(), h.phase, h.failure)
+	}
+	status, listed := read()
+	want := map[apitypes.MachineLifecycle]int{
+		apitypes.MachineLifecycleReady: 1, apitypes.MachineLifecycleOffline: 1, apitypes.MachineLifecycleProvisioning: 1,
+		apitypes.MachineLifecycleFailed: 1, apitypes.MachineLifecycleDeleted: 1,
+	}
+	if !maps.Equal(listed, want) {
+		t.Fatalf("listed instances by lifecycle %v, want %v", listed, want)
+	}
+	counts := status.Instances
+	if counts.Ready != listed[apitypes.MachineLifecycleReady] || counts.Pending != listed[apitypes.MachineLifecycleProvisioning] ||
+		counts.Degraded != listed[apitypes.MachineLifecycleOffline]+listed[apitypes.MachineLifecycleFailed] ||
+		counts.Total != len(want)-listed[apitypes.MachineLifecycleDeleted] {
+		t.Fatalf("status counts %+v for the listed instances %v", counts, listed)
+	}
+}
+
+func TestAMachineThatStoppedReportingIsListedOffline(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for name, h := range map[string]struct {
+		state  string
+		silent time.Duration
+	}{
+		"serving": {"online", 0},
+		"stopped": {"offline", 5 * time.Second},
+		"silent":  {"online", compute.LivenessTimeout + time.Second},
+		"lost":    {"lost", compute.LivenessTimeout + time.Second},
+	} {
+		dbtest.Exec(t, e.pool, `
+insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id, phase, phase_message)
+values ($1::text, sha256($1::text::bytea), $2, now() - make_interval(secs => $3::float8), 4000, 8::bigint << 30, 'machine',
+        (select id from users where email = 'owner@example.com'), 'ready', $4)`, name, h.state, h.silent.Seconds(), compute.PhaseReady.Message())
+	}
+	var page apitypes.MachinePage
+	if status := e.do("GET", "/v1/machines", e.owner, nil, &page); status != 200 || len(page.Machines) != 4 {
+		t.Fatalf("list machines: %d %+v", status, page)
+	}
+	for _, m := range page.Machines {
+		serving := m.Name == "serving"
+		want := apitypes.MachineLifecycleOffline
+		if serving {
+			want = apitypes.MachineLifecycleReady
+		}
+		if m.Lifecycle != want || m.Connected != serving || m.Schedulable != serving ||
+			(m.LifecycleMessage == compute.PhaseReady.Message()) != serving {
+			t.Errorf("machine %s is listed %s (%q), connected %v, schedulable %v; want %s", m.Name, m.Lifecycle, m.LifecycleMessage, m.Connected, m.Schedulable, want)
+		}
+	}
+}
+
+func TestAMachineInEveryPhaseIsListedInALifecycleTheContractNames(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	check := dbtest.One[string](t, e.pool, `select pg_get_constraintdef(oid) from pg_constraint where conname = 'hosts_phase_check'`)
+	phases := regexp.MustCompile(`'(\w+)'`).FindAllStringSubmatch(check, -1)
+	for _, phase := range phases {
+		dbtest.Exec(t, e.pool, `
+insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id, phase)
+values ($1::text, sha256($1::text::bytea), 'online', now(), 4000, 8::bigint << 30, 'machine',
+        (select id from users where email = 'owner@example.com'), $1)`, phase[1])
+	}
+	var page apitypes.MachinePage
+	if status := e.do("GET", "/v1/machines", e.owner, nil, &page); status != 200 || len(page.Machines) != len(phases)-1 {
+		t.Fatalf("list machines in %d phases, the deleted one unlisted: %d %+v", len(phases), status, page)
+	}
+	for _, m := range page.Machines {
+		if !m.Lifecycle.Valid() {
+			t.Errorf("a machine in phase %s is listed as %q, which the contract does not name", m.Name, m.Lifecycle)
+		}
+	}
+}
+
+func TestAMachineThatJoinedAsArm64IsListedSoAndRefusesAnAmd64Image(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	e := newEnv(t)
+	digests := map[string]string{"amd64": strings.Repeat("a", 64), "arm64": strings.Repeat("b", 64)}
+	if err := e.compute.PublishAgentRelease(ctx, compute.AgentRelease{Version: "1.0.0", SHA256: digests}); err != nil {
+		t.Fatal(err)
+	}
+	var join apitypes.MachineJoinCommand
+	if status := e.do("POST", "/v1/machines/join-command", e.owner, map[string]any{"name": "pi", "workspaces": []string{"acme"}}, &join); status != 201 {
+		t.Fatalf("join command: %d", status)
+	}
+	for architecture, digest := range digests {
+		if flag := "--agent-" + architecture + "-sha256 " + digest; !strings.Contains(join.Command, flag) {
+			t.Errorf("the join command lacks %s:\n%s", flag, join.Command)
+		}
+	}
+	listed := func() *apitypes.ImageArchitecture {
+		t.Helper()
+		var page apitypes.MachinePage
+		if status := e.do("GET", "/v1/machines", e.owner, nil, &page); status != 200 || len(page.Machines) != 1 {
+			t.Fatalf("list machines: %d %+v", status, page)
+		}
+		return page.Machines[0].Architecture
+	}
+	if got := listed(); got != nil {
+		t.Fatalf("a machine that has not joined is listed as %s, want no architecture", *got)
+	}
+	token := regexp.MustCompile(`--join-token (\S+)`).FindStringSubmatch(join.Command)
+	if token == nil {
+		t.Fatalf("the join command carries no token:\n%s", join.Command)
+	}
+	report := compute.HostReport{Hostname: "pi", Capacity: compute.Capacity{CPUMillis: 4000, MemoryBytes: 8 << 30}, Architecture: "arm64"}
+	if _, _, err := e.compute.Enroll(ctx, token[1], report); err != nil {
+		t.Fatal(err)
+	}
+	if got := listed(); got == nil || *got != apitypes.ImageArchitectureArm64 {
+		t.Fatalf("a machine that joined as arm64 is listed as %v", got)
+	}
+
+	source := dbtest.One[string](t, e.pool, `
+with ws as (select id from workspaces where name = 'acme'),
+     src as (insert into source_objects (workspace_id, sha256, size_bytes) select id, sha256('src'), 1 from ws),
+     img as (insert into images (digest, id, dockerfile, python_version, architecture, reference, ready_at)
+             values (sha256('image'), 'img_000000000000000000000001', 'FROM x', '3.12', 'amd64', 'registry.example.com/i@sha256:' || repeat('1', 64), now())
+             returning digest),
+     mine as (insert into workspace_images (workspace_id, image_digest) select ws.id, img.digest from ws, img)
+select encode(sha256('src'), 'hex')`)
+	spec := apitypes.WorkloadSpec{
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: new("img_000000000000000000000001")},
+		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
+		Placement: &apitypes.Placement{Machine: new("pi")},
+	}
+	var apiErr apitypes.Error
+	status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}}, &apiErr)
+	if status != 400 || !strings.Contains(apiErr.Message, "arm64") || !strings.Contains(apiErr.Message, "amd64") {
+		t.Fatalf("deploy of an amd64 image pinned to an arm64 machine: %d %q, want 400 naming both architectures", status, apiErr.Message)
 	}
 }

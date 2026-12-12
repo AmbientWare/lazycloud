@@ -86,24 +86,26 @@ type container struct {
 	attempts     *attempts
 	served       func()
 
-	mu            sync.Mutex
-	phase         hostproto.ContainerPhase
-	exit          *hostproto.ContainerExit
-	exitedAt      time.Time
-	cleaned       bool
-	started       bool
-	stopping      bool
-	failing       bool
-	unreleased    bool
-	heldPhase     hostproto.ContainerPhase
-	grace         time.Duration
-	loadError     *hostproto.RunnerError
-	commandExit   *int32
-	restoreFailed string
-	lost          string
-	link          *link
-	claiming      bool
-	isBuild       bool
+	mu               sync.Mutex
+	phase            hostproto.ContainerPhase
+	exit             *hostproto.ContainerExit
+	exitedAt         time.Time
+	cleaned          bool
+	started          bool
+	stopping         bool
+	failing          bool
+	unreleased       bool
+	heldPhase        hostproto.ContainerPhase
+	grace            time.Duration
+	loadError        *hostproto.RunnerError
+	commandExit      *int32
+	restoreFailed    string
+	lost             reason
+	link             *link
+	away             *supervisorAway
+	supervisorAdmits bool
+	claiming         bool
+	isBuild          bool
 
 	startup   []*hostproto.StartupStage
 	created   time.Time
@@ -113,6 +115,7 @@ type container struct {
 	usage           atomic.Pointer[usageSource]
 	podNetwork      atomic.Pointer[podNetwork]
 	networkEndpoint atomic.Pointer[containerEndpoint]
+	storage         storageForwards
 }
 
 func dockerName(container string) string { return "lazycloud-" + container }
@@ -141,11 +144,10 @@ func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostpro
 	c.firstServed = make(chan struct{})
 	c.served = sync.OnceFunc(func() { close(c.firstServed) })
 	if httpServing != nil {
-		c.requests = socketTransport(filepath.Join(c.linkDir(), httpSocketName))
+		c.requests = socketTransport(c.dialer(httpSocketName))
 	}
-	control := filepath.Join(c.linkDir(), controlSocketName)
-	c.control = socketTransport(control)
-	c.ports = portTransport(control)
+	c.control = socketTransport(c.dialer(controlSocketName))
+	c.ports = portTransport(c.dialer(controlSocketName))
 	c.work, c.cancelWork = context.WithCancel(a.ctx)
 	c.claims, c.cancelClaims = context.WithCancel(c.work)
 	c.logs = containerLogs(a.payload, id, c.log)
@@ -153,7 +155,7 @@ func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostpro
 		c.cancelWork()
 		close(c.gone)
 	} else {
-		a.goOwned(func(context.Context) { c.logs.run(c.work) }) //nolint:contextcheck // logs live as long as the container's work
+		c.goWork(c.logs.run)
 	}
 	return c
 }
@@ -264,9 +266,9 @@ func (c *container) launch(ctx context.Context, spec *hostproto.StartContainer) 
 		}
 		c.log.Warn("container did not start", "error", err, "reason", reason)
 		c.mu.Lock()
-		message := cmp.Or(c.lost, err.Error())
+		message := cmp.Or(c.lost, reasonOf(err, "the machine could not start the container"))
 		c.mu.Unlock()
-		c.exited(&hostproto.ContainerExit{Reason: reason, Message: message})
+		c.exited(&hostproto.ContainerExit{Reason: reason, Message: string(message)})
 		return
 	}
 	c.mu.Lock()
@@ -354,9 +356,14 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	if err := startRefusal(spec, c.a.dockerRefusal, c.a.cfg.DatabaseHost); err != nil {
 		return err
 	}
+	if !c.a.cfg.DatabaseHost {
+		if c.storage, err = parseStorageForwards(spec.GetStorageEndpoints()); err != nil {
+			return err
+		}
+	}
 	pod := spec.GetPod()
 	var holder *pendingHolder
-	if c.checkpointable {
+	if c.onHolderNetwork() {
 		holder = c.startHolderAlongside(ctx)
 		defer func() { holder.settle(err) }()
 	}
@@ -407,16 +414,16 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	imageReady := time.Now()
 	c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_IMAGE, began, imageReady, !pulled)
 
-	if !pod.GetDevbox() {
+	if mountsWorkspace(spec) {
 		if err := telemetry.Step(ctx, "agent.source", func(ctx context.Context) error { return c.prepareWorkspace(ctx, spec.GetSource()) }); err != nil {
-			return err
+			return failing(err, "the machine could not fetch the container's source")
 		}
 	}
 	stageEnd := time.Now()
 	c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_SOURCE, imageReady, stageEnd, false)
 
 	if pod.GetDevbox() && !slices.ContainsFunc(spec.GetDisks(), func(d *hostproto.DiskAttachment) bool { return d.GetMountPath() == "/" }) {
-		return fmt.Errorf("a devbox needs a disk mounted at /")
+		return tell("a devbox needs a disk mounted at /", nil)
 	}
 	var diskBinds []mount.Mount
 	if len(spec.GetDisks()) > 0 {
@@ -443,7 +450,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 			return nil
 		})
 		if err != nil {
-			return err
+			return failing(err, "the machine could not attach the container's volume")
 		}
 		stageEnd = time.Now()
 		c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_DISK, volumeStart, stageEnd, false)
@@ -464,31 +471,31 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		return err
 	}, attribute.Int("lazycloud.volumes", len(spec.GetVolumes())))
 	if err != nil {
-		return err
+		return failing(err, "the machine could not mount the container's volumes")
 	}
 	binds = append(binds, diskBinds...)
 	var restore *restorePoint
 	if spec.GetRestore() != nil {
 		err = telemetry.Step(ctx, "agent.restore_fetch", func(ctx context.Context) error {
 			var err error
-			restore, err = c.prepareRestore(ctx, spec.GetRestore())
+			restore, err = c.prepareRestore(ctx, spec)
 			return err
 		})
 	} else {
-		restore, err = c.prepareRestore(ctx, nil)
+		restore, err = c.prepareRestore(ctx, spec)
 	}
 	if err != nil {
-		return err
+		return failing(err, "the machine could not fetch the container's saved state")
 	}
 	if holder != nil {
 		if err := holder.await(); err != nil {
 			return err
 		}
 		if err := c.applyStartNetwork(ctx, pod.GetNetwork()); err != nil {
-			return err
+			return failing(err, networkNotSetUp)
 		}
 		if err := c.a.pods.attach(ctx, c); err != nil {
-			return err
+			return failing(err, networkNotSetUp)
 		}
 	}
 	if err := c.confirmBlockVolume(); err != nil {
@@ -498,11 +505,11 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		return c.a.createAndStart(ctx, c, spec, runtime, slice, binds, gpus, restore)
 	}, attribute.Bool("lazycloud.restore", restore != nil))
 	if err != nil {
-		return err
+		return failing(err, "the machine could not create the container")
 	}
-	if !c.checkpointable {
+	if !c.onHolderNetwork() {
 		if err := c.applyStartNetwork(ctx, pod.GetNetwork()); err != nil {
-			return err
+			return failing(err, networkNotSetUp)
 		}
 	}
 	created := time.Now()
@@ -512,7 +519,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_CREATE, stageEnd, created, false)
 	if holder == nil {
 		if err := c.a.pods.attach(ctx, c); err != nil {
-			return err
+			return failing(err, networkNotSetUp)
 		}
 	}
 	c.watchUsage(ctx)
@@ -530,9 +537,28 @@ func (a *Agent) pythonRuntime(version string) (string, error) {
 	}
 	runtime := filepath.Join(a.cfg.RuntimeDir, version)
 	if info, err := os.Stat(runtime); err != nil || !info.IsDir() {
-		return "", fmt.Errorf("python runtime %s is not installed at %s", version, runtime)
+		return "", tell(reasonf("this machine has no Python %s runtime", version), fmt.Errorf("python runtime %s is not installed at %s", version, runtime))
 	}
 	return runtime, nil
+}
+
+func mountsWorkspace(spec *hostproto.StartContainer) bool {
+	switch {
+	case rootDiskHoldsWorkspace(spec):
+		return false
+	case rootIsReadOnly(spec):
+		return true
+	default:
+		return !imageKeepsWorkspace(spec)
+	}
+}
+
+func rootDiskHoldsWorkspace(spec *hostproto.StartContainer) bool { return spec.GetPod().GetDevbox() }
+
+func rootIsReadOnly(spec *hostproto.StartContainer) bool { return spec.GetPod().GetDatabase() }
+
+func imageKeepsWorkspace(spec *hostproto.StartContainer) bool {
+	return spec.GetPod() != nil && spec.GetSource() == nil
 }
 
 func (c *container) prepareWorkspace(ctx context.Context, source *hostproto.Source) error {
@@ -594,6 +620,11 @@ func (c *container) observeExit(ctx context.Context) {
 	c.mu.Lock()
 	causes := exitCauses{stopping: c.stopping, loadError: c.loadError, commandExit: c.commandExit, lost: c.lost}
 	c.mu.Unlock()
+	if inspectErr != nil {
+		c.log.Warn("reading the container's exit failed", "error", inspectErr)
+	} else if state.Error != "" {
+		c.log.Warn("the runtime reported an error at exit", "error", state.Error)
+	}
 	c.exited(exitOf(state, inspectErr, causes))
 }
 
@@ -601,35 +632,31 @@ type exitCauses struct {
 	stopping    bool
 	loadError   *hostproto.RunnerError
 	commandExit *int32
-	lost        string
+	lost        reason
 }
 
 func exitOf(state *containertypes.State, inspectErr error, causes exitCauses) *hostproto.ContainerExit {
-	exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED}
+	exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: "the container exited"}
 	if inspectErr != nil {
-		exit.Message = inspectErr.Error()
+		exit.Message = "the machine could not read how the container exited"
 	} else {
 		exit.ExitCode = arith.ClampInt32(state.ExitCode)
-		exit.Message = fmt.Sprintf("container exited with code %d", state.ExitCode)
-		if state.Error != "" {
-			exit.Message += ": " + state.Error
-		}
 	}
 	switch {
 	case causes.stopping:
-		exit.Reason = hostproto.ExitReason_EXIT_REASON_STOPPED
+		exit.Reason, exit.Message = hostproto.ExitReason_EXIT_REASON_STOPPED, "the container was stopped"
 	case causes.loadError != nil:
 		exit.Reason = hostproto.ExitReason_EXIT_REASON_LOAD_ERROR
 		exit.Error = causes.loadError
 		exit.Message = causes.loadError.GetMessage()
 	case inspectErr == nil && state.OOMKilled:
-		exit.Reason = hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY
+		exit.Reason, exit.Message = hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY, "the container ran out of memory"
 	case causes.commandExit != nil:
 		exit.Reason = hostproto.ExitReason_EXIT_REASON_EXITED
 		exit.ExitCode = *causes.commandExit
 		exit.Message = fmt.Sprintf("the command exited with code %d", *causes.commandExit)
 	case causes.lost != "":
-		exit.Message = causes.lost
+		exit.Reason, exit.Message = hostproto.ExitReason_EXIT_REASON_LOST, string(causes.lost)
 	}
 	return exit
 }
@@ -691,7 +718,7 @@ func (c *container) cleanup(ctx context.Context) {
 		c.log.Warn("removing docker container failed", "error", err)
 	}
 	c.a.volumes.release(ctx, c.id)
-	if c.checkpointable {
+	if c.onHolderNetwork() {
 		if err := c.a.removeContainer(ctx, c.holderName()); err != nil {
 			c.log.Warn("removing the network holder failed", "error", err)
 		}
@@ -720,13 +747,13 @@ func (c *container) detach() {
 	}
 }
 
-func (c *container) fail(ctx context.Context, reason string) {
+func (c *container) fail(ctx context.Context, why reason) {
 	c.mu.Lock()
 	if c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED {
 		c.mu.Unlock()
 		return
 	}
-	c.lost = cmp.Or(c.lost, reason)
+	c.lost = cmp.Or(c.lost, why)
 	started := c.started
 	drain := started && c.stopGrace > 0 && c.link != nil
 	draining := c.failing
@@ -761,10 +788,14 @@ func (c *container) reload() {
 	}
 }
 
-func (c *container) servesHTTP() bool {
+func (c *container) goWork(fn func(context.Context)) {
+	c.a.work.Go(func() { fn(c.work) })
+}
+
+func (c *container) servesHTTP() (serves, supervisorAdmits bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.http != nil && c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_READY
+	return c.http != nil && c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_READY, c.supervisorAdmits
 }
 
 func (c *container) isStopping() bool {
@@ -875,7 +906,11 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 	now := time.Now()
 	running := c.attempts.reconcile(ready.GetRunningAttempts(), c.link.queuedAttempts(), now)
 	changed := c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_READY
-	c.phase = hostproto.ContainerPhase_CONTAINER_PHASE_READY
+	c.phase, c.supervisorAdmits = hostproto.ContainerPhase_CONTAINER_PHASE_READY, ready.GetAdmits()
+	if c.away != nil && c.away.linkStopped && c.away.err == nil {
+		close(c.away.back)
+		c.away = nil
+	}
 	var span trace.Span
 	if changed && !c.created.IsZero() {
 		c.startup = append(c.startup, &hostproto.StartupStage{Kind: hostproto.StartupStageKind_STARTUP_STAGE_KIND_RUNTIME,
@@ -1006,9 +1041,9 @@ func (c *container) onFinished(finished *hostproto.AttemptFinished) {
 	c.served()
 	seq := c.logs.mark()
 	c.completions.Add(1)
-	c.a.goOwned(func(context.Context) {
+	c.goWork(func(ctx context.Context) {
 		defer c.completions.Done()
-		c.complete(c.work, seq, finished) //nolint:contextcheck // delivery lasts as long as the container's work
+		c.complete(ctx, seq, finished)
 		c.attempts.done(attempt)
 		c.signalSlotFree()
 	})

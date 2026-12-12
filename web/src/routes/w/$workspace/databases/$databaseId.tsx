@@ -26,8 +26,8 @@ import {
   databaseBackupsQueryOptions,
   databaseOptionsQueryOptions,
   databaseQueryOptions,
+  keepDatabase,
   startDatabase,
-  stopDatabase,
 } from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 import { useWorkspace } from "@/lib/workspace-context";
@@ -41,6 +41,7 @@ import {
   HighAvailabilityOnDialog,
   PublicAddressDialog,
   ResizeDatabaseDialog,
+  StopDatabaseDialog,
 } from "./-components/DatabaseDialogs";
 import { diskLabel, engineLabel, statusReasonLabel } from "./-components/database-labels";
 
@@ -127,7 +128,7 @@ function StatusReason({ status }: { status: Schemas["DatabaseStatus"] }) {
           ) : null}
           {status.retry_at ? (
             <>
-              Next try <LiveRelativeTime value={status.retry_at} />.
+              Next try <LiveRelativeTime value={status.retry_at} upcoming />.
             </>
           ) : null}
         </p>
@@ -139,18 +140,13 @@ function StatusReason({ status }: { status: Schemas["DatabaseStatus"] }) {
 function DatabaseActions({ workspace, database }: { workspace: string; database: Database }) {
   const queryClient = useQueryClient();
   const navigate = Route.useNavigate();
-  const [deleting, setDeleting] = useState(false);
-  const keep = (next: Database) =>
-    queryClient.setQueryData(workspaceQueryKeys.databases.detail(workspace, database.id), next);
+  const [confirming, setConfirming] = useState<"stop" | "delete" | null>(null);
   const start = useMutation({
     mutationFn: () => startDatabase(workspace, database.id),
-    onSuccess: keep,
-  });
-  const stop = useMutation({
-    mutationFn: () => stopDatabase(workspace, database.id),
-    onSuccess: keep,
+    onSuccess: (started) => keepDatabase(queryClient, workspace, started),
   });
   const { phase } = database.status;
+  const close = () => setConfirming(null);
 
   return (
     <div className="flex max-w-full flex-wrap justify-end gap-2">
@@ -161,10 +157,7 @@ function DatabaseActions({ workspace, database }: { workspace: string; database:
           size="sm"
           pending={start.isPending}
           icon={<Play />}
-          onClick={() => {
-            stop.reset();
-            start.mutate();
-          }}
+          onClick={() => start.mutate()}
         >
           Start
         </Button>
@@ -173,11 +166,11 @@ function DatabaseActions({ workspace, database }: { workspace: string; database:
           type="button"
           variant="outline"
           size="sm"
-          pending={stop.isPending || phase === "stopping"}
+          pending={phase === "stopping"}
           icon={<Square className="fill-current" />}
           onClick={() => {
             start.reset();
-            stop.mutate();
+            setConfirming("stop");
           }}
         >
           {phase === "stopping" ? "Stopping" : "Stop"}
@@ -188,16 +181,19 @@ function DatabaseActions({ workspace, database }: { workspace: string; database:
         variant="outline"
         size="sm"
         icon={<Trash2 />}
-        onClick={() => setDeleting(true)}
+        onClick={() => setConfirming("delete")}
       >
         Delete
       </Button>
-      <ActionError error={start.error ?? stop.error} className="basis-full text-right" />
-      {deleting ? (
+      <ActionError error={start.error} className="basis-full text-right" />
+      {confirming === "stop" ? (
+        <StopDatabaseDialog workspace={workspace} database={database} onClose={close} />
+      ) : null}
+      {confirming === "delete" ? (
         <DeleteDatabaseDialog
           workspace={workspace}
           database={database}
-          onClose={() => setDeleting(false)}
+          onClose={close}
           onDeleted={() => void navigate({ to: "/w/$workspace/databases", params: { workspace } })}
         />
       ) : null}

@@ -86,7 +86,7 @@ function WorkspaceDeletionRecovery({ workspace }: { workspace: Schemas["Workspac
             Workspace operations are paused until cleanup finishes. Resume deletion or switch
             workspaces.
           </p>
-          {deletion.canManage ? (
+          {workspace.deletable ? (
             <Button
               type="button"
               variant="destructive"
@@ -98,7 +98,7 @@ function WorkspaceDeletionRecovery({ workspace }: { workspace: Schemas["Workspac
             </Button>
           ) : (
             <p className="mt-4 text-sm text-destructive" role="alert">
-              Only an administrator can resume deletion.
+              {workspace.undeletable_message}
             </p>
           )}
         </div>

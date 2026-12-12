@@ -204,7 +204,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create a workspace owned by the caller; platform administrators only */
+        /**
+         * Create a workspace owned by the caller
+         * @description Any account may. One past the number of workspaces the caller's plan allows is refused with `limit_reached`.
+         */
         post: operations["createWorkspace"];
         delete?: never;
         options?: never;
@@ -226,8 +229,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Delete a workspace, or resume an unfinished deletion; platform administrators only
-         * @description The workspace becomes `deleting` at once and refuses every other request. Its tasks are cancelled, its containers stopped and its data removed in the background, after which it disappears.
+         * Delete a workspace, or resume an unfinished deletion; its owner only
+         * @description The workspace becomes `deleting` at once and refuses every other request. Its tasks are cancelled, its containers stopped and its data removed in the background, after which it disappears. A platform administrator may delete any workspace. Whoever asks, an owner's last active workspace is refused with `conflict`.
          */
         delete: operations["deleteWorkspace"];
         options?: never;
@@ -688,7 +691,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Apps with at least one deployed workload, by name */
+        /** Apps by name, whether or not anything in them is deployed */
         get: operations["listApps"];
         put?: never;
         post?: never;
@@ -925,6 +928,31 @@ export interface paths {
          * @description A followed stream stays open until the client closes it and writes a blank line after 15 seconds without entries.
          */
         get: operations["streamWorkloadLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/output": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                app: components["parameters"]["AppPath"];
+                kind: components["parameters"]["KindPath"];
+                name: components["parameters"]["WorkloadPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * What the workload's containers wrote outside task attempts, one JSON ContainerLogEntry per line
+         * @description An HTTP workload and a pod run no task, so this is everything they print. A followed stream stays open until the client closes it and writes a blank line after 15 seconds without output.
+         */
+        get: operations["streamWorkloadOutput"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2078,7 +2106,8 @@ export interface paths {
             };
             cookie?: never;
         };
-        get?: never;
+        /** The images the workspace built or published, newest first */
+        get: operations["listImages"];
         put?: never;
         /**
          * Resolve a definition and build its image unless it is ready
@@ -2105,7 +2134,11 @@ export interface paths {
         get: operations["getImage"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete an image from the workspace
+         * @description Refused with `conflict` while the image is in use: a build the workspace started is running, a deployed workload, a live preview, a container that has not stopped or a queued task uses it, or a memory snapshot of it can still be restored. What the image stored for the workspace alone is removed in the background. Resolving the same definition again holds the image again.
+         */
+        delete: operations["deleteImage"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2448,7 +2481,7 @@ export interface paths {
         };
         /**
          * Committed changes to the workspace's resources as server-sent events
-         * @description Each `change` event's data is a ChangeEvent and its id is the event's seq. A reconnect that sends the last id in Last-Event-ID receives the events that followed it, or a `reset` event (data ChangeReset) when the server no longer holds them or the client fell behind; the client then reloads what it shows. A comment line arrives every 15 seconds without events. The server ends a stream after 10 minutes; clients reconnect with Last-Event-ID.
+         * @description Each `change` event's data is a ChangeEvent and its id is the event's seq. A reconnect that sends the last id in Last-Event-ID receives the events that followed it, or a `reset` event (data ChangeReset) when the server no longer holds them or the client fell behind; the client then reloads what it shows. A comment line arrives every 15 seconds without events. The stream ends when the caller's access to the workspace does.
          */
         get: operations["streamChanges"];
         put?: never;
@@ -3843,11 +3876,15 @@ export interface components {
             role?: components["schemas"]["WorkspaceRole"];
             /** Format: date-time */
             created_at: string;
+            /** @description Whether the caller may delete the workspace, or resume its deletion. */
+            deletable: boolean;
+            /** @description Why the caller may not, in words, for people. Present when not deletable. */
+            undeletable_message?: string;
         };
         /** @enum {string} */
         WorkspaceState: "active" | "deleting";
         /**
-         * @description `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them and read the tasks they run, and change nothing.
+         * @description `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them, read and cancel the tasks they themselves start, and change nothing else.
          * @enum {string}
          */
         WorkspaceRole: "owner" | "administrator" | "member" | "viewer";
@@ -4681,7 +4718,7 @@ export interface components {
          * @enum {string}
          */
         DiskOperation: "publish" | "release";
-        /** @description Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving. */
+        /** @description Why the holder's last publish or release failed. It clears once a later one succeeds; until a release succeeds the disk stays saving. A release that lost the disk's last writes, because its machine stopped serving the disk, says so here until the disk's next start. */
         DiskFailure: {
             operation: components["schemas"]["DiskOperation"];
             message: string;
@@ -5037,9 +5074,14 @@ export interface components {
             expires_at?: string;
             /**
              * Format: int64
-             * @description Present once the backup is ready.
+             * @description The disk size the backup restores to. Present once the backup is ready.
              */
             bytes?: number;
+            /**
+             * Format: int64
+             * @description The bytes the backup holds, which count toward backup storage, once ready.
+             */
+            data_bytes?: number;
         };
         DatabaseBackupPage: {
             backups: components["schemas"]["DatabaseBackup"][];
@@ -5208,10 +5250,10 @@ export interface components {
         /** @enum {string} */
         LiveAppState: "active" | "paused";
         /**
-         * @description Desired state. A paused app stops its active workloads too.
+         * @description `paused` is an active workload whose app is paused; it is active again when the app resumes. Every workload of a deleted app is `deleted`.
          * @enum {string}
          */
-        WorkloadState: "active" | "stopped" | "deleted";
+        WorkloadState: "active" | "paused" | "stopped" | "deleted";
         /**
          * @description `add` deploys a new workload, `redeploy` deploys one that exists, `retain` leaves an omitted one deployed and `remove` deletes an omitted one with prune.
          * @enum {string}
@@ -5443,8 +5485,14 @@ export interface components {
             args?: string[];
             groups?: string[];
         };
+        /**
+         * @description built comes from a definition and filesystem from a sandbox's published filesystem. mirror is a copy the platform made to convert another image; lists leave it out.
+         * @enum {string}
+         */
+        ImageKind: "built" | "filesystem" | "mirror";
         Image: {
             id: components["schemas"]["ImageId"];
+            kind: components["schemas"]["ImageKind"];
             python_version: string;
             architecture: components["schemas"]["ImageArchitecture"];
             /** @description The image is published and can be deployed. */
@@ -5453,6 +5501,10 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             ready_at?: string;
+        };
+        ImagePage: {
+            images: components["schemas"]["Image"][];
+            next_cursor?: string;
         };
         ImageResolution: {
             image: components["schemas"]["Image"];
@@ -5981,8 +6033,11 @@ export interface components {
              */
             preemptible?: boolean;
         };
-        /** @enum {string} */
-        MachineLifecycle: "requested" | "provisioning" | "booting" | "joining" | "ready" | "draining" | "stopping" | "stopped" | "resuming" | "terminating" | "deleted" | "failed";
+        /**
+         * @description `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects. `preparing` is a machine about to stop into the reserve.
+         * @enum {string}
+         */
+        MachineLifecycle: "requested" | "provisioning" | "booting" | "joining" | "ready" | "offline" | "draining" | "preparing" | "stopping" | "stopped" | "resuming" | "terminating" | "deleted" | "failed";
         /** @enum {string} */
         MachineFailure: "agent_download_failed" | "runtime_install_failed" | "network_join_failed" | "provider_identity_failed" | "agent_enrollment_failed" | "worker_image_pull_failed" | "worker_start_failed" | "worker_readiness_failed" | "bootstrap_timed_out" | "host_preflight_failed" | "service_lost" | "machine_record_deleted" | "provider_stopped" | "provider_terminated" | "no_capacity" | "unknown";
         /** @enum {string} */
@@ -6022,6 +6077,8 @@ export interface components {
             memory: number;
             gpu: string;
             gpu_count: number;
+            /** @description The CPU architecture the machine joined with; absent until it has joined. */
+            architecture?: components["schemas"]["ImageArchitecture"];
             /** @description The agent's session is open and reported within the liveness timeout. */
             connected: boolean;
             schedulable: boolean;
@@ -6103,10 +6160,14 @@ export interface components {
         ComputeSummary: {
             /** @description The connected account the workspace lives in; absent on platform compute. */
             connection?: components["schemas"]["ComputeConnection"];
+            /** @description Counts over the instances /v1/compute/instances lists. */
             instances: {
+                /** @description Listed instances that are not deleted. */
                 total: number;
                 ready: number;
+                /** @description Requested, provisioning, booting or joining. */
                 pending: number;
+                /** @description Failed or offline. */
                 degraded: number;
             };
             cost: {
@@ -6790,10 +6851,10 @@ export interface components {
          */
         UsageCostGroup: "app" | "workload" | "task";
         /**
-         * @description Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats.
+         * @description Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats. Split by task, network marks a workload's egress, which no run owns.
          * @enum {string}
          */
-        UsageCostCategory: "database" | "image-build" | "disk" | "volume" | "seats" | "unattributed";
+        UsageCostCategory: "database" | "image-build" | "disk" | "volume" | "seats" | "unattributed" | "network";
         /**
          * @default day
          * @enum {string}
@@ -8736,6 +8797,38 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    streamWorkloadOutput: {
+        parameters: {
+            query?: {
+                /** @description Return entries with an id greater than this. */
+                after?: components["parameters"]["LogAfter"];
+                /** @description Start with only the last this many stored entries. */
+                tail?: components["parameters"]["LogTail"];
+                follow?: boolean;
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                app: components["parameters"]["AppPath"];
+                kind: components["parameters"]["KindPath"];
+                name: components["parameters"]["WorkloadPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newline-delimited ContainerLogEntry objects */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getWorkloadPerformance: {
         parameters: {
             query?: {
@@ -10612,6 +10705,33 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    listImages: {
+        parameters: {
+            query?: {
+                /** @description The next_cursor of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of images */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImagePage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     buildImage: {
         parameters: {
             query?: {
@@ -10662,6 +10782,28 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Image"];
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteImage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                image: components["parameters"]["ImagePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };
@@ -12306,6 +12448,8 @@ export interface operations {
             query?: {
                 /** @description Return entries with an id greater than this. */
                 after?: components["parameters"]["LogAfter"];
+                /** @description Start with only the last this many stored entries. */
+                tail?: components["parameters"]["LogTail"];
                 follow?: boolean;
             };
             header?: never;

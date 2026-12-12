@@ -42,11 +42,19 @@ type Machine struct {
 	LastSeenAt     *time.Time
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	// Architecture is what the machine's agent reported when it joined, ""
+	// until it has.
+	Architecture string
 }
 
 // Schedulable reports whether new work can be placed on the machine.
 func (m Machine) Schedulable() bool {
 	return m.Phase == PhaseReady && m.Connected && m.CapacityState == CapacityAvailable
+}
+
+// Lifecycle is the phase the machine's account is shown, and what it means.
+func (m Machine) Lifecycle() (Lifecycle, string) {
+	return lifecycleOf(m.Phase, m.PhaseMessage, m.Connected)
 }
 
 // Remediation lists what the host owner must fix: the remediation of every
@@ -250,6 +258,7 @@ func machineOf(row MachineByIDRow) (Machine, error) {
 		CPUMillis: row.CpuMillis, MemoryBytes: row.MemoryBytes, GPUType: row.GpuType, GPUCount: int(row.GpuCount),
 		CapacityState: CapacityState(row.CapacityState), CapacityReason: row.CapacityReason,
 		AgentVersion: row.AgentVersion, LastSeenAt: row.LastSeenAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		Architecture: row.Architecture,
 	}
 	if row.Failure != nil {
 		f := Failure(*row.Failure)
@@ -369,9 +378,13 @@ func containsUUID(list []uuid.UUID, id uuid.UUID) bool {
 	return false
 }
 
-func notifyMachines(ctx context.Context, tx pgx.Tx, host uuid.UUID) error {
-	if err := database.Notify(ctx, tx, database.ChannelHost, host.String()); err != nil {
+func notifyMachines(ctx context.Context, tx pgx.Tx, hosts ...uuid.UUID) error {
+	ids := make([]string, len(hosts))
+	for n, host := range hosts {
+		ids[n] = host.String()
+	}
+	if err := database.NotifyAll(ctx, tx, database.ChannelHost, ids); err != nil {
 		return err
 	}
-	return database.Notify(ctx, tx, ChannelCompute, host.String())
+	return database.NotifyAll(ctx, tx, ChannelCompute, ids)
 }

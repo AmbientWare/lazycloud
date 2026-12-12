@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,8 +51,8 @@ async def app(scope, receive, send):
     await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
     if scope["path"] == "/hold":
         await send({"type": "http.response.body", "body": b"held\n", "more_body": True})
-        while (await receive()).get("more_body"):
-            pass
+    while (await receive()).get("more_body"):
+        pass
     await send({"type": "http.response.body", "body": b"done\n"})
 `
 
@@ -117,7 +119,21 @@ type answered struct {
 }
 
 func (p *platform) get(ctx context.Context, url string) answered {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	return p.send(ctx, http.MethodGet, url, nil)
+}
+
+const streamedBodyBytes = 256 << 10
+
+func (p *platform) postStreamed(ctx context.Context, url string) answered {
+	return p.send(ctx, http.MethodPost, url, io.LimitReader(endless{}, streamedBodyBytes))
+}
+
+type endless struct{}
+
+func (endless) Read(p []byte) (int, error) { return len(p), nil }
+
+func (p *platform) send(ctx context.Context, method, url string, sent io.Reader) answered {
+	req, err := http.NewRequestWithContext(ctx, method, url, sent)
 	if err != nil {
 		return answered{err: err}
 	}
@@ -131,17 +147,9 @@ func (p *platform) get(ctx context.Context, url string) answered {
 	return answered{status: resp.StatusCode, body: string(body), err: err}
 }
 
-// burst holds every slot of the workload, which takes all of its
-// containers, sends maxPending+rejected more requests, releases the held
-// ones once the rejections are in, and expects every other request served.
-func (p *platform) burst(url string, slots, maxPending, rejected int) {
+func (p *platform) holdSlots(ctx context.Context, url string, slots int) []*heldRequest {
 	t := p.t
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	var requests sync.WaitGroup
-	defer requests.Wait()
-	defer cancel()
-
 	held, failed := make([]*heldRequest, slots), make([]error, slots)
 	var holding sync.WaitGroup
 	for i := range slots {
@@ -151,39 +159,107 @@ func (p *platform) burst(url string, slots, maxPending, rejected int) {
 	if err := errors.Join(failed...); err != nil {
 		t.Fatalf("hold %d requests at once: %v", slots, err)
 	}
+	return held
+}
 
+func (p *platform) burst(url string, slots, maxPending, rejected int) {
+	t := p.t
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var requests sync.WaitGroup
+	defer requests.Wait()
+	defer cancel()
+
+	held := p.holdSlots(ctx, url, slots)
 	answers := make(chan answered, maxPending+rejected)
 	for range maxPending + rejected {
 		requests.Go(func() { answers <- p.get(ctx, url) })
 	}
-	expect := func(want int, which string) {
-		t.Helper()
+	p.expectAnswers(answers, rejected, http.StatusTooManyRequests, "past max_pending while every slot is held")
+	p.release(held)
+	p.expectAnswers(answers, maxPending, http.StatusOK, "that waited for a slot")
+}
+
+func (p *platform) expectAnswers(answers <-chan answered, n, want int, which string) {
+	t := p.t
+	t.Helper()
+	for range n {
 		select {
 		case a := <-answers:
 			if a.err != nil || a.status != want {
-				t.Fatalf("a request %s answered %d, %v; want %d", which, a.status, a.err, want)
+				t.Fatalf("a request %s answered %d %q, %v; want %d", which, a.status, a.body, a.err, want)
 			}
 		case <-time.After(testkit.WaitLimit):
 			t.Fatalf("no answer to a request %s", which)
 		}
 	}
-	for range rejected {
-		expect(http.StatusTooManyRequests, "past max_pending while every slot is held")
-	}
+}
+
+func (p *platform) release(held []*heldRequest) {
+	p.t.Helper()
 	for _, h := range held {
 		if err := h.release(); err != nil {
-			t.Fatal(err)
+			p.t.Fatal(err)
 		}
-	}
-	for range maxPending {
-		expect(http.StatusOK, "that waited for a slot")
 	}
 }
 
-// Requests past a workload's capacity wait, up to max_pending, and are all
-// served once slots free; those past max_pending get 429. With two
-// containers allowed the waiting requests bring up the second, and none is
-// lost across them.
+func (p *platform) endpointLoad(ctx context.Context, workload string) (inFlight, waiting int) {
+	p.t.Helper()
+	if err := p.pool.QueryRow(ctx, `
+select coalesce(sum(l.in_flight), 0), coalesce(sum(l.waiting), 0)
+from endpoint_loads l join releases r on r.id = l.release_id join workloads w on w.id = r.workload_id
+where w.name = $1 and l.expires_at > now()`, workload).Scan(&inFlight, &waiting); err != nil {
+		p.t.Fatal(err)
+	}
+	return inFlight, waiting
+}
+
+const edgesInTurn = 2
+
+func (p *platform) queueAcrossEdges(name, url string, slots, maxPending int, both *http.Client) {
+	t := p.t
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var requests sync.WaitGroup
+	defer requests.Wait()
+	defer cancel()
+
+	held := p.holdSlots(ctx, url, slots)
+	one := p.client
+	p.client = both
+	defer func() { p.client = one }()
+	answers := make(chan answered, maxPending)
+	for range maxPending {
+		requests.Go(func() { answers <- p.postStreamed(ctx, url) })
+	}
+	testkit.Eventually(t, "the edges publish every held and waiting request as demand", func() bool {
+		select {
+		case a := <-answers:
+			t.Fatalf("a request past capacity answered %d %q, %v while every slot was held; want it to wait", a.status, a.body, a.err)
+		default:
+		}
+		inFlight, waiting := p.endpointLoad(ctx, name)
+		return inFlight+waiting == slots+maxPending
+	})
+	testkit.Eventually(t, "both edges turn a request past max_pending away", func() bool {
+		for range edgesInTurn {
+			tryCtx, cancel := context.WithTimeout(ctx, time.Second)
+			a := p.get(tryCtx, url)
+			cancel()
+			if a.err != nil {
+				return false
+			}
+			if a.status != http.StatusTooManyRequests {
+				t.Fatalf("a request past max_pending answered %d %q; want 429", a.status, a.body)
+			}
+		}
+		return true
+	})
+	p.release(held)
+	p.expectAnswers(answers, maxPending, http.StatusOK, "that waited for a slot")
+}
+
 func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
@@ -202,6 +278,15 @@ func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 	p.deploy("load", specs...)
 	for _, row := range rows {
 		p.burst(p.describe("load", apitypes.WorkloadKindAsgi, row.name).Url, row.concurrency*row.containers, row.maxPending, row.rejected)
+	}
+
+	edges := [edgesInTurn]string{p.edgeAddr, p.startEdge()}
+	var dialed atomic.Int64
+	both := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, edges[dialed.Add(1)%edgesInTurn])
+	}}}
+	for _, row := range rows {
+		p.queueAcrossEdges(row.name, p.describe("load", apitypes.WorkloadKindAsgi, row.name).Url, row.concurrency*row.containers, row.maxPending, both)
 	}
 }
 
@@ -261,6 +346,17 @@ def total(values: list[int], scale: float = 1.0) -> float:
 	}
 	if header.Get("X-Task-Id") != out.Task.Id.String() {
 		t.Fatalf("X-Task-Id %q; want the task %s", header.Get("X-Task-Id"), out.Task.Id)
+	}
+	billed := testkit.Await(t, "the function's answer is billed", func() (int64, bool) {
+		var bytes int64
+		if err := p.pool.QueryRow(t.Context(), `
+select coalesce(sum(q.bytes), 0)::bigint from egress_quarters q join workloads w on w.id = q.workload_id where w.name = 'total'`).Scan(&bytes); err != nil {
+			t.Fatal(err)
+		}
+		return bytes, bytes > 0
+	})
+	if billed != int64(len(body)) {
+		t.Fatalf("an answer of %d bytes at the function's URL added %d bytes of egress to the function; want %d", len(body), billed, len(body))
 	}
 	if status, _, _ := p.call(http.MethodGet, url, ""); status != http.StatusMethodNotAllowed {
 		t.Fatalf("GET of a function: %d", status)

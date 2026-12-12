@@ -1,21 +1,13 @@
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  Outlet,
-  RouterProvider,
-} from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
-import { WorkspaceContext } from "@/lib/workspace-context";
-import { openStreamResponse, stubFetch } from "@/test/fetch";
-import { workspace } from "@/test/fixtures";
+import { formatBytes } from "@/lib/format";
+import { apiError, openStreamResponse, stubFetch } from "@/test/fetch";
 import { queryClientWrapper } from "@/test/query-client";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { stubScrollIntoView } from "@/test/scroll-into-view";
+import { renderWorkspaceRoutes } from "@/test/workspace-routes";
 
 import { Route as StorageDatabaseRoute } from "../../storage/databases.$databaseId";
 import { Route as StorageRoute } from "../../storage/index";
@@ -135,6 +127,7 @@ function serve(
   answer: () => Response = () => Response.json({}),
   shown: Schemas["Database"] = database(),
   credentials: Schemas["DatabaseCredential"][] = [],
+  backups: Schemas["DatabaseBackup"][] = [],
 ) {
   const reads: string[] = [];
   const writes: { method: string; url: URL; body: unknown }[] = [];
@@ -147,12 +140,10 @@ function serve(
       writes.push({ method: request.method, url, body: text ? JSON.parse(text) : undefined });
     }
     if (addressedByName(url)) {
-      return Response.json(
-        {
-          code: "invalid_request",
-          message: "invalid request: Invalid format for parameter database",
-        },
-        { status: 400 },
+      return apiError(
+        400,
+        "invalid_request",
+        "invalid request: Invalid format for parameter database",
       );
     }
     if (request.method !== "GET") return answer();
@@ -167,7 +158,7 @@ function serve(
     if (url.pathname.endsWith("/value")) {
       return Response.json({ value: `postgres://${url.pathname.split("/").at(-2)}` });
     }
-    return Response.json({ databases: [], backups: [], volumes: [], secrets: [] });
+    return Response.json({ databases: [], backups, volumes: [], secrets: [] });
   });
   return { reads, writes };
 }
@@ -252,6 +243,20 @@ it.each(["9", "1001", "12.5"])(
   },
 );
 
+it("says what is wrong with a name before it can be sent", async () => {
+  const { writes } = serve(options());
+  await renderDatabases("/w/dev/databases");
+  fireEvent.click(await screen.findByRole("button", { name: "New database" }));
+
+  fireEvent.change(await screen.findByLabelText(/^Name/), {
+    target: { value: "Audit K Bad Name!" },
+  });
+
+  expect(screen.getByText(/Use lowercase letters, digits, and hyphens/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Create database" })).toBeDisabled();
+  expect(writes).toEqual([]);
+});
+
 it("says why a workspace cannot have databases and offers no create", async () => {
   const reason = "this server has no cloud fleet to run databases on";
   serve(
@@ -284,7 +289,10 @@ it("a database page reads, follows and changes the database by its id", async ()
   expect(await screen.findByRole("heading", { name: "orders" })).toBeVisible();
   await waitFor(() => expect(reads).toContain(`${databasePath}/logs`));
 
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop" })));
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(screen.getByRole("dialog", { name: "Stop orders?" })).toBeVisible();
+  expect(writes).toEqual([]);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop database" })));
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Backups" }));
   await act(async () =>
     fireEvent.click(await screen.findByRole("button", { name: "Back up now" })),
@@ -294,6 +302,36 @@ it("a database page reads, follows and changes the database by its id", async ()
     `POST ${databasePath}/stop`,
     `POST ${databasePath}/backups`,
   ]);
+});
+
+it("a backup shows the size of what it holds, not of the disk it restores to", async () => {
+  const disk = 15 * gib;
+  const held = 9.8 * gib;
+  serve(
+    options(),
+    undefined,
+    database(),
+    [],
+    [
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        database_id: databaseId,
+        database_name: "orders",
+        engine: "postgres",
+        major_version: 17,
+        kind: "manual",
+        state: "ready",
+        taken_at: "2026-05-01T00:00:00Z",
+        bytes: disk,
+        data_bytes: held,
+      },
+    ],
+  );
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
+  fireEvent.mouseDown(await screen.findByRole("tab", { name: "Backups" }));
+
+  const size = await screen.findByText(formatBytes(held));
+  expect(size.closest("tr")).not.toHaveTextContent(formatBytes(disk));
 });
 
 it("a database page shows each node", async () => {
@@ -383,12 +421,10 @@ it("rotating a credential says which workloads restarted", async () => {
 
 it("only a credential other than the default can be deleted, and a refusal says why", async () => {
   const refusal = "reporting is in use by shop/nightly_report";
-  const { writes } = serve(
-    options(),
-    () => Response.json({ code: "conflict", message: refusal }, { status: 409 }),
-    database(),
-    [credential(), reporting],
-  );
+  const { writes } = serve(options(), () => apiError(409, "conflict", refusal), database(), [
+    credential(),
+    reporting,
+  ]);
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   await screen.findByRole("list", { name: "Credentials" });
@@ -547,33 +583,12 @@ it.each([
   expect(router.state.location.href).toBe(to);
 });
 
-async function renderDatabases(path: string) {
-  const current = workspace("workspace-1", "dev");
-  const root = createRootRoute({ component: Outlet });
-  const layout = createRoute({
-    getParentRoute: () => root,
-    path: "/w/$workspace",
-    component: () => (
-      <WorkspaceContext.Provider value={{ workspace: current, workspaces: [current] }}>
-        <Outlet />
-      </WorkspaceContext.Provider>
-    ),
+function renderDatabases(path: string) {
+  return renderWorkspaceRoutes(path, {
+    "/databases/": DatabasesRoute,
+    "/databases/$databaseId": DatabaseRoute,
+    "/secrets/": SecretsRoute,
+    "/storage/": StorageRoute,
+    "/storage/databases/$databaseId": StorageDatabaseRoute,
   });
-  const child = (route: { update: (options: never) => unknown }, path: string) =>
-    route.update({ id: path, path, getParentRoute: () => layout } as never) as typeof layout;
-  const router = createRouter({
-    routeTree: root.addChildren([
-      layout.addChildren([
-        child(DatabasesRoute, "/databases/"),
-        child(DatabaseRoute, "/databases/$databaseId"),
-        child(SecretsRoute, "/secrets/"),
-        child(StorageRoute, "/storage/"),
-        child(StorageDatabaseRoute, "/storage/databases/$databaseId"),
-      ]),
-    ]),
-    history: createMemoryHistory({ initialEntries: [path] }),
-  });
-  render(<RouterProvider router={router} />, { wrapper: queryClientWrapper() });
-  await act(() => router.load());
-  return router;
 }

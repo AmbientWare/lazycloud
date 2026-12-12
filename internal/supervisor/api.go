@@ -145,16 +145,20 @@ func sendBody(stream hostproto.ContainerLink_APIClient, head *hostproto.APIReque
 func writeStatusError(w http.ResponseWriter, err error) {
 	st, _ := status.FromError(err)
 	message := st.Message()
+	code := apitypes.Unavailable
 	switch st.Code() {
 	case codes.PermissionDenied:
-		apitypes.WriteError(w, http.StatusForbidden, apitypes.Forbidden, message)
+		code = apitypes.Forbidden
 	case codes.InvalidArgument:
-		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, message)
+		code = apitypes.InvalidRequest
 	case codes.Unauthenticated:
-		apitypes.WriteError(w, http.StatusUnauthorized, apitypes.Unauthenticated, message)
+		code = apitypes.Unauthenticated
+	case codes.ResourceExhausted:
+		code = apitypes.RateLimited
 	case codes.OK, codes.Canceled, codes.Unknown, codes.DeadlineExceeded, codes.NotFound, codes.AlreadyExists,
-		codes.ResourceExhausted, codes.FailedPrecondition, codes.Aborted, codes.OutOfRange, codes.Unimplemented,
+		codes.FailedPrecondition, codes.Aborted, codes.OutOfRange, codes.Unimplemented,
 		codes.Internal, codes.Unavailable, codes.DataLoss:
-		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Internal, "container API unavailable: "+message)
+		message = "container API unavailable: " + message
 	}
+	apitypes.WriteError(w, code.HTTPStatus(), code, message)
 }

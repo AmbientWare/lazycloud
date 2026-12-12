@@ -2,13 +2,25 @@
 # Build the managed Python runtime an agent bind-mounts read-only at
 # /opt/lazycloud/runtime with PYTHONPATH pointing there, one directory per
 # Python version. It holds the runner and the SDK, because user modules import
-# lazycloud at top level to declare their apps.
+# lazycloud at top level to declare their apps. Its wheels are those of the
+# hosts' architecture, amd64 unless --arch says arm64; any machine builds
+# either, since the bytecode an interpreter compiles runs on both.
 #
-# Usage: deploy/local/build-runtime.sh [out_dir] [python_versions...]
+# Usage: deploy/local/build-runtime.sh [--arch amd64|arm64] [out_dir] [python_versions...]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 uv="${UV:-$(command -v uv || echo "$HOME/.local/bin/uv")}"
+arch=amd64
+if [[ "${1:-}" == --arch ]]; then
+  arch="${2:?--arch needs amd64 or arm64}"
+  shift 2
+fi
+case "$arch" in
+  amd64) platform=x86_64-manylinux_2_28 ;;
+  arm64) platform=aarch64-manylinux_2_28 ;;
+  *) echo "unsupported architecture $arch" >&2; exit 2 ;;
+esac
 out="${1:-$root/.lazycloud/runtime}"
 shift || true
 versions=("$@")
@@ -43,9 +55,9 @@ done
 failed=()
 for version in "${versions[@]}"; do
   target="$work/$version"
-  echo "building runtime for Python $version" >&2
+  echo "building runtime for Python $version on $arch" >&2
   if ! "$uv" pip install --quiet --no-cache --target "$target" \
-    --python-version "$version" --python-platform x86_64-manylinux_2_28 \
+    --python-version "$version" --python-platform "$platform" \
     --only-binary :all: --require-hashes --requirements "$work/requirements.txt"; then
     failed+=("$version")
     continue

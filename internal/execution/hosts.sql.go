@@ -8,12 +8,13 @@ package execution
 import (
 	"context"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/google/uuid"
 )
 
 const drainContainersOnHost = `-- name: DrainContainersOnHost :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'its host stopped serving'
 where host_id = $1 and state in ('starting', 'ready')
   and ($2::uuid[] is null or workspace_id = any($2::uuid[]))
 returning id, release_id, image_build_id
@@ -70,6 +71,54 @@ func (q *Queries) MovableReleasesOnHosts(ctx context.Context, hostIds []uuid.UUI
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const queuedReleasesPinnedToHost = `-- name: QueuedReleasesPinnedToHost :many
+select distinct on (t.release_id) t.release_id, t.workspace_id, r.version, r.spec
+from hosts h
+join tasks t on t.status = 'queued' and t.workspace_id = any(coalesce(
+    $1::uuid[], array(select hw.workspace_id from host_workspaces hw where hw.host_id = h.id)))
+join releases r on r.id = t.release_id
+where h.id = $2 and h.kind = 'machine'
+  and r.spec -> 'placement' ->> 'machine' = h.name
+order by t.release_id
+`
+
+type QueuedReleasesPinnedToHostParams struct {
+	WorkspaceIds []uuid.UUID
+	HostID       uuid.UUID
+}
+
+type QueuedReleasesPinnedToHostRow struct {
+	ReleaseID   uuid.UUID
+	WorkspaceID uuid.UUID
+	Version     *int
+	Spec        apitypes.WorkloadSpec
+}
+
+func (q *Queries) QueuedReleasesPinnedToHost(ctx context.Context, arg QueuedReleasesPinnedToHostParams) ([]QueuedReleasesPinnedToHostRow, error) {
+	rows, err := q.db.Query(ctx, queuedReleasesPinnedToHost, arg.WorkspaceIds, arg.HostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []QueuedReleasesPinnedToHostRow
+	for rows.Next() {
+		var i QueuedReleasesPinnedToHostRow
+		if err := rows.Scan(
+			&i.ReleaseID,
+			&i.WorkspaceID,
+			&i.Version,
+			&i.Spec,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

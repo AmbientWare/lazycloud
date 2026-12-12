@@ -102,8 +102,8 @@ export const workspaceQueryKeys = {
     callGraph: (workspace: string, rootTaskId: string) =>
       [...workspaceRoot(workspace), "tasks", "call-graph", rootTaskId] as const,
     aggregates: (workspace: string) => [...workspaceRoot(workspace), "tasks", "aggregate"] as const,
-    metrics: (workspace: string, hours: number, app: string | null) =>
-      [...workspaceRoot(workspace), "tasks", "aggregate", "metrics", hours, app] as const,
+    metrics: (workspace: string, hours: number, app: string | null, fn: string | null) =>
+      [...workspaceRoot(workspace), "tasks", "aggregate", "metrics", hours, app, fn] as const,
   },
   requests: {
     lists: (workspace: string) => [...workspaceRoot(workspace), "requests", "list"] as const,
@@ -164,6 +164,7 @@ export const workspaceQueryKeys = {
     secrets: (workspace: string) => [...workspaceRoot(workspace), "storage", "secrets"] as const,
     volumes: (workspace: string) => [...workspaceRoot(workspace), "storage", "volumes"] as const,
     disks: (workspace: string) => [...workspaceRoot(workspace), "storage", "disks"] as const,
+    images: (workspace: string) => [...workspaceRoot(workspace), "storage", "images"] as const,
     volumePath: (workspace: string, volume: string, path?: string) =>
       [
         ...workspaceRoot(workspace),

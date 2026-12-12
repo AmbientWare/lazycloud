@@ -117,27 +117,8 @@ values (@reference::text, now())
 on conflict (reference) do update set used_at = excluded.used_at;
 
 -- name: MarkUnreferencedLayers :exec
--- Starts the grace period of pairs no live reference uses and ends it for
--- pairs one uses again. Live references are those pinned by releases that
--- can still start containers (active releases of workloads and apps not
--- deleted, live previews, releases with containers or tasks under way),
--- the images containers not stopped run, the newest converted managed
--- image of each Python version and architecture, and references published
--- or started within the grace period.
-with live_releases as (
-    select w.active_release_id as id from workloads w
-    join apps a on a.id = w.app_id
-    where w.desired_state <> 'deleted' and a.state <> 'deleted' and w.active_release_id is not null
-    union
-    select release_id from previews where stopped_at is null
-    union
-    select release_id from containers where state <> 'stopped' and release_id is not null
-    union
-    select release_id from tasks where status in ('queued', 'running')
-), live as (
-    select r.spec -> 'image' ->> 'reference' as reference from releases r join live_releases l on l.id = r.id
-    union
-    select image_reference from containers where state <> 'stopped' and image_reference is not null
+with live as (
+    select reference from live_image_references
     union
     (select distinct on (m.python_version, p.architecture) p.mirror
      from managed_images m join platform_images p on p.reference = m.source
@@ -195,3 +176,50 @@ select id, upload_id from image_layer_uploads where expires_at < now() order by 
 
 -- name: DeleteUploads :exec
 delete from image_layer_uploads where id = any(@ids::uuid[]) and expires_at < now();
+
+-- name: MarkUnheldImages :many
+with held as (
+    select h.digest from (
+        select digest from held_images
+        union
+        select i.digest from images i
+        join image_reference_uses u on u.reference = i.reference
+        where u.used_at > now() - make_interval(secs => @grace_seconds::float8)
+    ) h
+    where sqlc.narg(digest)::bytea is null or h.digest = sqlc.narg(digest)::bytea
+), marked as (
+    update images
+    set unheld_since = case when digest in (select digest from held) then null else now() end
+    where (reference is not null and digest not in (select digest from held)) <> (unheld_since is not null)
+      and (sqlc.narg(digest)::bytea is null or digest = sqlc.narg(digest)::bytea)
+    returning id, unheld_since
+)
+select id from marked where unheld_since is not null order by id;
+
+-- name: UnheldImages :many
+select digest, id from images
+where unheld_since < now() - make_interval(secs => @grace_seconds::float8)
+order by unheld_since, digest
+limit @batch_size;
+
+-- name: TakeUnheldReference :one
+with unheld as (
+    select i.digest, i.reference from images i
+    where i.digest = @digest and i.unheld_since < now() - make_interval(secs => @grace_seconds::float8)
+), taken as (
+    update images set reference = null, ready_at = null, unheld_since = null
+    from unheld where images.digest = unheld.digest
+)
+select reference::text from unheld;
+
+-- name: ReferencesToDelete :many
+select d.reference from image_reference_deletions d
+where not exists (select 1 from live_image_references l where l.reference = d.reference)
+order by d.created_at, d.reference
+limit @batch_size;
+
+-- name: ClaimReferenceDeletion :execrows
+-- A registry refusal moves the reference behind the rest of the queue.
+update image_reference_deletions d set created_at = now()
+where d.reference = @reference
+  and not exists (select 1 from live_image_references l where l.reference = d.reference);

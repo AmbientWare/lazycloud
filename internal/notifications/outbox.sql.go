@@ -236,8 +236,7 @@ func (q *Queries) PurgeBodies(ctx context.Context, arg PurgeBodiesParams) (int64
 
 const recordDelivery = `-- name: RecordDelivery :execrows
 update email_outbox
-set state = $1, delivery_event_at = $2,
-    last_error = case when $3::text = '' then last_error else $3::text end
+set state = $1, delivery_event_at = $2, last_error = $3
 where provider_message_id = $4
   and state in ('sent', 'delivered', 'bounced', 'complained')
   and (delivery_event_at is null or delivery_event_at <= $2)

@@ -290,7 +290,11 @@ Before turning it on, it helps to know what it exposes:
   rotate it or close the address. A
   [`read_only` credential](#credentials) limits what an outside client can do.
 - Every connection uses TLS. A Postgres client needs `sslmode=require` or
-  stricter, and a Valkey client a `rediss://` URL.
+  stricter, and a Valkey client a `rediss://` URL. The printed URLs carry
+  both, and a Valkey one names its user:
+  `rediss://default:<password>@<host>:<port>/0`. `valkey-cli` and `redis-cli`
+  also need `--sni <host>`, because the address routes by the TLS server
+  name.
 
 ## Sizes
 
@@ -386,11 +390,11 @@ uv run lazycloud database backup restore BACKUP_ID shop-restored
 The new database has its own name and its own secrets, and a workload moves
 to it by listing it in `databases=`.
 
-Deleting a database takes a final backup first. `backup list` shows it after
+Deleting a database takes a final backup first and, once it is ready, removes
+the database's earlier backups. `backup list` shows the final one after
 the database is gone, and it stays, and bills for the data it holds, until you delete it with
-`backup delete`. `--no-final-backup` skips it and removes the database's
-earlier backups too. A cache has nothing to back
-up.
+`backup delete`. `--no-final-backup` skips it, so no backup is left. A cache
+has nothing to back up.
 
 The same operations exist in Python:
 

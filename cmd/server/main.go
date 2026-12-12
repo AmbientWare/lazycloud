@@ -319,7 +319,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	}
 	listener := database.NewListener(session, logger, database.ChannelHost, database.ChannelPodNames, database.ChannelTask, database.ChannelTaskFinished,
 		database.ChannelClaim, database.ChannelLogs, database.ChannelImageBuild, database.ChannelImageBuildLog, storage.ChannelQueue,
-		execution.ChannelContainerLog, database.ChannelContainerOp, databases.Channel)
+		execution.ChannelContainerLog, database.ChannelContainerOp, databases.Channel, identity.ChannelAccess)
 	masterKey, err := secrets.LoadFileKey(cfg.secretsKey)
 	if err != nil {
 		return err
@@ -431,11 +431,11 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	grpcServer := grpc.NewServer(grpcOptions...)
 	hostproto.RegisterHostServiceServer(grpcServer, hosts)
 	hostproto.RegisterHostDataServer(grpcServer, edges.DataServer(hostsession.HostFrom))
-	edgeServer := &http.Server{Handler: tel.EdgeHandler(edges), ReadHeaderTimeout: 10 * time.Second}
+	edgeServer := &http.Server{Handler: tel.EdgeHandler(edges), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
 	relayServer := grpc.NewServer()
 	hostproto.RegisterEdgeRelayServer(relayServer, edges.RelayServer())
 	probes := &health{}
-	httpServer := &http.Server{Handler: tel.HTTPHandler(handler), ReadHeaderTimeout: 10 * time.Second}
+	httpServer := &http.Server{Handler: tel.HTTPHandler(handler), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
 	logger.InfoContext(ctx, "serving", "version", version, "http", ls.http.Addr().String(), "grpc", ls.grpc.Addr().String(),
 		"edge", ls.edge.Addr().String(), "edge_url", cfg.edgeURL, "edge_relay", ls.relay.Addr().String())
 

@@ -131,7 +131,6 @@ func TestAHostWhoseUpdateDidNotInstallIsAskedForItsProofNotLeftPreparing(t *test
 	stream := openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Updatable: true})
 	for receive(t, stream).GetUpdate().GetVersion() != "v2" {
 	}
-	h.waitPhase(host, "ready")
 	dbtest.Exec(t, h.pool, `update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'stop',
 updating_until = now() - interval '1 second' where id = $1`, uuid.UUID(host))
 	answer(t, stream, readyFor(prepareReserve(t, stream)))

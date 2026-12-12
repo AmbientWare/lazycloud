@@ -1,15 +1,12 @@
 package edge
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
-	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +17,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/batch"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -30,13 +28,11 @@ const (
 	maxPendingCallbacks = 1000
 	requestBatch        = 500
 	callbackFlush       = 50 * time.Millisecond
-	requestRetention    = 7 * 24 * time.Hour
 	pruneInterval       = 10 * time.Minute
 	pruneBatch          = 10_000
 	pruneBudget         = time.Minute
 	finalFlush          = 5 * time.Second
 	maxPathLength       = 1024
-	statusClientClosed  = 499
 )
 
 type requestRecord struct {
@@ -50,34 +46,6 @@ type requestRecord struct {
 	requestBytes, responseBytes           int64
 }
 
-// ErrRequestNotFound means no such request in the workspace.
-var ErrRequestNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "request not found"}
-
-type recordingWriter struct {
-	http.ResponseWriter
-	status int
-	bytes  int64
-}
-
-func (w *recordingWriter) WriteHeader(code int) {
-	if w.status == 0 {
-		w.status = code
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *recordingWriter) Write(p []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	n, err := w.ResponseWriter.Write(p)
-	w.bytes += int64(n)
-	return n, err
-}
-
-// Unwrap lets http.ResponseController reach the connection.
-func (w *recordingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
 type countingBody struct {
 	io.ReadCloser
 	n int64
@@ -89,22 +57,18 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (e *Edge) serveRecorded(w http.ResponseWriter, r *http.Request, t target, serve func(http.ResponseWriter, *http.Request, *requestRecord)) {
+func (e *Edge) serveRecorded(w *MeteredWriter, r *http.Request, t target, serve func(http.ResponseWriter, *http.Request, *requestRecord)) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		id = uuid.New()
 	}
-	path := r.URL.Path
-	if len(path) > maxPathLength {
-		path = path[:maxPathLength]
-	}
+	path := strings.ToValidUTF8(strings.ReplaceAll(r.URL.Path, "\x00", "�"), "�")
 	rec := requestRecord{
 		id: id, workspace: uuid.UUID(t.workload.workspace), app: t.workload.appID, workload: t.workload.id, release: t.release.id,
-		method: r.Method, path: path, started: time.Now(), callback: t.release.spec.CallbackUrl != nil,
+		method: r.Method, path: database.Truncate(path, maxPathLength), started: time.Now(), callback: t.release.spec.CallbackUrl != nil,
 	}
-	rw := &recordingWriter{ResponseWriter: w}
-	rw.Header().Set(RequestIDHeader, id.String())
-	rw.Header().Add("Access-Control-Expose-Headers", RequestIDHeader)
+	w.Header().Set(RequestIDHeader, id.String())
+	w.Header().Add("Access-Control-Expose-Headers", RequestIDHeader)
 	var body *countingBody
 	if r.Body != nil && r.Body != http.NoBody {
 		body = &countingBody{ReadCloser: r.Body}
@@ -112,17 +76,17 @@ func (e *Edge) serveRecorded(w http.ResponseWriter, r *http.Request, t target, s
 	}
 	defer func() {
 		rec.duration = time.Since(rec.started)
-		rec.status = rw.status
+		rec.status = w.status
 		if rec.status == 0 {
-			rec.status = statusClientClosed
+			rec.status = apitypes.StatusClientClosed
 		}
-		rec.responseBytes = rw.bytes
+		rec.responseBytes = w.flow.sent.Load()
 		if body != nil {
 			rec.requestBytes = body.n
 		}
 		e.queueRecord(rec)
 	}()
-	serve(rw, r, &rec)
+	serve(w, r, &rec)
 }
 
 func (e *Edge) queueRecord(rec requestRecord) {
@@ -137,7 +101,7 @@ func (e *Edge) writeRequests(ctx context.Context) {
 	records := make([]requestRecord, 0, requestBatch)
 	var retryAt time.Time
 	prunedAt := time.Now()
-	tcp := map[periodKey]int64{}
+	egress := map[billing.Egress]int64{}
 	take := func(rec requestRecord) (time.Duration, bool) {
 		records = append(records, rec)
 		if len(records) >= requestBatch {
@@ -153,13 +117,13 @@ func (e *Edge) writeRequests(ctx context.Context) {
 			prunedAt = time.Now()
 		}
 		period := time.Now().UTC().Truncate(billing.MeteringPeriod)
-		for key, sent := range e.tcpFlows.drain() {
-			tcp[periodKey{key, period}] += sent
+		for key, sent := range e.flows.drain() {
+			egress[billing.Egress{Workspace: key.workspace, App: key.app, Workload: key.workload, At: period}] += sent
 		}
-		if len(records)+len(tcp) == 0 || time.Now().Before(retryAt) {
+		if len(records)+len(egress) == 0 || time.Now().Before(retryAt) {
 			return
 		}
-		if err := e.insertRequests(ctx, records, tcp); err != nil {
+		if err := e.insertRequests(ctx, records, egress); err != nil {
 			if ctx.Err() == nil {
 				e.logger.WarnContext(ctx, "write request records; retrying", "records", len(records), "error", err)
 			}
@@ -171,7 +135,7 @@ func (e *Edge) writeRequests(ctx context.Context) {
 			return
 		}
 		records = records[:0]
-		clear(tcp)
+		clear(egress)
 		if dropped := e.droppedRecords.Swap(0); dropped > 0 {
 			e.logger.WarnContext(ctx, "request records dropped", "records", dropped)
 		}
@@ -180,35 +144,44 @@ func (e *Edge) writeRequests(ctx context.Context) {
 }
 
 func (e *Edge) prune(ctx context.Context) {
-	before := time.Now().Add(-requestRetention)
-	stop := time.Now().Add(pruneBudget)
-	for time.Now().Before(stop) {
-		n, err := e.queries.PruneRequests(ctx, PruneRequestsParams{Before: before, MaxRows: pruneBatch})
-		if err != nil {
-			if ctx.Err() == nil {
-				e.logger.WarnContext(ctx, "prune request records", "error", err)
-			}
-			return
+	failed := func(what string, err error) {
+		if ctx.Err() == nil {
+			e.logger.WarnContext(ctx, what, "error", err)
 		}
-		if n < pruneBatch {
-			break
+	}
+	kept, err := billing.Retentions(ctx, e.pool)
+	if err != nil {
+		failed("read plan retentions", err)
+		return
+	}
+	stop := time.Now().Add(pruneBudget)
+	for retention, workspaces := range kept {
+		for time.Now().Before(stop) {
+			n, err := e.queries.PruneRequests(ctx, PruneRequestsParams{
+				WorkspaceIds: workspaces, RetentionSeconds: retention.Seconds(), MaxRows: pruneBatch,
+			})
+			if err != nil {
+				failed("prune request records", err)
+				return
+			}
+			if n < pruneBatch {
+				break
+			}
 		}
 	}
 	for time.Now().Before(stop) {
-		n, err := e.execution.PruneContainerLogs(ctx, before, pruneBatch)
+		more, err := e.execution.PruneLogs(ctx, kept)
 		if err != nil {
-			if ctx.Err() == nil {
-				e.logger.WarnContext(ctx, "prune container output", "error", err)
-			}
+			failed("prune logs", err)
 			return
 		}
-		if n < pruneBatch {
+		if !more {
 			return
 		}
 	}
 }
 
-func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, tcp map[periodKey]int64) error {
+func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, egress map[billing.Egress]int64) error {
 	p := InsertRequestsParams{}
 	for _, rec := range batch {
 		p.Ids = append(p.Ids, rec.id)
@@ -224,21 +197,13 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, tcp ma
 		p.RequestBytes = append(p.RequestBytes, rec.requestBytes)
 		p.ResponseBytes = append(p.ResponseBytes, rec.responseBytes)
 	}
-	// The records, their callbacks and the egress they and the TCP
-	// connections carry commit together, so a batch written again after a
-	// failure never counts its bytes twice or calls back twice.
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		if len(batch) > 0 {
 			if err := e.insertRecords(ctx, tx, p); err != nil {
 				return err
 			}
 		}
-		for _, egress := range egressOf(batch, tcp) {
-			if err := billing.RecordEgress(ctx, tx, egress); err != nil {
-				return err
-			}
-		}
-		return nil
+		return billing.RecordEgress(ctx, tx, egress)
 	})
 	if err != nil {
 		return fmt.Errorf("write request records: %w", err)
@@ -290,7 +255,7 @@ func (e *Edge) ListRequests(ctx context.Context, workspace identity.WorkspaceID,
 func (e *Edge) Request(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID) (apitypes.HttpRequest, error) {
 	row, err := e.queries.GetRequest(ctx, GetRequestParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.HttpRequest{}, ErrRequestNotFound
+		return apitypes.HttpRequest{}, execution.ErrRequestNotFound
 	}
 	if err != nil {
 		return apitypes.HttpRequest{}, fmt.Errorf("read request: %w", err)
@@ -307,35 +272,6 @@ func requestOut(row ListRequestsRow) apitypes.HttpRequest {
 	if row.Version != nil {
 		v := int(*row.Version)
 		out.Version = &v
-	}
-	return out
-}
-
-type periodKey struct {
-	egressKey
-	period time.Time
-}
-
-// egressOf totals the responses' and the TCP connections' bytes per
-// workload and quarter, in one order every edge shares so concurrent
-// writers lock the quarters' rows alike.
-func egressOf(batch []requestRecord, tcp map[periodKey]int64) []billing.Egress {
-	totals := make(map[periodKey]int64, len(tcp)+len(batch))
-	maps.Copy(totals, tcp)
-	for _, rec := range batch {
-		k := periodKey{egressKey{rec.workspace, rec.app, rec.workload}, rec.started.UTC().Truncate(billing.MeteringPeriod)}
-		totals[k] += rec.responseBytes
-	}
-	keys := slices.SortedFunc(maps.Keys(totals), func(a, b periodKey) int {
-		return cmp.Or(
-			bytes.Compare(a.workspace[:], b.workspace[:]), bytes.Compare(a.app[:], b.app[:]),
-			bytes.Compare(a.workload[:], b.workload[:]), a.period.Compare(b.period),
-		)
-	})
-	out := make([]billing.Egress, 0, len(keys))
-	for _, k := range keys {
-		app, workload := k.app, k.workload
-		out = append(out, billing.Egress{Workspace: k.workspace, App: &app, Workload: &workload, Bytes: totals[k], At: k.period})
 	}
 	return out
 }

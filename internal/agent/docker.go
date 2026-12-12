@@ -121,6 +121,9 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		return err
 	}
 	labels[labelRuntime] = string(runtimeLabel)
+	if len(c.storage) > 0 {
+		labels[labelStorage] = strings.Join(c.storage.endpoints(), ",")
+	}
 	if len(gpus) > 0 {
 		labels[labelGPUs] = strings.Join(gpus, ",")
 	}
@@ -160,8 +163,13 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		workingDir, user = "/", "0"
 		capAdd = append(capAdd, "SYS_ADMIN")
 		securityOpt = append(securityOpt, "apparmor=unconfined")
-	} else {
-		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: c.workspaceDir(), Target: containerWorkspace})
+	}
+	withWorkspace := func(held bool) []mount.Mount {
+		all := slices.Clone(mounts)
+		if held {
+			all = append(all, mount.Mount{Type: mount.TypeBind, Source: c.workspaceDir(), Target: containerWorkspace})
+		}
+		return append(all, binds...)
 	}
 	privileged := false
 	if c.holdsRawSockets() {
@@ -197,21 +205,37 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 			Labels:     labels,
 			WorkingDir: workingDir,
 			User:       user,
+			// The supervisor runs everything an image runs. Docker would
+			// run an image's health check beside it, from the moment the
+			// container starts.
+			Healthcheck: &containertypes.HealthConfig{Test: []string{"NONE"}},
 		},
 		HostConfig: &containertypes.HostConfig{
 			NetworkMode:    networkMode(c),
+			ExtraHosts:     extraHosts(c),
 			Runtime:        a.ociRuntimeOf(c),
 			Privileged:     privileged,
 			CapAdd:         capAdd,
 			CapDrop:        capDrop,
 			SecurityOpt:    securityOpt,
 			ReadonlyRootfs: database,
-			Mounts:         append(mounts, binds...),
+			Mounts:         withWorkspace(mountsWorkspace(spec)),
 			Resources:      resources,
 			StorageOpt:     a.diskLimit(spec.GetResources()),
 		},
 	}
-	id, err := a.createContainer(ctx, c.dockerName(), options)
+	restoring := options
+	if restore != nil && restore.layout.HostWorkspace != mountsWorkspace(spec) {
+		// The snapshot's container had other mounts than a container of
+		// this start has, and restores only into its own.
+		if err := os.MkdirAll(c.workspaceDir(), 0o755); err != nil {
+			return fmt.Errorf("create workspace: %w", err)
+		}
+		host := *options.HostConfig
+		host.Mounts = withWorkspace(restore.layout.HostWorkspace)
+		restoring.HostConfig = &host
+	}
+	id, err := a.createContainer(ctx, c.dockerName(), restoring)
 	if err != nil {
 		return err
 	}
@@ -338,6 +362,11 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			if err := c.podFromLabels(summary.Labels); err != nil {
 				c.log.Error("container has no readable pod configuration", "error", err)
 			}
+			if endpoints := summary.Labels[labelStorage]; endpoints != "" {
+				if c.storage, err = parseStorageForwards(strings.Split(endpoints, ",")); err != nil {
+					c.log.Error("the container reaches the platform's storage through no forward", "error", err)
+				}
+			}
 			l, err := c.listenLink(ctx)
 			if err != nil {
 				return nil, err
@@ -350,7 +379,7 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			}
 			c.disks.disks = disks
 			if len(disks) > 0 {
-				a.goOwned(func(context.Context) { c.publishLoop(c.work) }) //nolint:contextcheck // Publishing lasts as long as the container's work.
+				c.goWork(c.publishLoop)
 			}
 			c.adoptBlockVolume()
 			l.serve()
@@ -358,11 +387,7 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			adopted = append(adopted, c)
 			c.watchUsage(ctx)
 			a.track(c)
-			a.goOwned(func(ctx context.Context) {
-				if err := a.pods.attach(ctx, c); err != nil {
-					c.log.Error("an adopted container reaches no pods", "error", err)
-				}
-			})
+			a.pods.attachAdopted(c)
 			a.goOwned(c.watch)
 			continue
 		}
@@ -370,9 +395,9 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 		c.holdExitForBlockVolume()
 		c.checkpointable = summary.Labels[labelCheckpointable] == "true"
 		c.exitedAt = time.Now()
-		c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: "exited while the agent was away"}
+		c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: "the container exited"}
 		if summary.State == containertypes.StateCreated {
-			c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_START_FAILED, Message: "the agent restarted before the container started"}
+			c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_START_FAILED, Message: "the machine restarted its services before the container started"}
 		} else if state, err := a.exitState(ctx, c.dockerName()); err == nil {
 			c.exit.ExitCode = arith.ClampInt32(state.ExitCode)
 			if state.OOMKilled {
@@ -384,11 +409,11 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 	a.goOwned(func(ctx context.Context) {
 		var held sync.WaitGroup
 		for _, c := range adopted {
-			held.Go(func() { c.holdAdopted(c.work) })
+			held.Go(func() { c.holdAdoptedOrStop(c.work, c.reapplyFilter) })
 		}
 		held.Wait()
 		if ctx.Err() == nil {
-			close(a.pods.adoptedHeld)
+			a.pods.removeStaleTablesOnceAdoptedAttach(ctx)
 		}
 	})
 	for _, h := range holders {
@@ -424,8 +449,15 @@ func awaitRelinked(ctx context.Context, adopted []*container) {
 	}
 }
 
+func extraHosts(c *container) []string {
+	if c.onHolderNetwork() {
+		return nil
+	}
+	return c.storage.hosts()
+}
+
 func networkMode(c *container) containertypes.NetworkMode {
-	if c.checkpointable {
+	if c.onHolderNetwork() {
 		return containertypes.NetworkMode("container:" + c.holderName())
 	}
 	return ""

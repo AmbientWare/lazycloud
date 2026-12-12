@@ -1,5 +1,9 @@
 import { beforeEach, vi, type Mock } from "vitest";
 
+export function apiError(status: number, code: string, message: string): Response {
+  return Response.json({ code, message }, { status });
+}
+
 export function streamResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({

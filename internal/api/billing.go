@@ -25,7 +25,7 @@ func (s *server) GetPricing(_ context.Context, req GetPricingRequestObject) (Get
 }
 
 func (s *server) GetBilling(ctx context.Context, _ GetBillingRequestObject) (GetBillingResponseObject, error) {
-	p, err := s.account(ctx, "manage billing")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +37,7 @@ func (s *server) GetBilling(ctx context.Context, _ GetBillingRequestObject) (Get
 }
 
 func (s *server) SetBillingPreferences(ctx context.Context, req SetBillingPreferencesRequestObject) (SetBillingPreferencesResponseObject, error) {
-	p, err := s.account(ctx, "manage billing")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +49,7 @@ func (s *server) SetBillingPreferences(ctx context.Context, req SetBillingPrefer
 }
 
 func (s *server) ResumeAutomaticReload(ctx context.Context, _ ResumeAutomaticReloadRequestObject) (ResumeAutomaticReloadResponseObject, error) {
-	p, err := s.account(ctx, "manage billing")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func (s *server) ResumeAutomaticReload(ctx context.Context, _ ResumeAutomaticRel
 }
 
 func (s *server) ChangePlan(ctx context.Context, req ChangePlanRequestObject) (ChangePlanResponseObject, error) {
-	p, err := s.account(ctx, "manage billing")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +73,7 @@ func (s *server) ChangePlan(ctx context.Context, req ChangePlanRequestObject) (C
 }
 
 func (s *server) StartPaymentMethodSetup(ctx context.Context, req StartPaymentMethodSetupRequestObject) (StartPaymentMethodSetupResponseObject, error) {
-	p, err := s.account(ctx, "manage billing")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func (s *server) StartPaymentMethodSetup(ctx context.Context, req StartPaymentMe
 }
 
 func (s *server) StartBillingPortal(ctx context.Context, req StartBillingPortalRequestObject) (StartBillingPortalResponseObject, error) {
-	p, err := s.account(ctx, "manage billing")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (s *server) StartBillingPortal(ctx context.Context, req StartBillingPortalR
 }
 
 func (s *server) CreateCreditPurchase(ctx context.Context, req CreateCreditPurchaseRequestObject) (CreateCreditPurchaseResponseObject, error) {
-	p, err := s.account(ctx, "manage billing")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +109,7 @@ func (s *server) CreateCreditPurchase(ctx context.Context, req CreateCreditPurch
 }
 
 func (s *server) ListCosts(ctx context.Context, req ListCostsRequestObject) (ListCostsResponseObject, error) {
-	p, err := s.account(ctx, "manage billing")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +126,7 @@ func (s *server) ListCosts(ctx context.Context, req ListCostsRequestObject) (Lis
 }
 
 func (s *server) GetCostSeries(ctx context.Context, req GetCostSeriesRequestObject) (GetCostSeriesResponseObject, error) {
-	p, err := s.account(ctx, "manage billing")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -168,9 +168,9 @@ func (s *server) SetComplimentary(ctx context.Context, req SetComplimentaryReque
 
 // Stripe holds no token: its signature stands in for one.
 func (s *server) receiveStripeWebhook(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPublicRequestBytes))
 	if err != nil {
-		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the delivery is too large")
+		s.writeError(w, r, unreadBody(err))
 		return
 	}
 	err = s.owners.Billing.ReceiveWebhook(r.Context(), body, r.Header.Get("Stripe-Signature"))

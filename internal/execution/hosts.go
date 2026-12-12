@@ -2,12 +2,15 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
@@ -16,20 +19,57 @@ var _ compute.Containers = (*Execution)(nil)
 
 // StopHostContainers stops every live container on host in tx because the
 // host stops serving: removed, reclaimed or gone. Running attempts are
-// preempted and retried. It locks the containers in id order before
-// finishing any attempt, keeping the container, task, attempt lock order.
+// preempted and retried.
 func (e *Execution) StopHostContainers(ctx context.Context, tx pgx.Tx, host compute.HostID, message string) (int, error) {
+	containers, err := e.stopHostContainers(ctx, tx, host, message)
+	return len(containers), err
+}
+
+func (e *Execution) stopHostContainers(ctx context.Context, tx pgx.Tx, host compute.HostID, message string) ([]uuid.UUID, error) {
 	id := uuid.UUID(host)
-	containers, err := e.queries.WithTx(tx).LockLiveContainersOnHost(ctx, &id)
+	q := e.queries.WithTx(tx)
+	containers, err := q.LockLiveContainersOnHostInIDOrder(ctx, &id)
 	if err != nil {
-		return 0, fmt.Errorf("lock live containers: %w", err)
+		return nil, fmt.Errorf("lock live containers: %w", err)
 	}
 	for _, container := range containers {
 		if err := e.containerExited(ctx, tx, ContainerID(container), ContainerExit{Reason: StopHostLost, Message: message}); err != nil {
-			return 0, fmt.Errorf("stop container %s: %w", container, err)
+			return nil, fmt.Errorf("stop container %s: %w", container, err)
 		}
 	}
-	return len(containers), nil
+	if err := e.failStrandedRuns(ctx, tx, id, nil); err != nil {
+		return nil, err
+	}
+	return containers, nil
+}
+
+func (e *Execution) failStrandedRuns(ctx context.Context, tx pgx.Tx, host uuid.UUID, workspaces []uuid.UUID) error {
+	q := e.queries.WithTx(tx)
+	pinned, err := q.QueuedReleasesPinnedToHost(ctx, QueuedReleasesPinnedToHostParams{HostID: host, WorkspaceIds: workspaces})
+	if err != nil {
+		return fmt.Errorf("list queued work pinned to the host: %w", err)
+	}
+	for _, release := range pinned {
+		if ReleaseKindOf(release.Version) == ReleaseDeployed {
+			continue
+		}
+		var refused *apitypes.Error
+		if err := compute.CheckMachineRuns(ctx, tx, release.WorkspaceID, release.Spec); !errors.As(err, &refused) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		queued, err := e.lockQueuedWithDependents(ctx, q, release.ReleaseID, math.MaxInt32)
+		if err != nil {
+			return err
+		}
+		failure := Failure{Kind: FailureStartFailed, Message: refused.Message}
+		if err := e.failQueued(ctx, tx, queued, []uuid.UUID{release.ReleaseID}, failure, cascadeDependents); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DrainHostContainers moves the host's starting and ready containers to
@@ -39,13 +79,17 @@ func (e *Execution) DrainHostContainers(ctx context.Context, tx pgx.Tx, host com
 	return e.drainHost(ctx, tx, host, nil)
 }
 
-// DrainHostWorkspaces drains the host's containers of the given workspaces,
-// as when a machine stops serving them.
+// DrainHostWorkspaces drains the host's containers of the given workspaces
+// once a machine has stopped serving them, and fails the runs there that
+// are pinned to it (failStrandedRuns).
 func (e *Execution) DrainHostWorkspaces(ctx context.Context, tx pgx.Tx, host compute.HostID, workspaces []uuid.UUID) error {
 	if len(workspaces) == 0 {
 		return nil
 	}
-	return e.drainHost(ctx, tx, host, workspaces)
+	if err := e.drainHost(ctx, tx, host, workspaces); err != nil {
+		return err
+	}
+	return e.failStrandedRuns(ctx, tx, uuid.UUID(host), workspaces)
 }
 
 func (e *Execution) drainHost(ctx context.Context, tx pgx.Tx, host compute.HostID, workspaces []uuid.UUID) error {

@@ -11,9 +11,14 @@ update containers set volume_wait_at = now(), volume_ready_at = null where id = 
 -- name: RecordVolumeReady :exec
 update containers set volume_ready_at = now() where id = @id and volume_wait_at is not null and volume_ready_at is null;
 
+-- name: RecordDiskWait :one
+update containers set disk_wait_at = now()
+where id = @id and host_id = @host_id and state = 'starting' and disk_wait_at is null
+returning release_id;
+
 -- name: DrainUnhealthyDatabaseContainer :one
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'the database failed its health check'
 where id = @id and state in ('starting', 'ready') and database_of(workload_id) is not null
 returning host_id;
 

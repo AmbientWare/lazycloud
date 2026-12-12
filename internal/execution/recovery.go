@@ -142,10 +142,8 @@ func (e *Execution) TimeOutStarts(ctx context.Context, logger *slog.Logger) erro
 
 // ReleaseLostHosts marks hosts silent for longer than
 // compute.LivenessTimeout as lost and stops their live containers as
-// host_lost in the same transaction, so their running attempts are
-// preempted and retried. It locks every live container of the host in id
-// order before finishing any attempt, so it never locks a container after a
-// task. Each host commits on its own.
+// host_lost in the same transaction (stopHostContainers), so their running
+// attempts are preempted and retried. Each host commits on its own.
 func (e *Execution) ReleaseLostHosts(ctx context.Context, logger *slog.Logger) error {
 	containers := map[compute.HostID][]uuid.UUID{}
 	return sweep(ctx, e, logger, "release lost host", "host_id", func(h compute.StaleHost) any { return h.ID },
@@ -157,19 +155,11 @@ func (e *Execution) ReleaseLostHosts(ctx context.Context, logger *slog.Logger) e
 			if err != nil || !marked {
 				return false, err
 			}
-			hostID := uuid.UUID(host.ID)
-			live, err := e.queries.WithTx(tx).LockLiveContainersOnHost(ctx, &hostID)
+			live, err := e.stopHostContainers(ctx, tx, host.ID, "host stopped reporting")
 			if err != nil {
-				return false, fmt.Errorf("lock live containers: %w", err)
+				return false, err
 			}
 			containers[host.ID] = live
-			for _, container := range live {
-				if err := e.containerExited(ctx, tx, ContainerID(container), ContainerExit{
-					Reason: StopHostLost, Message: "host stopped reporting",
-				}); err != nil {
-					return false, fmt.Errorf("stop container %s: %w", container, err)
-				}
-			}
 			return true, nil
 		},
 		func(host compute.StaleHost) {

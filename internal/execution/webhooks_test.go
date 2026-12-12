@@ -2,6 +2,7 @@ package execution
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -51,5 +52,9 @@ values ($1, array['reports'], 'https://example.com/hook', array['task.failed', '
 	}
 	if got[1].data["task_id"] != uuid.UUID(task.ID).String() || got[1].data["status"] != "failed" {
 		t.Fatalf("task.failed data %v", got[1].data)
+	}
+	finished := dbtest.One[time.Time](t, pool, "select finished_at from tasks where id = $1", uuid.UUID(task.ID))
+	if want := finished.UTC().Format(time.RFC3339Nano); got[1].data["finished_at"] != want {
+		t.Fatalf("task.failed finished_at %v; want %s, as the delivery writes its created_at", got[1].data["finished_at"], want)
 	}
 }

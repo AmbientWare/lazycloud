@@ -18,6 +18,7 @@ uv run lazycloud task result TASK_ID [--no-wait] [--timeout <s>] [--output FILE]
 uv run lazycloud task logs TASK_ID [--limit <n>]                  # recent log lines, default 250
 uv run lazycloud task stop TASK_IDS...                            # cancel several queued or running tasks
 uv run lazycloud task cancel TASK_ID                              # cancel one queued or running task
+uv run lazycloud task rerun TASK_ID                               # submit its input again as a new task
 ```
 
 ```bash
@@ -35,6 +36,7 @@ Prints logs for exactly one source, or streams them with `--follow`.
 
 | Flag | What it does |
 | --- | --- |
+| `--app <name>` | The app of `--deployment` when several apps have one by that name. |
 | `-n`, `--lines <n>` | Last N lines, 1 to 1000, default 250. |
 | `-f`, `--follow` | Stream new logs as they arrive. |
 | `--show-timestamp` | Prefix each line with its timestamp. |

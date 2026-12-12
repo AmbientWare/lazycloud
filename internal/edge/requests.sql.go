@@ -250,21 +250,24 @@ func (q *Queries) ListRequests(ctx context.Context, arg ListRequestsParams) ([]L
 
 const pruneRequests = `-- name: PruneRequests :execrows
 delete from http_requests where id in (
-    select old.id from http_requests old where old.started_at < $1
-    order by old.started_at
-    limit $2
+    select old.id from http_requests old
+    where old.workspace_id = any($1::uuid[])
+      and old.started_at < now() - make_interval(secs => $2::float8)
+      and old.started_at + make_interval(secs => old.duration_ms / 1000.0)
+          < now() - make_interval(secs => $2::float8)
+    limit $3
     for update skip locked
 )
 `
 
 type PruneRequestsParams struct {
-	Before  time.Time
-	MaxRows int32
+	WorkspaceIds     []uuid.UUID
+	RetentionSeconds float64
+	MaxRows          int32
 }
 
-// The oldest requests past the retention, a bounded batch at a time.
 func (q *Queries) PruneRequests(ctx context.Context, arg PruneRequestsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneRequests, arg.Before, arg.MaxRows)
+	result, err := q.db.Exec(ctx, pruneRequests, arg.WorkspaceIds, arg.RetentionSeconds, arg.MaxRows)
 	if err != nil {
 		return 0, err
 	}

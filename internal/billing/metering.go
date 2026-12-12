@@ -17,7 +17,8 @@ import (
 const (
 	// MeteringPeriod is the UTC grid entries end on, so a running
 	// container's or a stored source's usage reaches the ledger at most this
-	// late. The balance does not wait for compute: each pass writes live
+	// late, and a volume's one period later when storage has not measured
+	// it since. The balance does not wait for compute: each pass writes live
 	// containers' open intervals as accrued cost.
 	MeteringPeriod   = 15 * time.Minute
 	maxStopCommitLag = 5 * time.Minute
@@ -30,6 +31,7 @@ const (
 	stopHostLost       = "host_lost"
 	categoryImageBuild = "image-build"
 	categoryDatabase   = "database"
+	categoryNetwork    = "network"
 	// buildBilledMemoryBytes is the most memory an image build bills as
 	// reserved. A build reserves the memory it may use, so it never takes
 	// memory a neighbour holds; that reservation places it and the
@@ -41,6 +43,7 @@ const (
 	kindArtifacts      = "artifacts"
 	kindDisk           = "disk"
 	kindSeats          = "seats"
+	kindEgress         = "egress"
 	kindDatabaseVolume = "database_volume"
 	kindDatabaseBackup = "database_backup"
 )
@@ -68,11 +71,13 @@ type source struct {
 	workload   *uuid.UUID
 	category   string
 	imageBuild *uuid.UUID
-	// price prices holding the source for d under card.
-	price func(card RateCard, d time.Duration) (Charge, error)
+	price      pricer
 	// shape is what a container prices; storage sources leave it zero.
-	shape Shape
+	shape   Shape
+	expired []time.Time
 }
+
+type pricer func(card RateCard, d time.Duration) (Charge, error)
 
 // entry is one priced interval of one source.
 type entry struct {
@@ -91,6 +96,7 @@ type sourcePlan struct {
 	complete bool
 	accrued  int64
 	advance  bool
+	held     *int64
 }
 
 // meteredContainer is one container a pass reads, live or recently
@@ -114,16 +120,17 @@ type meteredContainer struct {
 	// attempts that ended after it.
 	heldFrom, preemptedFrom *time.Time
 	kept                    []span
+	expired                 []time.Time
 }
 
 type span struct{ start, end time.Time }
 
 // Meter advances every metered source's cursor: stopped containers get
 // their last entries, live ones the entries up to their host's last report
-// on the metering grid, and stored volumes, artifacts, disks and seats the
-// quarter-hours that closed. The open remainder of live containers is
-// written as accrued cost per account. Batches commit separately, so a
-// failure keeps the batches before it.
+// on the metering grid, and stored sources and seats what planStored bills.
+// What containers have used and no entry holds yet is written as accrued
+// cost per account. Batches commit separately, so a failure keeps the
+// batches before it.
 func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	conn, err := b.session.Acquire(ctx)
 	if err != nil {
@@ -185,8 +192,17 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 		}
 		return nil
 	}
+	bills := billedTime{until: now}
+	for _, c := range containers {
+		bills.add(c.owner, c.readyAt, c.billedThrough)
+	}
+	expired, err := b.lotExpiries(ctx, bills)
+	if err != nil {
+		return result, err
+	}
 	plans := make([]sourcePlan, 0, len(containers))
 	for _, c := range containers {
+		c.expired = expired[c.owner]
 		p, err := b.planContainer(c, now, measured)
 		if err != nil {
 			result.Failed++
@@ -218,29 +234,24 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	if err != nil {
 		return result, err
 	}
-	for _, s := range storage {
-		p, err := b.planStorage(s, now)
-		if err != nil {
-			result.Failed++
-			b.logger.ErrorContext(ctx, "price storage usage", "kind", s.src.kind, "source_id", s.src.id, "error", err)
-			continue
-		}
-		if err := add(p); err != nil {
-			return result, err
-		}
-	}
-	seats, err := b.seatSources(ctx)
+	seats, err := b.seatSources(ctx, now)
 	if err != nil {
 		return result, err
 	}
-	if err := b.dropUnheldSeatCursors(ctx, seats); err != nil {
+	stored := slices.Concat(storage, seats)
+	bills = billedTime{until: now}
+	for _, s := range stored {
+		bills.add(s.src.owner, s.from, s.cursor)
+	}
+	if expired, err = b.lotExpiries(ctx, bills); err != nil {
 		return result, err
 	}
-	for _, s := range seats {
-		p, err := b.planSeats(s, now)
+	for _, s := range stored {
+		s.src.expired = expired[s.src.owner]
+		p, err := b.planStored(s, now)
 		if err != nil {
 			result.Failed++
-			b.logger.ErrorContext(ctx, "price seats", "user_id", s.src.owner, "error", err)
+			b.logger.ErrorContext(ctx, "price stored usage", "kind", s.src.kind, "source_id", s.src.id, "error", err)
 			continue
 		}
 		if err := add(p); err != nil {
@@ -305,6 +316,56 @@ func (b *Billing) WorkspaceBilled(ctx context.Context, workspace uuid.UUID) (boo
 	return !owes, nil
 }
 
+// StoredSource is a kind of stored source whose row storage removes after
+// it is deleted.
+type StoredSource string
+
+const (
+	StoredVolume         StoredSource = kindVolume
+	StoredDisk           StoredSource = kindDisk
+	StoredDatabaseBackup StoredSource = kindDatabaseBackup
+)
+
+// Billed reports whether metering has written a deleted source's last
+// entry, so removing its row loses no charge. Metering reads a source's
+// start and end from that row, and a source no pass has seen yet is not
+// billed.
+func Billed(ctx context.Context, db DBTX, kind StoredSource, id uuid.UUID) (bool, error) {
+	billed, err := New(db).SourceBilled(ctx, SourceBilledParams{SourceKind: string(kind), SourceID: id})
+	if err != nil {
+		return false, fmt.Errorf("read %s cursor: %w", kind, err)
+	}
+	return billed, nil
+}
+
+type billedTime struct {
+	owners       []uuid.UUID
+	since, until time.Time
+}
+
+func (b *billedTime) add(owner uuid.UUID, start time.Time, cursor *time.Time) {
+	from := pick.Later(start, pick.Value(cursor))
+	if len(b.owners) == 0 || from.Before(b.since) {
+		b.since = from
+	}
+	b.owners = append(b.owners, owner)
+}
+
+func (b *Billing) lotExpiries(ctx context.Context, bills billedTime) (map[uuid.UUID][]time.Time, error) {
+	if len(bills.owners) == 0 {
+		return nil, nil
+	}
+	rows, err := b.queries.LotExpiries(ctx, LotExpiriesParams{Owners: bills.owners, Since: bills.since, Until: bills.until})
+	if err != nil {
+		return nil, fmt.Errorf("read credit expiries: %w", err)
+	}
+	out := map[uuid.UUID][]time.Time{}
+	for _, r := range rows {
+		out[r.UserID] = append(out[r.UserID], r.ExpiresAt)
+	}
+	return out, nil
+}
+
 func stoppedLookBack(clock MeteringClockRow) time.Time {
 	return pick.Earlier(clock.StoppedSince, clock.MeasuredThrough).Add(-maxStopCommitLag)
 }
@@ -348,7 +409,7 @@ func (b *Billing) planContainer(c meteredContainer, now, measured time.Time) (so
 		shape.MemoryBytes, category = min(shape.MemoryBytes, buildBilledMemoryBytes), categoryImageBuild
 	}
 	src := source{
-		kind: kindContainer, id: c.id, owner: c.owner, workspace: &c.workspace, app: c.app, workload: c.workload, shape: shape,
+		kind: kindContainer, id: c.id, owner: c.owner, workspace: &c.workspace, app: c.app, workload: c.workload, shape: shape, expired: c.expired,
 		category: category, imageBuild: c.imageBuild, price: func(card RateCard, d time.Duration) (Charge, error) { return card.price(shape, d) },
 	}
 	start := c.readyAt
@@ -455,33 +516,37 @@ func (b *Billing) planOpen(src source, start, horizon time.Time, billed []span, 
 	return plan, nil
 }
 
-// storageSource is a stored source with where its billing starts and ends.
-// One with no from bills from the quarter-hour a pass first sees it.
-type storageSource struct {
-	src         source
-	from        *time.Time
-	cursor      *time.Time
-	billingEnds *time.Time
+type storedSource struct {
+	src           source
+	from          time.Time
+	cursor        *time.Time
+	billingEnds   *time.Time
+	sizedAt       *time.Time
+	held          *int64
+	cursorStale   bool
+	priceAtCursor pricer
 }
 
-// storageSources reads every volume, disk, app's artifacts, database volume
-// and database snapshot with their size now. Sizes are sampled when a
-// quarter-hour closes: volumes are measured by storage's sweep, artifacts
-// and disks are recorded exactly. A database volume bills its provisioned
-// size at the disk's attached rate whether or not a container holds it.
-// A source whose owner is in an unfunded retention period stores free.
-func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
-	var out []storageSource
+func (s storedSource) stepped(held int64, atCursor *int64, price func(held int64) pricer) storedSource {
+	s.src.price, s.held = price(held), &held
+	s.cursorStale = atCursor == nil || *atCursor != held
+	if atCursor != nil && s.cursorStale {
+		s.priceAtCursor = price(*atCursor)
+	}
+	return s
+}
+
+func (b *Billing) storageSources(ctx context.Context) ([]storedSource, error) {
+	var out []storedSource
 	volumes, err := b.queries.MeteredVolumes(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read volumes: %w", err)
 	}
 	for _, v := range volumes {
-		bytes, waived := v.SizeBytes, v.Waived
-		out = append(out, storageSource{
+		out = append(out, storedSource{
 			src: source{kind: kindVolume, id: v.ID, owner: v.OwnerID, workspace: &v.WorkspaceID, category: kindVolume,
-				price: volumePrice(bytes, waived)},
-			from: &v.CreatedAt, cursor: v.BilledThrough, billingEnds: v.BillingEndsAt,
+				price: volumePrice(v.SizeBytes, v.Waived)},
+			from: v.CreatedAt, cursor: v.BilledThrough, billingEnds: v.BillingEndsAt, sizedAt: &v.MeasuredAt,
 		})
 	}
 	artifacts, err := b.queries.MeteredArtifacts(ctx)
@@ -489,10 +554,10 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 		return nil, fmt.Errorf("read artifacts: %w", err)
 	}
 	for _, a := range artifacts {
-		out = append(out, storageSource{
+		out = append(out, storedSource{
 			src: source{kind: kindArtifacts, id: a.SourceID, owner: a.OwnerID, workspace: &a.WorkspaceID, app: a.AppID,
 				category: kindArtifacts, price: volumePrice(a.StoredBytes, a.Waived)},
-			from: &a.FirstStoredAt, cursor: a.BilledThrough, billingEnds: a.BillingEndsAt,
+			from: a.FirstStoredAt, cursor: a.BilledThrough, billingEnds: a.BillingEndsAt,
 		})
 	}
 	disks, err := b.queries.MeteredDisks(ctx)
@@ -500,59 +565,47 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 		return nil, fmt.Errorf("read disks: %w", err)
 	}
 	for _, d := range disks {
-		stored, attached, waived := d.StoredBytes, int64(0), d.Waived
-		if d.Held {
-			attached = d.SizeBytes
-		}
-		out = append(out, storageSource{
-			src: source{kind: kindDisk, id: d.ID, owner: d.OwnerID, workspace: &d.WorkspaceID, category: kindDisk,
-				price: func(card RateCard, dur time.Duration) (Charge, error) {
-					if card.Disk == nil {
-						return Charge{}, errors.New("no disk rate was published then")
-					}
-					c := Charge{Version: card.Version, StoredBytes: stored, AttachedBytes: attached}
-					if !waived {
-						c.StorageNanos = storageCost(card.Disk.StoredGiBMonth, stored, dur)
-						c.AttachedNanos = storageCost(card.Disk.AttachedGiBMonth, attached, dur)
-					}
-					return c, nil
-				}},
-			from: &d.CreatedAt, cursor: d.BilledThrough, billingEnds: d.BillingEndsAt,
-		})
+		out = append(out, storedSource{
+			src:  source{kind: kindDisk, id: d.ID, owner: d.OwnerID, workspace: &d.WorkspaceID, category: kindDisk},
+			from: d.CreatedAt, cursor: d.BilledThrough, billingEnds: d.BillingEndsAt,
+		}.stepped(d.AttachedBytes, d.Held, func(attached int64) pricer {
+			return diskPrice(Charge{StoredBytes: d.StoredBytes, AttachedBytes: attached}, d.Waived)
+		}))
 	}
 	databases, err := b.queries.MeteredDatabaseStorage(ctx, databaseBackupDisksIncluded)
 	if err != nil {
 		return nil, fmt.Errorf("read database storage: %w", err)
 	}
 	for _, d := range databases {
-		bytes, waived := d.Bytes, d.Waived
-		var price func(RateCard, time.Duration) (Charge, error)
+		s := storedSource{
+			src:  source{kind: d.Kind, id: d.ID, owner: d.OwnerID, workspace: &d.WorkspaceID, app: d.AppID, workload: d.WorkloadID},
+			from: d.BilledFrom, cursor: d.BilledThrough, billingEnds: d.BillingEndsAt,
+		}
 		switch d.Kind {
 		case kindDatabaseBackup:
-			price = volumePrice(bytes, waived)
+			s.src.price = volumePrice(d.Bytes, d.Waived)
 		case kindDatabaseVolume:
-			price = func(card RateCard, dur time.Duration) (Charge, error) {
-				if card.Disk == nil {
-					return Charge{}, errors.New("no disk rate was published then")
+			s = s.stepped(d.Bytes, d.Held, func(bytes int64) pricer {
+				return func(card RateCard, dur time.Duration) (Charge, error) {
+					if card.Disk == nil {
+						return Charge{}, errors.New("no disk rate was published then")
+					}
+					c := Charge{Version: card.Version, StoredBytes: bytes}
+					if !d.Waived {
+						c.StorageNanos = storageCost(card.Disk.AttachedGiBMonth, bytes, dur)
+					}
+					return c, nil
 				}
-				c := Charge{Version: card.Version, StoredBytes: bytes}
-				if !waived {
-					c.StorageNanos = storageCost(card.Disk.AttachedGiBMonth, bytes, dur)
-				}
-				return c, nil
-			}
+			})
 		default:
 			return nil, fmt.Errorf("database storage %s has unknown kind %q", d.ID, d.Kind)
 		}
-		out = append(out, storageSource{
-			src:  source{kind: d.Kind, id: d.ID, owner: d.OwnerID, workspace: &d.WorkspaceID, app: d.AppID, workload: d.WorkloadID, price: price},
-			from: d.BilledFrom, cursor: d.BilledThrough, billingEnds: d.BillingEndsAt,
-		})
+		out = append(out, s)
 	}
 	return out, nil
 }
 
-func volumePrice(bytes int64, waived bool) func(RateCard, time.Duration) (Charge, error) {
+func volumePrice(bytes int64, waived bool) pricer {
 	return func(card RateCard, d time.Duration) (Charge, error) {
 		c := Charge{Version: card.Version, StoredBytes: bytes}
 		if !waived {
@@ -562,44 +615,28 @@ func volumePrice(bytes int64, waived bool) func(RateCard, time.Duration) (Charge
 	}
 }
 
-func (b *Billing) planStorage(s storageSource, now time.Time) (sourcePlan, error) {
-	end, complete := now.Truncate(MeteringPeriod), false
-	var start time.Time
-	switch {
-	case s.cursor != nil && (s.from == nil || s.cursor.After(*s.from)):
-		start = *s.cursor
-	case s.from != nil:
-		start = *s.from
-	default:
-		return sourcePlan{src: s.src, through: end, complete: s.billingEnds != nil, advance: true}, nil
+func diskPrice(holds Charge, waived bool) pricer {
+	return func(card RateCard, d time.Duration) (Charge, error) {
+		if card.Disk == nil {
+			return Charge{}, errors.New("no disk rate was published then")
+		}
+		c := holds
+		c.Version = card.Version
+		if !waived {
+			c.StorageNanos = storageCost(card.Disk.StoredGiBMonth, c.StoredBytes, d)
+			c.AttachedNanos = storageCost(card.Disk.AttachedGiBMonth, c.AttachedBytes, d)
+		}
+		return c, nil
 	}
-	if s.billingEnds != nil {
-		end, complete = *s.billingEnds, true
-	}
-	plan := sourcePlan{src: s.src, through: start, complete: complete, advance: complete}
-	if !end.After(start) {
-		return plan, nil
-	}
-	entries, err := b.entries(s.src, start, end)
-	if err != nil {
-		return sourcePlan{}, err
-	}
-	plan.entries, plan.through, plan.complete, plan.advance = entries, end, complete, true
-	return plan, nil
 }
 
-type seatSource struct {
-	src    source
-	cursor *time.Time
-}
-
-func (b *Billing) seatSources(ctx context.Context) ([]seatSource, error) {
+func (b *Billing) seatSources(ctx context.Context, now time.Time) ([]storedSource, error) {
 	least := slices.MinFunc(Plans(), func(a, b Plan) int { return a.Entitlements.MaxMembers - b.Entitlements.MaxMembers })
 	rows, err := b.queries.MeteredSeats(ctx, arith.ClampInt32(least.Entitlements.MaxMembers))
 	if err != nil {
 		return nil, fmt.Errorf("read members: %w", err)
 	}
-	var out []seatSource
+	var out []storedSource
 	for _, r := range rows {
 		plan, err := planOfTerms(TermsVersion(r.TermsVersion))
 		if err != nil {
@@ -609,55 +646,76 @@ func (b *Billing) seatSources(ctx context.Context) ([]seatSource, error) {
 		if err != nil {
 			return nil, err
 		}
-		seats := int(r.Members) - e.MaxMembers
-		if !e.ExtraMembers || seats <= 0 {
+		var seats int64
+		if e.ExtraMembers {
+			seats = max(0, int64(r.Members)-int64(e.MaxMembers))
+		}
+		from := now
+		switch {
+		case r.BilledThrough != nil && pick.Or(r.Held, seats) > 0:
+			from = *r.BilledThrough
+		case seats == 0 && !r.HeldUnknown:
 			continue
 		}
-		out = append(out, seatSource{
-			src: source{kind: kindSeats, id: r.UserID, owner: r.UserID, category: kindSeats,
-				price: func(card RateCard, d time.Duration) (Charge, error) {
-					return Charge{Version: card.Version, Seats: seats, SeatNanos: seatCost(card.Platform.SeatMonth, seats, d)}, nil
-				}},
-			cursor: r.BilledThrough,
-		})
+		out = append(out, storedSource{
+			src:  source{kind: kindSeats, id: r.UserID, owner: r.UserID, category: kindSeats},
+			from: from, cursor: r.BilledThrough,
+		}.stepped(seats, r.Held, seatPrice))
 	}
 	return out, nil
 }
 
-// dropUnheldSeatCursors removes the seat cursor of every account that holds
-// no seats now, so seats it takes later start at their own quarter.
-func (b *Billing) dropUnheldSeatCursors(ctx context.Context, held []seatSource) error {
-	// Empty rather than nil: a null array would keep every cursor.
-	owners := make([]uuid.UUID, 0, len(held))
-	for _, s := range held {
-		owners = append(owners, s.src.owner)
+func seatPrice(seats int64) pricer {
+	return func(card RateCard, d time.Duration) (Charge, error) {
+		return Charge{Version: card.Version, Seats: int(seats), SeatNanos: seatCost(card.Platform.SeatMonth, int(seats), d)}, nil
 	}
-	if err := b.queries.DropSeatCursors(ctx, owners); err != nil {
-		return fmt.Errorf("drop seat cursors: %w", err)
-	}
-	return nil
 }
 
-func (b *Billing) planSeats(s seatSource, now time.Time) (sourcePlan, error) {
-	closed := now.Truncate(MeteringPeriod)
-	if s.cursor == nil {
-		return sourcePlan{src: s.src, through: closed, advance: true}, nil
+func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) {
+	start := s.from
+	if s.cursor != nil && s.cursor.After(start) {
+		start = *s.cursor
 	}
-	if !closed.After(*s.cursor) {
-		return sourcePlan{src: s.src, through: *s.cursor}, nil
+	end, stepped, complete := sizeKnownThrough(now, s.sizedAt), now, false
+	if s.billingEnds != nil {
+		end, stepped, complete = *s.billingEnds, *s.billingEnds, true
 	}
-	entries, err := b.entries(s.src, *s.cursor, closed)
-	if err != nil {
+	plan := sourcePlan{src: s.src, complete: complete, held: s.held, advance: s.cursor == nil || complete || s.cursorStale}
+	bill := func(price pricer, to time.Time) error {
+		if price == nil || !to.After(start) {
+			return nil
+		}
+		src := s.src
+		src.price = price
+		entries, err := b.entries(src, start, to)
+		if err != nil {
+			return err
+		}
+		plan.entries, plan.advance, start = append(plan.entries, entries...), true, to
+		return nil
+	}
+	if err := bill(s.priceAtCursor, stepped); err != nil {
 		return sourcePlan{}, err
 	}
-	return sourcePlan{src: s.src, entries: entries, through: closed, advance: true}, nil
+	if err := bill(s.src.price, end); err != nil {
+		return sourcePlan{}, err
+	}
+	plan.through = start
+	return plan, nil
 }
 
-// entries prices [start, end) of src in pieces that end on the metering
-// grid and on published rate changes.
+func sizeKnownThrough(now time.Time, sizedAt *time.Time) time.Time {
+	closed := now.Truncate(MeteringPeriod)
+	if sizedAt == nil {
+		return closed
+	}
+	return pick.Later(sizedAt.Truncate(MeteringPeriod), closed.Add(-MeteringPeriod))
+}
+
 func (b *Billing) entries(src source, start, end time.Time) ([]entry, error) {
 	var out []entry
-	cuts := b.rates.changesBetween(start, end)
+	cuts := slices.Concat(b.rates.changesBetween(start, end), src.expired)
+	slices.SortFunc(cuts, time.Time.Compare)
 	for from := start; from.Before(end); {
 		to := pick.Earlier(from.Truncate(MeteringPeriod).Add(MeteringPeriod), end)
 		for len(cuts) > 0 && !cuts[0].After(from) {
@@ -745,6 +803,8 @@ func ledgerParams(batch []sourcePlan) ([]uuid.UUID, InsertLedgerEntriesParams, A
 			cursors.Ids = append(cursors.Ids, src.id)
 			cursors.Through = append(cursors.Through, plan.through)
 			cursors.Complete = append(cursors.Complete, plan.complete)
+			cursors.Stepped = append(cursors.Stepped, plan.held != nil)
+			cursors.Held = append(cursors.Held, pick.Value(plan.held))
 		}
 	}
 	users := make([]uuid.UUID, 0, len(owners))
@@ -774,23 +834,28 @@ func writeLedger(ctx context.Context, q *Queries, users []uuid.UUID, p InsertLed
 }
 
 type Egress struct {
-	Workspace uuid.UUID
-	App       *uuid.UUID
-	Workload  *uuid.UUID
-	Bytes     int64
-	At        time.Time
+	Workspace, App, Workload uuid.UUID
+	At                       time.Time
 }
 
 const egressLag = 5 * time.Minute
 
-func RecordEgress(ctx context.Context, db DBTX, e Egress) error {
-	if e.Bytes <= 0 {
+func RecordEgress(ctx context.Context, db DBTX, sent map[Egress]int64) error {
+	var p RecordEgressParams
+	for e, bytes := range sent {
+		if bytes <= 0 {
+			continue
+		}
+		p.WorkspaceIds = append(p.WorkspaceIds, e.Workspace)
+		p.AppIds = append(p.AppIds, e.App)
+		p.WorkloadIds = append(p.WorkloadIds, e.Workload)
+		p.Quarters = append(p.Quarters, e.At.UTC().Truncate(MeteringPeriod))
+		p.Bytes = append(p.Bytes, bytes)
+	}
+	if len(p.Bytes) == 0 {
 		return nil
 	}
-	err := New(db).RecordEgress(ctx, RecordEgressParams{
-		WorkspaceID: e.Workspace, AppID: orNil(e.App), WorkloadID: orNil(e.Workload),
-		Quarter: e.At.UTC().Truncate(MeteringPeriod), Bytes: e.Bytes,
-	})
+	err := New(db).RecordEgress(ctx, p)
 	if err != nil {
 		return fmt.Errorf("record egress: %w", err)
 	}
@@ -829,7 +894,7 @@ func (b *Billing) meterEgressBatch(ctx context.Context, now time.Time) (int, err
 			if err != nil {
 				return err
 			}
-			src := source{kind: "egress", id: r.WorkspaceID, owner: r.OwnerID, workspace: &r.WorkspaceID}
+			src := source{kind: kindEgress, id: r.WorkspaceID, owner: r.OwnerID, workspace: &r.WorkspaceID}
 			if r.AppID != uuid.Nil {
 				app := r.AppID
 				src.app, src.id = &app, app

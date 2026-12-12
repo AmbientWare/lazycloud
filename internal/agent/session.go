@@ -32,8 +32,7 @@ func (a *Agent) sessions(ctx context.Context) error {
 	return a.reconnect(ctx, "session", a.reconnectNow, func(ctx context.Context) error {
 		err := a.runSession(ctx)
 		if status.Code(err) == codes.Unauthenticated && ctx.Err() == nil {
-			a.log.Error("host credential revoked; the machine was removed or its token replaced", "error", err)
-			return errors.Join(ErrCredentialRevoked, forgetIdentity(a.cfg.StateDir))
+			return errors.Join(fmt.Errorf("%w: %w", ErrCredentialRevoked, err), forgetIdentity(a.cfg.StateDir))
 		}
 		return err
 	})
@@ -199,6 +198,7 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 		PlatformImages:        a.platform.named,
 		RunningPlatformImages: running,
 		Features:              a.features(),
+		Abilities:             &hostproto.HostAbilities{Docker: a.dockerRefusal == "", Checkpoint: a.checkpoints},
 	}}}, exited
 }
 
@@ -334,7 +334,7 @@ func (a *Agent) stop(stop *hostproto.StopContainer) {
 	c, known := a.containers[id]
 	if !known {
 		c = a.newContainer(id, "", 0, nil, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-		c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, Message: "not running on this host"}
+		c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, Message: "the container is not running on its machine"}
 		c.exitedAt = time.Now()
 		a.containers[id] = c
 	}

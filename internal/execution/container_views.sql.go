@@ -19,7 +19,7 @@ select c.id, a.name as app_name, w.name as function_name, r.id as release_id, r.
        c.created_at, c.ready_at, c.stopped_at,
        (select count(*) from attempts at where at.container_id = c.id and at.state = 'running')::int as running,
        w.kind, c.purpose, c.exit_code, c.gpu_count, h.name as host_name,
-       c.keep_warm_seconds, c.active_until,
+       c.keep_warm_seconds, c.active_until, scale_holds(c) as held,
        coalesce(r.spec #>> '{image,reference}', '')::text as image
 from containers c
 join releases r on r.id = c.release_id
@@ -58,6 +58,7 @@ type ContainerViewsRow struct {
 	HostName        *string
 	KeepWarmSeconds *int32
 	ActiveUntil     *time.Time
+	Held            bool
 	Image           string
 }
 
@@ -93,6 +94,7 @@ func (q *Queries) ContainerViews(ctx context.Context, arg ContainerViewsParams) 
 			&i.HostName,
 			&i.KeepWarmSeconds,
 			&i.ActiveUntil,
+			&i.Held,
 			&i.Image,
 		); err != nil {
 			return nil, err
@@ -106,12 +108,17 @@ func (q *Queries) ContainerViews(ctx context.Context, arg ContainerViewsParams) 
 }
 
 const drainContainer = `-- name: DrainContainer :exec
-update containers set state = 'draining', drain_started_at = now()
-where id = $1 and state in ('starting', 'ready')
+update containers set state = 'draining', drain_started_at = now(), exit_message = $1
+where id = $2 and state in ('starting', 'ready')
 `
 
-func (q *Queries) DrainContainer(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, drainContainer, id)
+type DrainContainerParams struct {
+	ExitMessage *string
+	ID          uuid.UUID
+}
+
+func (q *Queries) DrainContainer(ctx context.Context, arg DrainContainerParams) error {
+	_, err := q.db.Exec(ctx, drainContainer, arg.ExitMessage, arg.ID)
 	return err
 }
 

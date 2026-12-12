@@ -42,6 +42,11 @@ var (
 	ErrAdminRequired error = &apitypes.Error{Code: apitypes.Forbidden, Message: "platform administrator access is required"}
 )
 
+// ChannelAccess wakes the requests being served to a user, or in a
+// workspace, to check their access again; the payload is the user's or the
+// workspace's id.
+const ChannelAccess database.Channel = "lc_access"
+
 type UserID uuid.UUID
 
 func (id UserID) String() string { return uuid.UUID(id).String() }
@@ -73,9 +78,9 @@ type Principal struct {
 
 // RequireAccount refuses a token restricted to one workspace: it carries
 // no authority over the account, so it cannot act for it.
-func (p Principal) RequireAccount(action string) error {
+func (p Principal) RequireAccount() error {
 	if p.TokenWorkspace != nil {
-		return &apitypes.Error{Code: apitypes.Forbidden, Message: "a token restricted to one workspace cannot " + action}
+		return &apitypes.Error{Code: apitypes.Forbidden, Message: "a token restricted to one workspace cannot act for the account"}
 	}
 	return nil
 }
@@ -130,6 +135,16 @@ type Workspace struct {
 	Role      Role
 	CreatedAt time.Time
 	Apps      AppScope
+	// Deletion is set on the workspaces identity returns to show.
+	Deletion Deletion
+}
+
+// Deletion is whether a caller may delete a workspace or resume its
+// deletion. The zero value refuses.
+type Deletion struct {
+	Allowed bool
+	// Refusal is why not, for people.
+	Refusal string
 }
 
 // AppScope is the apps a caller reaches in a workspace: every app, or for a
@@ -272,6 +287,22 @@ func (i *Identity) AuthorizeWorkspaceRole(ctx context.Context, p Principal, name
 	if err != nil {
 		return Workspace{}, err
 	}
+	return acting(p, ws, required)
+}
+
+// ReauthorizeWorkspace is AuthorizeWorkspaceRole for a workspace p was
+// already authorized in, found by its id: the name it had then may since
+// have become another workspace's.
+func (i *Identity) ReauthorizeWorkspace(ctx context.Context, p Principal, id WorkspaceID, required Role) (Workspace, error) {
+	row, err := i.queries.WorkspaceAccess(ctx, WorkspaceAccessParams{UserID: uuid.UUID(p.User), ID: new(uuid.UUID(id))})
+	ws, err := reached(p, row, err)
+	if err != nil {
+		return Workspace{}, err
+	}
+	return acting(p, ws, required)
+}
+
+func acting(p Principal, ws Workspace, required Role) (Workspace, error) {
 	if ws.State == WorkspaceDeleting {
 		return Workspace{}, errWorkspaceDeleting(ws.Name)
 	}
@@ -282,7 +313,11 @@ func (i *Identity) AuthorizeWorkspaceRole(ctx context.Context, p Principal, name
 }
 
 func (i *Identity) reachWorkspace(ctx context.Context, p Principal, name string) (Workspace, error) {
-	row, err := i.queries.WorkspaceAccess(ctx, WorkspaceAccessParams{UserID: uuid.UUID(p.User), Name: name})
+	row, err := i.queries.WorkspaceAccess(ctx, WorkspaceAccessParams{UserID: uuid.UUID(p.User), Name: &name})
+	return reached(p, row, err)
+}
+
+func reached(p Principal, row WorkspaceAccessRow, err error) (Workspace, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		if p.IsAdmin && p.TokenWorkspace == nil {
 			return Workspace{}, ErrNotFound
@@ -317,8 +352,13 @@ func (i *Identity) Workspaces(ctx context.Context, p Principal) ([]Workspace, er
 		return nil, fmt.Errorf("list workspaces: %w", err)
 	}
 	out := make([]Workspace, len(rows))
+	shown := make([]*Workspace, len(rows))
 	for n, row := range rows {
 		out[n] = Workspace{ID: WorkspaceID(row.ID), Name: row.Name, State: WorkspaceState(row.State), Role: Role(row.Role), CreatedAt: row.CreatedAt}
+		shown[n] = &out[n]
+	}
+	if err := decideDeletion(ctx, i.queries, p, shown...); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

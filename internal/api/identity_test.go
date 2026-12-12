@@ -20,7 +20,12 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
+	"github.com/AmbientWare/lazycloud/internal/notifications"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // net/http's cookie jar withholds Secure cookies over plain HTTP, so browser
@@ -233,10 +238,24 @@ func TestResendWebhook(t *testing.T) {
 	if status := send(body, false); status != 400 {
 		t.Fatalf("forged: %d", status)
 	}
+	refusal := e.warnings.String()
+	if !strings.Contains(refusal, "level=WARN") || !strings.Contains(refusal, "delivery_id=msg_1") ||
+		!strings.Contains(refusal, notifications.ErrBadSignature.Error()) {
+		t.Fatalf("a refused delivery logged %q; want a warning naming the delivery and why it was refused", refusal)
+	}
+	var state, detail string
+	var eventAt time.Time
+	delayed := []byte(`{"type":"email.delivery_delayed","created_at":"2026-09-30T10:00:00Z","data":{"email_id":"re_1"}}`)
+	if status := send(delayed, true); status != 204 {
+		t.Fatalf("delayed: %d", status)
+	}
+	err := e.pool.QueryRow(t.Context(), "select state, last_error, delivery_event_at from email_outbox").Scan(&state, &detail, &eventAt)
+	if err != nil || state != "sent" || detail != notifications.DetailDelayed || !eventAt.Equal(time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("after a delay event the message is %s %q at %s, %v; want it sent with the delay and its time recorded", state, detail, eventAt, err)
+	}
 	if status := send(body, true); status != 204 {
 		t.Fatalf("signed: %d", status)
 	}
-	var state, detail string
 	if err := e.pool.QueryRow(t.Context(), "select state, last_error from email_outbox").Scan(&state, &detail); err != nil || state != "bounced" || !strings.Contains(detail, "on the suppression list") {
 		t.Fatalf("recorded %s %q %v", state, detail, err)
 	}
@@ -279,7 +298,7 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 	raw := json.RawMessage(`{"args": [], "kwargs": {}}`)
 	submit := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}}}
 	var hidden apitypes.SubmitTasksResponse
-	if status := e.do("POST", "/v1/workspaces/acme/apps/ledger"+function+"/tasks", e.owner, submit, &hidden); status != 201 {
+	if status := e.do("POST", "/v1/workspaces/acme/apps/reports"+function+"/tasks", e.owner, submit, &hidden); status != 201 {
 		t.Fatalf("owner submit: %d", status)
 	}
 	var mine apitypes.SubmitTasksResponse
@@ -289,6 +308,23 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 	dependent := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{
 		Encoding: apitypes.TaskInputEncodingJson, Value: &raw, DependsOn: &[]uuid.UUID{hidden.Tasks[0].Id},
 	}}}
+	spawned := apitypes.SubmitTasksRequest{Inputs: submit.Inputs, ParentTaskId: &hidden.Tasks[0].Id}
+	var invoked apitypes.Invocation
+	if status := e.do("POST", "/v1/workspaces/acme/apps/reports"+function+"/invoke?wait_seconds=0", viewer, raw, &invoked); status != 200 {
+		t.Fatalf("viewer invoke: %d", status)
+	}
+	acme := identity.WorkspaceID(dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'"))
+	spawnedBy := func(parent uuid.UUID) string {
+		t.Helper()
+		tasks, err := e.execution.Submit(t.Context(), execution.SubmitRequest{
+			Workspace: acme, App: "reports", Function: "summarize_sales", Parent: new(execution.TaskID(parent)),
+			Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: raw}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "/tasks/" + tasks[0].ID.String()
+	}
 
 	var apps apitypes.AppPage
 	if status := e.do("GET", "/v1/workspaces/acme/apps", viewer, nil, &apps); status != 200 || len(apps.Apps) != 1 || apps.Apps[0].Name != "reports" {
@@ -308,6 +344,10 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		{"GET", "/apps/reports", nil, 200},
 		{"GET", "/apps/reports" + function, nil, 200},
 		{"GET", "/tasks/" + mine.Tasks[0].Id.String(), nil, 200},
+		{"GET", "/tasks/" + invoked.Task.Id.String(), nil, 200},
+		{"GET", spawnedBy(mine.Tasks[0].Id), nil, 200},
+		{"GET", spawnedBy(hidden.Tasks[0].Id), nil, 404},
+		{"POST", "/tasks/wait", apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{mine.Tasks[0].Id}}, 200},
 		{"POST", "/tasks/" + mine.Tasks[0].Id.String() + "/cancel", nil, 200},
 
 		{"GET", "/apps/ledger", nil, 404},
@@ -315,6 +355,7 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		{"POST", "/apps/ledger" + function + "/tasks", submit, 404},
 		{"POST", "/apps/ledger" + function + "/invoke", raw, 404},
 		{"POST", "/apps/reports" + function + "/tasks", dependent, 404},
+		{"POST", "/apps/reports" + function + "/tasks", spawned, 404},
 		{"GET", "/tasks/" + hidden.Tasks[0].Id.String(), nil, 404},
 		{"GET", "/tasks/" + hidden.Tasks[0].Id.String() + "/result", nil, 404},
 		{"POST", "/tasks/" + hidden.Tasks[0].Id.String() + "/cancel", nil, 404},
@@ -357,7 +398,151 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		t.Fatalf("take apps: %d", status)
 	}
 	var apiErr apitypes.Error
-	if status := e.do("GET", "/v1/workspaces/acme/apps/reports", viewer, nil, &apiErr); status != 404 {
-		t.Fatalf("after losing the app: %d %+v", status, apiErr)
+	for _, path := range []string{"/apps/reports", "/tasks/" + mine.Tasks[0].Id.String()} {
+		if status := e.do("GET", "/v1/workspaces/acme"+path, viewer, nil, &apiErr); status != 404 {
+			t.Fatalf("%s after losing the app: %d %+v", path, status, apiErr)
+		}
 	}
+}
+
+func TestAStreamEndsWhenTheAccessThatOpenedItDoes(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.deploy()
+	admin := e.token("admin@example.com", true)
+	streams := map[string]string{
+		"changes": "/changes/stream",
+		"logs":    "/apps/reports/workloads/function/summarize_sales/logs?follow=true",
+	}
+	ends := map[string]func(t *testing.T, email string, user uuid.UUID) (method, path, token string, body any){
+		"the member is removed": func(_ *testing.T, _ string, user uuid.UUID) (string, string, string, any) {
+			return "DELETE", "/v1/workspaces/acme/members/" + user.String(), e.owner, nil
+		},
+		"the member becomes a viewer": func(_ *testing.T, _ string, user uuid.UUID) (string, string, string, any) {
+			return "PATCH", "/v1/workspaces/acme/members/" + user.String(), e.owner, apitypes.MemberRoleRequest{Role: apitypes.InvitationRoleViewer}
+		},
+		"the account is disabled": func(_ *testing.T, _ string, user uuid.UUID) (string, string, string, any) {
+			return "PATCH", "/v1/users/" + user.String(), admin, map[string]string{"status": "disabled"}
+		},
+		"the token is revoked": func(t *testing.T, email string, _ uuid.UUID) (string, string, string, any) {
+			other, err := e.identity.CreateToken(t.Context(), email, "", "other")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tokens apitypes.TokenList
+			if status := e.do("GET", "/v1/tokens", other, nil, &tokens); status != 200 {
+				t.Fatalf("tokens: %d", status)
+			}
+			opened := slices.IndexFunc(tokens.Tokens, func(token apitypes.Token) bool { return token.Name == "test" })
+			return "DELETE", "/v1/tokens/" + tokens.Tokens[opened].Id.String(), other, nil
+		},
+	}
+	n := 0
+	for ending, end := range ends {
+		for stream, path := range streams {
+			n++
+			email := fmt.Sprintf("member-%d@example.com", n)
+			t.Run(stream+" when "+ending, func(t *testing.T) {
+				token, user := e.member(email)
+				ended := e.follow("/v1/workspaces/acme"+path, token)
+				method, target, by, body := end(t, email, user)
+				if status := e.do(method, target, by, body, nil); status >= 300 {
+					t.Fatalf("%s %s: %d", method, target, status)
+				}
+				streamEnds(t, ended)
+			})
+		}
+	}
+}
+
+func (e *env) member(email string) (token string, user uuid.UUID) {
+	e.t.Helper()
+	token = e.token(email, false)
+	var me apitypes.Me
+	if status := e.do("GET", "/v1/me", token, nil, &me); status != 200 {
+		e.t.Fatalf("me: %d", status)
+	}
+	dbtest.Exec(e.t, e.pool, `insert into workspace_members (workspace_id, user_id, role)
+		select id, $1, 'member' from workspaces where name = 'acme'`, me.User.Id)
+	return token, me.User.Id
+}
+
+func (e *env) follow(path, token string) <-chan struct{} {
+	e.t.Helper()
+	resp, err := e.send("GET", path, token, nil, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { _ = resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		e.t.Fatalf("open %s: %d", path, resp.StatusCode)
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = io.Copy(io.Discard, resp.Body)
+	}()
+	return ended
+}
+
+func streamEnds(t *testing.T, ended <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ended:
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the stream outlived the access")
+	}
+}
+
+func TestARemovedMemberKeepsNoStreamByTakingTheWorkspacesOldName(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	token, user := e.member("member@example.com")
+	ended := e.follow("/v1/workspaces/acme/changes/stream", token)
+	if status := e.do("PATCH", "/v1/workspaces/acme", token, apitypes.WorkspaceRequest{Name: "acme-moved"}, nil); status != 200 {
+		t.Fatalf("rename: %d", status)
+	}
+	if status := e.do("POST", "/v1/workspaces", token, apitypes.WorkspaceRequest{Name: "acme"}, nil); status != 201 {
+		t.Fatalf("take the old name: %d", status)
+	}
+	if status := e.do("DELETE", "/v1/workspaces/acme-moved/members/"+user.String(), e.owner, nil, nil); status != 204 {
+		t.Fatalf("remove: %d", status)
+	}
+	streamEnds(t, ended)
+}
+
+func TestRenamingAWorkspaceLeavesItsOpenStreamsOpen(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, events := e.openStream(e.owner, "")
+	var renamed apitypes.Workspace
+	if status := e.do("PATCH", "/v1/workspaces/acme", e.owner, apitypes.WorkspaceRequest{Name: "acme-moved"}, &renamed); status != 200 {
+		t.Fatalf("rename: %d", status)
+	}
+	dbtest.Exec(t, e.pool, "select pg_notify('lc_access', $1)", renamed.Id.String())
+	if status := e.do("POST", "/v1/workspaces/acme-moved/volumes", e.owner, apitypes.CreateVolumeRequest{Name: "data"}, nil); status != 200 {
+		t.Fatalf("create volume after rename: %d", status)
+	}
+	e.nextChange(events, apitypes.ChangeTopicStorageVolumes)
+}
+
+func TestAnOpenStreamOutlivesAnAccessCheckThatCouldNotBeMade(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	token, user := e.member("member@example.com")
+	ended := e.follow("/v1/workspaces/acme/changes/stream", token)
+	dbtest.Exec(t, e.pool, "alter table api_tokens rename to api_tokens_away")
+	dbtest.Exec(t, e.pool, "delete from workspace_members where user_id = $1", user)
+	dbtest.Exec(t, e.pool, "select pg_notify('lc_access', $1)", user.String())
+	testkit.Await(t, "the check that could not be made", func() (string, bool) {
+		logged := e.warnings.String()
+		return logged, strings.Contains(logged, "access could not be checked")
+	})
+	select {
+	case <-ended:
+		t.Fatal("the stream ended on a check that could not be made")
+	default:
+	}
+	dbtest.Exec(t, e.pool, "alter table api_tokens_away rename to api_tokens")
+	streamEnds(t, ended)
 }

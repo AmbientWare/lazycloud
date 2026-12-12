@@ -19,6 +19,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -27,14 +28,36 @@ var (
 	// workspace.
 	ErrNotFound        error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
 	ErrSystemContainer error = &apitypes.Error{Code: apitypes.Conflict, Message: "the container runs a database; manage it as a database"}
-	// ErrNotAccepting means the function is stopped or its app paused, so
-	// it admits no tasks.
-	ErrNotAccepting error = &apitypes.Error{Code: apitypes.Conflict, Message: "the function is stopped or its app is paused"}
+	// ErrNotAccepting means the function is stopped, so it admits no tasks.
+	ErrNotAccepting error = &apitypes.Error{Code: apitypes.Conflict, Message: "the function is stopped"}
 	// ErrPayloadTooLarge means an input or result exceeds MaxPayloadBytes.
 	ErrPayloadTooLarge = errors.New("payload exceeds 16 MiB")
 	// ErrInvalidSubmit marks a submit the schema cannot reject.
 	ErrInvalidSubmit = errors.New("invalid submit")
 )
+
+// HoldWorkspaceImages keeps the images of newly admitted work until the
+// transaction makes that work visible to image deletion.
+func HoldWorkspaceImages(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, specs ...apitypes.WorkloadSpec) error {
+	p := MissingWorkspaceImageParams{WorkspaceID: uuid.UUID(workspace)}
+	for _, spec := range specs {
+		if id := spec.Image.ImageId; id != nil {
+			p.ImageIds = append(p.ImageIds, *id)
+			p.Refs = append(p.Refs, pick.Value(spec.Image.Reference))
+		}
+	}
+	if len(p.ImageIds) == 0 {
+		return nil
+	}
+	id, err := New(tx).MissingWorkspaceImage(ctx, p)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("hold workspace images: %w", err)
+	}
+	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("image %s is no longer available in this workspace. Resolve the image and deploy again", id)}
+}
 
 // TaskInput is one task's arguments and the upstream tasks whose results
 // the arguments refer to.
@@ -56,7 +79,10 @@ type SubmitRequest struct {
 	// ScheduledFor is the cron occurrence admitting the task. One task
 	// exists per occurrence.
 	ScheduledFor *time.Time
-	Inputs       []TaskInput
+	// SubmittedBy is the user whose request admits the tasks. Tasks a task
+	// spawns, admitted by no user's request, carry their root's.
+	SubmittedBy *identity.UserID
+	Inputs      []TaskInput
 }
 
 // Submit admits every input or none. A task whose
@@ -112,12 +138,17 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		if err != nil {
 			return fmt.Errorf("lock function: %w", err)
 		}
-		if !accepting(fn, req.run()) {
-			return ErrNotAccepting
+		if err := submitRefusal(fn, req.Release != nil); err != nil {
+			return err
 		}
 		spec := fn.Spec
-		if machine := compute.PinnedMachine(spec); machine != "" && req.run() {
-			if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(req.Workspace), machine); err != nil {
+		if req.Release != nil {
+			if err := HoldWorkspaceImages(ctx, tx, req.Workspace, spec); err != nil {
+				return err
+			}
+		}
+		if ReleaseKindOf(fn.Version) != ReleaseDeployed {
+			if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(req.Workspace), spec); err != nil {
 				return err
 			}
 		}
@@ -148,6 +179,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		held := retries[fn.ReleaseID]
 
 		var parent, root *uuid.UUID
+		submitter := (*uuid.UUID)(req.SubmittedBy)
 		if req.Parent != nil {
 			row, err := q.ParentTask(ctx, ParentTaskParams{ID: uuid.UUID(*req.Parent), WorkspaceID: uuid.UUID(req.Workspace)})
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -159,6 +191,9 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			parent, root = &row.ID, row.RootTaskID
 			if root == nil {
 				root = &row.ID
+			}
+			if submitter == nil {
+				submitter = row.SubmittedBy
 			}
 		}
 
@@ -202,6 +237,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			RootTaskID:   root,
 			ScheduledFor: req.ScheduledFor,
 			Traceparent:  telemetry.StoredTraceParent(ctx),
+			SubmittedBy:  submitter,
 		})
 		if err != nil {
 			return fmt.Errorf("insert tasks: %w", err)
@@ -214,7 +250,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			tasks[n] = Task{
 				ID: TaskID(row.ID), App: fn.AppName, Function: fn.Name, Release: fn.ReleaseID, Version: fn.Version,
 				Status: TaskQueued, MaxAttempts: RetryPolicyOf(spec).MaxAttempts, Parent: (*TaskID)(parent), Root: TaskID(row.ID),
-				ScheduledFor: req.ScheduledFor, CreatedAt: row.CreatedAt,
+				ScheduledFor: req.ScheduledFor, SubmittedBy: (*identity.UserID)(submitter), CreatedAt: row.CreatedAt,
 			}
 			if root != nil {
 				tasks[n].Root = TaskID(*root)
@@ -263,18 +299,71 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 	return tasks, nil
 }
 
-func (r SubmitRequest) run() bool { return r.Release != nil }
-
-func accepting(fn LockFunctionForSubmitRow, run bool) bool {
-	workingTree := fn.Version == nil
-	preview := !workingTree && *fn.Version < 0
-	switch {
-	case run && workingTree:
-		return true
-	case run && preview:
-		return fn.PreviewLive
+func submitRefusal(fn LockFunctionForSubmitRow, named bool) error {
+	if named {
+		return NamedReleaseRefusal(ReleaseKindOf(fn.Version), fn.PreviewLive, fn.AppName, fn.AppState, fn.DesiredState, ErrNotAccepting)
 	}
-	return apitypes.AppState(fn.AppState) == apitypes.AppStateActive && fn.DesiredState == "active"
+	return Refusal(fn.AppName, fn.AppState, fn.DesiredState, ErrNotAccepting)
+}
+
+// ReleaseKind is what a release's version makes it.
+type ReleaseKind int
+
+const (
+	ReleaseDeployed ReleaseKind = iota
+	ReleasePreview
+	ReleaseWorkingTree
+)
+
+// ReleaseKindOf reads a release's kind from its version: a working tree has
+// none and a preview's is negative.
+func ReleaseKindOf(version *int) ReleaseKind {
+	switch {
+	case version == nil:
+		return ReleaseWorkingTree
+	case *version < 0:
+		return ReleasePreview
+	}
+	return ReleaseDeployed
+}
+
+// NamedReleaseRefusal is why a release a caller names by id takes no new
+// work, or nil: a preview takes it while its lease lives, a working tree
+// until its app or workload is deleted, and a deployed version as Refusal
+// decides.
+func NamedReleaseRefusal(kind ReleaseKind, previewLive bool, app, appState, desiredState string, stopped error) error {
+	switch kind {
+	case ReleasePreview:
+		if previewLive {
+			return nil
+		}
+		return stopped
+	case ReleaseWorkingTree:
+		if appState != "deleted" && desiredState != "deleted" {
+			return nil
+		}
+		return stopped
+	case ReleaseDeployed:
+	}
+	return Refusal(app, appState, desiredState, stopped)
+}
+
+// Refusal is why a workload of app takes no new work, or nil while it and
+// its app are active. An active workload of a paused app is refused for the
+// pause, naming the command that resumes the app; any other is refused as
+// stopped, which the caller words.
+func Refusal(app, appState, desiredState string, stopped error) error {
+	switch {
+	case appState == "active" && desiredState == "active":
+		return nil
+	case appState == "paused" && desiredState == "active":
+		return appPaused(app)
+	}
+	return stopped
+}
+
+func appPaused(app string) error {
+	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("the app is paused; resume it with `lazycloud app resume %s`", app)}
 }
 
 func (e *Execution) lockUpstreamInIDOrder(ctx context.Context, q *Queries, workspace identity.WorkspaceID, upstream []uuid.UUID) (map[uuid.UUID]upstreamState, error) {

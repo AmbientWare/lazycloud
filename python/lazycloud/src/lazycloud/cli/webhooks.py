@@ -8,6 +8,7 @@ import typer
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud._terminal.streams import console
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import (
     emit,
     json_output_enabled,
@@ -26,7 +27,7 @@ ALL_APPS = "all apps"
 @webhook_app.command("list", help="List webhooks and the events they receive.")
 def webhook_list(
     ctx: typer.Context,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     webhooks = [
@@ -67,7 +68,7 @@ def webhook_add(
     disabled: Annotated[
         bool, typer.Option("--disabled", help="Create it without sending events.")
     ] = False,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     webhook = client.create_webhook(
@@ -103,7 +104,7 @@ def webhook_update(
     ] = False,
     description: Annotated[str | None, typer.Option("--description")] = None,
     enabled: Annotated[bool | None, typer.Option("--enable/--disable")] = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     if apps and all_apps:
         raise typer.BadParameter("choose only one of --app or --all-apps")
@@ -128,7 +129,7 @@ def webhook_update(
 def webhook_remove(
     ctx: typer.Context,
     webhook: UUID,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     client.delete_webhook(selected, webhook)
@@ -143,7 +144,7 @@ def webhook_remove(
 def webhook_test(
     ctx: typer.Context,
     webhook: UUID,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     delivery = client.test_webhook(selected, webhook)
@@ -162,7 +163,7 @@ def webhook_deliveries(
     ctx: typer.Context,
     webhook: UUID,
     limit: Annotated[int, typer.Option("--limit", min=1, max=100)] = 50,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     deliveries = client.list_webhook_deliveries(selected, webhook, limit=limit).deliveries

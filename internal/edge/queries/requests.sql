@@ -49,10 +49,12 @@ select count(*) filter (where state = 'pending')::int as queued,
 from inserted;
 
 -- name: PruneRequests :execrows
--- The oldest requests past the retention, a bounded batch at a time.
 delete from http_requests where id in (
-    select old.id from http_requests old where old.started_at < @before
-    order by old.started_at
+    select old.id from http_requests old
+    where old.workspace_id = any(@workspace_ids::uuid[])
+      and old.started_at < now() - make_interval(secs => @retention_seconds::float8)
+      and old.started_at + make_interval(secs => old.duration_ms / 1000.0)
+          < now() - make_interval(secs => @retention_seconds::float8)
     limit @max_rows
     for update skip locked
 );

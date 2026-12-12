@@ -92,20 +92,20 @@ type lot struct {
 	spent     int64
 }
 
-// usable reports whether the lot may cover usage at hour, given it is
-// spent at now: it exists by now and had not expired when the usage
-// happened. Credit granted after an hour still pays it, which is how new
-// credit covers a negative balance first.
-func (l *lot) usable(hour, now time.Time) bool {
-	return l.remaining > 0 && !l.effective.After(now) && (l.expires == nil || l.expires.After(hour))
+func (l *lot) paysFor(usageStart, now time.Time) bool {
+	return l.remaining > 0 && l.grantedBy(now) && l.unexpiredAt(usageStart)
 }
 
 func (l *lot) live(now time.Time) bool {
-	return !l.effective.After(now) && (l.expires == nil || l.expires.After(now))
+	return l.grantedBy(now) && l.unexpiredAt(now)
 }
 
-type hour struct {
-	at        time.Time
+func (l *lot) grantedBy(now time.Time) bool { return !l.effective.After(now) }
+
+func (l *lot) unexpiredAt(t time.Time) bool { return l.expires == nil || l.expires.After(t) }
+
+type costSpan struct {
+	start     time.Time
 	uncovered int64
 	// unpaidSeats is the seat cost within uncovered.
 	unpaidSeats                                           int64
@@ -114,13 +114,13 @@ type hour struct {
 
 // spend covers up to nanos of the hour from the lots pays admits, in the
 // order they are spent, and returns what it covered.
-func (h *hour) spend(lots []*lot, nanos int64, now time.Time, pays func(*lot) bool) int64 {
+func (h *costSpan) spend(lots []*lot, nanos int64, now time.Time, pays func(*lot) bool) int64 {
 	var covered int64
 	for _, l := range lots {
 		if covered == nanos {
 			break
 		}
-		if !l.usable(h.at, now) || !pays(l) {
+		if !l.paysFor(h.start, now) || !pays(l) {
 			continue
 		}
 		take := min(nanos-covered, l.remaining)
@@ -156,10 +156,10 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 	for n, r := range lotRows {
 		lots[n] = &lot{id: r.ID, kind: r.Kind, remaining: r.RemainingNanos, effective: r.EffectiveAt, expires: r.ExpiresAt}
 	}
-	hours := make([]*hour, len(hourRows))
+	spans := make([]*costSpan, len(hourRows))
 	for n, r := range hourRows {
 		uncovered := r.CostNanos - r.CreditedNanos - r.WaivedNanos
-		hours[n] = &hour{at: r.Hour, uncovered: uncovered, unpaidSeats: min(uncovered, r.SeatNanos-r.SeatPaidNanos)}
+		spans[n] = &costSpan{start: r.Hour, uncovered: uncovered, unpaidSeats: min(uncovered, r.SeatNanos-r.SeatPaidNanos)}
 	}
 
 	for _, debtor := range lots {
@@ -175,8 +175,8 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 			debtor.remaining, debtor.spent = debtor.remaining+take, debtor.spent-take
 		}
 	}
-	for _, h := range hours {
-		if complimentarySince != nil && !h.at.Add(time.Hour).Before(*complimentarySince) {
+	for _, h := range spans {
+		if complimentarySince != nil && !h.start.Truncate(time.Hour).Add(time.Hour).Before(*complimentarySince) {
 			h.coveredWaived, h.coveredSeat, h.uncovered = h.uncovered, h.unpaidSeats, 0
 			continue
 		}
@@ -197,12 +197,12 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 	}
 	cover := CoverHoursParams{UserID: user}
 	var debt int64
-	for _, h := range hours {
+	for _, h := range spans {
 		debt += h.uncovered
 		if h.coveredCredit == 0 && h.coveredWaived == 0 {
 			continue
 		}
-		cover.Hours = append(cover.Hours, h.at)
+		cover.Hours = append(cover.Hours, h.start)
 		cover.Credited = append(cover.Credited, h.coveredCredit)
 		cover.Subscription = append(cover.Subscription, h.coveredSub)
 		cover.Waived = append(cover.Waived, h.coveredWaived)

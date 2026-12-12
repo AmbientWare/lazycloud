@@ -310,7 +310,7 @@ func (s *Supervisor) podReady() {
 	}
 	s.ready = true
 	s.log.Info("pod ready")
-	s.out.push(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{}}})
+	s.out.push(slotsReady(nil))
 }
 
 func (s *Supervisor) watchPod(ctx context.Context, pod *hostproto.PodProcess) {

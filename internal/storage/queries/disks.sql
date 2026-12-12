@@ -64,7 +64,8 @@ where d.id = @id and d.state = 'active' and c.id = @container_id and c.host_id =
 
 -- name: ReleaseDisk :execrows
 update disks
-set released_at = now(), failed_operation = null, failure_message = null, failed_at = null, updated_at = now()
+set released_at = now(), failed_operation = sqlc.narg(operation)::text, failure_message = sqlc.narg(message)::text,
+    failed_at = case when sqlc.narg(operation)::text is null then null else now() end, updated_at = now()
 where id = @id and holder_container_id = @container_id and lease_token = @lease_token;
 
 -- name: SetDiskFailure :execrows

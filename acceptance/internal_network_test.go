@@ -50,4 +50,18 @@ func TestAContainerReachesAPodOfItsWorkspaceByName(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(body, "resolved 198.18.0.1") || !strings.Contains(body, "200 OK") || !strings.Contains(body, "web.tools.internal") {
 		t.Fatalf("the endpoint read %d %s; want the pod's address and the pod's copy of app.py", status, body)
 	}
+
+	var pod apitypes.WorkloadDetail
+	if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/apps/tools/workloads/pod/web", nil, &pod); status != http.StatusOK || pod.Workload.Url == nil {
+		t.Fatalf("describe the pod: %d %+v", status, pod.Workload)
+	}
+	port := *pod.Workload.Url
+	for _, expect := range []string{"", "Expect: 100-continue\r\n"} {
+		if status := answeredEarly(t, p, port+"/app.py", expect); status != http.StatusNotImplemented {
+			t.Fatalf("the pod's port answered a POST whose body stalls, sent with %q, %d; want its server's 501", expect, status)
+		}
+		if status, _, body := p.call(http.MethodGet, port+"/app.py", ""); status != http.StatusOK || !strings.Contains(body, "web.tools.internal") {
+			t.Fatalf("the pod's port answered %d %s; want its copy of app.py", status, body)
+		}
+	}
 }

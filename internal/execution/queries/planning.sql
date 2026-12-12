@@ -99,6 +99,7 @@ select @workspace_id, r.id, r.workload_id, 'pending', @slots, @cpu_millis, @memo
        (@replaces::uuid[])[n]
 from releases r, generate_series(1, @count::int) n
 where r.id = @release_id
+  and hold_workspace_image(@workspace_id, r.spec -> 'image' ->> 'image_id', r.spec -> 'image' ->> 'reference')
 returning id;
 
 -- name: LeavingContainers :many
@@ -118,7 +119,7 @@ order by c.created_at, c.id;
 -- name: DrainLeavingContainers :many
 -- SKIP LOCKED passes over one a claim holds; the next pass drains it.
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'its host stopped serving'
 where id in (
     select d.id from containers d
     where d.id = any(@ids::uuid[]) and d.state in ('starting', 'ready')
@@ -170,7 +171,7 @@ for update of c skip locked;
 -- Runs as its own statement after LockIdleContainers so its snapshot includes
 -- every claim that committed before the locks were taken.
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'demand ended'
 where c.id = any(@ids::uuid[])
   and c.state = 'ready'
   and not exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running')
@@ -180,15 +181,22 @@ returning c.id, c.host_id;
 
 -- name: StopAllPendingContainers :many
 update containers
-set state = 'stopped', stop_reason = 'stopped', exit_message = 'workload stopped', stopped_at = now()
+set state = 'stopped', stop_reason = 'stopped', exit_message = @exit_message, stopped_at = now()
 where release_id = @release_id::uuid and state = 'pending'
 returning id;
 
 -- name: DrainAllContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = @exit_message
 where release_id = @release_id::uuid and state in ('starting', 'ready')
 returning id, host_id;
+
+-- name: ResumeDrainedContainers :many
+update containers c
+set state = 'ready', drain_started_at = null, exit_message = null
+where c.release_id = @release_id::uuid and c.state = 'draining' and c.exit_message = @exit_message
+  and exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running')
+returning c.id;
 
 -- name: CancelQueuedTasks :many
 update tasks

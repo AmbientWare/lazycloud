@@ -12,13 +12,43 @@ def record_id(index: int) -> str:
     return f"0192f0a0-0000-7000-8000-{index:012d}"
 
 
-def image_record(*, ready: bool, python_version: str = "3.12") -> dict[str, object]:
+def image_record(
+    *, ready: bool, python_version: str = "3.12", image_id: str = IMAGE_ID, kind: str = "built"
+) -> dict[str, object]:
     return {
-        "id": IMAGE_ID,
+        "id": image_id,
+        "kind": kind,
         "python_version": python_version,
         "architecture": "amd64",
         "ready": ready,
         "created_at": NOW,
+    }
+
+
+def machine_record(machine_id: str, name: str, **extra: object) -> dict[str, object]:
+    return {
+        "id": machine_id,
+        "name": name,
+        "workspaces": ["dev", "team"],
+        "placement": f"machine:{machine_id}",
+        "provider": "agent",
+        "lifecycle": "ready",
+        "lifecycle_message": "",
+        "lifecycle_at": NOW,
+        "cpu": 8000,
+        "memory": 32768,
+        "gpu": "",
+        "gpu_count": 0,
+        "connected": True,
+        "schedulable": True,
+        "capacity_state": "available",
+        "capacity_reason": "",
+        "preflight_checks": [],
+        "remediation": [],
+        "agent_version": "1.0.0",
+        "created_at": NOW,
+        "updated_at": NOW,
+        **extra,
     }
 
 

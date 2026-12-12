@@ -60,10 +60,11 @@ func (s *server) ListComputeWorkloads(ctx context.Context, req ListComputeWorklo
 }
 
 func machineOut(m compute.Machine) apitypes.Machine {
+	lifecycle, message := m.Lifecycle()
 	out := apitypes.Machine{
 		Id: uuid.UUID(m.ID), Name: m.Name, Workspaces: m.Workspaces, Placement: "machine:" + m.ID.String(),
-		Provider: apitypes.MachineAgent, Lifecycle: apitypes.MachineLifecycle(m.Phase),
-		LifecycleMessage: m.PhaseMessage, LifecycleAt: m.PhaseAt, Cpu: int64(m.CPUMillis), Memory: m.MemoryBytes >> 20,
+		Provider: apitypes.MachineAgent, Lifecycle: apitypes.MachineLifecycle(lifecycle),
+		LifecycleMessage: message, LifecycleAt: m.PhaseAt, Cpu: int64(m.CPUMillis), Memory: m.MemoryBytes >> 20,
 		Gpu: m.GPUType, GpuCount: m.GPUCount, Connected: m.Connected, Schedulable: m.Schedulable(),
 		CapacityState: apitypes.CapacityState(m.CapacityState), CapacityReason: m.CapacityReason,
 		PreflightChecks: []apitypes.PreflightCheck{}, Remediation: m.Remediation(), AgentVersion: m.AgentVersion,
@@ -75,6 +76,9 @@ func machineOut(m compute.Machine) apitypes.Machine {
 	if m.Failure != nil {
 		f := apitypes.MachineFailure(*m.Failure)
 		out.LifecycleFailure = &f
+	}
+	if m.Architecture != "" {
+		out.Architecture = new(apitypes.ImageArchitecture(m.Architecture))
 	}
 	for _, c := range m.Preflight {
 		out.PreflightChecks = append(out.PreflightChecks, apitypes.PreflightCheck{
@@ -108,7 +112,7 @@ func (s *server) ListWorkspaceMachines(ctx context.Context, req ListWorkspaceMac
 }
 
 func (s *server) ListMachines(ctx context.Context, req ListMachinesRequestObject) (ListMachinesResponseObject, error) {
-	p, err := s.account(ctx, "list machines")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +150,7 @@ func (s *server) ownedWorkspaces(ctx context.Context, p identity.Principal, name
 }
 
 func (s *server) CreateMachineJoinCommand(ctx context.Context, req CreateMachineJoinCommandRequestObject) (CreateMachineJoinCommandResponseObject, error) {
-	p, err := s.account(ctx, "join machines")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +173,7 @@ func (s *server) CreateMachineJoinCommand(ctx context.Context, req CreateMachine
 }
 
 func (s *server) UpdateMachine(ctx context.Context, req UpdateMachineRequestObject) (UpdateMachineResponseObject, error) {
-	p, err := s.account(ctx, "update machines")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +189,7 @@ func (s *server) UpdateMachine(ctx context.Context, req UpdateMachineRequestObje
 }
 
 func (s *server) RemoveMachine(ctx context.Context, req RemoveMachineRequestObject) (RemoveMachineResponseObject, error) {
-	p, err := s.account(ctx, "remove machines")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +200,7 @@ func (s *server) RemoveMachine(ctx context.Context, req RemoveMachineRequestObje
 }
 
 func (s *server) ListComputeInstances(ctx context.Context, req ListComputeInstancesRequestObject) (ListComputeInstancesResponseObject, error) {
-	p, err := s.account(ctx, "list compute instances")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -212,10 +216,11 @@ func (s *server) ListComputeInstances(ctx context.Context, req ListComputeInstan
 	out := ListComputeInstances200JSONResponse{Instances: []apitypes.ComputeInstance{}}
 	rows, out.NextCursor = pageOf(rows, limit, func(i compute.Instance) any { return uuid.UUID(i.ID) })
 	for _, i := range rows {
+		lifecycle, message := i.Lifecycle()
 		item := apitypes.ComputeInstance{
 			Id: uuid.UUID(i.ID), Placement: "connection:" + i.Connection.String(), Provider: apitypes.InstanceAws,
 			Region: i.Region, AvailabilityZone: i.Zone, InstanceId: i.InstanceID, InstanceType: i.InstanceType,
-			Lifecycle: apitypes.MachineLifecycle(i.Phase), LifecycleMessage: i.PhaseMessage, LifecycleAt: i.PhaseAt,
+			Lifecycle: apitypes.MachineLifecycle(lifecycle), LifecycleMessage: message, LifecycleAt: i.PhaseAt,
 			Connected: i.Connected, CapacityState: apitypes.CapacityState(i.CapacityState), CapacityReason: i.CapacityReason,
 			GpuCount: i.GPUCount, CpuMillicores: int64(i.CPUMillis), MemoryMb: i.MemoryBytes >> 20, LaunchAttempt: i.LaunchAttempts,
 			BootedTemplateVersion: i.AgentVersion, LaunchedAt: i.LaunchedAt, CreatedAt: i.CreatedAt,
@@ -302,7 +307,7 @@ func (s *server) authorizationResponse(conn compute.Connection) apitypes.AwsConn
 }
 
 func (s *server) GetAwsConnection(ctx context.Context, _ GetAwsConnectionRequestObject) (GetAwsConnectionResponseObject, error) {
-	p, err := s.account(ctx, "read the AWS connection")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +336,7 @@ func (s *server) GetAwsConnection(ctx context.Context, _ GetAwsConnectionRequest
 }
 
 func (s *server) ConnectAws(ctx context.Context, req ConnectAwsRequestObject) (ConnectAwsResponseObject, error) {
-	p, err := s.account(ctx, "connect an AWS account")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +355,7 @@ func (s *server) ConnectAws(ctx context.Context, req ConnectAwsRequestObject) (C
 }
 
 func (s *server) DisconnectAws(ctx context.Context, _ DisconnectAwsRequestObject) (DisconnectAwsResponseObject, error) {
-	p, err := s.account(ctx, "disconnect the AWS account")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +372,7 @@ func (s *server) DisconnectAws(ctx context.Context, _ DisconnectAwsRequestObject
 }
 
 func (s *server) ValidateAwsConnection(ctx context.Context, _ ValidateAwsConnectionRequestObject) (ValidateAwsConnectionResponseObject, error) {
-	p, err := s.account(ctx, "validate the AWS connection")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +384,7 @@ func (s *server) ValidateAwsConnection(ctx context.Context, _ ValidateAwsConnect
 }
 
 func (s *server) ReconnectAws(ctx context.Context, req ReconnectAwsRequestObject) (ReconnectAwsResponseObject, error) {
-	p, err := s.account(ctx, "reconnect the AWS account")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +400,7 @@ func (s *server) ReconnectAws(ctx context.Context, req ReconnectAwsRequestObject
 }
 
 func (s *server) CancelAwsReconnect(ctx context.Context, _ CancelAwsReconnectRequestObject) (CancelAwsReconnectResponseObject, error) {
-	p, err := s.account(ctx, "reconnect the AWS account")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +412,7 @@ func (s *server) CancelAwsReconnect(ctx context.Context, _ CancelAwsReconnectReq
 }
 
 func (s *server) RetryAwsConnection(ctx context.Context, _ RetryAwsConnectionRequestObject) (RetryAwsConnectionResponseObject, error) {
-	p, err := s.account(ctx, "retry the AWS connection")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +424,7 @@ func (s *server) RetryAwsConnection(ctx context.Context, _ RetryAwsConnectionReq
 }
 
 func (s *server) ForgetAwsConnection(ctx context.Context, _ ForgetAwsConnectionRequestObject) (ForgetAwsConnectionResponseObject, error) {
-	p, err := s.account(ctx, "forget the AWS connection")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -2,7 +2,6 @@ package billing
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -339,15 +338,21 @@ func AdmitMember(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, who Candid
 	if int(members+offers) < included {
 		return nil
 	}
-	if s.stricterLimits.ExtraMembers {
-		return s.fundsRefusal()
-	}
 	held := ""
 	if offers > 0 {
 		held = fmt.Sprintf(" and %d open invitations", offers)
 	}
-	return &apitypes.Error{Code: apitypes.LimitReached, Message: fmt.Sprintf(
-		"this account already has %d members%s, which is the most its plan allows (%d)", members, held, included)}
+	if !s.stricterLimits.ExtraMembers {
+		return &apitypes.Error{Code: apitypes.LimitReached, Message: fmt.Sprintf(
+			"this account already has %d members%s, which is the most its plan allows (%d)", members, held, included)}
+	}
+	unpaid := s.fundsRefusal()
+	if unpaid == nil {
+		return nil
+	}
+	return &apitypes.Error{Code: apitypes.PaymentRequired, Message: fmt.Sprintf(
+		"this account already has %d members%s, which is all its plan includes (%d), and each one more is a paid seat: %s",
+		members, held, included, unpaid)}
 }
 
 // AdmitDisk applies the plan's disk allowance inside the transaction that
@@ -473,6 +478,26 @@ func Retention(ctx context.Context, db DBTX, workspace uuid.UUID) (time.Duration
 	return time.Duration(e.RetentionDays) * 24 * time.Hour, nil
 }
 
+// Retentions groups every workspace by how long its logs and request
+// records are kept, each from its owner's plan as Retention reads one, in
+// one statement. A workspace with no owner has no plan and is in no group.
+func Retentions(ctx context.Context, db DBTX) (map[time.Duration][]uuid.UUID, error) {
+	rows, err := New(db).WorkspaceTerms(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("read workspace terms: %w", err)
+	}
+	kept := map[time.Duration][]uuid.UUID{}
+	for _, row := range rows {
+		e, err := termsEntitlements(row)
+		if err != nil {
+			return nil, err
+		}
+		retention := time.Duration(e.RetentionDays) * 24 * time.Hour
+		kept[retention] = append(kept[retention], row.WorkspaceID)
+	}
+	return kept, nil
+}
+
 func DatabaseBackups(ctx context.Context, db DBTX, workspace uuid.UUID) (int, error) {
 	e, err := workspaceEntitlements(ctx, db, workspace)
 	if err != nil {
@@ -482,21 +507,24 @@ func DatabaseBackups(ctx context.Context, db DBTX, workspace uuid.UUID) (int, er
 }
 
 func workspaceEntitlements(ctx context.Context, db DBTX, workspace uuid.UUID) (Entitlements, error) {
-	q := New(db)
-	owner, err := q.WorkspaceOwner(ctx, workspace)
+	rows, err := New(db).WorkspaceTerms(ctx, &workspace)
 	if err != nil {
-		return Entitlements{}, fmt.Errorf("read workspace owner: %w", err)
+		return Entitlements{}, fmt.Errorf("read workspace terms: %w", err)
 	}
-	row, err := q.AccountStanding(ctx, owner)
-	if errors.Is(err, pgx.ErrNoRows) {
-		row, err = AccountStandingRow{TermsVersion: string(TermsFree)}, nil
+	if len(rows) == 0 {
+		return Entitlements{}, fmt.Errorf("workspace %s has no owner", workspace)
 	}
-	if err != nil {
-		return Entitlements{}, fmt.Errorf("read billing account: %w", err)
+	return termsEntitlements(rows[0])
+}
+
+func termsEntitlements(row WorkspaceTermsRow) (Entitlements, error) {
+	terms := TermsFree
+	if row.TermsVersion != nil {
+		terms = TermsVersion(*row.TermsVersion)
 	}
-	plan, err := planOfTerms(TermsVersion(row.TermsVersion))
+	plan, err := planOfTerms(terms)
 	if err != nil {
 		return Entitlements{}, err
 	}
-	return accountEntitlements(plan, row.PaymentMethodAttachedAt != nil, row.ComplimentarySince != nil)
+	return accountEntitlements(plan, row.HasCard, row.Complimentary)
 }

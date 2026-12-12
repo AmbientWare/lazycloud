@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io/fs"
 	"sort"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/migrations"
@@ -20,16 +23,23 @@ const migrationLock = 7_302_114_001
 // digest recorded when it was applied. Deployed revisions are frozen.
 var ErrMigrationChanged = errors.New("applied migration changed")
 
+// Online starts a migration that builds or drops indexes concurrently, so
+// writers are not blocked. It runs outside a transaction, one statement at a
+// time, split where a line ends in a semicolon. A failed apply is not
+// recorded and runs whole again, so each statement must be safe to repeat: a
+// failed build leaves an invalid index that the file drops before it builds.
+const Online = "-- online\n"
+
 // Migrate applies every migration in migrations.Files that has not run yet,
-// each in its own transaction.
+// each in its own transaction unless it is Online.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire migration connection: %w", err)
 	}
-	if _, err := conn.Exec(ctx, "select pg_advisory_lock($1)", migrationLock); err != nil {
+	if err := lockMigrations(ctx, conn); err != nil {
 		conn.Release()
-		return fmt.Errorf("lock migrations: %w", err)
+		return err
 	}
 	defer unlockOrClose(context.WithoutCancel(ctx), conn)
 
@@ -76,20 +86,52 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 			}
 			continue
 		}
-		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, string(body)); err != nil {
-				return fmt.Errorf("apply: %w", err)
+		apply := func(db interface {
+			Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+		}, statements ...string) error {
+			for _, statement := range statements {
+				if _, err := db.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("apply: %w", err)
+				}
 			}
-			if _, err := tx.Exec(ctx, "insert into schema_migrations (name, sha256) values ($1, $2)", name, digest[:]); err != nil {
+			if _, err := db.Exec(ctx, "insert into schema_migrations (name, sha256) values ($1, $2)", name, digest[:]); err != nil {
 				return fmt.Errorf("record: %w", err)
 			}
 			return nil
-		})
+		}
+		if online, ok := strings.CutPrefix(string(body), Online); ok {
+			err = apply(conn, strings.SplitAfter(strings.TrimSpace(online), ";\n")...)
+		} else {
+			err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return apply(tx, string(body)) })
+		}
 		if err != nil {
 			return fmt.Errorf("migration %s: %w", name, err)
 		}
 	}
 	return nil
+}
+
+const migrationLockRetry = 250 * time.Millisecond
+
+// lockMigrations takes the migration lock between short attempts: a session
+// blocked in pg_advisory_lock holds a transaction open, and a concurrent
+// index build waits for every open transaction, so a blocked waiter would
+// deadlock with an online migration that holds the lock.
+func lockMigrations(ctx context.Context, conn *pgxpool.Conn) error {
+	for {
+		var locked bool
+		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", migrationLock).Scan(&locked); err != nil {
+			return fmt.Errorf("lock migrations: %w", err)
+		}
+		if locked {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("lock migrations: %w", ctx.Err())
+		case <-time.After(migrationLockRetry):
+		}
+	}
 }
 
 func unlockOrClose(ctx context.Context, conn *pgxpool.Conn) {

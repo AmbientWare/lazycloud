@@ -1,7 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { activityStart } from "@/lib/activity-window";
-import { ApiError, api, ok, type Schemas } from "@/lib/api/client";
+import { api, notFound, ok, type Schemas } from "@/lib/api/client";
 import type { operations } from "@/lib/api/generated/openapi";
 
 import {
@@ -50,7 +50,7 @@ export function newestFirst(workloads: Schemas["Workload"][]): Schemas["Workload
 }
 
 export function workloadRunning(workload: Schemas["Workload"]): boolean {
-  return workload.state === "active" && workload.app_state !== "paused";
+  return workload.state === "active";
 }
 
 const WORKLOAD_KINDS = {
@@ -63,10 +63,6 @@ const WORKLOAD_KINDS = {
 
 export function isWorkloadKind(kind: string): kind is Schemas["WorkloadKind"] {
   return Object.hasOwn(WORKLOAD_KINDS, kind);
-}
-
-export function workloadNotFound(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404;
 }
 
 const workloadPath = (workspace: string, { app, kind, name }: WorkloadRef) => ({
@@ -86,7 +82,7 @@ export function workloadQueryOptions(workspace: string, workload: WorkloadRef) {
           signal,
         }),
       ),
-    retry: (failures, error) => !workloadNotFound(error) && failures < 2,
+    retry: (failures, error) => !notFound(error) && failures < 2,
     meta: criticalLiveQueryMeta,
   });
 }

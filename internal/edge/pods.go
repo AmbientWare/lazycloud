@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -31,10 +34,11 @@ const (
 
 var (
 	errPortNotExposed = errors.New("the port is not exposed")
-	errPodStopped     = errors.New("the pod is stopped")
 	errPodNotReady    = errors.New("no container of the pod became ready in time")
 	errPodStartFailed = errors.New("the pod failed to start")
 )
+
+func podRefused(err error) bool { return apitypes.CodeOf(err) == apitypes.Conflict }
 
 func portLabel(label string) (uuid.UUID, int, bool) {
 	stem, digits, ok := cutLast(label, "-")
@@ -88,7 +92,7 @@ type podTarget struct {
 	container     *uuid.UUID
 	port          int
 	spec          apitypes.WorkloadSpec
-	accepting     bool
+	refusal       error
 }
 
 func (t podTarget) exposing(ports []int) (podTarget, error) {
@@ -109,7 +113,7 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 		}
 		return podTarget{
 			workspace: route.Workspace, workspaceName: route.WorkspaceName, app: route.App, appID: route.AppID, workload: route.Workload,
-			container: &id, port: port, spec: route.Spec, accepting: true,
+			container: &id, port: port, spec: route.Spec,
 		}.exposing(route.Ports)
 	case !errors.Is(err, execution.ErrNotFound):
 		return podTarget{}, err
@@ -126,7 +130,7 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 	}
 	return podTarget{
 		workspace: release.Workspace, workspaceName: release.WorkspaceName, app: release.App, appID: release.AppID, workload: release.Workload,
-		release: &id, port: port, spec: release.Spec, accepting: release.Accepting,
+		release: &id, port: port, spec: release.Spec, refusal: release.Refusal,
 	}.exposing(execution.PodPorts(release.Spec))
 }
 
@@ -145,18 +149,24 @@ func (e *Edge) podContainer(ctx context.Context, t podTarget, deadline time.Time
 }
 
 func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.Time) (execution.ReadyContainer, bool, error) {
-	if t.container != nil {
+	for t.container != nil {
+		wake := e.podWaits.subscribe(t.workload)
 		route, err := e.execution.Route(ctx, execution.ContainerID(*t.container))
 		if err != nil {
 			return execution.ReadyContainer{}, false, err
 		}
-		if route.State != execution.ContainerReady || route.Host == nil {
-			return execution.ReadyContainer{}, false, errBusy
+		switch {
+		case route.State == execution.ContainerReady && route.Host != nil:
+			return execution.ReadyContainer{Container: route.ID, Host: *route.Host}, false, nil
+		case route.State == execution.ContainerDraining || route.State == execution.ContainerStopped:
+			return execution.ReadyContainer{}, false, execution.ErrPodStopped
 		}
-		return execution.ReadyContainer{Container: route.ID, Host: *route.Host}, false, nil
+		if err := awaitPod(ctx, wake, deadline); err != nil {
+			return execution.ReadyContainer{}, false, err
+		}
 	}
-	if !t.accepting {
-		return execution.ReadyContainer{}, false, errPodStopped
+	if t.refusal != nil {
+		return execution.ReadyContainer{}, false, t.refusal
 	}
 	woken := false
 	var wokeAt time.Time
@@ -192,9 +202,6 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 			wokeAt = time.Now().Add(-time.Second)
 			held, err := e.execution.WakePod(ctx, t.workspace, t.workload)
 			if err != nil {
-				if apitypes.CodeOf(err) == apitypes.Conflict {
-					return execution.ReadyContainer{}, woken, errPodStopped
-				}
 				return execution.ReadyContainer{}, woken, err
 			}
 			if held != nil {
@@ -202,26 +209,32 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 			}
 			woken = true
 		}
-		timer := time.NewTimer(min(time.Until(deadline), time.Second))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return execution.ReadyContainer{}, woken, fmt.Errorf("wait for the pod: %w", ctx.Err())
-		case <-wake:
-		case <-timer.C:
-		}
-		timer.Stop()
-		if time.Now().After(deadline) {
-			return execution.ReadyContainer{}, woken, errPodNotReady
+		if err := awaitPod(ctx, wake, deadline); err != nil {
+			return execution.ReadyContainer{}, woken, err
 		}
 	}
+}
+
+func awaitPod(ctx context.Context, wake <-chan struct{}, deadline time.Time) error {
+	timer := time.NewTimer(min(time.Until(deadline), time.Second))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wait for the pod: %w", ctx.Err())
+	case <-wake:
+	case <-timer.C:
+	}
+	if time.Now().After(deadline) {
+		return errPodNotReady
+	}
+	return nil
 }
 
 // ConnectPod resolves, authorizes nothing, picks and holds a pod container
 // for a connection the caller has authorized: the server's SSH tunnel.
 // release ends the hold.
 func (e *Edge) ConnectPod(ctx context.Context, workspace identity.WorkspaceID, workload uuid.UUID) (execution.ContainerID, uuid.UUID, func(), error) {
-	t := podTarget{workspace: workspace, workload: workload, release: &uuid.Nil, accepting: true}
+	t := podTarget{workspace: workspace, workload: workload, release: &uuid.Nil}
 	container, host, err := e.podContainer(ctx, t, time.Now().Add(PodConnectTimeout))
 	if err != nil {
 		return execution.ContainerID{}, uuid.Nil, nil, err
@@ -240,71 +253,40 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	if platformTokenConsumed && e.turnedAway(w, r, &workload{workspace: t.workspace, workspaceName: t.workspaceName, app: t.app}) {
 		return
 	}
+	flow := e.OpenFlow(t.workspace, t.appID, t.workload)
+	defer flow.Close()
+	w = flow.Writer(w)
+	ctx, left := context.WithCancel(ctx)
+	defer left()
+	r = r.WithContext(ctx)
+	rc := http.NewResponseController(w)
+	body, err := e.readBody(r, rc, false, left)
+	if err != nil {
+		e.failPod(w, r, err)
+		return
+	}
+	defer body.release()
+	body.upgrade = r.Header.Get("Upgrade") != ""
 	container, host, err := e.podContainer(ctx, t, time.Now().Add(PodConnectTimeout))
 	if err != nil {
 		e.failPod(w, r, err)
 		return
 	}
 	defer e.holds.hold(uuid.UUID(container))()
-	out := r.Clone(ctx)
-	upgrade := r.Header.Get("Upgrade") != ""
-	header := e.requestHead(r, platformTokenConsumed, upgrade, &requestBody{stream: r.Body}, uuid.New())
-	out.Header = http.Header{}
-	hostproto.HeadersIn(out.Header, header.GetHeaders())
-	out.Header.Del(RequestIDHeader)
-	if upgrade {
-		out.Body = http.NoBody
-	}
-	resp, err := e.RoundTrip(ctx, host, uuid.UUID(container), Target{Port: port}, out)
+	ex, err := e.reach(ctx, host, &hostproto.RequestHead{ContainerId: container.String(), Kind: &hostproto.RequestHead_Port{Port: &hostproto.PortRequest{
+		Port: arith.ClampInt32(port), Http: e.requestHead(r, platformTokenConsumed, body, ""),
+	}}}, rc, body)
 	if err != nil {
 		e.failPod(w, r, err)
 		return
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusSwitchingProtocols {
-		tunnel, ok := resp.Body.(io.ReadWriteCloser)
-		if !ok {
-			writeError(w, http.StatusBadGateway, "the upgrade did not open a tunnel")
-			return
-		}
-		switchProtocols(w, resp.Header, tunnel)
-		return
-	}
-	for name, values := range resp.Header {
-		if hostproto.IsHopHeader(name) {
-			continue
-		}
-		for _, v := range values {
-			w.Header().Add(name, v)
-		}
-	}
-	w.WriteHeader(resp.StatusCode)
-	rc := http.NewResponseController(w)
-	buf := make([]byte, bodyChunk)
-	for {
-		n, err := resp.Body.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
-			}
-			_ = rc.Flush()
-		}
-		if errors.Is(err, io.EOF) {
-			return
-		}
-		if err != nil {
-			if ctx.Err() == nil {
-				panic(http.ErrAbortHandler)
-			}
-			return
-		}
-	}
+	e.respond(w, r, ex)
 }
 
 func switchProtocols(w http.ResponseWriter, header http.Header, tunnel io.ReadWriteCloser) {
 	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "the connection cannot be upgraded")
+		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, "the connection cannot be upgraded")
 		return
 	}
 	defer func() { _ = conn.Close() }()
@@ -317,15 +299,34 @@ func switchProtocols(w http.ResponseWriter, header http.Header, tunnel io.ReadWr
 	pipe(conn, rw.Reader, tunnel)
 }
 
+// endedTunnelQuiet is how long a tunnel whose caller has ended what it sends
+// stays open while the container sends nothing. A caller that has gone looks
+// the same as one that still reads the reply, until a write to it fails.
+const endedTunnelQuiet = 5 * time.Minute
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
 func pipe(conn net.Conn, in io.Reader, tunnel io.ReadWriteCloser) {
+	var ended atomic.Bool
+	silent := time.AfterFunc(math.MaxInt64, func() { _ = tunnel.Close() })
+	defer silent.Stop()
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		_, _ = io.Copy(tunnel, in)
 		if cw, ok := tunnel.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
+		ended.Store(true)
+		silent.Reset(endedTunnelQuiet)
 	})
-	_, _ = io.Copy(conn, tunnel)
+	_, _ = io.Copy(writerFunc(func(p []byte) (int, error) {
+		if ended.Load() {
+			silent.Reset(endedTunnelQuiet)
+		}
+		return conn.Write(p)
+	}), tunnel)
 	_ = conn.Close()
 	_ = tunnel.Close()
 	wg.Wait()
@@ -333,12 +334,10 @@ func pipe(conn net.Conn, in io.Reader, tunnel io.ReadWriteCloser) {
 
 func (e *Edge) failPod(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, errPortNotExposed):
-		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, errPodStopped):
-		writeError(w, http.StatusNotFound, "the pod is stopped")
+	case errors.Is(err, errPortNotExposed), podRefused(err):
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, err.Error())
 	case errors.Is(err, errPodNotReady), errors.Is(err, ErrContainerUnreachable), errors.Is(err, errPodStartFailed):
-		writeError(w, http.StatusServiceUnavailable, err.Error())
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
 	default:
 		e.fail(w, r, err)
 	}

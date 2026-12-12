@@ -304,10 +304,16 @@ func collectable(disk uuid.UUID, row LockLeasedDiskRow, key string) bool {
 }
 
 // ReleaseDisk ends a lease after the holder's final publish, clearing any
-// failure it recorded. It may follow the container's stop, so it checks only
-// the token.
-func (s *Storage) ReleaseDisk(ctx context.Context, container, disk uuid.UUID, token []byte) error {
-	n, err := s.queries.ReleaseDisk(ctx, ReleaseDiskParams{ID: disk, ContainerID: &container, LeaseToken: token})
+// failure it recorded. With lost, why the host stopped serving the disk
+// before it released it, the release is recorded as failed for that reason
+// until the next lease. It may follow the container's stop, so it checks
+// only the token.
+func (s *Storage) ReleaseDisk(ctx context.Context, container, disk uuid.UUID, token []byte, lost string) error {
+	params := ReleaseDiskParams{ID: disk, ContainerID: &container, LeaseToken: token}
+	if lost != "" {
+		params.Operation, params.Message = failureColumns(DiskFailure{Operation: apitypes.DiskOperationRelease, Message: lost})
+	}
+	n, err := s.queries.ReleaseDisk(ctx, params)
 	if err != nil {
 		return fmt.Errorf("release disk: %w", err)
 	}
@@ -331,8 +337,7 @@ type DiskFailure struct {
 func (s *Storage) RecordDiskFailure(ctx context.Context, container, disk uuid.UUID, token []byte, failure *DiskFailure) error {
 	params := SetDiskFailureParams{ID: disk, ContainerID: &container, LeaseToken: token}
 	if failure != nil {
-		message := strings.ToValidUTF8(failure.Message[:min(len(failure.Message), maxFailureMessage)], "")
-		params.Operation, params.Message = (*string)(&failure.Operation), &message
+		params.Operation, params.Message = failureColumns(*failure)
 	}
 	n, err := s.queries.SetDiskFailure(ctx, params)
 	if err != nil {
@@ -342,6 +347,11 @@ func (s *Storage) RecordDiskFailure(ctx context.Context, container, disk uuid.UU
 		return ErrStaleLease
 	}
 	return nil
+}
+
+func failureColumns(failure DiskFailure) (operation, message *string) {
+	kept := strings.ToValidUTF8(failure.Message[:min(len(failure.Message), maxFailureMessage)], "")
+	return (*string)(&failure.Operation), &kept
 }
 
 func diskOut(row ListDisksRow) apitypes.Disk {

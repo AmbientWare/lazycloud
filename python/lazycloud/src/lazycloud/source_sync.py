@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import time
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -52,6 +53,9 @@ DEFAULT_IGNORE_PATTERNS: tuple[str, ...] = (
     "**/test-results/",
     ".next/",
     ".circleci",
+    ".agents/",
+    ".claude/",
+    "AGENTS.md",
 )
 
 SOURCE_IGNORE_FILE_HEADER = (
@@ -216,6 +220,7 @@ def _collect_source_files(
     directory_count = 0
     ignored = _compile_patterns(ignore_patterns)
     included = _compile_patterns(include_patterns) if include_patterns else None
+    outputs = _own_output_files()
     for current_root, dirs, files in os.walk(root):
         directory_count += 1
         if progress is not None:
@@ -233,10 +238,32 @@ def _collect_source_files(
                 continue
             if included is not None and not _matches(included, relative, directory=False):
                 continue
+            if outputs and _file_identity(path) in outputs:
+                continue
             file_count += 1
             if progress is not None:
                 progress.collection(file_count, directory_count)
             yield path
+
+
+def _own_output_files() -> frozenset[tuple[int, int]]:
+    files: set[tuple[int, int]] = set()
+    for descriptor in (1, 2):
+        try:
+            status = os.fstat(descriptor)
+        except OSError:
+            continue
+        if stat.S_ISREG(status.st_mode):
+            files.add((status.st_dev, status.st_ino))
+    return frozenset(files)
+
+
+def _file_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return status.st_dev, status.st_ino
 
 
 def _zip_files(

@@ -127,8 +127,7 @@ function UsageRuns({
   scope: UsageCostScope;
   currency: string;
 }) {
-  const { costs, rows: allRows, nextCursor } = useCostRows(window, scope);
-  const rows = allRows.filter((row) => row.task_id);
+  const { costs, rows, nextCursor } = useCostRows(window, scope);
   if (costs.isPending) return <RowsSkeleton rows={2} height="h-7" />;
   if (costs.isError && !costs.isFetchNextPageError)
     return <PanelError message={costs.error.message} />;
@@ -140,9 +139,22 @@ function UsageRuns({
           key={rowKey(row)}
           className="grid grid-cols-[minmax(0,1fr)_4.5rem_minmax(6rem,auto)_4.5rem] items-center gap-3 py-1.5 pr-4 text-xs"
         >
-          <span className="font-mono truncate text-muted-foreground">
-            Run {row.task_id ? shortId(row.task_id) : ""}
-          </span>
+          {row.task_id ? (
+            <span className="font-mono truncate text-muted-foreground">
+              Run {shortId(row.task_id)}
+            </span>
+          ) : row.category === "network" ? (
+            <span className="truncate text-muted-foreground">Network egress</span>
+          ) : row.workload_kind === "function" ? (
+            <span
+              className="truncate text-muted-foreground"
+              title="Container time no run used: starting up and staying warm."
+            >
+              Idle
+            </span>
+          ) : (
+            <span className="truncate text-muted-foreground">{rowTitle(row)}</span>
+          )}
           <span className="font-mono text-right tabular-nums text-muted-foreground">
             {runtime(row)}
           </span>

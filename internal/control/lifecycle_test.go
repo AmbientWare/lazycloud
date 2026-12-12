@@ -2,13 +2,16 @@ package control
 
 import (
 	"errors"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -25,9 +28,6 @@ func TestAppPauseResumeAndDeleteFreeTheName(t *testing.T) {
 	c := NewControl(pool)
 	first := deploy(t, c, ws, false, function("summarize"))
 	if _, err := c.Deploy(t.Context(), ws, "billing", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{function("charge")}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.PrepareRelease(t.Context(), ws, "scratch", function("probe")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,6 +76,97 @@ func TestAppPauseResumeAndDeleteFreeTheName(t *testing.T) {
 	}
 	if _, err := functionRelease(t, c, ws, "summarize"); err != nil {
 		t.Fatalf("function of the new app %v", err)
+	}
+}
+
+func TestAnAppWithNothingDeployedIsListed(t *testing.T) {
+	t.Parallel()
+	pool, ws := fixture(t)
+	c := NewControl(pool)
+	for app, spec := range map[string]apitypes.WorkloadSpec{
+		"audit_d_sbx": pod("box", apitypes.PodKindSandbox),
+		"scratch":     function("probe"),
+	} {
+		if _, err := c.PrepareRelease(t.Context(), ws, app, spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emptied := deploy(t, c, ws, false, function("summarize"))
+	workload, err := c.FindWorkload(t.Context(), ws, WorkloadRef{App: "reports", Kind: apitypes.WorkloadKindFunction, Name: "summarize"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DeleteWorkload(t.Context(), execution.CallerUser, ws, workload); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := c.ListApps(t.Context(), ws, AppFilter{}, 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for _, app := range page.Apps {
+		listed = append(listed, app.Name)
+		if app.Workloads != 0 {
+			t.Errorf("%s counts %d deployed workloads, want none", app.Name, app.Workloads)
+		}
+		if shown, err := c.GetApp(t.Context(), ws, app.Name); err != nil || shown.Id != app.Id {
+			t.Errorf("%s is listed as %v and shown as %v (%v)", app.Name, app.Id, shown.Id, err)
+		}
+	}
+	if want := []string{"audit_d_sbx", emptied.App.Name, "scratch"}; !slices.Equal(listed, want) {
+		t.Fatalf("listed %v, want %v: an app made by sandboxes, by working-tree runs, or left empty", listed, want)
+	}
+}
+
+func TestAWorkloadIsListedInTheStateItsAppHoldsItIn(t *testing.T) {
+	t.Parallel()
+	pool, ws := fixture(t)
+	c := NewControl(pool)
+	deployed := deploy(t, c, ws, false, function("total"), function("count_words"), function("idle"))
+	states := func() map[string]apitypes.WorkloadState {
+		t.Helper()
+		page, err := c.ListWorkloads(t.Context(), ws, WorkloadFilter{}, 10, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]apitypes.WorkloadState{}
+		for _, w := range page.Workloads {
+			out[w.Name] = w.State
+		}
+		return out
+	}
+	idle, err := c.FindWorkload(t.Context(), ws, WorkloadRef{App: "reports", Kind: apitypes.WorkloadKindFunction, Name: "idle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.StopWorkload(t.Context(), execution.CallerUser, ws, idle); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		name   string
+		change func() (apitypes.App, error)
+		want   map[string]apitypes.WorkloadState
+	}{
+		{"paused", func() (apitypes.App, error) { return c.PauseApp(t.Context(), ws, "reports") }, map[string]apitypes.WorkloadState{
+			"total": apitypes.WorkloadStatePaused, "count_words": apitypes.WorkloadStatePaused, "idle": apitypes.WorkloadStateStopped,
+		}},
+		{"resumed", func() (apitypes.App, error) { return c.ResumeApp(t.Context(), ws, "reports") }, map[string]apitypes.WorkloadState{
+			"total": apitypes.WorkloadStateActive, "count_words": apitypes.WorkloadStateActive, "idle": apitypes.WorkloadStateStopped,
+		}},
+	} {
+		if _, err := step.change(); err != nil {
+			t.Fatal(err)
+		}
+		if got := states(); !maps.Equal(got, step.want) {
+			t.Fatalf("workloads of a %s app are listed %v, want %v", step.name, got, step.want)
+		}
+	}
+	if _, err := c.DeleteApp(t.Context(), ws, deployed.App.Id.String()); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := c.GetWorkload(t.Context(), ws, idle); err != nil || w.State != apitypes.WorkloadStateDeleted {
+		t.Fatalf("a workload of a deleted app reads %s (%v), want deleted", w.State, err)
 	}
 }
 
@@ -255,5 +346,53 @@ func TestPrepareReleaseReusesMatchingDefinitions(t *testing.T) {
 				t.Fatalf("second prepare %+v %v, want %v", again, err, release.Id)
 			}
 		})
+	}
+}
+
+func TestAVersionWhoseImageWasDeletedCannotStartAgain(t *testing.T) {
+	t.Parallel()
+	pool, ws := fixture(t)
+	c := NewControl(pool)
+	spec := function("summarize")
+	image := "img_" + strings.Repeat("0", 24)
+	spec.Image.ImageId = &image
+	spec.Image.Reference = new("own@sha256:" + strings.Repeat("a", 64))
+	dbtest.Exec(t, pool, `insert into images (digest, id, dockerfile, python_version, architecture)
+		values (sha256('summarize'::bytea), $1, 'FROM x', '3.12', 'amd64')`, image)
+	grant := func() {
+		dbtest.Exec(t, pool, "insert into workspace_images (workspace_id, image_digest) values ($1, sha256('summarize'::bytea))", uuid.UUID(ws))
+	}
+	publish := func() {
+		dbtest.Exec(t, pool, "update workspace_images set reference = $2, ready_at = now() where workspace_id = $1", uuid.UUID(ws), *spec.Image.Reference)
+	}
+	grant()
+	publish()
+	v1 := deploy(t, c, ws, false, spec)
+	deploy(t, c, ws, false, function("summarize"))
+	id, err := c.FindWorkload(t.Context(), ws, WorkloadRef{App: "reports", Kind: spec.Kind, Name: spec.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, pool, "delete from workspace_images where workspace_id = $1", uuid.UUID(ws))
+	one := 1
+	if _, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("a version whose image the workspace deleted starts: %v", err)
+	}
+	if _, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}}); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("deploying after the workspace deleted the resolved image: %v", err)
+	}
+	if _, err := execution.NewExecution(pool).Submit(t.Context(), execution.SubmitRequest{
+		Workspace: ws, App: "reports", Function: spec.Name, Release: &v1.Releases[0].Id, Inputs: []execution.TaskInput{{}},
+	}); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("calling a version after its image was deleted: %v", err)
+	}
+	grant()
+	if _, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("resolving the definition alone restored a deleted digest: %v", err)
+	}
+	publish()
+	started, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one)
+	if err != nil || *started.ReleaseId != v1.Releases[0].Id {
+		t.Fatalf("a version whose image the workspace holds does not start: %+v %v", started, err)
 	}
 }

@@ -142,6 +142,9 @@ func setDockerStorage(path string, databaseHost bool) (bool, error) {
 	}
 	config["features"] = features
 	config["live-restore"] = true
+	// Docker checkpoints and restores a container, which a memory snapshot
+	// is, only in experimental mode.
+	config["experimental"] = true
 	if databaseHost {
 		features["containerd-snapshotter"] = false
 		config["storage-driver"] = "overlay2"

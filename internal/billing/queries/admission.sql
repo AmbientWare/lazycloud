@@ -1,6 +1,14 @@
 -- name: WorkspaceOwner :one
 select user_id from workspace_members where workspace_id = @workspace_id and role = 'owner';
 
+-- name: WorkspaceTerms :many
+select m.workspace_id, a.terms_version,
+       (a.payment_method_attached_at is not null)::bool as has_card,
+       (a.complimentary_since is not null)::bool as complimentary
+from workspace_members m
+left join billing_accounts a on a.user_id = m.user_id
+where m.role = 'owner' and (sqlc.narg(workspace_id)::uuid is null or m.workspace_id = sqlc.narg(workspace_id)::uuid);
+
 -- name: AdmissionWorkspace :one
 -- The workspace's owner, and whether it lives in a connected account, whose
 -- capacity serves its containers instead of the platform fleet.
@@ -32,7 +40,10 @@ left join image_builds b on b.id = c.image_build_id
 where o.user_id = @user_id and o.role = 'owner' and c.state <> 'stopped' and b.mirror is not true;
 
 -- name: OwnedWorkspaceCount :one
-select count(*)::int from workspace_members where user_id = @user_id and role = 'owner';
+select count(*)::int
+from workspace_members m
+join workspaces w on w.id = m.workspace_id
+where m.user_id = @user_id and m.role = 'owner' and w.state = 'active';
 
 -- name: ConnectedCloudCount :one
 -- The cloud accounts the account has connected, set up or not.

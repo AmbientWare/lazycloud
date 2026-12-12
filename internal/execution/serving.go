@@ -14,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -68,6 +69,17 @@ func (e *Execution) PublishEndpointLoads(ctx context.Context, edge uuid.UUID, lo
 	return nil
 }
 
+// WaitingAtOtherEdges returns the requests for release that every edge but
+// edge last published as waiting. max_pending_tasks bounds them together
+// with edge's own.
+func (e *Execution) WaitingAtOtherEdges(ctx context.Context, edge, release uuid.UUID) (int, error) {
+	waiting, err := e.queries.WaitingAtOtherEdges(ctx, WaitingAtOtherEdgesParams{ReleaseID: release, EdgeID: edge})
+	if err != nil {
+		return 0, fmt.Errorf("read the other edges' waiting requests: %w", err)
+	}
+	return int(waiting), nil
+}
+
 // ReadyContainer is a ready serve container of an HTTP workload or pod.
 type ReadyContainer struct {
 	Release   uuid.UUID
@@ -107,7 +119,8 @@ func (e *Execution) ReadyContainers(ctx context.Context, workload uuid.UUID) ([]
 //     keep-warm window peak come from the edges' unexpired leases.
 //   - A replaced release keeps its containers until the active release has a
 //     ready one, so a deploy never drops traffic, then follows its own pinned
-//     demand.
+//     demand. Its keep-warm window does not count: only the active release
+//     keeps containers warm.
 //   - A release whose handler failed to load or that reached the start
 //     failure limit gets none until it is replaced or RetryStarts retries it.
 func (e *Execution) PlanServing(ctx context.Context, logger *slog.Logger) (PlanResult, error) {
@@ -151,11 +164,11 @@ func servingDesired(row ServingReleasesRow, active int) int {
 	case row.Stopping || row.Failed:
 		return 0
 	}
-	demand := max(int(row.Demand), int(row.Peak))
-	desired := desiredContainers(demand, int(row.TasksPerContainer), 0, int(row.MaxContainers))
 	if row.Active {
+		demand := max(int(row.Demand), int(row.Peak))
 		return desiredContainers(demand, int(row.TasksPerContainer), int(row.MinContainers), int(row.MaxContainers))
 	}
+	desired := desiredContainers(int(row.Demand), int(row.TasksPerContainer), 0, int(row.MaxContainers))
 	if replacementReady := row.ActiveReady; replacementReady {
 		return desired
 	}
@@ -170,6 +183,9 @@ func (e *Execution) AdmitCold(ctx context.Context, workspace uuid.UUID, spec api
 	req := billing.DeclaredBy(&spec.Resources, spec.Placement, spec.Autoscaler).Request(workspace)
 	req.Cold = true
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		if err := HoldWorkspaceImages(ctx, tx, identity.WorkspaceID(workspace), spec); err != nil {
+			return err
+		}
 		_, err := billing.Admit(ctx, tx, req)
 		return err
 	})

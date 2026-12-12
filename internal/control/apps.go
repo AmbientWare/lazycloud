@@ -13,6 +13,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/schedules"
 )
 
 // AppState is an app's desired state.
@@ -46,8 +47,8 @@ type AppPage struct {
 	Next string
 }
 
-// ListApps returns live apps with a deployed workload by name, narrowed by
-// the filter, starting after the cursor.
+// ListApps returns live apps by name, narrowed by the filter, starting after
+// the cursor.
 func (c *Control) ListApps(ctx context.Context, workspace identity.WorkspaceID, filter AppFilter, limit int, cursor string) (AppPage, error) {
 	after := ""
 	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
@@ -131,6 +132,11 @@ func (c *Control) setAppState(ctx context.Context, workspace identity.WorkspaceI
 				return err
 			}
 			if err := execution.PodsChanged(ctx, tx, workspace); err != nil {
+				return err
+			}
+		}
+		if state == AppDeleted {
+			if err := schedules.EndRetired(ctx, tx, id); err != nil {
 				return err
 			}
 		}

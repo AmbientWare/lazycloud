@@ -47,11 +47,11 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 				}
 				return nil
 			}
-			if err := teardown(ctx, p, state); err != nil {
+			if err := e.teardown(ctx, p, state); err != nil {
 				return fmt.Errorf("release the previous attachment: %w", err)
 			}
 		}
-		if err := stopUnrecordedDaemon(ctx, p); err != nil {
+		if err := e.stopUnrecordedDaemon(ctx, p); err != nil {
 			return err
 		}
 
@@ -60,10 +60,10 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 			return err
 		}
 		formats := state.Unformatted
-		err = telemetry.Step(ctx, "diskengine.connect_and_mount", func(ctx context.Context) error { return connectAndMount(ctx, p, state) },
+		err = telemetry.Step(ctx, "diskengine.connect_and_mount", func(ctx context.Context) error { return e.connectAndMount(ctx, p, state) },
 			attribute.Bool("lazycloud.format", formats))
 		if err != nil {
-			return errors.Join(err, teardown(context.WithoutCancel(ctx), p, state))
+			return errors.Join(err, e.teardown(context.WithoutCancel(ctx), p, state))
 		}
 		e.log.InfoContext(ctx, "disk attached", "disk_id", p.id, "generation", generationOf(state.Base),
 			"formatted", formats, "device", state.Attachment.Device)
@@ -112,7 +112,7 @@ func (e *Engine) start(ctx context.Context, p diskPaths, state *diskState, req A
 	if err != nil {
 		return nil, err
 	}
-	return state, telemetry.Step(ctx, "diskengine.start_daemon", func(ctx context.Context) error { return startAttachment(ctx, p, state, target, basePath) })
+	return state, telemetry.Step(ctx, "diskengine.start_daemon", func(ctx context.Context) error { return e.startAttachment(ctx, p, state, target, basePath) })
 }
 
 func commitRecordedUpload(p diskPaths, state *diskState, base *Generation) error {
@@ -188,7 +188,7 @@ func reusable(p diskPaths, state *diskState, base *Generation) (bool, error) {
 	return true, nil
 }
 
-func startAttachment(ctx context.Context, p diskPaths, state *diskState, mountpoint, basePath string) error {
+func (e *Engine) startAttachment(ctx context.Context, p diskPaths, state *diskState, mountpoint, basePath string) error {
 	a := &attachment{Mountpoint: mountpoint}
 	if basePath != "" {
 		var err error
@@ -202,23 +202,23 @@ func startAttachment(ctx context.Context, p diskPaths, state *diskState, mountpo
 		return err
 	}
 	a.DaemonPID = pid
-	state.Attachment = a
+	state.Attachment, state.Lost = a, ""
 	if err := saveState(p, state); err != nil {
-		return errors.Join(err, stopDaemon(context.WithoutCancel(ctx), p, pid))
+		return errors.Join(err, e.served(p, a).stop(context.WithoutCancel(ctx)))
 	}
 	return nil
 }
 
-func connectAndMount(ctx context.Context, p diskPaths, state *diskState) error {
-	device, err := connectNBD(ctx, p, state.SizeBytes, func(device string) error {
+func (e *Engine) connectAndMount(ctx context.Context, p diskPaths, state *diskState) error {
+	if err := connectNBD(ctx, p, state.SizeBytes, func(device string) error {
 		state.Attachment.Device = device
 		return saveState(p, state)
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
+	d := e.served(p, state.Attachment)
 	if state.Unformatted {
-		if err := formatExt4(ctx, device); err != nil {
+		if err := d.format(ctx); err != nil {
 			return err
 		}
 		state.Unformatted = false
@@ -226,7 +226,7 @@ func connectAndMount(ctx context.Context, p diskPaths, state *diskState) error {
 			return err
 		}
 	}
-	if err := mountExt4(device, state.Attachment.Mountpoint); err != nil {
+	if err := d.mount(ctx); err != nil {
 		return err
 	}
 	state.Attachment.Mounted = true
@@ -236,7 +236,7 @@ func connectAndMount(ctx context.Context, p diskPaths, state *diskState) error {
 	if !state.GrowFilesystem {
 		return nil
 	}
-	if err := growExt4(ctx, device); err != nil {
+	if err := d.grow(ctx); err != nil {
 		return err
 	}
 	state.GrowFilesystem = false
@@ -254,7 +254,7 @@ func growHead(ctx context.Context, p diskPaths, state *diskState, size int64) er
 
 func attachmentHealthy(p diskPaths, state *diskState) (bool, error) {
 	a := state.Attachment
-	if !a.Mounted || a.Device == "" || !daemonAlive(p, a.DaemonPID) || !nbdConnected(a.Device) {
+	if !a.Mounted || a.Device == "" || !daemonMayRun(p, a.DaemonPID) || !nbdConnected(a.Device) {
 		return false, nil
 	}
 	points, err := mountsOf(a.Device)
@@ -278,10 +278,16 @@ func baseLost(a *attachment) error {
 	return nil
 }
 
-func teardown(ctx context.Context, p diskPaths, state *diskState) error {
+func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) error {
 	a := state.Attachment
 	if a == nil {
 		return nil
+	}
+	d := e.served(p, a)
+	lost := attachmentLost(p, state)
+	if lost != nil && a.Mounted {
+		state.Lost = lost.reason
+		e.log.WarnContext(ctx, "disk attachment lost", "disk_id", p.id, "cause", lost)
 	}
 	if a.Device != "" {
 		points, err := mountsOf(a.Device)
@@ -289,10 +295,19 @@ func teardown(ctx context.Context, p diskPaths, state *diskState) error {
 			return err
 		}
 		if slices.Contains(points, a.Mountpoint) {
-			if err := thawIfFrozen(a.Mountpoint); err != nil {
+			if err := d.thawIfFrozen(ctx); err != nil {
 				return err
 			}
-			if err := unmount(a.Mountpoint); err != nil {
+			// Unmounting flushes a filesystem only when it removes its last
+			// mount, which a copy kept in another mount namespace is not, so
+			// the flush is asked for here.
+			if err := d.sync(ctx); err != nil {
+				if lost == nil {
+					return fmt.Errorf("the disk's last writes did not reach it: %w", err)
+				}
+				e.log.WarnContext(ctx, "a lost disk attachment's last writes did not reach the disk", "disk_id", p.id, "cause", lost, "error", err)
+			}
+			if err := d.unmount(ctx); err != nil {
 				return err
 			}
 			if points, err = mountsOf(a.Device); err != nil {
@@ -306,11 +321,11 @@ func teardown(ctx context.Context, p diskPaths, state *diskState) error {
 			return err
 		}
 	}
-	if daemonAlive(p, a.DaemonPID) {
-		if err := recordHeadWrites(ctx, p, state); err != nil {
+	if daemonMayRun(p, a.DaemonPID) {
+		if err := d.recordHeadWrites(ctx, state); err != nil {
 			return err
 		}
-		if err := stopDaemon(ctx, p, a.DaemonPID); err != nil {
+		if err := d.stop(ctx); err != nil {
 			return err
 		}
 	} else {

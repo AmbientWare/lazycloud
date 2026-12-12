@@ -4,7 +4,8 @@ description: "The messages the CLI, SDK, and endpoints return most, what each me
 ---
 
 Each heading is the message as it appears. The CLI prints an API error as its
-message; with `--json` it is one JSON error document on stdout.
+message; with `--json` it is one JSON error document, the last line of
+stderr.
 
 ## a valid bearer token or session is required
 
@@ -32,10 +33,14 @@ A call that targets the deployment found none. Calls from inside a LazyCloud
 container target it, since a container has no working tree to upload.
 `uv run lazycloud deploy reports` creates it.
 
-## the function is stopped or its app is paused
+## the function is stopped
 
-`uv run lazycloud deployment start <name>` or `uv run lazycloud app resume <app>`
-reopens it.
+`uv run lazycloud deployment start <name>` reopens it.
+
+## the app is paused; resume it with `lazycloud app resume reports`
+
+A paused app takes no calls, requests or connections.
+`uv run lazycloud app resume <app>` reopens it.
 
 ## 100 queued and 500 submitted tasks exceed max_pending_tasks 100
 
@@ -45,13 +50,39 @@ batch size. See [When the queue is full](/concepts/scaling#when-the-queue-is-ful
 
 ## every container is busy
 
-An endpoint answered `503`: every slot was taken and the request could not
-wait. `429 endpoint request buffer is full` is the same condition with a full
-waiting line, and `504 no container became ready in time` means no slot
-came free within `timeout_seconds`.
+An endpoint answered `503`: the containers it was sent to could not take the
+request, and it could not wait. This is rare, mostly while a container is
+being replaced, and a retry usually succeeds. A request to a full workload
+waits for a slot whatever its body: `429 endpoint request buffer is full`
+means the waiting line is full, and `504 no container became ready in time`
+means no slot came free within `timeout_seconds`.
 `workers`, `concurrency`, and the autoscaler's `max_containers` add slots;
 `min_containers` and `keep_warm` avoid the start. See
 [Cold starts](/concepts/cold-starts).
+
+## the request body could not be read
+
+An endpoint, a pod's port or an API call answered `400`: the body broke its
+framing, ended before its declared length, or its connection failed
+mid-upload. A request sent with `Expect: 100-continue` that the app answers
+before it reads the body gets that answer, and the upload ends there.
+
+## the request ended before it was answered
+
+A workload, a pod's port or an API call answered `499`: the client closed its
+sending side of the connection before the answer came, which the platform
+takes for the client leaving. Keep the connection open until the response
+arrives.
+
+## the request could not reach the workload
+
+A workload or a pod's port answered `502`: the machine running its container
+failed the request after the edge sent it on, for example when the container
+stopped mid-request. `502 the workload's container failed` carries the
+container's own reason, and a call to a container through the API answers
+`502 the request could not reach the container` for the same cause. The
+request may have reached your code, so a retry fits work that is safe to
+repeat, and the container's logs show whether it stopped.
 
 ## payload exceeds 16 MiB
 

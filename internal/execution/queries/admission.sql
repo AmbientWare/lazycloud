@@ -1,3 +1,13 @@
+-- name: MissingWorkspaceImage :one
+with requested as (
+    select unnest(@image_ids::text[]) as id, unnest(@refs::text[]) as ref
+), ordered as (
+    select distinct id, ref from requested order by id, ref
+)
+select id::text from ordered
+where not hold_workspace_image(@workspace_id::uuid, id, nullif(ref, ''))
+limit 1;
+
 -- name: LockFunctionForSubmit :one
 select w.id, w.name, w.desired_state, a.name as app_name, a.state as app_state,
        r.id as release_id, r.version, r.spec,
@@ -28,7 +38,10 @@ order by t.id
 for share of t;
 
 -- name: ParentTask :one
-select id, root_task_id from tasks where id = @id and workspace_id = @workspace_id;
+select t.id, t.root_task_id, r.submitted_by
+from tasks t
+join tasks r on r.id = coalesce(t.root_task_id, t.id)
+where t.id = @id and t.workspace_id = @workspace_id;
 
 -- name: InsertTasks :many
 with input as materialized (
@@ -37,10 +50,10 @@ with input as materialized (
     from generate_subscripts(@encodings::text[], 1) as i
 ), task as (
     insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts,
-                       parent_task_id, root_task_id, unmet_dependencies, scheduled_for, traceparent)
+                       parent_task_id, root_task_id, unmet_dependencies, scheduled_for, traceparent, submitted_by)
     select input.id, @workspace_id, @workload_id, @release_id, 'queued', @max_attempts,
            sqlc.narg(parent_task_id)::uuid, sqlc.narg(root_task_id)::uuid, input.unmet,
-           sqlc.narg(scheduled_for)::timestamptz, sqlc.narg(traceparent)::text
+           sqlc.narg(scheduled_for)::timestamptz, sqlc.narg(traceparent)::text, sqlc.narg(submitted_by)::uuid
     from input
     order by input.ord
     returning tasks.id, tasks.created_at

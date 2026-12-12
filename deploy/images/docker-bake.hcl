@@ -93,7 +93,7 @@ target "python" {
   matrix    = { release = PYTHON_RELEASES }
   inherits  = ["_labels"]
   context   = "deploy/images/python"
-  platforms = ["linux/amd64"]
+  platforms = ["linux/amd64", "linux/arm64"]
   args = {
     PYTHON_VERSION    = release
     SOURCE_DATE_EPOCH = "0"

@@ -54,6 +54,7 @@ export function accountCostsQueryOptions(window: UsageCostWindow, scope: UsageCo
     },
     getNextPageParam: nextListCursor,
     staleTime: 30_000,
+    retry: false,
   });
 }
 

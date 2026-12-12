@@ -99,10 +99,9 @@ func (f fixture) scheduledTasks(t *testing.T) int {
 func TestDeployNormalizesAndReplacesTheSchedule(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	deployed := time.Now()
 	f.deploy(t, new("Every 5m"), 10)
 	first := f.schedule(t)
-	if first == nil || first.Expression != "*/5 * * * *" || !first.NextRunAt.After(deployed) {
+	if first == nil || first.Expression != "*/5 * * * *" || first.NextRunAt.Minute()%5 != 0 {
 		t.Fatalf("schedule after deploy: %+v", first)
 	}
 
@@ -115,13 +114,65 @@ func TestDeployNormalizesAndReplacesTheSchedule(t *testing.T) {
 		t.Fatalf("schedule after removing cron: %+v", s)
 	}
 
-	_, err := f.control.Deploy(t.Context(), f.workspace, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{{
+	id, err := f.control.FindWorkload(t.Context(), f.workspace, control.WorkloadRef{App: "reports", Kind: apitypes.WorkloadKindFunction, Name: "nightly"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.control.StartWorkload(t.Context(), execution.CallerUser, f.workspace, id, new(2)); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.schedule(t); s == nil || s.Expression != "@hourly" {
+		t.Fatalf("schedule after rollback: %+v", s)
+	}
+
+	_, err = f.control.Deploy(t.Context(), f.workspace, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{{
 		Kind: apitypes.WorkloadKindFunction, Name: "bad", Handler: new("app:bad"), Source: apitypes.SourceRef{Sha256: source},
 		Image: apitypes.ImageSpec{PythonVersion: apitypes.N312}, Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 		Cron: new("every 60m"),
 	}}})
 	if apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("invalid cron deploy = %v", err)
+	}
+}
+
+func TestAScheduleEndsWithItsFunction(t *testing.T) {
+	t.Parallel()
+	for name, remove := range map[string]func(*testing.T, fixture){
+		"pruned and replaced function": func(t *testing.T, f fixture) {
+			if _, err := f.control.Deploy(t.Context(), f.workspace, "reports", apitypes.DeploymentRequest{Prune: new(true)}); err != nil {
+				t.Fatal(err)
+			}
+			f.deploy(t, nil, 10)
+		},
+		"deleted app": func(t *testing.T, f fixture) {
+			if _, err := f.control.DeleteApp(t.Context(), f.workspace, "reports"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"deleted function": func(t *testing.T, f fixture) {
+			var workload uuid.UUID
+			if err := f.pool.QueryRow(t.Context(), "select id from workloads where name = 'nightly'").Scan(&workload); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.control.DeleteWorkload(t.Context(), execution.CallerUser, f.workspace, control.WorkloadID(workload)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.deploy(t, new("* * * * *"), 10)
+			f.due(t, time.Minute)
+			remove(t, f)
+			f.fire(t)
+			if _, due, err := f.schedules.NextFire(t.Context()); err != nil || due {
+				t.Fatalf("a schedule is still due after its function was deleted (%v)", err)
+			}
+			if n := f.scheduledTasks(t); n != 0 {
+				t.Fatalf("%d scheduled tasks after the delete, want none", n)
+			}
+		})
 	}
 }
 

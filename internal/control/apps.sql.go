@@ -95,8 +95,6 @@ where a.workspace_id = $1
   and ($3::text is null or strpos(a.name, $3::text) > 0)
   and (not $4::bool or a.name = any($5::text[]))
   and a.name > $6
-  and exists (select 1 from workloads w
-              where w.app_id = a.id and w.desired_state <> 'deleted' and w.active_release_id is not null)
 order by a.name
 limit $7::bigint
 `
@@ -120,9 +118,8 @@ type ListAppsRow struct {
 	RunningContainers int32
 }
 
-// Live apps with a deployed workload, by name after the cursor. Reads the
-// live-name index of the workspace. state <> 'stopped' lets the running
-// count read the live-container index of each release.
+// state <> 'stopped' lets the running count read the live-container index
+// of each release.
 func (q *Queries) ListApps(ctx context.Context, arg ListAppsParams) ([]ListAppsRow, error) {
 	rows, err := q.db.Query(ctx, listApps,
 		arg.WorkspaceID,

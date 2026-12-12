@@ -24,6 +24,7 @@ from lazycloud.cli.domains import domain_app
 from lazycloud.cli.examples import example_app
 from lazycloud.cli.execution import deploy, deployment_app, run, shell
 from lazycloud.cli.identity import login, profile_app, token_app
+from lazycloud.cli.images import image_app
 from lazycloud.cli.logs import logs
 from lazycloud.cli.requests import requests_app
 from lazycloud.cli.resources import (
@@ -105,6 +106,7 @@ _GROUPS: tuple[tuple[str, typer.Typer], ...] = (
     ("requests", requests_app),
     ("volume", volume_app),
     ("disk", disk_app),
+    ("image", image_app),
     ("database", database_app),
     ("artifact", artifact_app),
     ("example", example_app),
@@ -158,6 +160,12 @@ def normalize_global_flags(args: list[str]) -> list[str]:
     return [*promoted, *remaining]
 
 
+def _print_version(requested: bool) -> None:
+    if requested:
+        typer.echo(f"lazycloud {installed_version()}")
+        raise typer.Exit
+
+
 def _public_cli_callback(
     ctx: typer.Context,
     json_output: Annotated[
@@ -167,6 +175,15 @@ def _public_cli_callback(
     debug: Annotated[
         bool,
         typer.Option("--debug", help="Show full tracebacks for execution errors."),
+    ] = False,
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            help="Print the installed version.",
+            callback=_print_version,
+            is_eager=True,
+        ),
     ] = False,
 ) -> None:
     ctx.obj = CliContextState(json=json_output, debug=debug)

@@ -75,6 +75,11 @@ on conflict (release_id, edge_id) do update
 set in_flight = excluded.in_flight, waiting = excluded.waiting, window_peak = excluded.window_peak,
     expires_at = excluded.expires_at;
 
+-- name: WaitingAtOtherEdges :one
+select coalesce(sum(waiting), 0)::int
+from endpoint_loads
+where release_id = @release_id and edge_id <> @edge_id and expires_at > now();
+
 -- name: DeleteExpiredEndpointLoads :exec
 delete from endpoint_loads where expires_at < now() - interval '1 hour';
 

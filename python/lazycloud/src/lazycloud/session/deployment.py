@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
+from lazycloud._shared.image_building.authoring import LinuxArchitecture
 from lazycloud._terminal.formatting import short_id
 from lazycloud.clients.api import ApiClient, ApiError, pages
 from lazycloud.contracts.api import Deployment as AppDeployment
@@ -67,6 +68,7 @@ _VERSIONED_NAME = re.compile(r"(?P<name>.+)-v(?P<version>[1-9][0-9]*)")
 class WorkloadDefinition(Protocol):
     _app_slug: str
     image: Image
+    machine: str | None
     databases: list[DatabaseUse]
 
     @property
@@ -467,7 +469,7 @@ def resolve_deployment(
     except ValueError:
         named = _deployment_named(client, workspace, reference, app)
     else:
-        found = client.list_workloads(workspace, workload_id=workload_id).workloads
+        found = client.list_workloads(workspace, app=app, workload_id=workload_id).workloads
         named = found[0] if found else None
     if named is not None:
         return DeploymentReference(named)
@@ -545,10 +547,13 @@ def _prepare_images(
     workspace: str,
     terminal: Terminal,
 ) -> dict[int, ImageBuildResult]:
+    architectures = _machine_architectures(functions, client=client, workspace=workspace)
     distinct: dict[str, Image] = {}
     keys: dict[int, str] = {}
     for function in functions:
         image = function.image
+        if function.machine in architectures:
+            image = image.on(architectures[function.machine])
         key = image.explicit_image_id or image.definition().model_dump_json()
         distinct.setdefault(key, image)
         keys[id(function)] = key
@@ -595,6 +600,25 @@ def _prepare_images(
         if waiting:
             start_next()
     return {function_id: results[key] for function_id, key in keys.items()}
+
+
+def _machine_architectures(
+    functions: Sequence[WorkloadDefinition], *, client: ApiClient, workspace: str
+) -> dict[str | None, LinuxArchitecture]:
+    pinned = {
+        function.machine
+        for function in functions
+        if function.machine and function.image.follows_machine
+    }
+    if not pinned:
+        return {}
+    from lazycloud.clients.compute import ComputeApi
+
+    return {
+        machine.name: LinuxArchitecture(machine.architecture.value)
+        for machine in ComputeApi(client).machines(workspace)
+        if machine.name in pinned and machine.architecture is not None
+    }
 
 
 def _runtime_done(step: TerminalStep, name: str, release: Release) -> None:

@@ -12,14 +12,22 @@ version, Deploy records it on the `prod` branch, and Argo CD syncs the chart
 | `gh workflow run deploy.yml -f version=<x.y.z>` | Writes `prod` as that version's tree plus `values-deployment.yaml`; an earlier version rolls back. Migrations do not roll back. The run ends when the API serves that version, or fails after 15 minutes |
 | `gh workflow run node-images.yml` | Bakes the CPU (amd64 and arm64) and GPU node images into every fleet region; its summary holds the `LAZYCLOUD_FLEET_IMAGES` value for the env file |
 
+A sync migrates first, then replaces the server and scheduler. Once every
+server pod runs the version, the `publish-agent-release` hook makes its agent
+release the one hosts install and update to. A new server therefore meets the
+previous release's agents until they update, and a host protocol change keeps
+working with them.
+
 Some releases need a step before Ship. New scheduler IAM applies
 `platform-deployment` first; it only adds permissions. A new release
 repository applies `platform-core`, `github` and `platform-deployment`
 first. A change to `deploy/ami`, `deploy/host-pins.sh` or
 `internal/compute/docker.sh` runs Node images from main and lands a PR updating `LAZYCLOUD_FLEET_IMAGES`. A host on an
 image without the `runsc-docker` runtime refuses `docker_enabled` containers
-and says so in its preflight checks. Database volumes and snapshots use the fleet account's
-default EBS key. A customer managed default key carries the tag
+and says so in its preflight checks. The agent's installer puts Docker in
+experimental mode, which memory snapshots need, on every host; the node image
+sets it ahead so a fleet host's boot does not restart Docker. Database volumes
+and snapshots use the fleet account's default EBS key. A customer managed default key carries the tag
 `lazycloud:fleet` with the fleet name, or the scheduler cannot use it.
 
 ## Settings and secrets
@@ -81,6 +89,10 @@ document in us-east-1 and the account's GitHub OIDC provider.
 - LISTEN, the migration, metering and leader locks need a connection that
   keeps its session: `LAZYCLOUD_DATABASE_SESSION_URL`, a direct endpoint
   rather than a transaction pooler.
+- A process that starts while another migrates retries the migration lock
+  until it is free, so a server pod waits out the migrate Job, online index
+  builds included. A failed online migration runs whole again at the next
+  migrate and rebuilds only an index it left invalid.
 - Node capacity installs before Argo CD, whose pre-install hooks need a node.
 - Argo CD reads `deploy/argocd/apps` from main, and the deployment from `prod`.
 - Only the prod environment's deploy key pushes `prod`; Deploy refuses a tag
@@ -91,9 +103,10 @@ document in us-east-1 and the account's GitHub OIDC provider.
   at WorkOS without them.
 - The server reads the TCP certificate at start, so a renewal waits for the
   next release or restart.
-- Images are linux/amd64. The server image carries the agent archive of
-  each host architecture. The arm64 one holds only the agent, snapshotter
-  and supervisor: arm64 hosts are database pool hosts.
+- The server, scheduler and web images are linux/amd64; the Python bases
+  are built for amd64 and arm64. The server image carries the agent archive
+  of each host architecture, both complete: arm64 hosts are database pool
+  hosts and joined machines.
 - Real-EC2 fleet acceptance runs in `AWS_PROFILE=default` and only under the
   `cloudaccount` build tag:
   `LAZYCLOUD_EC2_ACCEPTANCE_PROFILE=default go test -tags cloudaccount -run TestRealEC2 ./internal/compute/`.

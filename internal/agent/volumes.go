@@ -277,7 +277,7 @@ func (v *volumes) warm(c *container, spec *hostproto.StartContainer) {
 		return
 	}
 	if spec.GetVolumeTrace().GetRecord() {
-		v.a.goOwned(func(context.Context) { v.trace(c.work, c) }) //nolint:contextcheck // A trace lasts as long as the container's work.
+		c.goWork(func(ctx context.Context) { v.trace(ctx, c) })
 	}
 	req := &imagefsproto.WarmVolumesRequest{WorkspaceId: workspace}
 	for _, r := range spec.GetVolumeTrace().GetReads() {
@@ -489,6 +489,9 @@ func (v *volumes) bind(m *mounter, n int, dir string) (string, error) {
 			if err == nil || errors.Is(err, unix.EEXIST) {
 				next, err = unix.Openat2(fd, name, how)
 			}
+		}
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) {
+			return "", tell(reasonf("the volume's directory %q is a link or leads outside the volume", dir), err)
 		}
 		if err != nil {
 			return "", fmt.Errorf("open %q beneath the mount: %w", name, err)
@@ -704,6 +707,7 @@ func (v *volumes) start(ctx context.Context, m *mounter, image string, spec moun
 	printed := time.NewTicker(mountOutputPoll)
 	defer printed.Stop()
 	var failure string
+	untrusted := false
 	for failure == "" {
 		if mounted(m.dir) && v.markUp(m) {
 			return nil
@@ -712,7 +716,7 @@ func (v *volumes) start(ctx context.Context, m *mounter, image string, spec moun
 		case <-poll.C:
 		case now := <-printed.C:
 			if v.printedSince(ctx, m.name, since, certificateFailure) {
-				failure = "cannot verify its store's certificate"
+				failure, untrusted = "cannot verify its store's certificate", true
 			}
 			since = now
 		case <-m.exited:
@@ -724,7 +728,11 @@ func (v *volumes) start(ctx context.Context, m *mounter, image string, spec moun
 		}
 	}
 	output := cmp.Or(v.a.containerOutput(context.WithoutCancel(ctx), m.name), "it printed nothing")
-	return fmt.Errorf("%s %s: %s", spec.what, failure, output)
+	err := fmt.Errorf("%s %s: %s", spec.what, failure, output)
+	if untrusted {
+		return tell(reasonf("%s %s", spec.what, failure), err)
+	}
+	return err
 }
 
 func (v *volumes) printedSince(ctx context.Context, name string, since time.Time, text string) bool {
@@ -886,7 +894,7 @@ func (v *volumes) watch(ctx context.Context, m *mounter) {
 	output := v.a.containerOutput(ctx, m.name)
 	v.a.log.Error("volume mount exited; stopping its container", "mount", m.name, "container", m.container, "output", output)
 	if c := v.a.lookup(m.container); c != nil {
-		c.fail(ctx, "the volume mount "+m.name+" exited: "+output)
+		c.fail(ctx, volumesNotServed)
 	}
 }
 
@@ -1018,7 +1026,7 @@ func (v *volumes) adopt(ctx context.Context, summaries []containertypes.Summary)
 	}
 	for _, id := range lost {
 		if c := v.a.lookup(id); c != nil {
-			c.fail(ctx, "a volume mount of this container stopped while the agent was away")
+			c.fail(ctx, volumesNotServed)
 		}
 	}
 	v.a.goOwned(func(ctx context.Context) { v.stopAll(ctx, dead, orphans...) })

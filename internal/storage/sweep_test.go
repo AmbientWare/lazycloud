@@ -11,9 +11,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/billing/billingtest"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func countObjects(t *testing.T, bucket, prefix string) int {
@@ -77,11 +80,73 @@ func TestSweepDeletesLargePrefixesInChunks(t *testing.T) {
 	if left := countObjects(t, bucket, prefix); left != 1 {
 		t.Fatalf("%d objects after one chunk, want 1", left)
 	}
+	billingtest.Meter(t, f.pool)
 	if _, err := s.Sweep(ctx, slog.Default()); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.pool.QueryRow(ctx, `select count(*) from volumes where id = $1`, volume.Id).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("row after the prefix emptied: %d err=%v", rows, err)
+	}
+}
+
+func TestSweepKeepsADeletedVolumesRowUntilItsLastUsageIsBilled(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t, volumeSpec)
+	s := f.storage
+	volume, err := s.CreateVolume(ctx, f.ws, "data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteVolume(ctx, f.ws, "data"); err != nil {
+		t.Fatal(err)
+	}
+	rows := func() int {
+		t.Helper()
+		if _, err := s.Sweep(ctx, slog.Default()); err != nil {
+			t.Fatal(err)
+		}
+		return dbtest.One[int](t, f.pool, "select count(*)::int from volumes where id = $1", volume.Id)
+	}
+	if rows() != 1 {
+		t.Fatal("the row went before a metering pass billed the volume to its end")
+	}
+	billingtest.Meter(t, f.pool)
+	if rows() != 0 {
+		t.Fatal("the row stayed after the volume's last entry was written")
+	}
+}
+
+func TestSweepMeasuresPastVolumesItCannotMeasure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t, volumeSpec)
+	s := f.storage
+	volume, err := s.CreateVolume(ctx, f.ws, "data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, s, f, "kept.txt", []byte("measured"))
+	dbtest.Exec(t, f.pool, "update volumes set size_measured_at = now() - interval '1 hour', size_checked_at = now() - interval '1 hour' where id = $1", volume.Id)
+	gone := f.workspace("gone")
+	dbtest.Exec(t, f.pool, `
+with bucket as (
+    insert into workspace_buckets (workspace_id, bucket, region)
+    select $1::uuid, 'gone-' || $1::uuid::text, region from workspace_buckets where workspace_id = $2
+)
+insert into volumes (workspace_id, name) select $1::uuid, 'v' || n from generate_series(1, 15) n`, uuid.UUID(gone), uuid.UUID(f.ws))
+	testkit.Eventually(t, "a sweep measures the volume past the ones it cannot measure", func() bool {
+		if _, err := s.Sweep(ctx, slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatal(err)
+		}
+		var measured bool
+		if err := f.pool.QueryRow(ctx, "select size_measured_at > now() - interval '1 minute' from volumes where id = $1", volume.Id).Scan(&measured); err != nil {
+			t.Fatal(err)
+		}
+		return measured
+	})
+	if size := dbtest.One[int64](t, f.pool, "select size_bytes from volumes where id = $1", volume.Id); size != int64(len("measured")) {
+		t.Fatalf("the volume measured %d bytes, want %d", size, len("measured"))
 	}
 }
 

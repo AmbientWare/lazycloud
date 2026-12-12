@@ -8,21 +8,71 @@ on conflict do nothing
 returning id;
 
 -- name: GrantImage :exec
-insert into workspace_images (workspace_id, image_digest)
-values (@workspace_id, @image_digest)
-on conflict do nothing;
+insert into workspace_images (workspace_id, image_digest, kind)
+values (@workspace_id, @image_digest, @kind)
+on conflict (workspace_id, image_digest) do update set kind = excluded.kind
+where workspace_images.kind = 'mirror' and excluded.kind <> 'mirror';
 
 -- name: WorkspaceImage :one
 -- The workspace's view of an image: its own rebuild, else the global one,
 -- and whether each has layer rows.
-select i.digest, i.id, i.python_version, i.architecture,
-       coalesce(w.reference, i.reference) as reference, i.reference as global_reference,
-       i.created_at, coalesce(w.ready_at, i.ready_at) as ready_at,
-       exists (select 1 from image_reference_layers r where r.reference = coalesce(w.reference, i.reference))::bool as converted,
-       exists (select 1 from image_reference_layers r where r.reference = i.reference)::bool as global_converted
-from images i
-join workspace_images w on w.image_digest = i.digest
-where w.workspace_id = @workspace_id and i.id = @id;
+select * from workspace_image_views where workspace_id = @workspace_id and id = @id;
+
+-- name: ListWorkspaceImages :many
+select * from workspace_image_views
+where workspace_id = @workspace_id and kind <> 'mirror'
+  and (sqlc.narg(cursor_at)::timestamptz is null
+       or (created_at, id) < (sqlc.narg(cursor_at)::timestamptz, sqlc.narg(cursor_id)::text))
+order by created_at desc, id desc
+limit @max_rows;
+
+-- name: LockWorkspaceImage :one
+select i.digest, i.dockerfile, i.architecture, i.reference as shared_reference, w.reference, w.kind
+from workspace_images w
+join images i on i.digest = w.image_digest
+where w.workspace_id = @workspace_id and i.id = @id
+for update of w;
+
+-- name: WorkspaceBuilding :one
+select id from image_builds
+where image_digest = @image_digest and workspace_id = @workspace_id and state = 'building'
+order by id limit 1;
+
+-- name: ImageHolder :one
+select a.name as app, w.kind, w.name as workload,
+       coalesce(c.id::text, '')::text as container_id, coalesce(h.snapshot_id::text, '')::text as snapshot_id
+from held_releases h
+join releases r on r.id = h.id
+join workloads w on w.id = r.workload_id
+join apps a on a.id = w.app_id
+left join lateral (
+    select id from containers where release_id = r.id and state <> 'stopped' order by id limit 1
+) c on true
+where a.workspace_id = @workspace_id and r.spec -> 'image' ->> 'image_id' = @id::text
+order by c.id is null, h.snapshot_id is not null, r.id, h.snapshot_id
+limit 1;
+
+-- name: DropWorkspaceImages :many
+with dropped as (
+    delete from workspace_images w
+    where w.workspace_id = @workspace_id
+      and (w.image_digest = @image_digest or (w.kind = 'mirror' and w.image_digest = any(@mirrors::bytea[])))
+    returning w.workspace_id, w.image_digest, w.reference
+)
+select reference from dropped
+union
+select v.reference from workspace_image_revisions v join dropped d using (workspace_id, image_digest);
+
+-- name: QueueReferenceDeletions :exec
+with unused as (
+    delete from image_reference_uses where reference = any(@refs::text[])
+)
+insert into image_reference_deletions (reference)
+select unnest(@refs::text[])
+on conflict do nothing;
+
+-- name: DequeueReference :exec
+delete from image_reference_deletions where reference = @reference;
 
 -- name: WorkspaceOnCustomerHosts :one
 -- A workspace bound to a connected AWS account runs its builds there.
@@ -88,8 +138,14 @@ set state = 'failed', failure = @failure::text, failure_transient = @transient, 
 where id = @id;
 
 -- name: PublishWorkspaceImage :exec
-update workspace_images set reference = @reference::text, ready_at = now()
-where workspace_id = @workspace_id and image_digest = @image_digest;
+with retained as (
+    insert into workspace_image_revisions (workspace_id, image_digest, reference)
+    select w.workspace_id, w.image_digest, w.reference from workspace_images w
+    where w.workspace_id = @workspace_id and w.image_digest = @image_digest and w.reference <> @reference::text
+    on conflict do nothing
+)
+update workspace_images w set reference = @reference::text, ready_at = now()
+where w.workspace_id = @workspace_id and w.image_digest = @image_digest;
 
 -- name: CountBuildLogs :exec
 update image_builds set log_bytes = log_bytes + @bytes, log_lines = log_lines + @lines where id = @id;
@@ -145,3 +201,8 @@ join workspace_images w on w.image_digest = i.digest
 join image_reference_layers r on r.reference = coalesce(w.reference, i.reference)
 join image_layers l on l.id = r.layer_id
 where w.workspace_id = @workspace_id and i.id = @id;
+
+-- name: ImageAndHostArchitecture :one
+select i.architecture as image, h.architecture as host
+from images i, hosts h
+where i.id = @id and h.id = @host;

@@ -31,6 +31,7 @@ import (
 
 const (
 	exitStopped = 78
+	exitRemoved = 79
 	exitUsage   = 2
 )
 
@@ -134,8 +135,8 @@ func join(cfg agent.Config) int {
 		cfg.Logger.Info("restarting into the new release")
 		return agent.ExitRestart
 	case errors.Is(err, agent.ErrCredentialRevoked):
-		cfg.Logger.Error("host credential revoked", "error", err)
-		return exitStopped
+		cfg.Logger.Info("the machine was removed or its token replaced; the agent stops", "error", err)
+		return exitRemoved
 	case errors.Is(err, agent.ErrEnrollmentRefused), errors.Is(err, agent.ErrPreflightFailed):
 		cfg.Logger.Error("the host cannot join", "error", err)
 		return exitStopped

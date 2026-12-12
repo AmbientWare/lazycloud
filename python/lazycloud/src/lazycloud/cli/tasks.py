@@ -14,6 +14,7 @@ from lazycloud._terminal.streams import console
 from lazycloud.cli.apps import app_name
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.ids import parse_id
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import (
     emit,
     json_output_enabled,
@@ -41,7 +42,7 @@ def task_list(
     ctx: typer.Context,
     limit: Annotated[int, typer.Option("--limit", min=1)] = 100,
     app: Annotated[str | None, typer.Option("--app", help="App name or ID.")] = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected_workspace = api_session(workspace=workspace)
     selected_app = app_name(client, selected_workspace, app) if app else None
@@ -70,7 +71,7 @@ def task_list(
 def task_stop(
     ctx: typer.Context,
     task_ids: Annotated[list[str], typer.Argument()],
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client, selected_workspace = api_session(workspace=workspace)
     response = client.stop_tasks(
@@ -94,7 +95,7 @@ def task_stop(
 def task_show(
     ctx: typer.Context,
     task_id: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     task = Task.from_id(task_id, workspace=workspace).view()
     summary: dict[str, JsonValue] = {
@@ -124,7 +125,7 @@ def task_result(
     task_id: str,
     wait: Annotated[bool, typer.Option("--wait/--no-wait")] = True,
     timeout_seconds: Annotated[float | None, typer.Option("--timeout", min=0)] = None,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
     output: Annotated[Path | None, _OUTPUT_OPTION] = None,
 ) -> None:
     task = Task.from_id(task_id, workspace=workspace)
@@ -157,7 +158,7 @@ def task_logs(
     ctx: typer.Context,
     task_id: str,
     limit: Annotated[int, typer.Option("--limit", min=1, max=1000)] = 250,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     entries = Task.from_id(task_id, workspace=workspace).logs(limit=limit)
     if json_output_enabled(ctx):
@@ -170,11 +171,30 @@ def task_logs(
         write_stream(entry.data if entry.data.endswith("\n") else f"{entry.data}\n")
 
 
+@task_app.command("rerun", help="Submit a task's input again to the release it ran on.")
+def task_rerun(
+    ctx: typer.Context,
+    task_id: str,
+    workspace: WorkspaceOption = None,
+) -> None:
+    client, selected_workspace = api_session(workspace=workspace)
+    task = client.rerun_task(selected_workspace, parse_id(task_id, "TASK_ID"))
+    emit(
+        ctx,
+        payload=task.model_dump(mode="json"),
+        view=notice_card(
+            f"Started task {task.id}.",
+            hint=f"`lazycloud task result {task.id}` waits for its result.",
+            tone="success",
+        ),
+    )
+
+
 @task_app.command("cancel", help="Cancel a task.")
 def task_cancel(
     ctx: typer.Context,
     task_id: str,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     view = Task.from_id(task_id, workspace=workspace).cancel()
     emit(

@@ -8,41 +8,16 @@ import pytest
 from lazycloud.cli.main import start
 
 from tests.api_server import ApiRequest, FakeApi, Reply, json_reply
-from tests.records import NOW, record_id
-
-
-def _machine(name: str, *, index: int = 0, **extra: object) -> dict[str, object]:
-    return {
-        "id": record_id(index),
-        "name": name,
-        "workspaces": ["team"],
-        "placement": f"machine:{record_id(index)}",
-        "provider": "agent",
-        "lifecycle": "ready",
-        "lifecycle_message": "",
-        "lifecycle_at": NOW,
-        "cpu": 8000,
-        "memory": 32768,
-        "gpu": "",
-        "gpu_count": 0,
-        "connected": True,
-        "schedulable": True,
-        "capacity_state": "available",
-        "capacity_reason": "",
-        "preflight_checks": [],
-        "remediation": [],
-        "agent_version": "1.0.0",
-        "created_at": NOW,
-        "updated_at": NOW,
-        **extra,
-    }
+from tests.records import NOW, machine_record, record_id
 
 
 def _serve_join(api: FakeApi, command: str) -> None:
     @api.route("POST", "/v1/machines/join-command")
     def join(request: ApiRequest) -> Reply:
         body = request.json()
-        machine = _machine(body["name"], workspaces=body["workspaces"], lifecycle="requested")
+        machine = machine_record(
+            record_id(0), body["name"], workspaces=body["workspaces"], lifecycle="requested"
+        )
         return json_reply({"command": command, "expires_at": NOW, "machine": machine}, 201)
 
 

@@ -245,14 +245,14 @@ class EndpointInvocation(Generic[P, R]):
         }
         return send_request(
             url,
-            method=_request_method(owner.methods),
+            method=request_method(owner.methods),
             json_body=payload,
             token=token,
             timeout_seconds=timeout,
         )
 
 
-def _request_method(methods: list[str]) -> str:
+def request_method(methods: list[str]) -> str:
     selected = [method.strip().upper() for method in methods if method.strip()]
     if "POST" in selected:
         return "POST"

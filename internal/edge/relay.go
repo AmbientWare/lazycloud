@@ -53,8 +53,9 @@ type peerToken struct {
 }
 
 type peerLink struct {
-	address string
-	at      time.Time
+	address    string
+	heldBodies admission
+	at         time.Time
 }
 
 func newRelaying(address string) (*relaying, error) {
@@ -86,8 +87,8 @@ func (e *Edge) register(ctx context.Context) {
 			}
 			return
 		}
-		if hosts := e.hosts.listening(); len(hosts) > 0 {
-			if err := e.queries.LinkHosts(ctx, LinkHostsParams{EdgeID: e.id, HostIds: hosts}); err != nil && ctx.Err() == nil {
+		if hosts, admits := e.hosts.listening(); len(hosts) > 0 {
+			if err := e.queries.LinkHosts(ctx, LinkHostsParams{EdgeID: e.id, HostIds: hosts, Admits: admits}); err != nil && ctx.Err() == nil {
 				e.logger.WarnContext(ctx, "restate the hosts' data connections", "error", err)
 			}
 		}
@@ -118,8 +119,8 @@ func (r *relaying) closePeers() {
 	}
 }
 
-func (e *Edge) linkHost(ctx context.Context, host uuid.UUID) {
-	if err := e.queries.LinkHosts(ctx, LinkHostsParams{EdgeID: e.id, HostIds: []uuid.UUID{host}}); err != nil && ctx.Err() == nil {
+func (e *Edge) linkHost(ctx context.Context, host uuid.UUID, admits bool) {
+	if err := e.queries.LinkHosts(ctx, LinkHostsParams{EdgeID: e.id, HostIds: []uuid.UUID{host}, Admits: []bool{admits}}); err != nil && ctx.Err() == nil {
 		e.logger.WarnContext(ctx, "record the host's data connection", "host_id", host, "error", err)
 	}
 }
@@ -136,35 +137,35 @@ func (e *Edge) stream(ctx context.Context, host uuid.UUID) (*parkedStream, error
 		if err != nil {
 			return nil, err
 		}
-		if peer != "" {
+		if peer.address != "" {
 			return e.relayTo(ctx, peer, host)
 		}
 	}
 	return e.hosts.take(ctx, host)
 }
 
-func (e *Edge) peerFor(ctx context.Context, host uuid.UUID) (string, error) {
+func (e *Edge) peerFor(ctx context.Context, host uuid.UUID) (peerLink, error) {
 	r := e.relay
 	now := time.Now()
 	r.mu.Lock()
 	link, known := r.links[host]
 	r.mu.Unlock()
 	if known && now.Sub(link.at) < peerTTL {
-		return link.address, nil
+		return link, nil
 	}
 	row, err := e.queries.HostEdge(ctx, host)
-	address := ""
+	link = peerLink{at: now}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
-		return "", fmt.Errorf("read the host's edge: %w", err)
+		return peerLink{}, fmt.Errorf("read the host's edge: %w", err)
 	case row.ID != e.id:
-		address = row.RelayAddress
+		link.address, link.heldBodies = row.RelayAddress, admission(row.Admits)
 	}
 	r.mu.Lock()
-	putCapped(r.links, host, peerLink{address: address, at: now}, maxCachedReleases)
+	putCapped(r.links, host, link, maxCachedReleases)
 	r.mu.Unlock()
-	return address, nil
+	return link, nil
 }
 
 func (e *Edge) forgetPeer(host uuid.UUID) {
@@ -188,7 +189,8 @@ func (r *relaying) inClusterConn(address string) (*grpc.ClientConn, error) {
 	return c, nil
 }
 
-func (e *Edge) relayTo(ctx context.Context, address string, host uuid.UUID) (*parkedStream, error) {
+func (e *Edge) relayTo(ctx context.Context, peer peerLink, host uuid.UUID) (*parkedStream, error) {
+	address := peer.address
 	conn, err := e.relay.inClusterConn(address)
 	if err != nil {
 		return nil, err
@@ -202,7 +204,7 @@ func (e *Edge) relayTo(ctx context.Context, address string, host uuid.UUID) (*pa
 		return nil, fmt.Errorf("relay to edge %s: %w", address, err)
 	}
 	relayed := &relayedStream{BidiStreamingClient: stream}
-	p := &parkedStream{stream: relayed, done: make(chan struct{}), relayed: true}
+	p := &parkedStream{stream: relayed, done: make(chan struct{}), relayed: true, heldBodies: peer.heldBodies}
 	p.onFinish = func(err error) {
 		if err != nil {
 			cancel()

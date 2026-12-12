@@ -28,9 +28,29 @@ func newAgentMetrics(a *Agent, registerer prometheus.Registerer) agentMetrics {
 		}),
 	}
 	if registerer != nil {
-		registerer.MustRegister(m.sessions, m.sampling, m.samples, containerCollector{a})
+		registerer.MustRegister(m.sessions, m.sampling, m.samples, containerCollector{a}, diskDeviceCollector{a})
 	}
 	return m
+}
+
+var diskDevicesDesc = prometheus.NewDesc("lazycloud_agent_disk_devices", //nolint:gochecknoglobals // An immutable metric description.
+	"The host's nbd devices by use: attached to a disk, held by a detached disk's mount that a running container keeps, or free.", []string{"use"}, nil)
+
+type diskDeviceCollector struct{ a *Agent }
+
+func (diskDeviceCollector) Describe(ch chan<- *prometheus.Desc) { ch <- diskDevicesDesc }
+
+func (c diskDeviceCollector) Collect(ch chan<- prometheus.Metric) {
+	if c.a.diskErr != nil {
+		return
+	}
+	use, err := c.a.diskEngine.DeviceUse()
+	if err != nil {
+		return
+	}
+	for name, n := range map[string]int{"attached": use.Attached, "held": use.Held, "free": use.All - use.Attached - use.Held} {
+		ch <- prometheus.MustNewConstMetric(diskDevicesDesc, prometheus.GaugeValue, float64(n), name)
+	}
 }
 
 var containersDesc = prometheus.NewDesc("lazycloud_agent_containers", "Containers the agent tracks by phase.", []string{"phase"}, nil) //nolint:gochecknoglobals // An immutable metric description.

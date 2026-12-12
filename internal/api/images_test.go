@@ -76,3 +76,87 @@ insert into image_reference_layers (reference, position, layer_id) select $1, 0,
 		t.Fatalf("redeploying picks up the new image as a new release: %+v", v2)
 	}
 }
+
+func TestAMemberListsAndDeletesAnImageOnceNothingDeploysIt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	const imageID = "img_000000000000000000000002"
+	reference := "registry.example.com/lazycloud/images@sha256:" + strings.Repeat("3", 64)
+	if _, err := e.pool.Exec(ctx, `
+with ws as (select id from workspaces where name = 'acme'),
+     src as (insert into source_objects (workspace_id, sha256, size_bytes) select id, sha256('src'), 1 from ws),
+     img as (insert into images (digest, id, dockerfile, python_version, architecture, reference, ready_at)
+             values (sha256('image'), $1, 'FROM x', '3.12', 'amd64', $2, now()) returning digest),
+     held as (insert into workspace_images (workspace_id, image_digest) select ws.id, img.digest from ws, img),
+     layer as (insert into image_layers (id, blob_digest, diff_id, frames)
+               values (gen_random_uuid(), 'sha256:' || encode(sha256('l'), 'hex'), 'sha256:' || encode(sha256('l'), 'hex'), 0) returning id)
+insert into image_reference_layers (reference, position, layer_id) select $2, 0, id from layer`, imageID, reference); err != nil {
+		t.Fatal(err)
+	}
+	viewer := e.token("viewer@example.com", false)
+	var me apitypes.Me
+	if status := e.do("GET", "/v1/me", viewer, nil, &me); status != 200 {
+		t.Fatalf("me: %d", status)
+	}
+	if _, err := e.pool.Exec(ctx, `insert into workspace_members (workspace_id, user_id, role)
+		select id, $1, 'member' from workspaces where name = 'acme'`, me.User.Id); err != nil {
+		t.Fatal(err)
+	}
+	var m apitypes.Member
+	if status := e.do("PATCH", "/v1/workspaces/acme/members/"+me.User.Id.String(), e.owner,
+		apitypes.MemberRoleRequest{Role: apitypes.InvitationRoleViewer}, &m); status != 200 {
+		t.Fatalf("make viewer: %d", status)
+	}
+
+	const list, one = "/v1/workspaces/acme/images", "/v1/workspaces/acme/images/" + imageID
+	var page apitypes.ImagePage
+	if status := e.do("GET", list, e.owner, nil, &page); status != 200 || len(page.Images) != 1 || page.NextCursor != nil {
+		t.Fatalf("list: %d %+v", status, page)
+	}
+	if got := page.Images[0]; got.Id != imageID || got.Kind != apitypes.Built || !got.Ready {
+		t.Fatalf("the listed image: %+v", got)
+	}
+	var apiErr apitypes.Error
+	for who, token := range map[string]string{"a viewer": viewer, "another account": e.outsider} {
+		for _, call := range [][2]string{{"GET", list}, {"DELETE", one}} {
+			if status := e.do(call[0], call[1], token, nil, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
+				t.Fatalf("%s %s as %s: %d %+v", call[0], call[1], who, status, apiErr)
+			}
+		}
+	}
+
+	var source string
+	if err := e.pool.QueryRow(ctx, "select encode(sha256('src'), 'hex')").Scan(&source); err != nil {
+		t.Fatal(err)
+	}
+	id := imageID
+	spec := apitypes.WorkloadSpec{
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: &id},
+		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
+	}
+	var d apitypes.Deployment
+	if status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
+		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}}, &d); status != 200 {
+		t.Fatalf("deploy: %d", status)
+	}
+	if status := e.do("DELETE", one, e.owner, nil, &apiErr); status != 409 || apiErr.Code != apitypes.Conflict {
+		t.Fatalf("deleting a deployed image: %d %+v", status, apiErr)
+	}
+	var deleted apitypes.Workload
+	if status := e.do("DELETE", "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales", e.owner, nil, &deleted); status != 200 {
+		t.Fatalf("delete the function: %d", status)
+	}
+	if status := e.do("DELETE", one, e.owner, nil, nil); status != 204 {
+		t.Fatalf("delete: %d", status)
+	}
+	for _, method := range []string{"GET", "DELETE"} {
+		if status := e.do(method, one, e.owner, nil, &apiErr); status != 404 || apiErr.Code != apitypes.NotFound {
+			t.Fatalf("%s a deleted image: %d %+v", method, status, apiErr)
+		}
+	}
+	if status := e.do("GET", list, e.owner, nil, &page); status != 200 || len(page.Images) != 0 {
+		t.Fatalf("list after the delete: %d %+v", status, page)
+	}
+}

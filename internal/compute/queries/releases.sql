@@ -20,8 +20,9 @@ update agent_releases set target = true where version = @version;
 
 -- name: OfferAgentUpdate :one
 update hosts h
-set updating_until = now() + make_interval(secs => @window_seconds::float8)
+set updating_until = now() + make_interval(secs => case when h.phase = 'joining' then @join_window_seconds::float8 else @window_seconds::float8 end)
 from agent_updates u
 where h.id = @id and u.host_id = h.id
-  and (h.updating_until is null or h.updating_until < now() - make_interval(secs => @retry_seconds::float8))
+  and (h.updating_until is null
+       or h.updating_until < now() - make_interval(secs => case when h.phase = 'joining' then 0 else @retry_seconds::float8 end))
 returning u.version, u.architecture, u.sha256;

@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
@@ -39,11 +40,31 @@ var (
 	// failed attach: it holds nothing to publish.
 	ErrNoLocalState = errors.New("disk has no local state")
 	// ErrAttachmentLost marks an attached disk whose daemon, device, mount
-	// or served generation had gone. Seal releases what remained and seals
-	// what had reached the head, so the disk is detached and its writes
-	// publish.
+	// or served generation had gone, or whose daemon answered nothing and
+	// was killed. Seal releases what remained and seals what had reached the
+	// head, so the disk is detached and its writes publish.
 	ErrAttachmentLost = errors.New("disk attachment lost")
 )
+
+const (
+	lostBase    = "the machine's storage service restarted"
+	lostChecked = "the machine could not check the disk"
+	lostDevice  = "the disk's connection on the machine closed"
+	lostDaemon  = "the machine's disk service stopped"
+	lostSilent  = "the machine's disk service stopped responding"
+)
+
+type lostError struct {
+	reason string
+	err    error
+}
+
+func (e *lostError) Error() string        { return "disk attachment lost: " + e.err.Error() }
+func (e *lostError) Unwrap() error        { return e.err }
+func (e *lostError) Is(target error) bool { return target == ErrAttachmentLost }
+
+// Reason is what the disk's owner reads of the loss.
+func (e *lostError) Reason() string { return e.reason }
 
 // Generation is a published generation of a disk: its number and the sha256
 // of its stored index, which hostproto.DiskIndexKey names.
@@ -76,13 +97,18 @@ type Published struct {
 type LocalDisk struct {
 	DiskID   string
 	Attached bool
+	// Lost is what the disk's owner reads of why its last attachment stopped
+	// working before it was released, and empty when it was released whole
+	// or is still attached. The disk holds what had reached it.
+	Lost string
 }
 
 // Engine operates the disks under one root directory.
 type Engine struct {
-	root  string
-	bases imagefsproto.DiskSourcesClient
-	log   *slog.Logger
+	root    string
+	bases   imagefsproto.DiskSourcesClient
+	log     *slog.Logger
+	silence time.Duration
 }
 
 // New returns an engine for the disks under root. bases, the host's
@@ -92,7 +118,7 @@ func New(root string, bases imagefsproto.DiskSourcesClient, logger *slog.Logger)
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Engine{root: filepath.Clean(root), bases: bases, log: logger}
+	return &Engine{root: filepath.Clean(root), bases: bases, log: logger, silence: silenceLimit}
 }
 
 const (

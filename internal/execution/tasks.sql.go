@@ -34,7 +34,7 @@ with finished as (
                    over (order by f.n) <= $4::bigint as inline
     from finished f
 )
-select b.id, a.name as app_name, w.name as function_name, b.release_id, r.version, b.status,
+select b.id, b.workload_id, w.app_id, a.name as app_name, w.name as function_name, b.release_id, r.version, b.status,
        b.attempt_count, b.max_attempts, b.preemptions, b.parent_task_id, b.root_task_id, b.available_at,
        b.created_at, b.started_at, b.finished_at, b.failure, b.scheduled_for,
        array(select at.container_id from attempts at
@@ -57,6 +57,8 @@ type FinishedTasksParams struct {
 
 type FinishedTasksRow struct {
 	ID           uuid.UUID
+	WorkloadID   uuid.UUID
+	AppID        uuid.UUID
 	AppName      string
 	FunctionName string
 	ReleaseID    uuid.UUID
@@ -101,6 +103,8 @@ func (q *Queries) FinishedTasks(ctx context.Context, arg FinishedTasksParams) ([
 		var i FinishedTasksRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.WorkloadID,
+			&i.AppID,
 			&i.AppName,
 			&i.FunctionName,
 			&i.ReleaseID,
@@ -375,8 +379,9 @@ func (q *Queries) TaskForRerun(ctx context.Context, arg TaskForRerunParams) (Tas
 }
 
 const taskResult = `-- name: TaskResult :one
-select t.status, r.encoding, r.data, r.display
+select t.status, t.workload_id, w.app_id, r.encoding, r.data, r.display
 from tasks t
+join workloads w on w.id = t.workload_id
 left join task_results r on r.task_id = t.id
 where t.id = $1 and t.workspace_id = $2
 `
@@ -387,10 +392,12 @@ type TaskResultParams struct {
 }
 
 type TaskResultRow struct {
-	Status   string
-	Encoding *string
-	Data     []byte
-	Display  []byte
+	Status     string
+	WorkloadID uuid.UUID
+	AppID      uuid.UUID
+	Encoding   *string
+	Data       []byte
+	Display    []byte
 }
 
 func (q *Queries) TaskResult(ctx context.Context, arg TaskResultParams) (TaskResultRow, error) {
@@ -398,6 +405,8 @@ func (q *Queries) TaskResult(ctx context.Context, arg TaskResultParams) (TaskRes
 	var i TaskResultRow
 	err := row.Scan(
 		&i.Status,
+		&i.WorkloadID,
+		&i.AppID,
 		&i.Encoding,
 		&i.Data,
 		&i.Display,
@@ -408,7 +417,7 @@ func (q *Queries) TaskResult(ctx context.Context, arg TaskResultParams) (TaskRes
 const taskViews = `-- name: TaskViews :many
 select t.id, a.name as app_name, w.name as function_name, t.release_id, r.version, t.status,
        t.attempt_count, t.max_attempts, t.preemptions, t.parent_task_id, t.root_task_id, t.available_at,
-       t.created_at, t.started_at, t.finished_at, t.failure, t.scheduled_for,
+       t.created_at, t.started_at, t.finished_at, t.failure, t.scheduled_for, t.submitted_by,
        -- The latest attempt's container, as zero or one element: a scalar
        -- subquery keeps the per-row index lookup, and the array keeps sqlc
        -- from reading it as non-null.
@@ -445,6 +454,7 @@ type TaskViewsRow struct {
 	FinishedAt   *time.Time
 	Failure      []byte
 	ScheduledFor *time.Time
+	SubmittedBy  *uuid.UUID
 	ContainerIds []uuid.UUID
 }
 
@@ -475,6 +485,7 @@ func (q *Queries) TaskViews(ctx context.Context, arg TaskViewsParams) ([]TaskVie
 			&i.FinishedAt,
 			&i.Failure,
 			&i.ScheduledFor,
+			&i.SubmittedBy,
 			&i.ContainerIds,
 		); err != nil {
 			return nil, err

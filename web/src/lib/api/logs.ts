@@ -1,4 +1,4 @@
-import { api, ApiError, ok, type Schemas } from "@/lib/api/client";
+import { api, notFound, ok, type Schemas } from "@/lib/api/client";
 import { readNdjson } from "@/lib/api/ndjson";
 import { taskFinished } from "@/lib/queries/tasks";
 
@@ -37,7 +37,7 @@ function openStream(
             ...options,
             params: {
               path: { workspace, container: source.output },
-              query: { after: query.after, follow: query.follow },
+              query,
             },
           })
         : "database" in source
@@ -123,7 +123,7 @@ async function sourceFinished(
     ).then(
       () => false,
       (error: unknown) => {
-        if (error instanceof ApiError && error.status === 404) return true;
+        if (notFound(error)) return true;
         throw error;
       },
     );

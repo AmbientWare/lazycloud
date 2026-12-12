@@ -90,5 +90,5 @@ def test_cli_masks_values_unless_revealed_lists_every_page_and_never_overwrites_
 
     modified = invoke_cli("--json", "secret", "modify", "B_KEY", "new")
     assert json.loads(modified.stdout) == {"name": "B_KEY", "updated": True}
-    deleted = invoke_cli("--json", "secret", "delete", "C_KEY")
+    deleted = invoke_cli("--json", "secret", "delete", "C_KEY", "--yes")
     assert json.loads(deleted.stdout) == {"name": "C_KEY", "deleted": True}

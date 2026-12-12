@@ -126,6 +126,10 @@ image = Image.from_uv(
 )
 ```
 
+Leave `architecture` unset and the image builds for amd64, or for the
+[machine](/platform/compute#your-own-machines) its workload is pinned to.
+arm64 images run only on a joined arm64 machine.
+
 The CLI still imports your module locally, so top-level imports need to resolve
 on your machine. Remote-only packages can be imported inside the function.
 
@@ -174,6 +178,16 @@ custom_image = Image.from_dockerfile("./Dockerfile", context_dir=".")
 
 `Image.from_id(image_id)` reuses an image the workspace already built, or a
 sandbox filesystem snapshot, given the `img_` ID the build or snapshot returned.
+
+List your workspace's images with `uv run lazycloud image list` or
+`Image.list()`. Use `uv run lazycloud image delete <image-id>` or
+`Image.from_id(image_id).delete()` to remove an unused image and its rebuilds.
+Wait for any builds or snapshots to finish and remove deployments and
+restorable snapshots that still use the image.
+
+An earlier version pinned to a deleted build cannot start or accept new tasks.
+Deploy its code again to rebuild it. Deleting a sandbox filesystem image
+permanently removes the files saved in that image.
 
 ### Private registries
 

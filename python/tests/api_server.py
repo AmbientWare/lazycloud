@@ -104,7 +104,11 @@ class _Handler(BaseHTTPRequestHandler):
         api.requests.append(request)
         for method, pattern, handler in api.routes:
             if method == request.method and pattern.fullmatch(request.path):
-                status, headers, body = handler(request)
+                try:
+                    status, headers, body = handler(request)
+                except StreamAborted:
+                    self.close_connection = True
+                    return
                 break
         else:
             status, headers, body = error_reply("not_found", "no such route", 404)
@@ -159,6 +163,7 @@ def serve_deployment(api: FakeApi, stored: set[str]) -> None:
             {"image": image_record(ready=True, python_version=request.json()["python_version"])}
         )
     )
+    api.route("GET", f"{TEAM}/machines")(lambda request: json_reply({"machines": []}))
 
     serve_sources(api, stored)
 

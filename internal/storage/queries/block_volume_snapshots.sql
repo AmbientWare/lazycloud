@@ -17,7 +17,7 @@ where block_volume_id = @block_volume_id and kind <> 'final' and state = 'failed
 
 -- name: ListBlockVolumeSnapshots :many
 select s.id, s.block_volume_id, s.database_id, s.database_name, s.engine, s.major_version, s.kind, s.state, s.taken_at,
-       s.expires_at, s.bytes
+       s.expires_at, s.bytes, coalesce(s.data_bytes, s.bytes) as data_bytes
 from block_volume_snapshots s
 where s.workspace_id = @workspace_id and s.state <> 'deleting'
   and (sqlc.narg(before)::uuid is null or s.id < sqlc.narg(before)::uuid)
@@ -31,13 +31,13 @@ select s.id from block_volume_snapshots s where s.id = @id and s.workspace_id = 
 
 -- name: MarkBlockVolumeSnapshotDeleting :execrows
 update block_volume_snapshots s
-set state = 'deleting'
+set state = 'deleting', expires_at = least(s.expires_at, now())
 where s.id = @id and s.workspace_id = @workspace_id and s.state <> 'deleting'
   and not exists (
       select 1 from block_volumes v where v.source_snapshot_id = s.id and v.state in ('pending', 'creating'));
 
 -- name: MarkWorkspaceBlockVolumeSnapshotsDeleting :execrows
-update block_volume_snapshots set state = 'deleting'
+update block_volume_snapshots set state = 'deleting', expires_at = least(expires_at, now())
 where workspace_id = @workspace_id and state <> 'deleting'
   and (not @platform_only::bool or connection_id is null);
 

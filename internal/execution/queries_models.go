@@ -9,6 +9,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type ContainerLog struct {
@@ -18,6 +19,9 @@ type ContainerLog struct {
 	Data        string
 	LoggedAt    time.Time
 	RequestID   *uuid.UUID
+	WorkspaceID *uuid.UUID
+	WorkloadID  *uuid.UUID
+	Writer      pgtype.Uint64
 }
 
 type ReleaseShape struct {

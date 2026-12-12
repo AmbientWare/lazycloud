@@ -61,6 +61,17 @@ install_virtiofsd() {
   chmod 0755 "$virtiofsd/bin/virtiofsd"
 }
 
+BUILDX_VERSION=0.39.1
+BUILDX_SHA256=903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4
+buildx_plugin=/usr/local/lib/docker/cli-plugins/docker-buildx
+
+install_buildx() {
+  shell sh -c "echo '$BUILDX_SHA256  $buildx_plugin' | sha256sum -c --status - 2>/dev/null" && return 0
+  fetch "$state/docker-buildx" "https://github.com/docker/buildx/releases/download/v$BUILDX_VERSION/buildx-v$BUILDX_VERSION.linux-amd64" "$BUILDX_SHA256"
+  shell install -D -m 0755 "$state/docker-buildx" "$buildx_plugin"
+  rm "$state/docker-buildx"
+}
+
 # mount_checkout mounts the checkout. The image's cloud-init skips mounts
 # named by tag, as Lima names them, so this adds Lima's to fstab once.
 mount_checkout() {
@@ -80,6 +91,7 @@ setup() {
   # build.
   shell sh -c "command -v gcc >/dev/null && command -v qemu-io >/dev/null ||
     dnf install -y -q gcc qemu-img"
+  install_buildx
   go=$(sed -n 's/^toolchain //p' go.mod)
   if [ "$(shell sh -c 'head -1 /usr/local/go/VERSION 2>/dev/null' || true)" != "$go" ]; then
     archive=$go.linux-amd64.tar.gz

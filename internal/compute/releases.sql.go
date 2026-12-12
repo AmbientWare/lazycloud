@@ -47,17 +47,19 @@ func (q *Queries) ClearTargetRelease(ctx context.Context, version string) error 
 
 const offerAgentUpdate = `-- name: OfferAgentUpdate :one
 update hosts h
-set updating_until = now() + make_interval(secs => $1::float8)
+set updating_until = now() + make_interval(secs => case when h.phase = 'joining' then $1::float8 else $2::float8 end)
 from agent_updates u
-where h.id = $2 and u.host_id = h.id
-  and (h.updating_until is null or h.updating_until < now() - make_interval(secs => $3::float8))
+where h.id = $3 and u.host_id = h.id
+  and (h.updating_until is null
+       or h.updating_until < now() - make_interval(secs => case when h.phase = 'joining' then 0 else $4::float8 end))
 returning u.version, u.architecture, u.sha256
 `
 
 type OfferAgentUpdateParams struct {
-	WindowSeconds float64
-	ID            uuid.UUID
-	RetrySeconds  float64
+	JoinWindowSeconds float64
+	WindowSeconds     float64
+	ID                uuid.UUID
+	RetrySeconds      float64
 }
 
 type OfferAgentUpdateRow struct {
@@ -67,7 +69,12 @@ type OfferAgentUpdateRow struct {
 }
 
 func (q *Queries) OfferAgentUpdate(ctx context.Context, arg OfferAgentUpdateParams) (OfferAgentUpdateRow, error) {
-	row := q.db.QueryRow(ctx, offerAgentUpdate, arg.WindowSeconds, arg.ID, arg.RetrySeconds)
+	row := q.db.QueryRow(ctx, offerAgentUpdate,
+		arg.JoinWindowSeconds,
+		arg.WindowSeconds,
+		arg.ID,
+		arg.RetrySeconds,
+	)
 	var i OfferAgentUpdateRow
 	err := row.Scan(&i.Version, &i.Architecture, &i.Sha256)
 	return i, err

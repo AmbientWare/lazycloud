@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/runnerproto"
 )
@@ -201,26 +203,39 @@ func (f *httpFront) close() error {
 }
 
 func (f *httpFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// An answer does not wait for the request's body: a refusal goes back
+	// while the agent still holds it, the workload may answer before it
+	// read it all, and a streamed body arrives while the answer goes back.
+	rc := http.NewResponseController(w)
+	_ = rc.EnableFullDuplex()
 	if f.sup.isDraining() {
-		w.Header().Set(BusyHeader, BusyDraining)
-		http.Error(w, "the container is draining", http.StatusServiceUnavailable)
+		refuseBusy(w, BusyDraining, "the container is draining")
 		return
 	}
 	worker := f.sup.workers.acquire(f.concurrency)
 	if worker == nil {
-		w.Header().Set(BusyHeader, BusyFull)
-		http.Error(w, "every worker of the container is busy", http.StatusServiceUnavailable)
+		refuseBusy(w, BusyFull, "every worker of the container is busy")
 		return
 	}
 	defer worker.release()
-	// The workload may answer before it read the whole body, and a
-	// streamed body arrives while the answer goes back.
-	rc := http.NewResponseController(w)
-	_ = rc.EnableFullDuplex()
+	if r.Header.Get(hostproto.AdmitHeader) != "" {
+		r = admittedOnceWorkerConnects(w, r)
+	}
 	if r.Body != nil && r.Body != http.NoBody {
 		r.Body = &requestBody{ReadCloser: r.Body, rc: rc}
 	}
 	worker.proxy.ServeHTTP(w, r)
+}
+
+func refuseBusy(w http.ResponseWriter, reason, message string) {
+	w.Header().Set(BusyHeader, reason)
+	http.Error(w, message, http.StatusServiceUnavailable)
+}
+
+func admittedOnceWorkerConnects(w http.ResponseWriter, r *http.Request) *http.Request {
+	r.Header.Del(hostproto.AdmitHeader)
+	workerConnected := func(httptrace.GotConnInfo) { w.WriteHeader(http.StatusContinue) }
+	return r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: workerConnected}))
 }
 
 // requestBody is the agent's request body as the proxy reads it. A read
@@ -337,18 +352,25 @@ func (h *httpWorker) open(addr string, concurrency int) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			var opErr *net.OpError
-			if errors.As(err, &opErr) && opErr.Op == "dial" {
-				w.Header().Set(BusyHeader, BusyFull)
-				http.Error(w, "the worker is restarting", http.StatusServiceUnavailable)
+			if workerRestarting(err) {
+				refuseBusy(w, BusyFull, "the worker is restarting")
 				return
 			}
-			http.Error(w, "the worker failed: "+err.Error(), http.StatusBadGateway)
+			answerAsWorkload(w, err)
 		},
 	}
 	h.workers.mu.Lock()
 	h.proxy, h.accepting = proxy, true
 	h.workers.mu.Unlock()
+}
+
+func workerRestarting(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
+func answerAsWorkload(w http.ResponseWriter, err error) {
+	apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the worker failed: "+err.Error())
 }
 
 func (h *httpWorker) stopAccepting() {

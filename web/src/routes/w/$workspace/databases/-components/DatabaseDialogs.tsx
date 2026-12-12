@@ -1,13 +1,19 @@
 import { useId, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { Square, Trash2 } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import type { Schemas } from "@/lib/api/client";
 import { countLabel } from "@/lib/format";
-import { deleteDatabase, refreshDatabases, updateDatabase } from "@/lib/queries/databases";
+import {
+  deleteDatabase,
+  keepDatabase,
+  refreshDatabases,
+  stopDatabase,
+  updateDatabase,
+} from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
 import { standbyMonthlyPrice } from "./database-labels";
@@ -70,7 +76,7 @@ export function DeleteDatabaseDialog({
               }
             >
               {finalBackup
-                ? "The data can be restored to a new database later."
+                ? "The final backup replaces all earlier backups. You can restore it to a new database."
                 : "Every backup of this database is deleted with it. The data cannot be recovered."}
             </span>
           </label>
@@ -80,16 +86,42 @@ export function DeleteDatabaseDialog({
   );
 }
 
+export function StopDatabaseDialog({ workspace, database, onClose }: DialogProps) {
+  const queryClient = useQueryClient();
+  const stop = useMutation({
+    mutationFn: () => stopDatabase(workspace, database.id),
+    onSuccess: (stopped) => {
+      keepDatabase(queryClient, workspace, stopped);
+      onClose();
+    },
+  });
+
+  return (
+    <ConfirmDialog
+      open
+      onCancel={onClose}
+      title={`Stop ${database.name}?`}
+      description={`Every connection drops, and workloads that connect to ${database.name} will fail until it starts again. ${
+        database.volume
+          ? "Its disk and backups are kept."
+          : "A cache keeps its data in memory, so the data is lost."
+      }`}
+      confirmLabel="Stop database"
+      icon={<Square className="fill-current" />}
+      pending={stop.isPending}
+      error={stop.error}
+      onConfirm={() => stop.mutate()}
+    />
+  );
+}
+
 function useUpdate({ workspace, database, onClose }: DialogProps) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: Schemas["UpdateDatabaseRequest"]) =>
       updateDatabase(workspace, database.id, body),
     onSuccess: (updated) => {
-      queryClient.setQueryData(
-        workspaceQueryKeys.databases.detail(workspace, database.id),
-        updated,
-      );
+      keepDatabase(queryClient, workspace, updated);
       onClose();
       return queryClient.invalidateQueries({
         queryKey: workspaceQueryKeys.databases.list(workspace),

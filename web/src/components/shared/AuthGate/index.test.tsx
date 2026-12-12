@@ -1,4 +1,4 @@
-import { stubFetch } from "@/test/fetch";
+import { apiError, stubFetch } from "@/test/fetch";
 import { sessionUser } from "@/test/fixtures";
 import { testQueryClient } from "@/test/query-client";
 import { StrictMode } from "react";
@@ -49,8 +49,7 @@ it.each([
   },
   {
     answer: "a refusal",
-    response: () =>
-      Response.json({ code: "forbidden", message: "Account access is disabled" }, { status: 403 }),
+    response: () => apiError(403, "forbidden", "Account access is disabled"),
     offers: "Sign out",
   },
   {

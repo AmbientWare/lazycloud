@@ -583,6 +583,10 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		diskLimit = int64(*start.Spec.Resources.DiskMib) << 20
 	}
 	trace := s.startTrace(ctx, cache, start.Workspace, image.Reference)
+	workspaceStorage, err := s.storage.WorkspaceEndpoints(ctx, start.Workspace)
+	if err != nil {
+		return nil, layerGrant{}, err
+	}
 	checkpointable := execution.Checkpointable(start.Kind, start.Purpose, start.Spec)
 	var restore *hostproto.SnapshotRestore
 	if checkpointable {
@@ -619,23 +623,24 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 			DiskLimitBytes: diskLimit,
 			GpuCount:       gpusOf(start.Spec.Resources),
 		},
-		Function:       function,
-		Pod:            pod,
-		Docker:         execution.DockerEnabled(start.Spec),
-		Restore:        restore,
-		Checkpointable: checkpointable,
-		Disks:          disksOut(start.Spec),
-		BlockVolume:    blockVolume,
-		Http:           http,
-		Environment:    env,
-		Volumes:        volumes,
-		Secrets:        secretValues,
-		Workspace:      start.WorkspaceName,
-		Layers:         layers,
-		Prefetch:       trace.prefetch,
-		RecordTrace:    trace.record,
-		VolumeTrace:    s.volumeTrace(ctx, cache, start, volumes),
-		VolumePeers:    sess.volumePeers(ctx, cache, start, volumes),
+		Function:         function,
+		Pod:              pod,
+		Docker:           execution.DockerEnabled(start.Spec),
+		Restore:          restore,
+		Checkpointable:   checkpointable,
+		Disks:            disksOut(start.Spec),
+		BlockVolume:      blockVolume,
+		Http:             http,
+		Environment:      env,
+		Volumes:          volumes,
+		Secrets:          secretValues,
+		Workspace:        start.WorkspaceName,
+		Layers:           layers,
+		Prefetch:         trace.prefetch,
+		RecordTrace:      trace.record,
+		VolumeTrace:      s.volumeTrace(ctx, cache, start, volumes),
+		VolumePeers:      sess.volumePeers(ctx, cache, start, volumes),
+		StorageEndpoints: slices.Compact(slices.Sorted(slices.Values(slices.Concat(s.platformStorage, workspaceStorage)))),
 	}}}, grant, nil
 }
 
@@ -726,7 +731,7 @@ func reportIn(c *hostproto.ContainerReport) (execution.ContainerReport, error) {
 
 func exitIn(e *hostproto.ContainerExit) execution.ContainerExit {
 	message := e.GetMessage()
-	if e.GetExitCode() != 0 && e.GetReason() != hostproto.ExitReason_EXIT_REASON_LOAD_ERROR {
+	if e.GetExitCode() != 0 && e.GetReason() == hostproto.ExitReason_EXIT_REASON_CRASHED {
 		message = fmt.Sprintf("exit code %d: %s", e.GetExitCode(), message)
 	}
 	exit := execution.ContainerExit{Message: message}
@@ -750,7 +755,7 @@ func exitIn(e *hostproto.ContainerExit) execution.ContainerExit {
 		exit.Reason = execution.StopExited
 		code := int(e.GetExitCode())
 		exit.ExitCode = &code
-	case hostproto.ExitReason_EXIT_REASON_CRASHED, hostproto.ExitReason_EXIT_REASON_UNSPECIFIED:
+	case hostproto.ExitReason_EXIT_REASON_CRASHED, hostproto.ExitReason_EXIT_REASON_LOST, hostproto.ExitReason_EXIT_REASON_UNSPECIFIED:
 		exit.Reason = execution.StopCrashed
 	}
 	return exit
@@ -771,6 +776,7 @@ func startFailure(err error) (string, bool) {
 	var missing *secrets.NotFoundError
 	var unreadable *secrets.UnreadableError
 	var unconvertible *images.ConversionError
+	var foreign *images.ArchitectureError
 	var refused *storageRefusal
 	var unrunnable *databaseSpecError
 	switch {
@@ -784,6 +790,8 @@ func startFailure(err error) (string, bool) {
 		return "the release's image has no pinned reference; deploy it again", true
 	case errors.As(err, &unconvertible):
 		return unconvertible.Error(), true
+	case errors.As(err, &foreign):
+		return foreign.Error(), true
 	case errors.As(err, &refused):
 		return refused.reason, true
 	case errors.As(err, &unrunnable):

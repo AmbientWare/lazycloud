@@ -453,7 +453,7 @@ func (c *container) adoptBlockVolume() {
 		}
 		if err != nil {
 			c.log.Error("an adopted container's block volume is not held and mounted; stopping it", "error", err)
-			c.fail(ctx, err.Error())
+			c.fail(ctx, "the machine could not hold the container's volume after restarting its services")
 		}
 	})
 }
@@ -676,7 +676,7 @@ func (a *Agent) resizeBlockVolume(command string, resize *hostproto.ResizeBlockV
 		req := &hostproto.RecordBlockVolumeGrowFailureRequest{ContainerId: c.id, Epoch: resize.GetEpoch()}
 		if err != nil {
 			c.log.Error("growing the block volume's filesystem failed", "size_gib", resize.GetSizeGib(), "error", err)
-			req.Failure = &hostproto.BlockVolumeGrowFailure{Message: err.Error()}
+			req.Failure = &hostproto.BlockVolumeGrowFailure{Message: "the machine could not grow the volume's filesystem"}
 		}
 		call, cancel := context.WithTimeout(ctx, hostproto.BlockVolumeCallTimeout)
 		_, recordErr := a.payload.RecordBlockVolumeGrowFailure(call, req)

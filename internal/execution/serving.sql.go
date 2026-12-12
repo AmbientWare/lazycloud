@@ -239,3 +239,21 @@ func (q *Queries) UpsertEndpointLoads(ctx context.Context, arg UpsertEndpointLoa
 	)
 	return err
 }
+
+const waitingAtOtherEdges = `-- name: WaitingAtOtherEdges :one
+select coalesce(sum(waiting), 0)::int
+from endpoint_loads
+where release_id = $1 and edge_id <> $2 and expires_at > now()
+`
+
+type WaitingAtOtherEdgesParams struct {
+	ReleaseID uuid.UUID
+	EdgeID    uuid.UUID
+}
+
+func (q *Queries) WaitingAtOtherEdges(ctx context.Context, arg WaitingAtOtherEdgesParams) (int32, error) {
+	row := q.db.QueryRow(ctx, waitingAtOtherEdges, arg.ReleaseID, arg.EdgeID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}

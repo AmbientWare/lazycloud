@@ -6,6 +6,7 @@ import typer
 
 from lazycloud._terminal.cards import notice_card
 from lazycloud.cli.components.errors import ClientError
+from lazycloud.cli.components.options import YesOption
 from lazycloud.cli.components.output import emit, table
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError
@@ -97,7 +98,7 @@ def workspace_list(ctx: typer.Context) -> None:
 
 @workspace_app.command(
     "create",
-    help="Create and select a workspace. Administrator access required.",
+    help="Create and select a workspace you own. Your plan sets how many you can own.",
 )
 def workspace_create(
     ctx: typer.Context,
@@ -174,12 +175,13 @@ def workspace_use(ctx: typer.Context, name: str) -> None:
 
 @workspace_app.command("rename", help="Rename the selected workspace.")
 def workspace_rename(ctx: typer.Context, name: str) -> None:
-    _require_profile_workspace()
     profile = get_profile()
+    current = _current_workspace(profile)
     with workspace_client() as client:
-        workspace = client.rename_workspace(_current_workspace(profile), name)
+        workspace = client.rename_workspace(current, name)
     try:
-        _save_workspace(profile, workspace.name)
+        if get_profile(profile.name, apply_env=False).workspace == current:
+            _save_workspace(profile, workspace.name)
     except (ConfigError, OSError) as exc:
         raise _selection_error(
             title="Workspace renamed",
@@ -190,7 +192,7 @@ def workspace_rename(ctx: typer.Context, name: str) -> None:
         ctx,
         payload=workspace.model_dump(mode="json"),
         view=notice_card(
-            f"Using {workspace.name}.",
+            f"{current} is now {workspace.name}.",
             title="Workspace renamed",
             tone="success",
         ),
@@ -199,12 +201,12 @@ def workspace_rename(ctx: typer.Context, name: str) -> None:
 
 @workspace_app.command(
     "delete",
-    help="Permanently delete a workspace. Administrator access required.",
+    help="Permanently delete a workspace you own.",
 )
 def workspace_delete(
     ctx: typer.Context,
     name: str,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+    yes: YesOption = False,
 ) -> None:
     profile = get_profile()
     current = profile.workspace

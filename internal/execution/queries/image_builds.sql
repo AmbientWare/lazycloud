@@ -11,7 +11,7 @@ order by created_at, id;
 
 -- name: DrainBuildContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'build ended'
 where image_build_id = @image_build_id and state in ('starting', 'ready')
 returning id, host_id;
 

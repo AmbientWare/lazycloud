@@ -4,13 +4,14 @@ import sys
 from collections.abc import Callable, Iterator
 from functools import partial
 from itertools import islice
-from typing import Annotated, TypeVar
+from typing import Annotated
 
 import typer
 
 from lazycloud._terminal.cards import empty_state
 from lazycloud._terminal.streams import console
 from lazycloud.cli.components.ids import parse_id
+from lazycloud.cli.components.options import DeploymentAppOption, WorkspaceOption
 from lazycloud.cli.components.output import (
     json_output_enabled,
     print_json_line,
@@ -22,7 +23,7 @@ from lazycloud.contracts.api import ContainerLogEntry, LogEntry
 from lazycloud.session.deployment import resolve_deployment
 from lazycloud.session.task import follow_log_stream
 
-EntryT = TypeVar("EntryT", LogEntry, ContainerLogEntry)
+LogStream = Callable[..., Iterator[LogEntry | ContainerLogEntry]]
 
 
 def logs(
@@ -31,6 +32,7 @@ def logs(
         str | None,
         typer.Option("--deployment", help="Deployment name or ID."),
     ] = None,
+    app: DeploymentAppOption = None,
     task_id: Annotated[str | None, typer.Option("--task-id")] = None,
     container_id: Annotated[str | None, typer.Option("--container-id")] = None,
     lines: Annotated[
@@ -49,32 +51,29 @@ def logs(
         int,
         typer.Option("--max-events", min=0, help="Stop after N streamed log events."),
     ] = 0,
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     if sum(item is not None for item in (deployment, task_id, container_id)) != 1:
         msg = "supply exactly one of --deployment, --task-id, or --container-id"
         raise typer.BadParameter(msg)
     client, selected_workspace = api_session(workspace=workspace)
-    open_stream: Callable[..., Iterator[LogEntry]]
-    if deployment is not None:
-        found = resolve_deployment(client, selected_workspace, deployment).deployment
-        open_stream = partial(
-            client.stream_workload_logs, selected_workspace, found.app, found.kind, found.name
-        )
-    elif task_id is not None:
-        open_stream = partial(
+
+    if task_id is not None:
+        stream = partial(
             client.stream_task_logs, selected_workspace, parse_id(task_id, "--task-id")
         )
     else:
-        assert container_id is not None
-        open_stream = partial(
-            client.stream_container_logs,
-            selected_workspace,
-            parse_id(container_id, "--container-id"),
-        )
+        if deployment is not None:
+            source = resolve_deployment(client, selected_workspace, deployment, app=app).deployment
+        else:
+            assert container_id is not None
+            source = client.get_container(
+                selected_workspace, parse_id(container_id, "--container-id")
+            )
+        stream = partial(client.stream_output, selected_workspace, source)
     print_logs(
         ctx,
-        open_stream,
+        stream,
         lines=lines,
         show_timestamp=show_timestamp,
         follow=follow,
@@ -84,7 +83,7 @@ def logs(
 
 def print_logs(
     ctx: typer.Context,
-    open_stream: Callable[..., Iterator[EntryT]],
+    open_stream: LogStream,
     *,
     lines: int,
     show_timestamp: bool,

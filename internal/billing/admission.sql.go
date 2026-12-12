@@ -100,7 +100,10 @@ func (q *Queries) LockAccountPlanLimitedAdditions(ctx context.Context, userID uu
 }
 
 const ownedWorkspaceCount = `-- name: OwnedWorkspaceCount :one
-select count(*)::int from workspace_members where user_id = $1 and role = 'owner'
+select count(*)::int
+from workspace_members m
+join workspaces w on w.id = m.workspace_id
+where m.user_id = $1 and m.role = 'owner' and w.state = 'active'
 `
 
 func (q *Queries) OwnedWorkspaceCount(ctx context.Context, userID uuid.UUID) (int32, error) {
@@ -252,4 +255,45 @@ func (q *Queries) WorkspaceOwner(ctx context.Context, workspaceID uuid.UUID) (uu
 	var user_id uuid.UUID
 	err := row.Scan(&user_id)
 	return user_id, err
+}
+
+const workspaceTerms = `-- name: WorkspaceTerms :many
+select m.workspace_id, a.terms_version,
+       (a.payment_method_attached_at is not null)::bool as has_card,
+       (a.complimentary_since is not null)::bool as complimentary
+from workspace_members m
+left join billing_accounts a on a.user_id = m.user_id
+where m.role = 'owner' and ($1::uuid is null or m.workspace_id = $1::uuid)
+`
+
+type WorkspaceTermsRow struct {
+	WorkspaceID   uuid.UUID
+	TermsVersion  *string
+	HasCard       bool
+	Complimentary bool
+}
+
+func (q *Queries) WorkspaceTerms(ctx context.Context, workspaceID *uuid.UUID) ([]WorkspaceTermsRow, error) {
+	rows, err := q.db.Query(ctx, workspaceTerms, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkspaceTermsRow
+	for rows.Next() {
+		var i WorkspaceTermsRow
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.TermsVersion,
+			&i.HasCard,
+			&i.Complimentary,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

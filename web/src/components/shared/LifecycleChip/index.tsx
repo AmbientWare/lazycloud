@@ -11,7 +11,9 @@ const tones: Record<MachineLifecycle, BadgeTone> = {
   booting: "warning",
   joining: "warning",
   ready: "success",
+  offline: "danger",
   draining: "muted",
+  preparing: "muted",
   stopping: "muted",
   stopped: "muted",
   resuming: "warning",
@@ -31,8 +33,8 @@ export function LifecycleChip({ lifecycle }: { lifecycle: MachineLifecycle }) {
   );
 }
 
-export function CapacityBadge(props: Parameters<typeof capacityBadge>[0]) {
-  const badge = capacityBadge(props);
+export function CapacityBadge({ capacityState }: { capacityState: Schemas["CapacityState"] }) {
+  const badge = capacityBadge(capacityState);
   if (!badge) return null;
   return <Badge tone={badge.tone}>{badge.label}</Badge>;
 }

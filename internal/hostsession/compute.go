@@ -83,6 +83,9 @@ func sessionOpenIn(hello *hostproto.Hello) compute.SessionOpen {
 	if attempt, err := uuid.Parse(hello.GetSleepAttemptId()); err == nil {
 		open.SleepAttempt = &attempt
 	}
+	if said := hello.GetAbilities(); said != nil {
+		open.Abilities = &compute.Abilities{Docker: said.GetDocker(), Checkpoint: said.GetCheckpoint()}
+	}
 	for _, feature := range hello.GetFeatures() {
 		switch feature {
 		case hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY:

@@ -438,18 +438,27 @@ func (q *Queries) RecordOrphanedIndex(ctx context.Context, arg RecordOrphanedInd
 
 const releaseDisk = `-- name: ReleaseDisk :execrows
 update disks
-set released_at = now(), failed_operation = null, failure_message = null, failed_at = null, updated_at = now()
-where id = $1 and holder_container_id = $2 and lease_token = $3
+set released_at = now(), failed_operation = $1::text, failure_message = $2::text,
+    failed_at = case when $1::text is null then null else now() end, updated_at = now()
+where id = $3 and holder_container_id = $4 and lease_token = $5
 `
 
 type ReleaseDiskParams struct {
+	Operation   *string
+	Message     *string
 	ID          uuid.UUID
 	ContainerID *uuid.UUID
 	LeaseToken  []byte
 }
 
 func (q *Queries) ReleaseDisk(ctx context.Context, arg ReleaseDiskParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseDisk, arg.ID, arg.ContainerID, arg.LeaseToken)
+	result, err := q.db.Exec(ctx, releaseDisk,
+		arg.Operation,
+		arg.Message,
+		arg.ID,
+		arg.ContainerID,
+		arg.LeaseToken,
+	)
 	if err != nil {
 		return 0, err
 	}

@@ -354,8 +354,8 @@ class RetryPolicy(APIModel):
 
 
 class Autoscaler(APIModel):
-    min_containers: Annotated[int, Field(ge=0, le=1000)] = 0
-    max_containers: Annotated[int, Field(ge=1, le=1000)] = 1
+    min_containers: Annotated[int, Field(ge=0, le=10000)] = 0
+    max_containers: Annotated[int, Field(ge=1, le=10000)] = 1
     tasks_per_container: Annotated[int, Field(ge=1, le=10000)] = 1
 
 
@@ -1093,7 +1093,18 @@ class DatabaseBackup(APIModel):
     state: DatabaseBackupState
     taken_at: AwareDatetime
     expires_at: AwareDatetime | None = None
-    bytes: Annotated[int | None, Field(description="Present once the backup is ready.")] = None
+    bytes: Annotated[
+        int | None,
+        Field(
+            description="The disk size the backup restores to. Present once the backup is ready."
+        ),
+    ] = None
+    data_bytes: Annotated[
+        int | None,
+        Field(
+            description="The bytes the backup holds, which count toward backup storage, once ready."
+        ),
+    ] = None
 
 
 class DatabaseBackupPage(APIModel):
@@ -1289,6 +1300,7 @@ class LiveAppState(StrEnum):
 
 class WorkloadState(StrEnum):
     active = "active"
+    paused = "paused"
     stopped = "stopped"
     deleted = "deleted"
 
@@ -1431,13 +1443,25 @@ class ImageStep(APIModel):
     groups: Annotated[list[Group] | None, Field(max_length=64)] = None
 
 
+class ImageKind(StrEnum):
+    built = "built"
+    filesystem = "filesystem"
+    mirror = "mirror"
+
+
 class Image(APIModel):
     id: Annotated[str, Field(pattern="^img_[0-9a-f]{24}$")]
+    kind: ImageKind
     python_version: str
     architecture: ImageArchitecture
     ready: Annotated[bool, Field(description="The image is published and can be deployed.")]
     created_at: AwareDatetime
     ready_at: AwareDatetime | None = None
+
+
+class ImagePage(APIModel):
+    images: list[Image]
+    next_cursor: str | None = None
 
 
 class ImageBuildStatus(StrEnum):
@@ -1954,7 +1978,9 @@ class MachineLifecycle(StrEnum):
     booting = "booting"
     joining = "joining"
     ready = "ready"
+    offline = "offline"
     draining = "draining"
+    preparing = "preparing"
     stopping = "stopping"
     stopped = "stopped"
     resuming = "resuming"
@@ -2019,6 +2045,12 @@ class Machine(APIModel):
     memory: Annotated[int, Field(description="Offered memory in MiB.")]
     gpu: str
     gpu_count: int
+    architecture: Annotated[
+        ImageArchitecture | None,
+        Field(
+            description="The CPU architecture the machine joined with; absent until it has joined."
+        ),
+    ] = None
     connected: Annotated[
         bool,
         Field(description="The agent's session is open and reported within the liveness timeout."),
@@ -2115,10 +2147,10 @@ class ComputeInstancePage(APIModel):
 
 
 class Instances(APIModel):
-    total: int
+    total: Annotated[int, Field(description="Listed instances that are not deleted.")]
     ready: int
-    pending: int
-    degraded: int
+    pending: Annotated[int, Field(description="Requested, provisioning, booting or joining.")]
+    degraded: Annotated[int, Field(description="Failed or offline.")]
 
 
 class Cost(APIModel):
@@ -2778,6 +2810,7 @@ class UsageCostCategory(StrEnum):
     volume = "volume"
     seats = "seats"
     unattributed = "unattributed"
+    network = "network"
 
 
 class UsageCostBucket(StrEnum):
@@ -2938,7 +2971,7 @@ class Scaling(APIModel):
 
 
 class ScaleRequest(APIModel):
-    containers: Annotated[int, Field(ge=0, le=1000)]
+    containers: Annotated[int, Field(ge=0, le=10000)]
 
 
 class DevboxState(StrEnum):
@@ -3278,6 +3311,16 @@ class Workspace(APIModel):
         Field(description="The caller's role; absent for an administrator who is not a member."),
     ] = None
     created_at: AwareDatetime
+    deletable: Annotated[
+        bool,
+        Field(description="Whether the caller may delete the workspace, or resume its deletion."),
+    ]
+    undeletable_message: Annotated[
+        str | None,
+        Field(
+            description="Why the caller may not, in words, for people. Present when not deletable."
+        ),
+    ] = None
 
 
 class MemberRoleRequest(APIModel):
@@ -4188,7 +4231,9 @@ class ComputeSummary(APIModel):
             description="The connected account the workspace lives in; absent on platform compute."
         ),
     ] = None
-    instances: Instances
+    instances: Annotated[
+        Instances, Field(description="Counts over the instances /v1/compute/instances lists.")
+    ]
     cost: Cost
     workload_count: int
 

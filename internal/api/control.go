@@ -216,6 +216,19 @@ func (s *server) StreamWorkloadLogs(ctx context.Context, req StreamWorkloadLogsR
 		req.Params.After, req.Params.Tail, req.Params.Follow)
 }
 
+func (s *server) StreamWorkloadOutput(ctx context.Context, req StreamWorkloadOutputRequestObject) (StreamWorkloadOutputResponseObject, error) {
+	ws, id, err := s.findWorkload(ctx, req.App, req.Kind, req.Name)
+	if err != nil {
+		return nil, err
+	}
+	query := execution.LogQuery{
+		After: pick.Value(req.Params.After), Tail: pick.Value(req.Params.Tail), Follow: pick.Value(req.Params.Follow), Heartbeat: logHeartbeat,
+	}
+	return ndjson(s, ctx, containerLogOut, func(emit func([]execution.ContainerLogEntry) error) error {
+		return s.owners.Execution.StreamWorkloadOutput(ctx, s.owners.Listener, ws.ID, uuid.UUID(id), query, emit)
+	}, "workload output stream", "workload", id), nil
+}
+
 func (s *server) ListTasks(ctx context.Context, req ListTasksRequestObject) (ListTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	filter := execution.TaskFilter{
@@ -248,7 +261,7 @@ func (s *server) StopTasks(ctx context.Context, req StopTasksRequestObject) (Sto
 
 func (s *server) RerunTask(ctx context.Context, req RerunTaskRequestObject) (RerunTaskResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	task, err := s.owners.Execution.RerunTask(ctx, ws.ID, execution.TaskID(req.Task))
+	task, err := s.owners.Execution.RerunTask(ctx, ws.ID, execution.TaskID(req.Task), submitterFrom(ctx))
 	if err != nil {
 		return nil, err
 	}

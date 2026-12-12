@@ -65,7 +65,7 @@ func (q *Queries) ContainerReleaseOf(ctx context.Context, id uuid.UUID) (uuid.UU
 
 const containerRoute = `-- name: ContainerRoute :one
 select c.id, c.host_id, c.state, c.purpose, c.exposed_ports, c.workspace_id, ws.name as workspace_name,
-       w.id as workload_id, w.app_id, w.kind, a.name as app_name, a.state as app_state, a.system, w.desired_state, r.spec,
+       w.id as workload_id, w.app_id, w.kind, a.name as app_name, a.system, r.spec,
        c.created_by_container
 from containers c
 join releases r on r.id = c.release_id
@@ -87,9 +87,7 @@ type ContainerRouteRow struct {
 	AppID              uuid.UUID
 	Kind               string
 	AppName            string
-	AppState           string
 	System             bool
-	DesiredState       string
 	Spec               apitypes.WorkloadSpec
 	CreatedByContainer *uuid.UUID
 }
@@ -109,9 +107,7 @@ func (q *Queries) ContainerRoute(ctx context.Context, id uuid.UUID) (ContainerRo
 		&i.AppID,
 		&i.Kind,
 		&i.AppName,
-		&i.AppState,
 		&i.System,
-		&i.DesiredState,
 		&i.Spec,
 		&i.CreatedByContainer,
 	)
@@ -150,9 +146,42 @@ func (q *Queries) DeleteOldContainerLeases(ctx context.Context) error {
 	return err
 }
 
+const drainClosedShells = `-- name: DrainClosedShells :many
+update containers c
+set state = 'draining', drain_started_at = now(), exit_message = 'its last shell closed'
+where c.id = any($1::uuid[]) and c.purpose = 'shell' and c.state = 'ready'
+  and not exists (select 1 from container_leases l where l.container_id = c.id and l.expires_at > now())
+returning c.id, c.host_id
+`
+
+type DrainClosedShellsRow struct {
+	ID     uuid.UUID
+	HostID *uuid.UUID
+}
+
+func (q *Queries) DrainClosedShells(ctx context.Context, containerIds []uuid.UUID) ([]DrainClosedShellsRow, error) {
+	rows, err := q.db.Query(ctx, drainClosedShells, containerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DrainClosedShellsRow
+	for rows.Next() {
+		var i DrainClosedShellsRow
+		if err := rows.Scan(&i.ID, &i.HostID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const drainExcessContainers = `-- name: DrainExcessContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'demand ended'
 where id in (
     select d.id from containers d
     where d.release_id = $1::uuid and d.purpose = 'serve' and d.state in ('starting', 'ready')
@@ -201,7 +230,7 @@ func (q *Queries) DrainExcessContainers(ctx context.Context, arg DrainExcessCont
 
 const drainIdleInstances = `-- name: DrainIdleInstances :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'idle past its timeout'
 where c.id in (
     select i.id from containers i
     where i.purpose <> 'serve' and i.state = 'ready'
@@ -245,7 +274,7 @@ func (q *Queries) DrainIdleInstances(ctx context.Context, batchSize int32) ([]Dr
 
 const drainServeContainersOfWorkload = `-- name: DrainServeContainersOfWorkload :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'stopped by request'
 where workload_id = $1::uuid and purpose = 'serve' and state in ('starting', 'ready')
 returning id, host_id
 `
@@ -277,7 +306,7 @@ func (q *Queries) DrainServeContainersOfWorkload(ctx context.Context, workloadID
 
 const drainUnservedInstances = `-- name: DrainUnservedInstances :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'the workload stopped'
 from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
@@ -312,18 +341,14 @@ func (q *Queries) DrainUnservedInstances(ctx context.Context) ([]DrainUnservedIn
 	return items, nil
 }
 
-const endContainerLeases = `-- name: EndContainerLeases :exec
-update container_leases set expires_at = least(expires_at, now())
-where holder_id = $1 and container_id = any($2::uuid[])
+const endWakeOfContainer = `-- name: EndWakeOfContainer :exec
+update pod_states s set woken_at = null
+from containers c
+where c.id = $1 and c.purpose = 'serve' and s.workload_id = c.workload_id and s.woken_at is not null
 `
 
-type EndContainerLeasesParams struct {
-	HolderID     uuid.UUID
-	ContainerIds []uuid.UUID
-}
-
-func (q *Queries) EndContainerLeases(ctx context.Context, arg EndContainerLeasesParams) error {
-	_, err := q.db.Exec(ctx, endContainerLeases, arg.HolderID, arg.ContainerIds)
+func (q *Queries) EndWakeOfContainer(ctx context.Context, containerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, endWakeOfContainer, containerID)
 	return err
 }
 
@@ -410,6 +435,7 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 const instanceRelease = `-- name: InstanceRelease :one
 select r.id, r.workload_id, w.kind, w.name, a.name as app_name, a.workspace_id, r.version, r.spec,
        release_mounters(r.spec) as mounters,
+       a.state as app_state,
        (w.desired_state <> 'deleted' and a.state = 'active' and ws.state = 'active')::bool as live
 from releases r
 join workloads w on w.id = r.workload_id
@@ -433,6 +459,7 @@ type InstanceReleaseRow struct {
 	Version     *int
 	Spec        apitypes.WorkloadSpec
 	Mounters    int32
+	AppState    string
 	Live        bool
 }
 
@@ -449,6 +476,7 @@ func (q *Queries) InstanceRelease(ctx context.Context, arg InstanceReleaseParams
 		&i.Version,
 		&i.Spec,
 		&i.Mounters,
+		&i.AppState,
 		&i.Live,
 	)
 	return i, err
@@ -456,7 +484,7 @@ func (q *Queries) InstanceRelease(ctx context.Context, arg InstanceReleaseParams
 
 const instanceView = `-- name: InstanceView :one
 select c.id, c.release_id::uuid as release_id, a.name as app_name, w.name as workload_name, w.kind, c.state,
-       c.purpose, c.keep_warm_seconds, c.active_until, c.stop_reason, c.exit_message, c.exit_code,
+       c.purpose, c.keep_warm_seconds, c.active_until, scale_holds(c) as held, c.stop_reason, c.exit_message, c.exit_code,
        c.created_at, c.ready_at, c.host_id, c.exposed_ports, r.spec
 from containers c
 join releases r on r.id = c.release_id
@@ -480,6 +508,7 @@ type InstanceViewRow struct {
 	Purpose         string
 	KeepWarmSeconds *int32
 	ActiveUntil     *time.Time
+	Held            bool
 	StopReason      *string
 	ExitMessage     *string
 	ExitCode        *int32
@@ -503,6 +532,7 @@ func (q *Queries) InstanceView(ctx context.Context, arg InstanceViewParams) (Ins
 		&i.Purpose,
 		&i.KeepWarmSeconds,
 		&i.ActiveUntil,
+		&i.Held,
 		&i.StopReason,
 		&i.ExitMessage,
 		&i.ExitCode,
@@ -591,7 +621,7 @@ func (q *Queries) ListSandboxes(ctx context.Context, arg ListSandboxesParams) ([
 }
 
 const lockPodWorkload = `-- name: LockPodWorkload :one
-select w.id, w.kind, w.desired_state, a.state as app_state, w.active_release_id,
+select w.id, w.kind, w.desired_state, a.name as app_name, a.state as app_state, w.active_release_id,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        coalesce((r.spec ->> 'keep_warm_seconds')::int = -1, false)::bool as always_on
 from workloads w
@@ -610,6 +640,7 @@ type LockPodWorkloadRow struct {
 	ID              uuid.UUID
 	Kind            string
 	DesiredState    string
+	AppName         string
 	AppState        string
 	ActiveReleaseID *uuid.UUID
 	HasDisks        bool
@@ -623,12 +654,34 @@ func (q *Queries) LockPodWorkload(ctx context.Context, arg LockPodWorkloadParams
 		&i.ID,
 		&i.Kind,
 		&i.DesiredState,
+		&i.AppName,
 		&i.AppState,
 		&i.ActiveReleaseID,
 		&i.HasDisks,
 		&i.AlwaysOn,
 	)
 	return i, err
+}
+
+const lockShellContainers = `-- name: LockShellContainers :exec
+select id from containers
+where id = any($1::uuid[]) and purpose = 'shell'
+order by id
+for update
+`
+
+func (q *Queries) LockShellContainers(ctx context.Context, containerIds []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockShellContainers, containerIds)
+	return err
+}
+
+const meetPodWake = `-- name: MeetPodWake :exec
+update pod_states set woken_at = null where workload_id = $1
+`
+
+func (q *Queries) MeetPodWake(ctx context.Context, workloadID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, meetPodWake, workloadID)
+	return err
 }
 
 const networkPoliciesOnHost = `-- name: NetworkPoliciesOnHost :many
@@ -681,7 +734,7 @@ func (q *Queries) ParkPod(ctx context.Context, workloadID uuid.UUID) error {
 
 const podRelease = `-- name: PodRelease :one
 select r.id, r.workload_id, w.app_id, w.kind, a.name as app_name, a.workspace_id, ws.name as workspace_name, r.spec,
-       (w.desired_state = 'active' and a.state = 'active')::bool as accepting
+       w.desired_state, a.state as app_state
 from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
@@ -698,7 +751,8 @@ type PodReleaseRow struct {
 	WorkspaceID   uuid.UUID
 	WorkspaceName string
 	Spec          apitypes.WorkloadSpec
-	Accepting     bool
+	DesiredState  string
+	AppState      string
 }
 
 func (q *Queries) PodRelease(ctx context.Context, id uuid.UUID) (PodReleaseRow, error) {
@@ -713,43 +767,58 @@ func (q *Queries) PodRelease(ctx context.Context, id uuid.UUID) (PodReleaseRow, 
 		&i.WorkspaceID,
 		&i.WorkspaceName,
 		&i.Spec,
-		&i.Accepting,
+		&i.DesiredState,
+		&i.AppState,
 	)
 	return i, err
 }
 
 const podReleases = `-- name: PodReleases :many
-with candidates as (
+with stalled as (
+    select w.id as workload_id,
+           (select c.release_id from containers c
+            where c.workload_id = w.id and c.purpose = 'serve' and c.ready_at is not null
+            order by c.ready_at desc limit 1) as last_ready
+    from workloads w
+    join apps a on a.id = w.app_id
+    join releases r on r.id = w.active_release_id
+    where w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active'
+      and r.start_failures >= $1::int and database_of(w.id) is null
+),
+candidates as (
     select c.release_id
     from containers c
     join releases r on r.id = c.release_id
     join workloads w on w.id = r.workload_id
-    where c.state <> 'stopped' and c.purpose = 'serve' and w.kind = 'pod' and c.release_id > $2::uuid
+    where c.state <> 'stopped' and c.purpose = 'serve' and w.kind = 'pod' and c.release_id > $3::uuid
     union
     select w.active_release_id
     from pod_states s
     join workloads w on w.id = s.workload_id
-    where not s.parked and (s.replicas > 0 or s.woken_at > now() - interval '15 minutes')
-      and w.active_release_id > $2
+    where not s.parked and (s.replicas > 0 or s.woken_at > now() - make_interval(secs => $2::float8))
+      and w.active_release_id > $3
+    union
+    select last_ready from stalled where last_ready > $3
     union
     select w.active_release_id
     from workloads w
     join apps a on a.id = w.app_id
     join releases r on r.id = w.active_release_id
     where w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active'
-      and w.active_release_id > $2
+      and w.active_release_id > $3
       and coalesce((r.spec ->> 'keep_warm_seconds')::int, 0) = -1
 ),
 batch as (
-    select release_id from candidates order by release_id limit $3
+    select release_id from candidates order by release_id limit $4
 )
 select a.workspace_id,
+       w.id as workload_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
         and ws.state = 'active')::bool as active,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
        (r.start_failures >= $1::int)::bool as failed,
        s.replicas,
-       coalesce(s.woken_at > now() - interval '15 minutes', false)::bool as woken,
+       coalesce(s.woken_at > now() - make_interval(secs => $2::float8), false)::bool as woken,
        coalesce(s.parked, false)::bool as parked,
        (coalesce((r.spec ->> 'keep_warm_seconds')::int, 0) = -1)::bool as always_on,
        coalesce(nullif((r.spec ->> 'keep_warm_seconds')::int, -1), 600)::int as keep_warm_seconds,
@@ -765,6 +834,17 @@ select a.workspace_id,
            select 1 from containers ac
            where ac.release_id = w.active_release_id and ac.state = 'ready' and ac.purpose = 'serve'
        )::bool as active_ready,
+       exists (
+           select 1 from containers ac
+           where ac.release_id = w.active_release_id and ac.state = 'starting' and ac.purpose = 'serve'
+             and ac.disk_wait_at is not null
+       )::bool as active_awaits_disk,
+       coalesce(stalled.last_ready = r.id and r.id <> w.active_release_id, false)::bool as fallback,
+       exists (
+           select 1 from containers lc
+           join container_leases l on l.container_id = lc.id
+           where lc.release_id = r.id and lc.state = 'ready' and lc.purpose = 'serve'
+       )::bool as leased,
        c.pending::int as pending,
        c.starting::int as starting,
        c.ready::int as ready,
@@ -776,6 +856,7 @@ join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
 join workspaces ws on ws.id = a.workspace_id
 left join pod_states s on s.workload_id = w.id
+left join stalled on stalled.workload_id = w.id
 join release_shapes shape on shape.id = r.id
 cross join lateral (
     select count(*) filter (where c.state = 'pending') as pending,
@@ -795,37 +876,47 @@ order by r.id
 
 type PodReleasesParams struct {
 	StartFailureLimit int32
+	WakeSeconds       float64
 	AfterID           uuid.UUID
 	BatchSize         int32
 }
 
 type PodReleasesRow struct {
-	WorkspaceID     uuid.UUID
-	Active          bool
-	Stopping        bool
-	Failed          bool
-	Replicas        *int32
-	Woken           bool
-	Parked          bool
-	AlwaysOn        bool
-	KeepWarmSeconds int32
-	HasDisks        bool
-	Database        bool
-	WorkloadLive    int32
-	MaxContainers   int32
-	ReleaseShape    ReleaseShape
-	BlockNetwork    bool
-	AllowList       []string
-	ActiveReady     bool
-	Pending         int32
-	Starting        int32
-	Ready           int32
-	Draining        int32
-	Warm            int32
+	WorkspaceID      uuid.UUID
+	WorkloadID       uuid.UUID
+	Active           bool
+	Stopping         bool
+	Failed           bool
+	Replicas         *int32
+	Woken            bool
+	Parked           bool
+	AlwaysOn         bool
+	KeepWarmSeconds  int32
+	HasDisks         bool
+	Database         bool
+	WorkloadLive     int32
+	MaxContainers    int32
+	ReleaseShape     ReleaseShape
+	BlockNetwork     bool
+	AllowList        []string
+	ActiveReady      bool
+	ActiveAwaitsDisk bool
+	Fallback         bool
+	Leased           bool
+	Pending          int32
+	Starting         int32
+	Ready            int32
+	Draining         int32
+	Warm             int32
 }
 
 func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]PodReleasesRow, error) {
-	rows, err := q.db.Query(ctx, podReleases, arg.StartFailureLimit, arg.AfterID, arg.BatchSize)
+	rows, err := q.db.Query(ctx, podReleases,
+		arg.StartFailureLimit,
+		arg.WakeSeconds,
+		arg.AfterID,
+		arg.BatchSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -835,6 +926,7 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 		var i PodReleasesRow
 		if err := rows.Scan(
 			&i.WorkspaceID,
+			&i.WorkloadID,
 			&i.Active,
 			&i.Stopping,
 			&i.Failed,
@@ -861,6 +953,9 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 			&i.BlockNetwork,
 			&i.AllowList,
 			&i.ActiveReady,
+			&i.ActiveAwaitsDisk,
+			&i.Fallback,
+			&i.Leased,
 			&i.Pending,
 			&i.Starting,
 			&i.Ready,
@@ -1211,18 +1306,20 @@ func (q *Queries) TouchContainer(ctx context.Context, id uuid.UUID) error {
 
 const upsertContainerLeases = `-- name: UpsertContainerLeases :exec
 insert into container_leases (container_id, holder_id, expires_at)
-select unnest($1::uuid[]), $2, now() + make_interval(secs => $3::float8)
+select id, $1, now() + make_interval(secs => $2::float8)
+from containers where id = any($3::uuid[]) and state <> 'stopped'
+order by id
 on conflict (container_id, holder_id) do update set expires_at = excluded.expires_at
 `
 
 type UpsertContainerLeasesParams struct {
-	ContainerIds []uuid.UUID
 	HolderID     uuid.UUID
 	TtlSeconds   float64
+	ContainerIds []uuid.UUID
 }
 
 func (q *Queries) UpsertContainerLeases(ctx context.Context, arg UpsertContainerLeasesParams) error {
-	_, err := q.db.Exec(ctx, upsertContainerLeases, arg.ContainerIds, arg.HolderID, arg.TtlSeconds)
+	_, err := q.db.Exec(ctx, upsertContainerLeases, arg.HolderID, arg.TtlSeconds, arg.ContainerIds)
 	return err
 }
 

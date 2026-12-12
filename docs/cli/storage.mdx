@@ -1,6 +1,6 @@
 ---
-title: "volume, disk, and file commands"
-description: "Volumes, disks, files, and artifacts from a terminal."
+title: "volume, disk, image, and file commands"
+description: "Volumes, disks, images, files, and artifacts from a terminal."
 ---
 
 import WorkspaceFlag from '/snippets/workspace-flag.mdx';
@@ -26,8 +26,19 @@ uv run lazycloud disk list
 uv run lazycloud disk delete NAME [-y]       # deletes everything on the disk; -y skips the prompt
 ```
 
-A deploy creates the [disks](/concepts/disks) its pods declare, so there is no
-`create`.
+A pod's first container creates the [disks](/concepts/disks) it declares, so
+there is no `create`.
+
+## lazycloud image
+
+```bash
+uv run lazycloud image list
+uv run lazycloud image delete IMAGE_ID [-y]  # refused while something uses the image; -y skips the prompt
+```
+
+Deploying builds [images](/concepts/images), and a sandbox saves its
+filesystem as one. The refusal names what still uses the image: stop that
+container, or delete or redeploy that workload, then delete again.
 
 ## Files
 

@@ -9,17 +9,23 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -45,6 +51,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const (
@@ -57,6 +64,7 @@ type env struct {
 	pool         *pgxpool.Pool
 	url          string
 	execution    *execution.Execution
+	edge         *edge.Edge
 	compute      *compute.Compute
 	identity     *identity.Identity
 	workos       *identitytest.WorkOS
@@ -66,13 +74,20 @@ type env struct {
 	containerAPI http.Handler
 	secrets      *secrets.Secrets
 	engines      *databasestest.Fleet
+	warnings     *warnings
 }
 
-var document *openapi3.T
+var (
+	document   *openapi3.T
+	operations routers.Router
+)
 
 func TestMain(m *testing.M) {
 	var err error
 	if document, err = api.GetSpec(); err != nil {
+		panic(err)
+	}
+	if operations, err = gorillamux.NewRouter(document); err != nil {
 		panic(err)
 	}
 	os.Exit(m.Run())
@@ -119,7 +134,8 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 	}
 	comp := compute.NewCompute(pool, e, computeConfig)
 	dist := t.TempDir()
-	logger := slog.New(slog.DiscardHandler)
+	logged := &warnings{}
+	logger := slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	bill := billing.NewBilling(pool, billing.Config{PublicURL: dashboardURL}, logger)
 	_, podTicketSigner, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -159,6 +175,7 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 		Observability: observability.NewObservability(pool, nil, logger), Changes: changes,
 		Compute: comp, Schedules: schedules.NewSchedules(pool, e), Edge: edges, Webhooks: callbacks.NewWebhooks(pool), Secrets: secretStore,
 		Databases: databases.NewDatabases(pool, store, comp, e, secretStore, databaseConfig),
+		SSH:       execution.NewSSHKeys(pool, secretStore),
 	}
 	cfg := api.Config{PublicURL: dashboardURL, ResendWebhookSecret: webhookSecret, ClientReleaseVersion: "9.9.9", AgentDistDir: dist}
 	handler, err := api.NewHandler(document, owners, cfg, logger)
@@ -193,9 +210,26 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 		t.Fatal(err)
 	}
 	return &env{
-		t: t, pool: pool, url: server.URL, execution: e, compute: comp, identity: id, workos: wos, owner: owner, outsider: outsider,
-		distDir: dist, containerAPI: containerAPI, secrets: secretStore, engines: engines,
+		t: t, pool: pool, url: server.URL, execution: e, edge: edges, compute: comp, identity: id, workos: wos, owner: owner, outsider: outsider,
+		distDir: dist, containerAPI: containerAPI, secrets: secretStore, engines: engines, warnings: logged,
 	}
+}
+
+type warnings struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (w *warnings) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.text.Write(p)
+}
+
+func (w *warnings) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.text.String()
 }
 
 func (e *env) do(method, path, token string, body any, out any) int {
@@ -211,12 +245,30 @@ func (e *env) do(method, path, token string, body any, out any) int {
 		e.t.Error(err)
 		return 0
 	}
+	e.checkContract(resp, data)
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
 			e.t.Errorf("%s %s: decode %q: %v", method, path, data, err)
 		}
 	}
 	return resp.StatusCode
+}
+
+func (e *env) checkContract(resp *http.Response, body []byte) {
+	e.t.Helper()
+	route, params, err := operations.FindRoute(resp.Request)
+	if err != nil {
+		return
+	}
+	input := &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: &openapi3filter.RequestValidationInput{Request: resp.Request, PathParams: params, Route: route},
+		Status:                 resp.StatusCode, Header: resp.Header,
+		Options: &openapi3filter.Options{IncludeResponseStatus: true},
+	}
+	input.SetBodyBytes(body)
+	if err := openapi3filter.ValidateResponse(e.t.Context(), input); err != nil {
+		e.t.Errorf("%s %s answered %d outside the contract: %v\n%s", resp.Request.Method, resp.Request.URL.Path, resp.StatusCode, err, body)
+	}
 }
 
 func (e *env) send(method, path, token string, body any, header http.Header) (*http.Response, error) {
@@ -325,6 +377,159 @@ func TestAuthenticationAuthorizationAndValidation(t *testing.T) {
 	if status := e.do("POST", "/v1/workspaces/acme/sources", e.owner,
 		map[string]any{"sha256": "XYZ", "size_bytes": 10}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
 		t.Fatalf("bad digest: %d %+v", status, apiErr)
+	}
+}
+
+func TestARequestMayNameEveryContainerAPlanAllows(t *testing.T) {
+	t.Parallel()
+	schemas := document.Components.Schemas
+	bounds := map[string]*float64{
+		"Autoscaler.min_containers": schemas["Autoscaler"].Value.Properties["min_containers"].Value.Max,
+		"Autoscaler.max_containers": schemas["Autoscaler"].Value.Properties["max_containers"].Value.Max,
+		"ScaleRequest.containers":   schemas["ScaleRequest"].Value.Properties["containers"].Value.Max,
+	}
+	for _, plan := range billing.Plans() {
+		for field, bound := range bounds {
+			if allowed := plan.Entitlements.MaxCPUContainers; bound != nil && float64(allowed) > *bound {
+				t.Errorf("%s stops at %v, under the %d containers the %s plan allows", field, *bound, allowed, plan.Name)
+			}
+		}
+	}
+}
+
+func (e *env) dial(t *testing.T) *net.TCPConn {
+	t.Helper()
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(e.url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
+		t.Fatal(err)
+	}
+	return conn.(*net.TCPConn)
+}
+
+func TestARequestIsRefusedBeforeABodyItsCallerMayNotSend(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	upload := "PUT /v1/workspaces/acme/containers/" + uuid.NewString() + "/files/content?path=/data/model.bin HTTP/1.1\r\nContent-Type: application/octet-stream\r\n"
+	signIn := "POST /v1/device-codes HTTP/1.1\r\nContent-Type: application/json\r\n"
+	for _, c := range []struct {
+		name, head string
+		sent       int
+		want       int
+	}{
+		{"no credential", upload, 1 << 10, http.StatusUnauthorized},
+		{"no credential, waiting to be told to continue", upload + "Expect: 100-continue\r\n", 0, http.StatusUnauthorized},
+		{"an unknown token", upload + "Authorization: Bearer lc_unknown\r\n", 1 << 10, http.StatusUnauthorized},
+		{"another account's token", upload + "Authorization: Bearer " + e.outsider + "\r\n", 1 << 10, http.StatusForbidden},
+		{"a device sign-in, which anyone may start", signIn, 1<<20 + 64<<10, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			conn := e.dial(t)
+			if _, err := fmt.Fprintf(conn, "%sHost: api.test\r\nContent-Length: %d\r\n\r\n%s", c.head, 4<<20, strings.Repeat("x", c.sent)); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatalf("no answer before the rest of the body: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != c.want {
+				t.Fatalf("answered %d before the rest of the body; want %d", resp.StatusCode, c.want)
+			}
+		})
+	}
+}
+
+func TestATokenRestrictedToOneWorkspaceIsRefusedEveryAccountOperationBeforeItsBody(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.token("admin@example.com", true)
+	restricted, err := e.identity.CreateToken(t.Context(), "admin@example.com", "acme", "ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	someone, code := uuid.NewString(), "ABCD-EFGH"
+	for _, op := range []string{
+		"GET /v1/me/sign-in-providers",
+		"GET /v1/tokens", "POST /v1/tokens", "DELETE /v1/tokens/" + someone,
+		"GET /v1/device-codes/" + code, "POST /v1/device-codes/" + code + "/approve", "POST /v1/device-codes/" + code + "/deny",
+		"POST /v1/workspaces", "DELETE /v1/workspaces/acme",
+		"POST /v1/invitations/" + someone + "/accept",
+		"PATCH /v1/users/" + someone,
+		"GET /v1/feedback", "POST /v1/feedback", "DELETE /v1/feedback/" + someone,
+		"GET /v1/domains", "POST /v1/domains", "GET /v1/domains/api.example.com", "DELETE /v1/domains/api.example.com",
+		"GET /v1/billing", "PUT /v1/billing/preferences", "POST /v1/billing/automatic-reload/resume", "PUT /v1/billing/plan",
+		"POST /v1/billing/payment-method-sessions", "POST /v1/billing/portal-sessions", "POST /v1/billing/credit-purchases",
+		"GET /v1/billing/costs", "GET /v1/billing/cost-series", "GET /v1/billing/accounts", "PUT /v1/billing/accounts/" + someone + "/complimentary",
+		"GET /v1/compute/instances",
+		"GET /v1/aws-connection", "POST /v1/aws-connection", "DELETE /v1/aws-connection", "POST /v1/aws-connection/validate",
+		"POST /v1/aws-connection/reconnect", "DELETE /v1/aws-connection/reconnect", "POST /v1/aws-connection/retry", "POST /v1/aws-connection/forget",
+		"GET /v1/fleet", "GET /v1/fleet/nodes", "GET /v1/fleet/spend",
+		"GET /v1/admin-alerts", "PUT /v1/admin-alerts", "GET /v1/admin-metrics",
+		"GET /v1/machines", "POST /v1/machines/join-command", "PATCH /v1/machines/gpu-1", "DELETE /v1/machines/gpu-1",
+	} {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+			conn := e.dial(t)
+			if _, err := fmt.Fprintf(conn, "%s HTTP/1.1\r\nHost: api.test\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n{",
+				op, restricted, 4<<20); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatalf("no answer before the rest of the body: %v", err)
+			}
+			var answer apitypes.Error
+			err = json.NewDecoder(resp.Body).Decode(&answer)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusForbidden || answer.Code != apitypes.Forbidden {
+				t.Fatalf("answered %d %+v (%v) before the rest of the body; want 403 forbidden", resp.StatusCode, answer, err)
+			}
+		})
+	}
+}
+
+func TestABodyItsCallerBreaksIsABadRequest(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	upload := "PUT /v1/workspaces/acme/containers/" + uuid.NewString() + "/files/content?path=/data/model.bin HTTP/1.1\r\n" +
+		"Host: api.test\r\nAuthorization: Bearer " + e.owner + "\r\nContent-Type: application/octet-stream\r\n"
+	for _, c := range []struct {
+		name, request string
+		closes        bool
+	}{
+		{"shorter than it said, then ended", upload + "Content-Length: 4096\r\n\r\n" + strings.Repeat("x", 1024), true},
+		{"broken chunk framing", upload + "Transfer-Encoding: chunked\r\n\r\nzz\r\n", false},
+		{"a Resend delivery shorter than it said, then ended",
+			"POST /webhooks/resend HTTP/1.1\r\nHost: api.test\r\nContent-Length: 4096\r\n\r\n" + strings.Repeat("x", 1024), true},
+		{"a Stripe delivery with broken chunk framing", "POST /webhooks/stripe HTTP/1.1\r\nHost: api.test\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			conn := e.dial(t)
+			if _, err := io.WriteString(conn, c.request); err != nil {
+				t.Fatal(err)
+			}
+			if c.closes {
+				if err := conn.CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answer apitypes.Error
+			err = json.NewDecoder(resp.Body).Decode(&answer)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusBadRequest || answer.Code != apitypes.InvalidRequest {
+				t.Fatalf("answered %d %+v (%v); want 400 invalid_request", resp.StatusCode, answer, err)
+			}
+		})
 	}
 }
 
@@ -643,5 +848,63 @@ func TestRunTaskStreamsTheTaskItsLogsAndResult(t *testing.T) {
 	}
 	if status := e.do("POST", fnPath+"/run", e.outsider, apitypes.RunTaskRequest{Input: input}, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
 		t.Fatalf("outsider: %d %+v", status, apiErr)
+	}
+}
+
+func TestEveryReadOfAnEmptyWorkspaceAnswersWithinTheContract(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	admin := e.token("admin@example.com", true)
+	for path, item := range document.Paths.Map() {
+		if item.Get == nil || strings.Count(path, "{") != strings.Count(path, "{workspace}") {
+			continue
+		}
+		answer := item.Get.Responses.Status(http.StatusOK)
+		if answer == nil || answer.Value.Content.Get("application/json") == nil {
+			continue
+		}
+		for _, token := range []string{e.owner, admin} {
+			if status := e.do("GET", strings.ReplaceAll(path, "{workspace}", "acme"), token, nil, nil); status >= 500 {
+				t.Errorf("GET %s: %d", path, status)
+			}
+		}
+	}
+}
+
+func TestRequestLogsAreKnownByTheRecordOrTheLines(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.deploy()
+	served := dbtest.One[uuid.UUID](t, e.pool, `
+insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
+select uuidv7(), a.workspace_id, w.id, w.active_release_id, 'GET', '/', 200, now(), 1, 0, 0
+from workloads w join apps a on a.id = w.app_id
+limit 1
+returning id`)
+	var logs apitypes.ContainerLogList
+	if status := e.do("GET", "/v1/workspaces/acme/requests/"+served.String()+"/logs", e.owner, nil, &logs); status != 200 || len(logs.Data) != 0 {
+		t.Fatalf("logs of a request that wrote nothing: %d %+v; want 200 and no lines", status, logs)
+	}
+	open := uuid.New()
+	dbtest.Exec(t, e.pool, `
+with c as (insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
+           select a.workspace_id, w.active_release_id, w.id, 'stopped', 1, 1000, 1 << 28
+           from workloads w join apps a on a.id = w.app_id limit 1
+           returning id, workspace_id)
+insert into container_logs (container_id, workspace_id, stream, data, logged_at, request_id)
+select id, workspace_id, 'stdout', 'streaming', now(), $1 from c`, open)
+	if status := e.do("GET", "/v1/workspaces/acme/requests/"+open.String()+"/logs", e.owner, nil, &logs); status != 200 || len(logs.Data) != 1 || logs.Data[0].Data != "streaming" {
+		t.Fatalf("logs of a request still being served: %d %+v; want 200 and the line it wrote", status, logs)
+	}
+	after := "/v1/workspaces/acme/requests/" + open.String() + "/logs?after=" + strconv.FormatInt(logs.Data[0].Id, 10)
+	if status := e.do("GET", after, e.owner, nil, &logs); status != 200 || len(logs.Data) != 0 {
+		t.Fatalf("logs after the last line of a request still being served: %d %+v; want 200 and no lines", status, logs)
+	}
+	for _, read := range []string{"", "/logs"} {
+		var apiErr apitypes.Error
+		path := "/v1/workspaces/acme/requests/" + uuid.NewString() + read
+		if status := e.do("GET", path, e.owner, nil, &apiErr); status != 404 || apiErr.Code != apitypes.NotFound {
+			t.Fatalf("GET %s of a request the workspace did not serve: %d %+v; want 404", path, status, apiErr)
+		}
 	}
 }

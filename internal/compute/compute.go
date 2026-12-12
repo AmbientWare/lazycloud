@@ -44,7 +44,8 @@ type Containers interface {
 	// DrainHostContainers stops claims on the host's ready containers and
 	// stops the ones still starting.
 	DrainHostContainers(ctx context.Context, tx pgx.Tx, host HostID) error
-	// DrainHostWorkspaces drains the host's containers of workspaces.
+	// DrainHostWorkspaces drains the host's containers of workspaces it has
+	// stopped serving and fails the runs there that are pinned to it.
 	DrainHostWorkspaces(ctx context.Context, tx pgx.Tx, host HostID, workspaces []uuid.UUID) error
 	// WakeReleasesOnHosts wakes planning for the releases whose containers
 	// on hosts could move to Spot.

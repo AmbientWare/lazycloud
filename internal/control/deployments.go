@@ -15,6 +15,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/schedules"
 )
 
 type WorkloadID uuid.UUID
@@ -121,6 +122,10 @@ func (c *Control) GetWorkload(ctx context.Context, workspace identity.WorkspaceI
 // Release reads the release the workload's active version runs, or the one
 // of version; ErrVersionNotFound when there is none.
 func (c *Control) Release(ctx context.Context, workspace identity.WorkspaceID, id WorkloadID, version *int) (apitypes.Release, error) {
+	return readRelease(ctx, c.queries, workspace, id, version)
+}
+
+func readRelease(ctx context.Context, q *Queries, workspace identity.WorkspaceID, id WorkloadID, version *int) (apitypes.Release, error) {
 	params := WorkloadReleaseParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)}
 	if version != nil {
 		if *version < 1 || *version > math.MaxInt32 {
@@ -128,7 +133,7 @@ func (c *Control) Release(ctx context.Context, workspace identity.WorkspaceID, i
 		}
 		params.Version = new(int32(*version))
 	}
-	row, err := c.queries.WorkloadRelease(ctx, params)
+	row, err := q.WorkloadRelease(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return apitypes.Release{}, ErrVersionNotFound
 	}
@@ -164,14 +169,18 @@ func ReleaseOfVersion(ctx context.Context, db DBTX, workload uuid.UUID, version 
 func (c *Control) StartWorkload(ctx context.Context, caller execution.Caller, workspace identity.WorkspaceID, id WorkloadID, version *int) (apitypes.Workload, error) {
 	return c.changeWorkload(ctx, caller, workspace, id, func(ctx context.Context, tx pgx.Tx, q *Queries, row LockWorkloadRow) error {
 		if version != nil {
-			if *version < 1 || *version > math.MaxInt32 {
-				return ErrVersionNotFound
-			}
-			release, err := ReleaseOfVersion(ctx, tx, row.ID, int32(*version))
+			selected, err := readRelease(ctx, q, workspace, id, version)
 			if err != nil {
 				return err
 			}
+			release := selected.Id
 			if row.ActiveReleaseID == nil || *row.ActiveReleaseID != release {
+				if err := execution.HoldWorkspaceImages(ctx, tx, workspace, selected.Spec); err != nil {
+					return err
+				}
+				if err := schedules.Apply(ctx, tx, row.ID, selected.Spec.Cron); err != nil {
+					return err
+				}
 				if err := q.SetActiveRelease(ctx, SetActiveReleaseParams{ID: row.ID, ReleaseID: release}); err != nil {
 					return fmt.Errorf("activate version %d: %w", *version, err)
 				}
@@ -194,7 +203,10 @@ func (c *Control) StartWorkload(ctx context.Context, caller execution.Caller, wo
 // retires its releases: containers stop and queued and running tasks are
 // cancelled. The name is free for a later deploy.
 func (c *Control) DeleteWorkload(ctx context.Context, caller execution.Caller, workspace identity.WorkspaceID, id WorkloadID) (apitypes.Workload, error) {
-	return c.changeWorkload(ctx, caller, workspace, id, func(ctx context.Context, _ pgx.Tx, q *Queries, row LockWorkloadRow) error {
+	return c.changeWorkload(ctx, caller, workspace, id, func(ctx context.Context, tx pgx.Tx, q *Queries, row LockWorkloadRow) error {
+		if err := schedules.Apply(ctx, tx, row.ID, nil); err != nil {
+			return err
+		}
 		return applyWorkloadState(ctx, q, row, WorkloadDeleted)
 	})
 }
@@ -267,11 +279,21 @@ func (c *Control) workloadView(ctx context.Context, q *Queries, workspace identi
 	return workloadOut(row), nil
 }
 
+func shownState(workload WorkloadState, app AppState) apitypes.WorkloadState {
+	switch {
+	case app == AppDeleted:
+		return apitypes.WorkloadStateDeleted
+	case app == AppPaused && workload == WorkloadActive:
+		return apitypes.WorkloadStatePaused
+	}
+	return apitypes.WorkloadState(workload)
+}
+
 func workloadOut(row WorkloadViewRow) apitypes.Workload {
 	appState := apitypes.AppState(row.AppState)
 	return apitypes.Workload{
 		Id: row.ID, App: row.AppName, Name: row.Name, Kind: apitypes.WorkloadKind(row.Kind),
-		State: apitypes.WorkloadState(row.DesiredState), AppState: &appState,
+		State: shownState(WorkloadState(row.DesiredState), AppState(row.AppState)), AppState: &appState,
 		Version: database.IntOf(row.Version), ReleaseId: row.ReleaseID,
 		RunningContainers: int(row.RunningContainers), CreatedAt: row.CreatedAt, DeployedAt: row.DeployedAt,
 	}

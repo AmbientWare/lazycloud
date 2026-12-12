@@ -40,8 +40,8 @@ type Container struct {
 	GPUCount     int
 	// Host is the name of the host the container was placed on.
 	Host *string
-	// ExpiresAt is when an instance with a timeout stops unless it is used
-	// again.
+	// ExpiresAt is when a container with a timeout stops unless it is used
+	// again; nil while its pod's scale holds it.
 	ExpiresAt *time.Time
 	// Image is the image reference the release runs, empty when the
 	// release names none.
@@ -138,24 +138,31 @@ func containerFrom(row ContainerViewsRow) Container {
 		CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt, StoppedAt: row.StoppedAt,
 		Kind: apitypes.WorkloadKind(row.Kind), Purpose: ContainerPurpose(row.Purpose), ExitCode: database.IntOf(row.ExitCode),
 		GPUCount: int(row.GpuCount), Host: row.HostName, Image: row.Image,
+		ExpiresAt: idleStop(row.KeepWarmSeconds, row.ActiveUntil, row.Held),
 	}
 	if row.StopReason != nil {
 		r := StopReason(*row.StopReason)
 		c.StopReason = &r
 	}
-	if row.KeepWarmSeconds != nil {
-		c.ExpiresAt = row.ActiveUntil
-	}
 	return c
+}
+
+func idleStop(keepWarm *int32, activeUntil *time.Time, held bool) *time.Time {
+	if keepWarm == nil || held {
+		return nil
+	}
+	return activeUntil
 }
 
 // StopContainer stops a container now. A pending one stops at once. A
 // starting, ready or draining one drains, and its running attempts end as
 // lost and retry by policy, so its host stops it without waiting for them.
-// Planning starts a replacement when the release still has work.
+// Planning starts a replacement when the release still has work; a pod's
+// wake is not work once its container is stopped here.
 func (e *Execution) StopContainer(ctx context.Context, caller Caller, workspace identity.WorkspaceID, id ContainerID) (Container, error) {
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
-		if err := admitCaller(ctx, e.queries.WithTx(tx), caller, workspace, id); err != nil {
+		q := e.queries.WithTx(tx)
+		if err := admitCaller(ctx, q, caller, workspace, id); err != nil {
 			return err
 		}
 		return e.stopContainer(ctx, tx, workspace, id, stopCause{exit: "stopped by request", lost: "the container was stopped by request"})
@@ -177,14 +184,20 @@ func (e *Execution) stopContainer(ctx context.Context, tx pgx.Tx, workspace iden
 	if err != nil {
 		return fmt.Errorf("lock container: %w", err)
 	}
-	switch ContainerState(row.State) {
+	state := ContainerState(row.State)
+	if state != ContainerStopped && state != ContainerDraining {
+		if err := q.EndWakeOfContainer(ctx, row.ID); err != nil {
+			return fmt.Errorf("end the pod's wake: %w", err)
+		}
+	}
+	switch state {
 	case ContainerStopped:
 		return nil
 	case ContainerPending:
 		return e.containerExited(ctx, tx, id, ContainerExit{Reason: StopRequested, Message: cause.exit})
 	case ContainerStarting, ContainerReady, ContainerDraining:
 	}
-	if err := q.DrainContainer(ctx, row.ID); err != nil {
+	if err := q.DrainContainer(ctx, DrainContainerParams{ID: row.ID, ExitMessage: &cause.exit}); err != nil {
 		return fmt.Errorf("drain container: %w", err)
 	}
 	attempts, err := q.RunningAttemptsOnContainer(ctx, row.ID)

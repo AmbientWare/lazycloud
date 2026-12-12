@@ -5,19 +5,23 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/client"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -35,12 +39,82 @@ const (
 	readyAttempt        = 5 * time.Second
 )
 
-var errCannotCheckpoint = errors.New("this host cannot checkpoint containers")
+// canCheckpoint reports whether Docker on this host checkpoints and
+// restores the agent's containers. The daemon does so only in experimental
+// mode; runc also needs CRIU, where runsc saves a sandbox itself.
+func canCheckpoint(info system.Info, ociRuntime string) bool {
+	if !info.ExperimentalBuild {
+		return false
+	}
+	if ociRuntime == runtimeRunsc {
+		return true
+	}
+	_, err := exec.LookPath("criu")
+	return err == nil
+}
 
 type restorePoint struct {
 	snapshot  string
 	dir       string
 	automatic bool
+	layout    snapshotLayout
+}
+
+// snapshotLayout is what a snapshot records of its container's mounts, in a
+// file beside the runtime's own: a runtime restores a checkpoint only into a
+// container with the mounts it was taken with, and which those are changes
+// from one release to the next.
+type snapshotLayout struct {
+	HostWorkspace bool `json:"host_workspace"`
+}
+
+const (
+	snapshotLayoutFile = "lazycloud-layout"
+	maxSnapshotLayout  = 4 << 10
+)
+
+func olderReleaseLayout(spec *hostproto.StartContainer) snapshotLayout {
+	return snapshotLayout{HostWorkspace: !rootDiskHoldsWorkspace(spec)}
+}
+
+func (c *container) recordLayout(ctx context.Context, dir string) error {
+	inspected, err := c.a.docker.ContainerInspect(ctx, c.dockerName(), client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("read the container's mounts: %w", err)
+	}
+	var layout snapshotLayout
+	for _, m := range inspected.Container.Mounts {
+		layout.HostWorkspace = layout.HostWorkspace || m.Destination == containerWorkspace
+	}
+	encoded, err := json.Marshal(layout)
+	if err != nil {
+		return fmt.Errorf("encode the snapshot's layout: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, snapshotLayoutFile), encoded, 0o600); err != nil {
+		return fmt.Errorf("record the snapshot's layout: %w", err)
+	}
+	return nil
+}
+
+func readLayout(dir string, unrecorded snapshotLayout) (snapshotLayout, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return snapshotLayout{}, fmt.Errorf("open the snapshot: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(snapshotLayoutFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return unrecorded, nil
+	}
+	if err != nil {
+		return snapshotLayout{}, fmt.Errorf("open the snapshot's layout: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	var layout snapshotLayout
+	if err := json.NewDecoder(io.LimitReader(file, maxSnapshotLayout)).Decode(&layout); err != nil {
+		return snapshotLayout{}, fmt.Errorf("read the snapshot's layout: %w", err)
+	}
+	return layout, nil
 }
 
 // restoreInto starts the created container id from point. Docker starts
@@ -48,11 +122,7 @@ type restorePoint struct {
 // the unpacked snapshot moves there first; that takes an agent that runs as
 // root on the Docker host, as disks already do.
 func (a *Agent) restoreInto(ctx context.Context, id string, point *restorePoint) error {
-	info, err := a.docker.Info(ctx, client.InfoOptions{})
-	if err != nil {
-		return fmt.Errorf("docker info: %w", err)
-	}
-	target := filepath.Join(info.Info.DockerRootDir, "containers", id, "checkpoints", point.snapshot)
+	target := filepath.Join(a.dockerRoot, "containers", id, "checkpoints", point.snapshot)
 	if err := moveDir(point.dir, target); err != nil {
 		return err
 	}
@@ -105,14 +175,15 @@ func (c *container) coldStart(snapshot string, err error) {
 	c.mu.Unlock()
 }
 
-func (c *container) prepareRestore(ctx context.Context, restore *hostproto.SnapshotRestore) (*restorePoint, error) {
+func (c *container) prepareRestore(ctx context.Context, spec *hostproto.StartContainer) (*restorePoint, error) {
+	restore := spec.GetRestore()
 	if restore == nil {
 		return nil, nil
 	}
 	if !c.checkpointable {
 		return nil, errors.New("only a checkpointable container restores a snapshot")
 	}
-	point, err := c.downloadRestore(ctx, restore)
+	point, err := c.downloadRestore(ctx, restore, olderReleaseLayout(spec))
 	if err == nil {
 		return point, nil
 	}
@@ -123,7 +194,7 @@ func (c *container) prepareRestore(ctx context.Context, restore *hostproto.Snaps
 	return nil, nil
 }
 
-func (c *container) downloadRestore(ctx context.Context, restore *hostproto.SnapshotRestore) (*restorePoint, error) {
+func (c *container) downloadRestore(ctx context.Context, restore *hostproto.SnapshotRestore, unrecorded snapshotLayout) (*restorePoint, error) {
 	id := restore.GetSnapshotId()
 	if !isUUID(id) {
 		return nil, fmt.Errorf("snapshot id %q is not a UUID", id)
@@ -147,7 +218,12 @@ func (c *container) downloadRestore(ctx context.Context, restore *hostproto.Snap
 		_ = os.RemoveAll(target)
 		return nil, fmt.Errorf("download snapshot: %w", err)
 	}
-	return &restorePoint{snapshot: id, dir: target, automatic: restore.GetAutomatic()}, nil
+	layout, err := readLayout(target, unrecorded)
+	if err != nil {
+		_ = os.RemoveAll(target)
+		return nil, err
+	}
+	return &restorePoint{snapshot: id, dir: target, automatic: restore.GetAutomatic(), layout: layout}, nil
 }
 
 func (a *Agent) snapshot(request *hostproto.SnapshotContainer) {
@@ -171,8 +247,7 @@ func (a *Agent) snapshot(request *hostproto.SnapshotContainer) {
 		cancel()
 		result := &hostproto.CompleteSnapshotRequest{ContainerId: request.GetContainerId(), SnapshotId: request.GetSnapshotId(), SizeBytes: size, Sha256: sum}
 		if err != nil {
-			result = &hostproto.CompleteSnapshotRequest{ContainerId: request.GetContainerId(), SnapshotId: request.GetSnapshotId(),
-				Failure: err.Error(), Unsupported: errors.Is(err, errCannotCheckpoint)}
+			result = &hostproto.CompleteSnapshotRequest{ContainerId: request.GetContainerId(), SnapshotId: request.GetSnapshotId(), Failure: string(reasonOf(err, "the machine could not save the container's snapshot"))}
 			a.log.Warn("snapshot failed", "container_id", request.GetContainerId(), "snapshot_id", request.GetSnapshotId(), "error", err)
 		} else {
 			a.log.Info("snapshot uploaded", "container_id", request.GetContainerId(), "snapshot_id", request.GetSnapshotId(), "bytes", size)
@@ -225,15 +300,18 @@ func (a *Agent) takeSnapshot(ctx context.Context, request *hostproto.SnapshotCon
 		}
 	}()
 	err = telemetry.Step(ctx, "agent.checkpoint", func(ctx context.Context) error {
-		reattach := c.detachForCheckpoint(ctx)
-		defer reattach()
-		return a.checkpoint(ctx, c, client.CheckpointCreateOptions{CheckpointID: id, CheckpointDir: dir, Exit: false})
+		reattach, err := c.detachForCheckpoint(ctx)
+		if err != nil {
+			return err
+		}
+		err = a.checkpoint(ctx, c, client.CheckpointCreateOptions{CheckpointID: id, CheckpointDir: dir, Exit: false})
+		return errors.Join(err, reattach())
 	})
 	if err != nil {
-		if cannotCheckpoint(err) {
-			return 0, "", fmt.Errorf("%w: %v", errCannotCheckpoint, err) //nolint:errorlint // the runtime's error is a message, not a cause to match
-		}
 		return 0, "", fmt.Errorf("checkpoint: %w", err)
+	}
+	if err := c.recordLayout(ctx, filepath.Join(dir, id)); err != nil {
+		return 0, "", err
 	}
 	uploadCtx, upload := telemetry.Start(ctx, "agent.snapshot_upload")
 	size, sum, err := a.uploadDir(uploadCtx, filepath.Join(dir, id), request.GetUploadUrl())
@@ -247,9 +325,15 @@ const detachTimeout = 10 * time.Second
 // closes the link, since no runtime checkpoints a container holding a host
 // socket. The returned function opens the link again; the supervisor
 // reopens its sockets once it reconnects.
-func (c *container) detachForCheckpoint(ctx context.Context) func() {
+func (c *container) detachForCheckpoint(ctx context.Context) (func() error, error) {
 	c.mu.Lock()
+	if c.away != nil {
+		c.mu.Unlock()
+		return nil, errors.New("a checkpoint of this container is already in progress")
+	}
 	l := c.link
+	away := &supervisorAway{back: make(chan struct{})}
+	c.away = away
 	c.mu.Unlock()
 	select {
 	case <-c.detached:
@@ -265,15 +349,58 @@ func (c *container) detachForCheckpoint(ctx context.Context) func() {
 	}
 	timer.Stop()
 	l.pause()
+	c.mu.Lock()
+	away.linkStopped = true
+	c.mu.Unlock()
 	for _, t := range []*http.Transport{c.control, c.ports, c.requests} {
 		if t != nil {
 			t.CloseIdleConnections()
 		}
 	}
-	return func() {
+	return func() error {
 		if err := l.resume(c.work); err != nil {
-			c.log.Error("reopening the link after a checkpoint failed", "error", err)
+			c.mu.Lock()
+			away.err = fmt.Errorf("reopen the supervisor link: %w", err)
+			close(away.back)
+			c.mu.Unlock()
+			c.stop(0)
+			return away.err
 		}
+		return nil
+	}, nil
+}
+
+type supervisorAway struct {
+	back        chan struct{}
+	linkStopped bool
+	err         error
+}
+
+func (c *container) dialer(socket string) supervisorDial {
+	path := filepath.Join(c.linkDir(), socket)
+	return func(ctx context.Context) (net.Conn, error) {
+		if err := c.awaitSupervisor(ctx); err != nil {
+			return nil, &net.OpError{Op: "dial", Net: "unix", Addr: &net.UnixAddr{Name: path, Net: "unix"}, Err: err}
+		}
+		return dialSupervisor(ctx, path)
+	}
+}
+
+func (c *container) awaitSupervisor(ctx context.Context) error {
+	c.mu.Lock()
+	away := c.away
+	c.mu.Unlock()
+	if away == nil {
+		return nil
+	}
+	c.log.Debug("a connection waits for the supervisor to reattach after a checkpoint")
+	select {
+	case <-away.back:
+		return away.err
+	case <-c.gone:
+		return errors.New("the container exited")
+	case <-ctx.Done():
+		return fmt.Errorf("wait for the supervisor to reattach: %w", ctx.Err())
 	}
 }
 
@@ -289,16 +416,6 @@ func (a *Agent) checkpoint(ctx context.Context, c *container, options client.Che
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
-}
-
-func cannotCheckpoint(err error) bool {
-	message := strings.ToLower(err.Error())
-	for _, sign := range []string{"criu version check failed", `"criu": executable file not found`, "only supported in experimental", "experimental feature is disabled", "not supported", "not implemented"} {
-		if strings.Contains(message, sign) {
-			return true
-		}
-	}
-	return false
 }
 
 func (c *container) waitReady(ctx context.Context, probe *hostproto.ReadinessProbe) error {
@@ -335,7 +452,7 @@ func (c *container) waitReady(ctx context.Context, probe *hostproto.ReadinessPro
 		}
 		last = err
 		if !hostproto.Sleep(ctx, interval) {
-			return fmt.Errorf("the container was not ready within %v: %w", timeout, last)
+			return tell(reasonf("the container was not ready within %s", timeout.String()), last)
 		}
 	}
 }

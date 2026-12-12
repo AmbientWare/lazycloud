@@ -1,3 +1,4 @@
+import { apiError } from "@/test/fetch";
 import { awsConnection } from "@/test/fixtures";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { QueryClient } from "@tanstack/react-query";
@@ -21,8 +22,7 @@ function serve(answers: Record<string, (() => Response | Promise<Response>)[]>):
   return sent;
 }
 
-const unavailable = () =>
-  Response.json({ code: "unavailable", message: "AWS is unavailable" }, { status: 503 });
+const unavailable = () => apiError(503, "unavailable", "AWS is unavailable");
 
 describe("AWS connection controller", () => {
   it("connects the trimmed account and keeps a failed attempt visible for retry", async () => {

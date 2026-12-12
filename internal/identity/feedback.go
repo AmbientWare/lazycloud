@@ -66,7 +66,7 @@ type FeedbackPage struct {
 // SubmitFeedback records the caller's feedback for the administrators,
 // within the account's hourly and daily limits.
 func (i *Identity) SubmitFeedback(ctx context.Context, p Principal, kind FeedbackKind, message string) error {
-	if err := p.RequireAccount("send feedback"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return err
 	}
 	if err := kind.check(); err != nil {
@@ -107,7 +107,7 @@ func (i *Identity) SubmitFeedback(ctx context.Context, p Principal, kind Feedbac
 // platform administrators. It counts against its author's rate limit until
 // Housekeeping removes it.
 func (i *Identity) DeleteFeedback(ctx context.Context, p Principal, id FeedbackID) error {
-	if err := requireAccountAdmin(p, "manage accounts"); err != nil {
+	if err := requireAccountAdmin(p); err != nil {
 		return err
 	}
 	deleted, err := i.queries.DeleteFeedback(ctx, uuid.UUID(id))
@@ -130,7 +130,7 @@ type FeedbackFilter struct {
 // ListFeedback pages through every account's feedback, newest first, for
 // platform administrators.
 func (i *Identity) ListFeedback(ctx context.Context, p Principal, f FeedbackFilter, before *FeedbackID, limit int) (FeedbackPage, error) {
-	if err := requireAccountAdmin(p, "manage accounts"); err != nil {
+	if err := requireAccountAdmin(p); err != nil {
 		return FeedbackPage{}, err
 	}
 	size := database.PageSize[int32](limit)

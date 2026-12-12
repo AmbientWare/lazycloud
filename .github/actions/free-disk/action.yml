@@ -1,0 +1,11 @@
+name: Free disk
+description: >-
+  Deletes the runner's preinstalled toolchains no job here uses, which the
+  image bake needs room for.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+        df -h /

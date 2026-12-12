@@ -89,7 +89,16 @@ func TestNotifyAllWakesEveryPackedID(t *testing.T) {
 	}
 }
 
-func TestListenerWakesEveryoneWhenItsConnectionDrops(t *testing.T) {
+func unwoken(t *testing.T, step string, wake <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-wake:
+		t.Fatalf("%s: woken", step)
+	default:
+	}
+}
+
+func TestListenerWakesItsSubscribersWhenItsConnectionDrops(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	listener := database.NewListener(pool, slog.New(slog.NewTextHandler(io.Discard, nil)), database.ChannelExecution)
@@ -97,8 +106,11 @@ func TestListenerWakesEveryoneWhenItsConnectionDrops(t *testing.T) {
 	key := uuid.NewString()
 	wake, cancel := listener.Subscribe(database.ChannelExecution, key)
 	defer cancel()
+	notified, cancelNotified := listener.Notified(database.ChannelExecution, key)
+	defer cancelNotified()
 	run(t, listener)
 	woken(t, "after LISTEN", wake)
+	unwoken(t, "after LISTEN, a subscriber to notifications only", notified)
 
 	listening := func() []int32 {
 		t.Helper()
@@ -114,6 +126,7 @@ func TestListenerWakesEveryoneWhenItsConnectionDrops(t *testing.T) {
 		t.Fatal(err)
 	}
 	woken(t, "after the connection dropped", wake)
+	unwoken(t, "after the connection dropped, a subscriber to notifications only", notified)
 
 	testkit.Await(t, "the listener connects again", func() ([]int32, bool) {
 		pids := listening()
@@ -124,5 +137,5 @@ func TestListenerWakesEveryoneWhenItsConnectionDrops(t *testing.T) {
 	default:
 	}
 	notifyAll(t, pool, database.ChannelExecution, key)
-	woken(t, "after a notify on the new connection", wake)
+	woken(t, "after a notify on the new connection", wake, notified)
 }

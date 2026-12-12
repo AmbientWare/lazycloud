@@ -111,6 +111,11 @@ select done.id, live.id, c.id from done, live, c`, uuid.UUID(doomed.ID), uuid.UU
 	if _, err := ident.GetWorkspace(ctx, admin, "doomed"); err == nil {
 		t.Fatal("workspace remains")
 	}
+	var queued, kept int
+	if err := pool.QueryRow(ctx, `select count(*) filter (where reference like '%' || $1), count(*) filter (where reference like '%' || $2)
+		from image_reference_deletions`, doomed.ID.String(), keep.ID.String()).Scan(&queued, &kept); err != nil || queued != 2 || kept != 0 {
+		t.Fatalf("repositories queued for the sweep: %d of the deleted workspace (want its build cache and filesystems), %d of the kept one, %v", queued, kept, err)
+	}
 	var billed int
 	if err := pool.QueryRow(ctx, "select count(distinct source_id) from ledger_entries where source_id = any($1)",
 		[]uuid.UUID{uuid.UUID(container), buildContainer}).Scan(&billed); err != nil || billed != 2 {

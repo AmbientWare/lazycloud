@@ -7,6 +7,7 @@ import typer
 from lazycloud.abstractions.image import Image
 from lazycloud.abstractions.pod import Pod
 from lazycloud.abstractions.shell import ShellSession
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import json_output_enabled, print_payload
 from lazycloud.cli.components.progress import attach_terminal
 from lazycloud.cli.execution import open_shell_session
@@ -21,7 +22,7 @@ def dev(
     ctx: typer.Context,
     handler: Annotated[str | None, typer.Argument()] = None,
     sync_dir: Annotated[str, typer.Option("--sync", help="Directory to sync.")] = "./",
-    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    workspace: WorkspaceOption = None,
 ) -> None:
     if json_output_enabled(ctx):
         raise typer.BadParameter("--json cannot be used with an interactive development session")

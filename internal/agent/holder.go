@@ -29,8 +29,10 @@ const (
 
 func (c *container) holderName() string { return c.dockerName() + "-net" }
 
+func (c *container) onHolderNetwork() bool { return c.checkpointable }
+
 func (c *container) networkTarget() string {
-	if c.checkpointable {
+	if c.onHolderNetwork() {
 		return c.holderName()
 	}
 	return c.dockerName()
@@ -58,6 +60,7 @@ func (a *Agent) startHolder(ctx context.Context, c *container) error {
 			CapDrop:        []string{"ALL"},
 			SecurityOpt:    []string{"no-new-privileges"},
 			ReadonlyRootfs: true,
+			ExtraHosts:     c.storage.hosts(),
 			Resources:      containertypes.Resources{Memory: holderMemory, PidsLimit: &pids},
 		},
 	}

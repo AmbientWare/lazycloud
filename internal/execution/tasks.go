@@ -49,6 +49,9 @@ type Task struct {
 	Root   TaskID
 	// ScheduledFor is the cron occurrence that admitted the task.
 	ScheduledFor *time.Time
+	// SubmittedBy is the user whose request admitted the task, or the root
+	// of its call graph.
+	SubmittedBy *identity.UserID
 	// Container ran the latest attempt.
 	Container *ContainerID
 	// NextAttemptAt is when a queued task that already ran is due again.
@@ -128,7 +131,7 @@ func nextRead(deadline, recheckAt *time.Time) <-chan time.Time {
 // inline.
 type FinishedTask struct {
 	Task   Task
-	Result *Payload
+	Result *Result
 	// ResultOmitted means the task has a result that did not fit the inline
 	// budget; TaskResult reads it.
 	ResultOmitted bool
@@ -194,7 +197,9 @@ func (e *Execution) finishedTasks(ctx context.Context, workspace identity.Worksp
 		switch {
 		case row.Encoding == nil:
 		case row.Inline:
-			finished[n].Result = &Payload{Encoding: Encoding(*row.Encoding), Data: row.Data, Display: row.Display}
+			finished[n].Result = &Result{
+				Payload: Payload{Encoding: Encoding(*row.Encoding), Data: row.Data, Display: row.Display}, App: row.AppID, Workload: row.WorkloadID,
+			}
 		default:
 			finished[n].ResultOmitted = true
 		}
@@ -236,7 +241,7 @@ func taskFrom(row TaskViewsRow) (Task, error) {
 		Version: row.Version, Status: TaskStatus(row.Status),
 		Attempts: int(row.AttemptCount), MaxAttempts: int(row.MaxAttempts), Preemptions: int(row.Preemptions),
 		Parent: (*TaskID)(row.ParentTaskID), Root: TaskID(row.ID), ScheduledFor: row.ScheduledFor,
-		CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
+		SubmittedBy: (*identity.UserID)(row.SubmittedBy), CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
 	}
 	if row.RootTaskID != nil {
 		task.Root = TaskID(*row.RootTaskID)
@@ -412,27 +417,37 @@ func idPrefixRange(prefix string) (uuid.UUID, uuid.UUID, bool) {
 	return low, high, true
 }
 
+// Result is the value a succeeded task returned and the function that
+// returned it.
+type Result struct {
+	Payload
+	App, Workload uuid.UUID
+}
+
 // TaskResult returns the value a succeeded task returned.
-func (e *Execution) TaskResult(ctx context.Context, workspace identity.WorkspaceID, id TaskID) (Payload, error) {
+func (e *Execution) TaskResult(ctx context.Context, workspace identity.WorkspaceID, id TaskID) (Result, error) {
 	row, err := e.queries.TaskResult(ctx, TaskResultParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Payload{}, ErrNotFound
+		return Result{}, ErrNotFound
 	}
 	if err != nil {
-		return Payload{}, fmt.Errorf("read task result: %w", err)
+		return Result{}, fmt.Errorf("read task result: %w", err)
 	}
 	if !TaskStatus(row.Status).Terminal() {
-		return Payload{}, ErrTaskNotFinished
+		return Result{}, ErrTaskNotFinished
 	}
 	if row.Encoding == nil {
-		return Payload{}, fmt.Errorf("%w: task %s", ErrNoResult, row.Status)
+		return Result{}, fmt.Errorf("%w: task %s", ErrNoResult, row.Status)
 	}
-	return Payload{Encoding: Encoding(*row.Encoding), Data: row.Data, Display: row.Display}, nil
+	return Result{
+		Payload: Payload{Encoding: Encoding(*row.Encoding), Data: row.Data, Display: row.Display}, App: row.AppID, Workload: row.WorkloadID,
+	}, nil
 }
 
 // RerunTask submits the task's input again, with the same upstream tasks, to
-// the release it ran on. Admission applies as for any submit.
-func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID) (Task, error) {
+// the release it ran on, as a task by starts. Admission applies as for any
+// submit.
+func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID, by *identity.UserID) (Task, error) {
 	row, err := e.queries.TaskForRerun(ctx, TaskForRerunParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Task{}, ErrNotFound
@@ -446,7 +461,7 @@ func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceI
 	}
 	release := row.ReleaseID
 	tasks, err := e.Submit(ctx, SubmitRequest{
-		Workspace: workspace, App: row.AppName, Function: row.FunctionName, Release: &release,
+		Workspace: workspace, App: row.AppName, Function: row.FunctionName, Release: &release, SubmittedBy: by,
 		Inputs: []TaskInput{{Payload: Payload{Encoding: Encoding(row.Encoding), Data: row.Data}, DependsOn: deps}},
 	})
 	if err != nil {

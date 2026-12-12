@@ -14,6 +14,7 @@ from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import cpus
 from lazycloud.agent_harness import AGENT_INSTALLATIONS, AgentHarness
 from lazycloud.cli.components.errors import ClientError
+from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import (
     emit,
     json_output_enabled,
@@ -23,7 +24,12 @@ from lazycloud.cli.components.output import (
 from lazycloud.cli.components.progress import CONNECTING_POLL_SECONDS
 from lazycloud.cli.control import workloads
 from lazycloud.cli.disks import disk_failure
-from lazycloud.cli.ssh import AppOption, WorkspaceOption, cancel_devbox_start, ssh_connection
+from lazycloud.cli.ssh import (
+    AppOption,
+    cancel_devbox_start,
+    ssh_connection,
+    unreachable_pod,
+)
 from lazycloud.clients.workloads import WorkloadsClient
 from lazycloud.contracts.api import Devbox, DevboxPhase, DevboxState, PodRole, SshHost
 from lazycloud.session.agent_login import LoginOutcome, login_agent
@@ -295,7 +301,7 @@ def stop(
 def _devbox_host(client: WorkloadsClient, name: str, app: str | None) -> SshHost:
     matches = client.ssh_hosts(app=app, pod=name, role=PodRole.devbox, limit=2)
     if not matches.hosts:
-        raise ClientError(f"devbox not found: {name}")
+        raise unreachable_pod(client, name, app=app)
     if len(matches.hosts) > 1 or matches.next_cursor:
         raise ClientError(f"Several apps have a devbox named {name}; select one with --app")
     return matches.hosts[0]

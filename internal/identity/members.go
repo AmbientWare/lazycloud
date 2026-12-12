@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -183,7 +184,10 @@ func (i *Identity) changeMember(ctx context.Context, ws WorkspaceID, user UserID
 		if err != nil {
 			return fmt.Errorf("lock member: %w", err)
 		}
-		return change(q, current)
+		if err := change(q, current); err != nil {
+			return err
+		}
+		return database.Notify(ctx, tx, ChannelAccess, user.String())
 	})
 	if err != nil {
 		return fmt.Errorf("change member %s: %w", user, err)

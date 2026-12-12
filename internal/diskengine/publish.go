@@ -360,12 +360,12 @@ func (e *Engine) CommitPublished(ctx context.Context, diskID string, generation 
 
 func (e *Engine) commit(ctx context.Context, p diskPaths, state *diskState, orphans []Generation) error {
 	next := state.Pending.generation()
-	if a := state.Attachment; a != nil && daemonAlive(p, a.DaemonPID) {
+	if a := state.Attachment; a != nil && daemonMayRun(p, a.DaemonPID) {
 		path, err := e.serveBase(ctx, p.id, next, p.pendingIndex(), p.framesDir())
 		if err != nil {
 			return err
 		}
-		if err := telemetry.Step(ctx, "diskengine.rebase", func(ctx context.Context) error { return rebase(ctx, p, state, path) }); err != nil {
+		if err := telemetry.Step(ctx, "diskengine.rebase", func(ctx context.Context) error { return e.served(p, a).rebase(ctx, state, path) }); err != nil {
 			return err
 		}
 		a.BasePath = path

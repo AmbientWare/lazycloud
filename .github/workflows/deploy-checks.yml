@@ -57,6 +57,8 @@ jobs:
         uses: ./.github/actions/changed
         with:
           paths: deploy/images
+      - uses: ./.github/actions/free-disk
+        if: steps.images.outputs.changed == 'true'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.images.outputs.changed == 'true'
         with:

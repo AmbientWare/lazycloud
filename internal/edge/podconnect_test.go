@@ -347,12 +347,9 @@ func TestAPodConnectionWithoutADirectPathIsRelayedThroughTheServer(t *testing.T)
 	pod, dialer := podFixture(t, pool, host, "mine", 1)
 	container := readyPodContainer(t, pool, pod, podHost)
 	dbtest.OwnWorkspaces(t, pool)
-	s := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(podHost), true })
-	forwarded := make(chan error, 1)
-	go func() {
-		forwarded <- s.Forward(&echoingStream{ctx: t.Context(), up: make(chan *hostproto.ForwardUp, 16)})
-	}()
-	testkit.Eventually(t, "the pod's host parks a stream", func() bool { return e.hosts.connected(podHost) })
+	parkStreams(t, e, podHost, func(ctx context.Context) hostproto.HostData_ForwardServer {
+		return &echoingStream{ctx: ctx, up: make(chan *hostproto.ForwardUp, 16)}
+	})
 
 	call := connectPod(t, e, host, dialer, podAddress(1), podFixturePort)
 	if route := call.route(t); route.GetContainerId() != container.String() || route.GetAddress() != "" || len(route.GetTicket()) != 0 {

@@ -25,6 +25,17 @@ import (
 
 var errContainerNotRunning error = &apitypes.Error{Code: apitypes.Unavailable, Message: "the container is not running"}
 
+func notReady(state execution.ContainerState) error {
+	switch state {
+	case execution.ContainerStopped, execution.ContainerDraining:
+		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("the container is %s", state)}
+	case execution.ContainerPending, execution.ContainerStarting:
+		return errStillStarting
+	case execution.ContainerReady:
+	}
+	return errContainerNotRunning
+}
+
 const (
 	shellReadyWait   = 5 * time.Minute
 	maxSocketMessage = 1<<20 + 64
@@ -58,7 +69,7 @@ func (s *server) liveContainer(ctx context.Context, container uuid.UUID) (execut
 		return execution.ContainerRoute{}, err
 	}
 	if route.State != execution.ContainerReady || route.Host == nil {
-		return execution.ContainerRoute{}, errContainerNotRunning
+		return execution.ContainerRoute{}, notReady(route.State)
 	}
 	return route, s.owners.Execution.Touch(ctx, route.ID)
 }
@@ -103,24 +114,10 @@ func (s *server) forward(ctx context.Context, container uuid.UUID, body any) (wr
 			out.Header.Set("Content-Type", "application/json")
 		}
 	}
-	resp, err := s.owners.Edge.RoundTrip(ctx, *route.Host, container, edge.ControlAPI, out) //nolint:bodyclose // The response closes it.
-	if err != nil {
-		return nil, err
-	}
 	return func(w http.ResponseWriter) error {
-		defer func() { _ = resp.Body.Close() }()
-		for _, name := range []string{"Content-Type", "Content-Length", "Lazycloud-Truncated", "Content-Disposition"} {
-			if v := resp.Header.Get(name); v != "" {
-				w.Header().Set(name, v)
-			}
-		}
-		w.WriteHeader(resp.StatusCode)
-		if _, err := io.Copy(w, resp.Body); err != nil && ctx.Err() == nil {
-			// The status is sent; dropping the connection tells the client
-			// the body is incomplete.
-			panic(http.ErrAbortHandler)
-		}
-		return nil
+		w, done := s.egressOf(ctx, w, route.Workspace, route.AppID, route.Workload)
+		defer done()
+		return s.owners.Edge.Relay(w, r, *route.Host, container, out)
 	}, nil
 }
 
@@ -185,9 +182,11 @@ func (s *server) StreamContainerOutput(ctx context.Context, req StreamContainerO
 	if _, err := s.userContainer(ctx, execution.ContainerID(req.Container)); err != nil {
 		return nil, err
 	}
-	after, follow := pick.Value(req.Params.After), pick.Value(req.Params.Follow)
+	query := execution.LogQuery{
+		After: pick.Value(req.Params.After), Tail: pick.Value(req.Params.Tail), Follow: pick.Value(req.Params.Follow), Heartbeat: logHeartbeat,
+	}
 	return ndjson(s, ctx, containerLogOut, func(emit func([]execution.ContainerLogEntry) error) error {
-		return s.owners.Execution.StreamContainerOutput(ctx, s.owners.Listener, execution.CallerUser, ws.ID, execution.ContainerID(req.Container), after, follow, logHeartbeat, emit)
+		return s.owners.Execution.StreamContainerOutput(ctx, s.owners.Listener, execution.CallerUser, ws.ID, execution.ContainerID(req.Container), query, emit)
 	}, "container output stream", "container", req.Container.String()), nil
 }
 
@@ -258,7 +257,11 @@ func (sh shellSocket) VisitOpenContainerShellResponse(w http.ResponseWriter) err
 	route, err := s.waitReady(ctx, sh.container)
 	if err != nil {
 		sendSocketError(ctx, client, err.Error())
-		_ = client.Close(websocket.StatusTryAgainLater, "the container is not running")
+		status := websocket.StatusTryAgainLater
+		if code := apitypes.CodeOf(err); code != apitypes.Unavailable && code != apitypes.Internal {
+			status = websocket.StatusPolicyViolation
+		}
+		_ = client.Close(status, database.Truncate(err.Error(), 120))
 		return nil
 	}
 	defer s.holdWhile(ctx, sh.container)()
@@ -275,7 +278,9 @@ func (sh shellSocket) VisitOpenContainerShellResponse(w http.ResponseWriter) err
 	}
 	defer func() { _ = upstream.CloseNow() }()
 	upstream.SetReadLimit(maxSocketMessage)
-	relaySockets(ctx, client, upstream)
+	flow := s.owners.Edge.OpenFlow(route.Workspace, route.AppID, route.Workload)
+	defer flow.Close()
+	relaySockets(ctx, client, upstream, flow)
 	return nil
 }
 
@@ -296,7 +301,7 @@ func (s *server) waitReady(ctx context.Context, container execution.ContainerID)
 				return route, nil
 			}
 		case execution.ContainerStopped, execution.ContainerDraining:
-			return route, errContainerNotRunning
+			return route, notReady(route.State)
 		case execution.ContainerPending, execution.ContainerStarting:
 		}
 		if time.Now().After(deadline) {
@@ -311,10 +316,10 @@ func (s *server) waitReady(ctx context.Context, container execution.ContainerID)
 	}
 }
 
-func relaySockets(ctx context.Context, client, upstream *websocket.Conn) {
+func relaySockets(ctx context.Context, client, upstream *websocket.Conn, flow *edge.Flow) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	copyMessages := func(from, to *websocket.Conn) {
+	copyMessages := func(from, to *websocket.Conn, sent func(int)) {
 		defer cancel()
 		for {
 			kind, data, err := from.Read(ctx)
@@ -329,14 +334,15 @@ func relaySockets(ctx context.Context, client, upstream *websocket.Conn) {
 			if err := to.Write(ctx, kind, data); err != nil {
 				return
 			}
+			sent(len(data))
 		}
 	}
 	done := make(chan struct{})
 	go func() { // waited for below
 		defer close(done)
-		copyMessages(upstream, client)
+		copyMessages(upstream, client, flow.Sent)
 	}()
-	copyMessages(client, upstream)
+	copyMessages(client, upstream, func(int) {})
 	<-done
 }
 
@@ -352,7 +358,7 @@ type containerTransport struct {
 }
 
 func (t containerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return t.edge.RoundTrip(r.Context(), t.host, t.container, edge.ControlAPI, r)
+	return t.edge.RoundTrip(r.Context(), t.host, t.container, r)
 }
 
 func (s *server) OpenSshTunnel(ctx context.Context, req OpenSshTunnelRequestObject) (OpenSshTunnelResponseObject, error) {
@@ -397,7 +403,7 @@ func (t sshTunnel) VisitOpenSshTunnelResponse(w http.ResponseWriter) error {
 	}
 	out.Header.Set("Connection", "Upgrade")
 	out.Header.Set("Upgrade", edge.TunnelProtocol)
-	resp, err := s.owners.Edge.RoundTrip(ctx, host, uuid.UUID(container), edge.ControlAPI, out)
+	resp, err := s.owners.Edge.RoundTrip(ctx, host, uuid.UUID(container), out)
 	if err != nil {
 		_ = client.Close(websocket.StatusTryAgainLater, database.Truncate(err.Error(), 120))
 		return nil
@@ -408,11 +414,13 @@ func (t sshTunnel) VisitOpenSshTunnelResponse(w http.ResponseWriter) error {
 		_ = client.Close(websocket.StatusInternalError, "the pod's SSH server refused the connection ("+strconv.Itoa(resp.StatusCode)+")")
 		return nil
 	}
-	bridgeTunnel(ctx, client, tunnel)
+	flow := s.owners.Edge.OpenFlow(t.workspace, pod.App, pod.Workload)
+	defer flow.Close()
+	bridgeTunnel(ctx, client, tunnel, flow)
 	return nil
 }
 
-func bridgeTunnel(ctx context.Context, client *websocket.Conn, tunnel io.ReadWriter) {
+func bridgeTunnel(ctx context.Context, client *websocket.Conn, tunnel io.ReadWriter, flow *edge.Flow) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
@@ -426,6 +434,7 @@ func bridgeTunnel(ctx context.Context, client *websocket.Conn, tunnel io.ReadWri
 				if werr := client.Write(ctx, websocket.MessageBinary, buf[:n]); werr != nil {
 					return
 				}
+				flow.Sent(n)
 			}
 			if err != nil {
 				_ = client.Close(websocket.StatusNormalClosure, "")

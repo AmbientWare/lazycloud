@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -17,7 +17,6 @@ from lazycloud.clients.api import (
 from lazycloud.contracts.api import (
     ContainerFile,
     ContainerFileList,
-    ContainerLogEntry,
     ContainerPort,
     ContainerPortList,
     CreateInstanceRequest,
@@ -78,17 +77,6 @@ class WorkloadsClient:
             self._container(container_id, "connect"),
             params={"wait_seconds": wait_seconds} if wait_seconds else None,
             read_timeout=wait_seconds + _WAIT_MARGIN_SECONDS if wait_seconds else None,
-        )
-
-    def stream_output(
-        self, container_id: UUID, *, after: int = 0, follow: bool = False
-    ) -> Iterator[ContainerLogEntry]:
-        return self.api._stream_lines(
-            ContainerLogEntry,
-            self._container(container_id, "output"),
-            after=after,
-            tail=None,
-            follow=follow,
         )
 
     def start_process(self, container_id: UUID, request: ProcessRequest) -> Process:

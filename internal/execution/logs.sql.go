@@ -189,6 +189,33 @@ func (q *Queries) LogCursor(ctx context.Context, id int64) (int64, error) {
 	return writer, err
 }
 
+const pruneTaskLogs = `-- name: PruneTaskLogs :execrows
+with due as (
+    select t.id from tasks t
+    where t.workspace_id = any($1::uuid[]) and not t.logs_pruned
+      and t.finished_at < now() - make_interval(secs => $2::float8)
+    limit $3
+    for update skip locked
+), gone as (
+    delete from task_logs l using due where l.task_id = due.id
+)
+update tasks t set logs_pruned = true from due where t.id = due.id
+`
+
+type PruneTaskLogsParams struct {
+	WorkspaceIds     []uuid.UUID
+	RetentionSeconds float64
+	MaxTasks         int32
+}
+
+func (q *Queries) PruneTaskLogs(ctx context.Context, arg PruneTaskLogsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneTaskLogs, arg.WorkspaceIds, arg.RetentionSeconds, arg.MaxTasks)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const taskLogTail = `-- name: TaskLogTail :one
 select writer::text::bigint as writer, id from task_logs
 where task_id = $1

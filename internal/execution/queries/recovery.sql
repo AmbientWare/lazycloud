@@ -67,7 +67,7 @@ where c.workload_id = any(@workload_ids::uuid[]) and c.state = 'draining' and c.
   and c.drain_started_at < now() - make_interval(secs => @drain_seconds::float8)
 order by c.workload_id, c.drain_started_at;
 
--- name: LockLiveContainersOnHost :many
+-- name: LockLiveContainersOnHostInIDOrder :many
 select id from containers
 where host_id = @host_id and state <> 'stopped'
 order by id

@@ -1,10 +1,16 @@
+import os
+import pty
+import subprocess
+from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
+from lazycloud.agent_harness import AgentHarness
 from lazycloud.session.agent_login import (
     BrowserRequests,
     OpenCodeLoginUrls,
     callback_address,
+    login_shell_command,
 )
 from lazycloud.session.ssh import SshSetupError
 
@@ -50,3 +56,30 @@ def test_a_login_url_from_the_devbox_is_opened_whole_and_never_printed() -> None
     url = "https://auth.example/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455"
     assert opencode.feed(b"Help: https://example.com\n\x1b[36mGo to: " + url[:20].encode()) == []
     assert opencode.feed(url[20:].encode() + b"\x1b[0m\r\n") == [url]
+
+
+def test_a_login_on_a_devbox_with_no_earlier_login_reports_only_that_it_did_not_sign_in(
+    tmp_path: Path,
+) -> None:
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("claude", "node"):
+        (tools / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    terminal, devbox_terminal = pty.openpty()
+    try:
+        result = subprocess.run(
+            login_shell_command(AgentHarness.ClaudeCode, "nonce"),
+            shell=True,
+            env={"HOME": str(tmp_path), "PATH": f"{tools}:{os.environ['PATH']}"},
+            stdin=devbox_terminal,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+    finally:
+        os.close(terminal)
+        os.close(devbox_terminal)
+
+    assert (result.returncode, result.stderr) == (11, "")

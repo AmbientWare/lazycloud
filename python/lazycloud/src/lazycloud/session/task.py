@@ -14,8 +14,7 @@ import cloudpickle
 from pydantic import JsonValue
 
 from lazycloud._shared.task_context import current_task_id
-from lazycloud.clients.api import ApiClient, ApiError, is_transient
-from lazycloud.config import settings
+from lazycloud.clients.api import ApiClient, ApiError, retry
 from lazycloud.contracts.api import (
     ContainerLogEntry,
     Encoding,
@@ -341,48 +340,39 @@ def parent_task_id() -> UUID | None:
         return None
 
 
-EntryT = TypeVar("EntryT", LogEntry, ContainerLogEntry, ImageBuildLogEntry)
+EntryT = TypeVar("EntryT", bound=LogEntry | ContainerLogEntry | ImageBuildLogEntry)
 
 
 def follow_log_stream(
     open_stream: Callable[[int], Iterator[EntryT]], *, after: int = 0
 ) -> Iterator[EntryT]:
     cursor = after
-    failures = 0
-    failing_since = 0.0
-    while True:
+    entries: Iterator[EntryT] | None = None
+
+    def next_entry() -> EntryT | None:
+        nonlocal entries
+        if entries is None:
+            entries = open_stream(cursor)
         try:
-            for entry in open_stream(cursor):
-                cursor = entry.id
-                failures = 0
-                yield entry
-            return
-        except Exception as exc:
-            failures += 1
-            if failures == 1:
-                failing_since = time.monotonic()
-            if not is_transient(exc) or _retry_budget_spent(failing_since):
-                raise
-            _retry_backoff(failures)
+            return next(entries, None)
+        except Exception:
+            entries = None
+            raise
+
+    while (entry := retry(next_entry, seconds=_TRANSIENT_BUDGET_SECONDS)) is not None:
+        cursor = entry.id
+        yield entry
 
 
 def retry_transient(
     call: Callable[[], T], *, not_found: Callable[[], Exception] | None = None
 ) -> T:
-    failures = 0
-    failing_since = 0.0
-    while True:
-        try:
-            return call()
-        except Exception as exc:
-            if not_found is not None and isinstance(exc, ApiError) and exc.status_code == 404:
-                raise not_found() from exc
-            failures += 1
-            if failures == 1:
-                failing_since = time.monotonic()
-            if not is_transient(exc) or _retry_budget_spent(failing_since):
-                raise
-        _retry_backoff(failures)
+    try:
+        return retry(call, seconds=_TRANSIENT_BUDGET_SECONDS)
+    except ApiError as exc:
+        if not_found is not None and exc.status_code == 404:
+            raise not_found() from exc
+        raise
 
 
 def wait_in_order(
@@ -546,14 +536,6 @@ def raise_task_failure(view: TaskView) -> None:
         if isinstance(restored, BaseException):
             raise restored from remote
     raise remote
-
-
-def _retry_budget_spent(failing_since: float) -> bool:
-    return time.monotonic() - failing_since >= _TRANSIENT_BUDGET_SECONDS
-
-
-def _retry_backoff(failures: int) -> None:
-    time.sleep(min(settings().retry_delay_seconds * 2 ** (failures - 1), 8.0))
 
 
 __all__ = [

@@ -12,17 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const countOtherActiveWorkspaces = `-- name: CountOtherActiveWorkspaces :one
-select count(*)::int from workspaces where state = 'active' and id <> $1
-`
-
-func (q *Queries) CountOtherActiveWorkspaces(ctx context.Context, id uuid.UUID) (int32, error) {
-	row := q.db.QueryRow(ctx, countOtherActiveWorkspaces, id)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const deleteDeletingWorkspace = `-- name: DeleteDeletingWorkspace :execrows
 delete from workspaces w
 where w.id = $1 and w.state = 'deleting'
@@ -110,20 +99,20 @@ func (q *Queries) LockDeletingWorkspace(ctx context.Context, id uuid.UUID) (uuid
 	return id_2, err
 }
 
-const lockWorkspaceByName = `-- name: LockWorkspaceByName :one
-select id, name, state, created_at from workspaces where name = $1 for update
+const lockWorkspace = `-- name: LockWorkspace :one
+select id, name, state, created_at from workspaces where id = $1 for update
 `
 
-type LockWorkspaceByNameRow struct {
+type LockWorkspaceRow struct {
 	ID        uuid.UUID
 	Name      string
 	State     string
 	CreatedAt time.Time
 }
 
-func (q *Queries) LockWorkspaceByName(ctx context.Context, name string) (LockWorkspaceByNameRow, error) {
-	row := q.db.QueryRow(ctx, lockWorkspaceByName, name)
-	var i LockWorkspaceByNameRow
+func (q *Queries) LockWorkspace(ctx context.Context, id uuid.UUID) (LockWorkspaceRow, error) {
+	row := q.db.QueryRow(ctx, lockWorkspace, id)
+	var i LockWorkspaceRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -209,6 +198,42 @@ func (q *Queries) MemberWorkspaces(ctx context.Context, arg MemberWorkspacesPara
 			&i.CreatedAt,
 			&i.Role,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ownersKeepOtherWorkspaces = `-- name: OwnersKeepOtherWorkspaces :many
+select t.id::uuid as id, not exists (
+    select 1 from workspace_members o
+    where o.workspace_id = t.id and o.role = 'owner'
+      and not exists (
+          select 1 from workspace_members m
+          join workspaces w on w.id = m.workspace_id
+          where m.user_id = o.user_id and m.role = 'owner' and w.state = 'active' and w.id <> t.id)) as kept
+from unnest($1::uuid[]) as t(id)
+`
+
+type OwnersKeepOtherWorkspacesRow struct {
+	ID   uuid.UUID
+	Kept bool
+}
+
+func (q *Queries) OwnersKeepOtherWorkspaces(ctx context.Context, ids []uuid.UUID) ([]OwnersKeepOtherWorkspacesRow, error) {
+	rows, err := q.db.Query(ctx, ownersKeepOtherWorkspaces, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OwnersKeepOtherWorkspacesRow
+	for rows.Next() {
+		var i OwnersKeepOtherWorkspacesRow
+		if err := rows.Scan(&i.ID, &i.Kept); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -70,7 +70,9 @@ type Billing struct {
 // account, credit, metering and admission work and every payment operation
 // answers ErrPaymentsUnavailable.
 func NewBilling(pool *pgxpool.Pool, cfg Config, logger *slog.Logger) *Billing {
-	b := &Billing{pool: pool, session: cfg.SessionPool, queries: New(pool), rates: newRates(), cfg: cfg, logger: logger}
+	b := &Billing{
+		pool: pool, session: cfg.SessionPool, queries: New(pool), rates: newRates(), cfg: cfg, logger: logger,
+	}
 	if cfg.Stripe.SecretKey != "" {
 		b.stripe = newStripeProvider(cfg.Stripe)
 	}

@@ -21,7 +21,7 @@ import (
 
 const internalDomain = "internal"
 
-const lastPodIndex = 1<<17 - 2
+const lastPodIndex = hostproto.LastPodIndex
 
 // ErrNetworkLimited refuses a pod connection from a container whose
 // outbound network is blocked or limited to an allow list.
@@ -215,7 +215,7 @@ func (e *Execution) PublishedPod(ctx context.Context, id uuid.UUID) (PodRoute, e
 	}
 	return PodRoute{
 		Release: row.ReleaseID, AppID: row.AppID, Workload: row.WorkloadID,
-		Workspace: identity.WorkspaceID(row.WorkspaceID), Accepting: true, Spec: row.Spec,
+		Workspace: identity.WorkspaceID(row.WorkspaceID), Spec: row.Spec,
 	}, nil
 }
 
@@ -301,7 +301,7 @@ func (e *Execution) PodConnection(ctx context.Context, host compute.HostID, cont
 	}
 	return PodRoute{
 		Release: row.ReleaseID, Workload: row.WorkloadID,
-		Workspace: identity.WorkspaceID(row.WorkspaceID), Accepting: true, Spec: row.Spec,
+		Workspace: identity.WorkspaceID(row.WorkspaceID), Spec: row.Spec,
 	}, nil
 }
 

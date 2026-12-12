@@ -25,11 +25,24 @@ from tests.api_server import (
     json_reply,
     press_ctrl_c,
 )
+from tests.records import container_record
 from tests.terminal import ScriptedTerminal
 
 CONTAINER = "0192f0a0-0000-7000-8000-0000000000c1"
 RELEASE = "0192f0a0-0000-7000-8000-0000000000a1"
 NOW = "2026-10-01T12:00:00Z"
+
+
+STOPPED = container_record(
+    CONTAINER,
+    RELEASE,
+    "stopped",
+    app="tools",
+    function="web",
+    kind="pod",
+    cpu_millis=1000,
+    memory_mib=128,
+)
 
 
 def instance(state: str = "ready") -> dict[str, object]:
@@ -75,9 +88,7 @@ def redirect_to(
     return connector
 
 
-def test_a_shell_waits_for_its_container_bridges_the_terminal_and_returns_the_remote_exit_code(
-    fake_api: FakeApi,
-) -> None:
+def test_a_shell_waits_for_its_container_and_bridges_the_terminal(fake_api: FakeApi) -> None:
     connect_path = f"/v1/workspaces/team/containers/{CONTAINER}/connect"
     fake_api.route("POST", "/v1/workspaces/team/instances")(
         lambda request: json_reply(instance("pending"), 201)
@@ -151,16 +162,8 @@ def test_ctrl_c_before_a_standalone_shell_attaches_stops_its_container(
         press_ctrl_c()
         return error_reply("unavailable", "container is starting", 503)
 
-    stopped: dict[str, object] = {
-        **instance("stopped"),
-        "function": "web",
-        "slots": 1,
-        "running_tasks": 0,
-        "cpu_millis": 1000,
-        "memory_mib": 128,
-    }
     fake_api.route("POST", f"{team}/containers/{CONTAINER}/stop")(
-        lambda request: json_reply(stopped)
+        lambda request: json_reply(STOPPED)
     )
     shell = Shell()
 

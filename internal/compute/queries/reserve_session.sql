@@ -19,8 +19,21 @@ set phase = 'stopping', phase_message = @message, phase_at = now(),
 where id = @id and phase = 'preparing' and phase_at = @phase_at;
 
 -- name: ResumeHost :one
-select phase, reserve_mode, sleep_attempt_id, sleep_boot_id
-from hosts where id = @id for update;
+select phase, reserve_mode, sleep_attempt_id, sleep_boot_id from hosts where id = @id for update;
+
+-- name: HostsEnteringService :many
+select h.id,
+       (not exists (select 1 from agent_updates u where u.host_id = h.id)
+        or h.phase_at < now() - make_interval(secs => @limit_seconds::float8))::bool as enters
+from hosts h
+where h.phase = 'joining' and h.state = 'online' and h.reserve_mode is null
+  and (sqlc.narg(id)::uuid is null or h.id = sqlc.narg(id))
+order by h.id
+for update of h;
+
+-- name: SayHostUpdates :exec
+update hosts set phase_message = @message, updated_at = now()
+where id = @id and phase = 'joining' and phase_message <> @message;
 
 -- name: RecordResumeOutcome :exec
 update hosts

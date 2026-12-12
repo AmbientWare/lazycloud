@@ -178,12 +178,13 @@ select w.id, w.name, w.state, w.created_at, coalesce(m.role, '')::text as role,
        viewer_apps(m.workspace_id, m.user_id)::text[] as viewer_apps
 from workspaces w
 left join workspace_members m on m.workspace_id = w.id and m.user_id = $1
-where w.name = $2
+where w.name = $2 or w.id = $3
 `
 
 type WorkspaceAccessParams struct {
 	UserID uuid.UUID
-	Name   string
+	Name   *string
+	ID     *uuid.UUID
 }
 
 type WorkspaceAccessRow struct {
@@ -196,7 +197,7 @@ type WorkspaceAccessRow struct {
 }
 
 func (q *Queries) WorkspaceAccess(ctx context.Context, arg WorkspaceAccessParams) (WorkspaceAccessRow, error) {
-	row := q.db.QueryRow(ctx, workspaceAccess, arg.UserID, arg.Name)
+	row := q.db.QueryRow(ctx, workspaceAccess, arg.UserID, arg.Name, arg.ID)
 	var i WorkspaceAccessRow
 	err := row.Scan(
 		&i.ID,

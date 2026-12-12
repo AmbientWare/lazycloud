@@ -94,24 +94,9 @@ func (e *Edge) reloadLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	previous := e.routes.Swap(routes)
+	e.routes.Store(routes)
 	e.reloadStarted = started
-	e.forgetReplacedWindows(previous, routes)
 	return nil
-}
-
-func (e *Edge) forgetReplacedWindows(previous, next *routeTable) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for id, before := range previous.byID {
-		after := next.byID[id]
-		if before.active == nil || (after != nil && after.active != nil && after.active.id == before.active.id) {
-			continue
-		}
-		if l := e.loads[before.active.id]; l != nil {
-			l.window = windowMax{}
-		}
-	}
 }
 
 func (e *Edge) reloadOnMiss(ctx context.Context, since time.Time) error {

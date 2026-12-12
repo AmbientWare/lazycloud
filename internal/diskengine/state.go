@@ -30,6 +30,8 @@ func (p diskPaths) qmpSocket() string { return filepath.Join(p.runDir(), "qmp.so
 func (p diskPaths) nbdSocket() string { return filepath.Join(p.runDir(), "nbd.sock") }
 func (p diskPaths) pidFile() string   { return filepath.Join(p.runDir(), "qsd.pid") }
 
+func (p diskPaths) silencedFile() string { return filepath.Join(p.runDir(), "silenced") }
+
 func (p diskPaths) baseIndex() string    { return filepath.Join(p.dir(), "base.index") }
 func (p diskPaths) pendingIndex() string { return filepath.Join(p.dir(), "pending.index") }
 
@@ -117,6 +119,7 @@ type diskState struct {
 	Pending        *pendingPublish `json:"pending_publish,omitempty"`
 	Collect        *collection     `json:"collect,omitempty"`
 	Attachment     *attachment     `json:"attachment,omitempty"`
+	Lost           string          `json:"lost,omitempty"`
 }
 
 type headContents bool

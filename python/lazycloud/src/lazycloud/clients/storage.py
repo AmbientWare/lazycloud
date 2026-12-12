@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TypeVar
 from uuid import UUID
 
 import httpx
 
-from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError, _query, workspace_path
+from lazycloud.clients.api import ApiClient, ApiError, _query, retry, workspace_path
 from lazycloud.contracts.api import (
     AbortVolumeUploadRequest,
     Artifact,
@@ -46,10 +48,32 @@ from lazycloud.contracts.api import (
     VolumeFilePage,
     VolumePage,
 )
+from lazycloud.exceptions import SdkError
 
 _TRANSFER_TIMEOUT = httpx.Timeout(30.0, read=600.0, write=600.0)
 _TRANSFER_CHUNK_BYTES = 1024 * 1024
 _PART_CONCURRENCY = 4
+_TRANSFER_ATTEMPTS = 5
+
+T = TypeVar("T")
+
+
+class StorageTransferError(SdkError):
+    """Bytes did not reach or leave the object store; the control plane had answered."""
+
+    def __init__(self, action: str, reason: str) -> None:
+        self.action = action
+        self.reason = reason
+        super().__init__(f"storage {action} failed: {reason}")
+
+
+class LocalFileChangedError(SdkError):
+    """A local file shrank while it was uploading."""
+
+    def __init__(self, path: Path, expected_bytes: int) -> None:
+        self.path = path
+        self.expected_bytes = expected_bytes
+        super().__init__(f"{path} ended before byte {expected_bytes} while it was uploading")
 
 
 @dataclass
@@ -286,29 +310,32 @@ class StorageClient:
 
 def put_presigned(url: str, content: bytes) -> str:
     with httpx.Client(timeout=_TRANSFER_TIMEOUT) as http:
-        return _put(http, url, content, len(content))
+        return _put(http, url, lambda: content, len(content))
 
 
 def get_presigned(url: str) -> bytes:
-    try:
+    def fetch() -> bytes:
         response = httpx.get(url, timeout=_TRANSFER_TIMEOUT, follow_redirects=True)
-    except httpx.HTTPError as exc:
-        raise ApiConnectionError("GET", "presigned download", _reason(exc)) from exc
-    _check_transfer(response, "download")
-    return response.content
+        _check_transfer(response, "download")
+        return response.content
+
+    return _transfer("download", fetch)
 
 
 def download_presigned(url: str, destination: Path) -> None:
-    try:
+    def fetch() -> None:
         with httpx.stream("GET", url, timeout=_TRANSFER_TIMEOUT, follow_redirects=True) as response:
             if response.status_code >= 300:
                 response.read()
                 _check_transfer(response, "download")
-            with destination.open("wb") as target:
+            with staged.open("wb") as target:
                 for chunk in response.iter_bytes(_TRANSFER_CHUNK_BYTES):
                     target.write(chunk)
-    except httpx.HTTPError as exc:
-        raise ApiConnectionError("GET", "presigned download", _reason(exc)) from exc
+
+    with TemporaryDirectory(dir=destination.parent) as folder:
+        staged = Path(folder) / destination.name
+        _transfer("download", fetch)
+        staged.replace(destination)
 
 
 def upload_file_parts(source: Path, parts: Sequence[UploadPart]) -> list[CompletedPart]:
@@ -318,8 +345,12 @@ def upload_file_parts(source: Path, parts: Sequence[UploadPart]) -> list[Complet
     ):
 
         def send(part: UploadPart) -> str:
-            content = _file_range(source, part.offset, part.size_bytes)
-            return _put(http, part.url, content, part.size_bytes)
+            return _put(
+                http,
+                part.url,
+                lambda: _file_range(source, part.offset, part.size_bytes),
+                part.size_bytes,
+            )
 
         etags = pool.map(send, parts)
         completed = [
@@ -329,13 +360,26 @@ def upload_file_parts(source: Path, parts: Sequence[UploadPart]) -> list[Complet
     return sorted(completed, key=lambda part: part.number)
 
 
-def _put(http: httpx.Client, url: str, content: bytes | Iterator[bytes], size: int) -> str:
+def _put(
+    http: httpx.Client, url: str, content: Callable[[], bytes | Iterator[bytes]], size: int
+) -> str:
+    def send() -> str:
+        response = http.put(url, content=content(), headers={"Content-Length": str(size)})
+        _check_transfer(response, "upload")
+        return response.headers.get("ETag", "")
+
+    return _transfer("upload", send)
+
+
+def _transfer(action: str, attempt: Callable[[], T]) -> T:
     try:
-        response = http.put(url, content=content, headers={"Content-Length": str(size)})
+        return retry(
+            attempt,
+            transient=lambda exc: isinstance(exc, httpx.TransportError),
+            attempts=_TRANSFER_ATTEMPTS,
+        )
     except httpx.HTTPError as exc:
-        raise ApiConnectionError("PUT", "presigned upload", _reason(exc)) from exc
-    _check_transfer(response, "upload")
-    return response.headers.get("ETag", "")
+        raise StorageTransferError(action, str(exc) or type(exc).__name__) from exc
 
 
 def _file_range(source: Path, offset: int, size: int) -> Iterator[bytes]:
@@ -345,8 +389,7 @@ def _file_range(source: Path, offset: int, size: int) -> Iterator[bytes]:
         while remaining > 0:
             chunk = file.read(min(_TRANSFER_CHUNK_BYTES, remaining))
             if not chunk:
-                msg = f"{source} ended before byte {offset + size}"
-                raise ApiConnectionError("PUT", "presigned upload", msg)
+                raise LocalFileChangedError(source, offset + size)
             remaining -= len(chunk)
             yield chunk
 
@@ -360,12 +403,10 @@ def _check_transfer(response: httpx.Response, action: str) -> None:
         )
 
 
-def _reason(exc: httpx.HTTPError) -> str:
-    return str(exc) or type(exc).__name__
-
-
 __all__ = [
+    "LocalFileChangedError",
     "StorageClient",
+    "StorageTransferError",
     "download_presigned",
     "get_presigned",
     "put_presigned",

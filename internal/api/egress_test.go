@@ -1,0 +1,312 @@
+package api_test
+
+import (
+	"bytes"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/api"
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
+)
+
+const relayed = 32 << 10
+
+func relayContainer(s *hostStream, down *hostproto.ForwardDown) {
+	if data := down.GetData(); len(data) > 0 && data[0]&0x0f == 0x8 {
+		s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: []byte{0x88, 0}}}, nil)
+		return
+	}
+	request := down.GetHead().GetControl()
+	if request == nil {
+		return
+	}
+	asked := http.Header{}
+	hostproto.HeadersIn(asked, request.GetHeaders())
+	status, answer, data := http.StatusOK, http.Header{}, make([]byte, relayed)
+	if upgrade := asked.Get("Upgrade"); upgrade != "" {
+		status = http.StatusSwitchingProtocols
+		answer.Set("Connection", "Upgrade")
+		answer.Set("Upgrade", upgrade)
+		if upgrade == "websocket" {
+			accept := sha1.Sum([]byte(asked.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+			answer.Set("Sec-WebSocket-Accept", base64.StdEncoding.EncodeToString(accept[:]))
+			// One unmasked binary frame with a 16-bit length.
+			data = append([]byte{0x82, 126, byte(relayed >> 8), byte(relayed & 0xff)}, data...)
+		}
+	}
+	s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: int32(status), Headers: hostproto.HeadersOut(answer)}}}, nil)
+	s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: data}}, nil)
+	if status == http.StatusOK {
+		s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil)
+	}
+}
+
+func (e *env) openSocket(t *testing.T, path string) (*websocket.Conn, int) {
+	t.Helper()
+	conn, resp, err := websocket.Dial(t.Context(), e.url+path, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.owner}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	conn.SetReadLimit(relayed)
+	_, data, err := conn.Read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn, len(data)
+}
+
+func TestWhatAContainerSendsACallerThroughTheAPIIsBilledAsItsEgress(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	container, host := e.readyContainer(t)
+	function := dbtest.One[uuid.UUID](t, e.pool, "select workload_id from containers where id = $1", container)
+	pod := dbtest.One[uuid.UUID](t, e.pool, `
+with w as (insert into workloads (app_id, kind, name, desired_state)
+           select app_id, 'pod', 'box', 'active' from workloads where id = $1 returning id),
+     r as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+           select id, 1, '{"pod": {"ssh": true}}'::jsonb, sha256('pod'), sha256('src') from w returning id, workload_id),
+     c as (insert into containers (workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes)
+           select ws.id, r.id, r.workload_id, 'ready', $2, now(), 1, 1000, 1 << 28 from r, workspaces ws where ws.name = 'acme')
+select workload_id from r`, function, host)
+	dbtest.Exec(t, e.pool, "update workloads set active_release_id = (select id from releases where workload_id = $1) where id = $1", pod)
+	e.parkStreams(t, host, 1, relayContainer)
+	socket := func(path string) int {
+		t.Helper()
+		conn, n := e.openSocket(t, path)
+		_ = conn.CloseNow()
+		return n
+	}
+	containerPath := "/v1/workspaces/acme/containers/" + container.String()
+	creator := dbtest.One[uuid.UUID](t, e.pool, `
+with c as (insert into containers (workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes)
+           select workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes
+           from containers where id = $1 returning id),
+     started as (update containers set created_by_container = c.id from c where containers.id = $1)
+select id from c`, container)
+	workspace := dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'")
+	inside := api.WithContainer(t.Context(), identity.ContainerPrincipal{
+		Container: creator, Workspace: identity.Workspace{ID: identity.WorkspaceID(workspace), Name: "acme", State: identity.WorkspaceActive},
+	})
+	read := httptest.NewRecorder()
+	e.containerAPI.ServeHTTP(read, httptest.NewRequestWithContext(inside, "GET", containerPath+"/files/content?path=/data.bin", nil))
+	if read.Code != http.StatusOK || read.Body.Len() != relayed {
+		t.Fatalf("the creating container's file read answered %d with %d bytes; want 200 with %d", read.Code, read.Body.Len(), relayed)
+	}
+	want := map[uuid.UUID]int64{}
+	for _, c := range []struct {
+		name     string
+		workload uuid.UUID
+		receive  func() int
+	}{
+		{"a file", function, func() int {
+			resp, err := e.send("GET", containerPath+"/files/content?path=/data.bin", e.owner, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			n, err := io.Copy(io.Discard, resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("the file read answered %d: %v", resp.StatusCode, err)
+			}
+			return int(n)
+		}},
+		{"a shell's output", function, func() int { return socket(containerPath + "/shell") }},
+		{"an SSH tunnel", pod, func() int { return socket("/v1/workspaces/acme/apps/reports/workloads/pod/box/ssh") }},
+	} {
+		if got := c.receive(); got != relayed {
+			t.Fatalf("%s gave the caller %d bytes; want the %d the container sent", c.name, got, relayed)
+		}
+		want[c.workload] += relayed
+		billed := e.awaitEgress(c.name+" is billed", workspace, c.workload, want[c.workload])
+		if billed != want[c.workload] {
+			t.Fatalf("after %s its workload is billed %d bytes of egress; want %d, the %d bytes of each thing sent to a caller outside the platform",
+				c.name, billed, want[c.workload], relayed)
+		}
+	}
+}
+
+func (e *env) awaitEgress(what string, workspace, workload uuid.UUID, want int64) int64 {
+	e.t.Helper()
+	return testkit.Await(e.t, what, func() (int64, bool) {
+		billed := dbtest.One[int64](e.t, e.pool, `
+select coalesce(sum(q.bytes), 0)::bigint from egress_quarters q join workloads w on w.id = q.workload_id and w.app_id = q.app_id
+where q.workload_id = $1 and q.workspace_id = $2`, workload, workspace)
+		return billed, billed >= want
+	})
+}
+
+const functionPath = "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales"
+
+var returned = `"` + strings.Repeat("r", relayed) + `"`
+
+type resultFunction struct {
+	*env
+	workspace, workload, container uuid.UUID
+	host                           compute.HostID
+	claims                         *database.Listener
+}
+
+func newResultFunction(t *testing.T) resultFunction {
+	t.Helper()
+	e := newEnv(t)
+	container, host := e.readyContainer(t)
+	f := resultFunction{
+		env: e, host: compute.HostID(host), container: container,
+		workspace: dbtest.One[uuid.UUID](t, e.pool, "select workspace_id from containers where id = $1", container),
+		workload:  dbtest.One[uuid.UUID](t, e.pool, "select workload_id from containers where id = $1", container),
+		claims:    database.NewListener(e.pool, slog.New(slog.DiscardHandler), database.ChannelClaim),
+	}
+	var running sync.WaitGroup
+	t.Cleanup(running.Wait)
+	running.Go(func() { _ = e.edge.Run(t.Context()) })
+	return f
+}
+
+func (f resultFunction) finish() {
+	f.t.Helper()
+	container := execution.ContainerID(f.container)
+	claimed := testkit.Await(f.t, "the function's container claims the queued task", func() ([]execution.ClaimedTask, bool) {
+		claimed, err := f.execution.ClaimTasks(f.t.Context(), f.claims, f.host, container, 1, 0)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		return claimed, len(claimed) == 1
+	})
+	if err := f.execution.CompleteAttempts(f.t.Context(), f.host, []execution.Completion{{Container: container, Outcome: execution.AttemptOutcome{
+		Attempt: claimed[0].Attempt, State: execution.AttemptSucceeded,
+		Result: &execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(returned)},
+	}}})[0]; err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f resultFunction) finished() uuid.UUID {
+	f.t.Helper()
+	var submitted apitypes.SubmitTasksResponse
+	if status := f.do("POST", functionPath+"/tasks", f.owner, apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{functionInput()}}, &submitted); status != http.StatusCreated {
+		f.t.Fatalf("submit answered %d", status)
+	}
+	f.finish()
+	return submitted.Tasks[0].Id
+}
+
+func functionInput() apitypes.TaskInput {
+	arguments := json.RawMessage(`{"args": [], "kwargs": {}}`)
+	return apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: &arguments}
+}
+
+func (f resultFunction) answered(method, path string, body any) []byte {
+	resp, err := f.send(method, path, f.owner, body, nil)
+	if err != nil {
+		f.t.Error(err)
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		f.t.Errorf("%s %s answered %d: %v", method, path, resp.StatusCode, err)
+	}
+	return data
+}
+
+func (f resultFunction) answeredOnceRun(path string, body any) []byte {
+	f.t.Helper()
+	answer := make(chan []byte, 1)
+	go func() { answer <- f.answered("POST", path, body) }()
+	f.finish()
+	return <-answer
+}
+
+func TestAFunctionsResultSentToACallerIsBilledAsItsEgress(t *testing.T) {
+	t.Parallel()
+	f := newResultFunction(t)
+	var want int64
+	for _, door := range []struct {
+		name    string
+		carried func() []byte
+	}{
+		{"a task's result", func() []byte {
+			return f.answered("GET", "/v1/workspaces/acme/tasks/"+f.finished().String()+"/result", nil)
+		}},
+		{"a wait for tasks", func() []byte {
+			body := f.answered("POST", "/v1/workspaces/acme/tasks/wait", apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{f.finished(), uuid.New()}})
+			var waited struct {
+				Tasks []json.RawMessage `json:"tasks"`
+			}
+			if err := json.Unmarshal(body, &waited); err != nil || len(waited.Tasks) != 1 {
+				t.Fatalf("the wait answered %q: %v", body, err)
+			}
+			return waited.Tasks[0]
+		}},
+		{"an invocation", func() []byte {
+			return f.answeredOnceRun(functionPath+"/invoke", json.RawMessage(`{}`))
+		}},
+		{"a run's stream", func() []byte {
+			lines := bytes.SplitAfter(f.answeredOnceRun(functionPath+"/run", apitypes.RunTaskRequest{Input: functionInput()}), []byte("\n"))
+			if len(lines) < 2 {
+				t.Fatalf("the run streamed %q", lines)
+			}
+			return lines[len(lines)-2]
+		}},
+	} {
+		carried := door.carried()
+		if !bytes.Contains(carried, []byte(returned)) {
+			t.Fatalf("%s gave the caller %d bytes without the result", door.name, len(carried))
+		}
+		want += int64(len(carried))
+		if billed := f.awaitEgress(door.name+" is billed", f.workspace, f.workload, want); billed != want {
+			t.Fatalf("after %s the function is billed %d bytes of egress; want %d, the %d bytes that carried its result added",
+				door.name, billed, want, len(carried))
+		}
+	}
+}
+
+func TestAResultAContainerFetchesIsNotEgress(t *testing.T) {
+	t.Parallel()
+	f := newResultFunction(t)
+	task := f.finished()
+	inside := api.WithContainer(t.Context(), identity.ContainerPrincipal{
+		Container: f.container, Workspace: identity.Workspace{ID: identity.WorkspaceID(f.workspace), Name: "acme", State: identity.WorkspaceActive},
+	})
+	wait, err := json.Marshal(apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{task}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fetch := range []*http.Request{
+		httptest.NewRequestWithContext(inside, "GET", "/v1/workspaces/acme/tasks/"+task.String()+"/result", nil),
+		httptest.NewRequestWithContext(inside, "POST", "/v1/workspaces/acme/tasks/wait", bytes.NewReader(wait)),
+	} {
+		fetch.Header.Set("Content-Type", "application/json")
+		fetched := httptest.NewRecorder()
+		f.containerAPI.ServeHTTP(fetched, fetch)
+		if fetched.Code != http.StatusOK || !bytes.Contains(fetched.Body.Bytes(), []byte(returned)) {
+			t.Fatalf("the container's %s %s answered %d with %d bytes; want 200 with the result", fetch.Method, fetch.URL.Path, fetched.Code, fetched.Body.Len())
+		}
+	}
+	outside := int64(len(f.answered("GET", "/v1/workspaces/acme/tasks/"+task.String()+"/result", nil)))
+	if billed := f.awaitEgress("the caller's fetch is billed", f.workspace, f.workload, outside); billed != outside {
+		t.Fatalf("the function is billed %d bytes of egress; want the %d a caller outside the platform was sent and none of what its container fetched", billed, outside)
+	}
+}

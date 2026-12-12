@@ -50,8 +50,7 @@ where id = @id and attempts = @attempts and state = 'queued';
 -- Provider events arrive out of order: an older event never replaces a newer
 -- one, and only messages the provider accepted take delivery states.
 update email_outbox
-set state = @state, delivery_event_at = @occurred_at,
-    last_error = case when @detail::text = '' then last_error else @detail::text end
+set state = @state, delivery_event_at = @occurred_at, last_error = @detail
 where provider_message_id = @provider_message_id
   and state in ('sent', 'delivered', 'bounced', 'complained')
   and (delivery_event_at is null or delivery_event_at <= @occurred_at);

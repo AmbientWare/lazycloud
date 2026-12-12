@@ -273,7 +273,7 @@ func (i *Identity) PreviewInvitation(ctx context.Context, token string) (Invitat
 // offered role is raised to it. Whoever ends as a viewer gains the apps the
 // offer names; a viewer raised above it loses their list.
 func (i *Identity) AcceptInvitation(ctx context.Context, p Principal, token string) (Workspace, Member, error) {
-	if err := p.RequireAccount("accept invitations"); err != nil {
+	if err := p.RequireAccount(); err != nil {
 		return Workspace{}, Member{}, err
 	}
 	var (
@@ -331,7 +331,7 @@ func (i *Identity) AcceptInvitation(ctx context.Context, p Principal, token stri
 		}
 		ws = Workspace{ID: WorkspaceID(active.ID), Name: active.Name, State: WorkspaceActive, Role: role, CreatedAt: active.CreatedAt}
 		member = Member{User: p.User, DisplayName: profile.DisplayName, Email: pick.Value(profile.Email), Role: role, Apps: apps, CreatedAt: since}
-		return nil
+		return decideDeletion(ctx, q, p, &ws)
 	})
 	if err != nil {
 		return Workspace{}, Member{}, fmt.Errorf("accept invitation: %w", err)

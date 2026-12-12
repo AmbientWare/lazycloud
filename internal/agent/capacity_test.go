@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -16,14 +17,11 @@ func TestOfferAppliesLimits(t *testing.T) {
 	t.Setenv("PATH", bin)
 
 	a10g := []gpuDevice{{"0", "GPU-a", "A10G"}, {"1", "GPU-b", "A10G"}}
-	machine := detected{architecture: workloadArchitecture, cpuMillis: 8000, memoryBytes: 16 << 30, gpus: a10g}
-	other := detected{architecture: "another", cpuMillis: 8000, memoryBytes: 16 << 30}
+	machine := detected{cpuMillis: 8000, memoryBytes: 16 << 30, gpus: a10g}
 	for _, c := range []struct {
 		name    string
 		machine detected
 		limits  Limits
-		// database is whether the host joins as a database pool host.
-		database bool
 		// failed names the preflight check the limits fail; cpu and memory
 		// are asserted where the limits set them.
 		failed string
@@ -32,7 +30,7 @@ func TestOfferAppliesLimits(t *testing.T) {
 		gpus   int32
 	}{
 		{name: "detected cpu is every core", machine: machine, cpu: 8000, gpus: 2},
-		{name: "every core of 16", machine: detected{architecture: workloadArchitecture, cpuMillis: 16000, memoryBytes: 64 << 30}, cpu: 16000},
+		{name: "every core of 16", machine: detected{cpuMillis: 16000, memoryBytes: 64 << 30}, cpu: 16000},
 		{name: "cpu limit", machine: machine, limits: Limits{CPUMillis: 1500}, cpu: 1500, gpus: 2},
 		{name: "cpu above the machine", machine: machine, limits: Limits{CPUMillis: 9000}, failed: "capacity.max_cpu", gpus: 2},
 		{name: "memory limit", machine: machine, limits: Limits{MemoryBytes: 4 << 30}, memory: 4 << 30, gpus: 2},
@@ -42,12 +40,10 @@ func TestOfferAppliesLimits(t *testing.T) {
 		{name: "too many gpus", machine: machine, limits: Limits{GPUs: new(3)}, failed: "capacity.max_gpus"},
 		{name: "gpu by uuid and index", machine: machine, limits: Limits{GPUIDs: []string{"GPU-b", "1"}}, gpus: 1},
 		{name: "unknown gpu id", machine: machine, limits: Limits{GPUIDs: []string{"7"}}, failed: "capacity.gpu_ids"},
-		{name: "mixed models", machine: detected{architecture: workloadArchitecture, cpuMillis: 8000, memoryBytes: 16 << 30, gpus: append(a10g, gpuDevice{"2", "GPU-c", "T4"})}, failed: "gpu.model"},
-		{name: "a workload host of an architecture whose release carries no workload runtime", machine: other, failed: "architecture"},
-		{name: "a database host of that architecture", machine: other, database: true, cpu: 8000},
+		{name: "mixed models", machine: detected{cpuMillis: 8000, memoryBytes: 16 << 30, gpus: append(a10g, gpuDevice{"2", "GPU-c", "T4"})}, failed: "gpu.model"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			o := resolveOffer(c.machine, c.limits, c.database)
+			o := resolveOffer(c.machine, c.limits)
 			var failed []string
 			for _, check := range o.failed() {
 				failed = append(failed, check.GetName())
@@ -92,10 +88,25 @@ func TestOfferAppliesLimits(t *testing.T) {
 		"  NVIDIA GeForce RTX 4090":                    "RTX4090",
 	} {
 		t.Run("a host with one "+name, func(t *testing.T) {
-			o := resolveOffer(detected{cpuMillis: 8000, memoryBytes: 16 << 30, gpus: []gpuDevice{{"0", "GPU-a", gpuModel(name)}}}, Limits{}, false)
+			o := resolveOffer(detected{cpuMillis: 8000, memoryBytes: 16 << 30, gpus: []gpuDevice{{"0", "GPU-a", gpuModel(name)}}}, Limits{})
 			if got := o.capacity.GetGpuType(); got != want {
 				t.Fatalf("offered GPU type %q, want the platform's name %q", got, want)
 			}
 		})
+	}
+}
+
+func TestAWorkloadHostJoinsOnlyWithAReleaseThatCarriesTheRuntime(t *testing.T) {
+	release := t.TempDir()
+	bare := runtimeCheck(filepath.Join(release, "runtime"), "arm64")
+	if bare.GetOk() || bare.GetSeverity() != severityError || bare.GetRemediation() == "" ||
+		!strings.Contains(bare.GetMessage(), "arm64") {
+		t.Fatalf("a release with no runtime passed, or failed without saying why and what to do: %v", bare)
+	}
+	if err := os.MkdirAll(filepath.Join(release, "runtime", "3.12"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if complete := runtimeCheck(filepath.Join(release, "runtime"), "arm64"); !complete.GetOk() {
+		t.Fatalf("an arm64 host whose release carries the runtime failed its check: %v", complete)
 	}
 }

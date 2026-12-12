@@ -10,8 +10,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 )
 
-const maxWebhookBytes = 1 << 20
-
 // Resend holds no token: the Svix signature stands in for one. Resend
 // retries every delivery not acknowledged, including event types delivery
 // records ignore.
@@ -21,16 +19,16 @@ func (s *server) receiveResendWebhook(w http.ResponseWriter, r *http.Request) {
 		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, "email webhooks are not configured")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPublicRequestBytes))
 	if err != nil {
-		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the delivery is too large")
+		s.refuseResendDelivery(w, r, unreadBody(err))
 		return
 	}
 	err = notifications.VerifyWebhook(s.cfg.ResendWebhookSecret,
 		r.Header.Get(notifications.WebhookIDHeader), r.Header.Get(notifications.WebhookTimestampHeader),
 		r.Header.Get(notifications.WebhookSignatureHeader), body, time.Now())
 	if errors.Is(err, notifications.ErrBadSignature) {
-		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, err.Error())
+		s.refuseResendDelivery(w, r, apitypes.Invalid("%s", err.Error()))
 		return
 	}
 	if err != nil {
@@ -39,7 +37,7 @@ func (s *server) receiveResendWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	event, err := notifications.ParseWebhook(body)
 	if err != nil {
-		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, "the delivery is not a readable Resend event")
+		s.refuseResendDelivery(w, r, apitypes.Invalid("the delivery is not a readable Resend event"))
 		return
 	}
 	if event != nil {
@@ -49,4 +47,10 @@ func (s *server) receiveResendWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) refuseResendDelivery(w http.ResponseWriter, r *http.Request, refusal error) {
+	s.logger.WarnContext(r.Context(), "refused a resend delivery",
+		"delivery_id", r.Header.Get(notifications.WebhookIDHeader), "reason", refusal)
+	s.writeError(w, r, refusal)
 }

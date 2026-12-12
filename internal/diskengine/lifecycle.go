@@ -14,11 +14,12 @@ import (
 // Seal makes everything written to an attached disk so far part of a sealed
 // layer, which Publish then uploads. It flushes the filesystem and freezes
 // it only when the head took writes. An attachment whose daemon, device,
-// mount or served base is gone is released and its head sealed with the
-// writes that reached it; Seal then returns ErrAttachmentLost, saying what
-// went, and the disk is detached. A detached disk whose head may hold
-// unsealed writes is sealed without a daemon. Sealing a disk with nothing
-// new succeeds without change.
+// mount or served base is gone, before the seal or during it, or whose
+// daemon answers nothing for the silence limit and is killed, is released
+// and its head sealed with the writes that reached it; Seal then returns
+// ErrAttachmentLost, saying what went, and the disk is detached. A detached
+// disk whose head may hold unsealed writes is sealed without a daemon.
+// Sealing a disk with nothing new succeeds without change.
 func (e *Engine) Seal(ctx context.Context, diskID string) error {
 	return e.withDisk(ctx, diskID, requireState, func(p diskPaths, state *diskState) error {
 		if state.Attachment == nil {
@@ -27,34 +28,43 @@ func (e *Engine) Seal(ctx context.Context, diskID string) error {
 			}
 			return sealOrphanedHead(ctx, p, state)
 		}
-		if lost := attachmentLost(p, state); lost != nil {
-			mountpoint := state.Attachment.Mountpoint
-			if err := releaseAttachment(ctx, p, state); err != nil {
-				return errors.Join(lost, err)
+		lost := attachmentLost(p, state)
+		if lost == nil {
+			err := telemetry.Step(ctx, "diskengine.seal", func(ctx context.Context) error { return e.seal(ctx, p, state) })
+			if err == nil {
+				return nil
 			}
-			e.log.WarnContext(ctx, "disk attachment lost; sealed what reached it", "disk_id", p.id, "cause", lost)
-			return fmt.Errorf("disk %s at %s: %w", p.id, mountpoint, lost)
+			if lost = attachmentLost(p, state); lost == nil {
+				return err
+			}
 		}
-		return telemetry.Step(ctx, "diskengine.seal", func(ctx context.Context) error { return seal(ctx, p, state) })
+		mountpoint := state.Attachment.Mountpoint
+		if err := e.releaseAttachment(ctx, p, state); err != nil {
+			return fmt.Errorf("release disk %s, whose attachment was lost (%s): %w", p.id, lost.Error(), err)
+		}
+		return fmt.Errorf("disk %s at %s: %w", p.id, mountpoint, lost)
 	})
 }
 
-func attachmentLost(p diskPaths, state *diskState) error {
+func attachmentLost(p diskPaths, state *diskState) *lostError {
 	a := state.Attachment
 	if err := baseLost(a); err != nil {
-		return fmt.Errorf("%w: %w", ErrAttachmentLost, err)
+		return &lostError{lostBase, err}
 	}
 	healthy, err := attachmentHealthy(p, state)
 	switch {
 	case err != nil:
-		return fmt.Errorf("%w: %w", ErrAttachmentLost, err)
+		return &lostError{lostChecked, err}
 	case healthy:
 		return nil
 	}
-	if !daemonAlive(p, a.DaemonPID) {
-		return fmt.Errorf("%w: qemu-storage-daemon %d stopped", ErrAttachmentLost, a.DaemonPID)
+	if daemonMayRun(p, a.DaemonPID) {
+		return &lostError{lostDevice, fmt.Errorf("its NBD device %s or mount at %s went", a.Device, a.Mountpoint)}
 	}
-	return fmt.Errorf("%w: its NBD device %s or mount at %s went", ErrAttachmentLost, a.Device, a.Mountpoint)
+	if why, err := os.ReadFile(p.silencedFile()); err == nil {
+		return &lostError{lostSilent, errors.New(string(why))}
+	}
+	return &lostError{lostDaemon, fmt.Errorf("qemu-storage-daemon %d stopped", a.DaemonPID)}
 }
 
 // Status reports the bytes of the frames the disk's layers write that no
@@ -95,20 +105,21 @@ func (e *Engine) Stall(ctx context.Context, diskID string, stall bool) error {
 		if err := saveState(p, state); err != nil {
 			return err
 		}
+		d := e.served(p, state.Attachment)
 		if stall {
-			return freezeFilesystem(state.Attachment.Mountpoint)
+			return d.freeze(ctx)
 		}
-		return thawIfFrozen(state.Attachment.Mountpoint)
+		return d.thawIfFrozen(ctx)
 	})
 }
 
-func seal(ctx context.Context, p diskPaths, state *diskState) error {
-	return withMonitor(ctx, p, state, func(client *qmpClient) error {
+func (e *Engine) seal(ctx context.Context, p diskPaths, state *diskState) error {
+	d := e.served(p, state.Attachment)
+	return d.monitor(ctx, state, func(client *qmpClient) error {
 		if state.Stalled {
 			return sealFrozen(ctx, p, state, client)
 		}
-		mountpoint := state.Attachment.Mountpoint
-		if err := syncFilesystem(mountpoint); err != nil {
+		if err := d.sync(ctx); err != nil {
 			return err
 		}
 		written, err := headWritten(ctx, client, state.head().node())
@@ -118,10 +129,10 @@ func seal(ctx context.Context, p diskPaths, state *diskState) error {
 		if !written && state.Head == headEmpty {
 			return nil
 		}
-		if err := freezeFilesystem(mountpoint); err != nil {
+		if err := d.freeze(ctx); err != nil {
 			return err
 		}
-		return errors.Join(sealFrozen(ctx, p, state, client), thawFilesystem(mountpoint))
+		return errors.Join(sealFrozen(ctx, p, state, client), d.thaw(ctx))
 	})
 }
 
@@ -175,7 +186,7 @@ func sealFrozen(ctx context.Context, p diskPaths, state *diskState, client *qmpC
 func (e *Engine) Detach(ctx context.Context, diskID string) error {
 	return e.withDisk(ctx, diskID, loadState, func(p diskPaths, state *diskState) error {
 		if state != nil {
-			if err := teardown(ctx, p, state); err != nil {
+			if err := e.teardown(ctx, p, state); err != nil {
 				return err
 			}
 		}
@@ -199,7 +210,7 @@ func (e *Engine) Recover(ctx context.Context, diskID string) error {
 			return nil
 		}
 		if state.Attachment != nil {
-			if err := releaseAttachment(ctx, p, state); err != nil {
+			if err := e.releaseAttachment(ctx, p, state); err != nil {
 				return err
 			}
 		} else if err := sealOrphanedHead(ctx, p, state); err != nil {
@@ -210,9 +221,9 @@ func (e *Engine) Recover(ctx context.Context, diskID string) error {
 	})
 }
 
-func releaseAttachment(ctx context.Context, p diskPaths, state *diskState) error {
+func (e *Engine) releaseAttachment(ctx context.Context, p diskPaths, state *diskState) error {
 	state.Head = headMayHoldWrites
-	if err := teardown(ctx, p, state); err != nil {
+	if err := e.teardown(ctx, p, state); err != nil {
 		return err
 	}
 	return sealOrphanedHead(ctx, p, state)
@@ -278,7 +289,11 @@ func (e *Engine) List(ctx context.Context) ([]LocalDisk, error) {
 		if err != nil {
 			return nil, fmt.Errorf("describe disk %s: %w", entry.Name(), err)
 		}
-		disks = append(disks, LocalDisk{DiskID: entry.Name(), Attached: state != nil && state.Attachment != nil})
+		disk := LocalDisk{DiskID: entry.Name()}
+		if state != nil {
+			disk.Attached, disk.Lost = state.Attachment != nil, state.Lost
+		}
+		disks = append(disks, disk)
 	}
 	return disks, nil
 }

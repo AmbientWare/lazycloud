@@ -1,12 +1,14 @@
 package billing
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 // Grouping by task gives each run the share of its container's cost that it
@@ -72,5 +74,80 @@ select t.id, 1, $4, 'succeeded', $5, $3, $3 from t returning task_id`,
 	})
 	if err != nil || len(none.Rows) != 0 || none.CostNanos != 0 {
 		t.Fatalf("another workload's runs %+v %v, want none", none, err)
+	}
+}
+
+func TestCostsByTaskAnswerOverThousandsOfEntriesOnAGenericPlan(t *testing.T) {
+	t.Parallel()
+	const containers = 3000
+	f := newFixture(t)
+	owner := f.user()
+	ws := f.workspace(owner)
+	rel := f.release(ws)
+	host := f.host(time.Now())
+	stopped := time.Now().UTC().Truncate(time.Microsecond)
+	ready := stopped.Truncate(MeteringPeriod).Add(-3*MeteringPeriod - time.Minute)
+	dbtest.Exec(t, f.pool, `
+with c as (
+    insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes,
+                            assigned_at, ready_at, stopped_at, stop_reason)
+    select $1, $2, (select workload_id from releases where id = $2), 'stopped', $3, 1, 250, 1 << 30, $4, $4, $5, 'stopped'
+    from generate_series(1, $6::int) returning id
+), t as (
+    insert into tasks (workspace_id, workload_id, release_id, status, max_attempts, finished_at)
+    select $1, (select workload_id from releases where id = $2), $2, 'succeeded', 1, $5 from c returning id
+)
+insert into attempts (task_id, number, container_id, state, started_at, deadline_at, finished_at)
+select t.id, 1, c.id, 'succeeded', $4, $5, $5
+from (select id, row_number() over () as n from t) t join (select id, row_number() over () as n from c) c using (n)`,
+		ws, rel.id, host, ready, stopped, containers)
+	f.meter()
+	dbtest.Exec(t, f.pool, "alter database "+dbtest.One[string](t, f.pool, "select quote_ident(current_database())")+" set plan_cache_mode = force_generic_plan")
+	f.pool.Reset()
+
+	var rows int
+	var cost int64
+	for cursor := ""; ; {
+		page, err := f.billing.Costs(t.Context(), owner, CostQuery{
+			Start: ready.Add(-time.Hour), End: stopped.Add(time.Hour), GroupBy: apitypes.UsageCostGroupTask, Cursor: cursor, Limit: 200,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range page.Rows {
+			cost += r.CostNanos
+		}
+		if rows += len(page.Rows); page.NextCursor == nil {
+			if rows != containers || abs(cost-page.CostNanos) > int64(rows) {
+				t.Fatalf("%d rows costing %d, want each of %d containers' runs and the window's %d", rows, cost, containers, page.CostNanos)
+			}
+			return
+		}
+		cursor = *page.NextCursor
+	}
+}
+
+func TestACostReadStoppedAtItsBoundAsksForAShorterWindow(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.user()
+	f.account(owner)
+	tx, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := tx.Exec(t.Context(), "lock table ledger_entries in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan error, 1)
+	go func() {
+		_, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: time.Now().Add(-time.Hour), End: time.Now(), GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
+		read <- err
+	}()
+	dbtest.WaitForLockWaits(t, f.pool, 1)
+	dbtest.Exec(t, f.pool, "select pg_cancel_backend(pid) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")
+	if err := <-read; apitypes.CodeOf(err) != apitypes.Unavailable {
+		t.Fatalf("a cost read stopped at its bound answered %v (%s), want %s", err, apitypes.CodeOf(err), apitypes.Unavailable)
 	}
 }

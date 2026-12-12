@@ -1,0 +1,60 @@
+package agent
+
+import (
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"slices"
+
+	"github.com/moby/moby/api/types/system"
+	"golang.org/x/sys/unix"
+
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
+)
+
+// isolateSandboxRuntime gives the directory of the sandbox runtime's binary
+// a mount of its own. A sandbox's processes start in a user namespace with
+// a copy of every mount the host holds and leave the copy for a root of
+// their own, but the kernel keeps the whole copy for as long as a process
+// runs a binary from its root filesystem. A disk detached meanwhile then
+// stays mounted there, and its device taken, until the sandbox exits. A
+// binary on a mount of its own keeps only that mount.
+func isolateSandboxRuntime(info system.Info, infoErr error, runtime string) error {
+	if runtime != runtimeRunsc {
+		return nil
+	}
+	if infoErr != nil {
+		return infoErr
+	}
+	configured, ok := info.Runtimes[runtime]
+	if !ok {
+		return fmt.Errorf("no Docker runtime is named %s", runtime)
+	}
+	binary, err := exec.LookPath(configured.Path)
+	if err != nil {
+		return fmt.Errorf("find the runtime's binary: %w", err)
+	}
+	if binary, err = filepath.EvalSymlinks(binary); err != nil {
+		return fmt.Errorf("find the runtime's binary: %w", err)
+	}
+	dir := filepath.Dir(binary)
+	held, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer func() { _ = unix.Close(held) }()
+	if err := unix.Flock(held, unix.LOCK_EX); err != nil {
+		return fmt.Errorf("lock %s: %w", dir, err)
+	}
+	mounts, err := hostproto.ReadMounts()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(mounts, func(m hostproto.Mount) bool { return m.Path == dir }) {
+		return nil
+	}
+	if err := unix.Mount(dir, dir, "", unix.MS_BIND, ""); err != nil {
+		return fmt.Errorf("mount %s on itself: %w", dir, err)
+	}
+	return nil
+}

@@ -3,3 +3,24 @@
 //   sqlc v1.31.1
 
 package images
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type WorkspaceImageView struct {
+	WorkspaceID     uuid.UUID
+	Kind            string
+	Digest          []byte
+	ID              string
+	PythonVersion   string
+	Architecture    string
+	Reference       *string
+	GlobalReference *string
+	CreatedAt       time.Time
+	ReadyAt         *time.Time
+	Converted       bool
+	GlobalConverted bool
+}

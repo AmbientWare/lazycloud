@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -70,31 +71,40 @@ func viewerAccessTo(operationID string) viewerAccess {
 
 type workspaceKey struct{}
 
-func (s *server) authorizeWorkspace(next StrictHandlerFunc, operationID string) StrictHandlerFunc {
-	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		if _, ok := containerFrom(ctx); ok && refusedToContainers(operationID) {
-			return nil, errFromContainer
+const scopeExtension = "x-lazycloud-scope"
+
+func (s *server) authorize(ctx context.Context, operation *openapi3.Operation, params map[string]string) (context.Context, error) {
+	operationID := operation.OperationID
+	if _, ok := containerFrom(ctx); ok && refusedToContainers(operationID) {
+		return nil, errFromContainer
+	}
+	if operation.Extensions[scopeExtension] == "account" {
+		p, err := s.principal(ctx)
+		if err == nil {
+			err = p.RequireAccount()
 		}
-		name := r.PathValue("workspace")
-		if name == "" || identityScoped(operationID) {
-			return next(ctx, w, r, request)
-		}
-		access := viewerAccessTo(operationID)
-		required := identity.RoleMember
-		if access != viewerRefused {
-			required = identity.RoleViewer
-		}
-		ws, err := s.workspace(ctx, name, required)
 		if err != nil {
 			return nil, err
 		}
-		if ws.Apps.Limited && access == viewerAppInPath {
-			if err := ws.Apps.Require(r.PathValue("app")); err != nil {
-				return nil, err
-			}
-		}
-		return next(context.WithValue(ctx, workspaceKey{}, ws), w, r, request)
 	}
+	name := params["workspace"]
+	if name == "" || identityScoped(operationID) {
+		return ctx, nil
+	}
+	access := viewerAccessTo(operationID)
+	required := identity.RoleMember
+	if access != viewerRefused {
+		required = identity.RoleViewer
+	}
+	var apps []string
+	if access == viewerAppInPath {
+		apps = []string{params["app"]}
+	}
+	ws, err := s.authorizeWhileAccessLasts(ctx, name, required, apps...)
+	if err != nil {
+		return nil, err
+	}
+	return context.WithValue(ctx, workspaceKey{}, ws), nil
 }
 
 func workspaceFrom(ctx context.Context) identity.Workspace {
@@ -121,7 +131,17 @@ func (s *server) taskInReach(ctx context.Context, ws identity.Workspace, id exec
 	if err != nil {
 		return err
 	}
+	if p, _ := principalFrom(ctx); task.SubmittedBy == nil || *task.SubmittedBy != p.User {
+		return identity.ErrNotFound
+	}
 	return ws.Apps.Require(task.App)
+}
+
+func submitterFrom(ctx context.Context) *identity.UserID {
+	if p, ok := principalFrom(ctx); ok {
+		return &p.User
+	}
+	return nil
 }
 
 func (s *server) CreateSourceUpload(ctx context.Context, req CreateSourceUploadRequestObject) (CreateSourceUploadResponseObject, error) {
@@ -200,7 +220,9 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 			}
 		}
 	}
-	submit := execution.SubmitRequest{Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release}
+	submit := execution.SubmitRequest{
+		Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release, SubmittedBy: submitterFrom(ctx),
+	}
 	switch c, ok := containerFrom(ctx); {
 	case ok && c.Task != nil:
 		submit.Parent = (*execution.TaskID)(c.Task)
@@ -235,13 +257,30 @@ func (s *server) GetTaskResult(ctx context.Context, req GetTaskResultRequestObje
 	if err != nil {
 		return nil, err
 	}
-	return GetTaskResult200JSONResponse(s.payloadOut(ctx, execution.TaskID(req.Task), result)), nil
+	payload := GetTaskResult200JSONResponse(s.payloadOut(ctx, execution.TaskID(req.Task), result.Payload))
+	return s.resultSent(ctx, ws.ID, result, payload.VisitGetTaskResultResponse), nil
+}
+
+func (s *server) resultSent(ctx context.Context, workspace identity.WorkspaceID, result execution.Result, send written) written {
+	return func(w http.ResponseWriter) error {
+		w, done := s.egressOf(ctx, w, workspace, result.App, result.Workload)
+		defer done()
+		return send(w)
+	}
+}
+
+func (s *server) egressOf(ctx context.Context, w http.ResponseWriter, workspace identity.WorkspaceID, app, workload uuid.UUID) (http.ResponseWriter, func()) {
+	if _, inside := containerFrom(ctx); inside {
+		return w, func() {}
+	}
+	flow := s.owners.Edge.OpenFlow(workspace, app, workload)
+	return flow.Writer(w), flow.Close
 }
 
 func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (WaitTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	ids := make([]execution.TaskID, 0, len(req.Body.TaskIds))
-	var outOfReach []uuid.UUID
+	outOfReach := []uuid.UUID{}
 	for _, id := range req.Body.TaskIds {
 		err := s.taskInReach(ctx, ws, execution.TaskID(id))
 		switch {
@@ -261,34 +300,69 @@ func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (Wai
 	if err != nil {
 		return nil, err
 	}
-	out := waitTasksResponse{
-		Tasks:          make([]apitypes.FinishedTask, len(found.Finished)),
-		MissingTaskIds: append(outOfReach, database.IDs[uuid.UUID](found.Missing)...),
-	}
-	for n, f := range found.Finished {
-		out.Tasks[n] = apitypes.FinishedTask{Task: execution.APITask(f.Task), ResultOmitted: f.ResultOmitted}
-		if f.Result != nil {
-			out.Tasks[n].Result = new(s.payloadOut(ctx, f.Task.ID, *f.Result))
-		}
-	}
-	return out, nil
+	missing := append(outOfReach, database.IDs[uuid.UUID](found.Missing)...)
+	return s.finishedSent(ctx, ws.ID, found.Finished, missing), nil
 }
 
-// encoding/json escapes each <, > and & to six bytes by default, and
-// execution's inline result budget counts raw bytes.
-type waitTasksResponse apitypes.WaitTasksResponse
-
-func (r waitTasksResponse) VisitWaitTasksResponse(w http.ResponseWriter) error {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(r); err != nil {
-		return fmt.Errorf("encode finished tasks: %w", err)
+func (s *server) finishedSent(ctx context.Context, workspace identity.WorkspaceID, finished []execution.FinishedTask, missing []uuid.UUID) written {
+	return func(w http.ResponseWriter) error {
+		var body bytes.Buffer
+		encoder := json.NewEncoder(&body)
+		// encoding/json escapes each <, > and & to six bytes by default, and
+		// execution's inline result budget counts raw bytes.
+		encoder.SetEscapeHTML(false)
+		encode := func(v any) error {
+			if err := encoder.Encode(v); err != nil {
+				return fmt.Errorf("encode finished tasks: %w", err)
+			}
+			body.Truncate(body.Len() - len("\n"))
+			return nil
+		}
+		type carried struct {
+			result     *execution.Result
+			start, end int
+		}
+		var results []carried
+		body.WriteString(`{"tasks":[`)
+		for n, f := range finished {
+			task := apitypes.FinishedTask{Task: execution.APITask(f.Task), ResultOmitted: f.ResultOmitted}
+			if f.Result != nil {
+				task.Result = new(s.payloadOut(ctx, f.Task.ID, f.Result.Payload))
+			}
+			if n > 0 {
+				body.WriteByte(',')
+			}
+			start := body.Len()
+			if err := encode(task); err != nil {
+				return err
+			}
+			if f.Result != nil {
+				results = append(results, carried{result: f.Result, start: start, end: body.Len()})
+			}
+		}
+		body.WriteString(`],"missing_task_ids":`)
+		if err := encode(missing); err != nil {
+			return err
+		}
+		body.WriteByte('}')
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		payload, at := body.Bytes(), 0
+		for _, r := range results {
+			if _, err := w.Write(payload[at:r.start]); err != nil {
+				return err
+			}
+			counted, done := s.egressOf(ctx, w, workspace, r.result.App, r.result.Workload)
+			_, err := counted.Write(payload[r.start:r.end])
+			done()
+			if err != nil {
+				return err
+			}
+			at = r.end
+		}
+		_, err := w.Write(payload[at:])
+		return err
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, err := buf.WriteTo(w)
-	return err //nolint:wrapcheck // The client went away.
 }
 
 func (s *server) CancelTask(ctx context.Context, req CancelTaskRequestObject) (CancelTaskResponseObject, error) {
@@ -325,8 +399,12 @@ func (s *server) logStream(ctx context.Context, ws identity.Workspace, source ex
 
 type written func(http.ResponseWriter) error
 
+func (f written) VisitInvokeFunctionResponse(w http.ResponseWriter) error       { return f(w) }
+func (f written) VisitGetTaskResultResponse(w http.ResponseWriter) error        { return f(w) }
+func (f written) VisitWaitTasksResponse(w http.ResponseWriter) error            { return f(w) }
 func (f written) VisitStreamTaskLogsResponse(w http.ResponseWriter) error       { return f(w) }
 func (f written) VisitStreamWorkloadLogsResponse(w http.ResponseWriter) error   { return f(w) }
+func (f written) VisitStreamWorkloadOutputResponse(w http.ResponseWriter) error { return f(w) }
 func (f written) VisitStreamContainerLogsResponse(w http.ResponseWriter) error  { return f(w) }
 func (f written) VisitStreamImageBuildLogsResponse(w http.ResponseWriter) error { return f(w) }
 func (f written) VisitStreamContainerOutputResponse(w http.ResponseWriter) error {

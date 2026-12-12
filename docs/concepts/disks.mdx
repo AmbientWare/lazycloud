@@ -25,9 +25,9 @@ box = app.pod(
 )
 ```
 
-The first deploy creates the disk, and every later deploy that names it gets
-the same files. A disk name means the same disk anywhere in the workspace.
-`size` takes the units memory does, from `1Gi` to `1Ti`. Deploying a larger
+The pod's first container creates the disk, so `disk list` shows it once the
+pod has started, and every later deploy that names it gets the same files. A
+disk name means the same disk anywhere in the workspace. `size` takes the units memory does, from `1Gi` to `1Ti`. Deploying a larger
 size restarts the pod with the disk grown to it. A deploy with a smaller size
 leaves the disk as it is, because a disk never shrinks.
 
@@ -53,7 +53,9 @@ parts the disk read in its last start and the ones its last session read most
 recently arrive ahead of time. The first read of a part nobody has touched in
 a while waits for storage. A start soon after a stop goes back to the same
 machine when it has room, and reads what it already has there. If the machine
-stops serving the disk, the container stops and says why.
+stops serving the disk, the container stops and says why, and the disk shows
+the same reason until its next start. Writes the disk had not yet taken by
+then are lost.
 
 One container writes a disk at a time. A pod with a disk runs one container,
 and a redeploy's new container waits for the old one to hand the disk over.

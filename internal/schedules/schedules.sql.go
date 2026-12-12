@@ -12,6 +12,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteRetiredSchedules = `-- name: DeleteRetiredSchedules :exec
+delete from schedules s using workloads w, apps a
+where s.workload_id = w.id and w.app_id = a.id and a.id = $1
+  and (w.desired_state = 'deleted' or a.state = 'deleted')
+`
+
+func (q *Queries) DeleteRetiredSchedules(ctx context.Context, appID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteRetiredSchedules, appID)
+	return err
+}
+
 const deleteSchedule = `-- name: DeleteSchedule :exec
 delete from schedules where workload_id = $1
 `

@@ -179,7 +179,7 @@ def login_shell_command(harness: AgentHarness, nonce: str) -> str:
         else ""
     )
     credentials = f'"{installation.credentials}"'
-    saved = f"$(cksum < {credentials} 2>/dev/null || :)"
+    saved = f"$(cksum {credentials} 2>/dev/null || :)"
     check = f'agent_login_before={saved}; changed() {{ [ "{saved}" != "$agent_login_before" ]; }}; '
     if installation.status_command is not None:
         check += (

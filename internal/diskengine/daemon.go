@@ -15,17 +15,15 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
-	exportID          = "disk"
-	exportName        = "disk"
-	qmpTimeout        = 60 * time.Second
-	daemonStopTimeout = 30 * time.Second
+	exportID   = "disk"
+	exportName = "disk"
 )
 
 type qmpClient struct {
+	daemon  served
 	conn    net.Conn
 	scanner *bufio.Scanner
 }
@@ -35,15 +33,36 @@ type qmpError struct {
 	Desc  string `json:"desc"`
 }
 
-func dialQMP(ctx context.Context, socket string) (*qmpClient, error) {
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "unix", socket)
+// dialMonitor connects to the daemon's monitor. A daemon that has stopped
+// accepting leaves its few places for waiting connections to callers that
+// gave up, and refuses the next one for as long: that one waits for a place,
+// as it would for the greeting.
+func (d served) dialMonitor(ctx context.Context) (*qmpClient, error) {
+	var conn net.Conn
+	err := d.ask(ctx, func(ctx context.Context) error {
+		for {
+			var dialer net.Dialer
+			c, err := dialer.DialContext(ctx, "unix", d.p.qmpSocket())
+			switch {
+			case err == nil:
+				conn = c
+				return nil
+			case !errors.Is(err, syscall.EAGAIN):
+				return fmt.Errorf("dial: %w", err)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(daemonWatch):
+			}
+		}
+	})
 	if err != nil {
-		return nil, fmt.Errorf("connect to qemu-storage-daemon monitor %s: %w", socket, err)
+		return nil, fmt.Errorf("connect to qemu-storage-daemon monitor %s: %w", d.p.qmpSocket(), err)
 	}
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	client := &qmpClient{conn: conn, scanner: scanner}
+	client := &qmpClient{daemon: d, conn: conn, scanner: scanner}
 	if err := client.readGreeting(ctx); err != nil {
 		return nil, errors.Join(err, client.close())
 	}
@@ -114,16 +133,12 @@ func (c *qmpClient) roundTrip(ctx context.Context, name string, payload []byte, 
 }
 
 func (c *qmpClient) converse(ctx context.Context, name string, exchange func() error) error {
-	deadline := time.Now().Add(qmpTimeout)
-	if d, ok := ctx.Deadline(); ok {
-		deadline = pick.Earlier(d, deadline)
-	}
-	if err := c.conn.SetDeadline(deadline); err != nil {
-		return fmt.Errorf("monitor %s: %w", name, err)
-	}
-	stop := context.AfterFunc(ctx, func() { _ = c.conn.SetDeadline(time.Unix(1, 0)) })
-	defer stop()
-	if err := exchange(); err != nil {
+	err := c.daemon.ask(ctx, func(ctx context.Context) error {
+		stop := context.AfterFunc(ctx, func() { _ = c.conn.SetDeadline(time.Unix(1, 0)) })
+		defer stop()
+		return exchange()
+	})
+	if err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("monitor %s: %w", name, ctx.Err())
 		}
@@ -189,7 +204,7 @@ func startDaemon(ctx context.Context, p diskPaths, state *diskState, basePath st
 	if err := os.MkdirAll(p.runDir(), 0o700); err != nil {
 		return 0, fmt.Errorf("create run directory: %w", err)
 	}
-	for _, stale := range []string{p.qmpSocket(), p.nbdSocket(), p.pidFile()} {
+	for _, stale := range []string{p.qmpSocket(), p.nbdSocket(), p.pidFile(), p.silencedFile()} {
 		if err := removeIfExists(stale); err != nil {
 			return 0, err
 		}
@@ -226,7 +241,7 @@ func outsideCallerCgroup(p diskPaths) []string {
 	return []string{"--scope", "--collect", "--quiet", "--unit=" + uniquePerStart}
 }
 
-func stopUnrecordedDaemon(ctx context.Context, p diskPaths) error {
+func (e *Engine) stopUnrecordedDaemon(ctx context.Context, p diskPaths) error {
 	pid, err := readPID(p.pidFile())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -234,7 +249,7 @@ func stopUnrecordedDaemon(ctx context.Context, p diskPaths) error {
 	if err != nil {
 		return err
 	}
-	return stopDaemon(ctx, p, pid)
+	return e.served(p, &attachment{DaemonPID: pid}).stop(ctx)
 }
 
 func readPID(path string) (int, error) {
@@ -249,41 +264,61 @@ func readPID(path string) (int, error) {
 	return pid, nil
 }
 
-// daemonAlive reports whether pid is this disk's daemon. After a restart the
-// kernel may have handed the pid to another process, so its command line must
-// name this disk's monitor socket.
-func daemonAlive(p diskPaths, pid int) bool {
-	return slices.ContainsFunc(processArgs(pid), func(arg string) bool { return strings.Contains(arg, p.qmpSocket()) })
+// daemonMayRun reports whether pid may still be this disk's daemon. After a
+// restart the kernel may have handed the pid to another process, so its
+// command line must name this disk's monitor socket.
+func daemonMayRun(p diskPaths, pid int) bool {
+	args, err := processArgs(pid)
+	unreadable := err != nil
+	return unreadable || isDaemon(p, args)
 }
 
-func stopDaemon(ctx context.Context, p diskPaths, pid int) error {
-	if !daemonAlive(p, pid) {
+func daemonShownRunning(p diskPaths, pid int) bool {
+	args, err := processArgs(pid)
+	return err == nil && isDaemon(p, args)
+}
+
+func isDaemon(p diskPaths, args []string) bool {
+	return slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, p.qmpSocket()) })
+}
+
+func (d served) stop(ctx context.Context) error {
+	p, pid := d.p, d.a.DaemonPID
+	args, err := processArgs(pid)
+	if err != nil {
+		return fmt.Errorf("stop qemu-storage-daemon %d: %w", pid, err)
+	}
+	if !isDaemon(p, args) {
 		return nil
 	}
-	quitErr := func() error {
-		client, err := dialQMP(ctx, p.qmpSocket())
-		if err != nil {
-			return err
-		}
-		return errors.Join(client.execute(ctx, "quit", nil, nil), client.close())
-	}()
-	if quitErr != nil {
+	if quitErr := d.quit(ctx); quitErr != nil {
 		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 			return fmt.Errorf("stop qemu-storage-daemon %d: quit failed (%w) and SIGTERM failed: %w", pid, quitErr, err)
 		}
 	}
-	deadline := time.Now().Add(daemonStopTimeout)
-	for daemonAlive(p, pid) {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("qemu-storage-daemon %d did not exit within %s", pid, daemonStopTimeout)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for qemu-storage-daemon %d to exit: %w", pid, ctx.Err())
-		case <-time.After(50 * time.Millisecond):
-		}
+	err = d.exited(ctx)
+	if ctx.Err() != nil {
+		return fmt.Errorf("wait for qemu-storage-daemon %d to exit: %w", pid, ctx.Err())
+	}
+	if err != nil && !errors.Is(err, errSilent) {
+		return fmt.Errorf("wait for qemu-storage-daemon %d to exit: %w", pid, err)
 	}
 	return nil
+}
+
+func (d served) quit(ctx context.Context) error {
+	client, err := d.dialMonitor(ctx)
+	if err != nil {
+		return err
+	}
+	return errors.Join(client.execute(ctx, "quit", nil, nil), client.close())
+}
+
+func (d served) exited(ctx context.Context) error {
+	return d.ask(ctx, func(untilGone context.Context) error {
+		<-untilGone.Done()
+		return nil
+	})
 }
 
 // headWritten reports whether the head took a write past the superblock since
@@ -347,11 +382,11 @@ func reconcileHead(ctx context.Context, p diskPaths, state *diskState, client *q
 	return removeIfExists(p.layerPath(head))
 }
 
-func recordHeadWrites(ctx context.Context, p diskPaths, state *diskState) error {
+func (d served) recordHeadWrites(ctx context.Context, state *diskState) error {
 	if state.Head == headMayHoldWrites {
 		return nil
 	}
-	return withMonitor(ctx, p, state, func(client *qmpClient) error {
+	return d.monitor(ctx, state, func(client *qmpClient) error {
 		written, err := headWritten(ctx, client, state.head().node())
 		if written {
 			state.Head = headMayHoldWrites
@@ -360,12 +395,12 @@ func recordHeadWrites(ctx context.Context, p diskPaths, state *diskState) error 
 	})
 }
 
-func withMonitor(ctx context.Context, p diskPaths, state *diskState, fn func(*qmpClient) error) error {
-	client, err := dialQMP(ctx, p.qmpSocket())
+func (d served) monitor(ctx context.Context, state *diskState, fn func(*qmpClient) error) error {
+	client, err := d.dialMonitor(ctx)
 	if err != nil {
 		return err
 	}
-	if err = reconcileHead(ctx, p, state, client); err == nil {
+	if err = reconcileHead(ctx, d.p, state, client); err == nil {
 		err = fn(client)
 	}
 	return errors.Join(err, client.close())
@@ -385,9 +420,9 @@ func namedNodes(ctx context.Context, client *qmpClient) (map[string]bool, error)
 	return names, nil
 }
 
-func rebase(ctx context.Context, p diskPaths, state *diskState, path string) error {
-	pending := state.Pending
-	return withMonitor(ctx, p, state, func(client *qmpClient) error {
+func (d served) rebase(ctx context.Context, state *diskState, path string) error {
+	p, pending := d.p, state.Pending
+	return d.monitor(ctx, state, func(client *qmpClient) error {
 		names, err := namedNodes(ctx, client)
 		if err != nil {
 			return err

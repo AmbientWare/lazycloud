@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -48,7 +49,6 @@ const (
 	maxLogBytes      = 8 << 20
 	maxLogLines      = 100_000
 	recoveryBatch    = 100
-	logBatch         = 500
 )
 
 var (
@@ -121,6 +121,13 @@ func (c Config) filesystemRepository(workspace identity.WorkspaceID) string {
 	return c.Repository + "/filesystems/" + workspace.String()
 }
 
+func (c Config) platformNames() []name.Option {
+	if c.Insecure {
+		return []name.Option{name.Insecure}
+	}
+	return nil
+}
+
 func (c Config) repositoryOf(reference string) (string, bool) {
 	path, ok := strings.CutPrefix(reference, c.Registry+"/")
 	if !ok {
@@ -171,6 +178,7 @@ func NewImages(pool *pgxpool.Pool, exec *execution.Execution, vault *secrets.Sec
 
 type Image struct {
 	ID            string
+	Kind          apitypes.ImageKind
 	PythonVersion string
 	Architecture  string
 	// Reference is the pullable reference by digest once published, as the
@@ -220,6 +228,7 @@ type Resolution struct {
 }
 
 type prepared struct {
+	kind           apitypes.ImageKind
 	spec           spec
 	dockerfile     string
 	digest         []byte
@@ -255,7 +264,7 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 	if err != nil {
 		return prepared{}, err
 	}
-	out := prepared{auth: map[string]Auth{}, secretVersions: map[string]string{}}
+	out := prepared{kind: apitypes.Built, auth: map[string]Auth{}, secretVersions: map[string]string{}}
 	if baseAuth != nil {
 		out.auth[baseHost] = *baseAuth
 	}
@@ -505,7 +514,7 @@ func (i *Images) upsert(ctx context.Context, q *Queries, workspace identity.Work
 	if err != nil {
 		return Image{}, fmt.Errorf("upsert image: %w", err)
 	}
-	if err := q.GrantImage(ctx, GrantImageParams{WorkspaceID: uuid.UUID(workspace), ImageDigest: p.digest}); err != nil {
+	if err := q.GrantImage(ctx, GrantImageParams{WorkspaceID: uuid.UUID(workspace), ImageDigest: p.digest, Kind: string(p.kind)}); err != nil {
 		return Image{}, fmt.Errorf("grant image: %w", err)
 	}
 	return i.workspaceImage(ctx, q, workspace, id)
@@ -519,8 +528,12 @@ func (i *Images) workspaceImage(ctx context.Context, q *Queries, workspace ident
 	if err != nil {
 		return Image{}, fmt.Errorf("read image: %w", err)
 	}
+	return viewOf(row), nil
+}
+
+func viewOf(row WorkspaceImageView) Image {
 	image := Image{
-		ID: row.ID, PythonVersion: row.PythonVersion, Architecture: row.Architecture, digest: row.Digest,
+		ID: row.ID, Kind: apitypes.ImageKind(row.Kind), PythonVersion: row.PythonVersion, Architecture: row.Architecture, digest: row.Digest,
 		Reference: row.Reference, globalReference: row.GlobalReference, CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt,
 	}
 	if !row.Converted {
@@ -529,7 +542,7 @@ func (i *Images) workspaceImage(ctx context.Context, q *Queries, workspace ident
 	if !row.GlobalConverted {
 		image.globalReference = nil
 	}
-	return image, nil
+	return image
 }
 
 // Get returns an image the workspace resolved, as that workspace sees it.
@@ -653,63 +666,31 @@ type LogEntry struct {
 // follow it keeps going until the build finishes, and emits an empty batch
 // after heartbeat without output.
 func (i *Images) StreamLogs(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, id uuid.UUID, after int64, follow bool, heartbeat time.Duration, emit func([]LogEntry) error) error {
-	var wake, logged <-chan struct{}
-	var idle *time.Timer
-	if follow {
-		var cancel, cancelLogged func()
-		wake, cancel = listener.Subscribe(database.ChannelImageBuild, id.String())
-		defer cancel()
-		logged, cancelLogged = listener.Subscribe(database.ChannelImageBuildLog, id.String())
-		defer cancelLogged()
-		idle = time.NewTimer(heartbeat)
-		defer idle.Stop()
-	}
-	for {
+	finished := func(ctx context.Context) (bool, error) {
 		build, err := i.queries.WorkspaceBuild(ctx, WorkspaceBuildParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return false, ErrNotFound
 		}
 		if err != nil {
-			return fmt.Errorf("read build: %w", err)
+			return false, fmt.Errorf("read build: %w", err)
 		}
-		finishedBeforeLogsRead := BuildStatus(build.State) != BuildBuilding
-		for {
-			rows, err := i.queries.BuildLogsAfter(ctx, BuildLogsAfterParams{BuildID: id, After: after, MaxEntries: logBatch})
-			if err != nil {
-				return fmt.Errorf("read build logs: %w", err)
-			}
-			if len(rows) > 0 {
-				batch := make([]LogEntry, len(rows))
-				for n, row := range rows {
-					batch[n] = LogEntry{ID: row.ID, Attempt: int(row.Attempt), Data: row.Data, Time: row.LoggedAt}
-				}
-				if err := emit(batch); err != nil {
-					return err
-				}
-				if idle != nil {
-					idle.Reset(heartbeat)
-				}
-				after = rows[len(rows)-1].ID
-			}
-			if len(rows) < logBatch {
-				break
-			}
-		}
-		if !follow || finishedBeforeLogsRead {
-			return nil
-		}
-		select {
-		case <-wake:
-		case <-logged:
-		case <-idle.C:
-			if err := emit(nil); err != nil {
-				return err
-			}
-			idle.Reset(heartbeat)
-		case <-ctx.Done():
-			return nil
-		}
+		return BuildStatus(build.State) != BuildBuilding, nil
 	}
+	if _, err := finished(ctx); err != nil {
+		return err
+	}
+	return execution.IDOrderedLines[LogEntry]{
+		Channel: database.ChannelImageBuildLog, FinishedOn: database.ChannelImageBuild, Key: id, Finished: finished,
+		After: func(ctx context.Context, after int64) ([]LogEntry, error) {
+			rows, err := i.queries.BuildLogsAfter(ctx, BuildLogsAfterParams{BuildID: id, After: after, MaxEntries: execution.LogPage})
+			batch := make([]LogEntry, len(rows))
+			for n, row := range rows {
+				batch[n] = LogEntry{ID: row.ID, Attempt: int(row.Attempt), Data: row.Data, Time: row.LoggedAt}
+			}
+			return batch, err
+		},
+		ID: func(entry LogEntry) int64 { return entry.ID },
+	}.Stream(ctx, listener, execution.LogQuery{After: after, Follow: follow, Heartbeat: heartbeat}, emit)
 }
 
 type BuildCommand struct {
@@ -856,6 +837,9 @@ func (i *Images) CompleteBuild(ctx context.Context, host compute.HostID, contain
 	}
 	if target.scoped {
 		pushed.scope = &started.WorkspaceID
+	}
+	if err := i.queries.DequeueReference(ctx, pushed.reference); err != nil {
+		return nil, fmt.Errorf("keep pushed image: %w", err)
 	}
 	pushed.layers, err = i.layersOf(ctx, pushed.reference, started.Architecture)
 	var rejected *apitypes.Error

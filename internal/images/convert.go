@@ -80,6 +80,29 @@ func (i *Images) Prepare(ctx context.Context, workspace identity.WorkspaceID, id
 	return Resolution{Image: image}, err
 }
 
+// ArchitectureError means an image is built for another architecture than
+// the host that was to run it.
+type ArchitectureError struct{ Image, Host string }
+
+func (e *ArchitectureError) Error() string {
+	return fmt.Sprintf("the image is built for %s and its machine is %s; deploy again with an image built for %s", e.Image, e.Host, e.Host)
+}
+
+// CheckRuns refuses image id on a host of another architecture, which would
+// pull the image and fail to start it. Deploying refuses an image on a
+// machine of another architecture; this catches the machine that joined, or
+// joined again, after the deploy.
+func (i *Images) CheckRuns(ctx context.Context, host compute.HostID, id string) error {
+	row, err := i.queries.ImageAndHostArchitecture(ctx, ImageAndHostArchitectureParams{ID: id, Host: uuid.UUID(host)})
+	if err != nil {
+		return fmt.Errorf("read image %s and its host: %w", id, err)
+	}
+	if row.Image != row.Host {
+		return &ArchitectureError{Image: row.Image, Host: row.Host}
+	}
+	return nil
+}
+
 // ConvertedPull is how a container of workspace pulls reference, the image
 // a release pinned when it deployed image id, once it is converted. A
 // reference without layer rows gets them from a mirror build, a build with
@@ -104,8 +127,7 @@ func (i *Images) convertReference(ctx context.Context, workspace identity.Worksp
 	if imagefs.Digest(digestOf(reference)).Check() != nil {
 		return &ConversionError{Reason: reference + " is not pinned by digest"}
 	}
-	dockerfile := "FROM " + reference + "\n"
-	p := stepless(imageDigest(dockerfile, architecture, nil, buildInputs{}), dockerfile, python, architecture)
+	p := mirrorOf(reference, python, architecture)
 	kind := buildSharedMirror
 	if repository, platform := i.config.repositoryOf(reference); platform && !strings.HasPrefix(repository, i.config.Repository+"/images/") {
 		kind = buildOwnMirror
@@ -119,9 +141,14 @@ func (i *Images) convertReference(ctx context.Context, workspace identity.Worksp
 
 func imageID(digest []byte) string { return "img_" + hex.EncodeToString(digest)[:24] }
 
-func stepless(digest []byte, dockerfile, python, architecture string) prepared {
+func mirrorOf(reference, python, architecture string) prepared {
+	dockerfile := "FROM " + reference + "\n"
+	return stepless(apitypes.Mirror, imageDigest(dockerfile, architecture, nil, buildInputs{}), dockerfile, python, architecture)
+}
+
+func stepless(kind apitypes.ImageKind, digest []byte, dockerfile, python, architecture string) prepared {
 	return prepared{
-		spec: spec{python: python, architecture: architecture}, dockerfile: dockerfile, digest: digest,
+		kind: kind, spec: spec{python: python, architecture: architecture}, dockerfile: dockerfile, digest: digest,
 		id: imageID(digest), secretVersions: map[string]string{},
 	}
 }

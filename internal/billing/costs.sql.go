@@ -12,6 +12,28 @@ import (
 	"github.com/google/uuid"
 )
 
+const boundCostReads = `-- name: BoundCostReads :exec
+select set_config('statement_timeout', $1::text, true),
+       set_config('client_connection_check_interval', $2::text, true),
+       set_config('jit', 'off', true)
+`
+
+type BoundCostReadsParams struct {
+	TimeoutMs     string
+	ClientCheckMs string
+}
+
+// Bounds the cost reads of the caller's transaction and has the server stop
+// one whose client has gone: behind a pooler the driver's cancel request
+// does not reach the backend that runs the query. The reads are not
+// compiled: PostgreSQL compiles a plan by its estimated cost, which counts
+// the split by task whether or not the question asks for it, and compiling
+// takes longer than most cost reads.
+func (q *Queries) BoundCostReads(ctx context.Context, arg BoundCostReadsParams) error {
+	_, err := q.db.Exec(ctx, boundCostReads, arg.TimeoutMs, arg.ClientCheckMs)
+	return err
+}
+
 const costBuckets = `-- name: CostBuckets :many
 select floor(extract(epoch from e.started_at - $1::timestamptz) / $2::float8)::int as bucket,
        (case e.source_kind when 'container' then 'compute_runtime' when 'disk' then 'disk' when 'database_volume' then 'disk'
@@ -64,7 +86,7 @@ func (q *Queries) CostBuckets(ctx context.Context, arg CostBucketsParams) ([]Cos
 }
 
 const costRows = `-- name: CostRows :many
-with entries as (
+with entry as (
     select e.id, e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id, e.app_id, e.workload_id, e.category, e.billing_owner, e.rate_class, e.gpu_type, e.gpu_count, e.cpu_millis, e.memory_bytes, e.pricing_version, e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos, e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos, e.cost_nanos, e.seats, e.seat_nanos, e.image_build_id, e.database_id
     from ledger_entries e
     where e.user_id = $1 and e.started_at >= $2 and e.started_at < $3
@@ -76,34 +98,63 @@ with entries as (
            or ($7::text = 'disk' and e.category = 'disk')
            or ($7::text = 'volume' and e.category = 'volume')
            or ($7::text = 'seats' and e.category = 'seats')
+           or ($7::text = 'network' and e.source_kind = 'egress')
            or ($7::text = 'database' and e.database_id is not null)
            or ($7::text = 'unattributed' and e.app_id is null
                and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
-), attempt_spans as (
-    select e.id, a.task_id,
-           extract(epoch from least(coalesce(a.finished_at, e.ended_at), e.ended_at) - greatest(a.started_at, e.started_at))::float8 as seconds
-    from entries e
-    cross join lateral (
-        select f.task_id, f.started_at, f.finished_at from attempts f
-        where f.container_id = e.source_id and f.finished_at > e.started_at and f.started_at < e.ended_at
-        union all
-        select r.task_id, r.started_at, r.finished_at from attempts r
-        where r.container_id = e.source_id and r.state = 'running' and r.finished_at is null and r.started_at < e.ended_at
-    ) a
+), container as (
+    select distinct e.source_id as id
+    from entry e
     where $8::bool and e.source_kind = 'container' and e.category is null
-), runs as (
-    select o.id, o.task_id,
-           sum(o.seconds) / greatest(max(extract(epoch from e.ended_at - e.started_at))::float8, max(t.seconds)) as share
-    from attempt_spans o
-    join entries e on e.id = o.id
-    join (select id, sum(seconds) as seconds from attempt_spans group by id) t on t.id = o.id
-    group by o.id, o.task_id
-), parts as (
-    select r.id, r.task_id, r.share from runs r
+), run as (
+    -- The offsets keep each step a read by key: of the attempts of one
+    -- container, and below of the entries one attempt ran in.
+    select c.id as container_id, a.task_id, a.started_at, a.finished_at,
+           a.started_at - make_interval(secs => $9::float8) as entry_starts_after
+    from container c
+    cross join lateral (
+        select f.task_id, f.started_at, f.finished_at
+        from attempts f
+        where f.container_id = c.id and f.finished_at > $2
+          and f.started_at - make_interval(secs => $9::float8) < $3
+        offset 0
+    ) a
     union all
-    select e.id, null::uuid, 1 - coalesce(r.share, 0)
-    from entries e
-    left join (select id, sum(share) as share from runs group by id) r on r.id = e.id
+    select c.id, a.task_id, a.started_at, 'infinity'::timestamptz,
+           a.started_at - make_interval(secs => $9::float8)
+    from container c
+    cross join lateral (
+        select r.task_id, r.started_at
+        from attempts r
+        where r.container_id = c.id and r.state = 'running' and r.finished_at is null
+          and r.started_at - make_interval(secs => $9::float8) < $3
+        offset 0
+    ) a
+), split as (
+    select u.id, u.source_kind, u.source_id, u.started_at, u.ended_at, u.user_id, u.workspace_id, u.app_id, u.workload_id, u.category, u.billing_owner, u.rate_class, u.gpu_type, u.gpu_count, u.cpu_millis, u.memory_bytes, u.pricing_version, u.container_nanos, u.cpu_nanos, u.memory_nanos, u.gpu_nanos, u.stored_bytes, u.attached_bytes, u.storage_nanos, u.attached_nanos, u.egress_bytes, u.egress_nanos, u.cost_nanos, u.seats, u.seat_nanos, u.image_build_id, u.database_id, u.task_id, u.ran_seconds,
+           (case when u.task_id is null
+                 then 1 - run_share(sum(u.ran_seconds) over runs, sum(u.ran_seconds) over runs,
+                                    extract(epoch from u.ended_at - u.started_at)::float8)
+                 else run_share(u.ran_seconds, sum(u.ran_seconds) over runs,
+                                extract(epoch from u.ended_at - u.started_at)::float8)
+            end)::float8 as share
+    from (
+        select e.id, e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id, e.app_id, e.workload_id, e.category, e.billing_owner, e.rate_class, e.gpu_type, e.gpu_count, e.cpu_millis, e.memory_bytes, e.pricing_version, e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos, e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos, e.cost_nanos, e.seats, e.seat_nanos, e.image_build_id, e.database_id, null::uuid as task_id, 0::float8 as ran_seconds
+        from entry e
+        where $8::bool and e.source_kind = 'container' and e.category is null
+        union all
+        select e.id, e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id, e.app_id, e.workload_id, e.category, e.billing_owner, e.rate_class, e.gpu_type, e.gpu_count, e.cpu_millis, e.memory_bytes, e.pricing_version, e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos, e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos, e.cost_nanos, e.seats, e.seat_nanos, e.image_build_id, e.database_id, a.task_id,
+               extract(epoch from least(a.finished_at, e.ended_at) - greatest(a.started_at, e.started_at))::float8 as ran_seconds
+        from run a
+        cross join lateral (
+            select o.id, o.source_kind, o.source_id, o.started_at, o.ended_at, o.user_id, o.workspace_id, o.app_id, o.workload_id, o.category, o.billing_owner, o.rate_class, o.gpu_type, o.gpu_count, o.cpu_millis, o.memory_bytes, o.pricing_version, o.container_nanos, o.cpu_nanos, o.memory_nanos, o.gpu_nanos, o.stored_bytes, o.attached_bytes, o.storage_nanos, o.attached_nanos, o.egress_bytes, o.egress_nanos, o.cost_nanos, o.seats, o.seat_nanos, o.image_build_id, o.database_id from ledger_entries o
+            where o.source_kind = 'container' and o.source_id = a.container_id
+              and o.started_at > a.entry_starts_after and o.started_at < a.finished_at and o.ended_at > a.started_at
+            offset 0
+        ) e
+        where e.user_id = $1 and e.started_at >= $2 and e.started_at < $3 and e.category is null
+    ) u
+    window runs as (partition by u.source_id, u.started_at)
 ), page as (
 select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.workload_key::uuid as workload_key, g.task_key::uuid as task_key,
        g.category::text as category, g.storage_key::uuid as storage_key, g.build_key::uuid as build_key,
@@ -128,47 +179,53 @@ from (
     select coalesce(e.workspace_id, '00000000-0000-0000-0000-000000000000'::uuid) as workspace_key,
            (case when e.database_id is null then coalesce(e.app_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as app_key,
-           (case when $9::bool and e.database_id is null then coalesce(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid)
+           (case when $10::bool and e.database_id is null then coalesce(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as workload_key,
-           coalesce(p.task_id, '00000000-0000-0000-0000-000000000000'::uuid) as task_key,
+           coalesce(e.task_id, '00000000-0000-0000-0000-000000000000'::uuid) as task_key,
            (case when e.database_id is not null then 'database'
                  when e.category in ('image-build', 'disk', 'volume', 'seats') then e.category
-                 when e.category = 'artifacts' and $9::bool then 'artifacts'
+                 when e.category = 'artifacts' and $10::bool then 'artifacts'
+                 when e.source_kind = 'egress' and $8::bool then 'network'
                  else '' end)::text as category,
            (case when e.database_id is not null then e.database_id
                  when e.category in ('disk', 'volume') then e.source_id
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as storage_key,
            (case when $8::bool then coalesce(e.image_build_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as build_key,
-           e.cost_nanos * p.share as cost_nanos, e.container_nanos * p.share as container_nanos,
-           e.cpu_nanos * p.share as cpu_nanos, e.memory_nanos * p.share as memory_nanos, e.gpu_nanos * p.share as gpu_nanos,
-           (case when e.source_kind in ('volume', 'artifacts', 'database_backup') then e.storage_nanos else 0 end) * p.share as volume_nanos,
+           e.cost_nanos * e.share as cost_nanos, e.container_nanos * e.share as container_nanos,
+           e.cpu_nanos * e.share as cpu_nanos, e.memory_nanos * e.share as memory_nanos, e.gpu_nanos * e.share as gpu_nanos,
+           (case when e.source_kind in ('volume', 'artifacts', 'database_backup') then e.storage_nanos else 0 end) * e.share as volume_nanos,
            (case when e.source_kind in ('disk', 'database_volume')
-                 then e.storage_nanos + e.attached_nanos else 0 end) * p.share as disk_nanos,
-           e.egress_nanos * p.share as egress_nanos, e.egress_bytes / 1073741824.0 * p.share as egress_gib,
-           e.seat_nanos * p.share as seat_nanos,
-           (case when e.source_kind = 'container' then extract(epoch from e.ended_at - e.started_at) else 0 end) * p.share as seconds,
-           e.cpu_millis / 1000.0 * extract(epoch from e.ended_at - e.started_at) * p.share as core_seconds,
-           e.memory_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) * p.share as gib_seconds,
-           e.gpu_count * extract(epoch from e.ended_at - e.started_at) * p.share as card_seconds,
+                 then e.storage_nanos + e.attached_nanos else 0 end) * e.share as disk_nanos,
+           e.egress_nanos * e.share as egress_nanos, e.egress_bytes / 1073741824.0 * e.share as egress_gib,
+           e.seat_nanos * e.share as seat_nanos,
+           (case when e.source_kind = 'container' then extract(epoch from e.ended_at - e.started_at) else 0 end) * e.share as seconds,
+           e.cpu_millis / 1000.0 * extract(epoch from e.ended_at - e.started_at) * e.share as core_seconds,
+           e.memory_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) * e.share as gib_seconds,
+           e.gpu_count * extract(epoch from e.ended_at - e.started_at) * e.share as card_seconds,
            (case when e.source_kind in ('volume', 'artifacts', 'database_backup')
-                 then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * p.share as volume_gib_seconds,
+                 then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * e.share as volume_gib_seconds,
            (case when e.source_kind in ('disk', 'database_volume')
-                 then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * p.share as disk_gib_seconds,
-           e.seats * extract(epoch from e.ended_at - e.started_at) * p.share as seat_seconds
-    from parts p
-    join entries e on e.id = p.id
-    where p.share > 1e-9
+                 then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * e.share as disk_gib_seconds,
+           e.seats * extract(epoch from e.ended_at - e.started_at) * e.share as seat_seconds
+    from (
+        select e.id, e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id, e.app_id, e.workload_id, e.category, e.billing_owner, e.rate_class, e.gpu_type, e.gpu_count, e.cpu_millis, e.memory_bytes, e.pricing_version, e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos, e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos, e.cost_nanos, e.seats, e.seat_nanos, e.image_build_id, e.database_id, null::uuid as task_id, 0::float8 as ran_seconds, 1::float8 as share
+        from entry e
+        where not ($8::bool and e.source_kind = 'container' and e.category is null)
+        union all
+        select s.id, s.source_kind, s.source_id, s.started_at, s.ended_at, s.user_id, s.workspace_id, s.app_id, s.workload_id, s.category, s.billing_owner, s.rate_class, s.gpu_type, s.gpu_count, s.cpu_millis, s.memory_bytes, s.pricing_version, s.container_nanos, s.cpu_nanos, s.memory_nanos, s.gpu_nanos, s.stored_bytes, s.attached_bytes, s.storage_nanos, s.attached_nanos, s.egress_bytes, s.egress_nanos, s.cost_nanos, s.seats, s.seat_nanos, s.image_build_id, s.database_id, s.task_id, s.ran_seconds, s.share from split s
+    ) e
+    where e.share > 1e-9
 ) g
 group by 1, 2, 3, 4, 5, 6, 7
-having not $10::bool
-    or round(sum(g.cost_nanos)) < $11::bigint
-    or (round(sum(g.cost_nanos)) = $11::bigint
+having not $11::bool
+    or round(sum(g.cost_nanos)) < $12::bigint
+    or (round(sum(g.cost_nanos)) = $12::bigint
         and (g.workspace_key, g.app_key, g.workload_key, g.task_key, g.category, g.storage_key, g.build_key)
-            > ($12::uuid, $13::uuid, $14::uuid, $15::uuid, $16::text,
-               $17::uuid, $18::uuid))
+            > ($13::uuid, $14::uuid, $15::uuid, $16::uuid, $17::text,
+               $18::uuid, $19::uuid))
 order by 8 desc, 1, 2, 3, 4, 5, 6, 7
-limit $19
+limit $20
 )
 select pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.storage_key, pg.build_key, pg.cost_nanos, pg.container_nanos, pg.cpu_nanos, pg.memory_nanos, pg.gpu_nanos, pg.volume_nanos, pg.disk_nanos, pg.egress_nanos, pg.seat_nanos, pg.egress_gib, pg.seconds, pg.core_seconds, pg.gib_seconds, pg.card_seconds, pg.volume_gib_seconds, pg.disk_gib_seconds, pg.seat_seconds, wn.name as workspace_name, an.name as app_name,
        ln.name as workload_name, ln.workload_kind, sn.name as storage_name,
@@ -203,6 +260,7 @@ type CostRowsParams struct {
 	WorkloadID     *uuid.UUID
 	Category       string
 	ByTask         bool
+	PeriodSeconds  float64
 	ByWorkload     bool
 	HasCursor      bool
 	AfterCost      int64
@@ -265,6 +323,7 @@ func (q *Queries) CostRows(ctx context.Context, arg CostRowsParams) ([]CostRowsR
 		arg.WorkloadID,
 		arg.Category,
 		arg.ByTask,
+		arg.PeriodSeconds,
 		arg.ByWorkload,
 		arg.HasCursor,
 		arg.AfterCost,
@@ -363,6 +422,7 @@ where e.user_id = $1 and e.started_at >= $2 and e.started_at < $3
        or ($7::text = 'disk' and e.category = 'disk')
        or ($7::text = 'volume' and e.category = 'volume')
        or ($7::text = 'seats' and e.category = 'seats')
+       or ($7::text = 'network' and e.source_kind = 'egress')
        or ($7::text = 'database' and e.database_id is not null)
        or ($7::text = 'unattributed' and e.app_id is null
            and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))

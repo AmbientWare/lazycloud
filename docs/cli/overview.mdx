@@ -12,10 +12,11 @@ uv run lazycloud [--json] [--debug] COMMAND [ARGS]...
 ```
 
 `--json` prints one JSON document to stdout. Progress goes to stderr, an error
-is one JSON error document with a nonzero exit, and log-follow commands print
-one JSON record per line. The interactive commands `shell`, `dev`, and `serve`
-reject it. `--debug` shows full tracebacks. `-h` or `--help` works on every
+is one JSON document as the last line of stderr with a nonzero exit, and
+log-follow commands print one JSON record per line. The interactive commands
+`shell`, `dev`, and `serve` reject it. `--debug` shows full tracebacks. `-h` or `--help` works on every
 command. Without `--json`, output is for humans, unstyled when redirected.
+`lazycloud --version` prints the installed version.
 
 [Core concepts](/concepts) explains when `run`, `serve`, and
 `deploy` each fit.
@@ -45,7 +46,7 @@ several apps, `module:app_name` selects one.
 | `deploy`, `run`, `serve`, `shell`, `ssh`, `ssh-config`, `devbox`, `dev` | [Deploy and run](/cli/deploy-and-run) |
 | `task`, `logs` | [Tasks and logs](/cli/tasks-and-logs) |
 | `app`, `deployment`, `container` | [Apps and deployments](/cli/deployments-and-containers) |
-| `volume`, `disk`, `ls`, `cp`, `rm`, `mv`, `artifact` | [Storage](/cli/storage) |
+| `volume`, `disk`, `image`, `ls`, `cp`, `rm`, `mv`, `artifact` | [Storage](/cli/storage) |
 | `database` | [Databases](/cli/databases) |
 | `secret` | [Secrets](/cli/secrets) |
 | `compute`, `cloud`, `machine`, `domain` | [Compute and domains](/cli/compute) |

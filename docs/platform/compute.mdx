@@ -15,11 +15,12 @@ uv run lazycloud workspace create research             # runs on LazyCloud
 uv run lazycloud workspace create research --cloud aws  # runs in your AWS account
 ```
 
-`workspace create` needs administrator access and selects the new workspace.
+`workspace create` selects the new workspace. Any account can create
+workspaces up to its [plan's limit](/platform/plans#when-you-reach-a-limit),
+and `workspace delete` removes one it owns while it keeps another.
 
 The exception is a machine you joined. A workload with `machine="gpu-1"` runs
-only there, and fails rather than running elsewhere when that machine is
-offline or doesn't serve its workspace.
+only there. While the machine is offline, deployments wait and new runs fail.
 
 ## Check usage
 
@@ -82,11 +83,11 @@ stayed in AWS, each with a Console link, for you to delete.
 
 Any Linux server you own can join your account and run workloads for the
 workspaces you choose, with no compute charge. Volumes and egress through
-LazyCloud's edge still bill.
+LazyCloud still bill.
 
-The host needs Linux on amd64 with systemd and root access, a rootful
-Docker 25 or later on the system containerd, and outbound DNS and TCP 443. No
-inbound port or static IP.
+The host needs Linux on amd64 or arm64 with systemd, nftables and root
+access, a rootful Docker 25 or later on the system containerd, and outbound
+DNS and TCP 443. No inbound port or static IP.
 
 Joining installs `lazycloud-snapshotter`, which serves image layers as
 containers read them. It switches Docker to the containerd image store with the
@@ -99,10 +100,19 @@ from `/etc/docker/daemon.json` and the `proxy_plugins.lazycloud` block from
 
 The agent also adds a Docker network named `lazycloud-build` for image builds
 and nftables tables named `lazycloud-bridge-…`. The tables send connections to
-[pod names](/concepts/pods#reach-a-pod-from-your-other-workloads) to the agent,
-and workload containers can't reach each other directly. Your own containers
-keep their network. After removing the agent, `nft list tables` shows the
-tables to delete.
+[pod names](/concepts/pods#reach-a-pod-from-your-other-workloads) and to
+LazyCloud's storage to the agent, and keep workload containers from each other and from the machine's own ports.
+Your own containers keep their network.
+
+A workload on your machine reaches the internet, your network and your own
+containers. It can't open a port of the machine itself, so a database or model
+server listening on the host doesn't answer it, and neither does a DNS
+resolver at the Docker bridge address. Running the service in a container of
+its own, or pointing Docker at a resolver elsewhere, keeps it reachable.
+
+`machine remove` deletes the tables. If you stop the agent for good another
+way, `nft list tables` shows the tables to delete: they still block the
+addresses its containers had, and Docker gives those to your next containers.
 
 On the machine:
 
@@ -124,10 +134,16 @@ def train() -> None:
     ...
 ```
 
+`machine list` shows each machine's architecture. An image that sets no
+`architecture` builds for the machine its workload is pinned to, so an arm64
+machine needs nothing extra. An image built for the other architecture is
+refused at deploy.
+
 A deployment stays on its machine. If the machine leaves, the deployment waits
-until one joins under that name again and you redeploy. Runs and sandboxes fail
-at once while the machine is gone. `uv run lazycloud machine remove <id>`
-retires a machine and stops any agent still running on it.
+until one joins under that name again, then serves without a redeploy. Runs
+and sandboxes fail at once while the machine is gone.
+`uv run lazycloud machine remove <id>` retires a machine and stops any agent
+still running on it, even while deployments name the machine.
 
 ## Machine phases
 
@@ -139,9 +155,11 @@ each machine's phase:
 | `requested` | Asked for, nothing has reported yet. |
 | `provisioning` | The provider reports it running, the agent hasn't. |
 | `booting` | Installing the agent. |
-| `joining` | Enrolled, waiting for the first heartbeat. |
+| `joining` | Enrolled, waiting for the first heartbeat or updating its agent. |
 | `ready` | Taking workloads. |
+| `offline` | Was ready and stopped sending heartbeats. Takes no work until its agent reconnects. |
 | `draining` | No new work, running work finishes. |
+| `preparing` | About to stop into the reserve. |
 | `stopping` | Stopping into the reserve. |
 | `stopped` | Stopped in the reserve. |
 | `resuming` | Starting from the reserve. |
@@ -149,5 +167,4 @@ each machine's phase:
 | `deleted` | Gone. Leaves the list. |
 | `failed` | Never became ready, or stopped serving. The chip names the reason. |
 
-A `ready` machine that stops sending heartbeats shows an offline badge with how
-long it has been quiet.
+`machine list` shows how long an offline machine has been quiet.

@@ -77,3 +77,15 @@ with line as (
     returning task_id, workload_id
 )
 select distinct task_id, workload_id from inserted;
+
+-- name: PruneTaskLogs :execrows
+with due as (
+    select t.id from tasks t
+    where t.workspace_id = any(@workspace_ids::uuid[]) and not t.logs_pruned
+      and t.finished_at < now() - make_interval(secs => @retention_seconds::float8)
+    limit @max_tasks
+    for update skip locked
+), gone as (
+    delete from task_logs l using due where l.task_id = due.id
+)
+update tasks t set logs_pruned = true from due where t.id = due.id;

@@ -191,21 +191,65 @@ func (f *fixture) seatAccount(extra int) (owner, workspace uuid.UUID, members []
 	return owner, workspace, members
 }
 
-func (f *fixture) backdateSeatsAndMeter(owner uuid.UUID, elapsed time.Duration) int64 {
+func (f *fixture) elapse(kind string, id uuid.UUID, d time.Duration) time.Time {
 	f.t.Helper()
-	const cursor = "select billed_through from usage_cursors where source_kind = 'seats' and source_id = $1"
-	dbtest.Exec(f.t, f.pool, "update usage_cursors set billed_through = billed_through - make_interval(secs => $2) where source_kind = 'seats' and source_id = $1",
-		owner, elapsed.Seconds())
-	dbtest.Exec(f.t, f.pool, "update ledger_entries set started_at = started_at - make_interval(secs => $2), ended_at = ended_at - make_interval(secs => $2) where source_kind = 'seats' and source_id = $1",
-		owner, elapsed.Seconds())
-	from := dbtest.One[time.Time](f.t, f.pool, cursor, owner)
-	f.meter()
-	return int64(dbtest.One[time.Time](f.t, f.pool, cursor, owner).Sub(from) / MeteringPeriod)
+	dbtest.Exec(f.t, f.pool, "update ledger_entries set started_at = started_at - make_interval(secs => $3), ended_at = ended_at - make_interval(secs => $3) where source_kind = $1 and source_id = $2",
+		kind, id, d.Seconds())
+	return dbtest.One[time.Time](f.t, f.pool, "update usage_cursors set billed_through = billed_through - make_interval(secs => $3) where source_kind = $1 and source_id = $2 returning billed_through",
+		kind, id, d.Seconds())
 }
 
-func (f *fixture) seatCost(owner uuid.UUID) int64 {
+func (f *fixture) cursor(kind string, id uuid.UUID) time.Time {
 	f.t.Helper()
-	return dbtest.One[int64](f.t, f.pool, "select coalesce(sum(cost_nanos), 0)::bigint from ledger_entries where source_kind = 'seats' and user_id = $1", owner)
+	return dbtest.One[time.Time](f.t, f.pool, "select billed_through from usage_cursors where source_kind = $1 and source_id = $2", kind, id)
+}
+
+func (f *fixture) closed(kind string, id uuid.UUID) bool {
+	f.t.Helper()
+	billed, err := Billed(f.t.Context(), f.pool, StoredSource(kind), id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return billed
+}
+
+type stretch struct {
+	from, to time.Time
+	held     int64
+}
+
+func (f *fixture) stretches(kind string, id uuid.UUID, column string, cost func(held int64, d time.Duration) int64) []stretch {
+	f.t.Helper()
+	rows, err := f.pool.Query(f.t.Context(),
+		"select started_at, ended_at, "+column+"::bigint, cost_nanos from ledger_entries where source_kind = $1 and source_id = $2 order by started_at", kind, id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []stretch
+	for rows.Next() {
+		var e stretch
+		var got int64
+		if err := rows.Scan(&e.from, &e.to, &e.held, &got); err != nil {
+			f.t.Fatal(err)
+		}
+		if want := cost(e.held, e.to.Sub(e.from)); got != want {
+			f.t.Fatalf("the %s entry at %s holding %d costs %d, want %d", kind, e.from, e.held, got, want)
+		}
+		if n := len(out) - 1; n >= 0 && out[n].held == e.held && out[n].to.Equal(e.from) {
+			out[n].to = e.to
+			continue
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
+func sameStretches(got, want []stretch) bool {
+	return slices.EqualFunc(got, want, func(a, b stretch) bool { return a.from.Equal(b.from) && a.to.Equal(b.to) && a.held == b.held })
 }
 
 type ledgerRow struct {

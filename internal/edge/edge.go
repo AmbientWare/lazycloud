@@ -102,7 +102,7 @@ type Edge struct {
 	relay          *relaying
 	tcp            TCPAddress
 	tcpTargets     tcpTargets
-	tcpFlows       tcpFlows
+	flows          egressFlows
 	podTicketKey   ed25519.PrivateKey
 	podRelays      hostproto.Shares[identity.WorkspaceID]
 	podWaits       podWaits
@@ -110,16 +110,19 @@ type Edge struct {
 	records        chan requestRecord
 	droppedRecords atomic.Int64
 
-	// mu guards releases, versions, workloads, loads and misses, and is held
-	// only for map and counter updates, never across I/O.
+	routing
+	refresh chan uuid.UUID
+	publish chan struct{}
+}
+
+type routing struct {
 	mu        sync.Mutex
 	releases  map[uuid.UUID]*release
 	versions  map[versionKey]uuid.UUID
 	workloads map[uuid.UUID]*workloadState
 	loads     map[uuid.UUID]*releaseLoad
+	others    map[uuid.UUID]*otherEdges
 	misses    map[uuid.UUID]time.Time
-	refresh   chan uuid.UUID
-	publish   chan struct{}
 }
 
 type versionKey struct {
@@ -140,11 +143,14 @@ func NewEdge(pool *pgxpool.Pool, id *identity.Identity, exec *execution.Executio
 	e := &Edge{
 		id: uuid.New(), pool: pool, session: cfg.SessionPool, queries: New(pool), identity: id, execution: exec, listener: listener,
 		urls: urls, domains: cfg.Domains, logger: logger, failureCheck: cfg.FailureCheckInterval, requestFlush: cfg.RequestFlush, missReload: cfg.MissReloadInterval,
-		releases:     map[uuid.UUID]*release{},
-		versions:     map[versionKey]uuid.UUID{},
-		workloads:    map[uuid.UUID]*workloadState{},
-		loads:        map[uuid.UUID]*releaseLoad{},
-		misses:       map[uuid.UUID]time.Time{},
+		routing: routing{
+			releases:  map[uuid.UUID]*release{},
+			versions:  map[versionKey]uuid.UUID{},
+			workloads: map[uuid.UUID]*workloadState{},
+			loads:     map[uuid.UUID]*releaseLoad{},
+			others:    map[uuid.UUID]*otherEdges{},
+			misses:    map[uuid.UUID]time.Time{},
+		},
 		refresh:      make(chan uuid.UUID, refreshQueue),
 		publish:      make(chan struct{}, 1),
 		records:      make(chan requestRecord, requestQueue),

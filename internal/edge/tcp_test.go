@@ -235,20 +235,14 @@ func TestADatabaseAnswersOnTheTCPEdgeOnlyUnderAPublishedAliasWhichItFollows(t *t
 		return id
 	}
 
-	hostStreams := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
-	parked := make(chan struct{})
-	go func() {
-		defer close(parked)
-		for t.Context().Err() == nil {
-			_ = hostStreams.Forward(&namingStream{ctx: t.Context(), up: make(chan *hostproto.ForwardUp, 16)})
-		}
-	}()
+	parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
+		return &namingStream{ctx: ctx, up: make(chan *hostproto.ForwardUp, 16)}
+	})
 	certificate, roots := tcpCertificate(t)
 	listener := testkit.Listen(t)
 	served := make(chan error, 1)
 	go func() { served <- e.ServeTCP(ctx, listener, TCPConfig{Certificate: certificate}) }()
 	t.Cleanup(func() {
-		<-parked
 		<-recording
 		if err := <-served; err != nil {
 			t.Errorf("serving TCP ended with %v", err)
@@ -334,28 +328,13 @@ func TestADatabaseAnswersOnTheTCPEdgeOnlyUnderAPublishedAliasWhichItFollows(t *t
 	unreachable("after the database is published under a new name", public)
 
 	sent := int64(len(uuid.Nil.String()))
-	want := map[uuid.UUID]int64{orders.Workload: 2 * sent, replica.Workload: 2 * sent, theirsRows.Workload: 2 * sent}
+	want := map[egressKey]int64{
+		{workspace: acme, app: orders.App, workload: orders.Workload}:          2 * sent,
+		{workspace: acme, app: replica.App, workload: replica.Workload}:        2 * sent,
+		{workspace: other, app: theirsRows.App, workload: theirsRows.Workload}: 2 * sent,
+	}
 	testkit.Eventually(t, "what each database sent its clients is recorded as its egress", func() bool {
-		rows, err := pool.Query(ctx, `
-select q.workload_id, sum(q.bytes)::bigint from egress_quarters q
-join workloads w on w.id = q.workload_id and w.app_id = q.app_id
-group by q.workload_id`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		type egress struct {
-			Workload uuid.UUID
-			Bytes    int64
-		}
-		got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[egress])
-		if err != nil {
-			t.Fatal(err)
-		}
-		recorded := map[uuid.UUID]int64{}
-		for _, r := range got {
-			recorded[r.Workload] = r.Bytes
-		}
-		return maps.Equal(recorded, want)
+		return maps.Equal(billedTo(t, pool), want)
 	})
 }
 

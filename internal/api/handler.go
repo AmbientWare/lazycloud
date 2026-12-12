@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
-	middleware "github.com/oapi-codegen/nethttp-middleware"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
@@ -35,6 +39,7 @@ const (
 	base64InputBytes        = (execution.MaxPayloadBytes + 2) / 3 * 4
 	largestInputsPerRequest = 3
 	maxRequestBytes         = largestInputsPerRequest * base64InputBytes
+	maxPublicRequestBytes   = 1 << 20
 )
 
 type Owners struct {
@@ -77,6 +82,7 @@ func Channels() []database.Channel {
 	return []database.Channel{
 		database.ChannelTask, database.ChannelTaskFinished, database.ChannelLogs, database.ChannelClaim, database.ChannelContainerOp,
 		database.ChannelImageBuild, database.ChannelImageBuildLog, execution.ChannelContainerLog, storage.ChannelQueue,
+		identity.ChannelAccess,
 	}
 }
 
@@ -86,7 +92,7 @@ const recommendedClientHeader = "X-Lazycloud-Recommended-Client-Version"
 // document is the parsed OpenAPI document from GetSpec; handlers only read
 // it, so one parse may serve every handler of a process.
 func NewHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Logger) (http.Handler, error) {
-	s, ops, err := newServer(document, owners, cfg, logger, requireScheme)
+	s, ops, err := newServer(document, owners, cfg, logger, signedIn)
 	if err != nil {
 		return nil, err
 	}
@@ -110,54 +116,101 @@ func NewHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Lo
 // Their context carries the container principal from WithContainer; they
 // have no bearer token or session.
 func NewContainerHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Logger) (http.Handler, error) {
-	s, ops, err := newServer(document, owners, cfg, logger, requireContainerScheme)
+	s, ops, err := newServer(document, owners, cfg, logger, fromContainer)
 	if err != nil {
 		return nil, err
 	}
 	return s.limitBody(s.requireContainer(ops)), nil
 }
 
-func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Logger, authenticated openapi3filter.AuthenticationFunc) (*server, http.Handler, error) {
+func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Logger, holds schemeHolder) (*server, http.Handler, error) {
 	if err := owners.Listener.Require(Channels()...); err != nil {
 		return nil, nil, fmt.Errorf("api owners: %w", err)
 	}
+	router, err := gorillamux.NewRouter(document)
+	if err != nil {
+		return nil, nil, fmt.Errorf("route the api document: %w", err)
+	}
 	s := &server{owners: owners, cfg: cfg, logger: logger}
-	strict := NewStrictHandlerWithOptions(s, []StrictMiddlewareFunc{s.authorizeWorkspace, nameOperation, withQuery, withRequest}, StrictHTTPServerOptions{
+	strict := NewStrictHandlerWithOptions(s, []StrictMiddlewareFunc{nameOperation, withQuery, withRequest}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			s.writeError(w, r, fmt.Errorf("%w: %w", errInvalidRequest, err))
 		},
 		ResponseErrorHandlerFunc: s.writeError,
-	})
-	validate := middleware.OapiRequestValidatorWithOptions(document, &middleware.Options{
-		Options: openapi3filter.Options{
-			AuthenticationFunc: authenticated,
-		},
-		SilenceServersWarning: true,
-		ErrorHandlerWithOpts: func(_ context.Context, err error, w http.ResponseWriter, r *http.Request, opts middleware.ErrorHandlerOpts) {
-			var tooLarge *http.MaxBytesError
-			switch {
-			case errors.As(err, &tooLarge):
-				s.writeError(w, r, err)
-			case opts.StatusCode == http.StatusUnauthorized:
-				s.writeError(w, r, identity.ErrUnauthenticated)
-			case opts.StatusCode == http.StatusNotFound || opts.StatusCode == http.StatusMethodNotAllowed:
-				apitypes.WriteError(w, opts.StatusCode, apitypes.NotFound, "no such operation")
-			case opts.StatusCode >= http.StatusInternalServerError:
-				s.writeError(w, r, err)
-			default:
-				// kin-openapi puts the useful sentence on the first line.
-				message, _, _ := strings.Cut(err.Error(), "\n")
-				apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, message)
-			}
-		},
 	})
 	handler := HandlerWithOptions(strict, StdHTTPServerOptions{
 		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			s.writeError(w, r, fmt.Errorf("%w: %w", errInvalidRequest, err))
 		},
 	})
-	return s, validate(handler), nil
+	return s, s.admitThenValidate(router, holds, handler), nil
 }
+
+type schemeHolder func(ctx context.Context, scheme string) bool
+
+func (holds schemeHolder) meets(ctx context.Context) func(openapi3.SecurityRequirement) bool {
+	return func(requirement openapi3.SecurityRequirement) bool {
+		for scheme := range requirement {
+			if !holds(ctx, scheme) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route, params, err := router.FindRoute(r)
+		if err != nil {
+			apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "no such operation")
+			return
+		}
+		security := route.Spec.Security
+		if route.Operation.Security != nil {
+			security = *route.Operation.Security
+		}
+		switch {
+		case len(security) == 0:
+			r.Body = http.MaxBytesReader(w, r.Body, maxPublicRequestBytes)
+		case !slices.ContainsFunc(security, holds.meets(r.Context())):
+			s.writeError(w, r, identity.ErrUnauthenticated)
+			return
+		}
+		ctx, err := s.authorize(r.Context(), route.Operation, params)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		r = r.WithContext(ctx)
+		// The validator reads the whole body before it checks security, so it
+		// is given none to check.
+		admitted := *route.Operation
+		admitted.Security = &openapi3.SecurityRequirements{}
+		validated := *route
+		validated.Operation = &admitted
+		err = openapi3filter.ValidateRequest(ctx, &openapi3filter.RequestValidationInput{
+			Request: r, PathParams: params, QueryParams: r.URL.Query(), Route: &validated,
+		})
+		var invalid *openapi3filter.RequestError
+		switch {
+		case err == nil:
+			next.ServeHTTP(w, r)
+		case errors.As(err, &invalid) && invalid.Reason == "reading failed":
+			s.writeError(w, r, unreadBody(err))
+		case errors.As(err, &invalid):
+			// kin-openapi puts the useful sentence on the first line.
+			message, _, _ := strings.Cut(err.Error(), "\n")
+			apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, message)
+		default:
+			s.writeError(w, r, err)
+		}
+	})
+}
+
+var errUnreadBody = errors.New("the request body could not be read")
+
+func unreadBody(err error) error { return fmt.Errorf("%w: %w", errUnreadBody, err) }
 
 func nameOperation(next StrictHandlerFunc, operationID string) StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
@@ -185,11 +238,9 @@ func containerFrom(ctx context.Context) (identity.ContainerPrincipal, bool) {
 	return p, ok
 }
 
-func requireContainerScheme(ctx context.Context, input *openapi3filter.AuthenticationInput) error {
-	if _, ok := containerFrom(ctx); ok && input.SecuritySchemeName == "bearer" {
-		return nil
-	}
-	return identity.ErrUnauthenticated
+func fromContainer(ctx context.Context, scheme string) bool {
+	_, ok := containerFrom(ctx)
+	return ok && scheme == "bearer"
 }
 
 func (s *server) requireContainer(next http.Handler) http.Handler {
@@ -216,16 +267,9 @@ func runsDeployedFunctionCode(route execution.ContainerRoute) bool {
 	return route.Purpose == execution.PurposeServe && route.Kind != apitypes.WorkloadKindPod && route.Kind != apitypes.WorkloadKindSandbox
 }
 
-func requireScheme(ctx context.Context, input *openapi3filter.AuthenticationInput) error {
+func signedIn(ctx context.Context, scheme string) bool {
 	p, ok := principalFrom(ctx)
-	switch {
-	case !ok:
-	case input.SecuritySchemeName == "bearer" && p.Token != nil:
-		return nil
-	case input.SecuritySchemeName == "session" && p.Session != nil:
-		return nil
-	}
-	return identity.ErrUnauthenticated
+	return ok && (scheme == "bearer" && p.Token != nil || scheme == "session" && p.Session != nil)
 }
 
 func (s *server) limitBody(next http.Handler) http.Handler {
@@ -250,33 +294,111 @@ func (s *server) recommendClient(next http.Handler) http.Handler {
 // dashboard's origin.
 func (s *server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if header := r.Header.Get("Authorization"); header != "" {
+		header, session := r.Header.Get("Authorization"), sessionCookie(r)
+		authenticate := func(ctx context.Context) (identity.Principal, error) { return s.sessionPrincipal(ctx, session) }
+		if header != "" {
 			scheme, token, ok := strings.Cut(header, " ")
 			if !ok || !strings.EqualFold(scheme, "bearer") || token == "" {
 				s.writeError(w, r, identity.ErrUnauthenticated)
 				return
 			}
-			p, err := s.owners.Identity.Authenticate(r.Context(), token)
-			if err != nil {
-				s.writeError(w, r, err)
-				return
+			authenticate = func(ctx context.Context) (identity.Principal, error) {
+				return s.owners.Identity.Authenticate(ctx, token)
 			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
-			return
 		}
-		p, err := s.sessionPrincipal(r)
-		if errors.Is(err, identity.ErrUnauthenticated) {
+		p, err := authenticate(r.Context())
+		switch {
+		case header == "" && errors.Is(err, identity.ErrUnauthenticated):
 			next.ServeHTTP(w, r)
 			return
-		}
-		if err != nil {
+		case err != nil:
 			s.writeError(w, r, err)
 			return
-		}
-		if !safeMethod(r.Method) && s.refuseCrossOrigin(w, r) {
+		case header == "" && !safeMethod(r.Method) && s.refuseCrossOrigin(w, r):
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+		ctx, end := context.WithCancelCause(r.Context())
+		held := &standing{authenticate: authenticate, end: end}
+		defer held.release()
+		ctx = context.WithValue(context.WithValue(ctx, principalKey{}, p), standingKey{}, held)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+const (
+	accessRecheck = time.Minute
+	accessRetry   = time.Second
+)
+
+type standing struct {
+	authenticate func(context.Context) (identity.Principal, error)
+	end          context.CancelCauseFunc
+	watching     sync.WaitGroup
+}
+
+type standingKey struct{}
+
+func (h *standing) release() {
+	h.end(nil)
+	h.watching.Wait()
+}
+
+func (s *server) authorizeWhileAccessLasts(ctx context.Context, name string, required identity.Role, apps ...string) (identity.Workspace, error) {
+	ws, err := withinApps(apps)(s.workspace(ctx, name, required))
+	if err != nil {
+		return ws, err
+	}
+	if held, ok := ctx.Value(standingKey{}).(*standing); ok {
+		s.endRequestWhenAccessEnds(ctx, held, ws.ID, required, apps)
+	}
+	return ws, nil
+}
+
+func withinApps(apps []string) func(identity.Workspace, error) (identity.Workspace, error) {
+	return func(ws identity.Workspace, err error) (identity.Workspace, error) {
+		for _, app := range apps {
+			if err == nil {
+				err = ws.Apps.Require(app)
+			}
+		}
+		return ws, err
+	}
+}
+
+func (s *server) endRequestWhenAccessEnds(ctx context.Context, held *standing, workspace identity.WorkspaceID, required identity.Role, apps []string) {
+	p, _ := principalFrom(ctx)
+	notified, unsubscribe := s.owners.Listener.Notified(identity.ChannelAccess, p.User.String(), workspace.String())
+	held.watching.Go(func() {
+		defer unsubscribe()
+		wait, retry := accessRecheck, accessRetry
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-notified:
+			case <-timer.C:
+			}
+			p, err := held.authenticate(ctx)
+			if err == nil {
+				_, err = withinApps(apps)(s.owners.Identity.ReauthorizeWorkspace(ctx, p, workspace, required))
+			}
+			var refusal *apitypes.Error
+			switch {
+			case err == nil:
+				wait, retry = accessRecheck, accessRetry
+			case errors.As(err, &refusal):
+				held.end(err)
+				return
+			default:
+				if retry == accessRetry && ctx.Err() == nil {
+					s.logger.WarnContext(ctx, "access could not be checked; the request stays open", "workspace", workspace, "error", err)
+				}
+				wait, retry = retry, min(2*retry, accessRecheck)
+			}
+			timer.Reset(wait)
+		}
 	})
 }
 
@@ -295,6 +417,9 @@ func safeMethod(method string) bool {
 var errInvalidRequest = errors.New("invalid request")
 
 func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	if ended, ok := apitypes.EndedFor(r.Context()); ok {
+		err = ended
+	}
 	var (
 		refused        *control.RefusedError
 		owner          *apitypes.Error
@@ -310,7 +435,7 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, observability.ErrTooManyStreams):
 		apitypes.WriteError(w, http.StatusTooManyRequests, apitypes.Unavailable, err.Error())
 	case errors.As(err, &owner):
-		apitypes.WriteJSON(w, errorStatus(owner.Code), owner)
+		apitypes.WriteJSON(w, owner.Code.HTTPStatus(), owner)
 	case errors.Is(err, identity.ErrExists):
 		apitypes.WriteError(w, http.StatusConflict, apitypes.Conflict, "a workspace with that name already exists")
 	case errors.Is(err, errInvalidRequest), errors.Is(err, execution.ErrInvalidFilter), errors.Is(err, execution.ErrInvalidSubmit),
@@ -326,6 +451,8 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the sign-in service did not answer")
 	case errors.As(err, &tooLarge), errors.Is(err, execution.ErrPayloadTooLarge):
 		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the request or a payload in it is too large")
+	case errors.Is(err, errUnreadBody):
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, errUnreadBody.Error())
 	case errors.Is(err, storage.ErrBucketsUnconfigured):
 		apitypes.WriteError(w, http.StatusNotImplemented, apitypes.Unsupported, "this server has no workspace bucket provider")
 	case errors.As(err, &unsupported):
@@ -334,35 +461,15 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, secretMissing.Error())
 	case errors.Is(err, edge.ErrContainerUnreachable):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the container is not running")
+	case errors.Is(err, edge.ErrHostFailed):
+		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the container")
+	case r.Context().Err() != nil:
+		apitypes.WriteClientClosed(w)
 	default:
 		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, "internal error")
 	}
-}
-
-func errorStatus(code apitypes.ErrorCode) int {
-	switch code {
-	case apitypes.InvalidRequest, apitypes.Unsupported:
-		return http.StatusBadRequest
-	case apitypes.Unauthenticated:
-		return http.StatusUnauthorized
-	case apitypes.PaymentRequired:
-		return http.StatusPaymentRequired
-	case apitypes.Forbidden:
-		return http.StatusForbidden
-	case apitypes.NotFound:
-		return http.StatusNotFound
-	case apitypes.Conflict, apitypes.LimitReached, apitypes.TaskNotFinished:
-		return http.StatusConflict
-	case apitypes.PayloadTooLarge:
-		return http.StatusRequestEntityTooLarge
-	case apitypes.RateLimited, apitypes.TooManyPendingTasks:
-		return http.StatusTooManyRequests
-	case apitypes.Unavailable:
-		return http.StatusServiceUnavailable
-	case apitypes.Internal:
-	}
-	return http.StatusInternalServerError
 }
 
 type refusalUrgency int

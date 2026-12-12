@@ -4,11 +4,11 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 arches=amd64
-pythons=""
+pythons=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --arch) arches="$2"; shift 2 ;;
-    --python) pythons="$2"; shift 2 ;;
+    --python) read -r -a pythons <<<"$2"; shift 2 ;;
     -*) echo "unknown flag $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -47,20 +47,22 @@ for arch in "${arch_list[@]}"; do
     -o "$stage/supervisor" ./cmd/supervisor)
   (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w" \
     -o "$stage/lazycloud-snapshotter" ./cmd/snapshotter)
-  files=(VERSION lazycloud-agent lazycloud-snapshotter supervisor)
-  if [[ "$arch" == amd64 ]]; then
-    mkdir -p "$stage/runtime"
-    docker run --rm --platform linux/amd64 -v "$root/deploy/agent/volume-cache:/src:ro" -v "$stage:/out" \
-      quay.io/pypa/manylinux2014_x86_64@sha256:f6a6f153c9cf45470507ebbc27013e5db14ce21331b62fd2c540561f25e5f0a5 \
-      gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out/volume-cache.so /src/volume_cache.c -ldl
-    # shellcheck disable=SC2086 # the Python versions are separate words
-    "$root/deploy/local/build-runtime.sh" "$stage/runtime" $pythons
-    "$root/deploy/local/fetch-geesefs.sh"
-    cp "$root/bin/geesefs" "$stage/geesefs"
-    files+=(volume-cache.so runtime geesefs)
-  fi
+  # The preload library is compiled in the architecture's own image, so an
+  # archive for another architecture than this machine's needs Docker to
+  # emulate it.
+  case "$arch" in
+    amd64) geesefs=geesefs manylinux=quay.io/pypa/manylinux2014_x86_64@sha256:f6a6f153c9cf45470507ebbc27013e5db14ce21331b62fd2c540561f25e5f0a5 ;;
+    arm64) geesefs=geesefs-arm64 manylinux=quay.io/pypa/manylinux2014_aarch64@sha256:0cc97fd7dd03b7cc3165d195da5740db842514d4759238b9c33bafefd27529f5 ;;
+  esac
+  mkdir -p "$stage/runtime"
+  docker run --rm --platform "linux/$arch" -v "$root/deploy/agent/volume-cache:/src:ro" -v "$stage:/out" "$manylinux" \
+    gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out/volume-cache.so /src/volume_cache.c -ldl
+  "$root/deploy/local/build-runtime.sh" --arch "$arch" "$stage/runtime" "${pythons[@]}"
+  "$root/deploy/local/fetch-geesefs.sh" "$arch"
+  cp "$root/bin/$geesefs" "$stage/geesefs"
   archive="$out/$version/lazycloud-agent-linux-$arch.tar.gz"
-  tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -czf "$archive.tmp" "${files[@]}"
+  tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -czf "$archive.tmp" \
+    VERSION lazycloud-agent lazycloud-snapshotter supervisor volume-cache.so runtime geesefs
   mv "$archive.tmp" "$archive"
   echo "$arch $(sha256sum "$archive" | cut -d' ' -f1)"
 done

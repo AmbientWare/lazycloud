@@ -14,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -24,27 +25,26 @@ type workload struct {
 	appID         uuid.UUID
 	app, name     string
 	kind          apitypes.WorkloadKind
-	accepting     bool
+	refusal       error
 	subdomain     string
 	hostname      string
 	active        *release
 }
 
 type release struct {
-	id          uuid.UUID
-	workload    uuid.UUID
-	preview     bool
-	workingTree bool
-	version     *int
-	spec        apitypes.WorkloadSpec
-	capacity    int
-	authorized  bool
-	timeout     time.Duration
-	keepWarm    time.Duration
-	maxPending  int
-	route       string
-	methods     []string
-	attempts    int
+	id         uuid.UUID
+	workload   uuid.UUID
+	kind       execution.ReleaseKind
+	version    *int
+	spec       apitypes.WorkloadSpec
+	capacity   int
+	authorized bool
+	timeout    time.Duration
+	keepWarm   time.Duration
+	maxPending int
+	route      string
+	methods    []string
+	attempts   int
 }
 
 func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*release, error) {
@@ -53,7 +53,7 @@ func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*releas
 		return nil, fmt.Errorf("decode release spec: %w", err)
 	}
 	r := &release{
-		id: id, workload: workload, preview: version != nil && *version < 0, workingTree: version == nil, spec: spec,
+		id: id, workload: workload, kind: execution.ReleaseKindOf(database.IntOf(version)), spec: spec,
 		version:  database.IntOf(version),
 		capacity: 1, authorized: true, timeout: time.Hour, maxPending: 100, attempts: 1,
 	}
@@ -118,7 +118,7 @@ func (e *Edge) loadRoutes(ctx context.Context) (*routeTable, error) {
 		w := &workload{
 			id: row.WorkloadID, workspace: identity.WorkspaceID(row.WorkspaceID), workspaceName: row.WorkspaceName,
 			appID: row.AppID, app: row.AppName, name: row.Name, kind: apitypes.WorkloadKind(row.Kind),
-			accepting: row.DesiredState == "active" && row.AppState == "active",
+			refusal:   execution.Refusal(row.AppName, row.AppState, row.DesiredState, errStopped),
 			subdomain: row.Subdomain,
 		}
 		if row.Hostname != nil && row.HostnameReady {
@@ -259,24 +259,12 @@ func (e *Edge) readID(ctx context.Context, id uuid.UUID) (target, error) {
 	w := &workload{
 		id: row.WorkloadID, workspace: identity.WorkspaceID(row.WorkspaceID), workspaceName: row.WorkspaceName,
 		appID: row.AppID, app: row.AppName, name: row.Name, kind: apitypes.WorkloadKind(row.Kind),
-		accepting: acceptsByID(r, row),
+		refusal: execution.NamedReleaseRefusal(r.kind, row.PreviewLive, row.AppName, row.AppState, row.DesiredState, errStopped),
 	}
 	return target{workload: w, release: r, container: container}.withPolicy(row.ActiveAuthorized), nil
 }
 
-func acceptsByID(r *release, row ReleaseRouteRow) bool {
-	switch {
-	case r.preview:
-		previewLeaseLive := row.PreviewLive
-		return previewLeaseLive
-	case r.workingTree:
-		callerCodeRunsUntilDeleted := row.AppState != "deleted" && row.DesiredState != "deleted"
-		return callerCodeRunsUntilDeleted
-	default:
-		deployedStopsWhenPausedOrStopped := row.DesiredState == "active" && row.AppState == "active"
-		return deployedStopsWhenPausedOrStopped
-	}
-}
+var errStopped = errors.New("the deployment is stopped")
 
 func (e *Edge) release(ctx context.Context, id uuid.UUID) (*release, error) {
 	e.mu.Lock()

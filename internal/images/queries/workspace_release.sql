@@ -5,6 +5,18 @@ select id, image_digest from image_builds
 where workspace_id = @workspace_id and state = 'building'
 order by id;
 
+-- name: WorkspaceCopies :many
+select w.reference, w.kind, i.dockerfile
+from workspace_images w
+join images i on i.digest = w.image_digest
+where w.workspace_id = @workspace_id
+union all
+select v.reference, w.kind, i.dockerfile
+from workspace_image_revisions v
+join workspace_images w using (workspace_id, image_digest)
+join images i on i.digest = v.image_digest
+where v.workspace_id = @workspace_id;
+
 -- name: HandOffWorkspaceBuilds :exec
 -- Finished builds pass to another active workspace that resolved the same
 -- image, so its build history survives the starting workspace's deletion.

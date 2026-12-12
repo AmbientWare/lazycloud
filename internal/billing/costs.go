@@ -2,10 +2,14 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
@@ -18,7 +22,18 @@ const (
 	// the payer index.
 	maxCostWindow    = 400 * 24 * time.Hour
 	maxCostIntervals = 400
+	costReadTimeout  = 30 * time.Second
+	costClientCheck  = time.Second
+	// queryCanceled is the SQLSTATE of a statement PostgreSQL stopped at
+	// its statement_timeout.
+	queryCanceled = "57014"
 )
+
+// ErrCostWindowTooLarge answers a cost read the server stopped at its bound:
+// the same question would be stopped again, so the caller asks for less.
+var ErrCostWindowTooLarge error = &apitypes.Error{
+	Code: apitypes.Unavailable, Message: "this window holds too much usage to answer in time; ask for a shorter one",
+}
 
 // CostQuery selects the account's usage cost over [Start, End).
 type CostQuery struct {
@@ -61,7 +76,8 @@ func checkWindow(start, end time.Time) error {
 // compute, its volumes and its backups. The account's seats are one row in
 // no workspace, left out when the query names one. Grouping by task splits
 // image builds by build and each workload's container cost among its runs
-// by the time they ran, leaving idle container time on the workload's row.
+// by the time they ran, leaving idle container time on the workload's row
+// and its network egress on a row of its own.
 func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apitypes.UsageCostPage, error) {
 	if err := checkWindow(q.Start, q.End); err != nil {
 		return apitypes.UsageCostPage{}, err
@@ -69,7 +85,7 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 	size := database.PageSize[int32](q.Limit)
 	params := CostRowsParams{
 		ByWorkload: q.GroupBy != apitypes.UsageCostGroupApp, ByTask: q.GroupBy == apitypes.UsageCostGroupTask,
-		UserID: user, StartAt: q.Start, EndAt: q.End,
+		UserID: user, StartAt: q.Start, EndAt: q.End, PeriodSeconds: MeteringPeriod.Seconds(),
 		WorkspaceID: q.Workspace, AppID: q.App, WorkloadID: q.Workload, RowLimit: size + 1,
 	}
 	if q.Category != nil {
@@ -84,16 +100,33 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 		params.AfterApp, params.AfterWorkload, params.AfterCategory, params.AfterStorage = c.App, c.Workload, c.Category, c.Storage
 		params.AfterTask, params.AfterBuild = c.Task, c.Build
 	}
-	rows, err := b.queries.CostRows(ctx, params)
+	var rows []CostRowsRow
+	var total int64
+	err := pgx.BeginTxFunc(ctx, b.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		read := b.queries.WithTx(tx)
+		err := read.BoundCostReads(ctx, BoundCostReadsParams{
+			TimeoutMs: strconv.FormatInt(costReadTimeout.Milliseconds(), 10), ClientCheckMs: strconv.FormatInt(costClientCheck.Milliseconds(), 10),
+		})
+		if err != nil {
+			return fmt.Errorf("bound the reads: %w", err)
+		}
+		if rows, err = read.CostRows(ctx, params); err != nil {
+			return fmt.Errorf("rows: %w", err)
+		}
+		total, err = read.WindowCost(ctx, WindowCostParams{
+			UserID: user, StartAt: q.Start, EndAt: q.End, WorkspaceID: q.Workspace, AppID: q.App, WorkloadID: q.Workload,
+			Category: params.Category,
+		})
+		if err != nil {
+			return fmt.Errorf("window total: %w", err)
+		}
+		return nil
+	})
+	if stopped, ok := errors.AsType[*pgconn.PgError](err); ok && stopped.Code == queryCanceled && ctx.Err() == nil {
+		return apitypes.UsageCostPage{}, ErrCostWindowTooLarge
+	}
 	if err != nil {
 		return apitypes.UsageCostPage{}, fmt.Errorf("read costs: %w", err)
-	}
-	total, err := b.queries.WindowCost(ctx, WindowCostParams{
-		UserID: user, StartAt: q.Start, EndAt: q.End, WorkspaceID: q.Workspace, AppID: q.App, WorkloadID: q.Workload,
-		Category: params.Category,
-	})
-	if err != nil {
-		return apitypes.UsageCostPage{}, fmt.Errorf("read window cost: %w", err)
 	}
 	page := apitypes.UsageCostPage{
 		Start: q.Start, End: q.End, Currency: Currency, GroupBy: q.GroupBy, CostNanos: total, Rows: []apitypes.UsageCostRow{},
@@ -156,6 +189,9 @@ func costRow(r CostRowsRow) apitypes.UsageCostRow {
 		out.DatabaseId, out.DatabaseName, out.DatabaseDeleted = &id, r.DatabaseName, &r.DatabaseDeleted
 	case kindSeats:
 		c := apitypes.UsageCostCategorySeats
+		out.Category = &c
+	case categoryNetwork:
+		c := apitypes.UsageCostCategoryNetwork
 		out.Category = &c
 	case kindArtifacts:
 		name, kind := "Artifacts", kindArtifacts

@@ -2,10 +2,13 @@ package compute
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
@@ -13,16 +16,18 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// Summary is a workspace's location and capacity.
+// Summary is where a workspace runs and what serves it.
 type Summary struct {
 	// AWSAccountID and ConnectionPhase are set when the workspace lives in
 	// a connected account.
 	AWSAccountID    string
 	ConnectionPhase ConnectionPhase
-	Total           int
-	Ready           int
-	Pending         int
-	Degraded        int
+	// Total, Ready, Pending and Degraded count the instances Instances lists
+	// for the connection; all are zero on platform compute.
+	Total    int
+	Ready    int
+	Pending  int
+	Degraded int
 	// HourlyMicros estimates what the connection's instances cost; nil on
 	// platform compute.
 	HourlyMicros  *int64
@@ -31,20 +36,36 @@ type Summary struct {
 
 // WorkspaceSummary summarizes a workspace's compute.
 func (c *Compute) WorkspaceSummary(ctx context.Context, workspace identity.WorkspaceID) (Summary, error) {
-	row, err := c.queries.WorkspaceComputeSummary(ctx, WorkspaceComputeSummaryParams{
-		WorkspaceID: uuid.UUID(workspace), TimeoutSeconds: LivenessTimeout.Seconds(),
-	})
+	row, err := c.queries.WorkspaceCompute(ctx, uuid.UUID(workspace))
 	if err != nil {
 		return Summary{}, fmt.Errorf("read compute summary: %w", err)
 	}
-	s := Summary{
-		Total: int(row.Total), Ready: int(row.Ready), Pending: int(row.Pending), Degraded: int(row.Degraded),
-		WorkloadCount: int(row.WorkloadCount),
+	s := Summary{WorkloadCount: int(row.WorkloadCount)}
+	if row.ConnectionID == nil {
+		return s, nil
 	}
-	if row.AwsAccountID != nil {
-		s.AWSAccountID = *row.AwsAccountID
-		s.ConnectionPhase = ConnectionPhase(pick.Value(row.ConnectionPhase))
-		s.HourlyMicros = new(row.HourlyMicros)
+	instances, err := c.instances(ctx, *row.ConnectionID, uuid.Max, math.MaxInt32)
+	if err != nil {
+		return Summary{}, err
+	}
+	s.AWSAccountID, s.ConnectionPhase = pick.Value(row.AwsAccountID), ConnectionPhase(pick.Value(row.ConnectionPhase))
+	s.HourlyMicros = new(int64)
+	for _, i := range instances {
+		if i.Phase == PhaseDeleted {
+			continue
+		}
+		s.Total++
+		if i.Phase != PhaseFailed {
+			*s.HourlyMicros += i.HourlyMicros
+		}
+		switch {
+		case i.Phase == PhaseFailed || offline(i.Phase, i.Connected):
+			s.Degraded++
+		case i.Phase == PhaseReady:
+			s.Ready++
+		case i.Phase == PhaseRequested || i.Phase == PhaseProvisioning || i.Phase == PhaseBooting || i.Phase == PhaseJoining:
+			s.Pending++
+		}
 	}
 	return s, nil
 }
@@ -123,19 +144,36 @@ type Instance struct {
 	MemoryBytes    int64
 	LaunchAttempts int
 	AgentVersion   string
+	HourlyMicros   int64
 	LaunchedAt     *time.Time
 	CreatedAt      time.Time
 }
 
+// Lifecycle is the phase the instance's account is shown, and what it means.
+func (i Instance) Lifecycle() (Lifecycle, string) {
+	return lifecycleOf(i.Phase, i.PhaseMessage, i.Connected)
+}
+
 // Instances lists the cloud hosts of account's connection, newest first,
-// before the cursor host id.
+// before the cursor host id; none without a connection.
 func (c *Compute) Instances(ctx context.Context, account identity.UserID, before *uuid.UUID, limit int) ([]Instance, error) {
+	conn, err := c.queries.ConnectionOfAccount(ctx, uuid.UUID(account))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read connection: %w", err)
+	}
 	cursor := uuid.Max
 	if before != nil {
 		cursor = *before
 	}
+	return c.instances(ctx, conn.ID, cursor, limit)
+}
+
+func (c *Compute) instances(ctx context.Context, connection, before uuid.UUID, limit int) ([]Instance, error) {
 	rows, err := c.queries.ConnectionInstances(ctx, ConnectionInstancesParams{
-		AccountID: uuid.UUID(account), BeforeID: cursor, MaxRows: arith.ClampInt32(limit),
+		ConnectionID: connection, BeforeID: before, MaxRows: arith.ClampInt32(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list instances: %w", err)
@@ -143,16 +181,13 @@ func (c *Compute) Instances(ctx context.Context, account identity.UserID, before
 	out := make([]Instance, 0, len(rows))
 	for _, row := range rows {
 		i := Instance{
-			ID: HostID(row.ID), Region: row.Region, Zone: row.AvailabilityZone, InstanceID: pick.Value(row.InstanceID),
+			ID: HostID(row.ID), Connection: connection, Region: row.Region, Zone: row.AvailabilityZone, InstanceID: pick.Value(row.InstanceID),
 			InstanceType: row.InstanceType, Market: marketOf(row.Market), Phase: Phase(row.Phase),
 			PhaseMessage: row.PhaseMessage, PhaseAt: row.PhaseAt, Connected: connected(row.State, row.LastSeenAt, time.Now()),
 			CapacityState: CapacityState(row.CapacityState), CapacityReason: row.CapacityReason,
 			GPUType: row.GpuType, GPUCount: int(row.GpuCount), CPUMillis: row.CpuMillis, MemoryBytes: row.MemoryBytes,
-			LaunchAttempts: max(int(row.LaunchAttempts), 1), AgentVersion: row.AgentVersion,
+			LaunchAttempts: max(int(row.LaunchAttempts), 1), AgentVersion: row.AgentVersion, HourlyMicros: row.HourlyMicros,
 			LaunchedAt: row.LaunchedAt, CreatedAt: row.CreatedAt,
-		}
-		if row.ConnectionID != nil {
-			i.Connection = *row.ConnectionID
 		}
 		if row.Failure != nil {
 			f := Failure(*row.Failure)

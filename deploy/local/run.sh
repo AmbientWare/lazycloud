@@ -64,8 +64,11 @@ start() {
   fi
   docker compose up -d --wait postgres object-store registry jaeger >/dev/null
   docker compose run --rm object-store-bootstrap >/dev/null
+  # The bases are built for this machine's hosts alone: the other
+  # architecture would need an emulator.
   REGISTRY="$LAZYCLOUD_IMAGE_REGISTRY/release" VERSION=local \
-    docker buildx bake --progress quiet -f deploy/images/docker-bake.hcl python --push
+    docker buildx bake --progress quiet -f deploy/images/docker-bake.hcl \
+    --set "python-*.platform=linux/$(go env GOARCH)" python --push
   go build -o bin/server ./cmd/server
   go build -o bin/scheduler ./cmd/scheduler
   go build -o bin/agent ./cmd/agent

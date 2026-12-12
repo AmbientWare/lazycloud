@@ -2,7 +2,6 @@ package execution
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -168,12 +167,86 @@ func TestInstancesNeedAPodOrAShell(t *testing.T) {
 	}
 }
 
+func TestWorkForAPausedAppIsRefusedNamingTheCommandThatResumesIt(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	fn := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	pod := deployedPod(t, pool, "pod", 300)
+	dbtest.Exec(t, pool, "update apps set state = 'paused'")
+	_, submit := e.Submit(t.Context(), SubmitRequest{Workspace: fn.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)})
+	_, tunnel := e.PodForSSH(t.Context(), pod.workspace, "tools", "web")
+	_, wake := e.WakePod(t.Context(), pod.workspace, pod.workload)
+	_, instance := e.CreateInstance(t.Context(), pod.workspace, InstanceRequest{Release: &pod.release})
+	for what, refused := range map[string]struct {
+		app string
+		err error
+	}{
+		"a submit":      {"reports", submit},
+		"an SSH tunnel": {"tools", tunnel},
+		"a wake":        {"tools", wake},
+		"a scale":       {"tools", e.ScalePod(t.Context(), pod.workspace, pod.workload, 1)},
+		"an instance":   {"tools", instance},
+	} {
+		want := "lazycloud app resume " + refused.app
+		if refused.err == nil || apitypes.CodeOf(refused.err) != apitypes.Conflict || !strings.Contains(refused.err.Error(), want) {
+			t.Errorf("%s for a paused app: %v; want a conflict naming %q", what, refused.err, want)
+		}
+	}
+}
+
+func TestAContainerHeldByItsPodsScaleShowsNoExpiry(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	logger := slog.New(slog.DiscardHandler)
+	f := deployedPod(t, pool, "pod", 300)
+	if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.PlanPods(t.Context(), logger); err != nil {
+		t.Fatal(err)
+	}
+	container := ContainerID(dbtest.One[uuid.UUID](t, pool, "select id from containers where workload_id = $1", f.workload))
+	readyOnHost(t, pool, e, container)
+	expiries := func() (listed, instance, pod *time.Time) {
+		t.Helper()
+		c, err := e.GetContainer(t.Context(), f.workspace, container)
+		if err != nil || c.State != ContainerReady {
+			t.Fatalf("container %+v, %v; want it ready", c, err)
+		}
+		i, err := e.Instance(t.Context(), f.workspace, container)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.ExpiresAt, i.ExpiresAt, view.IdleDeadline
+	}
+	if c, i, pod := expiries(); c == nil || i == nil || pod == nil || !c.Equal(*i) || !c.Equal(*pod) {
+		t.Fatalf("container, instance and pod show %v, %v and %v; want the same idle deadline", c, i, pod)
+	}
+
+	if err := e.ScalePod(t.Context(), f.workspace, f.workload, 1); err != nil {
+		t.Fatal(err)
+	}
+	age(t, pool, container, 390*time.Second)
+	if _, err := e.PlanPods(t.Context(), logger); err != nil {
+		t.Fatal(err)
+	}
+	if c, i, pod := expiries(); c != nil || i != nil || pod != nil {
+		t.Fatalf("a container its pod's scale holds past its timeout expires at %v, %v and %v; want no expiry", c, i, pod)
+	}
+}
+
 func TestPodsFollowConnectionsScalesAndParks(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	logger := slog.New(slog.DiscardHandler)
-	f := deployedPod(t, pool, "pod", 600)
+	f := deployedPod(t, pool, "pod", 300)
 	serve := func() []ContainerID {
 		t.Helper()
 		rows, err := pool.Query(t.Context(), `select c.id from containers c join releases r on r.id = c.release_id
@@ -212,17 +285,50 @@ where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'sta
 		t.Fatalf("a woken pod has %d containers", len(live))
 	}
 	readyOnHost(t, pool, e, live[0])
-	if _, err := pool.Exec(t.Context(), "update pod_states set woken_at = now() - interval '1 hour'"); err != nil {
+	edge := uuid.New()
+	if err := e.HoldContainers(t.Context(), edge, live); err != nil {
+		t.Fatal(err)
+	}
+	plan()
+	if err := e.ReleaseContainers(t.Context(), edge, live); err != nil {
 		t.Fatal(err)
 	}
 	plan()
 	if n := len(serve()); n != 1 {
 		t.Fatalf("a warm container was drained; %d live", n)
 	}
-	age(t, pool, live[0], 601*time.Second)
+	age(t, pool, live[0], 301*time.Second)
 	plan()
 	if n := len(serve()); n != 0 {
-		t.Fatalf("an idle pod kept %d containers", n)
+		t.Fatalf("a pod idle past keep_warm kept %d containers", n)
+	}
+
+	if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
+		t.Fatal(err)
+	}
+	plan()
+	live = serve()
+	if len(live) != 1 {
+		t.Fatalf("a pod woken again has %d containers", len(live))
+	}
+	readyOnHost(t, pool, e, live[0])
+	plan()
+	if _, err := e.StopContainer(t.Context(), CallerUser, f.workspace, live[0]); err != nil {
+		t.Fatal(err)
+	}
+	plan()
+	if n := len(serve()); n != 0 {
+		t.Fatalf("stopping a woken pod's container started %d more", n)
+	}
+	if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.StopContainer(t.Context(), CallerUser, f.workspace, live[0]); err != nil {
+		t.Fatal(err)
+	}
+	plan()
+	if n := len(serve()); n != 1 {
+		t.Fatalf("repeating a stop cancelled a later wake, got %d containers", n)
 	}
 
 	if err := e.ScalePod(t.Context(), f.workspace, f.workload, 2); err != nil {
@@ -318,6 +424,221 @@ where id = (select id from containers where release_id = $2 and state = 'pending
 	}
 }
 
+func TestAWokenPodKeepsItsContainerUntilAConnectionHasIt(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	f := deployedPod(t, pool, "pod", 0)
+	wake := func() ContainerID {
+		t.Helper()
+		if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
+			t.Fatal(err)
+		}
+		planPods(t, e)
+		id := dbtest.One[uuid.UUID](t, pool, "select id from containers where release_id = $1 and state = 'pending'", f.release)
+		readyOnHost(t, pool, e, ContainerID(id))
+		planPods(t, e)
+		planPods(t, e)
+		return ContainerID(id)
+	}
+
+	container := wake()
+	if state := containerState(t, pool, uuid.UUID(container)); state != ContainerReady {
+		t.Fatalf("a woken pod's container is %s before the connection that woke it has it; want ready", state)
+	}
+	edge := uuid.New()
+	if err := e.HoldContainers(t.Context(), edge, []ContainerID{container}); err != nil {
+		t.Fatal(err)
+	}
+	planPods(t, e)
+	planPods(t, e)
+	if state := containerState(t, pool, uuid.UUID(container)); state != ContainerReady {
+		t.Fatalf("a pod's container is %s while a connection holds it; want ready", state)
+	}
+	if err := e.ReleaseContainers(t.Context(), edge, []ContainerID{container}); err != nil {
+		t.Fatal(err)
+	}
+	planPods(t, e)
+	if state := containerState(t, pool, uuid.UUID(container)); state != ContainerDraining {
+		t.Fatalf("a pod with keep_warm 0 has a %s container after its connection ended; want draining", state)
+	}
+	dbtest.Exec(t, pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", uuid.UUID(container))
+
+	quick := wake()
+	if err := e.ReleaseContainers(t.Context(), edge, []ContainerID{quick}); err != nil {
+		t.Fatal(err)
+	}
+	planPods(t, e)
+	if state := containerState(t, pool, uuid.UUID(quick)); state != ContainerDraining {
+		t.Fatalf("after a connection shorter than the first lease renewal the pod is %s, want draining", state)
+	}
+	dbtest.Exec(t, pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", uuid.UUID(quick))
+
+	unmet := wake()
+	dbtest.Exec(t, pool, "update pod_states set woken_at = now() - make_interval(secs => $2) where workload_id = $1",
+		f.workload, (podWakeWindow + time.Second).Seconds())
+	planPods(t, e)
+	if state := containerState(t, pool, uuid.UUID(unmet)); state != ContainerDraining {
+		t.Fatalf("a woken pod nothing connected to has a %s container past the wake window; want draining", state)
+	}
+}
+
+func settlePods(t *testing.T, e *Execution) {
+	t.Helper()
+	planPods(t, e)
+	planPods(t, e)
+}
+
+func pendingPod(t *testing.T, e *Execution, release uuid.UUID) uuid.UUID {
+	t.Helper()
+	return dbtest.One[uuid.UUID](t, e.pool, "select id from containers where release_id = $1 and state = 'pending'", release)
+}
+
+func redeployPod(t *testing.T, keepWarm int, withDisk, connected bool) (*Execution, releaseFixture, releaseFixture, uuid.UUID) {
+	t.Helper()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	spec := fmt.Sprintf(podSpec, keepWarm, "pod")
+	if withDisk {
+		const disk = `"disks": [{"name": "data", "size_bytes": 1073741824, "mount_path": "/data"}], "pod":`
+		spec = strings.Replace(spec, `"pod":`, disk, 1)
+	}
+	old := deployedWorkload(t, pool, "tools", "pod", "web", spec)
+	if _, err := e.WakePod(t.Context(), old.workspace, old.workload); err != nil {
+		t.Fatal(err)
+	}
+	settlePods(t, e)
+	first := pendingPod(t, e, old.release)
+	readyOnHost(t, pool, e, ContainerID(first))
+	if connected {
+		if err := e.HoldContainers(t.Context(), uuid.New(), []ContainerID{ContainerID(first)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settlePods(t, e)
+	next := newVersion(t, pool, old, spec)
+	dbtest.Exec(t, pool, "update workloads set active_release_id = $1 where id = $2", next.release, next.workload)
+	settlePods(t, e)
+	return e, old, next, first
+}
+
+func TestAPodWithADiskRunsItsLastReleaseWhenTheNewOneCannotStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		tookDisk  bool
+		keepWarm  int
+		connected bool
+	}{
+		{"always on, failing before it asks for the disk", false, -1, false},
+		{"always on, failing after it took the disk", true, -1, false},
+		{"connected, failing after it took the disk", true, 600, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, old, next, first := redeployPod(t, tc.keepWarm, true, tc.connected)
+			pool := e.pool
+			for attempt := range StartFailureLimit {
+				host := newHost(t, pool)
+				starting := pendingPod(t, e, next.release)
+				dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where id = $1", starting, host)
+				if tc.tookDisk && attempt == 0 {
+					if err := e.AwaitDisk(t.Context(), compute.HostID(host), ContainerID(starting)); err != nil {
+						t.Fatal(err)
+					}
+					settlePods(t, e)
+					dbtest.Exec(t, pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1 and state = 'draining'", first)
+				}
+				exited(t, e, host, ContainerID(starting), ContainerExit{Reason: StopCrashed, Message: "exit code 127: command not found"})
+				dbtest.Exec(t, pool, "update containers set stopped_at = now() - interval '1 hour' where id = $1", starting)
+				settlePods(t, e)
+				if tc.tookDisk && attempt < StartFailureLimit-1 {
+					if live := containerStates(t, pool, old.release); live[ContainerPending]+live[ContainerStarting] != 0 {
+						t.Fatalf("the replaced release has %v while the new one is still being tried; want it to stay out of the disk's way", live)
+					}
+				}
+			}
+			if live := containerStates(t, pool, next.release); live[ContainerStopped] != StartFailureLimit || len(live) != 1 {
+				t.Fatalf("the release that cannot start has %v; want %d stopped containers and nothing else", live, StartFailureLimit)
+			}
+			if !tc.tookDisk {
+				if state := containerState(t, pool, first); state != ContainerReady {
+					t.Fatalf("the replaced release's container is %s after the new release failed before it asked for the disk; want ready", state)
+				}
+				return
+			}
+			if state := containerState(t, pool, first); state != ContainerStopped {
+				t.Fatalf("the replaced release's first container is %s; want stopped for the handover", state)
+			}
+			back := pendingPod(t, e, old.release)
+			readyOnHost(t, pool, e, ContainerID(back))
+			settlePods(t, e)
+			if state := containerState(t, pool, back); state != ContainerReady {
+				t.Fatalf("the release that last ran has a %s container after the new one stopped starting; want ready", state)
+			}
+		})
+	}
+}
+
+func TestARedeployedPodHandsOverToItsNewRelease(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		keepWarm int
+		disk     bool
+	}{
+		{"a pod keeps serving until its new release is ready", 600, false},
+		{"a pod with a disk gives it up once the new release waits for it", 600, true},
+		{"an always-on pod with a disk gives it up once the new release waits for it", -1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, _, next, first := redeployPod(t, tc.keepWarm, tc.disk, false)
+			pool := e.pool
+			if state := containerState(t, pool, first); state != ContainerReady {
+				t.Fatalf("after the redeploy the replaced release's container is %s; want it serving", state)
+			}
+			started := containerStates(t, pool, next.release)
+			if started[ContainerPending] != 1 {
+				t.Fatalf("after the redeploy the new release has %v; want one pending container", started)
+			}
+			second := pendingPod(t, e, next.release)
+			settlePods(t, e)
+			if state := containerState(t, pool, second); state != ContainerPending {
+				t.Fatalf("the new release's container is %s while it waits for a host; want it kept", state)
+			}
+			if !tc.disk {
+				readyOnHost(t, pool, e, ContainerID(second))
+			} else {
+				host := newHost(t, pool)
+				dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where id = $1", second, host)
+				settlePods(t, e)
+				if state := containerState(t, pool, first); state != ContainerReady {
+					t.Fatalf("the replaced release's container is %s while the new one fetches its image; want it serving", state)
+				}
+				if err := e.AwaitDisk(t.Context(), compute.HostID(host), ContainerID(second)); err != nil {
+					t.Fatal(err)
+				}
+				settlePods(t, e)
+				if state := containerState(t, pool, first); state != ContainerDraining {
+					t.Fatalf("the replaced release's container is %s once the new one waits for the disk; want draining", state)
+				}
+				dbtest.Exec(t, pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", first)
+				if err := e.queries.MarkContainerReady(t.Context(), second); err != nil {
+					t.Fatal(err)
+				}
+			}
+			settlePods(t, e)
+			if state := containerState(t, pool, first); state == ContainerReady {
+				t.Fatal("the replaced release's container still runs beside the ready new one")
+			}
+			if state := containerState(t, pool, second); state != ContainerReady {
+				t.Fatalf("the new release's container is %s; want ready", state)
+			}
+		})
+	}
+}
+
 func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -348,7 +669,7 @@ func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 		t.Fatal("another host completed the snapshot")
 	}
 	if err := e.CompleteSnapshot(t.Context(), compute.HostID(host), SnapshotOutcome{
-		Snapshot: snap.ID, Container: inst.ID, Failure: "CRIU is not installed", Unsupported: true,
+		Snapshot: snap.ID, Container: inst.ID, Failure: "the sandbox did not save",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -356,8 +677,7 @@ func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 	if err != nil || got.State != apitypes.MemorySnapshotStateFailed {
 		t.Fatalf("snapshot = %+v, %v", got, err)
 	}
-	var unsupported *UnsupportedError
-	if failure := SnapshotFailure(got); !errors.As(failure, &unsupported) {
+	if failure := SnapshotFailure(got); apitypes.CodeOf(failure) != apitypes.Conflict {
 		t.Fatalf("failure = %v", failure)
 	}
 	if err := e.CompleteSnapshot(t.Context(), compute.HostID(host), SnapshotOutcome{Snapshot: snap.ID, Container: inst.ID, SizeBytes: 1, SHA256: strings.Repeat("a", 64)}); err == nil {

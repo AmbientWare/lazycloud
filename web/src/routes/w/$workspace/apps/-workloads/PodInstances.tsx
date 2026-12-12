@@ -103,11 +103,7 @@ export function PodInstances({
             <PanelEmpty
               icon={Server}
               message={statusFilter === "active" ? "No active instances" : "No instances"}
-              detail={
-                statusFilter === "active"
-                  ? "Scale this Pod above zero to start an instance."
-                  : undefined
-              }
+              detail={statusFilter === "active" ? howAnInstanceStarts(workload) : undefined}
               className="h-full min-h-36 px-6"
             />
           )}
@@ -318,6 +314,16 @@ const STATE_RANK: Record<Schemas["ContainerState"], number> = {
   draining: 2,
   stopped: 2,
 };
+
+function howAnInstanceStarts(workload: Schemas["Workload"]): string {
+  if (workload.app_state === "paused" || workload.state === "paused") {
+    return "Resume this app to start an instance.";
+  }
+  if (workload.state === "stopped") return "Start this Pod to run an instance.";
+  return (workload.scaling?.max_containers ?? 0) > 0
+    ? "An instance starts when this Pod gets a connection."
+    : "Scale this Pod above zero to start an instance.";
+}
 
 function configuredReplicaLabel(workload: Schemas["Workload"]): string {
   const scaling = workload.scaling;

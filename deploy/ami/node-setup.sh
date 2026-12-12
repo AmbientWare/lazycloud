@@ -34,6 +34,10 @@ docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=u
   'mkdir /m && exec 3<>/dev/fuse && mount -t fuse -o fd=3,rootmode=40000,user_id=0,group_id=0 fuse /m && grep -q " /m fuse " /proc/mounts && umount -l /m'
 docker rmi "$FUSE_CHECK_IMAGE"
 
+nft_modules=(nft_ct nft_reject_ipv4 nft_reject_ipv6 nft_redir nft_chain_nat)
+printf '%s\n' "${nft_modules[@]}" >/etc/modules-load.d/lazycloud-nftables.conf
+modprobe -a "${nft_modules[@]}"
+
 # qemu-storage-daemon and qemu-img serve and shape disk layers; nbd-client
 # attaches them. Built here because Amazon Linux packages neither the daemon
 # nor the client; the build tools leave with the sources.
@@ -138,6 +142,9 @@ config["cgroup-parent"] = "lazycloud-workloads.slice"
 config.setdefault("features", {})["containerd-snapshotter"] = True
 config["storage-driver"] = "lazycloud"
 config["live-restore"] = True
+# Docker checkpoints and restores a container, which a memory snapshot is,
+# only in experimental mode.
+config["experimental"] = True
 with open(path, "w") as f:
     json.dump(config, f, indent=4)
     f.write("\n")
@@ -154,6 +161,7 @@ systemctl restart containerd docker
 docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
 docker info --format '{{json .Runtimes}}' | grep -q '"runsc-docker"'
 docker info --format '{{.Driver}}' | grep -qx lazycloud
+docker info --format '{{.ExperimentalBuild}}' | grep -qx true
 systemctl show -p CPUWeight system.slice | grep -qx 'CPUWeight=1000'
 
 # The snapshotter's frame cache and disks' unpublished writes share a data

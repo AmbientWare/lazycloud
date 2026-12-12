@@ -1,5 +1,16 @@
+-- name: BoundCostReads :exec
+-- Bounds the cost reads of the caller's transaction and has the server stop
+-- one whose client has gone: behind a pooler the driver's cancel request
+-- does not reach the backend that runs the query. The reads are not
+-- compiled: PostgreSQL compiles a plan by its estimated cost, which counts
+-- the split by task whether or not the question asks for it, and compiling
+-- takes longer than most cost reads.
+select set_config('statement_timeout', @timeout_ms::text, true),
+       set_config('client_connection_check_interval', @client_check_ms::text, true),
+       set_config('jit', 'off', true);
+
 -- name: CostRows :many
-with entries as (
+with entry as (
     select e.*
     from ledger_entries e
     where e.user_id = @user_id and e.started_at >= @start_at and e.started_at < @end_at
@@ -11,34 +22,63 @@ with entries as (
            or (@category::text = 'disk' and e.category = 'disk')
            or (@category::text = 'volume' and e.category = 'volume')
            or (@category::text = 'seats' and e.category = 'seats')
+           or (@category::text = 'network' and e.source_kind = 'egress')
            or (@category::text = 'database' and e.database_id is not null)
            or (@category::text = 'unattributed' and e.app_id is null
                and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
-), attempt_spans as (
-    select e.id, a.task_id,
-           extract(epoch from least(coalesce(a.finished_at, e.ended_at), e.ended_at) - greatest(a.started_at, e.started_at))::float8 as seconds
-    from entries e
-    cross join lateral (
-        select f.task_id, f.started_at, f.finished_at from attempts f
-        where f.container_id = e.source_id and f.finished_at > e.started_at and f.started_at < e.ended_at
-        union all
-        select r.task_id, r.started_at, r.finished_at from attempts r
-        where r.container_id = e.source_id and r.state = 'running' and r.finished_at is null and r.started_at < e.ended_at
-    ) a
+), container as (
+    select distinct e.source_id as id
+    from entry e
     where @by_task::bool and e.source_kind = 'container' and e.category is null
-), runs as (
-    select o.id, o.task_id,
-           sum(o.seconds) / greatest(max(extract(epoch from e.ended_at - e.started_at))::float8, max(t.seconds)) as share
-    from attempt_spans o
-    join entries e on e.id = o.id
-    join (select id, sum(seconds) as seconds from attempt_spans group by id) t on t.id = o.id
-    group by o.id, o.task_id
-), parts as (
-    select r.id, r.task_id, r.share from runs r
+), run as (
+    -- The offsets keep each step a read by key: of the attempts of one
+    -- container, and below of the entries one attempt ran in.
+    select c.id as container_id, a.task_id, a.started_at, a.finished_at,
+           a.started_at - make_interval(secs => @period_seconds::float8) as entry_starts_after
+    from container c
+    cross join lateral (
+        select f.task_id, f.started_at, f.finished_at
+        from attempts f
+        where f.container_id = c.id and f.finished_at > @start_at
+          and f.started_at - make_interval(secs => @period_seconds::float8) < @end_at
+        offset 0
+    ) a
     union all
-    select e.id, null::uuid, 1 - coalesce(r.share, 0)
-    from entries e
-    left join (select id, sum(share) as share from runs group by id) r on r.id = e.id
+    select c.id, a.task_id, a.started_at, 'infinity'::timestamptz,
+           a.started_at - make_interval(secs => @period_seconds::float8)
+    from container c
+    cross join lateral (
+        select r.task_id, r.started_at
+        from attempts r
+        where r.container_id = c.id and r.state = 'running' and r.finished_at is null
+          and r.started_at - make_interval(secs => @period_seconds::float8) < @end_at
+        offset 0
+    ) a
+), split as (
+    select u.*,
+           (case when u.task_id is null
+                 then 1 - run_share(sum(u.ran_seconds) over runs, sum(u.ran_seconds) over runs,
+                                    extract(epoch from u.ended_at - u.started_at)::float8)
+                 else run_share(u.ran_seconds, sum(u.ran_seconds) over runs,
+                                extract(epoch from u.ended_at - u.started_at)::float8)
+            end)::float8 as share
+    from (
+        select e.*, null::uuid as task_id, 0::float8 as ran_seconds
+        from entry e
+        where @by_task::bool and e.source_kind = 'container' and e.category is null
+        union all
+        select e.*, a.task_id,
+               extract(epoch from least(a.finished_at, e.ended_at) - greatest(a.started_at, e.started_at))::float8 as ran_seconds
+        from run a
+        cross join lateral (
+            select o.* from ledger_entries o
+            where o.source_kind = 'container' and o.source_id = a.container_id
+              and o.started_at > a.entry_starts_after and o.started_at < a.finished_at and o.ended_at > a.started_at
+            offset 0
+        ) e
+        where e.user_id = @user_id and e.started_at >= @start_at and e.started_at < @end_at and e.category is null
+    ) u
+    window runs as (partition by u.source_id, u.started_at)
 ), page as (
 select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.workload_key::uuid as workload_key, g.task_key::uuid as task_key,
        g.category::text as category, g.storage_key::uuid as storage_key, g.build_key::uuid as build_key,
@@ -65,35 +105,41 @@ from (
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as app_key,
            (case when @by_workload::bool and e.database_id is null then coalesce(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as workload_key,
-           coalesce(p.task_id, '00000000-0000-0000-0000-000000000000'::uuid) as task_key,
+           coalesce(e.task_id, '00000000-0000-0000-0000-000000000000'::uuid) as task_key,
            (case when e.database_id is not null then 'database'
                  when e.category in ('image-build', 'disk', 'volume', 'seats') then e.category
                  when e.category = 'artifacts' and @by_workload::bool then 'artifacts'
+                 when e.source_kind = 'egress' and @by_task::bool then 'network'
                  else '' end)::text as category,
            (case when e.database_id is not null then e.database_id
                  when e.category in ('disk', 'volume') then e.source_id
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as storage_key,
            (case when @by_task::bool then coalesce(e.image_build_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as build_key,
-           e.cost_nanos * p.share as cost_nanos, e.container_nanos * p.share as container_nanos,
-           e.cpu_nanos * p.share as cpu_nanos, e.memory_nanos * p.share as memory_nanos, e.gpu_nanos * p.share as gpu_nanos,
-           (case when e.source_kind in ('volume', 'artifacts', 'database_backup') then e.storage_nanos else 0 end) * p.share as volume_nanos,
+           e.cost_nanos * e.share as cost_nanos, e.container_nanos * e.share as container_nanos,
+           e.cpu_nanos * e.share as cpu_nanos, e.memory_nanos * e.share as memory_nanos, e.gpu_nanos * e.share as gpu_nanos,
+           (case when e.source_kind in ('volume', 'artifacts', 'database_backup') then e.storage_nanos else 0 end) * e.share as volume_nanos,
            (case when e.source_kind in ('disk', 'database_volume')
-                 then e.storage_nanos + e.attached_nanos else 0 end) * p.share as disk_nanos,
-           e.egress_nanos * p.share as egress_nanos, e.egress_bytes / 1073741824.0 * p.share as egress_gib,
-           e.seat_nanos * p.share as seat_nanos,
-           (case when e.source_kind = 'container' then extract(epoch from e.ended_at - e.started_at) else 0 end) * p.share as seconds,
-           e.cpu_millis / 1000.0 * extract(epoch from e.ended_at - e.started_at) * p.share as core_seconds,
-           e.memory_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) * p.share as gib_seconds,
-           e.gpu_count * extract(epoch from e.ended_at - e.started_at) * p.share as card_seconds,
+                 then e.storage_nanos + e.attached_nanos else 0 end) * e.share as disk_nanos,
+           e.egress_nanos * e.share as egress_nanos, e.egress_bytes / 1073741824.0 * e.share as egress_gib,
+           e.seat_nanos * e.share as seat_nanos,
+           (case when e.source_kind = 'container' then extract(epoch from e.ended_at - e.started_at) else 0 end) * e.share as seconds,
+           e.cpu_millis / 1000.0 * extract(epoch from e.ended_at - e.started_at) * e.share as core_seconds,
+           e.memory_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) * e.share as gib_seconds,
+           e.gpu_count * extract(epoch from e.ended_at - e.started_at) * e.share as card_seconds,
            (case when e.source_kind in ('volume', 'artifacts', 'database_backup')
-                 then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * p.share as volume_gib_seconds,
+                 then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * e.share as volume_gib_seconds,
            (case when e.source_kind in ('disk', 'database_volume')
-                 then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * p.share as disk_gib_seconds,
-           e.seats * extract(epoch from e.ended_at - e.started_at) * p.share as seat_seconds
-    from parts p
-    join entries e on e.id = p.id
-    where p.share > 1e-9
+                 then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * e.share as disk_gib_seconds,
+           e.seats * extract(epoch from e.ended_at - e.started_at) * e.share as seat_seconds
+    from (
+        select e.*, null::uuid as task_id, 0::float8 as ran_seconds, 1::float8 as share
+        from entry e
+        where not (@by_task::bool and e.source_kind = 'container' and e.category is null)
+        union all
+        select s.* from split s
+    ) e
+    where e.share > 1e-9
 ) g
 group by 1, 2, 3, 4, 5, 6, 7
 having not @has_cursor::bool
@@ -140,6 +186,7 @@ where e.user_id = @user_id and e.started_at >= @start_at and e.started_at < @end
        or (@category::text = 'disk' and e.category = 'disk')
        or (@category::text = 'volume' and e.category = 'volume')
        or (@category::text = 'seats' and e.category = 'seats')
+       or (@category::text = 'network' and e.source_kind = 'egress')
        or (@category::text = 'database' and e.database_id is not null)
        or (@category::text = 'unattributed' and e.app_id is null
            and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')));

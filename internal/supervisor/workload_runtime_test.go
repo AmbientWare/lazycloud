@@ -1,7 +1,6 @@
 package supervisor
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net"
@@ -9,9 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -110,31 +106,7 @@ func (l *apiLink) API(stream hostproto.ContainerLink_APIServer) error {
 }
 
 func TestContainerAPISocketRelaysRequestsToTheAgent(t *testing.T) {
-	dir := testkit.ShortDir(t)
-	socket := filepath.Join(dir, "api.sock")
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(dir, "agent.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := grpc.NewServer()
-	hostproto.RegisterContainerLinkServer(server, &apiLink{})
-	go func() { _ = server.Serve(lis) }()
-	defer server.Stop()
-	conn, err := grpc.NewClient("unix:"+filepath.Join(dir, "agent.sock"), grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close() }()
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	served := make(chan error, 1)
-	go func() { served <- (&Supervisor{}).serveAPI(ctx, socket, hostproto.NewContainerLinkClient(conn)) }()
-	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}}
-	waitForSocket(t, socket)
-
+	client := containerAPI(t, &apiLink{})
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://container/v1/x?y=1", strings.NewReader("payload"))
 	req.Header.Set("Authorization", "Bearer lc_should_not_pass")
 	req.Header.Set("LazyCloud-Task", "t-1")
@@ -147,11 +119,6 @@ func TestContainerAPISocketRelaysRequestsToTheAgent(t *testing.T) {
 	if resp.StatusCode != http.StatusTeapot || string(body) != "POST /v1/x?y=1\npayload" ||
 		resp.Header.Get("Echo-Lazycloud-Task") != "t-1" || resp.Header.Get("Echo-Authorization") != "" {
 		t.Fatalf("relayed %d %q %v", resp.StatusCode, body, resp.Header)
-	}
-
-	cancel()
-	if err := <-served; err != nil {
-		t.Fatal(err)
 	}
 }
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,11 +17,13 @@ from lazycloud._shared.client_version import (
     report_client_version,
 )
 from lazycloud._shared.task_context import current_task_id
+from lazycloud.config import settings
 from lazycloud.contracts.api import (
     App,
     AppPage,
     AppUpdate,
     Container,
+    ContainerLogEntry,
     ContainerPage,
     Deployment,
     DeploymentPlan,
@@ -37,6 +40,7 @@ from lazycloud.contracts.api import (
     ImageBuild,
     ImageBuildLogEntry,
     ImageDefinition,
+    ImagePage,
     ImageResolution,
     LiveAppState,
     LogEntry,
@@ -81,6 +85,7 @@ from lazycloud.contracts.api import (
 from lazycloud.exceptions import SdkError
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
+T = TypeVar("T")
 
 _WAIT_READ_MARGIN_SECONDS = 15.0
 _SOURCE_UPLOAD_TIMEOUT_SECONDS = 600.0
@@ -502,45 +507,34 @@ class ApiClient:
         tail: int | None = None,
         follow: bool = False,
     ) -> Iterator[LogEntry]:
-        return self._stream_logs(
+        return self._stream_lines(
+            LogEntry,
             workspace_path(workspace, "tasks", str(task_id), "logs"),
             after=after,
             tail=tail,
             follow=follow,
         )
 
-    def stream_workload_logs(
+    def stream_output(
         self,
         workspace: str,
-        app: str,
-        kind: WorkloadKind,
-        name: str,
+        source: Container | Workload,
         *,
         after: int = 0,
         tail: int | None = None,
         follow: bool = False,
-    ) -> Iterator[LogEntry]:
-        return self._stream_logs(
-            workload_path(workspace, app, kind, name, "logs"),
-            after=after,
-            tail=tail,
-            follow=follow,
+    ) -> Iterator[LogEntry | ContainerLogEntry]:
+        path = (
+            workspace_path(workspace, "containers", str(source.id))
+            if isinstance(source, Container)
+            else workload_path(workspace, source.app, source.kind, source.name)
         )
-
-    def stream_container_logs(
-        self,
-        workspace: str,
-        container_id: UUID,
-        *,
-        after: int = 0,
-        tail: int | None = None,
-        follow: bool = False,
-    ) -> Iterator[LogEntry]:
-        return self._stream_logs(
-            workspace_path(workspace, "containers", str(container_id), "logs"),
-            after=after,
-            tail=tail,
-            follow=follow,
+        if source.kind is WorkloadKind.function:
+            return self._stream_lines(
+                LogEntry, f"{path}/logs", after=after, tail=tail, follow=follow
+            )
+        return self._stream_lines(
+            ContainerLogEntry, f"{path}/output", after=after, tail=tail, follow=follow
         )
 
     def resolve_image(self, workspace: str, definition: ImageDefinition) -> ImageResolution:
@@ -572,6 +566,14 @@ class ApiClient:
     def get_image(self, workspace: str, image_id: str) -> Image:
         return self._send(Image, "GET", workspace_path(workspace, "images", image_id))
 
+    def list_images(self, workspace: str, *, cursor: str | None = None) -> ImagePage:
+        return self._send(
+            ImagePage, "GET", workspace_path(workspace, "images"), params=_query(cursor=cursor)
+        )
+
+    def delete_image(self, workspace: str, image_id: str) -> None:
+        self._send(None, "DELETE", workspace_path(workspace, "images", image_id))
+
     def get_image_build(
         self, workspace: str, build_id: UUID, *, wait_seconds: int = 0
     ) -> ImageBuild:
@@ -593,11 +595,6 @@ class ApiClient:
     ) -> Iterator[ImageBuildLogEntry]:
         path = workspace_path(workspace, "image-builds", str(build_id), "logs")
         return self._stream_lines(ImageBuildLogEntry, path, after=after, tail=None, follow=follow)
-
-    def _stream_logs(
-        self, path: str, *, after: int, tail: int | None, follow: bool
-    ) -> Iterator[LogEntry]:
-        return self._stream_lines(LogEntry, path, after=after, tail=tail, follow=follow)
 
     def _stream_lines(
         self, model: type[ModelT], path: str, *, after: int, tail: int | None, follow: bool
@@ -879,6 +876,32 @@ def is_transient(error: Exception) -> bool:
     return isinstance(error, ApiError) and error.status_code in {502, 503, 504}
 
 
+def retry(
+    call: Callable[[], T],
+    *,
+    transient: Callable[[Exception], bool] = is_transient,
+    attempts: int | None = None,
+    seconds: float | None = None,
+) -> T:
+    """Call until it succeeds, a failure is not transient, or the attempts or seconds run out."""
+    failures = 0
+    failing_since = 0.0
+    while True:
+        try:
+            return call()
+        except Exception as exc:
+            failures += 1
+            if failures == 1:
+                failing_since = time.monotonic()
+            if (
+                not transient(exc)
+                or failures == attempts
+                or (seconds is not None and time.monotonic() - failing_since >= seconds)
+            ):
+                raise
+        time.sleep(min(settings().retry_delay_seconds * 2 ** (failures - 1), 8.0))
+
+
 def _api_error(response: httpx.Response) -> ApiError:
     try:
         error = Error.model_validate_json(response.content)
@@ -920,4 +943,5 @@ __all__ = [
     "ApiError",
     "is_transient",
     "pages",
+    "retry",
 ]

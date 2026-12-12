@@ -44,6 +44,7 @@ from tests.records import (
     RELEASE_ID,
     image_record,
     log_record,
+    machine_record,
     record_id,
     task_record,
     workload_record,
@@ -605,6 +606,68 @@ def test_deploy_builds_each_missing_image_once_and_releases_nothing_when_a_build
     ] * 2
 
 
+PINNED_APP = """\
+import lazycloud
+
+app = lazycloud.App("reports")
+
+
+@app.function(machine="pi")
+def follows(): pass
+
+
+@app.function(machine="pi", image=lazycloud.Image(architecture="amd64"))
+def chosen(): pass
+
+
+@app.function(machine="unjoined")
+def waits(): pass
+
+
+@app.function()
+def anywhere(): pass
+"""
+
+
+def test_an_image_that_names_no_architecture_is_built_for_the_machine_its_function_is_pinned_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
+) -> None:
+    reports = import_project(tmp_path, monkeypatch, "reports", PINNED_APP)
+    serve_deployment(fake_api, set())
+    images = {"amd64": IMAGE_ID, "arm64": "img_" + "a" * 24}
+    fake_api.route("POST", "/v1/workspaces/team/images/resolve")(
+        lambda request: json_reply(
+            {
+                "image": {
+                    **image_record(ready=True),
+                    "id": images[request.json()["architecture"]],
+                    "architecture": request.json()["architecture"],
+                }
+            }
+        )
+    )
+    fake_api.route("GET", "/v1/workspaces/team/machines")(
+        lambda _: json_reply(
+            {
+                "machines": [
+                    machine_record(record_id(6), "pi", architecture="arm64"),
+                    machine_record(record_id(7), "unjoined"),
+                ]
+            }
+        )
+    )
+
+    reports.app.deploy()
+
+    (deploy,) = fake_api.calls("POST", "/v1/workspaces/team/apps/reports/deployments")
+    assert {spec["name"]: spec["image"]["image_id"] for spec in deploy.json()["workloads"]} == {
+        "follows": images["arm64"],
+        "chosen": images["amd64"],
+        "waits": images["amd64"],
+        "anywhere": images["amd64"],
+    }
+
+
 @pytest.mark.parametrize("authorized", [True, False])
 def test_endpoint_request_sends_the_token_only_to_an_authorized_deployment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi, authorized: bool
@@ -1025,6 +1088,17 @@ def test_an_interrupted_or_lost_call_cancels_every_task_it_started(
 
 
 def _me(*workspaces: str, owned: str = "") -> Reply:
+    listed: list[dict[str, object]] = [
+        {
+            "id": record_id(index),
+            "name": name,
+            "state": "active",
+            "role": "owner" if name == owned else "member",
+            "created_at": NOW,
+            "deletable": False,
+        }
+        for index, name in enumerate(workspaces)
+    ]
     return json_reply(
         {
             "user": {
@@ -1036,16 +1110,7 @@ def _me(*workspaces: str, owned: str = "") -> Reply:
                 "status": "active",
                 "created_at": NOW,
             },
-            "workspaces": [
-                {
-                    "id": record_id(index),
-                    "name": name,
-                    "state": "active",
-                    "role": "owner" if name == owned else "member",
-                    "created_at": NOW,
-                }
-                for index, name in enumerate(workspaces)
-            ],
+            "workspaces": listed,
         }
     )
 

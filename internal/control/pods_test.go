@@ -172,8 +172,7 @@ select w.name, p.index from pod_addresses p join workloads w on w.id = p.workloa
 	if got := addresses(); got["web"] != 1 || got["cache"] != 3 {
 		t.Fatalf("after db was deleted the addresses are %v; want web kept at 1 and cache at 3, not db's", got)
 	}
-	last := 1<<(32-hostproto.PodAddresses().Bits()) - 2
-	dbtest.Exec(t, pool, `update pod_addresses set index = $2 where workspace_id = $1 and index = 3`, uuid.UUID(ws), last)
+	dbtest.Exec(t, pool, `update pod_addresses set index = $2 where workspace_id = $1 and index = 3`, uuid.UUID(ws), hostproto.LastPodIndex)
 	prune := false
 	_, err = c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{pod("queue", apitypes.PodKindPod)}, Prune: &prune})
 	if !errors.Is(err, execution.ErrPodAddressesExhausted) {

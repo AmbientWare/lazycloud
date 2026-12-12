@@ -17,6 +17,7 @@ import (
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/nftables"
 	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 	"github.com/opencontainers/go-digest"
@@ -55,9 +56,9 @@ type Suite struct {
 // another suite is running on, and one where a container no suite started
 // runs on a lazily pulled layer. Otherwise it leaves nothing an earlier run
 // can pass to this one: no suite container, no build cache, no lazily pulled
-// layer and no image on one, under a snapshotter that holds no grant. Other
-// containers and the images they run stay, such as the test stack's
-// services.
+// layer, no image on one and no image no container runs, under a
+// snapshotter that holds no grant. Other containers and the images they run
+// stay, such as the test stack's services.
 func StartSuite(ctx context.Context, repository string) (_ *Suite, err error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("the host suites run as root")
@@ -102,20 +103,43 @@ func StartSuite(ctx context.Context, repository string) (_ *Suite, err error) {
 	return suite, nil
 }
 
-// Close removes the scratch directory and lets the next suite have the
-// machine.
+// Close removes the scratch directory and the bridge tables of the suite's
+// agents, and lets the next suite have the machine.
 func (s *Suite) Close() error {
 	var removed error
 	if s.Dir != "" {
 		removed = os.RemoveAll(s.Dir)
 	}
-	return errors.Join(removed, s.marker.Close())
+	return errors.Join(removed, removeBridgeTables(), s.marker.Close())
+}
+
+func removeBridgeTables() error {
+	conn, err := nftables.New()
+	if err != nil {
+		return fmt.Errorf("open netfilter: %w", err)
+	}
+	for _, family := range []nftables.TableFamily{nftables.TableFamilyIPv4, nftables.TableFamilyBridge, nftables.TableFamilyIPv6} {
+		tables, err := conn.ListTablesOfFamily(family)
+		if err != nil {
+			// A kernel without IPv6 has no tables of that family.
+			continue
+		}
+		for _, table := range tables {
+			if strings.HasPrefix(table.Name, hostproto.BridgeTablePrefix) {
+				conn.DelTable(table)
+			}
+		}
+	}
+	if err := conn.Flush(); err != nil {
+		return fmt.Errorf("remove the suite's bridge tables: %w", err)
+	}
+	return nil
 }
 
 func lockMarker() (*os.File, error) {
 	marker, err := os.Open(Marker)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("this machine is not marked for the host suites, which delete its build cache and every lazily pulled image: `sudo touch %s` marks it, as deploy/local/test-vm.sh and CI do", Marker)
+		return nil, fmt.Errorf("this machine is not marked for the host suites, which delete its build cache and every image no container uses: `sudo touch %s` marks it, as deploy/local/test-vm.sh and CI do", Marker)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open the host-test marker: %w", err)
@@ -145,7 +169,7 @@ func reset(ctx context.Context, docker *client.Client) error {
 	if _, err := docker.BuildCachePrune(ctx, client.BuildCachePruneOptions{All: true}); err != nil {
 		return fmt.Errorf("prune the build cache: %w", err)
 	}
-	if err := removeLazyLayers(ctx, ctrd); err != nil {
+	if err := removeImages(ctx, docker, ctrd); err != nil {
 		return err
 	}
 	return forgetGrants(ctx)
@@ -242,13 +266,18 @@ func refuseStrangers(ctx context.Context, docker *client.Client, ctrd *container
 	return nil
 }
 
-func removeLazyLayers(ctx context.Context, ctrd *containerd.Client) error {
+func removeImages(ctx context.Context, docker *client.Client, ctrd *containerd.Client) error {
 	lazy, err := onLazyLayers(ctx, ctrd)
 	if err != nil {
 		return err
 	}
-	if len(lazy) == 0 {
-		return nil
+	list, err := docker.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		return fmt.Errorf("list containers: %w", err)
+	}
+	used := map[string]bool{}
+	for _, c := range list.Items {
+		used[c.Image], used[c.ImageID] = true, true
 	}
 	images, err := ctrd.ListImages(ctx)
 	if err != nil {
@@ -258,17 +287,14 @@ func removeLazyLayers(ctx context.Context, ctrd *containerd.Client) error {
 		// An image whose config is not here was never unpacked, so it
 		// holds no layer.
 		layers, err := image.RootFS(ctx)
-		if cerrdefs.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
+		if err != nil && !cerrdefs.IsNotFound(err) {
 			return fmt.Errorf("read the layers of image %s: %w", image.Name(), err)
 		}
 		held := slices.ContainsFunc(identity.ChainIDs(layers), func(chain digest.Digest) bool {
 			_, ok := lazy[chain.String()]
 			return ok
 		})
-		if !held {
+		if !held && (used[image.Name()] || used[image.Target().Digest.String()]) {
 			continue
 		}
 		if err := ctrd.ImageService().Delete(ctx, image.Name()); err != nil && !cerrdefs.IsNotFound(err) {

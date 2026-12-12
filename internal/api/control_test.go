@@ -7,9 +7,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -57,6 +59,9 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	var rerun apitypes.Task
 	if status := e.do("POST", "/v1/workspaces/acme/tasks/"+task.Id.String()+"/rerun", e.owner, nil, &rerun); status != 201 || rerun.Id == task.Id {
 		t.Fatalf("rerun: %d %+v", status, rerun)
+	}
+	if by := dbtest.One[*string](t, e.pool, "select u.email from tasks t left join users u on u.id = t.submitted_by where t.id = $1", rerun.Id); by == nil || *by != "owner@example.com" {
+		t.Fatalf("the rerun was started by %v, want who asked for it", by)
 	}
 
 	var workloads apitypes.WorkloadPage
@@ -161,5 +166,50 @@ func TestRefusedDeploysAnswerWithTheirGatesCode(t *testing.T) {
 	}
 	if status != http.StatusPaymentRequired || apiErr.Code != apitypes.PaymentRequired || !maps.Equal(got, want) {
 		t.Fatalf("a deploy the plan and the workspace refuse: %d %s %v, want 402 with %v", status, apiErr.Code, got, want)
+	}
+}
+
+func TestOnlyAContainerThatCanStillStartInvitesARetry(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	release := e.deploy().Releases[0]
+	container := dbtest.One[uuid.UUID](t, e.pool, `
+insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
+select w.id, r.id, r.workload_id, 'pending', 1, 1000, 1 << 28 from releases r, workspaces w
+where r.id = $1 and w.name = 'acme' returning id`, release.Id)
+	processes := "/v1/workspaces/acme/containers/" + container.String() + "/processes"
+	for _, c := range []struct {
+		state  string
+		status int
+		code   apitypes.ErrorCode
+	}{
+		{"pending", http.StatusServiceUnavailable, apitypes.Unavailable},
+		{"stopped", http.StatusConflict, apitypes.Conflict},
+	} {
+		if _, err := e.pool.Exec(t.Context(), "update containers set state = $2 where id = $1", container, c.state); err != nil {
+			t.Fatal(err)
+		}
+		var apiErr apitypes.Error
+		if status := e.do("GET", processes, e.owner, nil, &apiErr); status != c.status || apiErr.Code != c.code {
+			t.Errorf("a process call on a %s container: %d %+v, want %d %s", c.state, status, apiErr, c.status, c.code)
+		}
+	}
+
+	shell, resp, err := websocket.Dial(t.Context(), e.url+"/v1/workspaces/acme/containers/"+container.String()+"/shell",
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.owner}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shell.CloseNow() }()
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	for {
+		if _, _, err = shell.Read(t.Context()); err != nil {
+			break
+		}
+	}
+	if status := websocket.CloseStatus(err); status != websocket.StatusPolicyViolation {
+		t.Errorf("a shell on a stopped container closed with %d (%v), want %d: nothing to try again", status, err, websocket.StatusPolicyViolation)
 	}
 }

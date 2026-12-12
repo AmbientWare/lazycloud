@@ -182,7 +182,7 @@ func unproven(answer ReserveAnswer, row ReserveProofHostRow, live int64) string 
 	return ""
 }
 
-func settleSession(ctx context.Context, q *Queries, host uuid.UUID, open SessionOpen) error {
+func (c *Compute) settleSession(ctx context.Context, q *Queries, host uuid.UUID, open SessionOpen) error {
 	h, err := q.ResumeHost(ctx, host)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -201,12 +201,57 @@ func settleSession(ctx context.Context, q *Queries, host uuid.UUID, open Session
 		phase = PhaseJoining
 	}
 	boughtForReserve := h.ReserveMode != nil
-	if phase == PhaseJoining && boughtForReserve {
-		if err := movePhase(ctx, q, host, PhaseJoining, PhasePreparing); err != nil {
-			return err
-		}
+	switch {
+	case phase != PhaseJoining:
+	case boughtForReserve:
+		return movePhase(ctx, q, host, PhaseJoining, PhasePreparing)
+	default:
+		_, err := c.enterService(ctx, q, joiningHost(host))
+		return err
 	}
 	return nil
+}
+
+const updatingBeforeWork = "Updating its agent before it takes work"
+
+const (
+	joinUpdateWindowsPerBoot     = 5
+	joinUpdateWindowsBeforeServe = 2
+)
+
+func (c *Compute) joinUpdateWindow() time.Duration {
+	return c.fleet.BootTimeout / joinUpdateWindowsPerBoot
+}
+
+func (c *Compute) joinUpdateLimit() time.Duration {
+	return joinUpdateWindowsBeforeServe * c.joinUpdateWindow()
+}
+
+type joiningHosts struct{ only *uuid.UUID }
+
+func everyJoiningHost() joiningHosts { return joiningHosts{} }
+
+func joiningHost(id uuid.UUID) joiningHosts { return joiningHosts{only: &id} }
+
+func (c *Compute) enterService(ctx context.Context, q *Queries, hosts joiningHosts) ([]uuid.UUID, error) {
+	joining, err := q.HostsEnteringService(ctx, HostsEnteringServiceParams{ID: hosts.only, LimitSeconds: c.joinUpdateLimit().Seconds()})
+	if err != nil {
+		return nil, fmt.Errorf("read joining hosts: %w", err)
+	}
+	var entered []uuid.UUID
+	for _, h := range joining {
+		if !h.Enters {
+			if err := q.SayHostUpdates(ctx, SayHostUpdatesParams{ID: h.ID, Message: updatingBeforeWork}); err != nil {
+				return nil, fmt.Errorf("record that host %s updates: %w", h.ID, err)
+			}
+			continue
+		}
+		if err := movePhase(ctx, q, h.ID, PhaseJoining, PhaseReady); err != nil {
+			return nil, err
+		}
+		entered = append(entered, h.ID)
+	}
+	return entered, nil
 }
 
 func rejoinFromReserve(ctx context.Context, q *Queries, host uuid.UUID, phase Phase, outcome *ResumeOutcome) error {

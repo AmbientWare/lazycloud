@@ -183,3 +183,24 @@ func TestVolumePeersStayInTheirRegionAndWorkspace(t *testing.T) {
 		t.Fatalf("the start names peers %v, want %v", s.GetVolumePeers(), want)
 	}
 }
+
+func TestAStartNamesWhereThePlatformsAndTheWorkspacesStorageAnswer(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	host, ctx := h.enroll()
+	ws, _ := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"}}`)
+	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1"}))
+	s := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart()
+	platform, err := h.store.PlatformEndpoints()
+	if err != nil || len(platform) == 0 {
+		t.Fatalf("the platform's storage answers at %v, %v", platform, err)
+	}
+	workspace, err := h.store.WorkspaceEndpoints(t.Context(), ws)
+	if err != nil || len(workspace) == 0 {
+		t.Fatalf("the workspace's storage answers at %v, %v", workspace, err)
+	}
+	want := slices.Compact(slices.Sorted(slices.Values(slices.Concat(platform, workspace))))
+	if !slices.Equal(s.GetStorageEndpoints(), want) {
+		t.Fatalf("the start names storage at %v, want %v", s.GetStorageEndpoints(), want)
+	}
+}

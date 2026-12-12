@@ -12,6 +12,7 @@ import (
 const (
 	publishInterval = time.Second
 	renewAfter      = execution.EndpointLoadTTL / 3
+	lineShare       = publishInterval / 5
 )
 
 type releaseLoad struct {
@@ -20,7 +21,6 @@ type releaseLoad struct {
 	inFlight   int
 	waiting    int
 	window     windowMax
-	served     int64
 	wake       bool
 	published  execution.EndpointLoad
 	renewedAt  time.Time
@@ -28,15 +28,72 @@ type releaseLoad struct {
 	everPushed bool
 }
 
-func (e *Edge) overPending(r *release) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.overPendingLocked(r)
+type otherEdges struct {
+	waiting int
+	at      time.Time
+	reading chan struct{}
 }
 
-func (e *Edge) overPendingLocked(r *release) bool {
-	l := e.loads[r.id]
-	return l != nil && l.waiting >= r.maxPending
+func (e *Edge) lineFull(r *release) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	elsewhere := 0
+	if o := e.others[r.id]; o != nil && time.Since(o.at) < lineShare {
+		elsewhere = o.waiting
+	}
+	return e.lineFullLocked(r, elsewhere)
+}
+
+func (e *Edge) waitingElsewhere(ctx context.Context, release uuid.UUID, deadline time.Time) int {
+	for {
+		e.mu.Lock()
+		o := e.others[release]
+		if o == nil {
+			o = &otherEdges{}
+			putCapped(e.others, release, o, maxCachedReleases)
+		}
+		last, reading := o.waiting, o.reading
+		if time.Since(o.at) < lineShare {
+			e.mu.Unlock()
+			return last
+		}
+		if reading == nil {
+			reading = make(chan struct{})
+			o.reading = reading
+			e.mu.Unlock()
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(publishInterval, time.Until(deadline)))
+			waiting, err := e.execution.WaitingAtOtherEdges(readCtx, e.id, release)
+			cancel()
+			if err != nil {
+				e.logger.WarnContext(ctx, "read the other edges' waiting requests", "release_id", release, "error", err)
+				waiting = last
+			}
+			e.mu.Lock()
+			o.waiting, o.at, o.reading = waiting, time.Now(), nil
+			e.mu.Unlock()
+			close(reading)
+			return waiting
+		}
+		e.mu.Unlock()
+		timer := time.NewTimer(time.Until(deadline))
+		select {
+		case <-reading:
+			timer.Stop()
+		case <-timer.C:
+			return last
+		case <-ctx.Done():
+			timer.Stop()
+			return last
+		}
+	}
+}
+
+func (e *Edge) lineFullLocked(r *release, elsewhere int) bool {
+	waiting := elsewhere
+	if l := e.loads[r.id]; l != nil {
+		waiting += l.waiting
+	}
+	return waiting >= r.maxPending
 }
 
 func (e *Edge) countLocked(r *release, count func(*releaseLoad)) *releaseLoad {

@@ -405,7 +405,7 @@ func TestAMountThatDiesFailsOnlyItsContainer(t *testing.T) {
 
 	docker.cut()
 	e.killGeeseFS(e.mounter(heavy).ID)
-	if exit := s.phase(t, heavy, exited).GetExit(); !strings.Contains(exit.GetMessage(), "volume mount") {
+	if exit := s.phase(t, heavy, exited).GetExit(); !strings.Contains(exit.GetMessage(), "volume") {
 		t.Fatalf("exit of the container on the dead mount: %v", exit)
 	}
 	e.write(other, "/volumes/data/still.txt", "still here")
@@ -442,7 +442,7 @@ func TestAMountThatDiesFailsOnlyItsContainer(t *testing.T) {
 	})
 	e.killGeeseFS(e.mounter(starting).ID)
 	if r := s.settle(t, starting); r.GetPhase() != exited || r.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
-		!strings.Contains(r.GetExit().GetMessage(), "exited") {
+		!strings.Contains(r.GetExit().GetMessage(), "volume") {
 		t.Fatalf("a start whose mount died: %v", r)
 	}
 }
@@ -585,7 +585,7 @@ func TestABucketPrefixStaysInsideItsMount(t *testing.T) {
 		s.send(t, start)
 		r := s.settle(t, start.GetStart().GetContainerId())
 		if r.GetPhase() != exited || r.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
-			!strings.Contains(r.GetExit().GetMessage(), "beneath the mount") {
+			!strings.Contains(r.GetExit().GetMessage(), "outside") {
 			t.Fatalf("a start with prefix %s: %v", escape.outside, r)
 		}
 	}
@@ -628,7 +628,7 @@ func TestAdoptKeepsLiveMountsAndRemovesOrphans(t *testing.T) {
 	if got := e.read(kept, "/volumes/data/kept.txt"); got != `"kept"` {
 		t.Fatalf("the adopted container reads %s", got)
 	}
-	if exit := s.phase(t, lost, exited).GetExit(); !strings.Contains(exit.GetMessage(), "volume mount") {
+	if exit := s.phase(t, lost, exited).GetExit(); !strings.Contains(exit.GetMessage(), "volume") {
 		t.Fatalf("exit of a container whose mount died while the agent was away: %v", exit)
 	}
 	if _, err := os.Stat(stray); !os.IsNotExist(err) {

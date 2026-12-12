@@ -14,6 +14,11 @@ const grouped = { resource_id: undefined, count: 40 };
 
 const rows: { name: string; change: Change; refreshes: QueryKey[] }[] = [
   {
+    name: "a disk",
+    change: { topic: "storage.disks" },
+    refreshes: [keys.storage.disks("dev")],
+  },
+  {
     name: "a task",
     change: {
       topic: "tasks",

@@ -115,3 +115,46 @@ func TestContainerAPIReachesOnlyTheContainersWorkspace(t *testing.T) {
 		t.Fatalf("a stopped container: %v", err)
 	}
 }
+
+func TestContainerAPICallWhoseAnswerBreaksOffEndsWithAnError(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	host, ctx := h.enroll()
+	_, caller := h.startingContainer(host)
+	target := dbtest.One[uuid.UUID](t, h.pool, `
+insert into containers (workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes, created_by_container)
+select workspace_id, release_id, workload_id, 'ready', host_id, now(), 1, 1000, 1 << 28, id from containers where id = $1 returning id`, uuid.UUID(caller))
+	agent, err := h.data.Forward(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan error, 1)
+	go func() {
+		if _, err := agent.Recv(); err != nil {
+			answered <- err
+			return
+		}
+		for _, up := range []*hostproto.ForwardUp{
+			{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: 200}}},
+			{Body: &hostproto.ForwardUp_Data{Data: []byte("part of a listing")}},
+		} {
+			if err := agent.Send(up); err != nil {
+				answered <- err
+				return
+			}
+		}
+		answered <- agent.CloseSend()
+	}()
+
+	reply, err := call(ctx, h.client, caller, "GET", "/v1/workspaces/ws/containers/"+target.String()+"/processes", nil, nil)
+	if err := <-answered; err != nil {
+		t.Fatal(err)
+	}
+	if status.Code(err) != codes.Aborted || reply.status != 200 || string(reply.body) != "part of a listing" {
+		t.Fatalf("a broken-off answer: %d %q %v", reply.status, reply.body, err)
+	}
+	reply, err = call(ctx, h.client, caller, "GET", "/v1/workspaces/ws/secrets", nil, nil)
+	if err != nil || reply.status != 200 {
+		t.Fatalf("the next call: %d %s %v", reply.status, reply.body, err)
+	}
+}

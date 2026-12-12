@@ -94,6 +94,7 @@ select $1, r.id, r.workload_id, 'pending', $2, $3, $4, $5, $6,
        ($11::uuid[])[n]
 from releases r, generate_series(1, $12::int) n
 where r.id = $13
+  and hold_workspace_image($1, r.spec -> 'image' ->> 'image_id', r.spec -> 'image' ->> 'reference')
 returning id
 `
 
@@ -149,18 +150,23 @@ func (q *Queries) CreatePendingContainers(ctx context.Context, arg CreatePending
 
 const drainAllContainers = `-- name: DrainAllContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
-where release_id = $1::uuid and state in ('starting', 'ready')
+set state = 'draining', drain_started_at = now(), exit_message = $1
+where release_id = $2::uuid and state in ('starting', 'ready')
 returning id, host_id
 `
+
+type DrainAllContainersParams struct {
+	ExitMessage *string
+	ReleaseID   uuid.UUID
+}
 
 type DrainAllContainersRow struct {
 	ID     uuid.UUID
 	HostID *uuid.UUID
 }
 
-func (q *Queries) DrainAllContainers(ctx context.Context, releaseID uuid.UUID) ([]DrainAllContainersRow, error) {
-	rows, err := q.db.Query(ctx, drainAllContainers, releaseID)
+func (q *Queries) DrainAllContainers(ctx context.Context, arg DrainAllContainersParams) ([]DrainAllContainersRow, error) {
+	rows, err := q.db.Query(ctx, drainAllContainers, arg.ExitMessage, arg.ReleaseID)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +187,7 @@ func (q *Queries) DrainAllContainers(ctx context.Context, releaseID uuid.UUID) (
 
 const drainIdleContainers = `-- name: DrainIdleContainers :many
 update containers c
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'demand ended'
 where c.id = any($1::uuid[])
   and c.state = 'ready'
   and not exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running')
@@ -224,7 +230,7 @@ func (q *Queries) DrainIdleContainers(ctx context.Context, arg DrainIdleContaine
 
 const drainLeavingContainers = `-- name: DrainLeavingContainers :many
 update containers
-set state = 'draining', drain_started_at = now()
+set state = 'draining', drain_started_at = now(), exit_message = 'its host stopped serving'
 where id in (
     select d.id from containers d
     where d.id = any($1::uuid[]) and d.state in ('starting', 'ready')
@@ -534,6 +540,39 @@ func (q *Queries) PlanningReleases(ctx context.Context, arg PlanningReleasesPara
 	return items, nil
 }
 
+const resumeDrainedContainers = `-- name: ResumeDrainedContainers :many
+update containers c
+set state = 'ready', drain_started_at = null, exit_message = null
+where c.release_id = $1::uuid and c.state = 'draining' and c.exit_message = $2
+  and exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running')
+returning c.id
+`
+
+type ResumeDrainedContainersParams struct {
+	ReleaseID   uuid.UUID
+	ExitMessage *string
+}
+
+func (q *Queries) ResumeDrainedContainers(ctx context.Context, arg ResumeDrainedContainersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, resumeDrainedContainers, arg.ReleaseID, arg.ExitMessage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const scaleUpTrace = `-- name: ScaleUpTrace :one
 select coalesce(
     (select t.traceparent from tasks t
@@ -561,13 +600,18 @@ func (q *Queries) ScaleUpTrace(ctx context.Context, arg ScaleUpTraceParams) (str
 
 const stopAllPendingContainers = `-- name: StopAllPendingContainers :many
 update containers
-set state = 'stopped', stop_reason = 'stopped', exit_message = 'workload stopped', stopped_at = now()
-where release_id = $1::uuid and state = 'pending'
+set state = 'stopped', stop_reason = 'stopped', exit_message = $1, stopped_at = now()
+where release_id = $2::uuid and state = 'pending'
 returning id
 `
 
-func (q *Queries) StopAllPendingContainers(ctx context.Context, releaseID uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, stopAllPendingContainers, releaseID)
+type StopAllPendingContainersParams struct {
+	ExitMessage *string
+	ReleaseID   uuid.UUID
+}
+
+func (q *Queries) StopAllPendingContainers(ctx context.Context, arg StopAllPendingContainersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, stopAllPendingContainers, arg.ExitMessage, arg.ReleaseID)
 	if err != nil {
 		return nil, err
 	}

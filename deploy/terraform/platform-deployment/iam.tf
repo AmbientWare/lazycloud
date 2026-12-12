@@ -177,6 +177,21 @@ data "aws_iam_policy_document" "control_plane" {
     resources = [local.workload_arn, local.core.release_repositories["python"]]
   }
 
+  statement {
+    sid       = "DeleteWorkloadImages"
+    actions   = ["ecr:BatchDeleteImage"]
+    resources = [local.workload_arn]
+  }
+
+  statement {
+    sid     = "DeleteWorkspaceRepositories"
+    actions = ["ecr:DeleteRepository"]
+    resources = [
+      for path in ["cache", "filesystems", "workspace-images"] :
+      "${local.arn_prefix}:ecr:${var.region}:${local.account_id}:repository/${local.core.workload_image_repository}/${path}/*"
+    ]
+  }
+
   # The server copies the images agents run on their own (the builder, the
   # mount image) into platform/ under the workload repositories, which ECR
   # creates on the first push from the workload images template.

@@ -65,3 +65,42 @@ func (q *Queries) HandOffWorkspaceBuilds(ctx context.Context, workspaceID uuid.U
 	_, err := q.db.Exec(ctx, handOffWorkspaceBuilds, workspaceID)
 	return err
 }
+
+const workspaceCopies = `-- name: WorkspaceCopies :many
+select w.reference, w.kind, i.dockerfile
+from workspace_images w
+join images i on i.digest = w.image_digest
+where w.workspace_id = $1
+union all
+select v.reference, w.kind, i.dockerfile
+from workspace_image_revisions v
+join workspace_images w using (workspace_id, image_digest)
+join images i on i.digest = v.image_digest
+where v.workspace_id = $1
+`
+
+type WorkspaceCopiesRow struct {
+	Reference  *string
+	Kind       string
+	Dockerfile string
+}
+
+func (q *Queries) WorkspaceCopies(ctx context.Context, workspaceID uuid.UUID) ([]WorkspaceCopiesRow, error) {
+	rows, err := q.db.Query(ctx, workspaceCopies, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkspaceCopiesRow
+	for rows.Next() {
+		var i WorkspaceCopiesRow
+		if err := rows.Scan(&i.Reference, &i.Kind, &i.Dockerfile); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

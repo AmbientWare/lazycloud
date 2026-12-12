@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,9 +40,11 @@ type Snapshot struct {
 	CreatedAt time.Time
 }
 
-// UnsupportedError means a host cannot do what was asked, such as a runc
-// host without CRIU checkpointing.
+// UnsupportedError means a host cannot do what was asked, such as a memory
+// snapshot on a host that said it cannot checkpoint.
 type UnsupportedError struct{ Reason string }
+
+const hostCannotCheckpoint = "memory snapshots are not available on the host this container runs on"
 
 func (e *UnsupportedError) Error() string { return e.Reason }
 
@@ -56,7 +57,9 @@ func (e *Execution) CreateSnapshot(ctx context.Context, caller Caller, workspace
 		if err := admitCaller(ctx, q, caller, workspace, container); err != nil {
 			return err
 		}
-		row, err := q.LockSnapshotSource(ctx, LockSnapshotSourceParams{ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)})
+		row, err := q.LockSnapshotSource(ctx, LockSnapshotSourceParams{
+			ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace),
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -72,6 +75,9 @@ func (e *Execution) CreateSnapshot(ctx context.Context, caller Caller, workspace
 		}
 		if !Checkpointable(apitypes.WorkloadKind(row.Kind), ContainerPurpose(row.Purpose), spec) {
 			return apitypes.Invalid("only pods, sandboxes, devboxes and functions with checkpoint_enabled can be snapshotted")
+		}
+		if said := row.HostCheckpoints; said != nil && !*said {
+			return &UnsupportedError{Reason: hostCannotCheckpoint}
 		}
 		inserted, err := q.InsertSnapshot(ctx, InsertSnapshotParams{
 			ID: id, WorkspaceID: uuid.UUID(workspace), ReleaseID: row.ReleaseID, ContainerID: &row.ID, Traceparent: telemetry.StoredTraceParent(ctx),
@@ -151,12 +157,11 @@ func Checkpointable(kind apitypes.WorkloadKind, purpose ContainerPurpose, spec a
 
 // SnapshotOutcome is a host's report on a snapshot.
 type SnapshotOutcome struct {
-	Snapshot    uuid.UUID
-	Container   ContainerID
-	SizeBytes   int64
-	SHA256      string
-	Failure     string
-	Unsupported bool
+	Snapshot  uuid.UUID
+	Container ContainerID
+	SizeBytes int64
+	SHA256    string
+	Failure   string
 }
 
 // ErrStaleSnapshot means the report is for a snapshot that already ended or
@@ -169,7 +174,7 @@ func (e *Execution) CompleteSnapshot(ctx context.Context, host compute.HostID, o
 	switch {
 	case out.Failure != "":
 		params.State = string(apitypes.MemorySnapshotStateFailed)
-		params.Failure = new(storedSnapshotFailure(out.Failure, out.Unsupported))
+		params.Failure = &out.Failure
 	default:
 		params.State = string(apitypes.MemorySnapshotStateAvailable)
 		params.SizeBytes, params.Sha256 = &out.SizeBytes, &out.SHA256
@@ -188,26 +193,10 @@ func (e *Execution) CompleteSnapshot(ctx context.Context, host compute.HostID, o
 	return nil
 }
 
-const unsupportedSnapshotPrefix = "unsupported: "
-
-func storedSnapshotFailure(message string, unsupported bool) string {
-	if unsupported {
-		return unsupportedSnapshotPrefix + message
-	}
-	return message
-}
-
-func unsupportedSnapshotReason(stored string) (string, bool) {
-	return strings.CutPrefix(stored, unsupportedSnapshotPrefix)
-}
-
 // SnapshotFailure maps a failed snapshot to the error its requester sees.
 func SnapshotFailure(s Snapshot) error {
 	if s.Failure == nil {
 		return &apitypes.Error{Code: apitypes.Conflict, Message: "the snapshot failed"}
-	}
-	if reason, ok := unsupportedSnapshotReason(*s.Failure); ok {
-		return &UnsupportedError{Reason: reason}
 	}
 	return &apitypes.Error{Code: apitypes.Conflict, Message: "the snapshot failed: " + *s.Failure}
 }
@@ -312,18 +301,25 @@ func (e *Execution) RestoreFailed(ctx context.Context, snapshot uuid.UUID, reaso
 
 // TakeAutomaticSnapshots requests a snapshot of the first ready container
 // of every checkpoint-enabled release that has none, and fails snapshots and
-// publishes whose container stopped or deadline passed.
-func (e *Execution) TakeAutomaticSnapshots(ctx context.Context, _ *slog.Logger) error {
+// publishes whose container stopped or deadline passed. A release whose
+// ready containers are all on hosts that said they cannot checkpoint gets a
+// failed snapshot that says so, once for each such container.
+func (e *Execution) TakeAutomaticSnapshots(ctx context.Context, log *slog.Logger) error {
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
-		hosts, err := e.queries.WithTx(tx).TakeAutomaticSnapshots(ctx, telemetry.StoredTraceParent(ctx))
+		taken, err := e.queries.WithTx(tx).TakeAutomaticSnapshots(ctx, TakeAutomaticSnapshotsParams{
+			Traceparent: telemetry.StoredTraceParent(ctx), HostCannot: hostCannotCheckpoint,
+		})
 		if err != nil {
 			return fmt.Errorf("request automatic snapshots: %w", err)
 		}
-		wake := make([]string, 0, len(hosts))
-		for _, host := range hosts {
-			if host != nil {
-				wake = append(wake, host.String())
+		wake := make([]string, 0, len(taken))
+		for _, snapshot := range taken {
+			if snapshot.State == string(apitypes.MemorySnapshotStatePending) {
+				wake = append(wake, snapshot.HostID.String())
+				continue
 			}
+			log.WarnContext(ctx, "automatic snapshot skipped",
+				"container", snapshot.ContainerID, "host", snapshot.HostID, "reason", hostCannotCheckpoint)
 		}
 		return database.NotifyAll(ctx, tx, database.ChannelHost, wake)
 	})

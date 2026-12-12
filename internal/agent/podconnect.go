@@ -16,7 +16,6 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -61,6 +60,8 @@ type podEndpoint struct {
 	admissions  chan struct{}
 	filter      *bridgeFilter
 	adoptedHeld chan struct{}
+	adopting    sync.WaitGroup
+	removed     atomic.Bool
 	dialing     atomic.Bool
 	attaches    atomic.Int64
 	wake        chan struct{}
@@ -69,14 +70,17 @@ type podEndpoint struct {
 	sessions    chan struct{}
 	nonces      podNonces
 	admits      hostproto.Shares[uuid.UUID]
+	stores      *storeReach
 
-	mu        sync.Mutex
-	address   string
-	ticketKey ed25519.PublicKey
-	reached   map[string]*podReach
-	sources   map[netip.Addr]*container
-	uses      map[string]int
-	down      map[string]time.Time
+	mu              sync.Mutex
+	address         string
+	ticketKey       ed25519.PublicKey
+	reached         map[string]*podReach
+	reaches         int
+	redirectedReach map[string]*podReach
+	sources         map[netip.Addr]*container
+	uses            map[string]int
+	down            map[string]time.Time
 }
 
 type podReach struct {
@@ -86,20 +90,45 @@ type podReach struct {
 
 type podNetwork struct {
 	address  netip.Addr
+	hardware hardwareAddress
 	hosts    string
+	storage  storageForwards
 	attached int64
 	renamed  chan struct{}
 	named    chan struct{}
 
 	open     int
+	forwards int
 	tokens   float64
 	refilled time.Time
 }
 
 func newPodEndpoint(a *Agent, client hostproto.HostDataClient) (*podEndpoint, error) {
+	certificate, err := newPodCertificate()
+	if err != nil {
+		return nil, err
+	}
+	return &podEndpoint{
+		a: a, client: client,
+		certificate: certificate,
+		admissions:  make(chan struct{}, maxPodAdmissions),
+		adoptedHeld: make(chan struct{}),
+		wake:        make(chan struct{}, 1),
+		rounds:      make(chan chan error),
+		used:        make(chan struct{}, 1),
+		sessions:    make(chan struct{}, 1),
+		nonces:      podNonces{seen: map[[16]byte]struct{}{}},
+		stores:      newStoreReach(a.log),
+		sources:     map[netip.Addr]*container{},
+		uses:        map[string]int{},
+		down:        map[string]time.Time{},
+	}, nil
+}
+
+func newPodCertificate() (tls.Certificate, error) {
 	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, fmt.Errorf("make the pod endpoint's key: %w", err)
+		return tls.Certificate{}, fmt.Errorf("make the pod endpoint's key: %w", err)
 	}
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
@@ -111,26 +140,13 @@ func newPodEndpoint(a *Agent, client hostproto.HostDataClient) (*podEndpoint, er
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &private.PublicKey, private)
 	if err != nil {
-		return nil, fmt.Errorf("make the pod endpoint's certificate: %w", err)
+		return tls.Certificate{}, fmt.Errorf("make the pod endpoint's certificate: %w", err)
 	}
-	return &podEndpoint{
-		a: a, client: client,
-		certificate: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: private},
-		admissions:  make(chan struct{}, maxPodAdmissions),
-		adoptedHeld: make(chan struct{}),
-		wake:        make(chan struct{}, 1),
-		rounds:      make(chan chan error),
-		used:        make(chan struct{}, 1),
-		sessions:    make(chan struct{}, 1),
-		nonces:      podNonces{seen: map[[16]byte]struct{}{}},
-		sources:     map[netip.Addr]*container{},
-		uses:        map[string]int{},
-		down:        map[string]time.Time{},
-	}, nil
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: private}, nil
 }
 
 func (p *podEndpoint) open(ctx context.Context, builds []containerBridge, route string, fleet bool) error {
-	workloads, err := p.a.bridge(ctx, dockerBridge)
+	workloads, err := bridgeOf(ctx, p.a.docker, dockerBridge)
 	if err != nil {
 		return err
 	}
@@ -155,7 +171,7 @@ func (p *podEndpoint) open(ctx context.Context, builds []containerBridge, route 
 				return
 			}
 			if err := p.dial(ctx, conn); err != nil {
-				p.a.log.Debug("a pod connection was not opened", "error", err)
+				p.a.log.Debug("a container's connection was not opened", "error", err)
 			}
 		})
 	})
@@ -177,8 +193,8 @@ type containerBridge struct {
 	gateway netip.Addr
 }
 
-func (a *Agent) bridge(ctx context.Context, name string) (containerBridge, error) {
-	inspect, err := a.docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
+func bridgeOf(ctx context.Context, docker *client.Client, name string) (containerBridge, error) {
+	inspect, err := docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
 	if err != nil {
 		return containerBridge{}, fmt.Errorf("inspect the %s network: %w", name, err)
 	}
@@ -234,7 +250,7 @@ func (p *podEndpoint) attach(ctx context.Context, c *container) error {
 		return errors.New("the container is not on the container bridge")
 	}
 	network := &podNetwork{
-		address: endpoint.address, hosts: endpoint.hosts, attached: p.attaches.Add(1),
+		address: endpoint.address, hardware: hardwareAddress(endpoint.hardware), hosts: endpoint.hosts, storage: c.storage, attached: p.attaches.Add(1),
 		renamed: make(chan struct{}, 1), named: make(chan struct{}),
 		tokens: podDialBurst, refilled: time.Now(),
 	}
@@ -260,7 +276,7 @@ func (p *podEndpoint) attach(ctx context.Context, c *container) error {
 		p.detach(c)
 		return fmt.Errorf("attach the container to the bridge table: %w", ctx.Err())
 	}
-	p.a.goOwned(func(context.Context) { p.name(c.work, c, network) }) //nolint:contextcheck // names last as long as the container's work
+	c.goWork(func(ctx context.Context) { p.name(ctx, c, network) })
 	select {
 	case <-network.named:
 	case <-ctx.Done():
@@ -268,6 +284,25 @@ func (p *podEndpoint) attach(ctx context.Context, c *container) error {
 		return fmt.Errorf("name the container's pods: %w", ctx.Err())
 	}
 	return nil
+}
+
+func (p *podEndpoint) attachAdopted(c *container) {
+	p.adopting.Add(1)
+	c.goWork(func(ctx context.Context) {
+		defer p.adopting.Done()
+		c.holdAdoptedOrStop(ctx, func(ctx context.Context) error { return p.attach(ctx, c) })
+	})
+}
+
+func (p *podEndpoint) removeStaleTablesOnceAdoptedAttach(ctx context.Context) {
+	close(p.adoptedHeld)
+	p.adopting.Wait()
+	if p.filter == nil || ctx.Err() != nil {
+		return
+	}
+	if err := removeStaleTables(); err != nil {
+		p.a.log.Error("the bridge tables of agents that are gone remain", "error", err)
+	}
 }
 
 func (p *podEndpoint) detach(c *container) {
@@ -281,7 +316,7 @@ func (p *podEndpoint) update(networks *hostproto.InternalNetworks) {
 	for _, network := range networks.GetNetworks() {
 		reach := &podReach{pods: network.GetPods(), addresses: map[netip.Addr]struct{}{}}
 		for _, pod := range network.GetPods() {
-			if address, err := netip.ParseAddr(pod.GetAddress()); err == nil {
+			if address, err := netip.ParseAddr(pod.GetAddress()); err == nil && address.Is4() {
 				reach.addresses[address] = struct{}{}
 			}
 		}
@@ -291,13 +326,10 @@ func (p *podEndpoint) update(networks *hostproto.InternalNetworks) {
 	}
 	p.mu.Lock()
 	p.reached = next
+	p.reaches++
 	p.ticketKey = networks.GetTicketKey()
 	p.mu.Unlock()
-	for _, c := range p.a.trackedContainers() {
-		if network := c.podNetwork.Load(); network != nil {
-			signal(network.renamed)
-		}
-	}
+	signal(p.wake)
 }
 
 func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwork) {
@@ -306,7 +338,7 @@ func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwor
 	failure := ""
 	for first := true; ; first = false {
 		p.mu.Lock()
-		reached, known := p.reached[c.id], p.reached != nil
+		reached, known := p.redirectedReach[c.id], p.redirectedReach != nil
 		p.mu.Unlock()
 		if known {
 			var pods []*hostproto.InternalPod
@@ -335,19 +367,51 @@ func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwor
 }
 
 func (p *podEndpoint) reconcile(ctx context.Context) {
+	named := 0
+	watch := time.NewTicker(bridgeTableWatch)
+	defer watch.Stop()
+	behind := false
+	failures := map[string]string{}
+	failed := func(what string, err error) bool {
+		text := ""
+		if err != nil {
+			text = err.Error()
+		}
+		if text != "" && text != failures[what] {
+			p.a.log.Error(what, "error", err)
+		}
+		failures[what] = text
+		return err != nil
+	}
 	for {
 		var redirected chan error
+		watched := false
 		select {
 		case <-ctx.Done():
 			if p.filter != nil {
-				if err := p.filter.redirectNothing(); err != nil {
-					p.a.log.Error("emptying the bridge table failed", "error", err)
+				if err := p.filter.leave(p.keepsContainersWhileAway()); err != nil {
+					p.a.log.Error("leaving the bridge table failed", "error", err)
 				}
 			}
 			return
 		case <-p.wake:
 		case redirected = <-p.rounds:
+		case <-watch.C:
+			watched = true
 		}
+		if p.filter != nil {
+			restored, err := p.filter.restore()
+			if !failed("the bridge table is gone and was not installed again", err) && restored {
+				p.a.log.Warn("the bridge table was removed under the agent and is installed again")
+			}
+			behind = behind || restored
+		}
+		if watched && !behind {
+			continue
+		}
+		p.mu.Lock()
+		reached, reaches := p.reached, p.reaches
+		p.mu.Unlock()
 		sources := map[netip.Addr]*container{}
 		latest := map[netip.Addr]*podNetwork{}
 		for _, c := range p.a.trackedContainers() {
@@ -360,22 +424,45 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 			}
 			sources[network.address], latest[network.address] = c, network
 		}
+		pods, containers, hardware := map[podPair]struct{}{}, map[netip.Addr]struct{}{}, map[hardwareAddress]struct{}{}
+		storage := map[storageForward]struct{}{}
+		for address, c := range sources {
+			containers[address], hardware[latest[address].hardware] = struct{}{}, struct{}{}
+			for destination := range latest[address].storage {
+				storage[storageForward{container: address, destination: destination}] = struct{}{}
+			}
+			if reach := reached[c.id]; reach != nil {
+				for pod := range reach.addresses {
+					pods[podPair{container: address, pod: pod}] = struct{}{}
+				}
+			}
+		}
 		var err error
 		if p.filter != nil {
-			if err = p.filter.redirect(latest); err != nil {
-				p.a.log.Error("updating the bridge table failed", "error", err)
-			}
-			if err := p.filter.count(sources); err != nil {
-				p.a.log.Error("updating the egress counters failed", "error", err)
-			}
+			err = p.filter.redirect(pods, storage, containers, hardware)
+			behind = failed("updating the bridge table failed", err)
+			behind = failed("updating the egress counters failed", p.filter.count(sources)) || behind
 		}
 		p.mu.Lock()
 		p.sources = sources
+		if err == nil {
+			p.redirectedReach = reached
+		}
 		p.mu.Unlock()
+		if err == nil && reaches != named {
+			named = reaches
+			for _, network := range latest {
+				signal(network.renamed)
+			}
+		}
 		if redirected != nil {
 			redirected <- err
 		}
 	}
+}
+
+func (p *podEndpoint) keepsContainersWhileAway() bool {
+	return !p.removed.Load() && slices.ContainsFunc(p.a.trackedContainers(), func(c *container) bool { return c.podNetwork.Load() != nil })
 }
 
 func accept(ctx context.Context, a *Agent, listener net.Listener, handle func(net.Conn)) {
@@ -409,7 +496,15 @@ func (p *podEndpoint) dial(ctx context.Context, conn *net.TCPConn) error {
 	if !ok {
 		return errors.New("the connection has no TCP source")
 	}
-	container, done, err := p.dialer(remote.AddrPort().Addr().Unmap(), pod.Addr())
+	source := remote.AddrPort().Addr().Unmap()
+	if names, done, storage, err := p.forwarder(source, pod); storage {
+		if err != nil {
+			return err
+		}
+		defer done()
+		return p.stores.forward(ctx, conn, pod, names)
+	}
+	container, done, err := p.dialer(source, pod.Addr())
 	if err != nil {
 		return err
 	}
@@ -533,7 +628,7 @@ func (p *podEndpoint) local(ctx context.Context, container string, port int) (*h
 	if c == nil || !c.reachable() {
 		return nil, nil, errPodNotHere
 	}
-	conn, err := dialPort(ctx, filepath.Join(c.linkDir(), controlSocketName), port)
+	conn, err := dialPort(ctx, c.dialer(controlSocketName), port)
 	if err != nil {
 		return nil, nil, err
 	}

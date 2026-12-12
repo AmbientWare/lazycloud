@@ -111,12 +111,20 @@ func (c *Compute) PublishAgentRelease(ctx context.Context, release AgentRelease)
 		if _, err := q.SetTargetRelease(ctx, release.Version); err != nil {
 			return fmt.Errorf("set target release: %w", err)
 		}
-		return nil
+		return c.enterServiceAndNotify(ctx, tx, everyJoiningHost())
 	})
 	if err != nil {
 		return fmt.Errorf("publish agent release: %w", err)
 	}
 	return nil
+}
+
+func (c *Compute) enterServiceAndNotify(ctx context.Context, tx pgx.Tx, hosts joiningHosts) error {
+	entered, err := c.enterService(ctx, c.queries.WithTx(tx), hosts)
+	if err != nil {
+		return err
+	}
+	return notifyMachines(ctx, tx, entered...)
 }
 
 // TargetRelease returns the release agents move to, or ErrNotFound.
@@ -154,23 +162,36 @@ type AgentUpdate struct {
 // update window. The update is the target release when, by the agent's
 // last Hello, it can update itself, runs another release, did not roll back
 // from the target, the rollout reaches it and an archive exists for its
-// architecture. Until updateWindow passes the host is not lost while it
-// restarts into the release; it takes work throughout. An agent that has
-// not moved by then failed to install it and is offered the update once
-// more after updateRetry, or as soon as it opens a new session.
+// architecture. Until the window passes the host is not lost while it
+// restarts into the release. An agent that has not moved by then failed to
+// install it. A ready host takes work throughout, has updateWindow, and is
+// offered the update once more after updateRetry or as soon as it opens a
+// new session.
 func (c *Compute) OfferUpdate(ctx context.Context, host HostID) (*AgentUpdate, error) {
-	row, err := c.queries.OfferAgentUpdate(ctx, OfferAgentUpdateParams{
-		ID: uuid.UUID(host), WindowSeconds: updateWindow.Seconds(), RetrySeconds: updateRetry.Seconds(),
+	var update *AgentUpdate
+	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
+		if err := c.enterServiceAndNotify(ctx, tx, joiningHost(uuid.UUID(host))); err != nil {
+			return err
+		}
+		row, err := c.queries.WithTx(tx).OfferAgentUpdate(ctx, OfferAgentUpdateParams{
+			ID: uuid.UUID(host), WindowSeconds: updateWindow.Seconds(), RetrySeconds: updateRetry.Seconds(),
+			JoinWindowSeconds: c.joinUpdateWindow().Seconds(),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		update = &AgentUpdate{
+			Version: row.Version,
+			URL:     fmt.Sprintf("%s/install/agent/%s/linux/%s", c.config.InstallURL, row.Version, row.Architecture),
+			SHA256:  row.Sha256,
+		}
+		return nil
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("offer agent update: %w", err)
 	}
-	return &AgentUpdate{
-		Version: row.Version,
-		URL:     fmt.Sprintf("%s/install/agent/%s/linux/%s", c.config.InstallURL, row.Version, row.Architecture),
-		SHA256:  row.Sha256,
-	}, nil
+	return update, nil
 }

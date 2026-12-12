@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import builtins
+import copy
 import fnmatch
 import hashlib
 import io
@@ -39,6 +41,7 @@ from lazycloud.agent_harness import AgentHarness, agent_install_commands
 if TYPE_CHECKING:
     from lazycloud.abstractions.image_project import ImageProject
     from lazycloud.clients.api import ApiClient
+    from lazycloud.contracts import api
     from lazycloud.contracts.api import ImageDefinition
     from lazycloud.terminal import Terminal
 
@@ -121,6 +124,9 @@ class ImageBuildContext:
 @dataclass(init=False)
 class Image:
     architecture: LinuxArchitecture = LinuxArchitecture.Amd64
+    follows_machine: bool = True
+    """No architecture was chosen: the image is built for the joined machine
+    its workload is pinned to, and for amd64 where it is pinned to none."""
     base: str | None = None
     python_version: str = DEFAULT_PYTHON_VERSION
     packages: tuple[str, ...] = field(default_factory=tuple)
@@ -149,9 +155,14 @@ class Image:
         base_image_creds: ImageCredentialInput = None,
         env_vars: Mapping[str, str] | Sequence[str] | str | None = None,
         image_id: str | None = None,
-        architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
+        architecture: LinuxArchitecture | str | None = None,
     ) -> None:
-        self.architecture = LinuxArchitecture(architecture)
+        if image_id is not None and not image_id.strip():
+            raise ValueError("An image ID cannot be blank")
+        self.architecture = (
+            LinuxArchitecture.Amd64 if architecture is None else LinuxArchitecture(architecture)
+        )
+        self.follows_machine = architecture is None and image_id is None
         self.python_version = normalize_python_version(str(python_version))
         self.base = base_image or None
         self.packages = tuple(_constructor_python_packages(python_packages))
@@ -188,6 +199,34 @@ class Image:
     def from_id(cls, image_id: str) -> Self:
         return cls(image_id=image_id)
 
+    @staticmethod
+    def list(
+        client: ApiClient | None = None, *, workspace: str | None = None
+    ) -> builtins.list[api.Image]:
+        """The images the workspace built or published, newest first."""
+        from lazycloud.abstractions.image_build import session
+        from lazycloud.clients.api import pages
+
+        selected_client, selected = session(client, workspace)
+        return [
+            image
+            for page in pages(lambda cursor: selected_client.list_images(selected, cursor=cursor))
+            for image in page.images
+        ]
+
+    def delete(self, client: ApiClient | None = None, *, workspace: str | None = None) -> None:
+        """Delete this image from the workspace; refused while something there uses it."""
+        from lazycloud.abstractions.image_build import session
+
+        selected_client, selected = session(client, workspace)
+        image_id = self.explicit_image_id
+        if image_id is None:
+            resolved = self.verify(selected_client, workspace=selected)
+            if not resolved.valid:
+                raise ValueError(f"invalid image definition: {resolved.reason}")
+            image_id = resolved.image_id
+        selected_client.delete_image(selected, image_id)
+
     @classmethod
     def from_dockerfile(cls, path: str | Path, context_dir: str | Path | None = None) -> Self:
         return cls()._with_dockerfile(path, context_dir=context_dir)
@@ -202,7 +241,7 @@ class Image:
         groups: Sequence[str] = (),
         base_image: str | None = None,
         base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
+        architecture: LinuxArchitecture | str | None = None,
     ) -> Self:
         return cls._from_python_project(
             ImageBuildStepKind.UvProject,
@@ -225,7 +264,7 @@ class Image:
         groups: Sequence[str] = (),
         base_image: str | None = None,
         base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
+        architecture: LinuxArchitecture | str | None = None,
     ) -> Self:
         return cls._from_python_project(
             ImageBuildStepKind.PoetryProject,
@@ -248,7 +287,7 @@ class Image:
         groups: Sequence[str] = (),
         base_image: str | None = None,
         base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
+        architecture: LinuxArchitecture | str | None = None,
     ) -> Self:
         return cls._from_python_project(
             ImageBuildStepKind.Pyproject,
@@ -269,7 +308,7 @@ class Image:
         python_version: str | None = None,
         base_image: str | None = None,
         base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
+        architecture: LinuxArchitecture | str | None = None,
     ) -> Self:
         from lazycloud.abstractions.image_project import load_conda_environment
 
@@ -291,7 +330,7 @@ class Image:
         groups: Sequence[str],
         base_image: str | None,
         base_image_creds: ImageCredentialInput,
-        architecture: LinuxArchitecture | str,
+        architecture: LinuxArchitecture | str | None,
     ) -> Self:
         from lazycloud.abstractions.image_project import load_python_project
 
@@ -311,7 +350,7 @@ class Image:
         *,
         base_image: str | None,
         base_image_creds: ImageCredentialInput,
-        architecture: LinuxArchitecture | str,
+        architecture: LinuxArchitecture | str | None,
     ) -> Self:
         from lazycloud.abstractions.image_project import project_context_files
 
@@ -490,7 +529,7 @@ class Image:
         from lazycloud.abstractions.image_build import session, verify_definition, verify_id
 
         api, selected = session(client, workspace)
-        if self.explicit_image_id:
+        if self.explicit_image_id is not None:
             return verify_id(api, selected, self.explicit_image_id)
         definition = self._prepared_definition(api, selected, env)
         return verify_definition(api, selected, definition, force_rebuild=force_rebuild)
@@ -528,6 +567,18 @@ class Image:
         ) as operation:
             operation.verify()
             return operation.finish()
+
+    def on(self, architecture: LinuxArchitecture) -> Image:
+        """This image for a machine of `architecture`.
+
+        An image that names its architecture, or an image ID, is returned as
+        it is; the server refuses it on a machine of another architecture.
+        """
+        if not self.follows_machine or architecture is self.architecture:
+            return self
+        image = copy.copy(self)
+        image.architecture = architecture
+        return image
 
     def spec(self) -> ImageSpec:
         return ImageSpec(

@@ -280,8 +280,13 @@ func (x *CommandExited) GetExitCode() int32 {
 type SlotsReady struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	RunningAttempts []string               `protobuf:"bytes,2,rep,name=running_attempts,json=runningAttempts,proto3" json:"running_attempts,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// The supervisor answers an HTTP request that asks (Lazycloud-Admit) with
+	// 100 Continue once a worker has it, and refuses one without reading its
+	// body. A supervisor from before this field leaves it false, whichever
+	// agent started or restored its container.
+	Admits        bool `protobuf:"varint,3,opt,name=admits,proto3" json:"admits,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SlotsReady) Reset() {
@@ -319,6 +324,13 @@ func (x *SlotsReady) GetRunningAttempts() []string {
 		return x.RunningAttempts
 	}
 	return nil
+}
+
+func (x *SlotsReady) GetAdmits() bool {
+	if x != nil {
+		return x.Admits
+	}
+	return false
 }
 
 type LoadFailed struct {
@@ -1275,10 +1287,11 @@ const file_host_v1_container_proto_rawDesc = "" +
 	"\tUnhealthy\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\",\n" +
 	"\rCommandExited\x12\x1b\n" +
-	"\texit_code\x18\x01 \x01(\x05R\bexitCode\"7\n" +
+	"\texit_code\x18\x01 \x01(\x05R\bexitCode\"O\n" +
 	"\n" +
 	"SlotsReady\x12)\n" +
-	"\x10running_attempts\x18\x02 \x03(\tR\x0frunningAttempts\"B\n" +
+	"\x10running_attempts\x18\x02 \x03(\tR\x0frunningAttempts\x12\x16\n" +
+	"\x06admits\x18\x03 \x01(\bR\x06admits\"B\n" +
 	"\n" +
 	"LoadFailed\x124\n" +
 	"\x05error\x18\x01 \x01(\v2\x1e.lazycloud.host.v1.RunnerErrorR\x05error\"\xb3\x01\n" +

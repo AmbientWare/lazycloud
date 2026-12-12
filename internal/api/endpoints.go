@@ -42,30 +42,33 @@ func invokeWait(wait *int) time.Duration {
 	return time.Duration(*wait) * time.Second
 }
 
-func (s *server) invoke(ctx context.Context, ws identity.Workspace, app, function string, release *uuid.UUID, body *apitypes.InvocationBody, wait *int) (apitypes.Invocation, error) {
+func (s *server) invoke(ctx context.Context, ws identity.Workspace, app, function string, release *uuid.UUID, body *apitypes.InvocationBody, wait *int) (apitypes.Invocation, *execution.Result, error) {
 	var raw []byte
 	if body != nil {
 		raw = *body
 	}
 	arguments, err := edge.InvocationArguments(raw, invocationQuery(ctx))
 	if err != nil {
-		return apitypes.Invocation{}, errors.Join(errInvalidRequest, err)
+		return apitypes.Invocation{}, nil, errors.Join(errInvalidRequest, err)
 	}
-	req := execution.SubmitRequest{Workspace: ws.ID, App: app, Function: function, Release: release}
+	req := execution.SubmitRequest{Workspace: ws.ID, App: app, Function: function, Release: release, SubmittedBy: submitterFrom(ctx)}
 	return edge.Invoke(ctx, s.owners.Execution, s.owners.Listener, req, arguments, invokeWait(wait))
 }
 
 func (s *server) InvokeFunction(ctx context.Context, req InvokeFunctionRequestObject) (InvokeFunctionResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	out, err := s.invoke(ctx, ws, req.App, req.Name, nil, req.Body, req.Params.WaitSeconds)
+	out, result, err := s.invoke(ctx, ws, req.App, req.Name, nil, req.Body, req.Params.WaitSeconds)
 	if err != nil {
 		return nil, err
 	}
-	return InvokeFunction200JSONResponse(out), nil
+	if result == nil {
+		return InvokeFunction200JSONResponse(out), nil
+	}
+	return s.resultSent(ctx, ws.ID, *result, InvokeFunction200JSONResponse(out).VisitInvokeFunctionResponse), nil
 }
 
 func (s *server) ListDomains(ctx context.Context, req ListDomainsRequestObject) (ListDomainsResponseObject, error) {
-	p, err := s.account(ctx, "list domains")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +84,7 @@ func (s *server) ListDomains(ctx context.Context, req ListDomainsRequestObject) 
 }
 
 func (s *server) RegisterDomain(ctx context.Context, req RegisterDomainRequestObject) (RegisterDomainResponseObject, error) {
-	p, err := s.account(ctx, "register a domain")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +96,7 @@ func (s *server) RegisterDomain(ctx context.Context, req RegisterDomainRequestOb
 }
 
 func (s *server) GetDomain(ctx context.Context, req GetDomainRequestObject) (GetDomainResponseObject, error) {
-	p, err := s.account(ctx, "read a domain")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +108,7 @@ func (s *server) GetDomain(ctx context.Context, req GetDomainRequestObject) (Get
 }
 
 func (s *server) RemoveDomain(ctx context.Context, req RemoveDomainRequestObject) (RemoveDomainResponseObject, error) {
-	p, err := s.account(ctx, "remove a domain")
+	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}

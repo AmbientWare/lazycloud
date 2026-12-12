@@ -71,7 +71,7 @@ select workspace_id from host_workspaces where host_id = @host_id;
 -- name: AccountMachines :many
 select h.id, h.name, h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at,
        h.cpu_millis, h.memory_bytes, h.gpu_type, h.gpu_count, h.capacity_state, h.capacity_reason,
-       h.preflight, h.agent_version, h.created_at, h.updated_at,
+       h.preflight, h.agent_version, h.created_at, h.updated_at, joined_architecture(h) as architecture,
        array(select w.name from host_workspaces hw join workspaces w on w.id = hw.workspace_id
              where hw.host_id = h.id order by w.name)::text[] as workspaces
 from hosts h
@@ -83,7 +83,7 @@ limit @max_rows;
 -- name: WorkspaceMachines :many
 select h.id, h.name, h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at,
        h.cpu_millis, h.memory_bytes, h.gpu_type, h.gpu_count, h.capacity_state, h.capacity_reason,
-       h.preflight, h.agent_version, h.created_at, h.updated_at,
+       h.preflight, h.agent_version, h.created_at, h.updated_at, joined_architecture(h) as architecture,
        array(select w.name from host_workspaces hw2 join workspaces w on w.id = hw2.workspace_id
              where hw2.host_id = h.id order by w.name)::text[] as workspaces
 from host_workspaces hw
@@ -96,18 +96,23 @@ limit @max_rows;
 -- name: MachineByID :one
 select h.id, h.name, h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at,
        h.cpu_millis, h.memory_bytes, h.gpu_type, h.gpu_count, h.capacity_state, h.capacity_reason,
-       h.preflight, h.agent_version, h.created_at, h.updated_at,
+       h.preflight, h.agent_version, h.created_at, h.updated_at, joined_architecture(h) as architecture,
        array(select w.name from host_workspaces hw join workspaces w on w.id = hw.workspace_id
              where hw.host_id = h.id order by w.name)::text[] as workspaces
 from hosts h
 where h.id = @id;
 
 -- name: PinnedMachine :one
-select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at
+select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at, h.runs_docker,
+       joined_architecture(h) as architecture,
+       coalesce((select i.architecture from images i where i.id = @image_id), '')::text as image_architecture
 from hosts h
 join host_workspaces hw on hw.host_id = h.id and hw.workspace_id = @workspace_id
 where h.kind = 'machine' and h.name = @name and h.phase <> 'deleted'
 limit 1;
+
+-- name: ImageArchitecture :one
+select architecture from images where id = @id;
 
 -- name: WorkspaceName :one
 select name from workspaces where id = @id;

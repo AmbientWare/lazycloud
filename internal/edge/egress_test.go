@@ -1,0 +1,95 @@
+package edge
+
+import (
+	"context"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
+)
+
+func portContainer(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, kind string) (workload, container uuid.UUID) {
+	t.Helper()
+	workload, _ = podFixture(t, pool, host, kind, 1)
+	dbtest.Exec(t, pool, "update workloads set kind = $2 where id = $1", workload, kind)
+	return workload, readyPodContainer(t, pool, workload, host)
+}
+
+func billedTo(t *testing.T, pool *pgxpool.Pool) map[egressKey]int64 {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select workspace_id, app_id, workload_id, sum(bytes)::bigint from egress_quarters group by 1, 2, 3`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	billed := map[egressKey]int64{}
+	var key egressKey
+	var sent int64
+	if _, err := pgx.ForEachRow(rows, []any{&key.workspace, &key.app, &key.workload, &sent}, func() error {
+		billed[key] = sent
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return billed
+}
+
+func awaitBilled(t *testing.T, pool *pgxpool.Pool, workload uuid.UUID, size int64) {
+	t.Helper()
+	want := egressKey{workload: workload}
+	if err := pool.QueryRow(t.Context(), `
+select a.workspace_id, a.id from workloads w join apps a on a.id = w.app_id where w.id = $1`, workload).Scan(&want.workspace, &want.app); err != nil {
+		t.Fatal(err)
+	}
+	got := testkit.Await(t, "what the workload sent is billed", func() (map[egressKey]int64, bool) {
+		billed := billedTo(t, pool)
+		return billed, billed[want] >= size
+	})
+	if !maps.Equal(got, map[egressKey]int64{want: size}) {
+		t.Fatalf("after the workload sent its caller %d bytes, egress is %v; want those bytes billed to its workspace, app and workload %v", size, got, want)
+	}
+}
+
+func TestWhatAPodOrSandboxPortSendsItsCallerIsBilledAsItsEgress(t *testing.T) {
+	t.Parallel()
+	const size = 1 << 20
+	for _, row := range []struct {
+		name, kind string
+		upgraded   bool
+	}{
+		{"pod", "pod", false},
+		{"sandbox", "sandbox", false},
+		{"pod, on an upgraded connection", "pod", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			host := dbtest.NewHost(t, pool, 4000, 1<<32)
+			workload, container := portContainer(t, pool, host, row.kind)
+			e := newTestEdge(t, pool)
+			writingRequests(t, e)
+			address := e.ContainerPortURL(container, podFixturePort)
+			if row.upgraded {
+				upgradedConnection(t, e, host, strings.TrimPrefix(address, "http://"))(size)
+			} else {
+				parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
+					return &answeringStream{ctx: ctx, answers: answering(make([]byte, size))}
+				})
+				w := httptest.NewRecorder()
+				e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, address, nil))
+				if w.Code != http.StatusOK || w.Body.Len() != size {
+					t.Fatalf("the %s's port answered %d with %d bytes; want 200 with %d", row.name, w.Code, w.Body.Len(), size)
+				}
+			}
+			awaitBilled(t, pool, workload, size)
+		})
+	}
+}

@@ -64,13 +64,16 @@ func servingMount(path string) (uint64, error) {
 	return st.Dev, nil
 }
 
-func processArgs(pid int) []string {
+func processArgs(pid int) ([]string, error) {
 	if pid <= 0 {
-		return nil
+		return nil, nil
 	}
 	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
-	if err != nil || len(cmdline) == 0 {
-		return nil
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) || err == nil && len(cmdline) == 0 {
+		return nil, nil
 	}
-	return strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
+	if err != nil {
+		return nil, fmt.Errorf("read the command line of process %d: %w", pid, err)
+	}
+	return strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00"), nil
 }

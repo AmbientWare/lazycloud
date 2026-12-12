@@ -33,7 +33,7 @@ type PodView struct {
 	// Connections are the open connections to the container.
 	Connections int
 	// IdleDeadline is when the container stops without a connection; nil
-	// while connected or always on.
+	// while connected, always on or held by the pod's scale.
 	IdleDeadline *time.Time
 }
 
@@ -52,7 +52,7 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 	}
 	out := PodView{
 		Workload: row.ID, Name: row.Name, App: row.AppName, Ambiguous: row.SameName > 1,
-		Active: row.DesiredState == "active" && row.AppState == "active",
+		Active: Refusal(row.AppName, row.AppState, row.DesiredState, ErrNotAccepting) == nil,
 	}
 	if row.Spec != nil {
 		if err := json.Unmarshal(row.Spec, &out.Spec); err != nil {
@@ -69,7 +69,7 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 		out.Container = &id
 		out.Connections = int(container.Connections)
 		out.Phase = livePhase(ContainerState(container.State), container.HostID != nil, container.Stages, out.Spec.Disks != nil && len(*out.Spec.Disks) > 0)
-		if out.Connections == 0 && container.KeepWarmSeconds != nil && container.State == string(ContainerReady) {
+		if out.Connections == 0 && container.KeepWarmSeconds != nil && !container.Held && container.State == string(ContainerReady) {
 			deadline := container.LastConnection.Add(time.Duration(*container.KeepWarmSeconds) * time.Second)
 			if container.ActiveUntil != nil && container.ActiveUntil.After(deadline) {
 				deadline = *container.ActiveUntil

@@ -377,9 +377,10 @@ func (s *sshSession) startSFTP() bool {
 		if err := server.Serve(); err != nil && !errors.Is(err, io.EOF) {
 			status = 1
 		}
-		_ = server.Close()
+		// Closing the server closes the channel, and a status sent on a
+		// closed channel never arrives.
 		s.sendExitStatus(status)
-		_ = s.channel.Close()
+		_ = server.Close()
 	})
 	return true
 }

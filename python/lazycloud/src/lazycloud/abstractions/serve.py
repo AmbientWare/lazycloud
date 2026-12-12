@@ -30,7 +30,7 @@ from lazycloud.clients.endpoints import (
     stream_preview_output,
     sync_preview_files,
 )
-from lazycloud.contracts.api import Preview, PreviewRequest, PreviewState
+from lazycloud.contracts.api import HttpKind, HttpSpec, Preview, PreviewRequest, PreviewState
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.exceptions import SdkError
 from lazycloud.source_sync import (
@@ -188,19 +188,40 @@ def remove_serve_preview(record: ServePreviewRecord) -> None:
 
 
 def print_invocation_details(
-    terminal: Terminal, *, url: str, authorized: bool, token_configured: bool
+    terminal: Terminal,
+    *,
+    url: str,
+    http: HttpSpec | None,
+    authorized: bool,
+    token_configured: bool,
 ) -> None:
-    terminal.header("Preview URL")
-    terminal.line("")
-    terminal.line(f"curl -X POST '{url}' \\")
-    terminal.line("-H 'Accept: */*' \\")
+    method = _curl_method(http)
+    command = [f"curl -X {method} '{url}'", "-H 'Accept: */*'"]
     if authorized:
         token = "[YOUR_AUTH_TOKEN]" if token_configured else "[TOKEN]"
-        terminal.line(f"-H 'Authorization: Bearer {token}' \\")
-    terminal.line("-H 'Content-Type: application/json' \\")
-    terminal.line("-d '{}'")
+        command.append(f"-H 'Authorization: Bearer {token}'")
+    if method in _METHODS_WITH_A_BODY:
+        command += ["-H 'Content-Type: application/json'", "-d '{}'"]
+    terminal.header("Preview URL")
+    terminal.line("")
+    for part in command[:-1]:
+        terminal.line(f"{part} \\")
+    terminal.line(command[-1])
     terminal.line("")
     terminal.header("Container output")
+
+
+_METHODS_WITH_A_BODY = frozenset({"POST", "PUT", "PATCH"})
+
+
+def _curl_method(http: HttpSpec | None) -> str:
+    if http is None:
+        return "POST"
+    if http.kind is not HttpKind.endpoint:
+        return "GET"
+    from lazycloud.abstractions.endpoint import request_method
+
+    return request_method([method.value for method in http.methods])
 
 
 def _sync_archives(
@@ -298,6 +319,7 @@ class ServePreviewSession:
     workspace: str
     preview: Preview
     terminal: Terminal
+    http: HttpSpec | None
     authorized: bool
     token_configured: bool
     syncer: WorkspaceSyncer | None = None
@@ -308,6 +330,7 @@ class ServePreviewSession:
         print_invocation_details(
             self.terminal,
             url=self.preview.url,
+            http=self.http,
             authorized=self.authorized,
             token_configured=self.token_configured,
         )
@@ -423,6 +446,7 @@ def serve_workload(
         workspace=selected,
         preview=preview,
         terminal=terminal,
+        http=spec.http,
         authorized=authorized,
         token_configured=bool(config.token),
         syncer=WorkspaceSyncer(

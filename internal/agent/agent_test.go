@@ -161,7 +161,16 @@ func TestAgentReportsLoadAndStartFailures(t *testing.T) {
 			corrupt.GetStart().Source = &hostproto.Source{Sha256: strings.Repeat("0", 64), Url: e.source.GetUrl()}
 			return corrupt
 		}, check: func(exit *hostproto.ContainerExit) bool {
-			return exit.GetReason() == hostproto.ExitReason_EXIT_REASON_START_FAILED && strings.Contains(exit.GetMessage(), "digest mismatch")
+			return exit.GetReason() == hostproto.ExitReason_EXIT_REASON_START_FAILED && !strings.Contains(exit.GetMessage(), "digest")
+		}},
+		{name: "image its registry does not have", start: func(t *testing.T) *hostproto.ServerMessage {
+			missing := e.startCommand("app:handle", 1)
+			missing.GetStart().Image = startTestRegistry(t) + "/missing:latest"
+			missing.GetStart().Layers = nil
+			return missing
+		}, check: func(exit *hostproto.ContainerExit) bool {
+			return exit.GetReason() == hostproto.ExitReason_EXIT_REASON_START_FAILED &&
+				strings.Contains(exit.GetMessage(), "/missing:latest") && strings.Contains(exit.GetMessage(), "not found")
 		}},
 		{name: "image without grants", start: func(t *testing.T) *hostproto.ServerMessage {
 			ungranted := e.startCommand("app:handle", 1)

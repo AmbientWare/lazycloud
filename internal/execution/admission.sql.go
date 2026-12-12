@@ -57,10 +57,10 @@ with input as materialized (
     from generate_subscripts($1::text[], 1) as i
 ), task as (
     insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts,
-                       parent_task_id, root_task_id, unmet_dependencies, scheduled_for, traceparent)
+                       parent_task_id, root_task_id, unmet_dependencies, scheduled_for, traceparent, submitted_by)
     select input.id, $4, $5, $6, 'queued', $7,
            $8::uuid, $9::uuid, input.unmet,
-           $10::timestamptz, $11::text
+           $10::timestamptz, $11::text, $12::uuid
     from input
     order by input.ord
     returning tasks.id, tasks.created_at
@@ -86,6 +86,7 @@ type InsertTasksParams struct {
 	RootTaskID   *uuid.UUID
 	ScheduledFor *time.Time
 	Traceparent  *string
+	SubmittedBy  *uuid.UUID
 }
 
 type InsertTasksRow struct {
@@ -106,6 +107,7 @@ func (q *Queries) InsertTasks(ctx context.Context, arg InsertTasksParams) ([]Ins
 		arg.RootTaskID,
 		arg.ScheduledFor,
 		arg.Traceparent,
+		arg.SubmittedBy,
 	)
 	if err != nil {
 		return nil, err
@@ -222,8 +224,35 @@ func (q *Queries) LockUpstreamTasks(ctx context.Context, arg LockUpstreamTasksPa
 	return items, nil
 }
 
+const missingWorkspaceImage = `-- name: MissingWorkspaceImage :one
+with requested as (
+    select unnest($2::text[]) as id, unnest($3::text[]) as ref
+), ordered as (
+    select distinct id, ref from requested order by id, ref
+)
+select id::text from ordered
+where not hold_workspace_image($1::uuid, id, nullif(ref, ''))
+limit 1
+`
+
+type MissingWorkspaceImageParams struct {
+	WorkspaceID uuid.UUID
+	ImageIds    []string
+	Refs        []string
+}
+
+func (q *Queries) MissingWorkspaceImage(ctx context.Context, arg MissingWorkspaceImageParams) (string, error) {
+	row := q.db.QueryRow(ctx, missingWorkspaceImage, arg.WorkspaceID, arg.ImageIds, arg.Refs)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const parentTask = `-- name: ParentTask :one
-select id, root_task_id from tasks where id = $1 and workspace_id = $2
+select t.id, t.root_task_id, r.submitted_by
+from tasks t
+join tasks r on r.id = coalesce(t.root_task_id, t.id)
+where t.id = $1 and t.workspace_id = $2
 `
 
 type ParentTaskParams struct {
@@ -232,13 +261,14 @@ type ParentTaskParams struct {
 }
 
 type ParentTaskRow struct {
-	ID         uuid.UUID
-	RootTaskID *uuid.UUID
+	ID          uuid.UUID
+	RootTaskID  *uuid.UUID
+	SubmittedBy *uuid.UUID
 }
 
 func (q *Queries) ParentTask(ctx context.Context, arg ParentTaskParams) (ParentTaskRow, error) {
 	row := q.db.QueryRow(ctx, parentTask, arg.ID, arg.WorkspaceID)
 	var i ParentTaskRow
-	err := row.Scan(&i.ID, &i.RootTaskID)
+	err := row.Scan(&i.ID, &i.RootTaskID, &i.SubmittedBy)
 	return i, err
 }

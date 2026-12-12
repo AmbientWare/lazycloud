@@ -24,11 +24,11 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
+	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
 
 const (
 	fetchAttempts = 3
-	fetchTimeout  = 2 * time.Minute
 	trimEvery     = 5 * time.Second
 	frameDecoders = 16
 	writeQueue    = 16
@@ -344,7 +344,7 @@ func (c *frameCache) load(src frameSource, frame int) ([]byte, error) {
 				return data, nil
 			}
 		}
-		ctx, cancel := context.WithTimeout(c.life, fetchTimeout)
+		ctx, cancel := context.WithTimeout(c.life, layersource.ReadLimit)
 		defer cancel()
 		select {
 		case c.slots <- struct{}{}:

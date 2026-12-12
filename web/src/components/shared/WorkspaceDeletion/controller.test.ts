@@ -25,7 +25,6 @@ describe("workspace deletion controller", () => {
     queryClient.setQueryData(workspaceQueryKeys.apps.root(sibling.name), ["sibling"]);
     queryClient.setQueryData(["global", "health"], "healthy");
     const { result } = renderController({
-      canManage: true,
       deleteCommand,
       lastWorkspaceName: target.name,
       queryClient,
@@ -51,6 +50,26 @@ describe("workspace deletion controller", () => {
     expect(queryClient.getQueryData(["global", "health"])).toBe("healthy");
     expect(rememberWorkspaceName).toHaveBeenCalledWith(sibling.name);
     expect(replacePath).toHaveBeenCalledWith("/w/default/map");
+  });
+
+  it("asks to confirm deleting only a workspace the server says the caller may delete", () => {
+    const kept = workspace("workspace-1", "kept", {
+      deletable: false,
+      undeletable_message: "its owner's last workspace cannot be deleted",
+    });
+    const spare = workspace("workspace-2", "spare");
+    const { result } = renderController({
+      lastWorkspaceName: null,
+      queryClient: testQueryClient(),
+      rememberWorkspaceName: vi.fn(),
+      replacePath: vi.fn(),
+      workspaces: [kept, spare],
+    });
+
+    act(() => result.current.begin(kept, false));
+    expect(result.current.target).toBeNull();
+    act(() => result.current.begin(spare, false));
+    expect(result.current.target?.workspace).toBe(spare);
   });
 });
 
