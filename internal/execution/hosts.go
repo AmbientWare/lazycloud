@@ -28,7 +28,7 @@ func (e *Execution) StopHostContainers(ctx context.Context, tx pgx.Tx, host comp
 func (e *Execution) stopHostContainers(ctx context.Context, tx pgx.Tx, host compute.HostID, message string) ([]uuid.UUID, error) {
 	id := uuid.UUID(host)
 	q := e.queries.WithTx(tx)
-	containers, err := q.LockLiveContainersOnHost(ctx, &id)
+	containers, err := q.LockLiveContainersOnHostInIDOrder(ctx, &id)
 	if err != nil {
 		return nil, fmt.Errorf("lock live containers: %w", err)
 	}

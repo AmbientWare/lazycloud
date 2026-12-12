@@ -113,15 +113,15 @@ func (q *Queries) DatabaseWorkloadsWithNoContainer(ctx context.Context, workload
 	return items, nil
 }
 
-const lockLiveContainersOnHost = `-- name: LockLiveContainersOnHost :many
+const lockLiveContainersOnHostInIDOrder = `-- name: LockLiveContainersOnHostInIDOrder :many
 select id from containers
 where host_id = $1 and state <> 'stopped'
 order by id
 for update
 `
 
-func (q *Queries) LockLiveContainersOnHost(ctx context.Context, hostID *uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, lockLiveContainersOnHost, hostID)
+func (q *Queries) LockLiveContainersOnHostInIDOrder(ctx context.Context, hostID *uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockLiveContainersOnHostInIDOrder, hostID)
 	if err != nil {
 		return nil, err
 	}
