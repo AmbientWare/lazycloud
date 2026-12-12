@@ -25,7 +25,8 @@ the app page.
 
 ## Retrieve files
 
-Storage has browsers for volumes and artifacts, plus disks, queues, and maps.
+Storage has browsers for volumes and artifacts, plus disks, images, queues,
+and maps. An image nothing uses any more can be deleted there.
 Artifacts can be searched, filtered, previewed, and downloaded until their
 [retention](/concepts/artifacts#retention) runs out, and each task's Artifacts
 tab lists its own. Storage's Artifacts tab also shows bytes stored and the
@@ -71,12 +72,14 @@ when you reach a limit.
 ## Manage access and compute
 
 In Settings, Tokens creates access tokens for scripts and direct HTTP calls.
-Compute connects an AWS account or joins a machine, and shows each machine's
-lifecycle phase. [Compute](/platform/compute) explains the phases. Domains
-registers a hostname for your API.
+Compute connects an AWS account, joins or removes a machine, and shows each
+machine's lifecycle phase. [Compute](/platform/compute) explains the phases.
+Domains registers a hostname for your API.
 
-The workspace menu renames workspaces and manages members. Owners and
-administrators invite by email, change roles, and remove members. An invitation
+The workspace menu creates, renames, and deletes workspaces and manages
+members. Delete stays off, with the reason, for a workspace you don't own and
+for your last one. Owners and administrators invite by email, change roles,
+and remove members. An invitation
 link joins whichever account opens it, so it belongs only with the person
 invited. Resending replaces the link, and revoking ends it.
 

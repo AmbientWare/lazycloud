@@ -41,7 +41,15 @@ constraints.
   as `ContainerAPI` tagged with the container, and the server authorizes it
   against the container's current assignment and workspace.
 - `migrations/` is one ordered SQL chain; `server migrate` and server start
-  apply it.
+  apply it. A file whose first line is `-- online` runs outside a
+  transaction, one statement at a time, for concurrent index builds; each
+  statement must be safe to repeat. Migrators take the lock by retrying,
+  never by blocking in it, which would stall an index build.
+- Egress is what a workload sends past the platform. Every path that answers
+  a caller with a workload's bytes counts them through the edge's
+  `OpenFlow`, and the agent counts what a container sends out itself. A
+  container reaches the platform's and its workspace's buckets only through
+  its host's storage forward, which counts none of it.
 
 ## Ownership and implementation
 

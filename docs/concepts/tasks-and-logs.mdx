@@ -92,8 +92,11 @@ uv run lazycloud logs --task-id <task-id> --follow
 ```
 
 LazyCloud captures everything your code prints. `flush=True` makes lines appear
-as they happen. The [task and logs reference](/cli/tasks-and-logs) lists every
-command, and the dashboard's Tasks page shows the same history.
+as they happen. Logs last for your plan's
+[retention window](/concepts/artifacts#retention): a task's logs count from
+when the task ended, and other container output from when it was printed.
+The [task and logs reference](/cli/tasks-and-logs) lists every command, and
+the dashboard's Tasks page shows the same history.
 
 ## Callbacks
 

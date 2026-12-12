@@ -17,7 +17,7 @@ uv run lazycloud workspace create research --cloud aws  # runs in your AWS accou
 
 `workspace create` selects the new workspace. Any account can create
 workspaces up to its [plan's limit](/platform/plans#when-you-reach-a-limit),
-and `workspace delete` removes one it owns.
+and `workspace delete` removes one it owns while it keeps another.
 
 The exception is a machine you joined. A workload with `machine="gpu-1"` runs
 only there, and fails rather than running elsewhere when that machine is
@@ -86,9 +86,9 @@ Any Linux server you own can join your account and run workloads for the
 workspaces you choose, with no compute charge. Volumes and egress through
 LazyCloud still bill.
 
-The host needs Linux on amd64 or arm64 with systemd and root access, a rootful
-Docker 25 or later on the system containerd, and outbound DNS and TCP 443. No
-inbound port or static IP.
+The host needs Linux on amd64 or arm64 with systemd, nftables and root
+access, a rootful Docker 25 or later on the system containerd, and outbound
+DNS and TCP 443. No inbound port or static IP.
 
 Joining installs `lazycloud-snapshotter`, which serves image layers as
 containers read them. It switches Docker to the containerd image store with the

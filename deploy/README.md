@@ -12,6 +12,12 @@ version, Deploy records it on the `prod` branch, and Argo CD syncs the chart
 | `gh workflow run deploy.yml -f version=<x.y.z>` | Writes `prod` as that version's tree plus `values-deployment.yaml`; an earlier version rolls back. Migrations do not roll back. The run ends when the API serves that version, or fails after 15 minutes |
 | `gh workflow run node-images.yml` | Bakes the CPU (amd64 and arm64) and GPU node images into every fleet region; its summary holds the `LAZYCLOUD_FLEET_IMAGES` value for the env file |
 
+A sync migrates first, then replaces the server and scheduler. Once every
+server pod runs the version, the `publish-agent-release` hook makes its agent
+release the one hosts install and update to. A new server therefore meets the
+previous release's agents until they update, and a host protocol change keeps
+working with them.
+
 Some releases need a step before Ship. New scheduler IAM applies
 `platform-deployment` first; it only adds permissions. A new release
 repository applies `platform-core`, `github` and `platform-deployment`
@@ -83,6 +89,10 @@ document in us-east-1 and the account's GitHub OIDC provider.
 - LISTEN, the migration, metering and leader locks need a connection that
   keeps its session: `LAZYCLOUD_DATABASE_SESSION_URL`, a direct endpoint
   rather than a transaction pooler.
+- A process that starts while another migrates retries the migration lock
+  until it is free, so a server pod waits out the migrate Job, online index
+  builds included. A failed online migration runs whole again at the next
+  migrate and rebuilds only an index it left invalid.
 - Node capacity installs before Argo CD, whose pre-install hooks need a node.
 - Argo CD reads `deploy/argocd/apps` from main, and the deployment from `prod`.
 - Only the prod environment's deploy key pushes `prod`; Deploy refuses a tag
