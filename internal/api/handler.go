@@ -343,8 +343,19 @@ func (h *standing) release() {
 	h.watching.Wait()
 }
 
-func (s *server) admit(ctx context.Context, name string, required identity.Role, apps ...string) (identity.Workspace, error) {
-	within := func(ws identity.Workspace, err error) (identity.Workspace, error) {
+func (s *server) authorizeWhileAccessLasts(ctx context.Context, name string, required identity.Role, apps ...string) (identity.Workspace, error) {
+	ws, err := withinApps(apps)(s.workspace(ctx, name, required))
+	if err != nil {
+		return ws, err
+	}
+	if held, ok := ctx.Value(standingKey{}).(*standing); ok {
+		s.endRequestWhenAccessEnds(ctx, held, ws.ID, required, apps)
+	}
+	return ws, nil
+}
+
+func withinApps(apps []string) func(identity.Workspace, error) (identity.Workspace, error) {
+	return func(ws identity.Workspace, err error) (identity.Workspace, error) {
 		for _, app := range apps {
 			if err == nil {
 				err = ws.Apps.Require(app)
@@ -352,13 +363,11 @@ func (s *server) admit(ctx context.Context, name string, required identity.Role,
 		}
 		return ws, err
 	}
-	ws, err := within(s.workspace(ctx, name, required))
-	held, ok := ctx.Value(standingKey{}).(*standing)
-	if err != nil || !ok {
-		return ws, err
-	}
+}
+
+func (s *server) endRequestWhenAccessEnds(ctx context.Context, held *standing, workspace identity.WorkspaceID, required identity.Role, apps []string) {
 	p, _ := principalFrom(ctx)
-	notified, unsubscribe := s.owners.Listener.Notified(identity.ChannelAccess, p.User.String(), ws.ID.String())
+	notified, unsubscribe := s.owners.Listener.Notified(identity.ChannelAccess, p.User.String(), workspace.String())
 	held.watching.Go(func() {
 		defer unsubscribe()
 		wait, retry := accessRecheck, accessRetry
@@ -373,7 +382,7 @@ func (s *server) admit(ctx context.Context, name string, required identity.Role,
 			}
 			p, err := held.authenticate(ctx)
 			if err == nil {
-				_, err = within(s.owners.Identity.ReauthorizeWorkspace(ctx, p, ws.ID, required))
+				_, err = withinApps(apps)(s.owners.Identity.ReauthorizeWorkspace(ctx, p, workspace, required))
 			}
 			var refusal *apitypes.Error
 			switch {
@@ -384,14 +393,13 @@ func (s *server) admit(ctx context.Context, name string, required identity.Role,
 				return
 			default:
 				if retry == accessRetry && ctx.Err() == nil {
-					s.logger.WarnContext(ctx, "access could not be checked; the request stays open", "workspace", ws.ID, "error", err)
+					s.logger.WarnContext(ctx, "access could not be checked; the request stays open", "workspace", workspace, "error", err)
 				}
 				wait, retry = retry, min(2*retry, accessRecheck)
 			}
 			timer.Reset(wait)
 		}
 	})
-	return ws, nil
 }
 
 func (s *server) refuseCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
