@@ -29,9 +29,8 @@ const (
 	neighbourAdvertisement = 136
 	icmpv6PortUnreachable  = 4
 
-	bridgeTablePrefix = "lazycloud-bridge-"
-	staleTableRounds  = 8
-	bridgeTableWatch  = time.Second
+	staleTableRounds = 8
+	bridgeTableWatch = time.Second
 
 	// An ID tells the sets of one batch apart. Naming them here keeps the
 	// library from taking one from a counter it shares, unguarded, between
@@ -116,7 +115,7 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 	if !ok {
 		return nil, errors.New("read this process's start time")
 	}
-	name := fmt.Sprintf("%s%d-%d-%s", bridgeTablePrefix, os.Getpid(), started, uuid.NewString()[:8])
+	name := fmt.Sprintf("%s%d-%d-%s", hostproto.BridgeTablePrefix, os.Getpid(), started, uuid.NewString()[:8])
 	f := newBridgeFilter(name, workloads, builds, port, fleet)
 	return f, f.install()
 }
@@ -396,7 +395,7 @@ func removeStaleTables() error {
 				return fmt.Errorf("list netfilter tables: %w", err)
 			}
 			for _, other := range tables {
-				if owner, ok := strings.CutPrefix(other.Name, bridgeTablePrefix); ok && !processRuns(owner) {
+				if owner, ok := strings.CutPrefix(other.Name, hostproto.BridgeTablePrefix); ok && !processRuns(owner) {
 					conn.DelTable(other)
 					stale++
 				}

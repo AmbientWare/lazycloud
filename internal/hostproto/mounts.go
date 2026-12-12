@@ -18,6 +18,10 @@ const (
 	MountKind = "volume-mount"
 )
 
+// BridgeTablePrefix starts the name of every netfilter table an agent
+// installs on its container bridges.
+const BridgeTablePrefix = "lazycloud-bridge-"
+
 // MaxVolumeReads bounds the objects one volume trace records. The server
 // stores traces under the same bound.
 const MaxVolumeReads = 256

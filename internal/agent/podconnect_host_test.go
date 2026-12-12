@@ -525,7 +525,7 @@ func TestAnAgentReplacesTheTableOfOneThatIsGoneAndRedirectsNothingOnceItStops(t 
 	agent := e.startAgent()
 	session := e.session()
 	testkit.Eventually(t, "the table whose agent is gone goes once the next agent has adopted its containers", func() bool {
-		return !slices.Contains(bridgeTables(t, nftables.TableFamilyIPv4, bridgeTablePrefix), stale)
+		return !slices.Contains(bridgeTables(t, nftables.TableFamilyIPv4, hostproto.BridgeTablePrefix), stale)
 	})
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000}})
 	id := start.GetStart().GetContainerId()
