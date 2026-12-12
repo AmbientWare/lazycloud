@@ -49,7 +49,6 @@ const (
 	maxLogBytes      = 8 << 20
 	maxLogLines      = 100_000
 	recoveryBatch    = 100
-	logBatch         = 500
 )
 
 var (
@@ -680,63 +679,31 @@ type LogEntry struct {
 // follow it keeps going until the build finishes, and emits an empty batch
 // after heartbeat without output.
 func (i *Images) StreamLogs(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, id uuid.UUID, after int64, follow bool, heartbeat time.Duration, emit func([]LogEntry) error) error {
-	var wake, logged <-chan struct{}
-	var idle *time.Timer
-	if follow {
-		var cancel, cancelLogged func()
-		wake, cancel = listener.Subscribe(database.ChannelImageBuild, id.String())
-		defer cancel()
-		logged, cancelLogged = listener.Subscribe(database.ChannelImageBuildLog, id.String())
-		defer cancelLogged()
-		idle = time.NewTimer(heartbeat)
-		defer idle.Stop()
-	}
-	for {
+	finished := func(ctx context.Context) (bool, error) {
 		build, err := i.queries.WorkspaceBuild(ctx, WorkspaceBuildParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return false, ErrNotFound
 		}
 		if err != nil {
-			return fmt.Errorf("read build: %w", err)
+			return false, fmt.Errorf("read build: %w", err)
 		}
-		finishedBeforeLogsRead := BuildStatus(build.State) != BuildBuilding
-		for {
-			rows, err := i.queries.BuildLogsAfter(ctx, BuildLogsAfterParams{BuildID: id, After: after, MaxEntries: logBatch})
-			if err != nil {
-				return fmt.Errorf("read build logs: %w", err)
-			}
-			if len(rows) > 0 {
-				batch := make([]LogEntry, len(rows))
-				for n, row := range rows {
-					batch[n] = LogEntry{ID: row.ID, Attempt: int(row.Attempt), Data: row.Data, Time: row.LoggedAt}
-				}
-				if err := emit(batch); err != nil {
-					return err
-				}
-				if idle != nil {
-					idle.Reset(heartbeat)
-				}
-				after = rows[len(rows)-1].ID
-			}
-			if len(rows) < logBatch {
-				break
-			}
-		}
-		if !follow || finishedBeforeLogsRead {
-			return nil
-		}
-		select {
-		case <-wake:
-		case <-logged:
-		case <-idle.C:
-			if err := emit(nil); err != nil {
-				return err
-			}
-			idle.Reset(heartbeat)
-		case <-ctx.Done():
-			return nil
-		}
+		return BuildStatus(build.State) != BuildBuilding, nil
 	}
+	if _, err := finished(ctx); err != nil {
+		return err
+	}
+	return execution.IDOrderedLines[LogEntry]{
+		Channel: database.ChannelImageBuildLog, FinishedOn: database.ChannelImageBuild, Key: id, Finished: finished,
+		After: func(ctx context.Context, after int64) ([]LogEntry, error) {
+			rows, err := i.queries.BuildLogsAfter(ctx, BuildLogsAfterParams{BuildID: id, After: after, MaxEntries: execution.LogPage})
+			batch := make([]LogEntry, len(rows))
+			for n, row := range rows {
+				batch[n] = LogEntry{ID: row.ID, Attempt: int(row.Attempt), Data: row.Data, Time: row.LoggedAt}
+			}
+			return batch, err
+		},
+		ID: func(entry LogEntry) int64 { return entry.ID },
+	}.Stream(ctx, listener, execution.LogQuery{After: after, Follow: follow, Heartbeat: heartbeat}, emit)
 }
 
 type BuildCommand struct {

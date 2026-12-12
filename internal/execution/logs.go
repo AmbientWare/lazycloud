@@ -156,7 +156,9 @@ type LogQuery struct {
 	Heartbeat time.Duration
 }
 
-const logBatch = 500
+// LogPage is the most lines one read of a log returns; IDOrderedLines.After
+// reads that many.
+const LogPage = 500
 
 const rereadUnsettledAfter = 50 * time.Millisecond
 
@@ -218,7 +220,7 @@ func (e *Execution) StreamWorkloadOutput(ctx context.Context, listener *database
 		},
 		after: func(ctx context.Context, cursor logPosition) ([]storedLine[ContainerLogEntry], error) {
 			rows, err := e.queries.WorkloadOutputAfter(ctx, WorkloadOutputAfterParams{
-				WorkloadID: &workload, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: logBatch,
+				WorkloadID: &workload, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: LogPage,
 			})
 			lines := make([]storedLine[ContainerLogEntry], len(rows))
 			for n, row := range rows {
@@ -388,7 +390,7 @@ func (r lineReader[E]) drain(ctx context.Context, cursor logPosition, send func(
 				return cursor, unsettled, err
 			}
 		}
-		if unsettled || len(lines) < logBatch {
+		if unsettled || len(lines) < LogPage {
 			return cursor, unsettled, nil
 		}
 	}
@@ -443,12 +445,12 @@ func (e *Execution) logLines(ctx context.Context, source LogSource, cursor logPo
 	switch source.Kind {
 	case LogsOfTask:
 		rows, err = e.queries.TaskLogsAfter(ctx, TaskLogsAfterParams{
-			Key: source.ID, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: logBatch,
+			Key: source.ID, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: LogPage,
 		})
 	case LogsOfWorkload:
 		var r []WorkloadLogsAfterRow
 		r, err = e.queries.WorkloadLogsAfter(ctx, WorkloadLogsAfterParams{
-			Key: source.ID, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: logBatch,
+			Key: source.ID, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: LogPage,
 		})
 		for _, row := range r {
 			rows = append(rows, TaskLogsAfterRow(row))
@@ -456,7 +458,7 @@ func (e *Execution) logLines(ctx context.Context, source LogSource, cursor logPo
 	case LogsOfContainer:
 		var r []ContainerLogsAfterRow
 		r, err = e.queries.ContainerLogsAfter(ctx, ContainerLogsAfterParams{
-			Key: source.ID, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: logBatch,
+			Key: source.ID, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: LogPage,
 		})
 		for _, row := range r {
 			rows = append(rows, TaskLogsAfterRow(row))
