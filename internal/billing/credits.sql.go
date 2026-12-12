@@ -85,37 +85,3 @@ func (q *Queries) ReverseCredit(ctx context.Context, arg ReverseCreditParams) er
 	_, err := q.db.Exec(ctx, reverseCredit, arg.ReversedNanos, arg.ID)
 	return err
 }
-
-const spendableLots = `-- name: SpendableLots :many
-select kind, (amount_nanos - reversed_nanos - spent_nanos)::bigint as remaining_nanos, expires_at
-from credit_lots
-where user_id = $1 and spent_nanos < amount_nanos - reversed_nanos
-  and effective_at <= now() and (expires_at is null or expires_at > now())
-order by expires_at nulls last, effective_at, id
-`
-
-type SpendableLotsRow struct {
-	Kind           string
-	RemainingNanos int64
-	ExpiresAt      *time.Time
-}
-
-func (q *Queries) SpendableLots(ctx context.Context, userID uuid.UUID) ([]SpendableLotsRow, error) {
-	rows, err := q.db.Query(ctx, spendableLots, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []SpendableLotsRow
-	for rows.Next() {
-		var i SpendableLotsRow
-		if err := rows.Scan(&i.Kind, &i.RemainingNanos, &i.ExpiresAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}

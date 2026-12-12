@@ -2706,10 +2706,31 @@ class AutomaticReload(APIModel):
     monthly_payment_committed_cents: int
 
 
-class CreditKind(StrEnum):
-    trial = "trial"
-    subscription = "subscription"
-    purchased = "purchased"
+class BillingAccount(APIModel):
+    status: BillingStatus
+    currency: str
+    plan: BillingPlan
+    portal_available: Annotated[
+        bool,
+        Field(description="Stripe holds a customer for the account, so invoices can be shown."),
+    ]
+    payment_method_on_file: bool
+    complimentary_since: Annotated[
+        AwareDatetime | None,
+        Field(description="When an administrator waived the account's usage charges."),
+    ] = None
+    entitlements: PlanEntitlements
+    usage: EntitlementUsage
+    balance_nanos: Annotated[
+        int,
+        Field(description="Prepaid credit left; negative is usage the next credit covers first."),
+    ]
+    usage_budget: UsageBudget
+    preferences: BillingPreferences
+    automatic_reload: AutomaticReload
+    plan_change_pending: Annotated[
+        bool, Field(description="A plan change is waiting on Stripe's answer.")
+    ]
 
 
 class PlanChangeRequest(APIModel):
@@ -3793,17 +3814,6 @@ class PricingCatalog(APIModel):
     credit_purchase: CreditPurchaseTerms
 
 
-class CreditLot(APIModel):
-    kind: CreditKind
-    remaining_nanos: int
-    expires_at: Annotated[
-        AwareDatetime | None,
-        Field(
-            description="When what is left stops paying for usage. Purchased credit never expires."
-        ),
-    ] = None
-
-
 class BillingAccountAdmin(APIModel):
     user: User
     plan: PlanId | None = None
@@ -4215,37 +4225,6 @@ class ComputeSummary(APIModel):
     ]
     cost: Cost
     workload_count: int
-
-
-class BillingAccount(APIModel):
-    status: BillingStatus
-    currency: str
-    plan: BillingPlan
-    portal_available: Annotated[
-        bool,
-        Field(description="Stripe holds a customer for the account, so invoices can be shown."),
-    ]
-    payment_method_on_file: bool
-    complimentary_since: Annotated[
-        AwareDatetime | None,
-        Field(description="When an administrator waived the account's usage charges."),
-    ] = None
-    entitlements: PlanEntitlements
-    usage: EntitlementUsage
-    balance_nanos: Annotated[
-        int,
-        Field(description="Prepaid credit left; negative is usage the next credit covers first."),
-    ]
-    credits: Annotated[
-        list[CreditLot],
-        Field(description="The credit that can still pay for usage, in the order it is spent."),
-    ]
-    usage_budget: UsageBudget
-    preferences: BillingPreferences
-    automatic_reload: AutomaticReload
-    plan_change_pending: Annotated[
-        bool, Field(description="A plan change is waiting on Stripe's answer.")
-    ]
 
 
 class DeploymentRequest(APIModel):

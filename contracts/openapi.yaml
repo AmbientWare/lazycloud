@@ -9073,7 +9073,6 @@ components:
         - entitlements
         - usage
         - balance_nanos
-        - credits
         - usage_budget
         - preferences
         - automatic_reload
@@ -9098,33 +9097,12 @@ components:
           description: Prepaid credit left; negative is usage the next credit covers first.
           type: integer
           format: int64
-        credits:
-          description: The credit that can still pay for usage, in the order it is spent.
-          type: array
-          items: { $ref: "#/components/schemas/CreditLot" }
         usage_budget: { $ref: "#/components/schemas/UsageBudget" }
         preferences: { $ref: "#/components/schemas/BillingPreferences" }
         automatic_reload: { $ref: "#/components/schemas/AutomaticReload" }
         plan_change_pending:
           description: A plan change is waiting on Stripe's answer.
           type: boolean
-
-    CreditLot:
-      type: object
-      required: [kind, remaining_nanos]
-      properties:
-        kind: { $ref: "#/components/schemas/CreditKind" }
-        remaining_nanos:
-          type: integer
-          format: int64
-        expires_at:
-          description: When what is left stops paying for usage. Purchased credit never expires.
-          type: string
-          format: date-time
-
-    CreditKind:
-      type: string
-      enum: [trial, subscription, purchased]
 
     PlanChangeRequest:
       type: object
