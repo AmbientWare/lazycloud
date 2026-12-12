@@ -151,11 +151,11 @@ func TestAContainersConnectionReachesAPodOnAnotherHost(t *testing.T) {
 		}},
 		"through the server when the pod's host presents another certificate": {relays: 1, route: func(t *testing.T, h *podHost) *hostproto.PodRoute {
 			route := h.route()
-			another, err := newPodEndpoint(nil, nil)
+			another, err := newPodCertificate()
 			if err != nil {
 				t.Fatal(err)
 			}
-			route.Certificate = another.certificate.Certificate[0]
+			route.Certificate = another.Certificate[0]
 			return route
 		}},
 		"through the server when the pod's host lacks the container": {relays: 1, route: func(_ *testing.T, h *podHost) *hostproto.PodRoute {

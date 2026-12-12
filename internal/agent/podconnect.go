@@ -105,25 +105,13 @@ type podNetwork struct {
 }
 
 func newPodEndpoint(a *Agent, client hostproto.HostDataClient) (*podEndpoint, error) {
-	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	certificate, err := newPodCertificate()
 	if err != nil {
-		return nil, fmt.Errorf("make the pod endpoint's key: %w", err)
-	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().AddDate(10, 0, 0),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     []string{podPeerName},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &private.PublicKey, private)
-	if err != nil {
-		return nil, fmt.Errorf("make the pod endpoint's certificate: %w", err)
+		return nil, err
 	}
 	return &podEndpoint{
 		a: a, client: client,
-		certificate: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: private},
+		certificate: certificate,
 		admissions:  make(chan struct{}, maxPodAdmissions),
 		adoptedHeld: make(chan struct{}),
 		wake:        make(chan struct{}, 1),
@@ -136,6 +124,26 @@ func newPodEndpoint(a *Agent, client hostproto.HostDataClient) (*podEndpoint, er
 		uses:        map[string]int{},
 		down:        map[string]time.Time{},
 	}, nil
+}
+
+func newPodCertificate() (tls.Certificate, error) {
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("make the pod endpoint's key: %w", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().AddDate(10, 0, 0),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{podPeerName},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &private.PublicKey, private)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("make the pod endpoint's certificate: %w", err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: private}, nil
 }
 
 func (p *podEndpoint) open(ctx context.Context, builds []containerBridge, route string, fleet bool) error {

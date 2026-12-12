@@ -146,7 +146,7 @@ func machineResolves(t *testing.T, address netip.Addr, names ...string) {
 	for _, name := range names {
 		testkit.Eventually(t, "the machine resolves "+name, func() bool {
 			found, err := net.DefaultResolver.LookupNetIP(t.Context(), "ip4", name)
-			return err == nil && slices.Contains(found, address)
+			return err == nil && slices.ContainsFunc(found, func(a netip.Addr) bool { return a.Unmap() == address })
 		})
 	}
 }
