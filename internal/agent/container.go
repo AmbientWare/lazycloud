@@ -492,10 +492,10 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 			return err
 		}
 		if err := c.applyStartNetwork(ctx, pod.GetNetwork()); err != nil {
-			return failing(err, "the machine could not set up the container's network")
+			return failing(err, networkNotSetUp)
 		}
 		if err := c.a.pods.attach(ctx, c); err != nil {
-			return failing(err, "the machine could not set up the container's network")
+			return failing(err, networkNotSetUp)
 		}
 	}
 	if err := c.confirmBlockVolume(); err != nil {
@@ -509,7 +509,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	}
 	if !c.checkpointable {
 		if err := c.applyStartNetwork(ctx, pod.GetNetwork()); err != nil {
-			return failing(err, "the machine could not set up the container's network")
+			return failing(err, networkNotSetUp)
 		}
 	}
 	created := time.Now()
@@ -519,7 +519,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_CREATE, stageEnd, created, false)
 	if holder == nil {
 		if err := c.a.pods.attach(ctx, c); err != nil {
-			return failing(err, "the machine could not set up the container's network")
+			return failing(err, networkNotSetUp)
 		}
 	}
 	c.watchUsage(ctx)
@@ -537,7 +537,7 @@ func (a *Agent) pythonRuntime(version string) (string, error) {
 	}
 	runtime := filepath.Join(a.cfg.RuntimeDir, version)
 	if info, err := os.Stat(runtime); err != nil || !info.IsDir() {
-		return "", tell(reason(fmt.Sprintf("this machine has no Python %s runtime", version)), fmt.Errorf("python runtime %s is not installed at %s", version, runtime))
+		return "", tell(reasonf("this machine has no Python %s runtime", version), fmt.Errorf("python runtime %s is not installed at %s", version, runtime))
 	}
 	return runtime, nil
 }

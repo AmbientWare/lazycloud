@@ -491,7 +491,7 @@ func (v *volumes) bind(m *mounter, n int, dir string) (string, error) {
 			}
 		}
 		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) {
-			return "", tell(reason(fmt.Sprintf("the volume's directory %q is a link or leads outside the volume", dir)), err)
+			return "", tell(reasonf("the volume's directory %q is a link or leads outside the volume", dir), err)
 		}
 		if err != nil {
 			return "", fmt.Errorf("open %q beneath the mount: %w", name, err)
@@ -730,7 +730,7 @@ func (v *volumes) start(ctx context.Context, m *mounter, image string, spec moun
 	output := cmp.Or(v.a.containerOutput(context.WithoutCancel(ctx), m.name), "it printed nothing")
 	err := fmt.Errorf("%s %s: %s", spec.what, failure, output)
 	if untrusted {
-		return tell(reason(spec.what+" "+failure), err)
+		return tell(reasonf("%s %s", spec.what, failure), err)
 	}
 	return err
 }
@@ -894,7 +894,7 @@ func (v *volumes) watch(ctx context.Context, m *mounter) {
 	output := v.a.containerOutput(ctx, m.name)
 	v.a.log.Error("volume mount exited; stopping its container", "mount", m.name, "container", m.container, "output", output)
 	if c := v.a.lookup(m.container); c != nil {
-		c.fail(ctx, "the machine stopped serving the container's volumes")
+		c.fail(ctx, volumesNotServed)
 	}
 }
 
@@ -1026,7 +1026,7 @@ func (v *volumes) adopt(ctx context.Context, summaries []containertypes.Summary)
 	}
 	for _, id := range lost {
 		if c := v.a.lookup(id); c != nil {
-			c.fail(ctx, "the machine stopped serving the container's volumes")
+			c.fail(ctx, volumesNotServed)
 		}
 	}
 	v.a.goOwned(func(ctx context.Context) { v.stopAll(ctx, dead, orphans...) })

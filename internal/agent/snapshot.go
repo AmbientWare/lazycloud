@@ -396,7 +396,7 @@ func (c *container) waitReady(ctx context.Context, probe *hostproto.ReadinessPro
 		}
 		last = err
 		if !hostproto.Sleep(ctx, interval) {
-			return tell(reason(fmt.Sprintf("the container was not ready within %v", timeout)), last)
+			return tell(reasonf("the container was not ready within %s", timeout.String()), last)
 		}
 	}
 }
