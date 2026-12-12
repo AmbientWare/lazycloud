@@ -506,7 +506,14 @@ func replaceElements[K comparable](conn *nftables.Conn, set *nftables.Set, befor
 	return len(added)+len(removed) > 0, nil
 }
 
-func (f *bridgeFilter) redirectNothing() error {
+func (f *bridgeFilter) leave(keepingContainers bool) error {
+	if keepingContainers {
+		return f.holdWhileAway()
+	}
+	return f.remove()
+}
+
+func (f *bridgeFilter) holdWhileAway() error {
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)

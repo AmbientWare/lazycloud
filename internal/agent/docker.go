@@ -225,14 +225,14 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		},
 	}
 	restoring := options
-	if restore != nil && restore.hostWorkspace(spec) != mountsWorkspace(spec) {
+	if restore != nil && restore.layout.HostWorkspace != mountsWorkspace(spec) {
 		// The snapshot's container had other mounts than a container of
 		// this start has, and restores only into its own.
 		if err := os.MkdirAll(c.workspaceDir(), 0o755); err != nil {
 			return fmt.Errorf("create workspace: %w", err)
 		}
 		host := *options.HostConfig
-		host.Mounts = withWorkspace(restore.hostWorkspace(spec))
+		host.Mounts = withWorkspace(restore.layout.HostWorkspace)
 		restoring.HostConfig = &host
 	}
 	id, err := a.createContainer(ctx, c.dockerName(), restoring)
@@ -336,7 +336,6 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 	}
 	var holders []containertypes.Summary
 	var adopted []*container
-	var attached sync.WaitGroup
 	for _, summary := range list {
 		switch summary.Labels[hostproto.KindLabel] {
 		case hostproto.MountKind:
@@ -380,7 +379,7 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			}
 			c.disks.disks = disks
 			if len(disks) > 0 {
-				a.goOwned(func(context.Context) { c.publishLoop(c.work) }) //nolint:contextcheck // Publishing lasts as long as the container's work.
+				c.goWork(c.publishLoop)
 			}
 			c.adoptBlockVolume()
 			l.serve()
@@ -388,11 +387,7 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			adopted = append(adopted, c)
 			c.watchUsage(ctx)
 			a.track(c)
-			attached.Add(1)
-			a.goOwned(func(context.Context) {
-				defer attached.Done()
-				c.keepAdopted(c.work, func(ctx context.Context) error { return a.pods.attach(ctx, c) })
-			})
+			a.pods.attachAdopted(c)
 			a.goOwned(c.watch)
 			continue
 		}
@@ -414,19 +409,11 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 	a.goOwned(func(ctx context.Context) {
 		var held sync.WaitGroup
 		for _, c := range adopted {
-			held.Go(func() { c.keepAdopted(c.work, c.reapplyFilter) })
+			held.Go(func() { c.holdAdoptedOrStop(c.work, c.reapplyFilter) })
 		}
 		held.Wait()
-		if ctx.Err() != nil {
-			return
-		}
-		close(a.pods.adoptedHeld)
-		attached.Wait()
-		if a.pods.filter == nil || ctx.Err() != nil {
-			return
-		}
-		if err := removeStaleTables(); err != nil {
-			a.log.Error("the bridge tables of agents that are gone remain", "error", err)
+		if ctx.Err() == nil {
+			a.pods.removeStaleTablesOnceAdoptedAttach(ctx)
 		}
 	})
 	for _, h := range holders {
@@ -463,14 +450,14 @@ func awaitRelinked(ctx context.Context, adopted []*container) {
 }
 
 func extraHosts(c *container) []string {
-	if c.checkpointable {
+	if c.onHolderNetwork() {
 		return nil
 	}
 	return c.storage.hosts()
 }
 
 func networkMode(c *container) containertypes.NetworkMode {
-	if c.checkpointable {
+	if c.onHolderNetwork() {
 		return containertypes.NetworkMode("container:" + c.holderName())
 	}
 	return ""

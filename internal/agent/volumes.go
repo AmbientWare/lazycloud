@@ -277,7 +277,7 @@ func (v *volumes) warm(c *container, spec *hostproto.StartContainer) {
 		return
 	}
 	if spec.GetVolumeTrace().GetRecord() {
-		v.a.goOwned(func(context.Context) { v.trace(c.work, c) }) //nolint:contextcheck // A trace lasts as long as the container's work.
+		c.goWork(func(ctx context.Context) { v.trace(ctx, c) })
 	}
 	req := &imagefsproto.WarmVolumesRequest{WorkspaceId: workspace}
 	for _, r := range spec.GetVolumeTrace().GetReads() {

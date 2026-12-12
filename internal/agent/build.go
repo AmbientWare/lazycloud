@@ -129,7 +129,7 @@ func (c *container) runBuild(ctx context.Context, spec *hostproto.StartContainer
 	build := spec.GetBuild()
 	began := time.Now()
 	logs := newBuildLogs(c.a.payload, c.id, c.log)
-	c.a.goOwned(func(context.Context) { logs.run(c.work) }) //nolint:contextcheck // output lives as long as the container's work
+	c.goWork(logs.run)
 	work, cancel := context.WithDeadline(c.work, build.GetDeadline().AsTime())
 	defer cancel()
 	work, span := telemetry.StartIn(work, c.a.tracer(), spec.GetTraceparent(), "agent.build", trace.WithAttributes(

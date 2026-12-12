@@ -140,7 +140,7 @@ func (c *container) attachDisks(ctx context.Context, specs []*hostproto.DiskAtta
 		}
 		binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: source, Target: target})
 	}
-	c.a.goOwned(func(context.Context) { c.publishLoop(c.work) }) //nolint:contextcheck // Publishing lasts as long as the container's work.
+	c.goWork(c.publishLoop)
 	return binds, nil
 }
 

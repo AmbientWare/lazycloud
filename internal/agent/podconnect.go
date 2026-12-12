@@ -61,6 +61,7 @@ type podEndpoint struct {
 	admissions  chan struct{}
 	filter      *bridgeFilter
 	adoptedHeld chan struct{}
+	adopting    sync.WaitGroup
 	removed     atomic.Bool
 	dialing     atomic.Bool
 	attaches    atomic.Int64
@@ -72,15 +73,15 @@ type podEndpoint struct {
 	admits      hostproto.Shares[uuid.UUID]
 	stores      *storeReach
 
-	mu        sync.Mutex
-	address   string
-	ticketKey ed25519.PublicKey
-	reached   map[string]*podReach
-	reaches   int
-	named     map[string]*podReach
-	sources   map[netip.Addr]*container
-	uses      map[string]int
-	down      map[string]time.Time
+	mu              sync.Mutex
+	address         string
+	ticketKey       ed25519.PublicKey
+	reached         map[string]*podReach
+	reaches         int
+	redirectedReach map[string]*podReach
+	sources         map[netip.Addr]*container
+	uses            map[string]int
+	down            map[string]time.Time
 }
 
 type podReach struct {
@@ -268,7 +269,7 @@ func (p *podEndpoint) attach(ctx context.Context, c *container) error {
 		p.detach(c)
 		return fmt.Errorf("attach the container to the bridge table: %w", ctx.Err())
 	}
-	p.a.goOwned(func(context.Context) { p.name(c.work, c, network) }) //nolint:contextcheck // names last as long as the container's work
+	c.goWork(func(ctx context.Context) { p.name(ctx, c, network) })
 	select {
 	case <-network.named:
 	case <-ctx.Done():
@@ -276,6 +277,25 @@ func (p *podEndpoint) attach(ctx context.Context, c *container) error {
 		return fmt.Errorf("name the container's pods: %w", ctx.Err())
 	}
 	return nil
+}
+
+func (p *podEndpoint) attachAdopted(c *container) {
+	p.adopting.Add(1)
+	c.goWork(func(ctx context.Context) {
+		defer p.adopting.Done()
+		c.holdAdoptedOrStop(ctx, func(ctx context.Context) error { return p.attach(ctx, c) })
+	})
+}
+
+func (p *podEndpoint) removeStaleTablesOnceAdoptedAttach(ctx context.Context) {
+	close(p.adoptedHeld)
+	p.adopting.Wait()
+	if p.filter == nil || ctx.Err() != nil {
+		return
+	}
+	if err := removeStaleTables(); err != nil {
+		p.a.log.Error("the bridge tables of agents that are gone remain", "error", err)
+	}
 }
 
 func (p *podEndpoint) detach(c *container) {
@@ -311,7 +331,7 @@ func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwor
 	failure := ""
 	for first := true; ; first = false {
 		p.mu.Lock()
-		reached, known := p.named[c.id], p.named != nil
+		reached, known := p.redirectedReach[c.id], p.redirectedReach != nil
 		p.mu.Unlock()
 		if known {
 			var pods []*hostproto.InternalPod
@@ -362,11 +382,7 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			if p.filter != nil {
-				leave := p.filter.redirectNothing
-				if p.removed.Load() || !slices.ContainsFunc(p.a.trackedContainers(), func(c *container) bool { return c.podNetwork.Load() != nil }) {
-					leave = p.filter.remove
-				}
-				if err := leave(); err != nil {
+				if err := p.filter.leave(p.keepsContainersWhileAway()); err != nil {
 					p.a.log.Error("leaving the bridge table failed", "error", err)
 				}
 			}
@@ -423,7 +439,7 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		p.mu.Lock()
 		p.sources = sources
 		if err == nil {
-			p.named = reached
+			p.redirectedReach = reached
 		}
 		p.mu.Unlock()
 		if err == nil && reaches != named {
@@ -436,6 +452,10 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 			redirected <- err
 		}
 	}
+}
+
+func (p *podEndpoint) keepsContainersWhileAway() bool {
+	return !p.removed.Load() && slices.ContainsFunc(p.a.trackedContainers(), func(c *container) bool { return c.podNetwork.Load() != nil })
 }
 
 func accept(ctx context.Context, a *Agent, listener net.Listener, handle func(net.Conn)) {

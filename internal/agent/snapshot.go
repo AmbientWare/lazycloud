@@ -56,7 +56,7 @@ type restorePoint struct {
 	snapshot  string
 	dir       string
 	automatic bool
-	layout    *snapshotLayout
+	layout    snapshotLayout
 }
 
 // snapshotLayout is what a snapshot records of its container's mounts, in a
@@ -72,11 +72,8 @@ const (
 	maxSnapshotLayout  = 4 << 10
 )
 
-func (p *restorePoint) hostWorkspace(spec *hostproto.StartContainer) bool {
-	if p.layout == nil {
-		return !spec.GetPod().GetDevbox()
-	}
-	return p.layout.HostWorkspace
+func olderReleaseLayout(spec *hostproto.StartContainer) snapshotLayout {
+	return snapshotLayout{HostWorkspace: !rootDiskHoldsWorkspace(spec)}
 }
 
 func (c *container) recordLayout(ctx context.Context, dir string) error {
@@ -98,18 +95,23 @@ func (c *container) recordLayout(ctx context.Context, dir string) error {
 	return nil
 }
 
-func readLayout(dir string) (*snapshotLayout, error) {
-	file, err := os.Open(filepath.Join(dir, snapshotLayoutFile))
+func readLayout(dir string, unrecorded snapshotLayout) (snapshotLayout, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return snapshotLayout{}, fmt.Errorf("open the snapshot: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(snapshotLayoutFile)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return unrecorded, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open the snapshot's layout: %w", err)
+		return snapshotLayout{}, fmt.Errorf("open the snapshot's layout: %w", err)
 	}
 	defer func() { _ = file.Close() }()
-	layout := &snapshotLayout{}
-	if err := json.NewDecoder(io.LimitReader(file, maxSnapshotLayout)).Decode(layout); err != nil {
-		return nil, fmt.Errorf("read the snapshot's layout: %w", err)
+	var layout snapshotLayout
+	if err := json.NewDecoder(io.LimitReader(file, maxSnapshotLayout)).Decode(&layout); err != nil {
+		return snapshotLayout{}, fmt.Errorf("read the snapshot's layout: %w", err)
 	}
 	return layout, nil
 }
@@ -172,14 +174,15 @@ func (c *container) coldStart(snapshot string, err error) {
 	c.mu.Unlock()
 }
 
-func (c *container) prepareRestore(ctx context.Context, restore *hostproto.SnapshotRestore) (*restorePoint, error) {
+func (c *container) prepareRestore(ctx context.Context, spec *hostproto.StartContainer) (*restorePoint, error) {
+	restore := spec.GetRestore()
 	if restore == nil {
 		return nil, nil
 	}
 	if !c.checkpointable {
 		return nil, errors.New("only a checkpointable container restores a snapshot")
 	}
-	point, err := c.downloadRestore(ctx, restore)
+	point, err := c.downloadRestore(ctx, restore, olderReleaseLayout(spec))
 	if err == nil {
 		return point, nil
 	}
@@ -190,7 +193,7 @@ func (c *container) prepareRestore(ctx context.Context, restore *hostproto.Snaps
 	return nil, nil
 }
 
-func (c *container) downloadRestore(ctx context.Context, restore *hostproto.SnapshotRestore) (*restorePoint, error) {
+func (c *container) downloadRestore(ctx context.Context, restore *hostproto.SnapshotRestore, unrecorded snapshotLayout) (*restorePoint, error) {
 	id := restore.GetSnapshotId()
 	if !isUUID(id) {
 		return nil, fmt.Errorf("snapshot id %q is not a UUID", id)
@@ -214,7 +217,7 @@ func (c *container) downloadRestore(ctx context.Context, restore *hostproto.Snap
 		_ = os.RemoveAll(target)
 		return nil, fmt.Errorf("download snapshot: %w", err)
 	}
-	layout, err := readLayout(target)
+	layout, err := readLayout(target, unrecorded)
 	if err != nil {
 		_ = os.RemoveAll(target)
 		return nil, err

@@ -86,25 +86,25 @@ type container struct {
 	attempts     *attempts
 	served       func()
 
-	mu            sync.Mutex
-	phase         hostproto.ContainerPhase
-	exit          *hostproto.ContainerExit
-	exitedAt      time.Time
-	cleaned       bool
-	started       bool
-	stopping      bool
-	failing       bool
-	unreleased    bool
-	heldPhase     hostproto.ContainerPhase
-	grace         time.Duration
-	loadError     *hostproto.RunnerError
-	commandExit   *int32
-	restoreFailed string
-	lost          reason
-	link          *link
-	admits        bool
-	claiming      bool
-	isBuild       bool
+	mu               sync.Mutex
+	phase            hostproto.ContainerPhase
+	exit             *hostproto.ContainerExit
+	exitedAt         time.Time
+	cleaned          bool
+	started          bool
+	stopping         bool
+	failing          bool
+	unreleased       bool
+	heldPhase        hostproto.ContainerPhase
+	grace            time.Duration
+	loadError        *hostproto.RunnerError
+	commandExit      *int32
+	restoreFailed    string
+	lost             reason
+	link             *link
+	supervisorAdmits bool
+	claiming         bool
+	isBuild          bool
 
 	startup   []*hostproto.StartupStage
 	created   time.Time
@@ -155,7 +155,7 @@ func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostpro
 		c.cancelWork()
 		close(c.gone)
 	} else {
-		a.goOwned(func(context.Context) { c.logs.run(c.work) }) //nolint:contextcheck // logs live as long as the container's work
+		c.goWork(c.logs.run)
 	}
 	return c
 }
@@ -363,7 +363,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	}
 	pod := spec.GetPod()
 	var holder *pendingHolder
-	if c.checkpointable {
+	if c.onHolderNetwork() {
 		holder = c.startHolderAlongside(ctx)
 		defer func() { holder.settle(err) }()
 	}
@@ -478,11 +478,11 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	if spec.GetRestore() != nil {
 		err = telemetry.Step(ctx, "agent.restore_fetch", func(ctx context.Context) error {
 			var err error
-			restore, err = c.prepareRestore(ctx, spec.GetRestore())
+			restore, err = c.prepareRestore(ctx, spec)
 			return err
 		})
 	} else {
-		restore, err = c.prepareRestore(ctx, nil)
+		restore, err = c.prepareRestore(ctx, spec)
 	}
 	if err != nil {
 		return failing(err, "the machine could not fetch the container's saved state")
@@ -507,7 +507,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	if err != nil {
 		return failing(err, "the machine could not create the container")
 	}
-	if !c.checkpointable {
+	if !c.onHolderNetwork() {
 		if err := c.applyStartNetwork(ctx, pod.GetNetwork()); err != nil {
 			return failing(err, networkNotSetUp)
 		}
@@ -543,8 +543,22 @@ func (a *Agent) pythonRuntime(version string) (string, error) {
 }
 
 func mountsWorkspace(spec *hostproto.StartContainer) bool {
-	pod := spec.GetPod()
-	return !pod.GetDevbox() && (spec.GetSource() != nil || pod == nil || pod.GetDatabase())
+	switch {
+	case rootDiskHoldsWorkspace(spec):
+		return false
+	case rootIsReadOnly(spec):
+		return true
+	default:
+		return !imageKeepsWorkspace(spec)
+	}
+}
+
+func rootDiskHoldsWorkspace(spec *hostproto.StartContainer) bool { return spec.GetPod().GetDevbox() }
+
+func rootIsReadOnly(spec *hostproto.StartContainer) bool { return spec.GetPod().GetDatabase() }
+
+func imageKeepsWorkspace(spec *hostproto.StartContainer) bool {
+	return spec.GetPod() != nil && spec.GetSource() == nil
 }
 
 func (c *container) prepareWorkspace(ctx context.Context, source *hostproto.Source) error {
@@ -704,7 +718,7 @@ func (c *container) cleanup(ctx context.Context) {
 		c.log.Warn("removing docker container failed", "error", err)
 	}
 	c.a.volumes.release(ctx, c.id)
-	if c.checkpointable {
+	if c.onHolderNetwork() {
 		if err := c.a.removeContainer(ctx, c.holderName()); err != nil {
 			c.log.Warn("removing the network holder failed", "error", err)
 		}
@@ -774,10 +788,14 @@ func (c *container) reload() {
 	}
 }
 
-func (c *container) servesHTTP() (serves, admits bool) {
+func (c *container) goWork(fn func(context.Context)) {
+	c.a.work.Go(func() { fn(c.work) })
+}
+
+func (c *container) servesHTTP() (serves, supervisorAdmits bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.http != nil && c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_READY, c.admits
+	return c.http != nil && c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_READY, c.supervisorAdmits
 }
 
 func (c *container) isStopping() bool {
@@ -888,7 +906,7 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 	now := time.Now()
 	running := c.attempts.reconcile(ready.GetRunningAttempts(), c.link.queuedAttempts(), now)
 	changed := c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_READY
-	c.phase, c.admits = hostproto.ContainerPhase_CONTAINER_PHASE_READY, ready.GetAdmits()
+	c.phase, c.supervisorAdmits = hostproto.ContainerPhase_CONTAINER_PHASE_READY, ready.GetAdmits()
 	var span trace.Span
 	if changed && !c.created.IsZero() {
 		c.startup = append(c.startup, &hostproto.StartupStage{Kind: hostproto.StartupStageKind_STARTUP_STAGE_KIND_RUNTIME,
@@ -1019,9 +1037,9 @@ func (c *container) onFinished(finished *hostproto.AttemptFinished) {
 	c.served()
 	seq := c.logs.mark()
 	c.completions.Add(1)
-	c.a.goOwned(func(context.Context) {
+	c.goWork(func(ctx context.Context) {
 		defer c.completions.Done()
-		c.complete(c.work, seq, finished) //nolint:contextcheck // delivery lasts as long as the container's work
+		c.complete(ctx, seq, finished)
 		c.attempts.done(attempt)
 		c.signalSlotFree()
 	})

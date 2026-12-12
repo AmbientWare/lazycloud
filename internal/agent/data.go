@@ -207,14 +207,18 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 				break
 			}
 		}
-		forwardHTTP(ctx, stream, in, c.requests, "http://container", kind.Http, true, held)
+		mode := toWorkload
+		if held {
+			mode = toWorkloadOnceAdmitted
+		}
+		forwardHTTP(ctx, stream, in, c.requests, "http://container", kind.Http, mode)
 		c.served()
 	case *hostproto.RequestHead_Control:
 		if c == nil || !c.reachable() {
 			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
 			break
 		}
-		forwardHTTP(ctx, stream, in, c.control, "http://container", kind.Control, false, false)
+		forwardHTTP(ctx, stream, in, c.control, "http://container", kind.Control, toSocket)
 	case *hostproto.RequestHead_Port:
 		port := kind.Port.GetPort()
 		if port < 1 || port > 65535 {
@@ -225,7 +229,7 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
 			break
 		}
-		forwardHTTP(ctx, stream, in, c.ports, "http://127.0.0.1:"+strconv.Itoa(int(port)), kind.Port.GetHttp(), false, false)
+		forwardHTTP(ctx, stream, in, c.ports, "http://127.0.0.1:"+strconv.Itoa(int(port)), kind.Port.GetHttp(), toSocket)
 		c.served()
 	case *hostproto.RequestHead_Sync:
 		d.serveSync(stream, in, c)
@@ -234,7 +238,17 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 	}
 }
 
-func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transport http.RoundTripper, origin string, head *hostproto.HttpRequest, busy, held bool) {
+type forwardMode int
+
+const (
+	toSocket forwardMode = iota
+	toWorkload
+	toWorkloadOnceAdmitted
+)
+
+func (m forwardMode) refusesBusy() bool { return m != toSocket }
+
+func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transport http.RoundTripper, origin string, head *hostproto.HttpRequest, mode forwardMode) {
 	req, err := http.NewRequestWithContext(ctx, head.GetMethod(), origin+head.GetUri(), in)
 	if err != nil {
 		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "invalid request: "+err.Error()))
@@ -255,7 +269,7 @@ func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transpo
 	// An upgraded response's body does not half-close; its connection does.
 	var dialed net.Conn
 	trace := &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) { dialed = got.Conn }}
-	if held {
+	if mode == toWorkloadOnceAdmitted {
 		req.Header.Set(hostproto.AdmitHeader, "1")
 		admitted := false
 		trace.Got1xxResponse = func(code int, _ textproto.MIMEHeader) error {
@@ -278,7 +292,7 @@ func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transpo
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if reason := resp.Header.Get(supervisor.BusyHeader); busy && resp.StatusCode == http.StatusServiceUnavailable && reason != "" {
+	if reason := resp.Header.Get(supervisor.BusyHeader); mode.refusesBusy() && resp.StatusCode == http.StatusServiceUnavailable && reason != "" {
 		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_BUSY, reason))
 		return
 	}
