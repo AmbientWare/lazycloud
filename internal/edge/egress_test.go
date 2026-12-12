@@ -2,7 +2,6 @@ package edge
 
 import (
 	"context"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,36 +11,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
-
-type sendingStream struct {
-	grpc.ServerStream
-	ctx      context.Context
-	size     int
-	answered int
-}
-
-func (s *sendingStream) Context() context.Context { return s.ctx }
-
-func (s *sendingStream) Send(*hostproto.ForwardDown) error { return nil }
-
-func (s *sendingStream) Recv() (*hostproto.ForwardUp, error) {
-	s.answered++
-	switch s.answered {
-	case 1:
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusOK}}}, nil
-	case 2:
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: make([]byte, s.size)}}, nil
-	case 3:
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil
-	}
-	return nil, io.EOF
-}
 
 func portContainer(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, kind string) (workload, container uuid.UUID) {
 	t.Helper()
@@ -96,7 +70,7 @@ func TestWhatAPodOrSandboxPortSendsItsCallerIsBilledAsItsEgress(t *testing.T) {
 			writingRequests(t, e)
 			const size = 1 << 20
 			parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
-				return &sendingStream{ctx: ctx, size: size}
+				return &answeringStream{ctx: ctx, answers: answering(make([]byte, size))}
 			})
 
 			w := httptest.NewRecorder()
