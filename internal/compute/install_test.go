@@ -1,7 +1,6 @@
 package compute_test
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +24,7 @@ func install(t *testing.T, machine string, args ...string) (output string, downl
 		}
 	}
 	args = append([]string{"install.sh", "--gateway", "http://gateway.invalid", "--server", "s:1", "--join-token", "t"}, args...)
-	cmd := exec.CommandContext(context.Background(), "sh", args...)
+	cmd := exec.CommandContext(t.Context(), "sh", args...)
 	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	if err == nil {
