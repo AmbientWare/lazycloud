@@ -139,7 +139,11 @@ insert into volumes (workspace_id, name) select $1::uuid, 'v' || n from generate
 		if _, err := s.Sweep(ctx, slog.New(slog.DiscardHandler)); err != nil {
 			t.Fatal(err)
 		}
-		return dbtest.One[bool](t, f.pool, "select size_measured_at > now() - interval '1 minute' from volumes where id = $1", volume.Id)
+		var measured bool
+		if err := f.pool.QueryRow(ctx, "select size_measured_at > now() - interval '1 minute' from volumes where id = $1", volume.Id).Scan(&measured); err != nil {
+			t.Fatal(err)
+		}
+		return measured
 	})
 	if size := dbtest.One[int64](t, f.pool, "select size_bytes from volumes where id = $1", volume.Id); size != int64(len("measured")) {
 		t.Fatalf("the volume measured %d bytes, want %d", size, len("measured"))
