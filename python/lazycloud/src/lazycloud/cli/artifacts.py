@@ -5,7 +5,7 @@ from typing import Annotated
 import typer
 
 from lazycloud.cli.components.ids import parse_id
-from lazycloud.cli.components.options import WorkspaceOption
+from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import print_payload
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_storage
@@ -43,7 +43,7 @@ def delete_artifact(
     ctx: typer.Context,
     artifact_id: str,
     workspace: WorkspaceOption = None,
-    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+    yes: YesOption = False,
 ) -> None:
     selected = parse_id(artifact_id, "ARTIFACT_ID")
     confirm_destructive(

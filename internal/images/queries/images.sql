@@ -53,10 +53,15 @@ order by c.id is null, h.snapshot_id is not null, r.id, h.snapshot_id
 limit 1;
 
 -- name: DropWorkspaceImages :many
-delete from workspace_images
-where workspace_id = @workspace_id
-  and (image_digest = @image_digest or (kind = 'mirror' and image_digest = any(@mirrors::bytea[])))
-returning reference;
+with dropped as (
+    delete from workspace_images w
+    where w.workspace_id = @workspace_id
+      and (w.image_digest = @image_digest or (w.kind = 'mirror' and w.image_digest = any(@mirrors::bytea[])))
+    returning w.workspace_id, w.image_digest, w.reference
+)
+select reference from dropped
+union
+select v.reference from workspace_image_revisions v join dropped d using (workspace_id, image_digest);
 
 -- name: QueueReferenceDeletions :exec
 with unused as (
@@ -66,7 +71,7 @@ insert into image_reference_deletions (reference)
 select unnest(@refs::text[])
 on conflict do nothing;
 
--- name: KeepReference :exec
+-- name: DequeueReference :exec
 delete from image_reference_deletions where reference = @reference;
 
 -- name: WorkspaceOnCustomerHosts :one
@@ -133,8 +138,14 @@ set state = 'failed', failure = @failure::text, failure_transient = @transient, 
 where id = @id;
 
 -- name: PublishWorkspaceImage :exec
-update workspace_images set reference = @reference::text, ready_at = now()
-where workspace_id = @workspace_id and image_digest = @image_digest;
+with retained as (
+    insert into workspace_image_revisions (workspace_id, image_digest, reference)
+    select w.workspace_id, w.image_digest, w.reference from workspace_images w
+    where w.workspace_id = @workspace_id and w.image_digest = @image_digest and w.reference <> @reference::text
+    on conflict do nothing
+)
+update workspace_images w set reference = @reference::text, ready_at = now()
+where w.workspace_id = @workspace_id and w.image_digest = @image_digest;
 
 -- name: CountBuildLogs :exec
 update image_builds set log_bytes = log_bytes + @bytes, log_lines = log_lines + @lines where id = @id;

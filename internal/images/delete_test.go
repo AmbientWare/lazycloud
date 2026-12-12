@@ -141,8 +141,10 @@ func TestAnImageInUseIsNotDeleted(t *testing.T) {
 	next := dbtest.One[uuid.UUID](t, f.pool, `insert into releases (workload_id, version, spec, spec_digest, source_sha256)
 		values ($1, 2, '{}', sha256('t'::bytea), sha256('t'::bytea)) returning id`, workload)
 	dbtest.Exec(t, f.pool, "update workloads set active_release_id = $1 where id = $2", next, workload)
-	snapshot := dbtest.One[uuid.UUID](t, f.pool, `insert into memory_snapshots (workspace_id, release_id, state, size_bytes, sha256, finished_at)
-		values ($1, $2, 'available', 1, $3, now()) returning id`, uuid.UUID(ws), release, hex64("7"))
+	snapshot := dbtest.One[uuid.UUID](t, f.pool, `insert into memory_snapshots (workspace_id, release_id, state)
+		values ($1, $2, 'pending') returning id`, uuid.UUID(ws), release)
+	refused("a memory snapshot is uploading", "memory snapshot "+snapshot.String())
+	dbtest.Exec(t, f.pool, "update memory_snapshots set state = 'available', size_bytes = 1, sha256 = $2, finished_at = now() where id = $1", snapshot, hex64("7"))
 	refused("a memory snapshot of it can be restored", "memory snapshot "+snapshot.String())
 
 	dbtest.Exec(t, f.pool, "update workloads set desired_state = 'deleted', deleted_at = now() where id = $1", workload)
@@ -256,14 +258,14 @@ func TestImagesAreListedNewestFirstWithoutThePlatformsMirrors(t *testing.T) {
 		t.Fatalf("second page: %+v %q %v", rest, end, err)
 	}
 	listed := slices.Concat(first, rest)
-	kinds := map[string]images.Kind{}
+	kinds := map[string]apitypes.ImageKind{}
 	for n, image := range listed {
 		kinds[image.ID] = image.Kind
 		if n > 0 && image.CreatedAt.After(listed[n-1].CreatedAt) {
 			t.Fatalf("image %d is newer than the one before it", n)
 		}
 	}
-	want := map[string]images.Kind{built: images.KindBuilt, env.Image.ID: images.KindBuilt, filesystem: images.KindFilesystem}
+	want := map[string]apitypes.ImageKind{built: apitypes.Built, env.Image.ID: apitypes.Built, filesystem: apitypes.Filesystem}
 	if len(kinds) != len(want) || kinds[built] != want[built] || kinds[env.Image.ID] != want[env.Image.ID] || kinds[filesystem] != want[filesystem] {
 		t.Fatalf("listed %v, want %v", kinds, want)
 	}
@@ -275,5 +277,40 @@ func TestImagesAreListedNewestFirstWithoutThePlatformsMirrors(t *testing.T) {
 	}
 	if _, _, err := f.images.List(ctx, ws, "not-a-cursor", 2); !errors.Is(err, apitypes.ErrInvalidCursor) {
 		t.Fatalf("a cursor that was never issued: %v", err)
+	}
+}
+
+func TestAnImageKeepsEveryRebuildUntilDeletion(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ws, host := f.workspace(t, "a"), f.host(t)
+	id, shared := f.built(t, ws, host, numpy())
+	repo := f.workspaceImageRepository(t, ws, id)
+	var own []string
+	for range 2 {
+		if _, err := f.images.Build(t.Context(), ws, numpy(), true); err != nil {
+			t.Fatal(err)
+		}
+		digest := pushRandom(t, repo+":rebuilt")
+		f.publish(t, host, placeAndStart(t, f, host), repo, digest)
+		own = append(own, repo+"@"+digest)
+	}
+	f.sweep(t)
+	for _, ref := range own {
+		if !f.stored(t, ref) {
+			t.Fatalf("lost rebuilt image %s before deletion", ref)
+		}
+	}
+	if err := f.images.Delete(t.Context(), ws, id); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(t)
+	for _, ref := range own {
+		if f.stored(t, ref) {
+			t.Fatalf("rebuilt image %s survived deletion", ref)
+		}
+	}
+	if !f.stored(t, shared) {
+		t.Fatal("deleting a rebuild also deleted the shared image")
 	}
 }

@@ -47,9 +47,10 @@ declares. Several references deploy separate apps together.
 uv run lazycloud run HANDLER [ARGS]... [options]
 ```
 
-Calls a function once in the cloud from your working tree, with no deploy, and
-prints the result. JSON arguments become Python values; anything else stays a
-string:
+Calls a function once in the cloud and prints the result. See
+[where a call goes](/concepts#where-a-call-goes) for when it uses a preview
+or an existing deployment. JSON arguments become Python values. Other
+arguments stay strings.
 
 ```bash
 uv run lazycloud run quickstart:hello LazyCloud

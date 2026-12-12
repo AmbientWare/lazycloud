@@ -834,23 +834,28 @@ func writeLedger(ctx context.Context, q *Queries, users []uuid.UUID, p InsertLed
 }
 
 type Egress struct {
-	Workspace uuid.UUID
-	App       *uuid.UUID
-	Workload  *uuid.UUID
-	Bytes     int64
-	At        time.Time
+	Workspace, App, Workload uuid.UUID
+	At                       time.Time
 }
 
 const egressLag = 5 * time.Minute
 
-func RecordEgress(ctx context.Context, db DBTX, e Egress) error {
-	if e.Bytes <= 0 {
+func RecordEgress(ctx context.Context, db DBTX, sent map[Egress]int64) error {
+	var p RecordEgressParams
+	for e, bytes := range sent {
+		if bytes <= 0 {
+			continue
+		}
+		p.WorkspaceIds = append(p.WorkspaceIds, e.Workspace)
+		p.AppIds = append(p.AppIds, e.App)
+		p.WorkloadIds = append(p.WorkloadIds, e.Workload)
+		p.Quarters = append(p.Quarters, e.At.UTC().Truncate(MeteringPeriod))
+		p.Bytes = append(p.Bytes, bytes)
+	}
+	if len(p.Bytes) == 0 {
 		return nil
 	}
-	err := New(db).RecordEgress(ctx, RecordEgressParams{
-		WorkspaceID: e.Workspace, AppID: orNil(e.App), WorkloadID: orNil(e.Workload),
-		Quarter: e.At.UTC().Truncate(MeteringPeriod), Bytes: e.Bytes,
-	})
+	err := New(db).RecordEgress(ctx, p)
 	if err != nil {
 		return fmt.Errorf("record egress: %w", err)
 	}

@@ -93,7 +93,7 @@ func (i *Images) Delete(ctx context.Context, workspace identity.WorkspaceID, id 
 		if err != nil {
 			return fmt.Errorf("drop image: %w", err)
 		}
-		stored := i.config.storedCopies(workspace, Kind(held.Kind), held.Dockerfile, published...)
+		stored := i.config.workspaceOwnedReferences(workspace, apitypes.ImageKind(held.Kind), held.Dockerfile, published...)
 		if err := q.QueueReferenceDeletions(ctx, stored); err != nil {
 			return fmt.Errorf("queue stored references: %w", err)
 		}
@@ -121,10 +121,8 @@ func heldBy(id string, h ImageHolderRow) error {
 		id, h.Kind, h.Workload, h.App)
 }
 
-// storedCopies is what the registry stores for workspace alone among an
-// image's references and, for a filesystem, the source it was published from.
-func (c Config) storedCopies(workspace identity.WorkspaceID, kind Kind, dockerfile string, references ...*string) []string {
-	if kind == KindFilesystem {
+func (c Config) workspaceOwnedReferences(workspace identity.WorkspaceID, kind apitypes.ImageKind, dockerfile string, references ...*string) []string {
+	if kind == apitypes.Filesystem {
 		source := dockerfileBase(dockerfile)
 		references = append(references, &source)
 	}
@@ -211,16 +209,25 @@ func (i *Images) deleteReferences(ctx context.Context, logger *slog.Logger) erro
 }
 
 func (i *Images) deleteHoldingQueueRow(ctx context.Context, reference string) error {
-	return pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
-		claimed, err := i.queries.WithTx(tx).ClaimReferenceDeletion(ctx, reference)
+	var failed error
+	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
+		q := i.queries.WithTx(tx)
+		claimed, err := q.ClaimReferenceDeletion(ctx, reference)
 		if err != nil {
 			return fmt.Errorf("claim reference: %w", err)
 		}
 		if claimed == 0 {
 			return nil
 		}
-		return i.deleteStored(ctx, reference)
+		failed = i.deleteStored(ctx, reference)
+		if failed == nil {
+			if err := q.DequeueReference(ctx, reference); err != nil {
+				return fmt.Errorf("dequeue deleted reference: %w", err)
+			}
+		}
+		return nil
 	})
+	return errors.Join(failed, err)
 }
 
 func (i *Images) deleteStored(ctx context.Context, stored string) error {

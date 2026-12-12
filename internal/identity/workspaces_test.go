@@ -194,6 +194,9 @@ func TestOnlyItsOwnerOrAPlatformAdministratorDeletesAWorkspaceAndItShowsWhoMay(t
 		}
 	}
 	shows("its owner, who keeps another", owner, "second", true)
+	if ws, err := f.id.RenameWorkspace(ctx, owner, "second", "second"); err != nil || !ws.Deletion.Allowed {
+		t.Fatalf("repeating a rename changed the owner's right to delete the workspace: %+v, %v", ws.Deletion, err)
+	}
 	shows("a workspace administrator", helper, "second", false)
 	shows("the owner's workspace token", f.tokenPrincipal("owner@example.com", "second"), "second", false)
 

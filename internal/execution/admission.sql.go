@@ -224,6 +224,30 @@ func (q *Queries) LockUpstreamTasks(ctx context.Context, arg LockUpstreamTasksPa
 	return items, nil
 }
 
+const missingWorkspaceImage = `-- name: MissingWorkspaceImage :one
+with requested as (
+    select unnest($2::text[]) as id, unnest($3::text[]) as ref
+), ordered as (
+    select distinct id, ref from requested order by id, ref
+)
+select id::text from ordered
+where not hold_workspace_image($1::uuid, id, nullif(ref, ''))
+limit 1
+`
+
+type MissingWorkspaceImageParams struct {
+	WorkspaceID uuid.UUID
+	ImageIds    []string
+	Refs        []string
+}
+
+func (q *Queries) MissingWorkspaceImage(ctx context.Context, arg MissingWorkspaceImageParams) (string, error) {
+	row := q.db.QueryRow(ctx, missingWorkspaceImage, arg.WorkspaceID, arg.ImageIds, arg.Refs)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const parentTask = `-- name: ParentTask :one
 select t.id, t.root_task_id, r.submitted_by
 from tasks t

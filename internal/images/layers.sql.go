@@ -29,11 +29,12 @@ func (q *Queries) AbandonUpload(ctx context.Context, arg AbandonUploadParams) er
 }
 
 const claimReferenceDeletion = `-- name: ClaimReferenceDeletion :execrows
-delete from image_reference_deletions d
+update image_reference_deletions d set created_at = now()
 where d.reference = $1
   and not exists (select 1 from live_image_references l where l.reference = d.reference)
 `
 
+// A registry refusal moves the reference behind the rest of the queue.
 func (q *Queries) ClaimReferenceDeletion(ctx context.Context, reference string) (int64, error) {
 	result, err := q.db.Exec(ctx, claimReferenceDeletion, reference)
 	if err != nil {

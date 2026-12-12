@@ -102,13 +102,11 @@ func (h *HostEgress) record(ctx context.Context, pending map[uuid.UUID]EgressCou
 		if err != nil {
 			return fmt.Errorf("advance egress counters: %w", err)
 		}
+		sent := make(map[Egress]int64, len(rows))
 		for _, r := range rows {
-			app, workload := r.AppID, r.WorkloadID
-			if err := RecordEgress(ctx, tx, Egress{Workspace: r.WorkspaceID, App: &app, Workload: &workload, Bytes: r.Bytes, At: now}); err != nil {
-				return err
-			}
+			sent[Egress{Workspace: r.WorkspaceID, App: r.AppID, Workload: r.WorkloadID, At: now}] += r.Bytes
 		}
-		return nil
+		return RecordEgress(ctx, tx, sent)
 	})
 	if err != nil {
 		return fmt.Errorf("record host egress: %w", err)

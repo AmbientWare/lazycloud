@@ -340,7 +340,7 @@ def parent_task_id() -> UUID | None:
         return None
 
 
-EntryT = TypeVar("EntryT", LogEntry, ContainerLogEntry, ImageBuildLogEntry)
+EntryT = TypeVar("EntryT", bound=LogEntry | ContainerLogEntry | ImageBuildLogEntry)
 
 
 def follow_log_stream(

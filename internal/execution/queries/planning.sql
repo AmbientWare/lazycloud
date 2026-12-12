@@ -99,6 +99,7 @@ select @workspace_id, r.id, r.workload_id, 'pending', @slots, @cpu_millis, @memo
        (@replaces::uuid[])[n]
 from releases r, generate_series(1, @count::int) n
 where r.id = @release_id
+  and hold_workspace_image(@workspace_id, r.spec -> 'image' ->> 'image_id', r.spec -> 'image' ->> 'reference')
 returning id;
 
 -- name: LeavingContainers :many

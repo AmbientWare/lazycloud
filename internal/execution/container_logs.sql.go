@@ -277,21 +277,23 @@ func (q *Queries) ReleaseLogsAfter(ctx context.Context, arg ReleaseLogsAfterPara
 	return items, nil
 }
 
-const requestHasLogs = `-- name: RequestHasLogs :one
+const requestExists = `-- name: RequestExists :one
 select exists (
+    select 1 from http_requests h where h.id = $1 and h.workspace_id = $2
+    union all
     select 1 from container_logs l
     join containers c on c.id = l.container_id
     where l.request_id = $1 and c.workspace_id = $2
 )::bool
 `
 
-type RequestHasLogsParams struct {
-	RequestID   *uuid.UUID
+type RequestExistsParams struct {
+	RequestID   uuid.UUID
 	WorkspaceID uuid.UUID
 }
 
-func (q *Queries) RequestHasLogs(ctx context.Context, arg RequestHasLogsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, requestHasLogs, arg.RequestID, arg.WorkspaceID)
+func (q *Queries) RequestExists(ctx context.Context, arg RequestExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, requestExists, arg.RequestID, arg.WorkspaceID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

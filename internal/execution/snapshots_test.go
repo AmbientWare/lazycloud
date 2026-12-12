@@ -15,9 +15,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func saysItCheckpoints(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, said bool) {
+func disableCheckpoints(t *testing.T, pool *pgxpool.Pool, host uuid.UUID) {
 	t.Helper()
-	dbtest.Exec(t, pool, "update hosts set checkpoints = $2 where id = $1", host, said)
+	dbtest.Exec(t, pool, "update hosts set checkpoints = false where id = $1", host)
 }
 
 func TestAutomaticSnapshotTakesTheOldestReadyContainerOnce(t *testing.T) {
@@ -26,7 +26,7 @@ func TestAutomaticSnapshotTakesTheOldestReadyContainerOnce(t *testing.T) {
 	e := NewExecution(pool)
 	f := deployedFunction(t, pool, `{"checkpoint": {}}`)
 	host, cannot := newHost(t, pool), newHost(t, pool)
-	saysItCheckpoints(t, pool, cannot, false)
+	disableCheckpoints(t, pool, cannot)
 	readyContainer(t, pool, f, cannot, time.Hour)
 	oldest := readyContainer(t, pool, f, host, time.Minute)
 	readyContainer(t, pool, f, host, time.Second)
@@ -62,7 +62,7 @@ func TestAnAutomaticSnapshotNoHostCanTakeSaysWhyOnce(t *testing.T) {
 	e := NewExecution(pool)
 	f := deployedFunction(t, pool, `{"checkpoint": {}}`)
 	cannot := newHost(t, pool)
-	saysItCheckpoints(t, pool, cannot, false)
+	disableCheckpoints(t, pool, cannot)
 	skipped := readyContainer(t, pool, f, cannot, time.Hour)
 	var logged bytes.Buffer
 	take := func() {
@@ -103,7 +103,7 @@ func TestASnapshotIsRefusedAtOnceOnAHostThatDoesNotCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := readyOnHost(t, pool, e, inst.ID)
-	saysItCheckpoints(t, pool, host, false)
+	disableCheckpoints(t, pool, host)
 	var unsupported *UnsupportedError
 	if _, err := e.CreateSnapshot(t.Context(), CallerUser, f.workspace, inst.ID, nil); !errors.As(err, &unsupported) {
 		t.Fatalf("snapshot on a host that said it cannot checkpoint: %v, want it refused as unsupported", err)

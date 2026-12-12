@@ -18,8 +18,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// containerAPI serves the container API socket against link, as the agent's
-// side of the container link, and returns a client of that socket.
 func containerAPI(t *testing.T, link hostproto.ContainerLinkServer) *http.Client {
 	t.Helper()
 	dir := testkit.ShortDir(t)

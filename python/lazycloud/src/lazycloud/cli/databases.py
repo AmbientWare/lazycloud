@@ -364,9 +364,10 @@ def database_delete(
         ctx,
         subject=f"database delete `{name}`",
         consequence=(
-            "Deleting this database removes its data and its secrets; a final backup is kept."
+            "This removes the database and its secrets. A final backup replaces earlier backups. "
+            "A lost disk keeps only the latest available backup. Caches have no backup."
             if final_backup
-            else "Deleting this database removes its data, its secrets and every backup of it."
+            else "This removes the database, its secrets and every backup."
         ),
         yes=yes,
     )

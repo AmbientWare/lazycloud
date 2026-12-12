@@ -74,8 +74,6 @@ func privateDestinations(bridges []containerBridge) ([]netip.Prefix, error) {
 // Docker masquerades it, so its source is still the container's address.
 // What a container sends the host itself does not pass it: pod connections,
 // the edge's tunnels, and what the agent carries to the platform's storage.
-// No destination is left out by its address, which a customer's own bucket
-// shares with the platform's.
 func (f *bridgeFilter) queueEgressCount(conn *nftables.Conn, table *nftables.Table, private []netip.Prefix) error {
 	counted := &nftables.Set{
 		Table: table, Name: "egress", ID: egressCounterSetID,

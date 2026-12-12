@@ -125,6 +125,9 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "the workload is deleted"}
 		}
 		spec := row.Spec
+		if err := HoldWorkspaceImages(ctx, tx, workspace, spec); err != nil {
+			return err
+		}
 		if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(workspace), spec); err != nil {
 			return err
 		}
@@ -301,7 +304,7 @@ func (e *Execution) ReleaseContainers(ctx context.Context, holder uuid.UUID, con
 		if err := q.LockShellContainers(ctx, ids); err != nil {
 			return fmt.Errorf("lock shell containers: %w", err)
 		}
-		if err := q.EndContainerLeases(ctx, EndContainerLeasesParams{HolderID: holder, ContainerIds: ids}); err != nil {
+		if err := q.UpsertContainerLeases(ctx, UpsertContainerLeasesParams{HolderID: holder, ContainerIds: ids, TtlSeconds: 0}); err != nil {
 			return fmt.Errorf("end leases: %w", err)
 		}
 		rows, err := q.DrainClosedShells(ctx, ids)

@@ -979,24 +979,31 @@ func (q *Queries) PruneCursors(ctx context.Context, arg PruneCursorsParams) (int
 
 const recordEgress = `-- name: RecordEgress :exec
 insert into egress_quarters (workspace_id, app_id, workload_id, quarter, bytes)
-values ($1, $2, $3, $4, $5)
+select workspace_id, app_id, workload_id, quarter, sum(bytes)::bigint
+from (
+    select unnest($1::uuid[]) as workspace_id, unnest($2::uuid[]) as app_id,
+           unnest($3::uuid[]) as workload_id, unnest($4::timestamptz[]) as quarter,
+           unnest($5::bigint[]) as bytes
+) sent
+group by workspace_id, app_id, workload_id, quarter
+order by workspace_id, app_id, workload_id, quarter
 on conflict (workspace_id, app_id, workload_id, quarter) do update set bytes = egress_quarters.bytes + excluded.bytes
 `
 
 type RecordEgressParams struct {
-	WorkspaceID uuid.UUID
-	AppID       uuid.UUID
-	WorkloadID  uuid.UUID
-	Quarter     time.Time
-	Bytes       int64
+	WorkspaceIds []uuid.UUID
+	AppIds       []uuid.UUID
+	WorkloadIds  []uuid.UUID
+	Quarters     []time.Time
+	Bytes        []int64
 }
 
 func (q *Queries) RecordEgress(ctx context.Context, arg RecordEgressParams) error {
 	_, err := q.db.Exec(ctx, recordEgress,
-		arg.WorkspaceID,
-		arg.AppID,
-		arg.WorkloadID,
-		arg.Quarter,
+		arg.WorkspaceIds,
+		arg.AppIds,
+		arg.WorkloadIds,
+		arg.Quarters,
 		arg.Bytes,
 	)
 	return err

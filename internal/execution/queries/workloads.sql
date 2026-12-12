@@ -34,7 +34,9 @@ where c.id = @id and c.workspace_id = @workspace_id;
 
 -- name: UpsertContainerLeases :exec
 insert into container_leases (container_id, holder_id, expires_at)
-select unnest(@container_ids::uuid[]), @holder_id, now() + make_interval(secs => @ttl_seconds::float8)
+select id, @holder_id, now() + make_interval(secs => @ttl_seconds::float8)
+from containers where id = any(@container_ids::uuid[]) and state <> 'stopped'
+order by id
 on conflict (container_id, holder_id) do update set expires_at = excluded.expires_at;
 
 -- name: LockShellContainers :exec
@@ -42,10 +44,6 @@ select id from containers
 where id = any(@container_ids::uuid[]) and purpose = 'shell'
 order by id
 for update;
-
--- name: EndContainerLeases :exec
-update container_leases set expires_at = least(expires_at, now())
-where holder_id = @holder_id and container_id = any(@container_ids::uuid[]);
 
 -- name: DrainClosedShells :many
 update containers c

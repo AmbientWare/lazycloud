@@ -341,21 +341,6 @@ func (q *Queries) DrainUnservedInstances(ctx context.Context) ([]DrainUnservedIn
 	return items, nil
 }
 
-const endContainerLeases = `-- name: EndContainerLeases :exec
-update container_leases set expires_at = least(expires_at, now())
-where holder_id = $1 and container_id = any($2::uuid[])
-`
-
-type EndContainerLeasesParams struct {
-	HolderID     uuid.UUID
-	ContainerIds []uuid.UUID
-}
-
-func (q *Queries) EndContainerLeases(ctx context.Context, arg EndContainerLeasesParams) error {
-	_, err := q.db.Exec(ctx, endContainerLeases, arg.HolderID, arg.ContainerIds)
-	return err
-}
-
 const endWakeOfContainer = `-- name: EndWakeOfContainer :exec
 update pod_states s set woken_at = null
 from containers c
@@ -1321,18 +1306,20 @@ func (q *Queries) TouchContainer(ctx context.Context, id uuid.UUID) error {
 
 const upsertContainerLeases = `-- name: UpsertContainerLeases :exec
 insert into container_leases (container_id, holder_id, expires_at)
-select unnest($1::uuid[]), $2, now() + make_interval(secs => $3::float8)
+select id, $1, now() + make_interval(secs => $2::float8)
+from containers where id = any($3::uuid[]) and state <> 'stopped'
+order by id
 on conflict (container_id, holder_id) do update set expires_at = excluded.expires_at
 `
 
 type UpsertContainerLeasesParams struct {
-	ContainerIds []uuid.UUID
 	HolderID     uuid.UUID
 	TtlSeconds   float64
+	ContainerIds []uuid.UUID
 }
 
 func (q *Queries) UpsertContainerLeases(ctx context.Context, arg UpsertContainerLeasesParams) error {
-	_, err := q.db.Exec(ctx, upsertContainerLeases, arg.ContainerIds, arg.HolderID, arg.TtlSeconds)
+	_, err := q.db.Exec(ctx, upsertContainerLeases, arg.HolderID, arg.TtlSeconds, arg.ContainerIds)
 	return err
 }
 

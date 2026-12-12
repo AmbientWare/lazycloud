@@ -124,7 +124,7 @@ func (s *server) pinImage(ctx context.Context, workspace identity.WorkspaceID, s
 
 func imageOut(i images.Image) apitypes.Image {
 	return apitypes.Image{
-		Id: i.ID, Kind: apitypes.ImageKind(i.Kind), PythonVersion: i.PythonVersion, Architecture: apitypes.ImageArchitecture(i.Architecture),
+		Id: i.ID, Kind: i.Kind, PythonVersion: i.PythonVersion, Architecture: apitypes.ImageArchitecture(i.Architecture),
 		Ready: i.Reference != nil, CreatedAt: i.CreatedAt, ReadyAt: i.ReadyAt,
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -182,6 +183,9 @@ func (e *Execution) AdmitCold(ctx context.Context, workspace uuid.UUID, spec api
 	req := billing.DeclaredBy(&spec.Resources, spec.Placement, spec.Autoscaler).Request(workspace)
 	req.Cold = true
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		if err := HoldWorkspaceImages(ctx, tx, identity.WorkspaceID(workspace), spec); err != nil {
+			return err
+		}
 		_, err := billing.Admit(ctx, tx, req)
 		return err
 	})

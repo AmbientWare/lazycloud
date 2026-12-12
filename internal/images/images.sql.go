@@ -226,11 +226,25 @@ func (q *Queries) CountBuildLogs(ctx context.Context, arg CountBuildLogsParams) 
 	return err
 }
 
+const dequeueReference = `-- name: DequeueReference :exec
+delete from image_reference_deletions where reference = $1
+`
+
+func (q *Queries) DequeueReference(ctx context.Context, reference string) error {
+	_, err := q.db.Exec(ctx, dequeueReference, reference)
+	return err
+}
+
 const dropWorkspaceImages = `-- name: DropWorkspaceImages :many
-delete from workspace_images
-where workspace_id = $1
-  and (image_digest = $2 or (kind = 'mirror' and image_digest = any($3::bytea[])))
-returning reference
+with dropped as (
+    delete from workspace_images w
+    where w.workspace_id = $1
+      and (w.image_digest = $2 or (w.kind = 'mirror' and w.image_digest = any($3::bytea[])))
+    returning w.workspace_id, w.image_digest, w.reference
+)
+select reference from dropped
+union
+select v.reference from workspace_image_revisions v join dropped d using (workspace_id, image_digest)
 `
 
 type DropWorkspaceImagesParams struct {
@@ -535,15 +549,6 @@ func (q *Queries) InsertImage(ctx context.Context, arg InsertImageParams) (strin
 	return id, err
 }
 
-const keepReference = `-- name: KeepReference :exec
-delete from image_reference_deletions where reference = $1
-`
-
-func (q *Queries) KeepReference(ctx context.Context, reference string) error {
-	_, err := q.db.Exec(ctx, keepReference, reference)
-	return err
-}
-
 const latestBuild = `-- name: LatestBuild :one
 select id, image_digest, state, failure, failure_transient, created_at, finished_at, traceparent
 from image_builds where image_digest = $1
@@ -750,8 +755,14 @@ func (q *Queries) PublishImage(ctx context.Context, arg PublishImageParams) erro
 }
 
 const publishWorkspaceImage = `-- name: PublishWorkspaceImage :exec
-update workspace_images set reference = $1::text, ready_at = now()
-where workspace_id = $2 and image_digest = $3
+with retained as (
+    insert into workspace_image_revisions (workspace_id, image_digest, reference)
+    select w.workspace_id, w.image_digest, w.reference from workspace_images w
+    where w.workspace_id = $2 and w.image_digest = $3 and w.reference <> $1::text
+    on conflict do nothing
+)
+update workspace_images w set reference = $1::text, ready_at = now()
+where w.workspace_id = $2 and w.image_digest = $3
 `
 
 type PublishWorkspaceImageParams struct {

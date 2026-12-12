@@ -100,7 +100,7 @@ func (a *Agent) pushFilesystem(ctx context.Context, request *hostproto.PublishFi
 
 	tag := request.GetRepository() + ":fs-" + request.GetRequestId()
 	began := time.Now()
-	bound, err := c.archiveBound(inspect.Container.HostConfig)
+	bound, err := archiveBound(inspect.Container.HostConfig)
 	if err != nil {
 		return "", "", err
 	}
@@ -169,29 +169,18 @@ func encodeLogin(auth *hostproto.RegistryAuth) (string, error) {
 	return encoded, nil
 }
 
-func (c *container) archiveBound(host *containertypes.HostConfig) (int64, error) {
-	workspace, err := hostWorkspaceArchiveBytes(host)
-	if err != nil {
-		return 0, err
-	}
-	return diskLimitBytes(host) + workspace + c.diskBytes(), nil
-}
-
 func diskLimitBytes(host *containertypes.HostConfig) int64 {
-	if host == nil {
-		return unlimitedDiskArchiveBytes
-	}
 	if size, err := strconv.ParseInt(host.StorageOpt["size"], 10, 64); err == nil && size > 0 {
 		return size
 	}
 	return unlimitedDiskArchiveBytes
 }
 
-func hostWorkspaceArchiveBytes(host *containertypes.HostConfig) (int64, error) {
+func archiveBound(host *containertypes.HostConfig) (int64, error) {
 	if host == nil {
-		return 0, nil
+		return unlimitedDiskArchiveBytes, nil
 	}
-	var total int64
+	total := diskLimitBytes(host)
 	for _, m := range host.Mounts {
 		if m.Target != containerWorkspace {
 			continue
@@ -203,19 +192,6 @@ func hostWorkspaceArchiveBytes(host *containertypes.HostConfig) (int64, error) {
 		total += tree.Allocated + tree.Entries*archiveEntryBytes
 	}
 	return total, nil
-}
-
-func (c *container) diskBytes() int64 {
-	c.disks.mu.Lock()
-	defer c.disks.mu.Unlock()
-	var total int64
-	for _, d := range c.disks.disks {
-		var fs unix.Statfs_t
-		if err := unix.Statfs(c.a.diskMount(c.id, d.Name), &fs); err == nil {
-			total += statfsBytes(&fs)
-		}
-	}
-	return total
 }
 
 // archiveEntryBytes allows for an entry's header, its padding and a long

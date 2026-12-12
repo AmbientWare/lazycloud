@@ -366,7 +366,16 @@ def test_a_deployment_command_takes_the_app_when_several_apps_share_the_name(
     @fake_api.route("GET", f"{TEAM}/workloads")
     def listing(request: ApiRequest) -> Reply:
         apps = request.query.get("app")
-        return json_reply({"workloads": [pod for pod in pods if not apps or pod["app"] in apps]})
+        ids = request.query.get("id")
+        return json_reply(
+            {
+                "workloads": [
+                    pod
+                    for pod in pods
+                    if (not apps or pod["app"] in apps) and (not ids or pod["id"] in ids)
+                ]
+            }
+        )
 
     fake_api.route("POST", f"{WEB}/(stop|start|scale)")(lambda _: json_reply(WEB_POD))
     fake_api.route("DELETE", WEB)(lambda _: json_reply(WEB_POD))
@@ -375,11 +384,13 @@ def test_a_deployment_command_takes_the_app_when_several_apps_share_the_name(
     )
 
     ambiguous = invoke_cli("--json", *command)
+    by_id = [WORKLOAD_ID if part == "web" else part for part in command]
+    wrong_app = invoke_cli("--json", *by_id, "--app", "site")
     named = invoke_cli("--json", *command, "--app", "tools")
 
     assert ambiguous.exit_code != 0
+    assert wrong_app.exit_code != 0
     assert named.exit_code == 0, named.output
-    assert len([call for call in fake_api.requests if call.path.startswith(WEB)]) == 1
 
 
 def test_version_prints_the_installed_version() -> None:
@@ -532,9 +543,10 @@ def test_cloud_validate_exits_non_zero_when_aws_refuses_the_authorization(
     [
         ({"kind": "pod", "exit_code": 0}, 0),
         ({"kind": "pod", "exit_code": 3}, 3),
+        ({"kind": "endpoint", "exit_code": 0}, 0),
         ({"stop_reason": "crashed"}, 1),
     ],
-    ids=["command succeeded", "command failed", "crashed"],
+    ids=["command succeeded", "command failed", "endpoint", "crashed"],
 )
 def test_container_attach_follows_the_container_and_exits_with_its_outcome(
     fake_api: FakeApi, stopped: dict[str, object], code: int
@@ -556,13 +568,13 @@ def test_container_attach_follows_the_container_and_exits_with_its_outcome(
         )
     )
     fake_api.route("GET", f"{BOX}/logs")(
-        lambda _: (200, {}, ndjson(log_record(TASK_ID, 1, "serving")))
+        lambda _: (200, {}, ndjson(log_record(TASK_ID, 1, "task output")))
     )
 
     result = invoke_cli("container", "attach", CONTAINER_ID)
 
     assert result.exit_code == code, result.output
-    assert "serving" in result.output
+    assert ("serving" if stopped.get("kind") else "task output") in result.output
 
 
 def test_image_list_follows_pages_and_shows_each_image_whole(fake_api: FakeApi) -> None:
@@ -584,6 +596,10 @@ def test_image_list_follows_pages_and_shows_each_image_whole(fake_api: FakeApi) 
 
 def test_image_delete_asks_first_and_deletes_once_confirmed(fake_api: FakeApi) -> None:
     fake_api.route("DELETE", f"{TEAM}/images/{IMAGE_ID}")(lambda request: (204, {}, b""))
+
+    blank = invoke_cli("image", "delete", "", "-y")
+    assert blank.exit_code != 0
+    assert not fake_api.requests
 
     unconfirmed = invoke_cli("image", "delete", IMAGE_ID)
 

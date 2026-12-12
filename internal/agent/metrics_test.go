@@ -98,15 +98,14 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 const (
 	heldMemoryBytes = 128 << 20
 	memoryHolder    = `
-import os, time
+import os, signal
 block = os.urandom(1 << 20)
 in_the_process = bytearray(block * 96)
 with open("/dev/shm/held", "wb") as shared:
     shared.write(block * 32)
-if os.fork() == 0:
-    time.sleep(600)
-print("forked", flush=True)
-time.sleep(600)
+if os.fork():
+    print("forked", flush=True)
+signal.pause()
 `
 )
 
@@ -152,7 +151,7 @@ func nextMemorySample(t *testing.T, s *serverSession, id string) uint64 {
 const (
 	cachedFileBytes = 96 << 20
 	fileReader      = `
-import os, time
+import os, signal
 block = os.urandom(1 << 20)
 with open("/var/tmp/written", "wb") as written:
     for _ in range(96):
@@ -161,7 +160,7 @@ with open("/var/tmp/written", "rb") as written:
     while written.read(1 << 20):
         pass
 print("read", flush=True)
-time.sleep(600)
+signal.pause()
 `
 )
 

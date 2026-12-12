@@ -33,54 +33,41 @@ type controlCall struct {
 	body        []byte
 }
 
-type calledStream struct {
-	grpc.ServerStream
-	ctx   context.Context
-	call  controlCall
-	whole chan struct{}
-	calls chan<- controlCall
-	sent  int
+type streamReply struct {
+	message *hostproto.ForwardUp
+	err     error
 }
 
-func (s *calledStream) Context() context.Context { return s.ctx }
+type hostStream struct {
+	grpc.ServerStream
+	ctx     context.Context
+	up      chan streamReply
+	receive func(*hostStream, *hostproto.ForwardDown)
+	call    controlCall
+}
 
-func (s *calledStream) Send(down *hostproto.ForwardDown) error {
-	switch body := down.GetBody().(type) {
-	case *hostproto.ForwardDown_Head:
-		request := body.Head.GetControl()
-		s.call = controlCall{method: request.GetMethod(), uri: request.GetUri(), header: http.Header{}}
-		hostproto.HeadersIn(s.call.header, request.GetHeaders())
-	case *hostproto.ForwardDown_Data:
-		s.call.body = append(s.call.body, body.Data...)
-	case *hostproto.ForwardDown_End:
-		s.calls <- s.call
-		close(s.whole)
-	}
+func (s *hostStream) Context() context.Context { return s.ctx }
+
+func (s *hostStream) Send(down *hostproto.ForwardDown) error {
+	s.receive(s, down)
 	return nil
 }
 
-func (s *calledStream) Recv() (*hostproto.ForwardUp, error) {
+func (s *hostStream) reply(message *hostproto.ForwardUp, err error) {
 	select {
-	case <-s.whole:
+	case s.up <- streamReply{message, err}:
+	case <-s.ctx.Done():
+	}
+}
+
+func (s *hostStream) Recv() (*hostproto.ForwardUp, error) {
+	select {
+	case reply := <-s.up:
+		return reply.message, reply.err
 	case <-s.ctx.Done():
 		return nil, s.ctx.Err()
 	}
-	s.sent++
-	switch s.sent {
-	case 1:
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusOK, Headers: hostproto.HeadersOut(http.Header{
-			"Content-Type": {"text/plain"}, "Content-Disposition": {"attachment"}, "X-Supervisor": {"its own"},
-		})}}}, nil
-	case 2:
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: []byte("done")}}, nil
-	case 3:
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil
-	}
-	<-s.ctx.Done()
-	return nil, s.ctx.Err()
 }
-
-type hostStream = grpc.BidiStreamingServer[hostproto.ForwardUp, hostproto.ForwardDown]
 
 func (e *env) readyContainer(t *testing.T) (container, host uuid.UUID) {
 	t.Helper()
@@ -93,70 +80,38 @@ where r.id = $1 and w.name = 'acme' returning id`, release.Id, host)
 	return container, host
 }
 
-func (e *env) parkStreams(t *testing.T, host uuid.UUID, newStream func(context.Context) hostStream) {
+func (e *env) parkStreams(t *testing.T, host uuid.UUID, count int, receive func(*hostStream, *hostproto.ForwardDown)) {
 	t.Helper()
 	var running sync.WaitGroup
 	t.Cleanup(running.Wait)
 	running.Go(func() { _ = e.edge.Run(t.Context()) })
 	hosts := e.edge.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
-	running.Go(func() {
-		for t.Context().Err() == nil {
-			ctx, cancel := context.WithCancel(t.Context())
-			_ = hosts.Forward(newStream(ctx))
-			cancel()
-		}
-	})
+	for range count {
+		running.Go(func() {
+			for t.Context().Err() == nil {
+				ctx, cancel := context.WithCancel(t.Context())
+				_ = hosts.Forward(&hostStream{ctx: ctx, up: make(chan streamReply, 3), receive: receive})
+				cancel()
+			}
+		})
+	}
 }
 
-func (e *env) containerOnHost(t *testing.T, newStream func(context.Context) hostStream) uuid.UUID {
+func (e *env) containerOnHost(t *testing.T, receive func(*hostStream, *hostproto.ForwardDown)) uuid.UUID {
 	t.Helper()
 	container, host := e.readyContainer(t)
-	e.parkStreams(t, host, newStream)
+	e.parkStreams(t, host, 1, receive)
 	return container
 }
 
-type silentStream struct {
-	grpc.ServerStream
-	ctx   context.Context
-	taken chan<- struct{}
-}
-
-func (s *silentStream) Context() context.Context { return s.ctx }
-
-func (s *silentStream) Send(down *hostproto.ForwardDown) error {
-	if down.GetHead() != nil {
-		s.taken <- struct{}{}
-	}
-	return nil
-}
-
-func (s *silentStream) Recv() (*hostproto.ForwardUp, error) {
-	<-s.ctx.Done()
-	return nil, s.ctx.Err()
-}
-
-type failingStream struct {
-	grpc.ServerStream
-	ctx   context.Context
-	taken chan struct{}
-	fail  func() (*hostproto.ForwardUp, error)
-}
-
-func (s *failingStream) Context() context.Context { return s.ctx }
-
-func (s *failingStream) Send(down *hostproto.ForwardDown) error {
-	if down.GetHead() != nil {
-		close(s.taken)
-	}
-	return nil
-}
-
-func (s *failingStream) Recv() (*hostproto.ForwardUp, error) {
-	select {
-	case <-s.taken:
-		return s.fail()
-	case <-s.ctx.Done():
-		return nil, s.ctx.Err()
+func silentHost(taken chan<- struct{}) func(*hostStream, *hostproto.ForwardDown) {
+	return func(s *hostStream, down *hostproto.ForwardDown) {
+		if down.GetHead() != nil {
+			select {
+			case taken <- struct{}{}:
+			case <-s.ctx.Done():
+			}
+		}
 	}
 }
 
@@ -174,8 +129,10 @@ func TestACallOnAContainerItsHostFailsIsABadGateway(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
-			container := e.containerOnHost(t, func(ctx context.Context) hostStream {
-				return &failingStream{ctx: ctx, taken: make(chan struct{}), fail: c.fail}
+			container := e.containerOnHost(t, func(s *hostStream, down *hostproto.ForwardDown) {
+				if down.GetHead() != nil {
+					s.reply(c.fail())
+				}
 			})
 			var answer apitypes.Error
 			if status := e.do("GET", "/v1/workspaces/acme/containers/"+container.String()+"/processes", e.owner, nil, &answer); status != http.StatusBadGateway {
@@ -189,7 +146,7 @@ func TestACallOnAContainerWhoseCallerLeftIsNotAFailure(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	taken := make(chan struct{}, 1)
-	container := e.containerOnHost(t, func(ctx context.Context) hostStream { return &silentStream{ctx: ctx, taken: taken} })
+	container := e.containerOnHost(t, silentHost(taken))
 	conn := e.dial(t)
 	if _, err := fmt.Fprintf(conn, "GET /v1/workspaces/acme/containers/%s/processes HTTP/1.1\r\nHost: api.test\r\nAuthorization: Bearer %s\r\n\r\n", container, e.owner); err != nil {
 		t.Fatal(err)
@@ -212,8 +169,22 @@ func TestACallOnAContainerReachesItsControlAPIWholeAndIsAnsweredByIt(t *testing.
 	t.Parallel()
 	e := newEnv(t)
 	calls := make(chan controlCall, 1)
-	container := e.containerOnHost(t, func(ctx context.Context) hostStream {
-		return &calledStream{ctx: ctx, whole: make(chan struct{}), calls: calls}
+	container := e.containerOnHost(t, func(s *hostStream, down *hostproto.ForwardDown) {
+		switch body := down.GetBody().(type) {
+		case *hostproto.ForwardDown_Head:
+			request := body.Head.GetControl()
+			s.call = controlCall{method: request.GetMethod(), uri: request.GetUri(), header: http.Header{}}
+			hostproto.HeadersIn(s.call.header, request.GetHeaders())
+		case *hostproto.ForwardDown_Data:
+			s.call.body = append(s.call.body, body.Data...)
+		case *hostproto.ForwardDown_End:
+			calls <- s.call
+			s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusOK, Headers: hostproto.HeadersOut(http.Header{
+				"Content-Type": {"text/plain"}, "Content-Disposition": {"attachment"}, "X-Supervisor": {"its own"},
+			})}}}, nil)
+			s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: []byte("done")}}, nil)
+			s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil)
+		}
 	})
 	address := strings.TrimPrefix(e.url, "http://")
 	path := "/v1/workspaces/acme/containers/" + container.String()
@@ -281,7 +252,7 @@ with w as (insert into workloads (app_id, kind, name, desired_state)
 select 1`, control.Subdomain(workspace, "reports", "web", apitypes.WorkloadKindAsgi), workspace, host)
 	dbtest.Exec(t, e.pool, "update workloads set active_release_id = (select id from releases where workload_id = workloads.id) where name = 'web'")
 	taken := make(chan struct{}, 1)
-	e.parkStreams(t, host, func(ctx context.Context) hostStream { return &silentStream{ctx: ctx, taken: taken} })
+	e.parkStreams(t, host, 1, silentHost(taken))
 
 	for n, c := range []struct {
 		ending string
@@ -356,38 +327,10 @@ func TestAShellContainerStopsWhenItsLastShellClosesHoweverItCloses(t *testing.T)
 	e := newEnv(t)
 	container, host := e.readyContainer(t)
 	dbtest.Exec(t, e.pool, "update containers set purpose = 'shell', keep_warm_seconds = 30, active_until = now() + interval '30 seconds' where id = $1", container)
-	newStream := func(ctx context.Context) hostStream {
-		return &containerStream{ctx: ctx, up: make(chan *hostproto.ForwardUp, 3)}
-	}
-	e.parkStreams(t, host, newStream)
-	var second sync.WaitGroup
-	t.Cleanup(second.Wait)
-	hosts := e.edge.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
-	second.Go(func() {
-		for t.Context().Err() == nil {
-			ctx, cancel := context.WithCancel(t.Context())
-			_ = hosts.Forward(newStream(ctx))
-			cancel()
-		}
-	})
-	open := func() *websocket.Conn {
-		t.Helper()
-		conn, resp, err := websocket.Dial(t.Context(), e.url+"/v1/workspaces/acme/containers/"+container.String()+"/shell",
-			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.owner}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resp.Body != nil {
-			_ = resp.Body.Close()
-		}
-		conn.SetReadLimit(relayed)
-		if _, _, err := conn.Read(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		return conn
-	}
-	closed, broken := open(), open()
-	defer func() { _ = broken.CloseNow() }()
+	e.parkStreams(t, host, 2, relayContainer)
+	path := "/v1/workspaces/acme/containers/" + container.String() + "/shell"
+	closed, _ := e.openSocket(t, path)
+	broken, _ := e.openSocket(t, path)
 	if err := closed.Close(websocket.StatusNormalClosure, ""); err != nil {
 		t.Fatal(err)
 	}

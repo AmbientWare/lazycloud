@@ -37,7 +37,7 @@ function openStream(
             ...options,
             params: {
               path: { workspace, container: source.output },
-              query: { after: query.after, follow: query.follow },
+              query,
             },
           })
         : "database" in source

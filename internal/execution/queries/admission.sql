@@ -1,3 +1,13 @@
+-- name: MissingWorkspaceImage :one
+with requested as (
+    select unnest(@image_ids::text[]) as id, unnest(@refs::text[]) as ref
+), ordered as (
+    select distinct id, ref from requested order by id, ref
+)
+select id::text from ordered
+where not hold_workspace_image(@workspace_id::uuid, id, nullif(ref, ''))
+limit 1;
+
 -- name: LockFunctionForSubmit :one
 select w.id, w.name, w.desired_state, a.name as app_name, a.state as app_state,
        r.id as release_id, r.version, r.spec,

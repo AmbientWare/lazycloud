@@ -176,22 +176,9 @@ func NewImages(pool *pgxpool.Pool, exec *execution.Execution, vault *secrets.Sec
 	}, nil
 }
 
-// Kind is how a workspace came to hold an image.
-type Kind string
-
-const (
-	// KindBuilt is an image the workspace resolved from a definition.
-	KindBuilt Kind = "built"
-	// KindFilesystem is a container's filesystem the workspace published.
-	KindFilesystem Kind = "filesystem"
-	// KindMirror is a copy the platform made in the workspace to convert
-	// another image. Lists leave it out.
-	KindMirror Kind = "mirror"
-)
-
 type Image struct {
 	ID            string
-	Kind          Kind
+	Kind          apitypes.ImageKind
 	PythonVersion string
 	Architecture  string
 	// Reference is the pullable reference by digest once published, as the
@@ -241,7 +228,7 @@ type Resolution struct {
 }
 
 type prepared struct {
-	kind           Kind
+	kind           apitypes.ImageKind
 	spec           spec
 	dockerfile     string
 	digest         []byte
@@ -277,7 +264,7 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 	if err != nil {
 		return prepared{}, err
 	}
-	out := prepared{kind: KindBuilt, auth: map[string]Auth{}, secretVersions: map[string]string{}}
+	out := prepared{kind: apitypes.Built, auth: map[string]Auth{}, secretVersions: map[string]string{}}
 	if baseAuth != nil {
 		out.auth[baseHost] = *baseAuth
 	}
@@ -546,7 +533,7 @@ func (i *Images) workspaceImage(ctx context.Context, q *Queries, workspace ident
 
 func viewOf(row WorkspaceImageView) Image {
 	image := Image{
-		ID: row.ID, Kind: Kind(row.Kind), PythonVersion: row.PythonVersion, Architecture: row.Architecture, digest: row.Digest,
+		ID: row.ID, Kind: apitypes.ImageKind(row.Kind), PythonVersion: row.PythonVersion, Architecture: row.Architecture, digest: row.Digest,
 		Reference: row.Reference, globalReference: row.GlobalReference, CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt,
 	}
 	if !row.Converted {
@@ -851,7 +838,7 @@ func (i *Images) CompleteBuild(ctx context.Context, host compute.HostID, contain
 	if target.scoped {
 		pushed.scope = &started.WorkspaceID
 	}
-	if err := i.queries.KeepReference(ctx, pushed.reference); err != nil {
+	if err := i.queries.DequeueReference(ctx, pushed.reference); err != nil {
 		return nil, fmt.Errorf("keep pushed image: %w", err)
 	}
 	pushed.layers, err = i.layersOf(ctx, pushed.reference, started.Architecture)

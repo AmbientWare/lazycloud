@@ -461,14 +461,20 @@ func TestARequestWhileTheSupervisorIsAwayForACheckpointIsServedOnceItReattaches(
 		_ = away.Close()
 		_ = stream.Send(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Detached{Detached: &hostproto.Detached{}}})
 	}()
-	reattach := c.detachForCheckpoint(t.Context())
+	reattach, err := c.detachForCheckpoint(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	go func() {
 		select {
 		case <-held.seen:
 		case <-t.Context().Done():
 			return
 		}
-		reattach()
+		if err := reattach(); err != nil {
+			t.Error(err)
+			return
+		}
 		if _, err := front(); err != nil {
 			t.Error(err)
 			return

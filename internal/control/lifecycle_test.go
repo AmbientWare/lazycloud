@@ -353,18 +353,44 @@ func TestAVersionWhoseImageWasDeletedCannotStartAgain(t *testing.T) {
 	t.Parallel()
 	pool, ws := fixture(t)
 	c := NewControl(pool)
-	v1 := deploy(t, c, ws, false, function("summarize"))
-	v2 := deploy(t, c, ws, false, withConcurrency(function("summarize"), 2))
+	spec := function("summarize")
 	image := "img_" + strings.Repeat("0", 24)
+	spec.Image.ImageId = &image
+	spec.Image.Reference = new("own@sha256:" + strings.Repeat("a", 64))
 	dbtest.Exec(t, pool, `insert into images (digest, id, dockerfile, python_version, architecture)
 		values (sha256('summarize'::bytea), $1, 'FROM x', '3.12', 'amd64')`, image)
-	dbtest.Exec(t, pool, "update releases set spec = jsonb_set(spec, '{image,image_id}', to_jsonb($2::text)) where id = $1", v1.Releases[0].Id, image)
-	id := WorkloadID(dbtest.One[uuid.UUID](t, pool, "select workload_id from releases where id = $1", v2.Releases[0].Id))
+	grant := func() {
+		dbtest.Exec(t, pool, "insert into workspace_images (workspace_id, image_digest) values ($1, sha256('summarize'::bytea))", uuid.UUID(ws))
+	}
+	publish := func() {
+		dbtest.Exec(t, pool, "update workspace_images set reference = $2, ready_at = now() where workspace_id = $1", uuid.UUID(ws), *spec.Image.Reference)
+	}
+	grant()
+	publish()
+	v1 := deploy(t, c, ws, false, spec)
+	deploy(t, c, ws, false, function("summarize"))
+	id, err := c.FindWorkload(t.Context(), ws, WorkloadRef{App: "reports", Kind: spec.Kind, Name: spec.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, pool, "delete from workspace_images where workspace_id = $1", uuid.UUID(ws))
 	one := 1
-	if _, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one); apitypes.CodeOf(err) != apitypes.Conflict || !strings.Contains(err.Error(), "deploy again") {
+	if _, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("a version whose image the workspace deleted starts: %v", err)
 	}
-	dbtest.Exec(t, pool, "insert into workspace_images (workspace_id, image_digest) values ($1, sha256('summarize'::bytea))", uuid.UUID(ws))
+	if _, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}}); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("deploying after the workspace deleted the resolved image: %v", err)
+	}
+	if _, err := execution.NewExecution(pool).Submit(t.Context(), execution.SubmitRequest{
+		Workspace: ws, App: "reports", Function: spec.Name, Release: &v1.Releases[0].Id, Inputs: []execution.TaskInput{{}},
+	}); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("calling a version after its image was deleted: %v", err)
+	}
+	grant()
+	if _, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("resolving the definition alone restored a deleted digest: %v", err)
+	}
+	publish()
 	started, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one)
 	if err != nil || *started.ReleaseId != v1.Releases[0].Id {
 		t.Fatalf("a version whose image the workspace holds does not start: %+v %v", started, err)

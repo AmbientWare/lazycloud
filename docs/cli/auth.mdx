@@ -16,6 +16,11 @@ you, with access to every workspace your account belongs to. An expired code
 needs a fresh `lazycloud login`. The credential lives in
 `~/.lazycloud/config.yaml`.
 
+Use an account sign-in for `workspace create`, `workspace delete`,
+`compute instances`, and the `cloud`, `machine`, and `domain` commands.
+A token restricted to one workspace can run `compute status` and
+`compute workloads` there.
+
 CI needs no login step. It reads `LAZYCLOUD_TOKEN` from your secret store and
 `LAZYCLOUD_WORKSPACE` for the target workspace. To save a token in a local
 profile:

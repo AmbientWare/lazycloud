@@ -67,20 +67,19 @@ func (i *Identity) RenameWorkspace(ctx context.Context, p Principal, name, newNa
 	if err != nil {
 		return Workspace{}, err
 	}
-	if newName == ws.Name {
-		return ws, nil
+	if newName != ws.Name {
+		row, err := i.queries.RenameWorkspace(ctx, RenameWorkspaceParams{Name: newName, ID: uuid.UUID(ws.ID)})
+		if database.IsUniqueViolation(err) {
+			return Workspace{}, &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("workspace name %s is already in use", newName)}
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Workspace{}, errWorkspaceDeleting(ws.Name)
+		}
+		if err != nil {
+			return Workspace{}, fmt.Errorf("rename workspace: %w", err)
+		}
+		ws.Name, ws.State = row.Name, WorkspaceState(row.State)
 	}
-	row, err := i.queries.RenameWorkspace(ctx, RenameWorkspaceParams{Name: newName, ID: uuid.UUID(ws.ID)})
-	if database.IsUniqueViolation(err) {
-		return Workspace{}, &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("workspace name %s is already in use", newName)}
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Workspace{}, errWorkspaceDeleting(ws.Name)
-	}
-	if err != nil {
-		return Workspace{}, fmt.Errorf("rename workspace: %w", err)
-	}
-	ws.Name, ws.State = row.Name, WorkspaceState(row.State)
 	if err := decideDeletion(ctx, i.queries, p, &ws); err != nil {
 		return Workspace{}, err
 	}

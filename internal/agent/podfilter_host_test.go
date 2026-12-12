@@ -4,7 +4,6 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"net"
 	"net/netip"
@@ -138,7 +137,7 @@ func said(t *testing.T, container, prefix string) string {
 }
 
 const hostHold = `
-import os, socket, sys, time
+import os, signal, socket, sys, time
 def said(line):
     with open("/tmp/said", "a") as out:
         out.write(line + "\n")
@@ -157,7 +156,7 @@ except ConnectionResetError:
     said("then reset")
 except OSError as error:
     said("then " + type(error).__name__)
-time.sleep(600)
+signal.pause()
 `
 
 func TestAnAdoptedContainerKeepsNoConnectionItOpenedToItsHostAndOpensNone(t *testing.T) {
@@ -412,59 +411,47 @@ func TestAPodAddressTheTableDidNotTakeIsTriedAgain(t *testing.T) {
 	})
 }
 
-func TestARemovedMachinesAgentLeavesNoTable(t *testing.T) {
+func TestAnAgentLeavingNoContainersRemovesItsTables(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
-	a := e.startAgent()
-	session := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "600"}})
-	id := start.GetStart().GetContainerId()
-	session.send(t, podNames(map[string]string{"db.shop.internal": "198.18.0.7"}, id))
-	session.send(t, start)
-	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	address := e.bridgeAddress(t, id)
-	var own []string
-	testkit.Eventually(t, "the agent's table redirects its container's pod address", func() bool {
-		own = tablesKeeping(t, nftables.TableFamilyIPv4, "pods", address.AsSlice())
-		return len(own) == 1
-	})
-	e.server.revoke()
-	session.end()
-	if err := a.exited(t); err == nil {
-		t.Fatal("the agent of a removed machine ran on")
-	}
-	for _, family := range bridgeTableFamilies() {
-		if left := bridgeTables(t, family, own[0]); len(left) > 0 {
-			t.Fatalf("the removed machine's agent left its table in family %d", family)
-		}
-	}
-	if _, err := e.docker.ContainerInspect(context.Background(), "lazycloud-"+id, client.ContainerInspectOptions{}); err == nil {
-		t.Fatal("the removed machine's agent left its container")
-	}
-}
-
-func TestAnAgentThatStopsKeepingNoContainerLeavesNoTable(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	a := e.startAgent()
-	session := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "600"}})
-	id := start.GetStart().GetContainerId()
-	session.send(t, podNames(map[string]string{"db.shop.internal": "198.18.0.7"}, id))
-	session.send(t, start)
-	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	address := e.bridgeAddress(t, id)
-	var own []string
-	testkit.Eventually(t, "the agent's table redirects its container's pod address", func() bool {
-		own = tablesKeeping(t, nftables.TableFamilyIPv4, "pods", address.AsSlice())
-		return len(own) == 1
-	})
-	session.send(t, stopCommand(id, 0))
-	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	a.stop()
-	for _, family := range bridgeTableFamilies() {
-		if left := bridgeTables(t, family, own[0]); len(left) > 0 {
-			t.Fatalf("an agent whose last container had exited left its table in family %d", family)
-		}
+	for _, row := range []struct {
+		name    string
+		revoked bool
+	}{{"machine removed", true}, {"last container exited", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			a := e.startAgent()
+			session := e.session()
+			start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "600"}})
+			id := start.GetStart().GetContainerId()
+			session.send(t, podNames(map[string]string{"db.shop.internal": "198.18.0.7"}, id))
+			session.send(t, start)
+			session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+			address := e.bridgeAddress(t, id)
+			var own []string
+			testkit.Eventually(t, "the agent's table redirects its container's pod address", func() bool {
+				own = tablesKeeping(t, nftables.TableFamilyIPv4, "pods", address.AsSlice())
+				return len(own) == 1
+			})
+			if row.revoked {
+				e.server.revoke()
+				session.end()
+				if err := a.exited(t); err == nil {
+					t.Fatal("the agent of a removed machine ran on")
+				}
+				if _, err := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id, client.ContainerInspectOptions{}); err == nil {
+					t.Fatal("the removed machine's agent left its container")
+				}
+			} else {
+				session.send(t, stopCommand(id, 0))
+				session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+				a.stop()
+			}
+			for _, family := range bridgeTableFamilies() {
+				if left := bridgeTables(t, family, own[0]); len(left) > 0 {
+					t.Fatalf("the agent left its table in family %d", family)
+				}
+			}
+		})
 	}
 }

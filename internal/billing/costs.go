@@ -102,7 +102,7 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 	}
 	var rows []CostRowsRow
 	var total int64
-	err := pgx.BeginTxFunc(ctx, b.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, b.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		read := b.queries.WithTx(tx)
 		err := read.BoundCostReads(ctx, BoundCostReadsParams{
 			TimeoutMs: strconv.FormatInt(costReadTimeout.Milliseconds(), 10), ClientCheckMs: strconv.FormatInt(costClientCheck.Milliseconds(), 10),

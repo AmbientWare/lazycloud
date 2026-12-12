@@ -76,7 +76,7 @@ export function DeleteDatabaseDialog({
               }
             >
               {finalBackup
-                ? "The data can be restored to a new database later."
+                ? "The final backup replaces all earlier backups. You can restore it to a new database."
                 : "Every backup of this database is deleted with it. The data cannot be recovered."}
             </span>
           </label>

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +17,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/batch"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -44,9 +46,6 @@ type requestRecord struct {
 	requestBytes, responseBytes           int64
 }
 
-// ErrRequestNotFound means no such request in the workspace.
-var ErrRequestNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "request not found"}
-
 type countingBody struct {
 	io.ReadCloser
 	n int64
@@ -63,13 +62,10 @@ func (e *Edge) serveRecorded(w *MeteredWriter, r *http.Request, t target, serve 
 	if err != nil {
 		id = uuid.New()
 	}
-	path := r.URL.Path
-	if len(path) > maxPathLength {
-		path = path[:maxPathLength]
-	}
+	path := strings.ToValidUTF8(strings.ReplaceAll(r.URL.Path, "\x00", "�"), "�")
 	rec := requestRecord{
 		id: id, workspace: uuid.UUID(t.workload.workspace), app: t.workload.appID, workload: t.workload.id, release: t.release.id,
-		method: r.Method, path: path, started: time.Now(), callback: t.release.spec.CallbackUrl != nil,
+		method: r.Method, path: database.Truncate(path, maxPathLength), started: time.Now(), callback: t.release.spec.CallbackUrl != nil,
 	}
 	w.Header().Set(RequestIDHeader, id.String())
 	w.Header().Add("Access-Control-Expose-Headers", RequestIDHeader)
@@ -105,7 +101,7 @@ func (e *Edge) writeRequests(ctx context.Context) {
 	records := make([]requestRecord, 0, requestBatch)
 	var retryAt time.Time
 	prunedAt := time.Now()
-	egress := map[periodKey]int64{}
+	egress := map[billing.Egress]int64{}
 	take := func(rec requestRecord) (time.Duration, bool) {
 		records = append(records, rec)
 		if len(records) >= requestBatch {
@@ -122,7 +118,7 @@ func (e *Edge) writeRequests(ctx context.Context) {
 		}
 		period := time.Now().UTC().Truncate(billing.MeteringPeriod)
 		for key, sent := range e.flows.drain() {
-			egress[periodKey{key, period}] += sent
+			egress[billing.Egress{Workspace: key.workspace, App: key.app, Workload: key.workload, At: period}] += sent
 		}
 		if len(records)+len(egress) == 0 || time.Now().Before(retryAt) {
 			return
@@ -185,7 +181,7 @@ func (e *Edge) prune(ctx context.Context) {
 	}
 }
 
-func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, egress map[periodKey]int64) error {
+func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, egress map[billing.Egress]int64) error {
 	p := InsertRequestsParams{}
 	for _, rec := range batch {
 		p.Ids = append(p.Ids, rec.id)
@@ -207,12 +203,7 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, egress
 				return err
 			}
 		}
-		for _, sent := range egressOf(egress) {
-			if err := billing.RecordEgress(ctx, tx, sent); err != nil {
-				return err
-			}
-		}
-		return nil
+		return billing.RecordEgress(ctx, tx, egress)
 	})
 	if err != nil {
 		return fmt.Errorf("write request records: %w", err)
@@ -264,7 +255,7 @@ func (e *Edge) ListRequests(ctx context.Context, workspace identity.WorkspaceID,
 func (e *Edge) Request(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID) (apitypes.HttpRequest, error) {
 	row, err := e.queries.GetRequest(ctx, GetRequestParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.HttpRequest{}, ErrRequestNotFound
+		return apitypes.HttpRequest{}, execution.ErrRequestNotFound
 	}
 	if err != nil {
 		return apitypes.HttpRequest{}, fmt.Errorf("read request: %w", err)

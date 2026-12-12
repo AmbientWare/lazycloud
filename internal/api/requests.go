@@ -33,17 +33,6 @@ func (s *server) ListHttpRequestLogs(ctx context.Context, req ListHttpRequestLog
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) == 0 {
-		wrote, err := s.owners.Execution.RequestWrote(ctx, uuid.UUID(ws.ID), req.HttpRequest)
-		if err != nil {
-			return nil, err
-		}
-		if !wrote {
-			if _, err := s.owners.Edge.Request(ctx, ws.ID, req.HttpRequest); err != nil {
-				return nil, err
-			}
-		}
-	}
 	out := ListHttpRequestLogs200JSONResponse{Data: make([]apitypes.ContainerLogEntry, len(entries))}
 	for n, e := range entries {
 		out.Data[n] = containerLogOut(e)

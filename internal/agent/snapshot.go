@@ -300,9 +300,12 @@ func (a *Agent) takeSnapshot(ctx context.Context, request *hostproto.SnapshotCon
 		}
 	}()
 	err = telemetry.Step(ctx, "agent.checkpoint", func(ctx context.Context) error {
-		reattach := c.detachForCheckpoint(ctx)
-		defer reattach()
-		return a.checkpoint(ctx, c, client.CheckpointCreateOptions{CheckpointID: id, CheckpointDir: dir, Exit: false})
+		reattach, err := c.detachForCheckpoint(ctx)
+		if err != nil {
+			return err
+		}
+		err = a.checkpoint(ctx, c, client.CheckpointCreateOptions{CheckpointID: id, CheckpointDir: dir, Exit: false})
+		return errors.Join(err, reattach())
 	})
 	if err != nil {
 		return 0, "", fmt.Errorf("checkpoint: %w", err)
@@ -322,14 +325,15 @@ const detachTimeout = 10 * time.Second
 // closes the link, since no runtime checkpoints a container holding a host
 // socket. The returned function opens the link again; the supervisor
 // reopens its sockets once it reconnects.
-func (c *container) detachForCheckpoint(ctx context.Context) func() {
+func (c *container) detachForCheckpoint(ctx context.Context) (func() error, error) {
 	c.mu.Lock()
-	l := c.link
-	if c.away == nil {
-		c.away = &supervisorAway{back: make(chan struct{})}
+	if c.away != nil {
+		c.mu.Unlock()
+		return nil, errors.New("a checkpoint of this container is already in progress")
 	}
-	away := c.away
-	away.linkStopped = false
+	l := c.link
+	away := &supervisorAway{back: make(chan struct{})}
+	c.away = away
 	c.mu.Unlock()
 	select {
 	case <-c.detached:
@@ -353,16 +357,23 @@ func (c *container) detachForCheckpoint(ctx context.Context) func() {
 			t.CloseIdleConnections()
 		}
 	}
-	return func() {
+	return func() error {
 		if err := l.resume(c.work); err != nil {
-			c.log.Error("reopening the link after a checkpoint failed", "error", err)
+			c.mu.Lock()
+			away.err = fmt.Errorf("reopen the supervisor link: %w", err)
+			close(away.back)
+			c.mu.Unlock()
+			c.stop(0)
+			return away.err
 		}
-	}
+		return nil
+	}, nil
 }
 
 type supervisorAway struct {
 	back        chan struct{}
 	linkStopped bool
+	err         error
 }
 
 func (c *container) dialer(socket string) supervisorDial {
@@ -385,7 +396,7 @@ func (c *container) awaitSupervisor(ctx context.Context) error {
 	c.log.Debug("a connection waits for the supervisor to reattach after a checkpoint")
 	select {
 	case <-away.back:
-		return nil
+		return away.err
 	case <-c.gone:
 		return errors.New("the container exited")
 	case <-ctx.Done():

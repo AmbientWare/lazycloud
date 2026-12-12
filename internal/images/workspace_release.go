@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
+
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -49,7 +51,7 @@ func (i *Images) DeleteWorkspaceImages(ctx context.Context, workspace identity.W
 		i.config.Registry + "/" + i.config.filesystemRepository(workspace),
 	}
 	for _, held := range copies {
-		for _, reference := range i.config.storedCopies(workspace, Kind(held.Kind), held.Dockerfile, held.Reference) {
+		for _, reference := range i.config.workspaceOwnedReferences(workspace, apitypes.ImageKind(held.Kind), held.Dockerfile, held.Reference) {
 			repository, _, _ := strings.Cut(reference, "@")
 			stored = append(stored, reference, repository)
 		}

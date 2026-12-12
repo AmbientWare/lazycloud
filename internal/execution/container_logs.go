@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -84,6 +85,8 @@ func (e *Execution) appendContainerLogs(ctx context.Context, tx pgx.Tx, host com
 	return nil
 }
 
+var ErrRequestNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "request not found"}
+
 // RequestLogs returns what was written while serving an HTTP request of the
 // workspace, after the cursor, in order.
 func (e *Execution) RequestLogs(ctx context.Context, workspace uuid.UUID, request uuid.UUID, after int64, limit int) ([]ContainerLogEntry, error) {
@@ -93,17 +96,16 @@ func (e *Execution) RequestLogs(ctx context.Context, workspace uuid.UUID, reques
 	if err != nil {
 		return nil, fmt.Errorf("read request logs: %w", err)
 	}
-	return containerLogEntries(rows), nil
-}
-
-// RequestWrote reports whether anything was written while serving the
-// request in the workspace.
-func (e *Execution) RequestWrote(ctx context.Context, workspace uuid.UUID, request uuid.UUID) (bool, error) {
-	wrote, err := e.queries.RequestHasLogs(ctx, RequestHasLogsParams{RequestID: &request, WorkspaceID: workspace})
-	if err != nil {
-		return false, fmt.Errorf("read request logs: %w", err)
+	if len(rows) == 0 {
+		known, err := e.queries.RequestExists(ctx, RequestExistsParams{RequestID: request, WorkspaceID: workspace})
+		if err != nil {
+			return nil, fmt.Errorf("look up request: %w", err)
+		}
+		if !known {
+			return nil, ErrRequestNotFound
+		}
 	}
-	return wrote, nil
+	return containerLogEntries(rows), nil
 }
 
 func containerLogEntries(rows []ContainerLog) []ContainerLogEntry {

@@ -157,7 +157,11 @@ class Image:
         image_id: str | None = None,
         architecture: LinuxArchitecture | str | None = None,
     ) -> None:
-        self.architecture = LinuxArchitecture(architecture or LinuxArchitecture.Amd64)
+        if image_id is not None and not image_id.strip():
+            raise ValueError("An image ID cannot be blank")
+        self.architecture = (
+            LinuxArchitecture.Amd64 if architecture is None else LinuxArchitecture(architecture)
+        )
         self.follows_machine = architecture is None and image_id is None
         self.python_version = normalize_python_version(str(python_version))
         self.base = base_image or None
@@ -216,7 +220,7 @@ class Image:
 
         selected_client, selected = session(client, workspace)
         image_id = self.explicit_image_id
-        if not image_id:
+        if image_id is None:
             resolved = self.verify(selected_client, workspace=selected)
             if not resolved.valid:
                 raise ValueError(f"invalid image definition: {resolved.reason}")
@@ -525,7 +529,7 @@ class Image:
         from lazycloud.abstractions.image_build import session, verify_definition, verify_id
 
         api, selected = session(client, workspace)
-        if self.explicit_image_id:
+        if self.explicit_image_id is not None:
             return verify_id(api, selected, self.explicit_image_id)
         definition = self._prepared_definition(api, selected, env)
         return verify_definition(api, selected, definition, force_rebuild=force_rebuild)

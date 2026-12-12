@@ -60,7 +60,6 @@ func watchConn(conn net.Conn, gone func()) *connWatch {
 	go func() {
 		defer close(w.done)
 		left := false
-		// Returns once the client left, or with an error at stop's deadline.
 		_ = raw.Read(func(fd uintptr) bool {
 			left = peerClosed(fd)
 			return left

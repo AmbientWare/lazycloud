@@ -469,7 +469,7 @@ def resolve_deployment(
     except ValueError:
         named = _deployment_named(client, workspace, reference, app)
     else:
-        found = client.list_workloads(workspace, workload_id=workload_id).workloads
+        found = client.list_workloads(workspace, app=app, workload_id=workload_id).workloads
         named = found[0] if found else None
     if named is not None:
         return DeploymentReference(named)

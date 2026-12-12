@@ -4,11 +4,11 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 arches=amd64
-pythons=""
+pythons=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --arch) arches="$2"; shift 2 ;;
-    --python) pythons="$2"; shift 2 ;;
+    --python) read -r -a pythons <<<"$2"; shift 2 ;;
     -*) echo "unknown flag $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -57,8 +57,7 @@ for arch in "${arch_list[@]}"; do
   mkdir -p "$stage/runtime"
   docker run --rm --platform "linux/$arch" -v "$root/deploy/agent/volume-cache:/src:ro" -v "$stage:/out" "$manylinux" \
     gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out/volume-cache.so /src/volume_cache.c -ldl
-  # shellcheck disable=SC2086 # the Python versions are separate words
-  "$root/deploy/local/build-runtime.sh" --arch "$arch" "$stage/runtime" $pythons
+  "$root/deploy/local/build-runtime.sh" --arch "$arch" "$stage/runtime" "${pythons[@]}"
   "$root/deploy/local/fetch-geesefs.sh" "$arch"
   cp "$root/bin/$geesefs" "$stage/geesefs"
   archive="$out/$version/lazycloud-agent-linux-$arch.tar.gz"

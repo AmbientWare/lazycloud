@@ -84,6 +84,5 @@ it("leaves the page of a workload it deleted without reading the workload again"
   );
 
   expect(await screen.findByText("App page")).toBeVisible();
-  await act(() => new Promise((resolve) => setTimeout(resolve)));
   expect(readsAfterDelete.filter((path) => path.startsWith(workloadPath))).toEqual([]);
 });

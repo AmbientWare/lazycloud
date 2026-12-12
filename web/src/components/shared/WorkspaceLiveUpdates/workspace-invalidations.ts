@@ -69,6 +69,8 @@ export function workspaceInvalidationTargets(
       ]);
     case "storage.secrets":
       return [{ queryKey: keys.storage.secrets(workspace) }];
+    case "storage.disks":
+      return [{ queryKey: keys.storage.disks(workspace) }];
     case "storage.volumes":
       return compact([
         { queryKey: keys.storage.volumes(workspace) },

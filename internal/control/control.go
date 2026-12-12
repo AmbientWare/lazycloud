@@ -171,6 +171,9 @@ func ensureApp(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.Wo
 	if err := checkDeploy(ctx, tx, uuid.UUID(workspace), specs); err != nil {
 		return UpsertAppRow{}, err
 	}
+	if err := execution.HoldWorkspaceImages(ctx, tx, workspace, specs...); err != nil {
+		return UpsertAppRow{}, err
+	}
 	appRow, err := q.UpsertApp(ctx, UpsertAppParams{WorkspaceID: uuid.UUID(workspace), Name: app, System: system})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return UpsertAppRow{}, errAppOfOtherKind
@@ -261,6 +264,9 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 			}
 			sort.Strings(pruned)
 			if len(rows) > 0 {
+				if err := schedules.EndRetired(ctx, tx, appRow.ID); err != nil {
+					return err
+				}
 				if err := database.Notify(ctx, tx, database.ChannelExecution, appRow.ID.String()); err != nil {
 					return err
 				}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
@@ -28,6 +29,20 @@ func (f fixture) unheld(t *testing.T) []string {
 func (f fixture) passGrace(t *testing.T) {
 	t.Helper()
 	dbtest.Exec(t, f.pool, "update images set unheld_since = now() - interval '1 year' where unheld_since is not null")
+}
+
+func (f fixture) sweepWhileCommitting(t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	ctx := t.Context()
+	swept := make(chan error, 1)
+	go func() { swept <- f.images.SweepLayers(ctx, slog.New(slog.DiscardHandler)) }()
+	dbtest.WaitForLockWaits(t, f.pool, 1)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-swept; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestOnlySharedCopiesNobodyHoldsAreCollected(t *testing.T) {
@@ -127,15 +142,7 @@ func TestAnImageResolvedAsItIsCollectedKeepsItsCopy(t *testing.T) {
 	if _, err := tx.Exec(ctx, "insert into workspace_images (workspace_id, image_digest) select $1, digest from images where id = $2", uuid.UUID(back), id); err != nil {
 		t.Fatal(err)
 	}
-	swept := make(chan error, 1)
-	go func() { swept <- f.images.SweepLayers(ctx, slog.New(slog.DiscardHandler)) }()
-	dbtest.WaitForLockWaits(t, f.pool, 1)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-swept; err != nil {
-		t.Fatal(err)
-	}
+	f.sweepWhileCommitting(t, tx)
 	if got, err := f.images.Deployable(ctx, back, id, "3.12"); err != nil || got != reference || !f.stored(t, reference) {
 		t.Fatalf("the sweep collected an image a workspace resolved meanwhile: %s %v", got, err)
 	}
@@ -207,15 +214,7 @@ func TestAReferencePushedAgainAsTheSweepRunsIsKept(t *testing.T) {
 	if _, err := tx.Exec(ctx, "delete from image_reference_deletions where reference = $1", reference); err != nil {
 		t.Fatal(err)
 	}
-	swept := make(chan error, 1)
-	go func() { swept <- f.images.SweepLayers(ctx, slog.New(slog.DiscardHandler)) }()
-	dbtest.WaitForLockWaits(t, f.pool, 1)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-swept; err != nil {
-		t.Fatal(err)
-	}
+	f.sweepWhileCommitting(t, tx)
 	if !f.stored(t, reference) {
 		t.Fatal("the sweep deleted a reference that was kept after the sweep listed it")
 	}

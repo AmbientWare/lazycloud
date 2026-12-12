@@ -507,81 +507,34 @@ class ApiClient:
         tail: int | None = None,
         follow: bool = False,
     ) -> Iterator[LogEntry]:
-        return self._stream_logs(
+        return self._stream_lines(
+            LogEntry,
             workspace_path(workspace, "tasks", str(task_id), "logs"),
             after=after,
             tail=tail,
             follow=follow,
         )
 
-    def stream_workload_logs(
+    def stream_output(
         self,
         workspace: str,
-        app: str,
-        kind: WorkloadKind,
-        name: str,
+        source: Container | Workload,
         *,
         after: int = 0,
         tail: int | None = None,
         follow: bool = False,
-    ) -> Iterator[LogEntry]:
-        return self._stream_logs(
-            workload_path(workspace, app, kind, name, "logs"),
-            after=after,
-            tail=tail,
-            follow=follow,
+    ) -> Iterator[LogEntry | ContainerLogEntry]:
+        path = (
+            workspace_path(workspace, "containers", str(source.id))
+            if isinstance(source, Container)
+            else workload_path(workspace, source.app, source.kind, source.name)
         )
-
-    def stream_container_logs(
-        self,
-        workspace: str,
-        container_id: UUID,
-        *,
-        after: int = 0,
-        tail: int | None = None,
-        follow: bool = False,
-    ) -> Iterator[LogEntry]:
-        return self._stream_logs(
-            workspace_path(workspace, "containers", str(container_id), "logs"),
-            after=after,
-            tail=tail,
-            follow=follow,
-        )
-
-    def stream_workload_output(
-        self,
-        workspace: str,
-        app: str,
-        kind: WorkloadKind,
-        name: str,
-        *,
-        after: int = 0,
-        tail: int | None = None,
-        follow: bool = False,
-    ) -> Iterator[ContainerLogEntry]:
+        if source.kind is WorkloadKind.function:
+            return self._stream_lines(
+                LogEntry, f"{path}/logs", after=after, tail=tail, follow=follow
+            )
         return self._stream_lines(
-            ContainerLogEntry,
-            workload_path(workspace, app, kind, name, "output"),
-            after=after,
-            tail=tail,
-            follow=follow,
-        )
-
-    def stream_container_output(
-        self,
-        workspace: str,
-        container_id: UUID,
-        *,
-        after: int = 0,
-        tail: int | None = None,
-        follow: bool = False,
-    ) -> Iterator[ContainerLogEntry]:
-        return self._stream_lines(
-            ContainerLogEntry,
-            workspace_path(workspace, "containers", str(container_id), "output"),
-            after=after,
-            tail=tail,
-            follow=follow,
+            ContainerLogEntry, f"{path}/output", after=after, tail=tail, follow=follow
         )
 
     def resolve_image(self, workspace: str, definition: ImageDefinition) -> ImageResolution:
@@ -642,11 +595,6 @@ class ApiClient:
     ) -> Iterator[ImageBuildLogEntry]:
         path = workspace_path(workspace, "image-builds", str(build_id), "logs")
         return self._stream_lines(ImageBuildLogEntry, path, after=after, tail=None, follow=follow)
-
-    def _stream_logs(
-        self, path: str, *, after: int, tail: int | None, follow: bool
-    ) -> Iterator[LogEntry]:
-        return self._stream_lines(LogEntry, path, after=after, tail=tail, follow=follow)
 
     def _stream_lines(
         self, model: type[ModelT], path: str, *, after: int, tail: int | None, follow: bool

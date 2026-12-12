@@ -219,6 +219,7 @@ order by d.created_at, d.reference
 limit @batch_size;
 
 -- name: ClaimReferenceDeletion :execrows
-delete from image_reference_deletions d
+-- A registry refusal moves the reference behind the rest of the queue.
+update image_reference_deletions d set created_at = now()
 where d.reference = @reference
   and not exists (select 1 from live_image_references l where l.reference = d.reference);

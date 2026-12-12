@@ -61,10 +61,9 @@ func Apply(ctx context.Context, tx pgx.Tx, workload uuid.UUID, expression *strin
 	return database.Notify(ctx, tx, Channel, workload.String())
 }
 
-// EndApp removes the schedules of app's functions, inside the transaction tx
-// that deletes the app.
-func EndApp(ctx context.Context, tx pgx.Tx, app uuid.UUID) error {
-	if err := New(tx).DeleteAppSchedules(ctx, app); err != nil {
+// EndRetired removes the schedules of functions deleted by a prune or app deletion.
+func EndRetired(ctx context.Context, tx pgx.Tx, app uuid.UUID) error {
+	if err := New(tx).DeleteRetiredSchedules(ctx, app); err != nil {
 		return fmt.Errorf("delete the schedules of app %s: %w", app, err)
 	}
 	return nil

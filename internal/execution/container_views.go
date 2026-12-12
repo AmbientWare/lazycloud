@@ -165,13 +165,7 @@ func (e *Execution) StopContainer(ctx context.Context, caller Caller, workspace 
 		if err := admitCaller(ctx, q, caller, workspace, id); err != nil {
 			return err
 		}
-		if err := e.stopContainer(ctx, tx, workspace, id, stopCause{exit: "stopped by request", lost: "the container was stopped by request"}); err != nil {
-			return err
-		}
-		if err := q.EndWakeOfContainer(ctx, uuid.UUID(id)); err != nil {
-			return fmt.Errorf("end the pod's wake: %w", err)
-		}
-		return nil
+		return e.stopContainer(ctx, tx, workspace, id, stopCause{exit: "stopped by request", lost: "the container was stopped by request"})
 	})
 	if err != nil {
 		return Container{}, fmt.Errorf("stop container %s: %w", id, err)
@@ -190,7 +184,13 @@ func (e *Execution) stopContainer(ctx context.Context, tx pgx.Tx, workspace iden
 	if err != nil {
 		return fmt.Errorf("lock container: %w", err)
 	}
-	switch ContainerState(row.State) {
+	state := ContainerState(row.State)
+	if state != ContainerStopped && state != ContainerDraining {
+		if err := q.EndWakeOfContainer(ctx, row.ID); err != nil {
+			return fmt.Errorf("end the pod's wake: %w", err)
+		}
+	}
+	switch state {
 	case ContainerStopped:
 		return nil
 	case ContainerPending:

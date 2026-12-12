@@ -94,6 +94,7 @@ select $1, r.id, r.workload_id, 'pending', $2, $3, $4, $5, $6,
        ($11::uuid[])[n]
 from releases r, generate_series(1, $12::int) n
 where r.id = $13
+  and hold_workspace_image($1, r.spec -> 'image' ->> 'image_id', r.spec -> 'image' ->> 'reference')
 returning id
 `
 

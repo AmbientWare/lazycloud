@@ -907,7 +907,7 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 	running := c.attempts.reconcile(ready.GetRunningAttempts(), c.link.queuedAttempts(), now)
 	changed := c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_READY
 	c.phase, c.supervisorAdmits = hostproto.ContainerPhase_CONTAINER_PHASE_READY, ready.GetAdmits()
-	if c.away != nil && c.away.linkStopped {
+	if c.away != nil && c.away.linkStopped && c.away.err == nil {
 		close(c.away.back)
 		c.away = nil
 	}

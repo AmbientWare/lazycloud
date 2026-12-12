@@ -270,14 +270,13 @@ func TestEgressIsPricedOncePerClosedQuarter(t *testing.T) {
 	owner := f.user()
 	ws := f.workspace(owner)
 	rel := f.release(ws)
-	old := time.Now().UTC().Add(-time.Hour)
-	for range 2 {
-		if err := RecordEgress(t.Context(), f.pool, Egress{Workspace: ws, App: &rel.app, Workload: &rel.workload, Bytes: 1 << 30, At: old}); err != nil {
-			t.Fatal(err)
-		}
+	old := time.Now().UTC().Truncate(MeteringPeriod).Add(-time.Hour)
+	sent := func(at time.Time) Egress {
+		return Egress{Workspace: ws, App: rel.app, Workload: rel.workload, At: at}
 	}
-	// The current quarter is still open to the edge.
-	if err := RecordEgress(t.Context(), f.pool, Egress{Workspace: ws, Bytes: 1 << 30, At: time.Now()}); err != nil {
+	if err := RecordEgress(t.Context(), f.pool, map[Egress]int64{
+		sent(old): 1 << 30, sent(old.Add(time.Second)): 1 << 30, sent(time.Now()): 1 << 30,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	f.meter()
@@ -321,7 +320,7 @@ func TestAPodsAndASandboxsEgressIsPricedAndShownOnTheirCostRows(t *testing.T) {
 		rel := f.release(ws)
 		dbtest.Exec(t, f.pool, "update workloads set kind = $2 where id = $1", rel.workload, kind)
 		gib := int64(n + 1)
-		if err := RecordEgress(t.Context(), f.pool, Egress{Workspace: ws, App: &rel.app, Workload: &rel.workload, Bytes: gib << 30, At: sent}); err != nil {
+		if err := RecordEgress(t.Context(), f.pool, map[Egress]int64{{Workspace: ws, App: rel.app, Workload: rel.workload, At: sent}: gib << 30}); err != nil {
 			t.Fatal(err)
 		}
 		byApp[rel.app] = row{gib: float32(gib), nanos: gib * card.Platform.EgressGiB}

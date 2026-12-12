@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from lazycloud.abstractions.volume import MULTIPART_THRESHOLD_BYTES
 from lazycloud.cli.main import start
+from lazycloud.clients.storage import StorageTransferError
 
 from lazycloud import Volume
 from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, StreamAborted, json_reply
@@ -129,3 +131,22 @@ def test_a_file_that_shrinks_while_uploading_fails_naming_the_local_file(
     error = json.loads(capsys.readouterr().err)["error"]
     assert error["type"] == "local_file_changed"
     assert str(source) in error["message"]
+
+
+@pytest.mark.usefixtures("no_sleep")
+def test_an_interrupted_download_keeps_the_existing_file(fake_api: FakeApi, tmp_path: Path) -> None:
+    destination = tmp_path / "notes"
+    destination.write_bytes(b"original")
+    fake_api.route("POST", f"{TEAM}/volumes/files/files/url")(
+        lambda request: json_reply({"url": f"{fake_api.url}/object", "expires_at": NOW})
+    )
+
+    def broken() -> Iterator[bytes]:
+        yield b"incomplete"
+        raise StreamAborted
+
+    fake_api.route("GET", "/object")(lambda _: (200, {}, broken()))
+    with pytest.raises(StorageTransferError):
+        Volume("files").get("notes", destination)
+    assert destination.read_bytes() == b"original"
+    assert list(tmp_path.iterdir()) == [destination]

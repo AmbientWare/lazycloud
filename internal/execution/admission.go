@@ -19,6 +19,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -34,6 +35,29 @@ var (
 	// ErrInvalidSubmit marks a submit the schema cannot reject.
 	ErrInvalidSubmit = errors.New("invalid submit")
 )
+
+// HoldWorkspaceImages keeps the images of newly admitted work until the
+// transaction makes that work visible to image deletion.
+func HoldWorkspaceImages(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, specs ...apitypes.WorkloadSpec) error {
+	p := MissingWorkspaceImageParams{WorkspaceID: uuid.UUID(workspace)}
+	for _, spec := range specs {
+		if id := spec.Image.ImageId; id != nil {
+			p.ImageIds = append(p.ImageIds, *id)
+			p.Refs = append(p.Refs, pick.Value(spec.Image.Reference))
+		}
+	}
+	if len(p.ImageIds) == 0 {
+		return nil
+	}
+	id, err := New(tx).MissingWorkspaceImage(ctx, p)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("hold workspace images: %w", err)
+	}
+	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("image %s is no longer available in this workspace. Resolve the image and deploy again", id)}
+}
 
 // TaskInput is one task's arguments and the upstream tasks whose results
 // the arguments refer to.
@@ -118,6 +142,11 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			return err
 		}
 		spec := fn.Spec
+		if req.Release != nil {
+			if err := HoldWorkspaceImages(ctx, tx, req.Workspace, spec); err != nil {
+				return err
+			}
+		}
 		if ReleaseKindOf(fn.Version) != ReleaseDeployed {
 			if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(req.Workspace), spec); err != nil {
 				return err

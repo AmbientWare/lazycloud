@@ -71,7 +71,12 @@ select w.reference, w.kind, i.dockerfile
 from workspace_images w
 join images i on i.digest = w.image_digest
 where w.workspace_id = $1
-order by w.image_digest
+union all
+select v.reference, w.kind, i.dockerfile
+from workspace_image_revisions v
+join workspace_images w using (workspace_id, image_digest)
+join images i on i.digest = v.image_digest
+where v.workspace_id = $1
 `
 
 type WorkspaceCopiesRow struct {

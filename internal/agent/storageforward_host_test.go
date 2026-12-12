@@ -152,7 +152,7 @@ func machineResolves(t *testing.T, address netip.Addr, names ...string) {
 }
 
 const storeClient = `
-import os, socket, ssl, time
+import os, signal, socket, ssl, time
 port = int(os.environ["STORE_PORT"])
 context = ssl.create_default_context(cadata=os.environ["STORE_CERTIFICATE"])
 body = b"a" * (1 << 20)
@@ -182,7 +182,7 @@ print("sent", flush=True)
 while not os.path.exists("/tmp/direct"):
     time.sleep(0.05)
 print("customer direct stored", put(os.environ["STORE_ADDRESS"], "customer.store.test"), flush=True)
-time.sleep(600)
+signal.pause()
 `
 
 func TestWhatAContainerSendsThePlatformsStorageIsCarriedByItsHostAndCountedOnlyWhenSentPastIt(t *testing.T) {
@@ -307,7 +307,7 @@ func TestNetworkPolicyWithAnAllowListStillReachesThePlatformsStorageAndABlockRea
 	s := e.session()
 	const sent = 1 << 20
 	stores := `print("platform stored", put("policy.store.test", "policy.store.test"), flush=True)
-time.sleep(600)
+signal.pause()
 `
 	started := func(policy *hostproto.NetworkPolicy) string {
 		start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", storeClient + stores}, Network: policy})

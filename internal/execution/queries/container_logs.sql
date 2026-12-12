@@ -37,8 +37,10 @@ where l.request_id = @request_id and c.workspace_id = @workspace_id and l.id > @
 order by l.id
 limit @max_entries;
 
--- name: RequestHasLogs :one
+-- name: RequestExists :one
 select exists (
+    select 1 from http_requests h where h.id = @request_id and h.workspace_id = @workspace_id
+    union all
     select 1 from container_logs l
     join containers c on c.id = l.container_id
     where l.request_id = @request_id and c.workspace_id = @workspace_id

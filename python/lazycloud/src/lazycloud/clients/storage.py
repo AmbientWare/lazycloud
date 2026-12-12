@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TypeVar
 from uuid import UUID
 
@@ -327,11 +328,14 @@ def download_presigned(url: str, destination: Path) -> None:
             if response.status_code >= 300:
                 response.read()
                 _check_transfer(response, "download")
-            with destination.open("wb") as target:
+            with staged.open("wb") as target:
                 for chunk in response.iter_bytes(_TRANSFER_CHUNK_BYTES):
                     target.write(chunk)
 
-    _transfer("download", fetch)
+    with TemporaryDirectory(dir=destination.parent) as folder:
+        staged = Path(folder) / destination.name
+        _transfer("download", fetch)
+        staged.replace(destination)
 
 
 def upload_file_parts(source: Path, parts: Sequence[UploadPart]) -> list[CompletedPart]:

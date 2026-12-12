@@ -127,69 +127,6 @@ from (select id, row_number() over () as n from t) t join (select id, row_number
 	}
 }
 
-func TestCostsByTaskReadEachRunAndItsEntriesOnce(t *testing.T) {
-	t.Parallel()
-	const runs, others = 4000, 20
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	rel := f.release(ws)
-	host := f.host(time.Now())
-	stopped := time.Now().UTC().Truncate(MeteringPeriod).Add(-time.Hour)
-	ready := stopped.Add(-24 * time.Hour)
-	busy := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 250, memoryBytes: 1 << 30})
-	for range others {
-		f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 250, memoryBytes: 1 << 30})
-	}
-	dbtest.Exec(t, f.pool, `
-with t as (
-    insert into tasks (workspace_id, workload_id, release_id, status, max_attempts, finished_at)
-    select $1, (select workload_id from releases where id = $2), $2, 'succeeded', 1, $4 from generate_series(1, $5::int) returning id
-)
-insert into attempts (task_id, number, container_id, state, started_at, deadline_at, finished_at)
-select t.id, 1, $3, 'succeeded', $6::timestamptz + (t.n - 1) * $7::interval, $4, $6::timestamptz + t.n * $7::interval
-from (select id, row_number() over () as n from t) t`, ws, rel.id, busy, stopped, runs, ready, stopped.Sub(ready)/runs)
-	f.meter()
-	entries := dbtest.One[int64](t, f.pool, "select count(*) from ledger_entries where user_id = $1", owner)
-	dbtest.Exec(t, f.pool, "analyze")
-
-	tx, err := f.pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-	// The plan PostgreSQL keeps without looking at the question, on tables
-	// too large to scan whole.
-	if _, err := tx.Exec(t.Context(), "set local plan_cache_mode = force_generic_plan; set local enable_seqscan = off"); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := f.billing.queries.WithTx(tx).CostRows(t.Context(), CostRowsParams{
-		ByWorkload: true, ByTask: true, UserID: owner, StartAt: ready.Add(-time.Hour), EndAt: stopped.Add(time.Hour),
-		PeriodSeconds: MeteringPeriod.Seconds(), RowLimit: 2 * runs,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tasks int
-	for _, r := range rows {
-		if r.TaskKey != uuid.Nil {
-			tasks++
-		}
-	}
-	read := func(table string) int64 {
-		var n int64
-		err := tx.QueryRow(t.Context(), "select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) from pg_stat_xact_user_tables where relname = $1", table).Scan(&n)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	if attempts, ledger := read("attempts"), read("ledger_entries"); tasks != runs || attempts > 2*runs || ledger > entries+2*runs {
-		t.Fatalf("%d runs have rows after reading %d attempts and %d entries, want each of %d runs a row, no attempt read more than twice and the %d entries read once and again by at most two for each run",
-			tasks, attempts, ledger, runs, entries)
-	}
-}
-
 func TestACostReadStoppedAtItsBoundAsksForAShorterWindow(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

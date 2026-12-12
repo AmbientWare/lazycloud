@@ -287,14 +287,8 @@ func (d served) awaitKillingSilent(ctx context.Context, asked bool, op func(cont
 	for {
 		if !daemonMayRun(d.p, d.a.DaemonPID) {
 			gone()
-			if err := disconnectNBD(context.WithoutCancel(ctx), d.a.Device); err != nil {
-				return errors.Join(silent, err)
-			}
-			err := <-done
-			if silent != nil {
-				return silent
-			}
-			return err
+			err := disconnectNBD(context.WithoutCancel(ctx), d.a.Device)
+			return errors.Join(silent, err, <-done)
 		}
 		if count, waiting := d.progress(); !asked && !waiting || count != answered {
 			answered, since = count, time.Now()

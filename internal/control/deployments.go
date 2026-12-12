@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -123,6 +122,10 @@ func (c *Control) GetWorkload(ctx context.Context, workspace identity.WorkspaceI
 // Release reads the release the workload's active version runs, or the one
 // of version; ErrVersionNotFound when there is none.
 func (c *Control) Release(ctx context.Context, workspace identity.WorkspaceID, id WorkloadID, version *int) (apitypes.Release, error) {
+	return readRelease(ctx, c.queries, workspace, id, version)
+}
+
+func readRelease(ctx context.Context, q *Queries, workspace identity.WorkspaceID, id WorkloadID, version *int) (apitypes.Release, error) {
 	params := WorkloadReleaseParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)}
 	if version != nil {
 		if *version < 1 || *version > math.MaxInt32 {
@@ -130,7 +133,7 @@ func (c *Control) Release(ctx context.Context, workspace identity.WorkspaceID, i
 		}
 		params.Version = new(int32(*version))
 	}
-	row, err := c.queries.WorkloadRelease(ctx, params)
+	row, err := q.WorkloadRelease(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return apitypes.Release{}, ErrVersionNotFound
 	}
@@ -166,17 +169,18 @@ func ReleaseOfVersion(ctx context.Context, db DBTX, workload uuid.UUID, version 
 func (c *Control) StartWorkload(ctx context.Context, caller execution.Caller, workspace identity.WorkspaceID, id WorkloadID, version *int) (apitypes.Workload, error) {
 	return c.changeWorkload(ctx, caller, workspace, id, func(ctx context.Context, tx pgx.Tx, q *Queries, row LockWorkloadRow) error {
 		if version != nil {
-			if *version < 1 || *version > math.MaxInt32 {
-				return ErrVersionNotFound
-			}
-			release, err := ReleaseOfVersion(ctx, tx, row.ID, int32(*version))
+			selected, err := readRelease(ctx, q, workspace, id, version)
 			if err != nil {
 				return err
 			}
-			if err := holdReleaseImage(ctx, q, workspace, release, *version); err != nil {
-				return err
-			}
+			release := selected.Id
 			if row.ActiveReleaseID == nil || *row.ActiveReleaseID != release {
+				if err := execution.HoldWorkspaceImages(ctx, tx, workspace, selected.Spec); err != nil {
+					return err
+				}
+				if err := schedules.Apply(ctx, tx, row.ID, selected.Spec.Cron); err != nil {
+					return err
+				}
 				if err := q.SetActiveRelease(ctx, SetActiveReleaseParams{ID: row.ID, ReleaseID: release}); err != nil {
 					return fmt.Errorf("activate version %d: %w", *version, err)
 				}
@@ -193,31 +197,6 @@ func (c *Control) StartWorkload(ctx context.Context, caller execution.Caller, wo
 		}
 		return applyWorkloadState(ctx, q, row, WorkloadActive)
 	})
-}
-
-func holdReleaseImage(ctx context.Context, q *Queries, workspace identity.WorkspaceID, release uuid.UUID, version int) error {
-	raw, err := q.ReleaseImage(ctx, release)
-	if err != nil {
-		return fmt.Errorf("read version %d's image: %w", version, err)
-	}
-	var spec apitypes.ImageSpec
-	if raw != nil {
-		if err := json.Unmarshal(raw, &spec); err != nil {
-			return fmt.Errorf("decode version %d's image: %w", version, err)
-		}
-	}
-	if spec.ImageId == nil {
-		return nil
-	}
-	_, err = q.HoldWorkspaceImage(ctx, HoldWorkspaceImageParams{WorkspaceID: uuid.UUID(workspace), ImageID: *spec.ImageId})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
-			"version %d runs image %s, which was deleted from this workspace; deploy again to use the version's code", version, *spec.ImageId)}
-	}
-	if err != nil {
-		return fmt.Errorf("hold image %s: %w", *spec.ImageId, err)
-	}
-	return nil
 }
 
 // DeleteWorkload deletes the workload and every version of it. Planning

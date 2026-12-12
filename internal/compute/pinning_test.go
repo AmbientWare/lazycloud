@@ -286,9 +286,12 @@ func TestAnImageIsRefusedWhereNoHostOfItsArchitectureRunsIt(t *testing.T) {
 	publish(t, o.compute)
 	image := func(architecture string) *apitypes.ImageId {
 		return new(dbtest.One[string](t, o.pool, `
-insert into images (digest, id, dockerfile, python_version, architecture)
-values (sha256($1::text::bytea), 'img_' || substr(encode(sha256($1::text::bytea), 'hex'), 1, 24), 'FROM scratch', '3.12', $1::text)
-returning id`, architecture))
+with image as (
+    insert into images (digest, id, dockerfile, python_version, architecture)
+    values (sha256($1::text::bytea), 'img_' || substr(encode(sha256($1::text::bytea), 'hex'), 1, 24), 'FROM scratch', '3.12', $1::text)
+    returning id, digest
+), owned as (insert into workspace_images (workspace_id, image_digest) select $2, digest from image)
+select id from image`, architecture, dev))
 	}
 	images := map[string]*apitypes.ImageId{"amd64": image("amd64"), "arm64": image("arm64")}
 	deploys := func(architecture string, pinned bool) error {

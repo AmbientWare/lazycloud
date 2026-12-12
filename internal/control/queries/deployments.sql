@@ -71,15 +71,6 @@ where id = @id;
 -- name: ReleaseByVersion :one
 select id from releases where workload_id = @workload_id and version = @version;
 
--- name: ReleaseImage :one
-select (spec -> 'image')::jsonb as image from releases where id = @id;
-
--- name: HoldWorkspaceImage :one
-select w.image_digest from workspace_images w
-join images i on i.digest = w.image_digest
-where w.workspace_id = @workspace_id and i.id = @image_id
-for share of w;
-
 -- name: SetActiveRelease :exec
 update workloads set active_release_id = @release_id::uuid where id = @id;
 

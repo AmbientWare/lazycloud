@@ -26,12 +26,10 @@ function inDevWorkspace(children: ReactNode) {
   );
 }
 
-/** Renders `ui` in the workspace `dev`. */
 export function renderInWorkspace(ui: ReactNode, queryClient?: QueryClient) {
   return render(inDevWorkspace(ui), { wrapper: queryClientWrapper(queryClient) });
 }
 
-/** Renders file routes under the workspace `dev`, each at its path below /w/dev, and opens `path`. */
 export async function renderWorkspaceRoutes(
   path: string,
   routes: Record<string, AnyRoute>,

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -84,6 +86,18 @@ func (c *caller) endSending(t *testing.T) {
 	if err := c.Conn.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func singleSlotServer(t *testing.T, admits bool) (*pgxpool.Pool, *boundedHost, *Edge, *httptest.Server) {
+	t.Helper()
+	pool := dbtest.New(t)
+	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+	sharedWorkload(t, pool, hostID, 1)
+	e := servingEdge(t, pool)
+	host := newBoundedHost()
+	host.admits = admits
+	host.connect(t, pool, e, hostID, 4)
+	return pool, host, e, listening(t, e)
 }
 
 func portHost(t *testing.T) (host *boundedHost, e *Edge, server *httptest.Server, address string) {
@@ -159,6 +173,17 @@ func TestAStreamedBodySentOverAConnectionWaitsForASlotAndArrivesWhole(t *testing
 	}
 }
 
+func TestRequestRecordsSurvivePathsThatCannotBeStoredVerbatim(t *testing.T) {
+	t.Parallel()
+	pool, _, e, _ := singleSlotServer(t, true)
+	for _, path := range []string{"/" + strings.Repeat("é", 1024), "/a%00b", "/c%FFd", "/ordinary"} {
+		answered(t, requesting(t, e, http.MethodGet, path, nil), http.StatusOK, "for a path the edge records")
+	}
+	testkit.Eventually(t, "every request is recorded", func() bool {
+		return booked(t, pool).Records == 4
+	})
+}
+
 func TestADeclaredBodyThatIsNotSentTakesNoSlot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -170,14 +195,7 @@ func TestADeclaredBodyThatIsNotSentTakesNoSlot(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			pool := dbtest.New(t)
-			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-			sharedWorkload(t, pool, hostID, 1)
-			e := servingEdge(t, pool)
-			host := newBoundedHost()
-			host.admits = row.admits
-			host.connect(t, pool, e, hostID, 4)
-			server := listening(t, e)
+			_, host, e, server := singleSlotServer(t, row.admits)
 
 			late := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n")
 			late.toldToContinue(t, "that declares a short body")
@@ -245,14 +263,7 @@ func TestAnAnswerBeforeTheBodyOfARequestSentWithExpectReachesTheClient(t *testin
 
 func TestACallersExpectAndAdmissionHeadersStayAtTheEdge(t *testing.T) {
 	t.Parallel()
-	pool := dbtest.New(t)
-	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-	sharedWorkload(t, pool, hostID, 1)
-	e := servingEdge(t, pool)
-	host := newBoundedHost()
-	host.admits = true
-	host.connect(t, pool, e, hostID, 4)
-	server := listening(t, e)
+	_, host, _, server := singleSlotServer(t, true)
 
 	own := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\nExpect: 100-continue\r\n"+hostproto.AdmitHeader+": 1\r\nX-Mine: kept\r\nContent-Length: 5\r\n\r\nhello")
 	own.toldToContinue(t, "with a caller's Expect and admission headers")
@@ -286,14 +297,7 @@ func TestAWaitingRequestLeavesTheLineWhenItsClientLeaves(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			pool := dbtest.New(t)
-			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-			sharedWorkload(t, pool, hostID, 1)
-			e := servingEdge(t, pool)
-			host := newBoundedHost()
-			host.admits = true
-			host.connect(t, pool, e, hostID, 4)
-			server := listening(t, e)
+			pool, host, e, server := singleSlotServer(t, true)
 
 			held := calling(t, e, answerOnRelease)
 			testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
@@ -378,14 +382,7 @@ func TestABodyItsCallerBreaksIsAnswered400(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			pool := dbtest.New(t)
-			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-			sharedWorkload(t, pool, hostID, 1)
-			e := servingEdge(t, pool)
-			host := newBoundedHost()
-			host.admits = !row.oldAgent
-			host.connect(t, pool, e, hostID, 4)
-			server := listening(t, e)
+			pool, host, e, server := singleSlotServer(t, !row.oldAgent)
 
 			broken := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.head)
 			if row.continued {
@@ -425,14 +422,7 @@ func TestARequestThatEndsWithItsClientGoneIsNotAnsweredSuccess(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			pool := dbtest.New(t)
-			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-			sharedWorkload(t, pool, hostID, 1)
-			e := servingEdge(t, pool)
-			host := newBoundedHost()
-			host.admits = true
-			host.connect(t, pool, e, hostID, 4)
-			server := listening(t, e)
+			pool, host, e, server := singleSlotServer(t, true)
 
 			held := calling(t, e, answerOnRelease)
 			testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
@@ -459,14 +449,8 @@ func TestARequestThatFailsPastTheEdgeWhileItsBodyIsStillSentAnswers502(t *testin
 	t.Parallel()
 	t.Run("a workload whose host's stream fails", func(t *testing.T) {
 		t.Parallel()
-		pool := dbtest.New(t)
-		hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-		sharedWorkload(t, pool, hostID, 1)
-		e := servingEdge(t, pool)
-		host := newBoundedHost()
-		host.admits = true
-		host.connect(t, pool, e, hostID, 4)
-		stillSendingAnswers502(t, host, listening(t, e), loseOnRelease, sharedHost)
+		pool, host, _, server := singleSlotServer(t, true)
+		stillSendingAnswers502(t, host, server, loseOnRelease, sharedHost)
 		recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
 			b := booked(t, pool)
 			return b, b.Records == 1
@@ -504,14 +488,7 @@ func TestAnAnswerThatBreaksOffNeverEndsAsAWholeOne(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			pool := dbtest.New(t)
-			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-			sharedWorkload(t, pool, hostID, 1)
-			e := servingEdge(t, pool)
-			host := newBoundedHost()
-			host.admits = true
-			host.connect(t, pool, e, hostID, 4)
-			server := listening(t, e)
+			_, host, _, server := singleSlotServer(t, true)
 
 			client := start(t, server, row.request)
 			testkit.Eventually(t, "the container has the request", func() bool { return host.inFlight() == 1 })

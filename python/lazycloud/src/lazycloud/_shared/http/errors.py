@@ -40,10 +40,8 @@ def http_api_error_from_body(
     fallback: str | None = None,
 ) -> HttpApiError:
     if raw:
-        # Generated clients import this module; the contract loads only on an error.
         from lazycloud.contracts.api import Error
 
-        # The platform refuses in the API's Error; an app answers its own.
         try:
             refusal = Error.model_validate_json(raw)
         except ValidationError:

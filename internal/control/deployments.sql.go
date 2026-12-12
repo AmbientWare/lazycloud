@@ -48,25 +48,6 @@ func (q *Queries) FindWorkload(ctx context.Context, arg FindWorkloadParams) (Fin
 	return i, err
 }
 
-const holdWorkspaceImage = `-- name: HoldWorkspaceImage :one
-select w.image_digest from workspace_images w
-join images i on i.digest = w.image_digest
-where w.workspace_id = $1 and i.id = $2
-for share of w
-`
-
-type HoldWorkspaceImageParams struct {
-	WorkspaceID uuid.UUID
-	ImageID     string
-}
-
-func (q *Queries) HoldWorkspaceImage(ctx context.Context, arg HoldWorkspaceImageParams) ([]byte, error) {
-	row := q.db.QueryRow(ctx, holdWorkspaceImage, arg.WorkspaceID, arg.ImageID)
-	var image_digest []byte
-	err := row.Scan(&image_digest)
-	return image_digest, err
-}
-
 const listVersions = `-- name: ListVersions :many
 select r.id, r.version::int as version, r.created_at, (r.id = w.active_release_id)::bool as active
 from releases r
@@ -300,17 +281,6 @@ func (q *Queries) ReleaseByVersion(ctx context.Context, arg ReleaseByVersionPara
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
-}
-
-const releaseImage = `-- name: ReleaseImage :one
-select (spec -> 'image')::jsonb as image from releases where id = $1
-`
-
-func (q *Queries) ReleaseImage(ctx context.Context, id uuid.UUID) ([]byte, error) {
-	row := q.db.QueryRow(ctx, releaseImage, id)
-	var image []byte
-	err := row.Scan(&image)
-	return image, err
 }
 
 const setActiveRelease = `-- name: SetActiveRelease :exec

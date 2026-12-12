@@ -2,20 +2,17 @@ package edge
 
 import (
 	"bufio"
-	"bytes"
-	"cmp"
+
 	"fmt"
-	"maps"
+
 	"net"
 	"net/http"
-	"slices"
+
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -123,6 +120,9 @@ func (f *egressFlows) unbookedLocked(flow *Flow) int64 {
 func (f *egressFlows) close(flow *Flow) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if _, open := f.booked[flow]; !open {
+		return
+	}
 	sent := f.unbookedLocked(flow)
 	delete(f.booked, flow)
 	if sent > 0 {
@@ -145,28 +145,6 @@ func (f *egressFlows) drain() map[egressKey]int64 {
 		if sent := f.unbookedLocked(flow); sent > 0 {
 			out[flow.key] += sent
 		}
-	}
-	return out
-}
-
-type periodKey struct {
-	egressKey
-	period time.Time
-}
-
-// egressOf lists the bytes sent per workload and quarter in one order every
-// edge shares, so concurrent writers lock the quarters' rows alike.
-func egressOf(totals map[periodKey]int64) []billing.Egress {
-	keys := slices.SortedFunc(maps.Keys(totals), func(a, b periodKey) int {
-		return cmp.Or(
-			bytes.Compare(a.workspace[:], b.workspace[:]), bytes.Compare(a.app[:], b.app[:]),
-			bytes.Compare(a.workload[:], b.workload[:]), a.period.Compare(b.period),
-		)
-	})
-	out := make([]billing.Egress, 0, len(keys))
-	for _, k := range keys {
-		app, workload := k.app, k.workload
-		out = append(out, billing.Egress{Workspace: k.workspace, App: &app, Workload: &workload, Bytes: totals[k], At: k.period})
 	}
 	return out
 }

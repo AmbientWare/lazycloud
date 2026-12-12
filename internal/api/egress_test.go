@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
-	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -31,22 +29,14 @@ import (
 
 const relayed = 32 << 10
 
-type containerStream struct {
-	grpc.ServerStream
-	ctx context.Context
-	up  chan *hostproto.ForwardUp
-}
-
-func (s *containerStream) Context() context.Context { return s.ctx }
-
-func (s *containerStream) Send(down *hostproto.ForwardDown) error {
+func relayContainer(s *hostStream, down *hostproto.ForwardDown) {
 	if data := down.GetData(); len(data) > 0 && data[0]&0x0f == 0x8 {
-		s.up <- &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: []byte{0x88, 0}}}
-		return nil
+		s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: []byte{0x88, 0}}}, nil)
+		return
 	}
 	request := down.GetHead().GetControl()
 	if request == nil {
-		return nil
+		return
 	}
 	asked := http.Header{}
 	hostproto.HeadersIn(asked, request.GetHeaders())
@@ -62,21 +52,29 @@ func (s *containerStream) Send(down *hostproto.ForwardDown) error {
 			data = append([]byte{0x82, 126, byte(relayed >> 8), byte(relayed & 0xff)}, data...)
 		}
 	}
-	s.up <- &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: int32(status), Headers: hostproto.HeadersOut(answer)}}}
-	s.up <- &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: data}}
+	s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: int32(status), Headers: hostproto.HeadersOut(answer)}}}, nil)
+	s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: data}}, nil)
 	if status == http.StatusOK {
-		s.up <- &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}
+		s.reply(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil)
 	}
-	return nil
 }
 
-func (s *containerStream) Recv() (*hostproto.ForwardUp, error) {
-	select {
-	case up := <-s.up:
-		return up, nil
-	case <-s.ctx.Done():
-		return nil, s.ctx.Err()
+func (e *env) openSocket(t *testing.T, path string) (*websocket.Conn, int) {
+	t.Helper()
+	conn, resp, err := websocket.Dial(t.Context(), e.url+path, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.owner}}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	conn.SetReadLimit(relayed)
+	_, data, err := conn.Read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn, len(data)
 }
 
 func TestWhatAContainerSendsACallerThroughTheAPIIsBilledAsItsEgress(t *testing.T) {
@@ -93,26 +91,12 @@ with w as (insert into workloads (app_id, kind, name, desired_state)
            select ws.id, r.id, r.workload_id, 'ready', $2, now(), 1, 1000, 1 << 28 from r, workspaces ws where ws.name = 'acme')
 select workload_id from r`, function, host)
 	dbtest.Exec(t, e.pool, "update workloads set active_release_id = (select id from releases where workload_id = $1) where id = $1", pod)
-	e.parkStreams(t, host, func(ctx context.Context) hostStream {
-		return &containerStream{ctx: ctx, up: make(chan *hostproto.ForwardUp, 3)}
-	})
-
+	e.parkStreams(t, host, 1, relayContainer)
 	socket := func(path string) int {
 		t.Helper()
-		conn, resp, err := websocket.Dial(t.Context(), e.url+path, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.owner}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = conn.CloseNow() }()
-		if resp.Body != nil {
-			_ = resp.Body.Close()
-		}
-		conn.SetReadLimit(relayed)
-		_, data, err := conn.Read(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(data)
+		conn, n := e.openSocket(t, path)
+		_ = conn.CloseNow()
+		return n
 	}
 	containerPath := "/v1/workspaces/acme/containers/" + container.String()
 	creator := dbtest.One[uuid.UUID](t, e.pool, `

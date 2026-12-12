@@ -452,9 +452,7 @@ func (d *attachedDisk) rewriteHeld(t *testing.T) <-chan error {
 	return wrote
 }
 
-// flushing reports whether this process, which runs the detach, holds the
-// disk's filesystem open, as a detach does to flush it.
-func (d *attachedDisk) flushing(t *testing.T) bool {
+func (d *attachedDisk) mountpointOpen(t *testing.T) bool {
 	t.Helper()
 	mountpoint, err := filepath.EvalSymlinks(d.req.Mountpoint)
 	if err != nil {
@@ -557,7 +555,7 @@ func TestDetachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItWaits(t *testin
 					t.Fatalf("the detach ended while the disk's daemon, stopped but there, held a request: %v", err)
 				default:
 				}
-				return d.flushing(t)
+				return d.mountpointOpen(t)
 			})
 			return detached, wrote
 		},
@@ -613,8 +611,6 @@ func TestDetachIsNotCutWhileTheDisksDaemonAnswersSlowly(t *testing.T) {
 	}
 	d.signal(t, syscall.SIGSTOP)
 	detached := started(func() error { return d.engine.Detach(context.WithoutCancel(t.Context()), d.req.DiskID) })
-	// Each round the daemon answers a request and is stopped for half the
-	// silence limit; the rounds together outlast the limit several times.
 	const rounds = 6
 	early := func(err error) {
 		t.Helper()
@@ -770,8 +766,6 @@ func TestSealReleasesADiskWhoseDaemonAnswersItsMonitorNothing(t *testing.T) {
 	}
 }
 
-// crowdMonitor connects to the stopped daemon's monitor until the daemon's
-// listener takes no more, as callers that gave up on it leave it.
 func crowdMonitor(t *testing.T, p diskPaths) {
 	t.Helper()
 	for range 64 {

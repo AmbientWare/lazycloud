@@ -296,7 +296,7 @@ func switchProtocols(w http.ResponseWriter, header http.Header, tunnel io.ReadWr
 	if err := rw.Flush(); err != nil {
 		return
 	}
-	pipe(conn, rw.Reader, tunnel, endedTunnelQuiet)
+	pipe(conn, rw.Reader, tunnel)
 }
 
 // endedTunnelQuiet is how long a tunnel whose caller has ended what it sends
@@ -308,7 +308,7 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-func pipe(conn net.Conn, in io.Reader, tunnel io.ReadWriteCloser, quiet time.Duration) {
+func pipe(conn net.Conn, in io.Reader, tunnel io.ReadWriteCloser) {
 	var ended atomic.Bool
 	silent := time.AfterFunc(math.MaxInt64, func() { _ = tunnel.Close() })
 	defer silent.Stop()
@@ -319,11 +319,11 @@ func pipe(conn net.Conn, in io.Reader, tunnel io.ReadWriteCloser, quiet time.Dur
 			_ = cw.CloseWrite()
 		}
 		ended.Store(true)
-		silent.Reset(quiet)
+		silent.Reset(endedTunnelQuiet)
 	})
 	_, _ = io.Copy(writerFunc(func(p []byte) (int, error) {
 		if ended.Load() {
-			silent.Reset(quiet)
+			silent.Reset(endedTunnelQuiet)
 		}
 		return conn.Write(p)
 	}), tunnel)

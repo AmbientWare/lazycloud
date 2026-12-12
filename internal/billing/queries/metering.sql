@@ -353,7 +353,14 @@ select (exists (
 
 -- name: RecordEgress :exec
 insert into egress_quarters (workspace_id, app_id, workload_id, quarter, bytes)
-values (@workspace_id, @app_id, @workload_id, @quarter, @bytes)
+select workspace_id, app_id, workload_id, quarter, sum(bytes)::bigint
+from (
+    select unnest(@workspace_ids::uuid[]) as workspace_id, unnest(@app_ids::uuid[]) as app_id,
+           unnest(@workload_ids::uuid[]) as workload_id, unnest(@quarters::timestamptz[]) as quarter,
+           unnest(@bytes::bigint[]) as bytes
+) sent
+group by workspace_id, app_id, workload_id, quarter
+order by workspace_id, app_id, workload_id, quarter
 on conflict (workspace_id, app_id, workload_id, quarter) do update set bytes = egress_quarters.bytes + excluded.bytes;
 
 -- name: AdvanceEgressCounters :many

@@ -143,10 +143,10 @@ func imageID(digest []byte) string { return "img_" + hex.EncodeToString(digest)[
 
 func mirrorOf(reference, python, architecture string) prepared {
 	dockerfile := "FROM " + reference + "\n"
-	return stepless(KindMirror, imageDigest(dockerfile, architecture, nil, buildInputs{}), dockerfile, python, architecture)
+	return stepless(apitypes.Mirror, imageDigest(dockerfile, architecture, nil, buildInputs{}), dockerfile, python, architecture)
 }
 
-func stepless(kind Kind, digest []byte, dockerfile, python, architecture string) prepared {
+func stepless(kind apitypes.ImageKind, digest []byte, dockerfile, python, architecture string) prepared {
 	return prepared{
 		kind: kind, spec: spec{python: python, architecture: architecture}, dockerfile: dockerfile, digest: digest,
 		id: imageID(digest), secretVersions: map[string]string{},

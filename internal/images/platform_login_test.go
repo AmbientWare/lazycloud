@@ -4,18 +4,20 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestPlatformECRLoginIsMintedAndReplacedBeforeItExpires(t *testing.T) {
@@ -65,132 +67,84 @@ func TestPlatformECRLoginIsMintedAndReplacedBeforeItExpires(t *testing.T) {
 	}
 }
 
-func TestADeletedImagesCopyIsRemovedFromECR(t *testing.T) {
+func TestRegistrySweepRetriesOnlyTheCopiesECRRefusesToDelete(t *testing.T) {
 	t.Parallel()
 	const registry = "123456789012.dkr.ecr.us-east-2.amazonaws.com"
+	const base = "lazycloud/workload-images/"
 	digest := "sha256:" + strings.Repeat("ab", 32)
-	// The request and response shapes of ECR BatchDeleteImage in the AWS
-	// API reference. Each repository answers the way ECR does for one
-	// outcome.
-	var mu sync.Mutex
-	var asked []string
-	ecr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			RepositoryName string `json:"repositoryName"`
-			ImageIDs       []struct {
-				ImageDigest string `json:"imageDigest"`
-			} `json:"imageIds"`
-		}
-		if r.Header.Get("X-Amz-Target") != "AmazonEC2ContainerRegistry_V20150921.BatchDeleteImage" ||
-			json.NewDecoder(r.Body).Decode(&body) != nil || len(body.ImageIDs) != 1 {
-			http.Error(w, "unexpected call", http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		asked = append(asked, body.RepositoryName+"@"+body.ImageIDs[0].ImageDigest)
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
-		failure := func(code string) {
-			_, _ = fmt.Fprintf(w, `{"imageIds":[],"failures":[{"imageId":{"imageDigest":%q},"failureCode":%q,"failureReason":"reason"}]}`, digest, code)
-		}
-		switch path.Base(body.RepositoryName) {
-		case "held":
-			_, _ = fmt.Fprintf(w, `{"imageIds":[{"imageDigest":%q}],"failures":[]}`, digest)
-		case "gone":
-			failure("ImageNotFound")
-		case "referenced":
-			failure("ImageReferencedByManifestList")
-		default:
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprint(w, `{"__type":"RepositoryNotFoundException","message":"no such repository"}`)
-		}
-	}))
-	defer ecr.Close()
-	config := Config{
-		Registry: registry, Repository: "lazycloud/workload-images",
-		ECR: &aws.Config{
-			BaseEndpoint: aws.String(ecr.URL),
-			Credentials:  credentials.NewStaticCredentialsProvider("AKIA", "secret", ""),
-			Retryer:      func() aws.Retryer { return aws.NopRetryer{} },
-		},
-	}
-	i := &Images{config: config, login: newPlatformLogin(config)}
-	stored := func(name string) string {
-		return registry + "/lazycloud/workload-images/filesystems/" + name + "@" + digest
-	}
-
-	for _, name := range []string{"held", "gone", "never-pushed"} {
-		if err := i.deleteStored(t.Context(), stored(name)); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-	if err := i.deleteStored(t.Context(), stored("referenced")); err == nil {
-		t.Fatalf("an image ECR refused to delete counts as deleted: %v", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if want := "lazycloud/workload-images/filesystems/held@" + digest; !slices.Contains(asked, want) {
-		t.Fatalf("ECR was asked to delete %v, want %s among them", asked, want)
-	}
-}
-
-func TestADeletedWorkspacesRepositoryIsRemovedFromECR(t *testing.T) {
-	t.Parallel()
-	const registry = "123456789012.dkr.ecr.us-east-2.amazonaws.com"
-	// The request and error shapes of ECR DeleteRepository in the AWS API
-	// reference. A repository that holds images is deleted only with force.
-	var mu sync.Mutex
-	var asked []string
+	// ECR reports image failures in a successful BatchDeleteImage response
+	// and repository failures as HTTP errors.
 	ecr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			RepositoryName string `json:"repositoryName"`
 			Force          bool   `json:"force"`
+			ImageIDs       []struct {
+				ImageDigest string `json:"imageDigest"`
+			} `json:"imageIds"`
 		}
-		if r.Header.Get("X-Amz-Target") != "AmazonEC2ContainerRegistry_V20150921.DeleteRepository" || json.NewDecoder(r.Body).Decode(&body) != nil {
-			http.Error(w, "unexpected call", http.StatusBadRequest)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		mu.Lock()
-		asked = append(asked, body.RepositoryName)
-		mu.Unlock()
 		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
-		switch {
-		case path.Base(body.RepositoryName) == "never-pushed":
+		refuse := func(code string) {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprint(w, `{"__type":"RepositoryNotFoundException","message":"no such repository"}`)
-		case path.Base(body.RepositoryName) == "refused":
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprint(w, `{"__type":"KmsException","message":"refused"}`)
-		case !body.Force:
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprint(w, `{"__type":"RepositoryNotEmptyException","message":"the repository holds images"}`)
+			_, _ = fmt.Fprintf(w, `{"__type":%q,"message":"refused"}`, code)
+		}
+		name := path.Base(body.RepositoryName)
+		switch r.Header.Get("X-Amz-Target") {
+		case "AmazonEC2ContainerRegistry_V20150921.DeleteRepository":
+			switch {
+			case !strings.HasPrefix(body.RepositoryName, base+"cache/") || !body.Force:
+				refuse("RepositoryNotEmptyException")
+			case name == "never-pushed":
+				refuse("RepositoryNotFoundException")
+			case name == "refused":
+				refuse("KmsException")
+			default:
+				_, _ = fmt.Fprintf(w, `{"repository":{"repositoryName":%q}}`, body.RepositoryName)
+			}
+		case "AmazonEC2ContainerRegistry_V20150921.BatchDeleteImage":
+			if !strings.HasPrefix(body.RepositoryName, base+"filesystems/") || len(body.ImageIDs) != 1 || body.ImageIDs[0].ImageDigest != digest {
+				http.Error(w, "unexpected image", http.StatusBadRequest)
+				return
+			}
+			switch name {
+			case "never-pushed":
+				refuse("RepositoryNotFoundException")
+			case "referenced", "gone":
+				code := "ImageReferencedByManifestList"
+				if name == "gone" {
+					code = "ImageNotFound"
+				}
+				_, _ = fmt.Fprintf(w, `{"imageIds":[],"failures":[{"imageId":{"imageDigest":%q},"failureCode":%q,"failureReason":"reason"}]}`, digest, code)
+			default:
+				_, _ = fmt.Fprintf(w, `{"imageIds":[{"imageDigest":%q}],"failures":[]}`, digest)
+			}
 		default:
-			_, _ = fmt.Fprintf(w, `{"repository":{"repositoryName":%q}}`, body.RepositoryName)
+			http.Error(w, "unexpected call", http.StatusBadRequest)
 		}
 	}))
 	defer ecr.Close()
 	config := Config{
-		Registry: registry, Repository: "lazycloud/workload-images",
+		Registry: registry, Repository: strings.TrimSuffix(base, "/"),
 		ECR: &aws.Config{
 			BaseEndpoint: aws.String(ecr.URL),
 			Credentials:  credentials.NewStaticCredentialsProvider("AKIA", "secret", ""),
 			Retryer:      func() aws.Retryer { return aws.NopRetryer{} },
 		},
 	}
-	i := &Images{config: config, login: newPlatformLogin(config)}
-	stored := func(name string) string { return registry + "/lazycloud/workload-images/cache/" + name }
-
-	for _, name := range []string{"held", "never-pushed"} {
-		if err := i.deleteStored(t.Context(), stored(name)); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
+	pool := dbtest.New(t)
+	i := &Images{pool: pool, queries: New(pool), config: config, login: newPlatformLogin(config)}
+	image := func(name string) string { return registry + "/" + base + "filesystems/" + name + "@" + digest }
+	cache := func(name string) string { return registry + "/" + base + "cache/" + name }
+	queued := []string{image("held"), image("gone"), image("never-pushed"), image("referenced"), cache("held"), cache("never-pushed"), cache("refused")}
+	dbtest.Exec(t, pool, "insert into image_reference_deletions (reference) select unnest($1::text[])", queued)
+	if err := i.SweepLayers(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
 	}
-	if err := i.deleteStored(t.Context(), stored("refused")); err == nil {
-		t.Fatalf("a repository ECR refused to delete counts as deleted: %v", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if want := "lazycloud/workload-images/cache/held"; !slices.Contains(asked, want) {
-		t.Fatalf("ECR was asked to delete %v, want %s among them", asked, want)
+	got := dbtest.One[[]string](t, pool, "select array_agg(reference order by reference) from image_reference_deletions")
+	if !slices.Equal(got, []string{cache("refused"), image("referenced")}) {
+		t.Fatalf("registry copies left for retry: %v", got)
 	}
 }

@@ -45,7 +45,7 @@ export function PagedTable<T>({
         <PanelEmpty message={empty.message} detail={empty.detail} className="p-6" />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <Table className="table-fixed text-xs">
+          <Table className="min-w-3xl table-fixed text-xs">
             <TableHeader>
               <TableRow>{columns}</TableRow>
             </TableHeader>

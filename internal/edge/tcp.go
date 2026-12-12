@@ -212,7 +212,7 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	}
 	flow := e.OpenFlow(t.workspace, t.appID, t.workload)
 	defer flow.Close()
-	pipe(&countedConn{Conn: conn, flow: flow}, conn, tunnel, endedTunnelQuiet)
+	pipe(&countedConn{Conn: conn, flow: flow}, conn, tunnel)
 }
 
 func (e *Edge) resolveTCP(ctx context.Context, id uuid.UUID, port int) (podTarget, error) {

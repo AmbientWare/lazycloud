@@ -136,7 +136,7 @@ func (c *Control) setAppState(ctx context.Context, workspace identity.WorkspaceI
 			}
 		}
 		if state == AppDeleted {
-			if err := schedules.EndApp(ctx, tx, id); err != nil {
+			if err := schedules.EndRetired(ctx, tx, id); err != nil {
 				return err
 			}
 		}

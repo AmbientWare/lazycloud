@@ -39,7 +39,7 @@ export function ImagesTab({ workspace }: { workspace: string }) {
             <TableHead>Image</TableHead>
             <TableHead className="w-40">Kind</TableHead>
             <TableHead className="w-20">Python</TableHead>
-            <TableHead className="w-20">Type</TableHead>
+            <TableHead className="w-20">Arch</TableHead>
             <TableHead className="w-24">Status</TableHead>
             <TableHead className="w-24" />
           </>

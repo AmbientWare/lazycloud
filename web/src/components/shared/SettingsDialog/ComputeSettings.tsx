@@ -460,7 +460,7 @@ function RemoveMachineDialog({ machine, onClose }: { machine: Machine; onClose: 
       description={
         machine.lifecycle === "requested"
           ? "Its install command stops working. Generate a new one to join the host."
-          : "Its containers stop and their running tasks retry elsewhere. The host's credential is revoked, so the agent on it stops. Join the host again to bring it back."
+          : "Its containers stop and its credential is revoked. Pinned runs fail. Deployments wait for a machine with this name to join again."
       }
       confirmLabel="Remove machine"
       icon={<Trash2 />}

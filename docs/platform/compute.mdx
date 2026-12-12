@@ -20,8 +20,7 @@ workspaces up to its [plan's limit](/platform/plans#when-you-reach-a-limit),
 and `workspace delete` removes one it owns while it keeps another.
 
 The exception is a machine you joined. A workload with `machine="gpu-1"` runs
-only there, and fails rather than running elsewhere when that machine is
-offline or doesn't serve its workspace.
+only there. While the machine is offline, deployments wait and new runs fail.
 
 ## Check usage
 
