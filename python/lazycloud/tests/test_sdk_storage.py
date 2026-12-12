@@ -20,11 +20,13 @@ def test_a_part_whose_connection_drops_is_sent_again_and_the_upload_completes(
     with source.open("wb") as file:
         file.truncate(MULTIPART_THRESHOLD_BYTES + 1)
     dropped: list[str] = []
+    planned: list[int] = []
 
     @fake_api.route("POST", f"{TEAM}/volumes/files/uploads")
     def create(request: ApiRequest) -> Reply:
         body = request.json()
         size, part = int(body["size_bytes"]), int(body["part_size_bytes"])
+        planned.extend(range(1, len(range(0, size, part)) + 1))
         parts: list[dict[str, object]] = [
             {
                 "number": number,
@@ -60,9 +62,7 @@ def test_a_part_whose_connection_drops_is_sent_again_and_the_upload_completes(
 
     sent = fake_api.calls("POST", f"{TEAM}/volumes/files/uploads/complete")[0].json()
     assert dropped == ["2"]
-    assert sent["parts"] == [
-        {"number": number, "etag": f'"etag-{number}"'} for number in range(1, 6)
-    ]
+    assert sent["parts"] == [{"number": number, "etag": f'"etag-{number}"'} for number in planned]
     assert fake_api.calls("POST", f"{TEAM}/volumes/files/uploads/abort") == []
 
 

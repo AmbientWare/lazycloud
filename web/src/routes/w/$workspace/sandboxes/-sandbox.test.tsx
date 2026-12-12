@@ -81,7 +81,7 @@ it("stops a process only once the stop is confirmed, and marks one that exited",
   expect(posts).toEqual([`${containerPath}/processes/p-sleep/kill`]);
 });
 
-it("shows no expiry and no version for a stopped sandbox that has neither", async () => {
+it("shows no expiry for a stopped sandbox, and no version for one without a version", async () => {
   serve({ ...sandbox, state: "stopped", stopped_at: "2026-01-01T09:04:03Z" });
   await openSandbox();
 

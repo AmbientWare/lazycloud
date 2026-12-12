@@ -78,7 +78,6 @@ it("does not read a map again after deleting it from its open inspector", async 
 
   stubScrollIntoView();
   fireEvent.click(await screen.findByRole("button", { name: new RegExp(mapName) }));
-  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
   await screen.findByRole("button", { name: "Edit value" });
   fireEvent.click(screen.getByRole("button", { name: "Delete map" }));
   const before = reads.length;

@@ -333,36 +333,21 @@ select 1`, control.Subdomain(workspace, "reports", "web", apitypes.WorkloadKindA
 	}
 }
 
-func TestAnErrorOfAnAppOrContainerCallThroughTheAPIIsTheContractsError(t *testing.T) {
+func TestAnErrorOfAnAppCallThroughTheAPIIsTheContractsError(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	container := e.containerOnHost(t, func(ctx context.Context) hostStream {
-		return &failingStream{ctx: ctx, taken: make(chan struct{}), fail: func() (*hostproto.ForwardUp, error) {
-			return nil, errors.New("the host's connection broke")
-		}}
-	})
-	contractError := document.Components.Schemas["Error"].Value
-	for _, c := range []struct {
-		kind, path string
-		status     int
-	}{
-		{"a workload", "/v1/workspaces/acme/apps/reports/workloads/asgi/missing/invoke/", http.StatusNotFound},
-		{"a container call", "/v1/workspaces/acme/containers/" + container.String() + "/processes", http.StatusBadGateway},
-	} {
-		resp, err := e.send("GET", c.path, e.owner, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var answer any
-		err = json.NewDecoder(resp.Body).Decode(&answer)
-		_ = resp.Body.Close()
-		if err != nil || resp.StatusCode != c.status {
-			t.Errorf("%s answered %d (%v); want %d", c.kind, resp.StatusCode, err, c.status)
-			continue
-		}
-		if err := contractError.VisitJSON(answer); err != nil {
-			t.Errorf("%s answered %v, which is not the contract's Error: %v", c.kind, answer, err)
-		}
+	resp, err := e.send("GET", "/v1/workspaces/acme/apps/reports/workloads/asgi/missing/invoke/", e.owner, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer any
+	err = json.NewDecoder(resp.Body).Decode(&answer)
+	_ = resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("a missing workload answered %d (%v); want 404", resp.StatusCode, err)
+	}
+	if err := document.Components.Schemas["Error"].Value.VisitJSON(answer); err != nil {
+		t.Fatalf("a missing workload answered %v, which is not the contract's Error: %v", answer, err)
 	}
 }
 

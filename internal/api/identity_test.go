@@ -489,7 +489,7 @@ func streamEnds(t *testing.T, ended <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-ended:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("the stream outlived the access")
 	}
 }
@@ -544,7 +544,11 @@ func TestAnOpenStreamOutlivesAnAccessCheckThatCouldNotBeMade(t *testing.T) {
 		logged := e.warnings.String()
 		return logged, strings.Contains(logged, "access could not be checked")
 	})
-	streamStays(t, ended, "on a check that could not be made")
+	select {
+	case <-ended:
+		t.Fatal("the stream ended on a check that could not be made")
+	default:
+	}
 	dbtest.Exec(t, e.pool, "alter table api_tokens_away rename to api_tokens")
 	streamEnds(t, ended)
 }

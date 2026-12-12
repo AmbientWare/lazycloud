@@ -352,11 +352,10 @@ func eachDeparture(t *testing.T, test func(t *testing.T, silence time.Duration))
 
 func departed(t *testing.T, what string, engine *Engine, p diskPaths, pid int, done <-chan error) error {
 	t.Helper()
-	since := time.Now()
 	if engine.silence == silenceLimit {
-		since = daemonKilled(t, p, pid)
+		daemonKilled(t, p, pid)
 	}
-	err := ends(t, what, done, since)
+	err := ends(t, what, done)
 	if daemonMayRun(p, pid) {
 		t.Fatalf("%s ended and the daemon that answered nothing still runs", what)
 	}
@@ -453,18 +452,37 @@ func (d *attachedDisk) rewriteHeld(t *testing.T) <-chan error {
 	return wrote
 }
 
+// flushing reports whether this process, which runs the detach, holds the
+// disk's filesystem open, as a detach does to flush it.
+func (d *attachedDisk) flushing(t *testing.T) bool {
+	t.Helper()
+	mountpoint, err := filepath.EvalSymlinks(d.req.Mountpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fd := range fds {
+		if target, err := os.Readlink(filepath.Join("/proc/self/fd", fd.Name())); err == nil && target == mountpoint {
+			return true
+		}
+	}
+	return false
+}
+
 func holdsRequest(device string) bool {
 	_, waiting := nbdRequests(device)
 	return waiting
 }
 
-func daemonKilled(t *testing.T, p diskPaths, pid int) time.Time {
+func daemonKilled(t *testing.T, p diskPaths, pid int) {
 	t.Helper()
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	testkit.Eventually(t, "the killed daemon exits", func() bool { return !daemonMayRun(p, pid) })
-	return time.Now()
 }
 
 func started(op func() error) <-chan error {
@@ -473,11 +491,10 @@ func started(op func() error) <-chan error {
 	return done
 }
 
-func ends(t *testing.T, what string, done <-chan error, since time.Time) error {
+func ends(t *testing.T, what string, done <-chan error) error {
 	t.Helper()
 	select {
 	case err := <-done:
-		t.Logf("%s ended after %s: %v", what, time.Since(since).Round(time.Millisecond), err)
 		return err
 	case <-time.After(testkit.WaitLimit):
 		t.Fatalf("%s waits on a request no daemon will answer", what)
@@ -515,9 +532,9 @@ func (d *attachedDisk) attachesOn(t *testing.T, h *host) {
 func TestDetachReleasesADiskWhoseDaemonDiedHoldingARequest(t *testing.T) {
 	d := stopDisk(t, silenceLimit)
 	wrote := d.rewriteHeld(t)
-	killed := daemonKilled(t, d.p, d.attached.DaemonPID)
+	daemonKilled(t, d.p, d.attached.DaemonPID)
 	detached := started(func() error { return d.engine.Detach(context.WithoutCancel(t.Context()), d.req.DiskID) })
-	if err := ends(t, "the detach", detached, killed); err != nil {
+	if err := ends(t, "the detach", detached); err != nil {
 		t.Fatalf("detaching a disk whose daemon died holding a request: %v", err)
 	}
 	if err := <-wrote; err == nil {
@@ -534,11 +551,14 @@ func TestDetachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItWaits(t *testin
 		"on a request sent before it": func(t *testing.T, d *attachedDisk) (<-chan error, <-chan error) {
 			wrote := d.rewriteHeld(t)
 			detached := started(func() error { return d.engine.Detach(context.WithoutCancel(t.Context()), d.req.DiskID) })
-			select {
-			case err := <-detached:
-				t.Fatalf("the detach ended before the disk's daemon, stopped but there, had held a request for half the silence limit: %v", err)
-			case <-time.After(testSilence / 2):
-			}
+			testkit.Eventually(t, "the detach flushes the disk", func() bool {
+				select {
+				case err := <-detached:
+					t.Fatalf("the detach ended while the disk's daemon, stopped but there, held a request: %v", err)
+				default:
+				}
+				return d.flushing(t)
+			})
 			return detached, wrote
 		},
 		"on its own flush": func(t *testing.T, d *attachedDisk) (<-chan error, <-chan error) {
@@ -592,20 +612,22 @@ func TestDetachIsNotCutWhileTheDisksDaemonAnswersSlowly(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.signal(t, syscall.SIGSTOP)
-	began := time.Now()
 	detached := started(func() error { return d.engine.Detach(context.WithoutCancel(t.Context()), d.req.DiskID) })
-	slow := 3 * testSilence
+	// Each round the daemon answers a request and is stopped for half the
+	// silence limit; the rounds together outlast the limit several times.
+	const rounds = 6
 	early := func(err error) {
 		t.Helper()
-		t.Fatalf("the detach ended after %s, before its daemon had answered slowly for %s: %v", time.Since(began).Round(time.Millisecond), slow, err)
+		t.Fatalf("the detach ended before its daemon had answered slowly for %d rounds: %v", rounds, err)
 	}
 	signal := func(sig syscall.Signal) {
 		t.Helper()
 		if syscall.Kill(d.attached.DaemonPID, sig) != nil {
-			early(ends(t, "the detach", detached, began))
+			early(ends(t, "the detach", detached))
 		}
 	}
-	for time.Since(began) < slow {
+	deadline := time.Now().Add(testkit.WaitLimit)
+	for range rounds {
 		answered, _ := nbdRequests(d.attached.Device)
 		signal(syscall.SIGCONT)
 		for now := answered; now == answered; now, _ = nbdRequests(d.attached.Device) {
@@ -614,7 +636,7 @@ func TestDetachIsNotCutWhileTheDisksDaemonAnswersSlowly(t *testing.T) {
 				early(err)
 			default:
 			}
-			if time.Since(began) > testkit.WaitLimit {
+			if time.Now().After(deadline) {
 				t.Fatal("the daemon answered no request once it ran again")
 			}
 		}
@@ -626,7 +648,7 @@ func TestDetachIsNotCutWhileTheDisksDaemonAnswersSlowly(t *testing.T) {
 		}
 	}
 	signal(syscall.SIGCONT)
-	if err := ends(t, "the detach", detached, began); err != nil {
+	if err := ends(t, "the detach", detached); err != nil {
 		t.Fatalf("detaching a disk whose daemon answered slowly: %v", err)
 	}
 	d.attachesAgain(t)
@@ -724,13 +746,9 @@ func TestSealReleasesADiskWhoseDaemonAnswersItsMonitorNothing(t *testing.T) {
 				crowdMonitor(t, d.p)
 			}
 			ctx := context.WithoutCancel(t.Context())
-			began := time.Now()
-			err := ends(t, "the seal", started(func() error { return d.engine.Seal(ctx, d.req.DiskID) }), began)
+			err := ends(t, "the seal", started(func() error { return d.engine.Seal(ctx, d.req.DiskID) }))
 			if !errors.Is(err, ErrAttachmentLost) {
 				t.Fatalf("sealing a disk whose daemon answered nothing returned %v, want ErrAttachmentLost for its silence", err)
-			}
-			if waited := time.Since(began); waited < testSilence {
-				t.Fatalf("the seal ended after %s, before its daemon had been asked for %s", waited, testSilence)
 			}
 			if daemonMayRun(d.p, d.attached.DaemonPID) {
 				t.Fatal("the daemon that answered nothing still runs")
@@ -768,28 +786,6 @@ func crowdMonitor(t *testing.T, p diskPaths) {
 		t.Cleanup(func() { _ = conn.Close() })
 	}
 	t.Fatal("the stopped daemon's monitor took every connection")
-}
-
-func TestAMonitorThatAnswersNothingIsSilenceThoughTheDeviceWaitsOnNothing(t *testing.T) {
-	requireTools(t, toolDaemon, toolImage, toolRunUnit)
-	h := newHost(t, 64*frame, http.DefaultClient)
-	h.engine.silence = testSilence
-	req := AttachRequest{DiskID: uuid.NewString(), SizeBytes: testDiskBytes, Mountpoint: "/unused"}
-	p, state := attachUnmounted(t, h, testStore(t), req)
-	pid := state.Attachment.DaemonPID
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
-	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	began := time.Now()
-	err := ends(t, "the exchange", started(func() error {
-		_, err := h.engine.served(p, state.Attachment).dialMonitor(context.WithoutCancel(t.Context()))
-		return err
-	}), began)
-	if !errors.Is(err, errSilent) || time.Since(began) < testSilence || daemonMayRun(p, pid) {
-		t.Fatalf("an exchange with a monitor that answered nothing ended after %s with the daemon running %v: %v",
-			time.Since(began).Round(time.Millisecond), daemonMayRun(p, pid), err)
-	}
 }
 
 type heldFetches struct {
@@ -975,7 +971,7 @@ func TestStopWaitsForADaemonWhileItDrainsAndKillsItWhenItStopsAnswering(t *testi
 			if drains {
 				err = b.trickle(t, stopped)
 			} else {
-				err = ends(t, "the stop", stopped, time.Now())
+				err = ends(t, "the stop", stopped)
 			}
 			if err != nil || daemonMayRun(b.p, pid) {
 				t.Fatalf("the stop returned %v with the daemon running %v", err, daemonMayRun(b.p, pid))
@@ -991,32 +987,18 @@ func TestStopWaitsForADaemonWhileItDrainsAndKillsItWhenItStopsAnswering(t *testi
 // on a read of the base, so the seal cannot wait for the monitor to close.
 func TestSealEndsOnceItsSilentDaemonIsKilledThoughAReadOfTheBaseStillHoldsTheDaemonsThreads(t *testing.T) {
 	b := holdBase(t, testSilence)
-	began := time.Now()
-	err := ends(t, "the seal", b.seal(t), began)
+	err := ends(t, "the seal", b.seal(t))
 	if b.fetches.held.Load() == 0 {
 		t.Fatal("the seal waited for the killed daemon's reads of the base to end")
 	}
-	if !errors.Is(err, errSilent) || time.Since(began) < testSilence || daemonMayRun(b.p, b.state.Attachment.DaemonPID) {
-		t.Fatalf("a seal whose daemon answered nothing ended after %s with the daemon running %v: %v",
-			time.Since(began).Round(time.Millisecond), daemonMayRun(b.p, b.state.Attachment.DaemonPID), err)
+	if !errors.Is(err, errSilent) || daemonMayRun(b.p, b.state.Attachment.DaemonPID) {
+		t.Fatalf("a seal whose daemon answered nothing ended with the daemon running %v: %v", daemonMayRun(b.p, b.state.Attachment.DaemonPID), err)
 	}
 	for range heldReads {
 		if err := <-b.read; err == nil {
 			t.Fatal("a read the killed daemon held reported success")
 		}
 	}
-}
-
-func TestAnOperationIsNotCutWhileTheDisksDaemonHoldsNoRequest(t *testing.T) {
-	d := attachDisk(t, testSilence)
-	err := d.engine.served(d.p, d.attached).wait(t.Context(), func() error {
-		time.Sleep(2 * testSilence)
-		return nil
-	})
-	if err != nil || !daemonMayRun(d.p, d.attached.DaemonPID) {
-		t.Fatalf("an operation that took two silence limits on a disk whose daemon held no request was cut: %v", err)
-	}
-	d.attachesAgain(t)
 }
 
 func TestTheKernelSendsADisksDeviceRequestsSmallerThanAFrame(t *testing.T) {

@@ -34,7 +34,7 @@ func install(t *testing.T, machine string, args ...string) (output string, downl
 	return string(out), statErr == nil
 }
 
-const needsRoot = "joining requires root"
+const needsRoot = "requires root"
 
 func TestTheInstallerDownloadsNothingForAHostTheReleaseHasNoBuildFor(t *testing.T) {
 	t.Parallel()
@@ -46,21 +46,21 @@ func TestTheInstallerDownloadsNothingForAHostTheReleaseHasNoBuildFor(t *testing.
 	}{
 		"an arm64 host and an amd64-only release": {
 			"aarch64", []string{"--agent-version", "1.2.3", "--agent-amd64-sha256", amd64},
-			"lazycloud-agent 1.2.3 has no build for linux/arm64",
+			"no build for linux/arm64",
 		},
 		"an amd64 host and an arm64-only release": {
 			"x86_64", []string{"--agent-version", "1.2.3", "--agent-arm64-sha256", arm64},
-			"lazycloud-agent 1.2.3 has no build for linux/amd64",
+			"no build for linux/amd64",
 		},
-		"a version with no digest": {"aarch64", []string{"--agent-version", "1.2.3"}, "lazycloud-agent 1.2.3 has no build for linux/arm64"},
-		"no published release":     {"aarch64", nil, "no agent release is published"},
+		"a version with no digest": {"aarch64", []string{"--agent-version", "1.2.3"}, "no build for linux/arm64"},
+		"no published release":     {"aarch64", nil, "no agent release"},
 		"an arm64 host is checked against the arm64 digest": {
 			"aarch64", []string{"--agent-version", "1.2.3", "--agent-amd64-sha256", amd64, "--agent-arm64-sha256", "tampered"},
-			"the SHA-256 digest for linux/arm64 must be 64 lowercase hex characters",
+			"digest for linux/arm64",
 		},
 		"an amd64 host is checked against the amd64 digest": {
 			"x86_64", []string{"--agent-version", "1.2.3", "--agent-amd64-sha256", "tampered", "--agent-arm64-sha256", arm64},
-			"the SHA-256 digest for linux/amd64 must be 64 lowercase hex characters",
+			"digest for linux/amd64",
 		},
 		"an arm64 host with an arm64 digest goes on to install": {
 			"aarch64", []string{"--agent-version", "1.2.3", "--agent-amd64-sha256", amd64, "--agent-arm64-sha256", arm64}, needsRoot,

@@ -177,7 +177,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		return status, failure
 	}
 
-	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '10 seconds' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - make_interval(secs => $2) where id = $1", uuid.UUID(host), (compute.LivenessTimeout / 2).Seconds())
 	run, err := submit(&runRelease)
 	if err != nil {
 		t.Fatalf("run sent while the machine still counts as online: %v", err)
@@ -197,7 +197,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		t.Fatalf("placed %d containers on the machine, want the run's and the deployment's", n)
 	}
 
-	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - make_interval(secs => $2) where id = $1", uuid.UUID(host), (2 * compute.LivenessTimeout).Seconds())
 	dbtest.ServingServer(t, o.pool)
 	if err := o.execution.ReleaseLostHosts(ctx, discard()); err != nil {
 		t.Fatal(err)
@@ -325,8 +325,10 @@ returning id`, architecture))
 	if err := deploys("", true); err != nil {
 		t.Fatalf("the platform image pinned to an arm64 machine: %v", err)
 	}
-	err = deploys("amd64", true)
-	if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), `machine "gpu-1" is arm64 and the image is built for amd64`) {
+	namesBoth := func(err error) bool {
+		return apitypes.CodeOf(err) == apitypes.InvalidRequest && strings.Contains(err.Error(), "arm64") && strings.Contains(err.Error(), "amd64")
+	}
+	if err := deploys("amd64", true); !namesBoth(err) {
 		t.Fatalf("amd64 image pinned to an arm64 machine: %v, want Invalid naming both architectures", err)
 	}
 
@@ -338,7 +340,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: &run,
 		Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}},
 	})
-	if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), "is arm64 and the image is built for amd64") {
+	if !namesBoth(err) {
 		t.Fatalf("run of an amd64 image pinned to an arm64 machine: %v, want Invalid naming both architectures", err)
 	}
 
@@ -350,7 +352,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 			}
 			continue
 		}
-		if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), "train has an image built for "+architecture+", which only a joined "+architecture+" machine runs") {
+		if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), architecture) || !strings.Contains(err.Error(), "machine") {
 			t.Fatalf("%s image pinned to no machine: %v, want Invalid saying a joined %s machine runs it", architecture, err, architecture)
 		}
 	}

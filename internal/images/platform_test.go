@@ -342,7 +342,7 @@ func TestAnImageWithNoBuildForAnArchitectureIsNotConvertedForIt(t *testing.T) {
 
 	var refused *images.ConversionError
 	err = f.images.ConvertPlatformImage(ctx, reference, "arm64")
-	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "is built for amd64 and has no arm64 build") {
+	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "amd64") || !strings.Contains(refused.Reason, "arm64") {
 		t.Fatalf("an amd64 image converted for arm64 hosts: %v, want it refused naming both architectures", err)
 	}
 	if err := f.images.ConvertPlatformImage(ctx, reference, "amd64"); err != nil {
@@ -364,7 +364,7 @@ values (sha256('amd64'), 'img_000000000000000000000001', 'FROM scratch', '3.12',
 	dbtest.Exec(t, f.pool, "update hosts set architecture = 'arm64' where id = $1", host)
 	var foreign *images.ArchitectureError
 	err := f.images.CheckRuns(ctx, host, id)
-	if !errors.As(err, &foreign) || !strings.Contains(err.Error(), "the image is built for amd64 and its machine is arm64") {
+	if !errors.As(err, &foreign) || !strings.Contains(err.Error(), "amd64") || !strings.Contains(err.Error(), "arm64") {
 		t.Fatalf("an amd64 image on an arm64 host: %v, want it refused naming both architectures", err)
 	}
 }

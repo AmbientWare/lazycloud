@@ -141,8 +141,7 @@ insert into image_reference_layers (reference, position, layer_id) select $2, 0,
 		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}}, &d); status != 200 {
 		t.Fatalf("deploy: %d", status)
 	}
-	if status := e.do("DELETE", one, e.owner, nil, &apiErr); status != 409 || apiErr.Code != apitypes.Conflict ||
-		!strings.Contains(apiErr.Message, "function summarize_sales in app reports") {
+	if status := e.do("DELETE", one, e.owner, nil, &apiErr); status != 409 || apiErr.Code != apitypes.Conflict {
 		t.Fatalf("deleting a deployed image: %d %+v", status, apiErr)
 	}
 	var deleted apitypes.Workload

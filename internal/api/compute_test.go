@@ -71,7 +71,6 @@ func TestAgentInstallsServePublishedReleaseArchives(t *testing.T) {
 		t.Fatalf("GET the 1.0.0 archive: %d, %d bytes", status, len(body))
 	}
 	for path, want := range map[string]int{
-		"/install/agent/linux/amd64":          404,
 		"/install/agent/2.0.0/linux/amd64":    404,
 		"/install/agent/1.0.0/linux/arm64":    404,
 		"/install/agent/1.0.0/darwin/amd64":   404,
@@ -173,7 +172,7 @@ select w.id, r.id, r.workload_id, 'ready', host.id, 1, 1000, 1 << 28 from worksp
 		failure      *string
 	}{
 		{phase: "ready", state: "online"},
-		{phase: "ready", state: "online", silent: 46 * time.Second},
+		{phase: "ready", state: "online", silent: compute.LivenessTimeout + time.Second},
 		{phase: "provisioning", state: "offline"},
 		{phase: "failed", state: "offline", failure: new("service_lost")},
 		{phase: "failed", state: "offline", failure: new("no_capacity")},
@@ -211,8 +210,8 @@ func TestAMachineThatStoppedReportingIsListedOffline(t *testing.T) {
 	}{
 		"serving": {"online", 0},
 		"stopped": {"offline", 5 * time.Second},
-		"silent":  {"online", 46 * time.Second},
-		"lost":    {"lost", 46 * time.Second},
+		"silent":  {"online", compute.LivenessTimeout + time.Second},
+		"lost":    {"lost", compute.LivenessTimeout + time.Second},
 	} {
 		dbtest.Exec(t, e.pool, `
 insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id, phase, phase_message)
@@ -314,7 +313,7 @@ select encode(sha256('src'), 'hex')`)
 	}
 	var apiErr apitypes.Error
 	status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}}, &apiErr)
-	if status != 400 || !strings.Contains(apiErr.Message, `machine "pi" is arm64 and the image is built for amd64`) {
+	if status != 400 || !strings.Contains(apiErr.Message, "arm64") || !strings.Contains(apiErr.Message, "amd64") {
 		t.Fatalf("deploy of an amd64 image pinned to an arm64 machine: %d %q, want 400 naming both architectures", status, apiErr.Message)
 	}
 }

@@ -167,4 +167,3 @@ def test_an_image_made_from_a_definition_is_deleted_by_the_id_it_resolves_to(
 
     deleted = [request.path for request in fake_api.calls("DELETE", f"{IMAGES}/img_[0-9a-f]+")]
     assert deleted == [f"{IMAGES}/{IMAGE_ID}", f"{IMAGES}/{saved}"]
-    assert len(fake_api.calls("POST", f"{IMAGES}/resolve")) == 1

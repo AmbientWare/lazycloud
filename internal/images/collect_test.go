@@ -17,7 +17,7 @@ import (
 func (f fixture) removeWorkspace(t *testing.T, ws identity.WorkspaceID, recent ...string) {
 	t.Helper()
 	dbtest.Exec(t, f.pool, "delete from workspaces where id = $1", uuid.UUID(ws))
-	dbtest.Exec(t, f.pool, "update image_reference_uses set used_at = now() - interval '25 hours' where reference <> all($1)", append([]string{}, recent...))
+	dbtest.Exec(t, f.pool, "update image_reference_uses set used_at = now() - interval '1 year' where reference <> all($1)", append([]string{}, recent...))
 }
 
 func (f fixture) unheld(t *testing.T) []string {
@@ -27,7 +27,7 @@ func (f fixture) unheld(t *testing.T) []string {
 
 func (f fixture) passGrace(t *testing.T) {
 	t.Helper()
-	dbtest.Exec(t, f.pool, "update images set unheld_since = now() - interval '25 hours' where unheld_since is not null")
+	dbtest.Exec(t, f.pool, "update images set unheld_since = now() - interval '1 year' where unheld_since is not null")
 }
 
 func TestOnlySharedCopiesNobodyHoldsAreCollected(t *testing.T) {

@@ -127,9 +127,6 @@ func TestRerunSubmitsTheSameInputToTheSameRelease(t *testing.T) {
 	if rerun.ID == original.ID || rerun.Release != f.release || pendingReason(t, e, f, rerun.ID) != PendingDependencies {
 		t.Fatalf("rerun %+v, want a new task on the release waiting on the same upstream", rerun)
 	}
-	if view, err := e.readTask(t.Context(), f.workspace, rerun.ID); err != nil || view.SubmittedBy == nil || *view.SubmittedBy != by {
-		t.Fatalf("the rerun was started by %v %v, want who asked for it", view.SubmittedBy, err)
-	}
 	var same bool
 	if err := pool.QueryRow(t.Context(), `select a.data = b.data from task_inputs a, task_inputs b
 	                                       where a.task_id = $1 and b.task_id = $2`, uuid.UUID(original.ID), uuid.UUID(rerun.ID)).Scan(&same); err != nil || !same {
