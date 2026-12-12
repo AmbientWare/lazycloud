@@ -18,6 +18,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/runnerproto"
 )
@@ -353,7 +354,9 @@ func (h *httpWorker) open(addr string, concurrency int) {
 				http.Error(w, "the worker is restarting", http.StatusServiceUnavailable)
 				return
 			}
-			http.Error(w, "the worker failed: "+err.Error(), http.StatusBadGateway)
+			// The agent turns only a busy 503 into a refusal; this answer
+			// reaches the caller as the workload's, so it is the API's Error.
+			apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the worker failed: "+err.Error())
 		},
 	}
 	h.workers.mu.Lock()

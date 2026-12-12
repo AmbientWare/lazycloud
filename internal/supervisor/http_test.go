@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/getkin/kin-openapi/openapi3"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -47,6 +50,11 @@ async def sized(scope, receive, send):
     asked = any(name == b"lazycloud-admit" for name, _ in scope["headers"])
     await send({"type": "http.response.start", "status": 200, "headers": []})
     await send({"type": "http.response.body", "body": b"%d bytes, asked %d" % (size, asked)})
+
+
+async def crashing(scope, receive, send):
+    if scope["type"] == "http":
+        os._exit(3)
 `
 
 type httpHarness struct {
@@ -265,5 +273,24 @@ func TestARequestThatAsksIsToldAWorkerHasItBeforeItsBodyIsSent(t *testing.T) {
 	_ = first.body.Close()
 	if err := <-first.answer; err != nil || first.status != http.StatusOK || first.text != fmt.Sprintf("%d bytes, asked 0", size) {
 		t.Fatalf("the request a worker had was answered %d %q (%v); want 200 with its %d bytes read and nothing of its asking", first.status, first.text, err, size)
+	}
+}
+
+// A worker that fails a request it took is answered by the supervisor, and
+// that answer reaches the caller as the workload's: it is the contract's
+// Error, so the caller reads it as the platform's.
+func TestAWorkerThatFailsARequestIsAnsweredTheContractsError(t *testing.T) {
+	document, err := openapi3.NewLoader().LoadFromFile("../../contracts/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := startHTTP(t, "app:crashing", hostproto.HttpKind_HTTP_KIND_ASGI, 1, 1)
+	status, header, body := h.get(t, "crash")
+	var answer any
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusBadGateway || header.Get(BusyHeader) != "" {
+		t.Fatalf("answered %d busy=%q %q; want 502 and not busy", status, header.Get(BusyHeader), body)
+	}
+	if err := document.Components.Schemas["Error"].Value.VisitJSON(answer); err != nil {
+		t.Fatalf("answered %s, which is not the contract's Error: %v", body, err)
 	}
 }

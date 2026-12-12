@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+from pydantic import ValidationError
+
 from lazycloud._shared.http.base import HttpModel
 
 
@@ -38,6 +40,17 @@ def http_api_error_from_body(
     fallback: str | None = None,
 ) -> HttpApiError:
     if raw:
+        # Generated clients import this module; the contract loads only on an error.
+        from lazycloud.contracts.api import Error
+
+        # The platform refuses in the API's Error; an app answers its own.
+        try:
+            refusal = Error.model_validate_json(raw)
+        except ValidationError:
+            pass
+        else:
+            error = ErrorResponse(detail=refusal.message, code=refusal.code.value)
+            return HttpApiError(error.detail, status_code=status_code, error=error)
         try:
             error = ErrorResponse.model_validate(json.loads(raw))
             return HttpApiError(error.detail, status_code=status_code, error=error)
