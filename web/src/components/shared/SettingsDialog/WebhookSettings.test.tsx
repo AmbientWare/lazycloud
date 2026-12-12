@@ -1,15 +1,12 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
-import { WorkspaceContext } from "@/lib/workspace-context";
-import { workspace } from "@/test/fixtures";
-import { queryClientWrapper } from "@/test/query-client";
+import { apiError } from "@/test/fetch";
 import { stubResizeObserver } from "@/test/resize-observer";
 import { stubScrollIntoView } from "@/test/scroll-into-view";
+import { renderInWorkspace } from "@/test/workspace-routes";
 
 import { WebhookSettings } from "./WebhookSettings";
-
-const workspaceValue = workspace("workspace-1", "acme");
 
 it("creates a webhook with the address, events and apps the form shows", async () => {
   stubScrollIntoView();
@@ -19,10 +16,7 @@ it("creates a webhook with the address, events and apps the form shows", async (
     const request = input as Request;
     if (request.method === "POST") {
       created.push(await request.json());
-      return Response.json(
-        { code: "limit_reached", message: "a workspace holds at most 20 webhooks" },
-        { status: 409 },
-      );
+      return apiError(409, "limit_reached", "a workspace holds at most 20 webhooks");
     }
     if (new URL(request.url).pathname.endsWith("/apps")) {
       return Response.json({
@@ -39,12 +33,7 @@ it("creates a webhook with the address, events and apps the form shows", async (
     return Response.json({ webhooks: [] });
   });
 
-  render(
-    <WorkspaceContext.Provider value={{ workspace: workspaceValue, workspaces: [workspaceValue] }}>
-      <WebhookSettings />
-    </WorkspaceContext.Provider>,
-    { wrapper: queryClientWrapper() },
-  );
+  renderInWorkspace(<WebhookSettings />);
   expect(await screen.findByText("No webhooks yet")).toBeVisible();
 
   fireEvent.click(screen.getByRole("button", { name: "Add webhook" }));

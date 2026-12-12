@@ -1,3 +1,4 @@
+import { apiError } from "@/test/fetch";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { stubScrollIntoView } from "@/test/scroll-into-view";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
@@ -26,7 +27,7 @@ function serveMap(gone: Set<string>) {
       reads.push(path);
       if (key !== undefined) {
         return gone.has(key)
-          ? Response.json({ code: "not_found", message: "not found" }, { status: 404 })
+          ? apiError(404, "not_found", "not found")
           : Response.json({
               key,
               value: btoa('{"value":1}'),
@@ -128,10 +129,7 @@ it("keeps the user's draft and original revision when live data changes during a
     vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const request = await (input as Request).json();
       if (request.if_revision !== "2") {
-        return Response.json(
-          { code: "conflict", message: "Map key changed. Reload before saving." },
-          { status: 409 },
-        );
+        return apiError(409, "conflict", "Map key changed. Reload before saving.");
       }
       return Response.json({ revision: "3" });
     }),

@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { accountName, useSession } from "@/components/shared/AuthGate/session";
-import { ApiError, type Schemas } from "@/lib/api/client";
+import { ApiError, notFound, type Schemas } from "@/lib/api/client";
 
 import {
   approveDeviceCodeMutationOptions,
@@ -100,7 +100,7 @@ function DeviceCodePanel({ userCode }: { userCode: string }) {
     return (
       <CodeEntryForm
         error={
-          deviceCode.error instanceof ApiError && deviceCode.error.status === 404
+          notFound(deviceCode.error)
             ? `Code ${userCode} was not found. It may have expired. Run the login command again.`
             : "Could not check the code. Retry or run the login command again."
         }

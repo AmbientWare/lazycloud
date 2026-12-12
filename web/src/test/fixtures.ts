@@ -215,6 +215,22 @@ export function workload(overrides: Partial<Schemas["Workload"]> = {}): Schemas[
   };
 }
 
+export function container(overrides: Partial<Schemas["Container"]> = {}): Schemas["Container"] {
+  return {
+    id: "container-1",
+    app: "app",
+    function: "workload",
+    release_id: "release-1",
+    state: "ready",
+    slots: 1,
+    running_tasks: 0,
+    cpu_millis: 1000,
+    memory_mib: 256,
+    created_at: "2026-01-01T09:00:00Z",
+    ...overrides,
+  };
+}
+
 export function statusCounts(
   partial: Partial<Schemas["TaskStatusCounts"]> = {},
 ): Schemas["TaskStatusCounts"] {

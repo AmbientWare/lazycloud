@@ -7,7 +7,7 @@ import { Notice } from "@/components/shared/Notice";
 import { PreShellScreen } from "@/components/shared/PreShellScreen";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ApiError, type Schemas } from "@/lib/api/client";
+import { notFound, type Schemas } from "@/lib/api/client";
 import { currentSessionQueryOptions } from "@/lib/queries/auth";
 import {
   acceptInvitation,
@@ -122,7 +122,7 @@ function InvitationPage() {
 }
 
 function Unavailable({ error }: { error: Error }) {
-  const missing = error instanceof ApiError && error.status === 404;
+  const missing = notFound(error);
   return (
     <>
       <h1 className="text-xl font-semibold">

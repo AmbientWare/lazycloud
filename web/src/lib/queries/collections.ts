@@ -2,14 +2,18 @@ import {
   infiniteQueryOptions,
   queryOptions,
   skipToken,
-  type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
 
 import { api, notFound, ok } from "@/lib/api/client";
 import { fileBase64 } from "@/lib/files";
 
-import { allPages, nextListCursor } from "./infinite-list";
+import {
+  allPages,
+  nextListCursor,
+  updateListItems,
+  type InfiniteListQueryData,
+} from "./infinite-list";
 import { workspaceQueryKeys } from "./workspace-keys";
 
 export type CollectionKind = "maps" | "queues";
@@ -191,20 +195,11 @@ export async function deleteCollection(workspace: string, kind: CollectionKind, 
   }
 }
 
-type MapKeyPages = InfiniteData<{ data: string[]; next: string }>;
-
 /** Takes a deleted key out of the map's cached keys and value, so nothing reads it again. */
 export function forgetMapKey(client: QueryClient, workspace: string, name: string, key: string) {
-  client.setQueriesData<MapKeyPages>(
+  client.setQueriesData<InfiniteListQueryData<string>>(
     { queryKey: workspaceQueryKeys.collections.mapKeys(workspace, name) },
-    (keys) =>
-      keys && {
-        ...keys,
-        pages: keys.pages.map((page) => ({
-          ...page,
-          data: page.data.filter((entry) => entry !== key),
-        })),
-      },
+    (keys) => updateListItems(keys, (entry) => (entry === key ? null : entry)),
   );
   client.removeQueries({
     queryKey: workspaceQueryKeys.collections.mapValue(workspace, name, key),

@@ -4,70 +4,40 @@ import { Trash2 } from "lucide-react";
 
 import { ActionError } from "@/components/shared/ActionError";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
-import { ContentTransition } from "@/components/shared/ContentTransition";
 import { DiskFailure } from "@/components/shared/DiskFailure";
-import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
-import { PanelEmpty } from "@/components/shared/PanelEmpty";
-import { PanelError } from "@/components/shared/PanelError";
-import { TitledRowsSkeleton } from "@/components/shared/RowsSkeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { TableCell, TableHead, TableRow } from "@/components/ui/table";
 import type { Schemas } from "@/lib/api/client";
 import { workloadRouteParams } from "@/lib/workload-route";
 import { diskStatusLabel, formatBytes } from "@/lib/format";
-import { selectInfiniteList } from "@/lib/queries/infinite-list";
 import { deleteDisk, disksQueryOptions } from "@/lib/queries/storage";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
+import { PagedTable } from "./PagedTable";
+
 export function DisksTab({ workspace }: { workspace: string }) {
   const query = useInfiniteQuery(disksQueryOptions(workspace));
-  const { items: disks, nextCursor } = selectInfiniteList(query.data, query.hasNextPage);
-
   return (
-    <ContentTransition
-      pending={query.isPending}
-      className="flex min-h-full flex-col lg:h-full lg:min-h-0"
+    <PagedTable
+      query={query}
+      resourceLabel="disks"
+      empty={{
+        message: "No disks",
+        detail: "A devbox or a pod with disks=[Disk(...)] creates its disks when it first starts.",
+      }}
+      columns={
+        <>
+          <TableHead>Disk</TableHead>
+          <TableHead>Used by</TableHead>
+          <TableHead className="w-20 text-right">Size</TableHead>
+          <TableHead className="w-24 text-right">Stored</TableHead>
+          <TableHead className="w-24">Status</TableHead>
+          <TableHead className="w-24" />
+        </>
+      }
     >
-      {query.isPending ? (
-        <TitledRowsSkeleton />
-      ) : query.isError && !query.isFetchNextPageError ? (
-        <PanelError message={query.error.message} />
-      ) : disks.length === 0 ? (
-        <PanelEmpty
-          message="No disks"
-          detail="A devbox or a pod with disks=[Disk(...)] creates its disks when it first starts."
-          className="p-6"
-        />
-      ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <Table className="table-fixed text-xs">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Disk</TableHead>
-                <TableHead>Used by</TableHead>
-                <TableHead className="w-20 text-right">Size</TableHead>
-                <TableHead className="w-24 text-right">Stored</TableHead>
-                <TableHead className="w-24">Status</TableHead>
-                <TableHead className="w-24" />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {disks.map((disk) => (
-                <DiskRow key={disk.id} workspace={workspace} disk={disk} />
-              ))}
-            </TableBody>
-          </Table>
-          <InfiniteScrollBoundary nextCursor={nextCursor} query={query} resourceLabel="disks" />
-        </div>
-      )}
-    </ContentTransition>
+      {(disk) => <DiskRow key={disk.id} workspace={workspace} disk={disk} />}
+    </PagedTable>
   );
 }
 
