@@ -1,5 +1,5 @@
 -- online
--- The indexes over the columns 0054 added.
+-- The indexes over the log expiry columns 0053 added.
 
 -- Ended tasks whose log lines are still stored, for the prune of a
 -- workspace's tasks that ended before its retention.
