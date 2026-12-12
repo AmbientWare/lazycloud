@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 
@@ -363,4 +364,58 @@ func TestAnErrorOfAnAppOrContainerCallThroughTheAPIIsTheContractsError(t *testin
 			t.Errorf("%s answered %v, which is not the contract's Error: %v", c.kind, answer, err)
 		}
 	}
+}
+
+func TestAShellContainerStopsWhenItsLastShellClosesHoweverItCloses(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	container, host := e.readyContainer(t)
+	dbtest.Exec(t, e.pool, "update containers set purpose = 'shell', keep_warm_seconds = 30, active_until = now() + interval '30 seconds' where id = $1", container)
+	newStream := func(ctx context.Context) hostStream {
+		return &containerStream{ctx: ctx, up: make(chan *hostproto.ForwardUp, 3)}
+	}
+	e.parkStreams(t, host, newStream)
+	var second sync.WaitGroup
+	t.Cleanup(second.Wait)
+	hosts := e.edge.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
+	second.Go(func() {
+		for t.Context().Err() == nil {
+			ctx, cancel := context.WithCancel(t.Context())
+			_ = hosts.Forward(newStream(ctx))
+			cancel()
+		}
+	})
+	open := func() *websocket.Conn {
+		t.Helper()
+		conn, resp, err := websocket.Dial(t.Context(), e.url+"/v1/workspaces/acme/containers/"+container.String()+"/shell",
+			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.owner}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		conn.SetReadLimit(relayed)
+		if _, _, err := conn.Read(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	closed, broken := open(), open()
+	defer func() { _ = broken.CloseNow() }()
+	if err := closed.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Await(t, "the closed shell's lease ends", func() (int, bool) {
+		ended := dbtest.One[int](t, e.pool, "select count(*)::int from container_leases where container_id = $1 and expires_at <= now()", container)
+		return ended, ended == 1
+	})
+	if state := dbtest.One[string](t, e.pool, "select state from containers where id = $1", container); state != "ready" {
+		t.Fatalf("with a shell still open the container is %s; want ready", state)
+	}
+	_ = broken.CloseNow()
+	testkit.Await(t, "the container drains once its last shell's connection breaks", func() (string, bool) {
+		state := dbtest.One[string](t, e.pool, "select state from containers where id = $1", container)
+		return state, state == "draining"
+	})
 }

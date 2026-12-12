@@ -88,12 +88,8 @@ def redirect_to(
     return connector
 
 
-def test_a_shell_waits_for_its_container_bridges_the_terminal_and_stops_the_one_it_started(
-    fake_api: FakeApi,
-) -> None:
+def test_a_shell_waits_for_its_container_and_bridges_the_terminal(fake_api: FakeApi) -> None:
     connect_path = f"/v1/workspaces/team/containers/{CONTAINER}/connect"
-    stop_path = f"/v1/workspaces/team/containers/{CONTAINER}/stop"
-    fake_api.route("POST", stop_path)(lambda request: json_reply(STOPPED))
     fake_api.route("POST", "/v1/workspaces/team/instances")(
         lambda request: json_reply(instance("pending"), 201)
     )
@@ -123,7 +119,6 @@ def test_a_shell_waits_for_its_container_bridges_the_terminal_and_stops_the_one_
         "release_id": RELEASE,
         "shell": True,
     }
-    assert len(fake_api.calls("POST", stop_path)) == 1
     assert paths == [
         f"/v1/workspaces/team/containers/{CONTAINER}/shell?cols=100&rows=30&term=xterm"
     ]
@@ -142,7 +137,6 @@ def test_a_shell_waits_for_its_container_bridges_the_terminal_and_stops_the_one_
         )
         with pytest.raises(ShellConnectionError, match="no shell in this image"):
             refused.connect(session)
-    assert len(fake_api.calls("POST", stop_path)) == 1, "a shell stops only a container it started"
 
     fake_api.route("POST", connect_path)(
         lambda request: error_reply("conflict", "the container stopped: crashed", 409)

@@ -146,6 +146,39 @@ func (q *Queries) DeleteOldContainerLeases(ctx context.Context) error {
 	return err
 }
 
+const drainClosedShells = `-- name: DrainClosedShells :many
+update containers c
+set state = 'draining', drain_started_at = now(), exit_message = 'its last shell closed'
+where c.id = any($1::uuid[]) and c.purpose = 'shell' and c.state = 'ready'
+  and not exists (select 1 from container_leases l where l.container_id = c.id and l.expires_at > now())
+returning c.id, c.host_id
+`
+
+type DrainClosedShellsRow struct {
+	ID     uuid.UUID
+	HostID *uuid.UUID
+}
+
+func (q *Queries) DrainClosedShells(ctx context.Context, containerIds []uuid.UUID) ([]DrainClosedShellsRow, error) {
+	rows, err := q.db.Query(ctx, drainClosedShells, containerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DrainClosedShellsRow
+	for rows.Next() {
+		var i DrainClosedShellsRow
+		if err := rows.Scan(&i.ID, &i.HostID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const drainExcessContainers = `-- name: DrainExcessContainers :many
 update containers
 set state = 'draining', drain_started_at = now(), exit_message = 'demand ended'
@@ -643,6 +676,18 @@ func (q *Queries) LockPodWorkload(ctx context.Context, arg LockPodWorkloadParams
 		&i.AlwaysOn,
 	)
 	return i, err
+}
+
+const lockShellContainers = `-- name: LockShellContainers :exec
+select id from containers
+where id = any($1::uuid[]) and purpose = 'shell'
+order by id
+for update
+`
+
+func (q *Queries) LockShellContainers(ctx context.Context, containerIds []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockShellContainers, containerIds)
+	return err
 }
 
 const meetPodWake = `-- name: MeetPodWake :exec

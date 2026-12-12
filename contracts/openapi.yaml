@@ -9569,7 +9569,7 @@ components:
           type: integer
           minimum: -1
           maximum: 604800
-        # The container stops 30 seconds after the last shell closes.
+        # The container stops when its last shell closes.
         shell:
           description: Start an idle container of the release for shells.
           type: boolean
