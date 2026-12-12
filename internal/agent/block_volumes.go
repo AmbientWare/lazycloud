@@ -453,7 +453,7 @@ func (c *container) adoptBlockVolume() {
 		}
 		if err != nil {
 			c.log.Error("an adopted container's block volume is not held and mounted; stopping it", "error", err)
-			c.fail(ctx, "the machine could not hold the container's volume after its agent restarted")
+			c.fail(ctx, "the machine could not hold the container's volume after restarting its services")
 		}
 	})
 }

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"archive/zip"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
+	remoteerrors "github.com/containerd/containerd/v2/core/remotes/errors"
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
@@ -267,7 +269,7 @@ func newImageCache(ctrd *containerd.Client, docker *client.Client, databaseHost 
 func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.RegistryAuth, platform string) (bool, error) {
 	named, err := reference.ParseDockerRef(image)
 	if err != nil {
-		return false, fmt.Errorf("image reference %q: %w", image, err)
+		return false, tell(reason(fmt.Sprintf("image %q is not a valid image reference", image)), err)
 	}
 	ref := named.String()
 	if c.docker != nil {
@@ -301,10 +303,27 @@ func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.R
 			return false, fmt.Errorf("inspect image %s: %w", ref, err)
 		}
 		if _, err := c.containerd.Pull(ctx, ref, opts...); err != nil {
-			return false, fmt.Errorf("pull image %s: %w", ref, err)
+			return false, pullError(ref, platform, err)
 		}
 		return true, nil
 	})
+}
+
+// pullError tells the customer the part of a failed pull that is theirs to
+// fix: an image its registry does not have for the platform, or will not
+// give these credentials. Any other failure is the machine's.
+func pullError(ref, platform string, err error) error {
+	err = fmt.Errorf("pull image %s: %w", ref, err)
+	var refused remoteerrors.ErrUnexpectedStatus
+	switch {
+	case cerrdefs.IsNotFound(err):
+		return tell(reason(fmt.Sprintf("image %s for %s was not found in its registry", ref, cmp.Or(platform, platforms.DefaultString()))), err)
+	case cerrdefs.IsUnauthorized(err), cerrdefs.IsPermissionDenied(err), errors.Is(err, docker.ErrInvalidAuthorization),
+		errors.As(err, &refused) && (refused.StatusCode == http.StatusUnauthorized || refused.StatusCode == http.StatusForbidden):
+		return tell(reason(fmt.Sprintf("the registry refused to serve image %s; check that it exists and that its credentials can pull it", ref)), err)
+	default:
+		return tell(reason(fmt.Sprintf("the machine could not pull image %s", ref)), err)
+	}
 }
 
 func imagePlatform(platform string) (ocispec.Platform, error) {
@@ -336,10 +355,10 @@ func (c *imageCache) pullWhole(ctx context.Context, ref string, auth *hostproto.
 	options.RegistryAuth = login
 	pull, err := c.docker.ImagePull(ctx, ref, options)
 	if err != nil {
-		return false, fmt.Errorf("pull image %s: %w", ref, err)
+		return false, pullError(ref, platform, err)
 	}
 	if err := pull.Wait(ctx); err != nil {
-		return false, fmt.Errorf("pull image %s: %w", ref, err)
+		return false, pullError(ref, platform, err)
 	}
 	return true, nil
 }

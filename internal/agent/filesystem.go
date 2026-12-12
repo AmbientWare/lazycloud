@@ -50,7 +50,7 @@ func (a *Agent) publishFilesystem(request *hostproto.PublishFilesystem) {
 		result := &hostproto.CompleteFilesystemImageRequest{ContainerId: request.GetContainerId(), RequestId: request.GetRequestId(),
 			Reference: reference, Architecture: architecture}
 		if err != nil {
-			result = &hostproto.CompleteFilesystemImageRequest{ContainerId: request.GetContainerId(), RequestId: request.GetRequestId(), Failure: err.Error()}
+			result = &hostproto.CompleteFilesystemImageRequest{ContainerId: request.GetContainerId(), RequestId: request.GetRequestId(), Failure: string(reasonOf(err, "the machine could not save the container's filesystem"))}
 			a.log.Warn("filesystem publish failed", "container_id", request.GetContainerId(), "request_id", request.GetRequestId(), "error", err)
 		}
 		a.deliver(ctx, deadline, "filesystem image", func(ctx context.Context) error {

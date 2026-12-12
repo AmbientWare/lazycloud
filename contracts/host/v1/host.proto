@@ -299,6 +299,9 @@ enum ExitReason {
   // The container or supervisor died unexpectedly.
   EXIT_REASON_CRASHED = 4;
   EXIT_REASON_OUT_OF_MEMORY = 5;
+  // The host stopped the container because something it needs there failed;
+  // message says what, and exit_code is only the signal it was stopped with.
+  EXIT_REASON_LOST = 6;
   // A pod's command ended on its own; exit_code is its status.
   EXIT_REASON_EXITED = 90;
 }

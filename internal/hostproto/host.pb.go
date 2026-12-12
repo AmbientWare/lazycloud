@@ -149,6 +149,9 @@ const (
 	// The container or supervisor died unexpectedly.
 	ExitReason_EXIT_REASON_CRASHED       ExitReason = 4
 	ExitReason_EXIT_REASON_OUT_OF_MEMORY ExitReason = 5
+	// The host stopped the container because something it needs there failed;
+	// message says what, and exit_code is only the signal it was stopped with.
+	ExitReason_EXIT_REASON_LOST ExitReason = 6
 	// A pod's command ended on its own; exit_code is its status.
 	ExitReason_EXIT_REASON_EXITED ExitReason = 90
 )
@@ -162,6 +165,7 @@ var (
 		3:  "EXIT_REASON_START_FAILED",
 		4:  "EXIT_REASON_CRASHED",
 		5:  "EXIT_REASON_OUT_OF_MEMORY",
+		6:  "EXIT_REASON_LOST",
 		90: "EXIT_REASON_EXITED",
 	}
 	ExitReason_value = map[string]int32{
@@ -171,6 +175,7 @@ var (
 		"EXIT_REASON_START_FAILED":  3,
 		"EXIT_REASON_CRASHED":       4,
 		"EXIT_REASON_OUT_OF_MEMORY": 5,
+		"EXIT_REASON_LOST":          6,
 		"EXIT_REASON_EXITED":        90,
 	}
 )
@@ -9648,7 +9653,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\x15CONTAINER_PHASE_READY\x10\x03\x12\x1a\n" +
 	"\x16CONTAINER_PHASE_EXITED\x10\x04\x12&\n" +
 	"\"CONTAINER_PHASE_WAITING_FOR_VOLUME\x10Z\x12\x1d\n" +
-	"\x19CONTAINER_PHASE_UNHEALTHY\x10[*\xcc\x01\n" +
+	"\x19CONTAINER_PHASE_UNHEALTHY\x10[*\xe2\x01\n" +
 	"\n" +
 	"ExitReason\x12\x1b\n" +
 	"\x17EXIT_REASON_UNSPECIFIED\x10\x00\x12\x17\n" +
@@ -9656,7 +9661,8 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\x16EXIT_REASON_LOAD_ERROR\x10\x02\x12\x1c\n" +
 	"\x18EXIT_REASON_START_FAILED\x10\x03\x12\x17\n" +
 	"\x13EXIT_REASON_CRASHED\x10\x04\x12\x1d\n" +
-	"\x19EXIT_REASON_OUT_OF_MEMORY\x10\x05\x12\x16\n" +
+	"\x19EXIT_REASON_OUT_OF_MEMORY\x10\x05\x12\x14\n" +
+	"\x10EXIT_REASON_LOST\x10\x06\x12\x16\n" +
 	"\x12EXIT_REASON_EXITED\x10Z*\xcf\x01\n" +
 	"\x10StartupStageKind\x12\"\n" +
 	"\x1eSTARTUP_STAGE_KIND_UNSPECIFIED\x10\x00\x12\x1c\n" +
