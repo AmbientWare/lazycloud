@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/client"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -40,15 +41,14 @@ const (
 // canCheckpoint reports whether Docker on this host checkpoints and
 // restores the agent's containers. The daemon does so only in experimental
 // mode; runc also needs CRIU, where runsc saves a sandbox itself.
-func canCheckpoint(ctx context.Context, docker *client.Client, ociRuntime string) bool {
-	info, err := docker.Info(ctx, client.InfoOptions{})
-	if err != nil || !info.Info.ExperimentalBuild {
+func canCheckpoint(info system.Info, ociRuntime string) bool {
+	if !info.ExperimentalBuild {
 		return false
 	}
 	if ociRuntime == runtimeRunsc {
 		return true
 	}
-	_, err = exec.LookPath("criu")
+	_, err := exec.LookPath("criu")
 	return err == nil
 }
 
@@ -119,11 +119,7 @@ func readLayout(dir string) (*snapshotLayout, error) {
 // the unpacked snapshot moves there first; that takes an agent that runs as
 // root on the Docker host, as disks already do.
 func (a *Agent) restoreInto(ctx context.Context, id string, point *restorePoint) error {
-	info, err := a.docker.Info(ctx, client.InfoOptions{})
-	if err != nil {
-		return fmt.Errorf("docker info: %w", err)
-	}
-	target := filepath.Join(info.Info.DockerRootDir, "containers", id, "checkpoints", point.snapshot)
+	target := filepath.Join(a.dockerRoot, "containers", id, "checkpoints", point.snapshot)
 	if err := moveDir(point.dir, target); err != nil {
 		return err
 	}
