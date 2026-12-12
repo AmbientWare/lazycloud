@@ -1,7 +1,5 @@
 alter table usage_cursors add column held bigint;
 
-delete from usage_cursors where source_kind = 'seats';
-
 drop index billing_balances_live;
 create index billing_balances_live on billing_balances (user_id) where accrued_nanos <> 0 or live_containers > 0;
 
