@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -58,14 +57,13 @@ func ConfigFromEnv(publicURL string, session *pgxpool.Pool) Config {
 }
 
 type Billing struct {
-	pool            *pgxpool.Pool
-	session         *pgxpool.Pool
-	queries         *Queries
-	rates           rates
-	stripe          *stripeProvider
-	cfg             Config
-	logger          *slog.Logger
-	costReadTimeout time.Duration
+	pool    *pgxpool.Pool
+	session *pgxpool.Pool
+	queries *Queries
+	rates   rates
+	stripe  *stripeProvider
+	cfg     Config
+	logger  *slog.Logger
 }
 
 // NewBilling returns the billing owner. Without a Stripe secret key the
@@ -74,7 +72,6 @@ type Billing struct {
 func NewBilling(pool *pgxpool.Pool, cfg Config, logger *slog.Logger) *Billing {
 	b := &Billing{
 		pool: pool, session: cfg.SessionPool, queries: New(pool), rates: newRates(), cfg: cfg, logger: logger,
-		costReadTimeout: costReadTimeout,
 	}
 	if cfg.Stripe.SecretKey != "" {
 		b.stripe = newStripeProvider(cfg.Stripe)

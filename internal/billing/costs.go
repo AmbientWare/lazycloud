@@ -105,7 +105,7 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 	err := pgx.BeginTxFunc(ctx, b.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		read := b.queries.WithTx(tx)
 		err := read.BoundCostReads(ctx, BoundCostReadsParams{
-			TimeoutMs: strconv.FormatInt(b.costReadTimeout.Milliseconds(), 10), ClientCheckMs: strconv.FormatInt(costClientCheck.Milliseconds(), 10),
+			TimeoutMs: strconv.FormatInt(costReadTimeout.Milliseconds(), 10), ClientCheckMs: strconv.FormatInt(costClientCheck.Milliseconds(), 10),
 		})
 		if err != nil {
 			return fmt.Errorf("bound the reads: %w", err)
