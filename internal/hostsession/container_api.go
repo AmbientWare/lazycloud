@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -81,8 +82,32 @@ func (s *Server) ContainerAPI(stream grpc.BidiStreamingServer[hostproto.APIReque
 		req.ContentLength = n
 	}
 	w := &apiResponseWriter{stream: stream, header: http.Header{}}
-	s.config.ContainerAPI.ServeHTTP(w, req)
+	if err := s.serveContainerAPI(w, req); err != nil {
+		return err
+	}
 	return w.FlushError()
+}
+
+// serveContainerAPI holds the handler to net/http's contract, as net/http's
+// server would: a panic ends the call, and http.ErrAbortHandler is how a
+// handler ends an answer it cannot complete.
+func (s *Server) serveContainerAPI(w http.ResponseWriter, req *http.Request) (err error) {
+	defer func() {
+		p := recover()
+		aborted, _ := p.(error)
+		switch {
+		case p == nil:
+		case errors.Is(aborted, http.ErrAbortHandler) && req.Context().Err() != nil:
+			err = status.Error(codes.Canceled, "the call ended before it was answered")
+		case errors.Is(aborted, http.ErrAbortHandler):
+			err = status.Error(codes.Aborted, "the answer broke off")
+		default:
+			s.logger.ErrorContext(req.Context(), "container API handler panicked", "panic", p, "stack", string(debug.Stack()))
+			err = status.Error(codes.Internal, "the call failed")
+		}
+	}()
+	s.config.ContainerAPI.ServeHTTP(w, req)
+	return nil
 }
 
 func copyRequestBody(stream grpc.BidiStreamingServer[hostproto.APIRequest, hostproto.APIResponse], first []byte, w io.Writer) error {

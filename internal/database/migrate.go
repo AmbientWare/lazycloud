@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -36,9 +37,9 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if err != nil {
 		return fmt.Errorf("acquire migration connection: %w", err)
 	}
-	if _, err := conn.Exec(ctx, "select pg_advisory_lock($1)", migrationLock); err != nil {
+	if err := lockMigrations(ctx, conn); err != nil {
 		conn.Release()
-		return fmt.Errorf("lock migrations: %w", err)
+		return err
 	}
 	defer unlockOrClose(context.WithoutCancel(ctx), conn)
 
@@ -108,6 +109,29 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}
 	return nil
+}
+
+const migrationLockRetry = 250 * time.Millisecond
+
+// lockMigrations takes the migration lock between short attempts: a session
+// blocked in pg_advisory_lock holds a transaction open, and a concurrent
+// index build waits for every open transaction, so a blocked waiter would
+// deadlock with an online migration that holds the lock.
+func lockMigrations(ctx context.Context, conn *pgxpool.Conn) error {
+	for {
+		var locked bool
+		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", migrationLock).Scan(&locked); err != nil {
+			return fmt.Errorf("lock migrations: %w", err)
+		}
+		if locked {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("lock migrations: %w", ctx.Err())
+		case <-time.After(migrationLockRetry):
+		}
+	}
 }
 
 func unlockOrClose(ctx context.Context, conn *pgxpool.Conn) {

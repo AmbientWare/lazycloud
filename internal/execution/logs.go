@@ -242,21 +242,71 @@ type storedLine[E any] struct {
 }
 
 type lineReader[E any] struct {
-	channel  database.Channel
-	key      uuid.UUID
-	finished func(context.Context) (bool, error)
-	writerOf func(ctx context.Context, id int64) (int64, error)
-	tail     func(ctx context.Context, n int32) (logPosition, error)
-	after    func(context.Context, logPosition) ([]storedLine[E], error)
+	channel      database.Channel
+	key          uuid.UUID
+	finishedOn   database.Channel
+	pollFinished time.Duration
+	finished     func(context.Context) (bool, error)
+	writerOf     func(ctx context.Context, id int64) (int64, error)
+	tail         func(ctx context.Context, n int32) (logPosition, error)
+	after        func(context.Context, logPosition) ([]storedLine[E], error)
+}
+
+// IDOrderedLines is a source of lines whose ids follow the order they
+// commit in, as one writer's do, so a read never waits for them to settle.
+type IDOrderedLines[E any] struct {
+	// Channel announces new lines with Key as the payload, and FinishedOn,
+	// when set, the source finishing.
+	Channel, FinishedOn database.Channel
+	Key                 uuid.UUID
+	// Finished reports whether the source writes no more lines.
+	Finished func(context.Context) (bool, error)
+	// After reads at most a page of lines after an id, in id order.
+	After func(ctx context.Context, after int64) ([]E, error)
+	ID    func(E) int64
+}
+
+// Stream passes the lines after query.After to emit in batches. Without
+// follow it ends once they are read; with follow it ends when the source
+// finished before a read that drained it, or when ctx ends, and emits an
+// empty batch whenever query.Heartbeat passes without one. Tail is not read.
+func (l IDOrderedLines[E]) Stream(ctx context.Context, listener *database.Listener, query LogQuery, emit func([]E) error) error {
+	query.Tail = 0
+	return streamLines(ctx, listener, 0, query, l.reader(), emit)
+}
+
+func (l IDOrderedLines[E]) reader() lineReader[E] {
+	return lineReader[E]{
+		channel: l.Channel, key: l.Key, finishedOn: l.FinishedOn, finished: l.Finished,
+		writerOf: func(context.Context, int64) (int64, error) { return 0, nil },
+		after: func(ctx context.Context, cursor logPosition) ([]storedLine[E], error) {
+			entries, err := l.After(ctx, cursor.id)
+			lines := make([]storedLine[E], len(entries))
+			for n, entry := range entries {
+				lines[n] = storedLine[E]{entry: entry, at: logPosition{id: l.ID(entry)}, settled: true}
+			}
+			return lines, err
+		},
+	}
 }
 
 func streamLines[E any](ctx context.Context, listener *database.Listener, settle time.Duration, query LogQuery, r lineReader[E], emit func([]E) error) error {
-	var wake <-chan struct{}
+	var wake, finishing <-chan struct{}
 	var idle *time.Timer
+	var poll <-chan time.Time
 	if query.Follow {
 		var cancel func()
 		wake, cancel = listener.Subscribe(r.channel, r.key.String())
 		defer cancel()
+		if r.finishedOn != "" {
+			finishing, cancel = listener.Subscribe(r.finishedOn, r.key.String())
+			defer cancel()
+		}
+		if r.pollFinished > 0 {
+			ticker := time.NewTicker(r.pollFinished)
+			defer ticker.Stop()
+			poll = ticker.C
+		}
 		idle = time.NewTimer(query.Heartbeat)
 		defer idle.Stop()
 	}
@@ -301,6 +351,8 @@ func streamLines[E any](ctx context.Context, listener *database.Listener, settle
 		}
 		select {
 		case <-wake:
+		case <-finishing:
+		case <-poll:
 		case <-retry:
 		case <-idle.C:
 			if err := send(nil); err != nil {

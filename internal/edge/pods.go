@@ -38,16 +38,7 @@ var (
 	errPodStartFailed = errors.New("the pod failed to start")
 )
 
-type podRefusedError string
-
-func (e podRefusedError) Error() string { return string(e) }
-
-const errPodStopped podRefusedError = "the pod is stopped"
-
-func podRefused(err error) bool {
-	_, refused := errors.AsType[podRefusedError](err)
-	return refused
-}
+func podRefused(err error) bool { return apitypes.CodeOf(err) == apitypes.Conflict }
 
 func portLabel(label string) (uuid.UUID, int, bool) {
 	stem, digits, ok := cutLast(label, "-")
@@ -168,14 +159,14 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 		case route.State == execution.ContainerReady && route.Host != nil:
 			return execution.ReadyContainer{Container: route.ID, Host: *route.Host}, false, nil
 		case route.State == execution.ContainerDraining || route.State == execution.ContainerStopped:
-			return execution.ReadyContainer{}, false, errPodStopped
+			return execution.ReadyContainer{}, false, execution.ErrPodStopped
 		}
 		if err := awaitPod(ctx, wake, deadline); err != nil {
 			return execution.ReadyContainer{}, false, err
 		}
 	}
 	if t.refusal != nil {
-		return execution.ReadyContainer{}, false, podRefusedError(t.refusal.Error())
+		return execution.ReadyContainer{}, false, t.refusal
 	}
 	woken := false
 	var wokeAt time.Time
@@ -211,9 +202,6 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 			wokeAt = time.Now().Add(-time.Second)
 			held, err := e.execution.WakePod(ctx, t.workspace, t.workload)
 			if err != nil {
-				if apitypes.CodeOf(err) == apitypes.Conflict {
-					return execution.ReadyContainer{}, woken, podRefusedError(err.Error())
-				}
 				return execution.ReadyContainer{}, woken, err
 			}
 			if held != nil {
@@ -267,7 +255,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	}
 	flow := e.OpenFlow(t.workspace, t.appID, t.workload)
 	defer flow.Close()
-	w = flow.meter(w)
+	w = flow.Writer(w)
 	ctx, left := context.WithCancel(ctx)
 	defer left()
 	r = r.WithContext(ctx)

@@ -52,7 +52,7 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 	}
 	out := PodView{
 		Workload: row.ID, Name: row.Name, App: row.AppName, Ambiguous: row.SameName > 1,
-		Active: row.DesiredState == "active" && row.AppState == "active",
+		Active: Refusal(row.AppName, row.AppState, row.DesiredState, ErrNotAccepting) == nil,
 	}
 	if row.Spec != nil {
 		if err := json.Unmarshal(row.Spec, &out.Spec); err != nil {

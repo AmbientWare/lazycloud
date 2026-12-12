@@ -110,6 +110,12 @@ type Edge struct {
 	records        chan requestRecord
 	droppedRecords atomic.Int64
 
+	routing
+	refresh chan uuid.UUID
+	publish chan struct{}
+}
+
+type routing struct {
 	mu        sync.Mutex
 	releases  map[uuid.UUID]*release
 	versions  map[versionKey]uuid.UUID
@@ -117,8 +123,6 @@ type Edge struct {
 	loads     map[uuid.UUID]*releaseLoad
 	others    map[uuid.UUID]*otherEdges
 	misses    map[uuid.UUID]time.Time
-	refresh   chan uuid.UUID
-	publish   chan struct{}
 }
 
 type versionKey struct {
@@ -139,12 +143,14 @@ func NewEdge(pool *pgxpool.Pool, id *identity.Identity, exec *execution.Executio
 	e := &Edge{
 		id: uuid.New(), pool: pool, session: cfg.SessionPool, queries: New(pool), identity: id, execution: exec, listener: listener,
 		urls: urls, domains: cfg.Domains, logger: logger, failureCheck: cfg.FailureCheckInterval, requestFlush: cfg.RequestFlush, missReload: cfg.MissReloadInterval,
-		releases:     map[uuid.UUID]*release{},
-		versions:     map[versionKey]uuid.UUID{},
-		workloads:    map[uuid.UUID]*workloadState{},
-		loads:        map[uuid.UUID]*releaseLoad{},
-		others:       map[uuid.UUID]*otherEdges{},
-		misses:       map[uuid.UUID]time.Time{},
+		routing: routing{
+			releases:  map[uuid.UUID]*release{},
+			versions:  map[versionKey]uuid.UUID{},
+			workloads: map[uuid.UUID]*workloadState{},
+			loads:     map[uuid.UUID]*releaseLoad{},
+			others:    map[uuid.UUID]*otherEdges{},
+			misses:    map[uuid.UUID]time.Time{},
+		},
 		refresh:      make(chan uuid.UUID, refreshQueue),
 		publish:      make(chan struct{}, 1),
 		records:      make(chan requestRecord, requestQueue),

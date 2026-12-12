@@ -75,8 +75,11 @@ select lc_webhook_event(t.workspace_id, a.name, $1::text, jsonb_build_object(
     'app', a.name, 'workload', jsonb_build_object('kind', w.kind, 'name', w.name, 'version', r.version),
     'attempt_number', t.attempt_count, 'max_attempts', t.max_attempts,
     'error', t.failure,
-    'finished_at', rtrim(rtrim(to_char(t.finished_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), '0'), '.') || 'Z'))
+    'finished_at', finished.go_rfc3339_nano_utc))
 from tasks t
+cross join lateral (
+    select rtrim(rtrim(to_char(t.finished_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), '0'), '.') || 'Z' as go_rfc3339_nano_utc
+) finished
 join releases r on r.id = t.release_id
 join workloads w on w.id = t.workload_id
 join apps a on a.id = w.app_id

@@ -57,7 +57,7 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (e *Edge) serveTarget(out http.ResponseWriter, r *http.Request, t target, platformTokenConsumed bool) {
 	flow := e.OpenFlow(t.workload.workspace, t.workload.appID, t.workload.id)
 	defer flow.Close()
-	w := flow.meter(out)
+	w := flow.Writer(out)
 	if refusal := t.workload.refusal; refusal != nil {
 		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, refusal.Error())
 		return
@@ -91,9 +91,11 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var failed *releaseFailedError
 	var refused *apitypes.Error
 	var unread *bodyError
+	if ended, ok := apitypes.EndedFor(r.Context()); ok {
+		apitypes.WriteJSON(w, ended.Code.HTTPStatus(), ended)
+		return
+	}
 	switch {
-	case errors.As(context.Cause(r.Context()), &refused):
-		apitypes.WriteJSON(w, refused.Code.HTTPStatus(), refused)
 	case errors.As(err, &unread):
 		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, unread.Error())
 	case errors.As(err, &refused) && (refused.Code == apitypes.Unsupported || refused.Code == apitypes.PaymentRequired ||
@@ -118,10 +120,8 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, err.Error())
 	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
-	case r.Context().Err() != nil && !errors.Is(err, ErrHostFailed):
-		// The server would answer an empty 200, which a client that closed
-		// only its end of the connection reads as success.
-		apitypes.WriteError(w, statusClientClosed, apitypes.Unavailable, "the request ended before it was answered")
+	case clientLeft(r, err):
+		apitypes.WriteClientClosed(w)
 	default:
 		e.logger.ErrorContext(r.Context(), "edge request failed", "host", r.Host, "path", r.URL.Path, "error", err)
 		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the workload")
@@ -169,6 +169,11 @@ func readWhole(r io.Reader, limit int64) ([]byte, error) {
 		return nil, &bodyError{err}
 	}
 	return data, nil
+}
+
+func clientLeft(r *http.Request, err error) bool {
+	_, endedBody := errors.AsType[*bodyError](err)
+	return r.Context().Err() != nil && !errors.Is(err, ErrHostFailed) && !endedBody
 }
 
 func isPlatformToken(value string) bool {
@@ -325,19 +330,19 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 		attempts = t.release.attempts
 	}
 	policy := execution.RetryPolicyOf(t.release.spec)
-	var held, refused *lease
+	var held, turnedAway *lease
 	defer func() {
 		if held != nil {
 			held.end()
 		}
 	}()
 	for attempt, tries, notRunning := 1, 0, 0; ; tries++ {
-		next, err := e.tracedAcquire(ctx, t, deadline, refused)
+		next, err := e.tracedAcquire(ctx, t, deadline, turnedAway)
 		if err != nil {
 			e.fail(w, r, err)
 			return
 		}
-		held, refused = next, nil
+		held, turnedAway = next, nil
 		rec.container = held.slot.id
 		forwardCtx, forward := telemetry.Start(ctx, "edge.forward", trace.WithAttributes(
 			telemetry.Container(held.slot.id.String()), attribute.Int("lazycloud.try", tries+1)))
@@ -369,7 +374,7 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 				e.markChanged(t.workload.id)
 			}
 			if body.resendable() && notRunning <= maxNotRunningTries {
-				refused = held
+				turnedAway = held
 				continue
 			}
 			held.turnedAway()
@@ -392,9 +397,9 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 	}
 }
 
-func (e *Edge) tracedAcquire(ctx context.Context, t target, deadline time.Time, refused *lease) (*lease, error) {
+func (e *Edge) tracedAcquire(ctx context.Context, t target, deadline time.Time, turnedAway *lease) (*lease, error) {
 	ctx, span := telemetry.Start(ctx, "edge.acquire", trace.WithAttributes(attribute.String(telemetry.AttrRelease, t.release.id.String())))
-	l, err := e.acquire(ctx, t, deadline, refused)
+	l, err := e.acquire(ctx, t, deadline, turnedAway)
 	if err == nil {
 		span.SetAttributes(telemetry.Container(l.slot.id.String()), attribute.Bool("lazycloud.cold", l.cold))
 		if l.cold {
@@ -477,7 +482,7 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 	}
 	ex := &exchangeState{stream: p, body: body, rc: rc, sending: make(chan struct{}), deadline: deadline}
 	ex.stop = context.AfterFunc(ctx, func() { p.finish(status.Error(codes.Canceled, "the client left")) })
-	held := p.admits && head.GetHttp() != nil && !body.upgrade && !body.empty()
+	held := p.heldBodies == admitsHeldBodies && head.GetHttp() != nil && !body.upgrade && !body.empty()
 	head.Held = held
 	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: head}}); err != nil {
 		ex.close()

@@ -100,7 +100,7 @@ func (s *server) authorize(ctx context.Context, operation *openapi3.Operation, p
 	if access == viewerAppInPath {
 		apps = []string{params["app"]}
 	}
-	ws, err := s.admit(ctx, name, required, apps...)
+	ws, err := s.authorizeWhileAccessLasts(ctx, name, required, apps...)
 	if err != nil {
 		return nil, err
 	}

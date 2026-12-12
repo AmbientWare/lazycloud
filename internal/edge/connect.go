@@ -64,21 +64,29 @@ func (e *Edge) call(ctx context.Context, host, container uuid.UUID, req *http.Re
 }
 
 // Relay sends call to the control API of the container on host and answers
-// r with what the container answers, of whose headers the caller is sent
-// those named. call's body does not read r's connection: nothing here ends
+// r with what the container answers, headers that describe its body
+// included. call's body does not read r's connection: nothing here ends
 // such a read when the answer comes first. An error means w was written
 // nothing.
-func (e *Edge) Relay(w http.ResponseWriter, r *http.Request, host, container uuid.UUID, call *http.Request, headers ...string) error {
+func (e *Edge) Relay(w http.ResponseWriter, r *http.Request, host, container uuid.UUID, call *http.Request) error {
 	ex, err := e.call(r.Context(), host, container, call, http.NewResponseController(w))
 	if err != nil {
 		return err
 	}
 	head := ex.first.GetHead()
 	head.Headers = slices.DeleteFunc(head.GetHeaders(), func(h *hostproto.Header) bool {
-		return !slices.Contains(headers, http.CanonicalHeaderKey(h.GetName()))
+		return !describesBody(http.CanonicalHeaderKey(h.GetName()))
 	})
 	e.respond(w, r, ex)
 	return nil
+}
+
+func describesBody(header string) bool {
+	switch header {
+	case "Content-Type", "Content-Length", "Content-Disposition", "Lazycloud-Truncated":
+		return true
+	}
+	return false
 }
 
 // RoundTrip sends req to the control API of the container on host and
