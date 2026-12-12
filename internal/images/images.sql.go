@@ -798,6 +798,17 @@ func (q *Queries) QueueReferenceDeletions(ctx context.Context, refs []string) er
 	return err
 }
 
+const releaseImage = `-- name: ReleaseImage :one
+select (spec -> 'image')::jsonb as image from releases where id = $1
+`
+
+func (q *Queries) ReleaseImage(ctx context.Context, id uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, releaseImage, id)
+	var image []byte
+	err := row.Scan(&image)
+	return image, err
+}
+
 const resetBuildLogCount = `-- name: ResetBuildLogCount :exec
 update image_builds set log_bytes = 0, log_lines = 0 where id = $1
 `

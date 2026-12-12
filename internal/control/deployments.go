@@ -14,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 )
@@ -170,6 +171,9 @@ func (c *Control) StartWorkload(ctx context.Context, caller execution.Caller, wo
 			}
 			release, err := ReleaseOfVersion(ctx, tx, row.ID, int32(*version))
 			if err != nil {
+				return err
+			}
+			if err := images.HoldReleaseImage(ctx, tx, workspace, release); err != nil {
 				return err
 			}
 			if row.ActiveReleaseID == nil || *row.ActiveReleaseID != release {
