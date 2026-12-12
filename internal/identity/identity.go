@@ -284,8 +284,8 @@ func (i *Identity) AuthorizeWorkspaceRole(ctx context.Context, p Principal, name
 // already authorized in, found by its id: the name it had then may since
 // have become another workspace's.
 func (i *Identity) ReauthorizeWorkspace(ctx context.Context, p Principal, id WorkspaceID, required Role) (Workspace, error) {
-	row, err := i.queries.WorkspaceAccessByID(ctx, WorkspaceAccessByIDParams{UserID: uuid.UUID(p.User), ID: uuid.UUID(id)})
-	ws, err := reached(p, WorkspaceAccessRow(row), err)
+	row, err := i.queries.WorkspaceAccess(ctx, WorkspaceAccessParams{UserID: uuid.UUID(p.User), ID: new(uuid.UUID(id))})
+	ws, err := reached(p, row, err)
 	if err != nil {
 		return Workspace{}, err
 	}
@@ -303,7 +303,7 @@ func acting(p Principal, ws Workspace, required Role) (Workspace, error) {
 }
 
 func (i *Identity) reachWorkspace(ctx context.Context, p Principal, name string) (Workspace, error) {
-	row, err := i.queries.WorkspaceAccess(ctx, WorkspaceAccessParams{UserID: uuid.UUID(p.User), Name: name})
+	row, err := i.queries.WorkspaceAccess(ctx, WorkspaceAccessParams{UserID: uuid.UUID(p.User), Name: &name})
 	return reached(p, row, err)
 }
 
