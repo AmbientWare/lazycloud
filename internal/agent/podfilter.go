@@ -105,7 +105,10 @@ func bridgeTableFamilies() []nftables.TableFamily {
 }
 
 func newBridgeFilter(name string, workloads containerBridge, builds []containerBridge, port uint16, fleet bool) *bridgeFilter {
-	return &bridgeFilter{name: name, families: bridgeTableFamilies(), workloads: workloads, builds: builds, port: port, fleet: fleet}
+	return &bridgeFilter{
+		name: name, families: bridgeTableFamilies(), workloads: workloads, builds: builds, port: port, fleet: fleet,
+		table: &nftables.Table{Family: nftables.TableFamilyIPv4, Name: name},
+	}
 }
 
 func installBridgeFilter(workloads containerBridge, builds []containerBridge, port uint16, fleet bool) (*bridgeFilter, error) {
@@ -197,7 +200,7 @@ func (f *bridgeFilter) clear(conn *nftables.Conn) {
 func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 	f.clear(conn)
 	workloads, builds := f.workloads, f.builds
-	table := conn.AddTable(&nftables.Table{Family: nftables.TableFamilyIPv4, Name: f.name})
+	table := conn.AddTable(f.table)
 	pairs, err := nftables.ConcatSetType(nftables.TypeIPAddr, nftables.TypeIPAddr)
 	if err != nil {
 		return fmt.Errorf("type the pod address set: %w", err)
@@ -319,7 +322,7 @@ func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 	if err := f.queueEgressCount(conn, table, private); err != nil {
 		return err
 	}
-	f.table, f.pods, f.storage, f.containers, f.unreached = table, pods, storage, containers, unreached
+	f.pods, f.storage, f.containers, f.unreached = pods, storage, containers, unreached
 	if !slices.Contains(f.families, nftables.TableFamilyIPv6) {
 		return nil
 	}
