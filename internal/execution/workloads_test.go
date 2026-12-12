@@ -225,8 +225,8 @@ func TestAContainerHeldByItsPodsScaleShowsNoExpiry(t *testing.T) {
 		}
 		return c.ExpiresAt, i.ExpiresAt, view.IdleDeadline
 	}
-	if c, i, pod := expiries(); c == nil || i == nil || pod == nil || !c.After(time.Now()) {
-		t.Fatalf("a pod's container with a timeout expires at %v, %v and %v; want its idle deadline ahead", c, i, pod)
+	if c, i, pod := expiries(); c == nil || i == nil || pod == nil || !c.Equal(*i) || !c.Equal(*pod) {
+		t.Fatalf("container, instance and pod show %v, %v and %v; want the same idle deadline", c, i, pod)
 	}
 
 	if err := e.ScalePod(t.Context(), f.workspace, f.workload, 1); err != nil {

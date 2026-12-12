@@ -17,6 +17,10 @@ func TestAProcessWhoseCommandLineCannotBeReadIsNeitherTakenForGoneNorSignalled(t
 		t.Fatal(err)
 	}
 	p := diskPaths{root: "/disks", id: "disk"}
+	if daemonMayRun(p, os.Getpid()) {
+		t.Fatal("this test's process was taken for a disk's daemon")
+	}
+	disk := New(t.TempDir(), nil, slog.Default()).served(p, &attachment{DaemonPID: other.Process.Pid})
 	var limit syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
 		t.Fatal(err)
@@ -26,18 +30,17 @@ func TestAProcessWhoseCommandLineCannotBeReadIsNeitherTakenForGoneNorSignalled(t
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &none); err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+			t.Error(err)
+		}
+	}()
 	mayRun := daemonMayRun(p, os.Getpid())
 	stopping, cancel := context.WithTimeout(t.Context(), time.Second)
-	stopErr := New(t.TempDir(), nil, slog.Default()).served(p, &attachment{DaemonPID: other.Process.Pid}).stop(stopping)
+	stopErr := disk.stop(stopping)
 	cancel()
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
-		t.Fatal(err)
-	}
 	if !mayRun {
 		t.Fatal("a process that could open no file took a daemon it could not read for gone")
-	}
-	if daemonMayRun(p, os.Getpid()) {
-		t.Fatal("this test's process was taken for a disk's daemon")
 	}
 	if err := other.Process.Kill(); err != nil {
 		t.Fatal(err)

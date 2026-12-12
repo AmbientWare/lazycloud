@@ -147,7 +147,7 @@ func TestStorageIsMeteredAndShownOnTheUsagePage(t *testing.T) {
 		values ($1, $2, 'report.html', 'text/html', $3, 'stored', 86400, $4::timestamptz, $4::timestamptz + interval '1 day')`, ws, rel.app, int64(2<<30), created)
 	f.meter()
 
-	closed := time.Now().UTC().Truncate(MeteringPeriod)
+	closed := f.cursor(kindDisk, disk)
 	held := closed.Sub(created)
 	card, err := f.billing.rates.cardAt(created)
 	if err != nil {
@@ -161,7 +161,7 @@ func TestStorageIsMeteredAndShownOnTheUsagePage(t *testing.T) {
 		}
 		return total
 	}
-	if got, want := cost(kindVolume, volume), storageCost(card.Platform.VolumeGiBMonth, 10<<30, held); abs(got-want) > 20 {
+	if got, want := cost(kindVolume, volume), storageCost(card.Platform.VolumeGiBMonth, 10<<30, f.cursor(kindVolume, volume).Sub(created)); abs(got-want) > 20 {
 		t.Fatalf("volume cost %d, want about %d", got, want)
 	}
 	if got, want := cost(kindDisk, disk), storageCost(card.Disk.StoredGiBMonth, 5<<30, held); abs(got-want) > 20 {
@@ -446,7 +446,7 @@ func TestHeldDisksPayForTheirSizeAndRetainedDataIsFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := storageCost(card.Disk.AttachedGiBMonth, 100<<30, time.Now().UTC().Truncate(MeteringPeriod).Sub(created)); abs(attached-want) > 20 {
+	if want := storageCost(card.Disk.AttachedGiBMonth, 100<<30, f.cursor(kindDisk, disk).Sub(created)); abs(attached-want) > 20 {
 		t.Fatalf("held disk attached cost %d, want about %d", attached, want)
 	}
 }
@@ -532,8 +532,7 @@ func TestAVolumeStorageDoesNotMeasureBillsAtItsLastSizeAQuarterHourLate(t *testi
 	const size = int64(10 << 30)
 	f := newFixture(t)
 	ws := f.workspace(f.user())
-	closed := time.Now().UTC().Truncate(MeteringPeriod)
-	created := closed.Add(-(2*MeteringPeriod + 4*time.Minute))
+	created := time.Now().UTC().Truncate(MeteringPeriod).Add(-(2*MeteringPeriod + 4*time.Minute))
 	volume := dbtest.One[uuid.UUID](t, f.pool, `insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at)
 		values ($1, 'data', $2, $3, $3) returning id`, ws, size, created)
 	card, err := f.billing.rates.cardAt(created)
@@ -544,6 +543,7 @@ func TestAVolumeStorageDoesNotMeasureBillsAtItsLastSizeAQuarterHourLate(t *testi
 	got := f.stretches(kindVolume, volume, "stored_bytes", func(held int64, d time.Duration) int64 {
 		return storageCost(card.Platform.VolumeGiBMonth, held, d)
 	})
+	closed := dbtest.One[time.Time](t, f.pool, "select stopped_since from metering_state").Truncate(MeteringPeriod)
 	if want := []stretch{{created, closed.Add(-MeteringPeriod), size}}; !sameStretches(got, want) {
 		t.Fatalf("billed %+v, want %+v: every quarter-hour but the one that just closed", got, want)
 	}

@@ -494,15 +494,6 @@ func streamEnds(t *testing.T, ended <-chan struct{}) {
 	}
 }
 
-func streamStays(t *testing.T, ended <-chan struct{}, when string) {
-	t.Helper()
-	select {
-	case <-ended:
-		t.Fatalf("the stream ended %s", when)
-	case <-time.After(500 * time.Millisecond):
-	}
-}
-
 func TestARemovedMemberKeepsNoStreamByTakingTheWorkspacesOldName(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -523,13 +514,16 @@ func TestARemovedMemberKeepsNoStreamByTakingTheWorkspacesOldName(t *testing.T) {
 func TestRenamingAWorkspaceLeavesItsOpenStreamsOpen(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	ended := e.follow("/v1/workspaces/acme/changes/stream", e.owner)
+	_, events := e.openStream(e.owner, "")
 	var renamed apitypes.Workspace
 	if status := e.do("PATCH", "/v1/workspaces/acme", e.owner, apitypes.WorkspaceRequest{Name: "acme-moved"}, &renamed); status != 200 {
 		t.Fatalf("rename: %d", status)
 	}
 	dbtest.Exec(t, e.pool, "select pg_notify('lc_access', $1)", renamed.Id.String())
-	streamStays(t, ended, "when its workspace was renamed")
+	if status := e.do("POST", "/v1/workspaces/acme-moved/volumes", e.owner, apitypes.CreateVolumeRequest{Name: "data"}, nil); status != 200 {
+		t.Fatalf("create volume after rename: %d", status)
+	}
+	e.nextChange(events, apitypes.ChangeTopicStorageVolumes)
 }
 
 func TestAnOpenStreamOutlivesAnAccessCheckThatCouldNotBeMade(t *testing.T) {
