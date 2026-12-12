@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -14,7 +15,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
-	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 )
@@ -173,7 +173,7 @@ func (c *Control) StartWorkload(ctx context.Context, caller execution.Caller, wo
 			if err != nil {
 				return err
 			}
-			if err := images.HoldReleaseImage(ctx, tx, workspace, release); err != nil {
+			if err := holdReleaseImage(ctx, q, workspace, release, *version); err != nil {
 				return err
 			}
 			if row.ActiveReleaseID == nil || *row.ActiveReleaseID != release {
@@ -193,6 +193,31 @@ func (c *Control) StartWorkload(ctx context.Context, caller execution.Caller, wo
 		}
 		return applyWorkloadState(ctx, q, row, WorkloadActive)
 	})
+}
+
+func holdReleaseImage(ctx context.Context, q *Queries, workspace identity.WorkspaceID, release uuid.UUID, version int) error {
+	raw, err := q.ReleaseImage(ctx, release)
+	if err != nil {
+		return fmt.Errorf("read version %d's image: %w", version, err)
+	}
+	var spec apitypes.ImageSpec
+	if raw != nil {
+		if err := json.Unmarshal(raw, &spec); err != nil {
+			return fmt.Errorf("decode version %d's image: %w", version, err)
+		}
+	}
+	if spec.ImageId == nil {
+		return nil
+	}
+	_, err = q.HoldWorkspaceImage(ctx, HoldWorkspaceImageParams{WorkspaceID: uuid.UUID(workspace), ImageID: *spec.ImageId})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
+			"version %d runs image %s, which was deleted from this workspace; deploy again to use the version's code", version, *spec.ImageId)}
+	}
+	if err != nil {
+		return fmt.Errorf("hold image %s: %w", *spec.ImageId, err)
+	}
+	return nil
 }
 
 // DeleteWorkload deletes the workload and every version of it. Planning

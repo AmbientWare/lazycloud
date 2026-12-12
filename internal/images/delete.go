@@ -2,7 +2,6 @@ package images
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -102,36 +101,6 @@ func (i *Images) Delete(ctx context.Context, workspace identity.WorkspaceID, id 
 	})
 	if err != nil {
 		return fmt.Errorf("delete image %s: %w", id, err)
-	}
-	return nil
-}
-
-// HoldReleaseImage keeps the image release runs in workspace until tx
-// ends, so a delete of that image waits and then sees the release in use.
-// It refuses when the workspace deleted the image: the release can no
-// longer start.
-func HoldReleaseImage(ctx context.Context, tx DBTX, workspace identity.WorkspaceID, release uuid.UUID) error {
-	q := New(tx)
-	raw, err := q.ReleaseImage(ctx, release)
-	if err != nil {
-		return fmt.Errorf("read the release's image: %w", err)
-	}
-	var spec apitypes.ImageSpec
-	if raw != nil {
-		if err := json.Unmarshal(raw, &spec); err != nil {
-			return fmt.Errorf("decode the release's image: %w", err)
-		}
-	}
-	if spec.ImageId == nil {
-		return nil
-	}
-	id := *spec.ImageId
-	_, err = q.LockWorkspaceImage(ctx, LockWorkspaceImageParams{WorkspaceID: uuid.UUID(workspace), ID: id})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return inUse("image %s of this version was deleted from the workspace; deploy again to use the version's code", id)
-	}
-	if err != nil {
-		return fmt.Errorf("hold image %s: %w", id, err)
 	}
 	return nil
 }

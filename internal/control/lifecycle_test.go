@@ -4,12 +4,14 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -344,5 +346,27 @@ func TestPrepareReleaseReusesMatchingDefinitions(t *testing.T) {
 				t.Fatalf("second prepare %+v %v, want %v", again, err, release.Id)
 			}
 		})
+	}
+}
+
+func TestAVersionWhoseImageWasDeletedCannotStartAgain(t *testing.T) {
+	t.Parallel()
+	pool, ws := fixture(t)
+	c := NewControl(pool)
+	v1 := deploy(t, c, ws, false, function("summarize"))
+	v2 := deploy(t, c, ws, false, withConcurrency(function("summarize"), 2))
+	image := "img_" + strings.Repeat("0", 24)
+	dbtest.Exec(t, pool, `insert into images (digest, id, dockerfile, python_version, architecture)
+		values (sha256('summarize'::bytea), $1, 'FROM x', '3.12', 'amd64')`, image)
+	dbtest.Exec(t, pool, "update releases set spec = jsonb_set(spec, '{image,image_id}', to_jsonb($2::text)) where id = $1", v1.Releases[0].Id, image)
+	id := WorkloadID(dbtest.One[uuid.UUID](t, pool, "select workload_id from releases where id = $1", v2.Releases[0].Id))
+	one := 1
+	if _, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one); apitypes.CodeOf(err) != apitypes.Conflict || !strings.Contains(err.Error(), "deploy again") {
+		t.Fatalf("a version whose image the workspace deleted starts: %v", err)
+	}
+	dbtest.Exec(t, pool, "insert into workspace_images (workspace_id, image_digest) values ($1, sha256('summarize'::bytea))", uuid.UUID(ws))
+	started, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one)
+	if err != nil || *started.ReleaseId != v1.Releases[0].Id {
+		t.Fatalf("a version whose image the workspace holds does not start: %+v %v", started, err)
 	}
 }

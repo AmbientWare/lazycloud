@@ -151,30 +151,6 @@ func TestAnImageInUseIsNotDeleted(t *testing.T) {
 	}
 }
 
-func TestAVersionWhoseImageWasDeletedCannotStartAgain(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ctx := t.Context()
-	ws := f.workspace(t, "a")
-	id, reference := f.built(t, ws, f.host(t), numpy())
-	workload, first := f.deploy(t, ws, "thumbs", "function", "resize", id, reference)
-	if err := images.HoldReleaseImage(ctx, f.pool, ws, first); err != nil {
-		t.Fatalf("a version whose image the workspace holds cannot start: %v", err)
-	}
-	platform := dbtest.One[uuid.UUID](t, f.pool, `insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-		values ($1, 2, '{"image": {"python_version": "3.12"}}', sha256('t'::bytea), sha256('t'::bytea)) returning id`, workload)
-	dbtest.Exec(t, f.pool, "update workloads set active_release_id = $1 where id = $2", platform, workload)
-	if err := f.images.Delete(ctx, ws, id); err != nil {
-		t.Fatal(err)
-	}
-	if err := images.HoldReleaseImage(ctx, f.pool, ws, first); apitypes.CodeOf(err) != apitypes.Conflict || !strings.Contains(err.Error(), "deploy again") {
-		t.Fatalf("a version whose image was deleted starts: %v", err)
-	}
-	if err := images.HoldReleaseImage(ctx, f.pool, ws, platform); err != nil {
-		t.Fatalf("a version on the platform image cannot start: %v", err)
-	}
-}
-
 func digestOf(reference string) string {
 	_, digest, _ := strings.Cut(reference, "@")
 	return digest

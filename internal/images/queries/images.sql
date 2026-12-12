@@ -33,9 +33,6 @@ join images i on i.digest = w.image_digest
 where w.workspace_id = @workspace_id and i.id = @id
 for update of w;
 
--- name: ReleaseImage :one
-select (spec -> 'image')::jsonb as image from releases where id = @id;
-
 -- name: WorkspaceBuilding :one
 select id from image_builds
 where image_digest = @image_digest and workspace_id = @workspace_id and state = 'building'
