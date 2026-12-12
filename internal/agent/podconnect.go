@@ -61,6 +61,7 @@ type podEndpoint struct {
 	admissions  chan struct{}
 	filter      *bridgeFilter
 	adoptedHeld chan struct{}
+	adopting    sync.WaitGroup
 	removed     atomic.Bool
 	dialing     atomic.Bool
 	attaches    atomic.Int64
@@ -70,16 +71,17 @@ type podEndpoint struct {
 	sessions    chan struct{}
 	nonces      podNonces
 	admits      hostproto.Shares[uuid.UUID]
+	stores      *storeReach
 
-	mu        sync.Mutex
-	address   string
-	ticketKey ed25519.PublicKey
-	reached   map[string]*podReach
-	reaches   int
-	named     map[string]*podReach
-	sources   map[netip.Addr]*container
-	uses      map[string]int
-	down      map[string]time.Time
+	mu              sync.Mutex
+	address         string
+	ticketKey       ed25519.PublicKey
+	reached         map[string]*podReach
+	reaches         int
+	redirectedReach map[string]*podReach
+	sources         map[netip.Addr]*container
+	uses            map[string]int
+	down            map[string]time.Time
 }
 
 type podReach struct {
@@ -103,9 +105,31 @@ type podNetwork struct {
 }
 
 func newPodEndpoint(a *Agent, client hostproto.HostDataClient) (*podEndpoint, error) {
+	certificate, err := newPodCertificate()
+	if err != nil {
+		return nil, err
+	}
+	return &podEndpoint{
+		a: a, client: client,
+		certificate: certificate,
+		admissions:  make(chan struct{}, maxPodAdmissions),
+		adoptedHeld: make(chan struct{}),
+		wake:        make(chan struct{}, 1),
+		rounds:      make(chan chan error),
+		used:        make(chan struct{}, 1),
+		sessions:    make(chan struct{}, 1),
+		nonces:      podNonces{seen: map[[16]byte]struct{}{}},
+		stores:      newStoreReach(a.log),
+		sources:     map[netip.Addr]*container{},
+		uses:        map[string]int{},
+		down:        map[string]time.Time{},
+	}, nil
+}
+
+func newPodCertificate() (tls.Certificate, error) {
 	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, fmt.Errorf("make the pod endpoint's key: %w", err)
+		return tls.Certificate{}, fmt.Errorf("make the pod endpoint's key: %w", err)
 	}
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
@@ -117,22 +141,9 @@ func newPodEndpoint(a *Agent, client hostproto.HostDataClient) (*podEndpoint, er
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &private.PublicKey, private)
 	if err != nil {
-		return nil, fmt.Errorf("make the pod endpoint's certificate: %w", err)
+		return tls.Certificate{}, fmt.Errorf("make the pod endpoint's certificate: %w", err)
 	}
-	return &podEndpoint{
-		a: a, client: client,
-		certificate: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: private},
-		admissions:  make(chan struct{}, maxPodAdmissions),
-		adoptedHeld: make(chan struct{}),
-		wake:        make(chan struct{}, 1),
-		rounds:      make(chan chan error),
-		used:        make(chan struct{}, 1),
-		sessions:    make(chan struct{}, 1),
-		nonces:      podNonces{seen: map[[16]byte]struct{}{}},
-		sources:     map[netip.Addr]*container{},
-		uses:        map[string]int{},
-		down:        map[string]time.Time{},
-	}, nil
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: private}, nil
 }
 
 func (p *podEndpoint) open(ctx context.Context, builds []containerBridge, route string, fleet bool) error {
@@ -266,7 +277,7 @@ func (p *podEndpoint) attach(ctx context.Context, c *container) error {
 		p.detach(c)
 		return fmt.Errorf("attach the container to the bridge table: %w", ctx.Err())
 	}
-	p.a.goOwned(func(context.Context) { p.name(c.work, c, network) }) //nolint:contextcheck // names last as long as the container's work
+	c.goWork(func(ctx context.Context) { p.name(ctx, c, network) })
 	select {
 	case <-network.named:
 	case <-ctx.Done():
@@ -274,6 +285,25 @@ func (p *podEndpoint) attach(ctx context.Context, c *container) error {
 		return fmt.Errorf("name the container's pods: %w", ctx.Err())
 	}
 	return nil
+}
+
+func (p *podEndpoint) attachAdopted(c *container) {
+	p.adopting.Add(1)
+	c.goWork(func(ctx context.Context) {
+		defer p.adopting.Done()
+		c.holdAdoptedOrStop(ctx, func(ctx context.Context) error { return p.attach(ctx, c) })
+	})
+}
+
+func (p *podEndpoint) removeStaleTablesOnceAdoptedAttach(ctx context.Context) {
+	close(p.adoptedHeld)
+	p.adopting.Wait()
+	if p.filter == nil || ctx.Err() != nil {
+		return
+	}
+	if err := removeStaleTables(); err != nil {
+		p.a.log.Error("the bridge tables of agents that are gone remain", "error", err)
+	}
 }
 
 func (p *podEndpoint) detach(c *container) {
@@ -309,7 +339,7 @@ func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwor
 	failure := ""
 	for first := true; ; first = false {
 		p.mu.Lock()
-		reached, known := p.named[c.id], p.named != nil
+		reached, known := p.redirectedReach[c.id], p.redirectedReach != nil
 		p.mu.Unlock()
 		if known {
 			var pods []*hostproto.InternalPod
@@ -360,11 +390,7 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			if p.filter != nil {
-				leave := p.filter.redirectNothing
-				if p.removed.Load() || !slices.ContainsFunc(p.a.trackedContainers(), func(c *container) bool { return c.podNetwork.Load() != nil }) {
-					leave = p.filter.remove
-				}
-				if err := leave(); err != nil {
+				if err := p.filter.leave(p.keepsContainersWhileAway()); err != nil {
 					p.a.log.Error("leaving the bridge table failed", "error", err)
 				}
 			}
@@ -421,7 +447,7 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		p.mu.Lock()
 		p.sources = sources
 		if err == nil {
-			p.named = reached
+			p.redirectedReach = reached
 		}
 		p.mu.Unlock()
 		if err == nil && reaches != named {
@@ -434,6 +460,10 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 			redirected <- err
 		}
 	}
+}
+
+func (p *podEndpoint) keepsContainersWhileAway() bool {
+	return !p.removed.Load() && slices.ContainsFunc(p.a.trackedContainers(), func(c *container) bool { return c.podNetwork.Load() != nil })
 }
 
 func accept(ctx context.Context, a *Agent, listener net.Listener, handle func(net.Conn)) {
@@ -473,7 +503,7 @@ func (p *podEndpoint) dial(ctx context.Context, conn *net.TCPConn) error {
 			return err
 		}
 		defer done()
-		return forwardStorage(ctx, p.a.cfg.storageResolver, conn, pod, names)
+		return p.stores.forward(ctx, conn, pod, names)
 	}
 	container, done, err := p.dialer(source, pod.Addr())
 	if err != nil {

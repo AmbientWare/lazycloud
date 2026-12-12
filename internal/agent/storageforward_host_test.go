@@ -3,8 +3,10 @@
 package agent
 
 import (
+	"io"
 	"net"
 	"net/netip"
+	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -106,6 +108,49 @@ func awayListener(t *testing.T, address, near netip.Addr) net.Listener {
 	return made.listener
 }
 
+func machineResolves(t *testing.T, address netip.Addr, names ...string) {
+	t.Helper()
+	mark := " # " + t.Name()
+	edit := func(change func(lines []string) []string) {
+		hosts, err := os.OpenFile("/etc/hosts", os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = hosts.Close() }()
+		if err := unix.Flock(int(hosts.Fd()), unix.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		held, err := io.ReadAll(hosts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := change(strings.Split(strings.TrimRight(string(held), "\n"), "\n"))
+		if err := hosts.Truncate(0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hosts.WriteAt([]byte(strings.Join(lines, "\n")+"\n"), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit(func(lines []string) []string {
+		for _, name := range names {
+			lines = append(lines, address.String()+" "+name+mark)
+		}
+		return lines
+	})
+	t.Cleanup(func() {
+		edit(func(lines []string) []string {
+			return slices.DeleteFunc(lines, func(line string) bool { return strings.HasSuffix(line, mark) })
+		})
+	})
+	for _, name := range names {
+		testkit.Eventually(t, "the machine resolves "+name, func() bool {
+			found, err := net.DefaultResolver.LookupNetIP(t.Context(), "ip4", name)
+			return err == nil && slices.ContainsFunc(found, func(a netip.Addr) bool { return a.Unmap() == address })
+		})
+	}
+}
+
 const storeClient = `
 import os, socket, ssl, time
 port = int(os.environ["STORE_PORT"])
@@ -152,9 +197,8 @@ func TestWhatAContainerSendsThePlatformsStorageIsCarriedByItsHostAndCountedOnlyW
 	}
 	e := newEnv(t)
 	e.metricsInterval = 200 * time.Millisecond
-	e.startAgent(func(cfg *Config) {
-		cfg.storageResolver = storeResolver(map[string]netip.Addr{platform: address, workspace: address, customer: address})
-	})
+	machineResolves(t, address, platform, workspace)
+	e.startAgent()
 	s := e.session()
 	const sent = 1 << 20
 	for _, c := range []struct {
@@ -249,7 +293,7 @@ func TestOnlyAContainerStartedWithAStoreAtAnAddressOfItsHostReachesThatPortOfIt(
 
 func TestNetworkPolicyWithAnAllowListStillReachesThePlatformsStorageAndABlockReachesNone(t *testing.T) {
 	t.Parallel()
-	const platform = "platform.store.test"
+	const platform = "policy.store.test"
 	address := netip.MustParseAddr("203.0.113.202")
 	listener := awayListener(t, address, netip.MustParseAddr("203.0.113.203"))
 	certificate, requests := tlsStore(t, listener, platform)
@@ -258,12 +302,11 @@ func TestNetworkPolicyWithAnAllowListStillReachesThePlatformsStorageAndABlockRea
 		t.Fatal(err)
 	}
 	e := newEnv(t)
-	e.startAgent(func(cfg *Config) {
-		cfg.storageResolver = storeResolver(map[string]netip.Addr{platform: address})
-	})
+	machineResolves(t, address, platform)
+	e.startAgent()
 	s := e.session()
 	const sent = 1 << 20
-	stores := `print("platform stored", put("platform.store.test", "platform.store.test"), flush=True)
+	stores := `print("platform stored", put("policy.store.test", "policy.store.test"), flush=True)
 time.sleep(600)
 `
 	started := func(policy *hostproto.NetworkPolicy) string {

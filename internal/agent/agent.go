@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/client"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/trace"
@@ -156,9 +157,6 @@ type Config struct {
 	CommitAfter  time.Duration
 	clock        sleepClock
 	blockDevices string
-	// storageResolver finds the platform's storage by name; nil is the
-	// machine's own resolver.
-	storageResolver *net.Resolver
 }
 
 // Agent owns one host's connection and containers.
@@ -168,6 +166,7 @@ type Agent struct {
 	docker          *client.Client
 	dockerRefusal   string
 	checkpoints     bool
+	dockerRoot      string
 	identity        identity
 	capacity        *hostproto.Capacity
 	topology        cpu.Topology
@@ -288,15 +287,20 @@ func Run(ctx context.Context, cfg Config) error {
 	offered := resolveOffer(machine, cfg.Limits)
 	diskErr := diskengine.Check()
 	offered.capacity.DiskSlots = diskSlots(diskErr)
-	if err := isolateSandboxRuntime(ctx, docker, cfg.OCIRuntime); err != nil {
+	reachable := dockerCheck(ctx, docker)
+	info, infoErr := docker.Info(ctx, client.InfoOptions{})
+	if infoErr != nil {
+		infoErr = fmt.Errorf("docker info: %w", infoErr)
+	}
+	if err := isolateSandboxRuntime(info.Info, infoErr, cfg.OCIRuntime); err != nil {
 		cfg.Logger.Warn("the sandbox runtime's binary has no mount of its own; a detached disk's device stays taken until the sandboxes started beside it exit", "error", err)
 	}
-	dockerRefusal, dockerEnabled := dockerEnabledCheck(ctx, docker, cfg)
+	dockerRefusal, dockerEnabled := dockerEnabledCheck(info.Info, infoErr, cfg)
 	offered.checks = append([]*hostproto.PreflightCheck{
-		dockerCheck(ctx, docker), snapshotterCheck(ctx, docker, cfg.DatabaseHost), bridgeTableCheck(ctx, docker), dockerEnabled,
+		reachable, snapshotterCheck(info.Info, infoErr, cfg.DatabaseHost), bridgeTableCheck(ctx, docker), dockerEnabled,
 	}, offered.checks...)
 	if cfg.DatabaseHost {
-		offered.checks = append(offered.checks, remapCheck(ctx, docker))
+		offered.checks = append(offered.checks, remapCheck(info.Info, infoErr))
 	} else {
 		offered.checks = append(offered.checks, runtimeCheck(cfg.RuntimeDir, machine.architecture))
 	}
@@ -351,7 +355,8 @@ func Run(ctx context.Context, cfg Config) error {
 		peerAddress:     peerAddress(cfg, route),
 		docker:          docker,
 		dockerRefusal:   dockerRefusal,
-		checkpoints:     canCheckpoint(ctx, docker, cfg.OCIRuntime),
+		checkpoints:     infoErr == nil && canCheckpoint(info.Info, cfg.OCIRuntime),
+		dockerRoot:      info.Info.DockerRootDir,
 		identity:        id,
 		capacity:        offered.capacity,
 		topology:        machine.topology,
@@ -401,9 +406,10 @@ func Run(ctx context.Context, cfg Config) error {
 	if a.diskErr = diskErr; a.diskErr != nil {
 		a.log.Info("durable disks are unavailable on this host", "reason", a.diskErr)
 	}
-	if a.diskQuota, err = detectDiskQuota(ctx, docker); err != nil {
-		return err
+	if infoErr != nil {
+		return infoErr
 	}
+	a.diskQuota = detectDiskQuota(info.Info)
 	if !a.diskQuota {
 		a.log.Warn("docker storage here cannot limit container disk; disk limits are not enforced")
 	}
@@ -498,12 +504,12 @@ func dockerCheck(ctx context.Context, docker *client.Client) *hostproto.Prefligh
 	}
 }
 
-func dockerEnabledCheck(ctx context.Context, docker *client.Client, cfg Config) (string, *hostproto.PreflightCheck) {
+func dockerEnabledCheck(info system.Info, infoErr error, cfg Config) (string, *hostproto.PreflightCheck) {
 	var refusal string
-	if info, err := docker.Info(ctx, client.InfoOptions{}); err != nil {
-		refusal = "Docker's runtimes are unknown: " + err.Error()
+	if infoErr != nil {
+		refusal = "Docker's runtimes are unknown: " + infoErr.Error()
 	} else {
-		refusal = dockerRefusal(cfg.OCIRuntime, cfg.AllowPrivilegedDocker, slices.Collect(maps.Keys(info.Info.Runtimes)))
+		refusal = dockerRefusal(cfg.OCIRuntime, cfg.AllowPrivilegedDocker, slices.Collect(maps.Keys(info.Runtimes)))
 	}
 	if refusal != "" {
 		return refusal, &hostproto.PreflightCheck{Name: "docker-enabled", Message: refusal, Severity: severityWarning}
@@ -511,7 +517,7 @@ func dockerEnabledCheck(ctx context.Context, docker *client.Client, cfg Config) 
 	return "", check("docker-enabled", true, "docker_enabled containers run here", "")
 }
 
-func snapshotterCheck(ctx context.Context, docker *client.Client, databaseHost bool) *hostproto.PreflightCheck {
+func snapshotterCheck(info system.Info, infoErr error, databaseHost bool) *hostproto.PreflightCheck {
 	const socket = layersource.Socket
 	const remediation = "run lazycloud-agent install-service as root, which installs lazycloud-snapshotter and sets Docker's storage driver"
 	if info, err := os.Stat(socket); err != nil || info.Mode()&os.ModeSocket == 0 {
@@ -520,11 +526,10 @@ func snapshotterCheck(ctx context.Context, docker *client.Client, databaseHost b
 	if databaseHost {
 		return check("snapshotter", true, "lazycloud-snapshotter serves volumes and disks; Docker stores images itself", "")
 	}
-	info, err := docker.Info(ctx, client.InfoOptions{})
-	if err != nil {
-		return check("snapshotter", false, "Docker's storage driver is unknown: "+err.Error(), remediation)
+	if infoErr != nil {
+		return check("snapshotter", false, "Docker's storage driver is unknown: "+infoErr.Error(), remediation)
 	}
-	if driver := info.Info.Driver; driver != layersource.Snapshotter {
+	if driver := info.Driver; driver != layersource.Snapshotter {
 		return check("snapshotter", false, fmt.Sprintf("Docker's storage driver is %q, not %q", driver, layersource.Snapshotter), remediation)
 	}
 	return check("snapshotter", true, "Docker stores images on lazycloud-snapshotter", "")
@@ -543,17 +548,16 @@ func bridgeTableCheck(ctx context.Context, docker *client.Client) *hostproto.Pre
 	return check(name, true, "containers are kept from this machine's ports", "")
 }
 
-func remapCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
+func remapCheck(info system.Info, infoErr error) *hostproto.PreflightCheck {
 	const remediation = "run lazycloud-agent install-service --database-host as root, which sets Docker's user namespace remapping and storage driver"
-	info, err := docker.Info(ctx, client.InfoOptions{})
-	if err != nil {
-		return check("userns-remap", false, "Docker's user namespace remapping is unknown: "+err.Error(), remediation)
+	if infoErr != nil {
+		return check("userns-remap", false, "Docker's user namespace remapping is unknown: "+infoErr.Error(), remediation)
 	}
-	if info.Info.Driver != "overlay2" {
-		return check("userns-remap", false, fmt.Sprintf("Docker's storage driver is %q, not overlay2", info.Info.Driver), remediation)
+	if info.Driver != "overlay2" {
+		return check("userns-remap", false, fmt.Sprintf("Docker's storage driver is %q, not overlay2", info.Driver), remediation)
 	}
 	root := fmt.Sprintf("%d.%d", hostproto.DatabaseRemapRoot, hostproto.DatabaseRemapRoot)
-	if !slices.Contains(info.Info.SecurityOptions, "name=userns") || filepath.Base(info.Info.DockerRootDir) != root {
+	if !slices.Contains(info.SecurityOptions, "name=userns") || filepath.Base(info.DockerRootDir) != root {
 		return check("userns-remap", false, fmt.Sprintf("Docker does not map container root to host id %d", hostproto.DatabaseRemapRoot), remediation)
 	}
 	return check("userns-remap", true, fmt.Sprintf("Docker maps container root to host id %d", hostproto.DatabaseRemapRoot), "")

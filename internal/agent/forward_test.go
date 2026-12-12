@@ -16,18 +16,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
-
-func newForwardingAgent(t *testing.T) (*dataServer, *container) {
-	t.Helper()
-	return forwardingAgent(t, nil)
-}
 
 func forwardingAgent(t *testing.T, serving *hostproto.HttpServing) (*dataServer, *container) {
 	t.Helper()
@@ -54,12 +47,7 @@ func forwardingAgent(t *testing.T, serving *hostproto.HttpServing) (*dataServer,
 
 func supervisorReady(t *testing.T, c *container, admits bool) {
 	t.Helper()
-	conn, err := grpc.NewClient("unix:"+c.link.path, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	stream, err := hostproto.NewContainerLinkClient(conn).Connect(t.Context())
+	stream, err := linkClient(t, c.link.path).Connect(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,11 +58,6 @@ func supervisorReady(t *testing.T, c *container, admits bool) {
 		serves, _ := c.servesHTTP()
 		return serves
 	})
-}
-
-func serveControl(t *testing.T, c *container, handler http.Handler) {
-	t.Helper()
-	serveSocket(t, c, controlSocketName, handler)
 }
 
 func serveSocket(t *testing.T, c *container, socket string, handler http.Handler) {
@@ -113,7 +96,7 @@ func tunnelTo(t *testing.T, w http.ResponseWriter, r *http.Request, address stri
 
 func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	t.Parallel()
-	data, c := newForwardingAgent(t)
+	data, c := forwardingAgent(t, nil)
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Upgrade") == "echo" {
 			conn, buffered, _ := http.NewResponseController(w).Hijack()
@@ -128,7 +111,7 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	}))
 	t.Cleanup(app.Close)
 	_, appPort, _ := net.SplitHostPort(app.Listener.Addr().String())
-	serveControl(t, c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serveSocket(t, c, controlSocketName, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/ports/"+appPort && r.Header.Get("Upgrade") == supervisor.TunnelProtocol:
 			tunnelTo(t, w, r, app.Listener.Addr().String())
@@ -186,7 +169,7 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 
 func TestATunnelsCallerReadsTheReplyAfterItEndsWhatItSends(t *testing.T) {
 	t.Parallel()
-	data, c := newForwardingAgent(t)
+	data, c := forwardingAgent(t, nil)
 	app := testkit.Listen(t)
 	go func() {
 		conn, err := app.Accept()
@@ -197,7 +180,7 @@ func TestATunnelsCallerReadsTheReplyAfterItEndsWhatItSends(t *testing.T) {
 		_, _ = conn.Write(append([]byte("answer to "), asked...))
 		_ = conn.Close()
 	}()
-	serveControl(t, c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serveSocket(t, c, controlSocketName, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tunnelTo(t, w, r, app.Addr().String())
 	}))
 	head := controlHead(c.id, http.MethodGet, "/ports/8000")
@@ -229,7 +212,7 @@ func TestATunnelsCallerReadsTheReplyAfterItEndsWhatItSends(t *testing.T) {
 
 func TestSupervisorSocketsAreNeverReachedThroughALink(t *testing.T) {
 	t.Parallel()
-	data, c := newForwardingAgent(t)
+	data, c := forwardingAgent(t, nil)
 	outside := filepath.Join(t.TempDir(), "other.sock")
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", outside)
 	if err != nil {

@@ -130,17 +130,17 @@ func (c *container) attachDisks(ctx context.Context, specs []*hostproto.DiskAtta
 		case target == "/" && devbox:
 			target = devboxRoot
 		case target == "/" || !filepath.IsAbs(target):
-			return nil, tell(reason(fmt.Sprintf("disk %s mounts at an absolute directory, not %q", spec.GetName(), spec.GetMountPath())), nil)
+			return nil, tell(reasonf("disk %s mounts at an absolute directory, not %q", spec.GetName(), spec.GetMountPath()), nil)
 		}
 		ctx, span := telemetry.Start(ctx, "agent.disk_attach", trace.WithAttributes(attribute.String("lazycloud.disk", spec.GetName())))
 		source, err := c.attachDisk(ctx, spec.GetName())
 		telemetry.Fail(span, err)
 		if err != nil {
-			return nil, failing(fmt.Errorf("attach disk %s: %w", spec.GetName(), err), reason(fmt.Sprintf("disk %s could not be attached on its machine", spec.GetName())))
+			return nil, failing(fmt.Errorf("attach disk %s: %w", spec.GetName(), err), reasonf("disk %s could not be attached on its machine", spec.GetName()))
 		}
 		binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: source, Target: target})
 	}
-	c.a.goOwned(func(context.Context) { c.publishLoop(c.work) }) //nolint:contextcheck // Publishing lasts as long as the container's work.
+	c.goWork(c.publishLoop)
 	return binds, nil
 }
 
@@ -288,7 +288,7 @@ func (c *container) publishLoop(ctx context.Context) {
 }
 
 func lostDisk(d *heldDisk, cause reason) reason {
-	return "disk " + reason(d.Name) + " stopped being served: " + cause + "; what reached it is saved"
+	return reasonf("disk %s stopped being served: %s; what reached it is saved", d.Name, string(cause))
 }
 
 func diskLostOf(d *heldDisk, err error) reason {
@@ -406,7 +406,7 @@ func (a *Agent) release(ctx context.Context, container string, d *heldDisk) erro
 	}
 	req := &hostproto.ReleaseDiskRequest{ContainerId: container, DiskId: d.ID, LeaseToken: d.Token}
 	if local != nil && local.Lost != "" {
-		req.Lost = string(lostDisk(d, reason(local.Lost)))
+		req.Lost = string(lostDisk(d, relayed(local.Lost)))
 	}
 	_, err := a.payload.ReleaseDisk(ctx, req)
 	if err != nil && !fenced(err) {

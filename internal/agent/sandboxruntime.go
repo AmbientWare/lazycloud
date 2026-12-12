@@ -1,13 +1,12 @@
 package agent
 
 import (
-	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"slices"
 
-	"github.com/moby/moby/client"
+	"github.com/moby/moby/api/types/system"
 	"golang.org/x/sys/unix"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -20,15 +19,14 @@ import (
 // runs a binary from its root filesystem. A disk detached meanwhile then
 // stays mounted there, and its device taken, until the sandbox exits. A
 // binary on a mount of its own keeps only that mount.
-func isolateSandboxRuntime(ctx context.Context, docker *client.Client, runtime string) error {
+func isolateSandboxRuntime(info system.Info, infoErr error, runtime string) error {
 	if runtime != runtimeRunsc {
 		return nil
 	}
-	info, err := docker.Info(ctx, client.InfoOptions{})
-	if err != nil {
-		return fmt.Errorf("docker info: %w", err)
+	if infoErr != nil {
+		return infoErr
 	}
-	configured, ok := info.Info.Runtimes[runtime]
+	configured, ok := info.Runtimes[runtime]
 	if !ok {
 		return fmt.Errorf("no Docker runtime is named %s", runtime)
 	}

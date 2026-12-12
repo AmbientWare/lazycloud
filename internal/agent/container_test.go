@@ -206,12 +206,7 @@ func TestLinkDeliversEveryCommandAcrossReconnects(t *testing.T) {
 	}
 	l.serve()
 	t.Cleanup(func() { l.close(0) })
-	conn, err := grpc.NewClient("unix:"+l.path, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	client := hostproto.NewContainerLinkClient(conn)
+	client := linkClient(t, l.path)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	var readers sync.WaitGroup
@@ -269,12 +264,17 @@ func newDatabaseNodeLink(t *testing.T) (*hostView, *container, hostproto.Contain
 	server := newHostServer()
 	c := newTestContainer(t, server)
 	c.link.serve()
-	conn, err := grpc.NewClient("unix:"+c.link.path, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	return server.view, c, linkClient(t, c.link.path)
+}
+
+func linkClient(t *testing.T, path string) hostproto.ContainerLinkClient {
+	t.Helper()
+	conn, err := grpc.NewClient("unix:"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return server.view, c, hostproto.NewContainerLinkClient(conn)
+	return hostproto.NewContainerLinkClient(conn)
 }
 
 func TestDatabaseNodeReportReachesTheServerUnderItsOwnContainer(t *testing.T) {

@@ -5,12 +5,14 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -129,7 +131,18 @@ func (p *podEndpoint) forwarder(source netip.Addr, destination netip.AddrPort) (
 	}, true, nil
 }
 
-func forwardStorage(ctx context.Context, resolver *net.Resolver, conn *net.TCPConn, destination netip.AddrPort, names []string) error {
+type storeReach struct {
+	log *slog.Logger
+
+	mu      sync.Mutex
+	failing map[string]string
+}
+
+func newStoreReach(log *slog.Logger) *storeReach {
+	return &storeReach{log: log, failing: map[string]string{}}
+}
+
+func (s *storeReach) forward(ctx context.Context, conn *net.TCPConn, destination netip.AddrPort, names []string) error {
 	target := destination.String()
 	var hello []byte
 	if len(names) > 0 {
@@ -144,7 +157,8 @@ func forwardStorage(ctx context.Context, resolver *net.Resolver, conn *net.TCPCo
 	}
 	dialing, cancel := context.WithTimeout(ctx, storageDialTimeout)
 	defer cancel()
-	raw, err := (&net.Dialer{Resolver: resolver}).DialContext(dialing, "tcp", target)
+	raw, err := (&net.Dialer{}).DialContext(dialing, "tcp", target)
+	s.reached(target, err)
 	if err != nil {
 		return fmt.Errorf("reach the platform's storage: %w", err)
 	}
@@ -159,6 +173,24 @@ func forwardStorage(ctx context.Context, resolver *net.Resolver, conn *net.TCPCo
 	}
 	hostproto.Splice(ctx, conn, store)
 	return nil
+}
+
+func (s *storeReach) reached(target string, err error) {
+	failure := ""
+	if err != nil {
+		failure = err.Error()
+	}
+	s.mu.Lock()
+	changed := s.failing[target] != failure
+	if failure == "" {
+		delete(s.failing, target)
+	} else {
+		s.failing[target] = failure
+	}
+	s.mu.Unlock()
+	if changed && failure != "" {
+		s.log.Warn("the platform's storage was not reached", "destination", target, "error", err)
+	}
 }
 
 var errHelloRead = errors.New("the hello was read")

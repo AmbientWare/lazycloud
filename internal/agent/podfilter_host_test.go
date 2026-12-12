@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/nftables"
@@ -39,7 +37,7 @@ func tablesKeeping(t *testing.T, family nftables.TableFamily, set string, key []
 	}
 	var keeping []string
 	for _, table := range tables {
-		if !strings.HasPrefix(table.Name, bridgeTablePrefix) {
+		if !strings.HasPrefix(table.Name, hostproto.BridgeTablePrefix) {
 			continue
 		}
 		held, err := conn.GetSetByName(table, set)
@@ -87,7 +85,7 @@ func staleTable(t *testing.T) string {
 	if err := gone.Run(); err != nil {
 		t.Fatal(err)
 	}
-	stale := fmt.Sprintf("%s%d-0-%s", bridgeTablePrefix, gone.Process.Pid, uuid.NewString()[:8])
+	stale := fmt.Sprintf("%s%d-0-%s", hostproto.BridgeTablePrefix, gone.Process.Pid, uuid.NewString()[:8])
 	conn, err := nftables.New()
 	if err != nil {
 		t.Fatal(err)
@@ -121,30 +119,6 @@ func changeElements(t *testing.T, family nftables.TableFamily, tables []string, 
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func echoListener(t *testing.T, network, address string) (string, func() int32) {
-	t.Helper()
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), network, address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	var accepted atomic.Int32
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			accepted.Add(1)
-			go func() {
-				_, _ = io.Copy(conn, conn)
-				_ = conn.Close()
-			}()
-		}
-	}()
-	return listener.Addr().String(), accepted.Load
 }
 
 func said(t *testing.T, container, prefix string) string {

@@ -151,11 +151,11 @@ func TestAContainersConnectionReachesAPodOnAnotherHost(t *testing.T) {
 		}},
 		"through the server when the pod's host presents another certificate": {relays: 1, route: func(t *testing.T, h *podHost) *hostproto.PodRoute {
 			route := h.route()
-			another, err := newPodEndpoint(nil, nil)
+			another, err := newPodCertificate()
 			if err != nil {
 				t.Fatal(err)
 			}
-			route.Certificate = another.certificate.Certificate[0]
+			route.Certificate = another.Certificate[0]
 			return route
 		}},
 		"through the server when the pod's host lacks the container": {relays: 1, route: func(_ *testing.T, h *podHost) *hostproto.PodRoute {
@@ -247,31 +247,7 @@ func podRangeListener(t *testing.T, gateway netip.Addr) (control, pod string, re
 	t.Cleanup(func() {
 		_ = exec.CommandContext(context.Background(), "ip", "addr", "del", address+"/32", "dev", "lo").Run()
 	})
-	var count atomic.Int32
-	answer := func(address string, counted bool) string {
-		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = listener.Close() })
-		go func() {
-			for {
-				conn, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				if counted {
-					count.Add(1)
-				}
-				go func() {
-					_, _ = io.Copy(conn, conn)
-					_ = conn.Close()
-				}()
-			}
-		}()
-		return listener.Addr().String()
-	}
-	pod = answer(address+":0", true)
+	pod, count := echoListener(t, "tcp4", address+":0")
 	datagrams, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp4", pod)
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +268,8 @@ func podRangeListener(t *testing.T, gateway netip.Addr) (control, pod string, re
 	echoed(t, local, "ping")
 	_ = local.Close()
 	count.Store(0)
-	return answer(netip.AddrPortFrom(gateway, 0).String(), false), pod, count.Load
+	control, _ = echoListener(t, "tcp4", netip.AddrPortFrom(gateway, 0).String())
+	return control, pod, count.Load
 }
 
 func TestOnlyAPodOfAContainersWorkspaceIsReachedAtAPodAddress(t *testing.T) {
@@ -548,7 +525,7 @@ func TestAnAgentReplacesTheTableOfOneThatIsGoneAndRedirectsNothingOnceItStops(t 
 	agent := e.startAgent()
 	session := e.session()
 	testkit.Eventually(t, "the table whose agent is gone goes once the next agent has adopted its containers", func() bool {
-		return !slices.Contains(bridgeTables(t, nftables.TableFamilyIPv4, bridgeTablePrefix), stale)
+		return !slices.Contains(bridgeTables(t, nftables.TableFamilyIPv4, hostproto.BridgeTablePrefix), stale)
 	})
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000}})
 	id := start.GetStart().GetContainerId()

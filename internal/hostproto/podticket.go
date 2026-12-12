@@ -26,15 +26,23 @@ const VolumePeerPort = 12122
 // it is neither a container's own network nor routed on the internet, and
 // each workspace uses all of it.
 func PodAddresses() netip.Prefix {
-	return netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 18, 0, 0}), 15)
+	return netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 18, 0, 0}), podPrefixBits)
 }
 
 // StorageForwardAddress is the address a container reaches the platform's
-// own object storage at, on every host. It is the last of PodAddresses,
-// which no pod is given: a workspace's pod indexes end one short of it.
+// own object storage at, on every host: the last of PodAddresses, which no
+// pod is given.
 func StorageForwardAddress() netip.Addr {
-	return netip.AddrFrom4([4]byte{198, 19, 255, 255})
+	base := PodAddresses().Addr().As4()
+	return netip.AddrFrom4([4]byte(binary.BigEndian.AppendUint32(nil, binary.BigEndian.Uint32(base[:])+LastPodIndex+1)))
 }
+
+// LastPodIndex is the highest index a workspace gives a pod, whose address
+// is PodAddresses' first plus the index. The address after it is
+// StorageForwardAddress.
+const LastPodIndex = 1<<(32-podPrefixBits) - 2
+
+const podPrefixBits = 15
 
 const (
 	// PodTicketSize is the size of every pod ticket.

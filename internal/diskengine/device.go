@@ -211,7 +211,11 @@ func mountsOf(device string) ([]string, error) {
 
 const daemonWatch = 100 * time.Millisecond
 
-const silenceLimit = 2*layersource.ReadLimit + layersource.ReadLimit/4
+const (
+	framesOfSlowestRequest = 2
+	silenceMargin          = layersource.ReadLimit / 4
+	silenceLimit           = framesOfSlowestRequest*layersource.ReadLimit + silenceMargin
+)
 
 var errSilent = errors.New("answered nothing")
 
@@ -261,17 +265,17 @@ func (e *Engine) served(p diskPaths, a *attachment) served {
 }
 
 func (d served) wait(ctx context.Context, op func() error) error {
-	return d.await(ctx, false, func(context.Context) error { return op() })
+	return d.awaitKillingSilent(ctx, false, func(context.Context) error { return op() })
 }
 
 func (d served) ask(ctx context.Context, exchange func(context.Context) error) error {
-	return d.await(ctx, true, exchange)
+	return d.awaitKillingSilent(ctx, true, exchange)
 }
 
 // The kernel answers a request the daemon holds only once the device is
 // disconnected, and a killed daemon keeps its sockets open for as long as a
 // thread of it waits on a read of the base.
-func (d served) await(ctx context.Context, asked bool, op func(context.Context) error) error {
+func (d served) awaitKillingSilent(ctx context.Context, asked bool, op func(context.Context) error) error {
 	opCtx, gone := context.WithCancel(ctx)
 	defer gone()
 	done := make(chan error, 1)
@@ -281,7 +285,7 @@ func (d served) await(ctx context.Context, asked bool, op func(context.Context) 
 	var silent error
 	answered, since := uint64(0), time.Now()
 	for {
-		if !daemonAlive(d.p, d.a.DaemonPID) {
+		if !daemonMayRun(d.p, d.a.DaemonPID) {
 			gone()
 			if err := disconnectNBD(context.WithoutCancel(ctx), d.a.Device); err != nil {
 				return errors.Join(silent, err)
@@ -310,7 +314,7 @@ func (d served) await(ctx context.Context, asked bool, op func(context.Context) 
 
 func (d served) killSilent() error {
 	pid := d.a.DaemonPID
-	if args, err := processArgs(pid); err != nil || !isDaemon(d.p, args) {
+	if !daemonShownRunning(d.p, pid) {
 		return nil
 	}
 	silent := fmt.Errorf("qemu-storage-daemon %d %w for %s and was killed", pid, errSilent, d.silence)

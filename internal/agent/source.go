@@ -269,7 +269,7 @@ func newImageCache(ctrd *containerd.Client, docker *client.Client, databaseHost 
 func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.RegistryAuth, platform string) (bool, error) {
 	named, err := reference.ParseDockerRef(image)
 	if err != nil {
-		return false, tell(reason(fmt.Sprintf("image %q is not a valid image reference", image)), err)
+		return false, tell(reasonf("image %q is not a valid image reference", image), err)
 	}
 	ref := named.String()
 	if c.docker != nil {
@@ -314,12 +314,12 @@ func pullError(ref, platform string, err error) error {
 	var refused remoteerrors.ErrUnexpectedStatus
 	switch {
 	case cerrdefs.IsNotFound(err):
-		return tell(reason(fmt.Sprintf("image %s for %s was not found in its registry", ref, cmp.Or(platform, platforms.DefaultString()))), err)
+		return tell(reasonf("image %s for %s was not found in its registry", ref, cmp.Or(platform, platforms.DefaultString())), err)
 	case cerrdefs.IsUnauthorized(err), cerrdefs.IsPermissionDenied(err), errors.Is(err, docker.ErrInvalidAuthorization),
 		errors.As(err, &refused) && (refused.StatusCode == http.StatusUnauthorized || refused.StatusCode == http.StatusForbidden):
-		return tell(reason(fmt.Sprintf("the registry refused to serve image %s; check that it exists and that its credentials can pull it", ref)), err)
+		return tell(reasonf("the registry refused to serve image %s; check that it exists and that its credentials can pull it", ref), err)
 	default:
-		return tell(reason(fmt.Sprintf("the machine could not pull image %s", ref)), err)
+		return tell(reasonf("the machine could not pull image %s", ref), err)
 	}
 }
 

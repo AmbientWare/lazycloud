@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/client"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -40,15 +41,14 @@ const (
 // canCheckpoint reports whether Docker on this host checkpoints and
 // restores the agent's containers. The daemon does so only in experimental
 // mode; runc also needs CRIU, where runsc saves a sandbox itself.
-func canCheckpoint(ctx context.Context, docker *client.Client, ociRuntime string) bool {
-	info, err := docker.Info(ctx, client.InfoOptions{})
-	if err != nil || !info.Info.ExperimentalBuild {
+func canCheckpoint(info system.Info, ociRuntime string) bool {
+	if !info.ExperimentalBuild {
 		return false
 	}
 	if ociRuntime == runtimeRunsc {
 		return true
 	}
-	_, err = exec.LookPath("criu")
+	_, err := exec.LookPath("criu")
 	return err == nil
 }
 
@@ -56,7 +56,7 @@ type restorePoint struct {
 	snapshot  string
 	dir       string
 	automatic bool
-	layout    *snapshotLayout
+	layout    snapshotLayout
 }
 
 // snapshotLayout is what a snapshot records of its container's mounts, in a
@@ -72,11 +72,8 @@ const (
 	maxSnapshotLayout  = 4 << 10
 )
 
-func (p *restorePoint) hostWorkspace(spec *hostproto.StartContainer) bool {
-	if p.layout == nil {
-		return !spec.GetPod().GetDevbox()
-	}
-	return p.layout.HostWorkspace
+func olderReleaseLayout(spec *hostproto.StartContainer) snapshotLayout {
+	return snapshotLayout{HostWorkspace: !rootDiskHoldsWorkspace(spec)}
 }
 
 func (c *container) recordLayout(ctx context.Context, dir string) error {
@@ -98,18 +95,23 @@ func (c *container) recordLayout(ctx context.Context, dir string) error {
 	return nil
 }
 
-func readLayout(dir string) (*snapshotLayout, error) {
-	file, err := os.Open(filepath.Join(dir, snapshotLayoutFile))
+func readLayout(dir string, unrecorded snapshotLayout) (snapshotLayout, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return snapshotLayout{}, fmt.Errorf("open the snapshot: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(snapshotLayoutFile)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return unrecorded, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open the snapshot's layout: %w", err)
+		return snapshotLayout{}, fmt.Errorf("open the snapshot's layout: %w", err)
 	}
 	defer func() { _ = file.Close() }()
-	layout := &snapshotLayout{}
-	if err := json.NewDecoder(io.LimitReader(file, maxSnapshotLayout)).Decode(layout); err != nil {
-		return nil, fmt.Errorf("read the snapshot's layout: %w", err)
+	var layout snapshotLayout
+	if err := json.NewDecoder(io.LimitReader(file, maxSnapshotLayout)).Decode(&layout); err != nil {
+		return snapshotLayout{}, fmt.Errorf("read the snapshot's layout: %w", err)
 	}
 	return layout, nil
 }
@@ -119,11 +121,7 @@ func readLayout(dir string) (*snapshotLayout, error) {
 // the unpacked snapshot moves there first; that takes an agent that runs as
 // root on the Docker host, as disks already do.
 func (a *Agent) restoreInto(ctx context.Context, id string, point *restorePoint) error {
-	info, err := a.docker.Info(ctx, client.InfoOptions{})
-	if err != nil {
-		return fmt.Errorf("docker info: %w", err)
-	}
-	target := filepath.Join(info.Info.DockerRootDir, "containers", id, "checkpoints", point.snapshot)
+	target := filepath.Join(a.dockerRoot, "containers", id, "checkpoints", point.snapshot)
 	if err := moveDir(point.dir, target); err != nil {
 		return err
 	}
@@ -176,14 +174,15 @@ func (c *container) coldStart(snapshot string, err error) {
 	c.mu.Unlock()
 }
 
-func (c *container) prepareRestore(ctx context.Context, restore *hostproto.SnapshotRestore) (*restorePoint, error) {
+func (c *container) prepareRestore(ctx context.Context, spec *hostproto.StartContainer) (*restorePoint, error) {
+	restore := spec.GetRestore()
 	if restore == nil {
 		return nil, nil
 	}
 	if !c.checkpointable {
 		return nil, errors.New("only a checkpointable container restores a snapshot")
 	}
-	point, err := c.downloadRestore(ctx, restore)
+	point, err := c.downloadRestore(ctx, restore, olderReleaseLayout(spec))
 	if err == nil {
 		return point, nil
 	}
@@ -194,7 +193,7 @@ func (c *container) prepareRestore(ctx context.Context, restore *hostproto.Snaps
 	return nil, nil
 }
 
-func (c *container) downloadRestore(ctx context.Context, restore *hostproto.SnapshotRestore) (*restorePoint, error) {
+func (c *container) downloadRestore(ctx context.Context, restore *hostproto.SnapshotRestore, unrecorded snapshotLayout) (*restorePoint, error) {
 	id := restore.GetSnapshotId()
 	if !isUUID(id) {
 		return nil, fmt.Errorf("snapshot id %q is not a UUID", id)
@@ -218,7 +217,7 @@ func (c *container) downloadRestore(ctx context.Context, restore *hostproto.Snap
 		_ = os.RemoveAll(target)
 		return nil, fmt.Errorf("download snapshot: %w", err)
 	}
-	layout, err := readLayout(target)
+	layout, err := readLayout(target, unrecorded)
 	if err != nil {
 		_ = os.RemoveAll(target)
 		return nil, err
@@ -400,7 +399,7 @@ func (c *container) waitReady(ctx context.Context, probe *hostproto.ReadinessPro
 		}
 		last = err
 		if !hostproto.Sleep(ctx, interval) {
-			return tell(reason(fmt.Sprintf("the container was not ready within %v", timeout)), last)
+			return tell(reasonf("the container was not ready within %s", timeout.String()), last)
 		}
 	}
 }

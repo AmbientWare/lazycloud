@@ -33,12 +33,15 @@ func TestAFilesystemArchiveMayHoldWhatAHostKeptWorkspaceStores(t *testing.T) {
 
 	const limit = 1 << 20
 	root := &containertypes.HostConfig{StorageOpt: map[string]string{"size": strconv.Itoa(limit)}}
-	if got := c.archiveBound(root); got != limit {
+	if got, err := c.archiveBound(root); err != nil || got != limit {
 		t.Fatalf("a container that keeps its own workspace may archive %d bytes, want its disk limit of %d", got, limit)
 	}
 	held := *root
 	held.Mounts = []mount.Mount{{Type: mount.TypeBind, Source: c.workspaceDir(), Target: containerWorkspace}}
-	got := c.archiveBound(&held)
+	got, err := c.archiveBound(&held)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got < limit+int64(len(written)) {
 		t.Fatalf("a container with a full disk and %d bytes in its workspace may archive %d bytes", len(written), got)
 	}

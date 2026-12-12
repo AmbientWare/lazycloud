@@ -6,15 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"math"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/moby/moby/api/pkg/authconfig"
@@ -26,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/rootdisk"
 )
 
 const maxPublishes = 2
@@ -102,7 +100,11 @@ func (a *Agent) pushFilesystem(ctx context.Context, request *hostproto.PublishFi
 
 	tag := request.GetRepository() + ":fs-" + request.GetRequestId()
 	began := time.Now()
-	archive := &countingReader{r: response.Body, max: c.archiveBound(inspect.Container.HostConfig)}
+	bound, err := c.archiveBound(inspect.Container.HostConfig)
+	if err != nil {
+		return "", "", err
+	}
+	archive := &countingReader{r: response.Body, max: bound}
 	imported, err := a.docker.ImageImport(ctx, client.ImageImportSource{Source: archive, SourceName: "-"}, tag, client.ImageImportOptions{
 		Changes:  changes,
 		Message:  "lazycloud filesystem of container " + c.id,
@@ -167,49 +169,58 @@ func encodeLogin(auth *hostproto.RegistryAuth) (string, error) {
 	return encoded, nil
 }
 
-func (c *container) archiveBound(host *containertypes.HostConfig) int64 {
-	bound := int64(unlimitedDiskArchiveBytes)
-	if host != nil {
-		if size, err := strconv.ParseInt(host.StorageOpt["size"], 10, 64); err == nil && size > 0 {
-			bound = size
-		}
-		for _, m := range host.Mounts {
-			if m.Target == containerWorkspace {
-				bound += archivedBytes(m.Source)
-			}
-		}
+func (c *container) archiveBound(host *containertypes.HostConfig) (int64, error) {
+	workspace, err := hostWorkspaceArchiveBytes(host)
+	if err != nil {
+		return 0, err
 	}
+	return diskLimitBytes(host) + workspace + c.diskBytes(), nil
+}
+
+func diskLimitBytes(host *containertypes.HostConfig) int64 {
+	if host == nil {
+		return unlimitedDiskArchiveBytes
+	}
+	if size, err := strconv.ParseInt(host.StorageOpt["size"], 10, 64); err == nil && size > 0 {
+		return size
+	}
+	return unlimitedDiskArchiveBytes
+}
+
+func hostWorkspaceArchiveBytes(host *containertypes.HostConfig) (int64, error) {
+	if host == nil {
+		return 0, nil
+	}
+	var total int64
+	for _, m := range host.Mounts {
+		if m.Target != containerWorkspace {
+			continue
+		}
+		tree, err := rootdisk.MeasureTree(m.Source, nil)
+		if err != nil {
+			return 0, fmt.Errorf("measure the container's workspace: %w", err)
+		}
+		total += tree.Allocated + tree.Entries*archiveEntryBytes
+	}
+	return total, nil
+}
+
+func (c *container) diskBytes() int64 {
 	c.disks.mu.Lock()
 	defer c.disks.mu.Unlock()
+	var total int64
 	for _, d := range c.disks.disks {
 		var fs unix.Statfs_t
 		if err := unix.Statfs(c.a.diskMount(c.id, d.Name), &fs); err == nil {
-			bound += statfsBytes(&fs)
+			total += statfsBytes(&fs)
 		}
 	}
-	return bound
+	return total
 }
 
 // archiveEntryBytes allows for an entry's header, its padding and a long
 // name's or an attribute's extended record.
 const archiveEntryBytes = 4 << 10
-
-func archivedBytes(dir string) int64 {
-	var total int64
-	_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		total += archiveEntryBytes
-		if info, err := entry.Info(); err == nil {
-			if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-				total += stat.Blocks * 512
-			}
-		}
-		return nil
-	})
-	return total
-}
 
 var errArchiveTooLarge = errors.New("the filesystem archive is larger than the container's disks")
 

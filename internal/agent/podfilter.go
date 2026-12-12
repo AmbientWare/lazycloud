@@ -29,9 +29,8 @@ const (
 	neighbourAdvertisement = 136
 	icmpv6PortUnreachable  = 4
 
-	bridgeTablePrefix = "lazycloud-bridge-"
-	staleTableRounds  = 8
-	bridgeTableWatch  = time.Second
+	staleTableRounds = 8
+	bridgeTableWatch = time.Second
 
 	// An ID tells the sets of one batch apart. Naming them here keeps the
 	// library from taking one from a counter it shares, unguarded, between
@@ -105,7 +104,10 @@ func bridgeTableFamilies() []nftables.TableFamily {
 }
 
 func newBridgeFilter(name string, workloads containerBridge, builds []containerBridge, port uint16, fleet bool) *bridgeFilter {
-	return &bridgeFilter{name: name, families: bridgeTableFamilies(), workloads: workloads, builds: builds, port: port, fleet: fleet}
+	return &bridgeFilter{
+		name: name, families: bridgeTableFamilies(), workloads: workloads, builds: builds, port: port, fleet: fleet,
+		table: &nftables.Table{Family: nftables.TableFamilyIPv4, Name: name},
+	}
 }
 
 func installBridgeFilter(workloads containerBridge, builds []containerBridge, port uint16, fleet bool) (*bridgeFilter, error) {
@@ -113,7 +115,7 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 	if !ok {
 		return nil, errors.New("read this process's start time")
 	}
-	name := fmt.Sprintf("%s%d-%d-%s", bridgeTablePrefix, os.Getpid(), started, uuid.NewString()[:8])
+	name := fmt.Sprintf("%s%d-%d-%s", hostproto.BridgeTablePrefix, os.Getpid(), started, uuid.NewString()[:8])
 	f := newBridgeFilter(name, workloads, builds, port, fleet)
 	return f, f.install()
 }
@@ -197,7 +199,7 @@ func (f *bridgeFilter) clear(conn *nftables.Conn) {
 func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 	f.clear(conn)
 	workloads, builds := f.workloads, f.builds
-	table := conn.AddTable(&nftables.Table{Family: nftables.TableFamilyIPv4, Name: f.name})
+	table := conn.AddTable(f.table)
 	pairs, err := nftables.ConcatSetType(nftables.TypeIPAddr, nftables.TypeIPAddr)
 	if err != nil {
 		return fmt.Errorf("type the pod address set: %w", err)
@@ -319,7 +321,7 @@ func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 	if err := f.queueEgressCount(conn, table, private); err != nil {
 		return err
 	}
-	f.table, f.pods, f.storage, f.containers, f.unreached = table, pods, storage, containers, unreached
+	f.pods, f.storage, f.containers, f.unreached = pods, storage, containers, unreached
 	if !slices.Contains(f.families, nftables.TableFamilyIPv6) {
 		return nil
 	}
@@ -393,7 +395,7 @@ func removeStaleTables() error {
 				return fmt.Errorf("list netfilter tables: %w", err)
 			}
 			for _, other := range tables {
-				if owner, ok := strings.CutPrefix(other.Name, bridgeTablePrefix); ok && !processRuns(owner) {
+				if owner, ok := strings.CutPrefix(other.Name, hostproto.BridgeTablePrefix); ok && !processRuns(owner) {
 					conn.DelTable(other)
 					stale++
 				}
@@ -504,7 +506,14 @@ func replaceElements[K comparable](conn *nftables.Conn, set *nftables.Set, befor
 	return len(added)+len(removed) > 0, nil
 }
 
-func (f *bridgeFilter) redirectNothing() error {
+func (f *bridgeFilter) leave(keepingContainers bool) error {
+	if keepingContainers {
+		return f.holdWhileAway()
+	}
+	return f.remove()
+}
+
+func (f *bridgeFilter) holdWhileAway() error {
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)

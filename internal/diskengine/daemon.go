@@ -264,12 +264,18 @@ func readPID(path string) (int, error) {
 	return pid, nil
 }
 
-// daemonAlive reports whether pid is this disk's daemon. After a restart the
-// kernel may have handed the pid to another process, so its command line must
-// name this disk's monitor socket.
-func daemonAlive(p diskPaths, pid int) bool {
+// daemonMayRun reports whether pid may still be this disk's daemon. After a
+// restart the kernel may have handed the pid to another process, so its
+// command line must name this disk's monitor socket.
+func daemonMayRun(p diskPaths, pid int) bool {
 	args, err := processArgs(pid)
-	return err != nil || isDaemon(p, args)
+	unreadable := err != nil
+	return unreadable || isDaemon(p, args)
+}
+
+func daemonShownRunning(p diskPaths, pid int) bool {
+	args, err := processArgs(pid)
+	return err == nil && isDaemon(p, args)
 }
 
 func isDaemon(p diskPaths, args []string) bool {
@@ -278,25 +284,19 @@ func isDaemon(p diskPaths, args []string) bool {
 
 func (d served) stop(ctx context.Context) error {
 	p, pid := d.p, d.a.DaemonPID
-	if !daemonAlive(p, pid) {
+	args, err := processArgs(pid)
+	if err != nil {
+		return fmt.Errorf("stop qemu-storage-daemon %d: %w", pid, err)
+	}
+	if !isDaemon(p, args) {
 		return nil
 	}
-	quitErr := func() error {
-		client, err := d.dialMonitor(ctx)
-		if err != nil {
-			return err
-		}
-		return errors.Join(client.execute(ctx, "quit", nil, nil), client.close())
-	}()
-	if quitErr != nil {
+	if quitErr := d.quit(ctx); quitErr != nil {
 		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 			return fmt.Errorf("stop qemu-storage-daemon %d: quit failed (%w) and SIGTERM failed: %w", pid, quitErr, err)
 		}
 	}
-	err := d.ask(ctx, func(ctx context.Context) error {
-		<-ctx.Done()
-		return nil
-	})
+	err = d.exited(ctx)
 	if ctx.Err() != nil {
 		return fmt.Errorf("wait for qemu-storage-daemon %d to exit: %w", pid, ctx.Err())
 	}
@@ -304,6 +304,21 @@ func (d served) stop(ctx context.Context) error {
 		return fmt.Errorf("wait for qemu-storage-daemon %d to exit: %w", pid, err)
 	}
 	return nil
+}
+
+func (d served) quit(ctx context.Context) error {
+	client, err := d.dialMonitor(ctx)
+	if err != nil {
+		return err
+	}
+	return errors.Join(client.execute(ctx, "quit", nil, nil), client.close())
+}
+
+func (d served) exited(ctx context.Context) error {
+	return d.ask(ctx, func(untilGone context.Context) error {
+		<-untilGone.Done()
+		return nil
+	})
 }
 
 // headWritten reports whether the head took a write past the superblock since

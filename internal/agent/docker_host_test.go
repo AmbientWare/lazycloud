@@ -38,8 +38,8 @@ func TestAnImagesHealthCheckRunsInNoContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, checked := testkit.Docker(t, "exec", "lazycloud-"+id, "test", "-e", "/tmp/checked")
-	if health := inspect.Container.State.Health; health != nil || checked == nil || accepted() != 0 {
-		t.Fatalf("the image's health check ran: Docker reports %+v, its marker exists: %t, and it opened %d connections to the host", health, checked == nil, accepted())
+	if health := inspect.Container.State.Health; health != nil || checked == nil || accepted.Load() != 0 {
+		t.Fatalf("the image's health check ran: Docker reports %+v, its marker exists: %t, and it opened %d connections to the host", health, checked == nil, accepted.Load())
 	}
 }
 
@@ -65,7 +65,7 @@ func TestAnAdoptedContainerThatDoesNotAttachIsStoppedBeforeTheStaleTableGoes(t *
 	e.startAgent()
 	next := e.session()
 	testkit.Eventually(t, "the table whose agent is gone goes", func() bool {
-		return !slices.Contains(bridgeTables(t, nftables.TableFamilyIPv4, bridgeTablePrefix), stale)
+		return !slices.Contains(bridgeTables(t, nftables.TableFamilyIPv4, hostproto.BridgeTablePrefix), stale)
 	})
 	if running, err := testkit.Docker(t, "inspect", "-f", "{{.State.Running}}", name); err == nil && strings.TrimSpace(running) == "true" {
 		t.Fatal("the stale table went while a container the agent adopted and did not attach still ran")

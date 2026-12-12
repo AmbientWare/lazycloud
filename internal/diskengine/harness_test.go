@@ -71,12 +71,7 @@ type host struct {
 	stop   func()
 }
 
-func newHost(t *testing.T, cacheBytes int64) *host {
-	t.Helper()
-	return newHostFetching(t, cacheBytes, http.DefaultClient)
-}
-
-func newHostFetching(t *testing.T, cacheBytes int64, fetch *http.Client) *host {
+func newHost(t *testing.T, cacheBytes int64, fetch *http.Client) *host {
 	t.Helper()
 	dir := testkit.ShortDir(t)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -185,9 +180,9 @@ func attachUnmounted(t *testing.T, h *host, store Store, req AttachRequest) (dis
 	return p, state
 }
 
-func sealUnmounted(t *testing.T, p diskPaths, state *diskState) bool {
+func (h *host) sealUnmounted(t *testing.T, p diskPaths, state *diskState) bool {
 	t.Helper()
-	client, err := served{p: p, a: state.Attachment, silence: silenceLimit, log: slog.Default()}.dialMonitor(t.Context())
+	client, err := h.engine.served(p, state.Attachment).dialMonitor(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

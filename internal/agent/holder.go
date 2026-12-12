@@ -29,8 +29,10 @@ const (
 
 func (c *container) holderName() string { return c.dockerName() + "-net" }
 
+func (c *container) onHolderNetwork() bool { return c.checkpointable }
+
 func (c *container) networkTarget() string {
-	if c.checkpointable {
+	if c.onHolderNetwork() {
 		return c.holderName()
 	}
 	return c.dockerName()

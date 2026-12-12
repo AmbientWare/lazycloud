@@ -118,7 +118,6 @@ func removeBridgeTables() error {
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
-	const own = "lazycloud-bridge-"
 	for _, family := range []nftables.TableFamily{nftables.TableFamilyIPv4, nftables.TableFamilyBridge, nftables.TableFamilyIPv6} {
 		tables, err := conn.ListTablesOfFamily(family)
 		if err != nil {
@@ -126,7 +125,7 @@ func removeBridgeTables() error {
 			continue
 		}
 		for _, table := range tables {
-			if strings.HasPrefix(table.Name, own) {
+			if strings.HasPrefix(table.Name, hostproto.BridgeTablePrefix) {
 				conn.DelTable(table)
 			}
 		}

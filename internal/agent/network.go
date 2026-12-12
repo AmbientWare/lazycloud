@@ -113,7 +113,7 @@ func (c *container) updateNetwork(policy *hostproto.NetworkPolicy, version int32
 	}
 	n.applying = true
 	n.mu.Unlock()
-	c.a.goOwned(func(context.Context) { _ = c.drainNetwork(c.work, false) }) //nolint:contextcheck // updates last as long as the container's work
+	c.goWork(func(ctx context.Context) { _ = c.drainNetwork(ctx, false) })
 }
 
 func (c *container) drainNetwork(ctx context.Context, starting bool) error {
@@ -197,7 +197,7 @@ func (c *container) resumeNetwork() {
 
 func (c *container) holdsRawSockets() bool { return c.docker }
 
-func (c *container) keepAdopted(ctx context.Context, hold func(context.Context) error) {
+func (c *container) holdAdoptedOrStop(ctx context.Context, hold func(context.Context) error) {
 	retry := hostproto.NewBackoff(callRetryFirst, callRetryLimit)
 	for attempt := 1; ; attempt++ {
 		err := hold(ctx)
