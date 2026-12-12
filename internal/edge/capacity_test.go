@@ -122,6 +122,23 @@ func (h *boundedHost) connect(t *testing.T, pool *pgxpool.Pool, e *Edge, id uuid
 	})
 }
 
+type hostAnswer string
+
+const (
+	answerOnRelease      hostAnswer = "/hold"
+	answerEarly          hostAnswer = "/early"
+	answerEarlyNeverEnds hostAnswer = "/early-open"
+	answerEarlyThenLost  hostAnswer = "/early-lost"
+	loseOnRelease        hostAnswer = "/lost"
+	failOnRelease        hostAnswer = "/failed"
+)
+
+func (a hostAnswer) early() bool {
+	return a == answerEarly || a == answerEarlyNeverEnds || a == answerEarlyThenLost
+}
+
+func (a hostAnswer) lost() bool { return a == loseOnRelease || a == answerEarlyThenLost }
+
 type boundedStream struct {
 	grpc.ServerStream
 	ctx       context.Context
@@ -129,10 +146,11 @@ type boundedStream struct {
 	headed    chan struct{}
 	sent      chan struct{}
 	container string
+	answer    hostAnswer
 
-	hold, early, open, lost, failed, admitted, freed, held, asked bool
-	received                                                      int
-	answered                                                      int
+	admitted, freed, held, asked bool
+	received                     int
+	answered                     int
 }
 
 func (s *boundedStream) freeLocked() {
@@ -155,9 +173,7 @@ func (s *boundedStream) Send(down *hostproto.ForwardDown) error {
 		}
 		uri := request.GetUri()
 		s.container, s.held = body.Head.GetContainerId(), body.Head.GetHeld()
-		s.hold, s.open = uri == "/hold", uri == "/early-open"
-		s.lost, s.failed = uri == "/lost" || uri == "/early-lost", uri == "/failed"
-		s.early = s.open || uri == "/early" || uri == "/early-lost"
+		s.answer = hostAnswer(uri)
 		headers := http.Header{}
 		hostproto.HeadersIn(headers, request.GetHeaders())
 		s.host.heads = append(s.host.heads, headers)
@@ -208,17 +224,17 @@ func (s *boundedStream) Recv() (*hostproto.ForwardUp, error) {
 	switch {
 	case s.answered == 1 && !s.admitted:
 		return hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_BUSY, "full"), nil
-	case s.answered == 1 && s.early:
+	case s.answered == 1 && s.answer.early():
 		if err := s.await(s.host.release); err != nil {
 			return nil, err
 		}
 		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusUnauthorized}}}, nil
-	case s.lost:
+	case s.answer.lost():
 		if err := s.await(s.host.release); err != nil {
 			return nil, err
 		}
 		return nil, status.Error(codes.Unavailable, "the host is gone")
-	case s.failed:
+	case s.answer == failOnRelease:
 		if err := s.await(s.host.release); err != nil {
 			return nil, err
 		}
@@ -227,7 +243,7 @@ func (s *boundedStream) Recv() (*hostproto.ForwardUp, error) {
 		if err := s.await(s.sent); err != nil {
 			return nil, err
 		}
-		if s.hold {
+		if s.answer == answerOnRelease {
 			if err := s.await(s.host.release); err != nil {
 				return nil, err
 			}
@@ -236,7 +252,7 @@ func (s *boundedStream) Recv() (*hostproto.ForwardUp, error) {
 		s.host.bodies = append(s.host.bodies, s.received)
 		s.host.mu.Unlock()
 		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusOK}}}, nil
-	case s.answered == 2 && s.open:
+	case s.answered == 2 && s.answer == answerEarlyNeverEnds:
 		<-s.ctx.Done()
 		return nil, s.ctx.Err()
 	case s.answered == 2 && s.admitted:
@@ -259,9 +275,9 @@ select c.workspace_id, c.release_id, c.workload_id, 'ready', c.host_id, now(), 1
 from containers c, generate_series(2, $1::int)`, containers)
 }
 
-func calling(t *testing.T, e *Edge, path string) <-chan int {
+func calling(t *testing.T, e *Edge, answer hostAnswer) <-chan int {
 	t.Helper()
-	return requesting(t, e, http.MethodGet, path, nil)
+	return requesting(t, e, http.MethodGet, string(answer), nil)
 }
 
 func posting(t *testing.T, e *Edge, size int) <-chan int {
@@ -325,7 +341,7 @@ func TestARequestWaitsWhileAnotherEdgesRequestsFillEveryContainer(t *testing.T) 
 
 	held := make([]<-chan int, containers)
 	for n := range held {
-		held[n] = calling(t, first, "/hold")
+		held[n] = calling(t, first, answerOnRelease)
 	}
 	testkit.Eventually(t, "the first edge's requests fill every container", func() bool { return host.inFlight() == containers })
 	waiting := calling(t, second, "/")
@@ -348,7 +364,7 @@ func TestMaxPendingTasksCountsTheRequestsWaitingAtEveryEdge(t *testing.T) {
 	host := newBoundedHost()
 	host.connect(t, pool, first, hostID, 4)
 
-	held := calling(t, first, "/hold")
+	held := calling(t, first, answerOnRelease)
 	testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
 	waiting := []<-chan int{calling(t, first, "/"), calling(t, second, "/")}
 	testkit.Eventually(t, "each edge publishes its waiting request", func() bool { return waitingAtEdges(t, pool) == maxPending })
@@ -393,7 +409,7 @@ func TestARequestWithAStreamedBodyWaitsWhileAnotherEdgesRequestFillsItsContainer
 	host.admits = true
 	host.connect(t, pool, first, hostID, 4)
 
-	held := calling(t, first, "/hold")
+	held := calling(t, first, answerOnRelease)
 	testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
 	const size = 4 * shortBodyBytes
 	waiting := posting(t, second, size)
@@ -416,7 +432,7 @@ func TestAnAgentFromBeforeAdmissionIsSentTheBodyWithTheHead(t *testing.T) {
 	host := newBoundedHost()
 	host.connect(t, pool, first, hostID, 4)
 
-	held := calling(t, first, "/hold")
+	held := calling(t, first, answerOnRelease)
 	testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
 	const short, long = shortBodyBytes / 4, 4 * shortBodyBytes
 	waiting := posting(t, second, short)
@@ -444,7 +460,7 @@ func TestARequestRefusedAfterItWasAdmittedStillWaits(t *testing.T) {
 	host.admits, host.oldContainers = true, true
 	host.connect(t, pool, first, hostID, 4)
 
-	held := calling(t, first, "/hold")
+	held := calling(t, first, answerOnRelease)
 	testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
 	const short = shortBodyBytes / 4
 	waiting := posting(t, second, short)
@@ -507,7 +523,7 @@ func TestRequestsAboutToWaitShareOneReadOfWhatTheOtherEdgesPublished(t *testing.
 	if n := reads.n.Load(); n != 0 {
 		t.Fatalf("a request served by a free container read the line %d times; want none", n)
 	}
-	held := calling(t, e, "/hold")
+	held := calling(t, e, answerOnRelease)
 	testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
 	release := dbtest.One[uuid.UUID](t, pool, `
 select w.active_release_id from workloads w join http_routes r on r.workload_id = w.id where r.subdomain = $1`, sharedSubdomain)
@@ -557,7 +573,7 @@ func TestARequestWaitsWhenWhatTheOtherEdgesPublishedCannotBeRead(t *testing.T) {
 	host := newBoundedHost()
 	host.connect(t, pool, e, hostID, 4)
 
-	held := calling(t, e, "/hold")
+	held := calling(t, e, answerOnRelease)
 	testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
 	waiting := calling(t, e, "/")
 	waitingUnanswered(t, pool, waiting, "that had to wait while the other edges' line could not be read")

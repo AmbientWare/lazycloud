@@ -40,7 +40,6 @@ const (
 	largestInputsPerRequest = 3
 	maxRequestBytes         = largestInputsPerRequest * base64InputBytes
 	maxPublicRequestBytes   = 1 << 20
-	statusClientClosed      = 499
 )
 
 type Owners struct {
@@ -209,12 +208,9 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 	})
 }
 
-func unreadBody(err error) *apitypes.Error {
-	if _, over := errors.AsType[*http.MaxBytesError](err); over {
-		return &apitypes.Error{Code: apitypes.PayloadTooLarge, Message: "the request or a payload in it is too large"}
-	}
-	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the request body could not be read"}
-}
+var errUnreadBody = errors.New("the request body could not be read")
+
+func unreadBody(err error) error { return fmt.Errorf("%w: %w", errUnreadBody, err) }
 
 func nameOperation(next StrictHandlerFunc, operationID string) StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
@@ -347,8 +343,19 @@ func (h *standing) release() {
 	h.watching.Wait()
 }
 
-func (s *server) admit(ctx context.Context, name string, required identity.Role, apps ...string) (identity.Workspace, error) {
-	within := func(ws identity.Workspace, err error) (identity.Workspace, error) {
+func (s *server) authorizeWhileAccessLasts(ctx context.Context, name string, required identity.Role, apps ...string) (identity.Workspace, error) {
+	ws, err := withinApps(apps)(s.workspace(ctx, name, required))
+	if err != nil {
+		return ws, err
+	}
+	if held, ok := ctx.Value(standingKey{}).(*standing); ok {
+		s.endRequestWhenAccessEnds(ctx, held, ws.ID, required, apps)
+	}
+	return ws, nil
+}
+
+func withinApps(apps []string) func(identity.Workspace, error) (identity.Workspace, error) {
+	return func(ws identity.Workspace, err error) (identity.Workspace, error) {
 		for _, app := range apps {
 			if err == nil {
 				err = ws.Apps.Require(app)
@@ -356,13 +363,11 @@ func (s *server) admit(ctx context.Context, name string, required identity.Role,
 		}
 		return ws, err
 	}
-	ws, err := within(s.workspace(ctx, name, required))
-	held, ok := ctx.Value(standingKey{}).(*standing)
-	if err != nil || !ok {
-		return ws, err
-	}
+}
+
+func (s *server) endRequestWhenAccessEnds(ctx context.Context, held *standing, workspace identity.WorkspaceID, required identity.Role, apps []string) {
 	p, _ := principalFrom(ctx)
-	notified, unsubscribe := s.owners.Listener.Notified(identity.ChannelAccess, p.User.String(), ws.ID.String())
+	notified, unsubscribe := s.owners.Listener.Notified(identity.ChannelAccess, p.User.String(), workspace.String())
 	held.watching.Go(func() {
 		defer unsubscribe()
 		wait, retry := accessRecheck, accessRetry
@@ -377,7 +382,7 @@ func (s *server) admit(ctx context.Context, name string, required identity.Role,
 			}
 			p, err := held.authenticate(ctx)
 			if err == nil {
-				_, err = within(s.owners.Identity.ReauthorizeWorkspace(ctx, p, ws.ID, required))
+				_, err = withinApps(apps)(s.owners.Identity.ReauthorizeWorkspace(ctx, p, workspace, required))
 			}
 			var refusal *apitypes.Error
 			switch {
@@ -388,14 +393,13 @@ func (s *server) admit(ctx context.Context, name string, required identity.Role,
 				return
 			default:
 				if retry == accessRetry && ctx.Err() == nil {
-					s.logger.WarnContext(ctx, "access could not be checked; the request stays open", "workspace", ws.ID, "error", err)
+					s.logger.WarnContext(ctx, "access could not be checked; the request stays open", "workspace", workspace, "error", err)
 				}
 				wait, retry = retry, min(2*retry, accessRecheck)
 			}
 			timer.Reset(wait)
 		}
 	})
-	return ws, nil
 }
 
 func (s *server) refuseCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
@@ -413,7 +417,7 @@ func safeMethod(method string) bool {
 var errInvalidRequest = errors.New("invalid request")
 
 func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
-	if ended := context.Cause(r.Context()); ended != nil && !errors.Is(ended, context.Canceled) {
+	if ended, ok := apitypes.EndedFor(r.Context()); ok {
 		err = ended
 	}
 	var (
@@ -447,6 +451,8 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the sign-in service did not answer")
 	case errors.As(err, &tooLarge), errors.Is(err, execution.ErrPayloadTooLarge):
 		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the request or a payload in it is too large")
+	case errors.Is(err, errUnreadBody):
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, errUnreadBody.Error())
 	case errors.Is(err, storage.ErrBucketsUnconfigured):
 		apitypes.WriteError(w, http.StatusNotImplemented, apitypes.Unsupported, "this server has no workspace bucket provider")
 	case errors.As(err, &unsupported):
@@ -459,7 +465,7 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the container")
 	case r.Context().Err() != nil:
-		apitypes.WriteError(w, statusClientClosed, apitypes.Unavailable, "the request ended before it was answered")
+		apitypes.WriteClientClosed(w)
 	default:
 		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, "internal error")

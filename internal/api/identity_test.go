@@ -462,16 +462,9 @@ func (e *env) member(email string) (token string, user uuid.UUID) {
 	if status := e.do("GET", "/v1/me", token, nil, &me); status != 200 {
 		e.t.Fatalf("me: %d", status)
 	}
-	e.exec(`insert into workspace_members (workspace_id, user_id, role)
+	dbtest.Exec(e.t, e.pool, `insert into workspace_members (workspace_id, user_id, role)
 		select id, $1, 'member' from workspaces where name = 'acme'`, me.User.Id)
 	return token, me.User.Id
-}
-
-func (e *env) exec(sql string, args ...any) {
-	e.t.Helper()
-	if _, err := e.pool.Exec(e.t.Context(), sql, args...); err != nil {
-		e.t.Fatal(err)
-	}
 }
 
 func (e *env) follow(path, token string) <-chan struct{} {
@@ -535,7 +528,7 @@ func TestRenamingAWorkspaceLeavesItsOpenStreamsOpen(t *testing.T) {
 	if status := e.do("PATCH", "/v1/workspaces/acme", e.owner, apitypes.WorkspaceRequest{Name: "acme-moved"}, &renamed); status != 200 {
 		t.Fatalf("rename: %d", status)
 	}
-	e.exec("select pg_notify('lc_access', $1)", renamed.Id.String())
+	dbtest.Exec(t, e.pool, "select pg_notify('lc_access', $1)", renamed.Id.String())
 	streamStays(t, ended, "when its workspace was renamed")
 }
 
@@ -544,14 +537,14 @@ func TestAnOpenStreamOutlivesAnAccessCheckThatCouldNotBeMade(t *testing.T) {
 	e := newEnv(t)
 	token, user := e.member("member@example.com")
 	ended := e.follow("/v1/workspaces/acme/changes/stream", token)
-	e.exec("alter table api_tokens rename to api_tokens_away")
-	e.exec("delete from workspace_members where user_id = $1", user)
-	e.exec("select pg_notify('lc_access', $1)", user.String())
+	dbtest.Exec(t, e.pool, "alter table api_tokens rename to api_tokens_away")
+	dbtest.Exec(t, e.pool, "delete from workspace_members where user_id = $1", user)
+	dbtest.Exec(t, e.pool, "select pg_notify('lc_access', $1)", user.String())
 	testkit.Await(t, "the check that could not be made", func() (string, bool) {
 		logged := e.warnings.String()
 		return logged, strings.Contains(logged, "access could not be checked")
 	})
 	streamStays(t, ended, "on a check that could not be made")
-	e.exec("alter table api_tokens_away rename to api_tokens")
+	dbtest.Exec(t, e.pool, "alter table api_tokens_away rename to api_tokens")
 	streamEnds(t, ended)
 }

@@ -29,10 +29,9 @@ type egressKey struct {
 // while it is open, into the quarter they are sent in: a long one outlives
 // the quarters metering has already priced.
 type Flow struct {
-	flows  *egressFlows
-	key    egressKey
-	sent   atomic.Int64
-	booked int64
+	flows *egressFlows
+	key   egressKey
+	sent  atomic.Int64
 }
 
 // OpenFlow starts the count of what one response or connection sends a
@@ -45,35 +44,27 @@ func (e *Edge) OpenFlow(workspace identity.WorkspaceID, app, workload uuid.UUID)
 func (f *Flow) Sent(n int) { f.sent.Add(int64(n)) }
 
 // Writer returns w counting what it sends, plain or after an upgrade.
-func (f *Flow) Writer(w http.ResponseWriter) http.ResponseWriter { return f.meter(w) }
+func (f *Flow) Writer(w http.ResponseWriter) *MeteredWriter {
+	return &MeteredWriter{ResponseWriter: w, flow: f}
+}
 
 func (f *Flow) Close() { f.flows.close(f) }
 
-func (f *Flow) meter(w http.ResponseWriter) *meteredWriter {
-	return &meteredWriter{ResponseWriter: w, flow: f}
-}
-
-func (f *Flow) unbookedLocked() int64 {
-	sent := f.sent.Load()
-	unbooked := sent - f.booked
-	f.booked = sent
-	return unbooked
-}
-
-type meteredWriter struct {
+// MeteredWriter is a response writer whose sent bytes a Flow counts.
+type MeteredWriter struct {
 	http.ResponseWriter
 	flow   *Flow
 	status int
 }
 
-func (w *meteredWriter) WriteHeader(code int) {
+func (w *MeteredWriter) WriteHeader(code int) {
 	if w.status == 0 {
 		w.status = code
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
-func (w *meteredWriter) Write(p []byte) (int, error) {
+func (w *MeteredWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
@@ -82,7 +73,7 @@ func (w *meteredWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (w *meteredWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+func (w *MeteredWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
 		return nil, nil, fmt.Errorf("take over the connection: %w", err)
@@ -92,7 +83,7 @@ func (w *meteredWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 // Unwrap lets http.ResponseController reach the connection.
-func (w *meteredWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *MeteredWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 type countedConn struct {
 	net.Conn
@@ -107,7 +98,7 @@ func (c *countedConn) Write(p []byte) (int, error) {
 
 type egressFlows struct {
 	mu     sync.Mutex
-	live   map[*Flow]struct{}
+	booked map[*Flow]int64
 	closed map[egressKey]int64
 }
 
@@ -115,18 +106,26 @@ func (f *egressFlows) open(key egressKey) *Flow {
 	flow := &Flow{flows: f, key: key}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.live == nil {
-		f.live = map[*Flow]struct{}{}
+	if f.booked == nil {
+		f.booked = map[*Flow]int64{}
 	}
-	f.live[flow] = struct{}{}
+	f.booked[flow] = 0
 	return flow
+}
+
+func (f *egressFlows) unbookedLocked(flow *Flow) int64 {
+	sent := flow.sent.Load()
+	unbooked := sent - f.booked[flow]
+	f.booked[flow] = sent
+	return unbooked
 }
 
 func (f *egressFlows) close(flow *Flow) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	delete(f.live, flow)
-	if sent := flow.unbookedLocked(); sent > 0 {
+	sent := f.unbookedLocked(flow)
+	delete(f.booked, flow)
+	if sent > 0 {
 		if f.closed == nil {
 			f.closed = map[egressKey]int64{}
 		}
@@ -142,8 +141,8 @@ func (f *egressFlows) drain() map[egressKey]int64 {
 	if out == nil {
 		out = map[egressKey]int64{}
 	}
-	for flow := range f.live {
-		if sent := flow.unbookedLocked(); sent > 0 {
+	for flow := range f.booked {
+		if sent := f.unbookedLocked(flow); sent > 0 {
 			out[flow.key] += sent
 		}
 	}

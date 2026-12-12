@@ -30,22 +30,29 @@ type hostStreams struct {
 }
 
 type hostPool struct {
-	idle    []*parkedStream
-	waiting int
-	opened  chan struct{}
-	demand  chan int32
-	admits  bool
+	idle       []*parkedStream
+	waiting    int
+	opened     chan struct{}
+	demand     chan int32
+	heldBodies admission
 }
 
 type parkedStream struct {
-	stream   forwardStream
-	done     chan struct{}
-	err      error
-	once     sync.Once
-	onFinish func(error)
-	relayed  bool
-	admits   bool
+	stream     forwardStream
+	done       chan struct{}
+	err        error
+	once       sync.Once
+	onFinish   func(error)
+	relayed    bool
+	heldBodies admission
 }
+
+type admission bool
+
+const (
+	admitsHeldBodies  admission = true
+	takesBodyWithHead admission = false
+)
 
 func (p *parkedStream) sendData(data []byte) (int, error) {
 	for start := 0; start < len(data); start += hostproto.ForwardChunk {
@@ -72,7 +79,7 @@ func (h *hostStreams) listening() (hosts []uuid.UUID, admits []bool) {
 	defer h.mu.Unlock()
 	for id, pool := range h.hosts {
 		if pool.demand != nil {
-			hosts, admits = append(hosts, id), append(admits, pool.admits)
+			hosts, admits = append(hosts, id), append(admits, bool(pool.heldBodies))
 		}
 	}
 	return hosts, admits
@@ -126,14 +133,14 @@ func (s *Server) Listen(req *hostproto.ListenRequest, stream grpc.ServerStreamin
 	demand := make(chan int32, 1)
 	h.mu.Lock()
 	pool := h.poolLocked(id)
-	pool.demand, pool.admits = demand, req.GetAdmits()
+	pool.demand, pool.heldBodies = demand, admission(req.GetAdmits())
 	h.mu.Unlock()
 	s.edge.linkHost(stream.Context(), id, req.GetAdmits())
 	defer func() {
 		h.mu.Lock()
 		current := pool.demand == demand
 		if current {
-			pool.demand, pool.admits = nil, false
+			pool.demand, pool.heldBodies = nil, takesBodyWithHead
 		}
 		h.mu.Unlock()
 		if current {
@@ -227,7 +234,7 @@ func (h *hostStreams) take(ctx context.Context, host uuid.UUID) (*parkedStream, 
 		if n := len(pool.idle); n > 0 {
 			p := pool.idle[n-1]
 			pool.idle = pool.idle[:n-1]
-			p.admits = pool.admits
+			p.heldBodies = pool.heldBodies
 			if asked {
 				pool.waiting--
 				asked = false

@@ -890,9 +890,9 @@ returning id`)
 with c as (insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
            select a.workspace_id, w.active_release_id, w.id, 'stopped', 1, 1000, 1 << 28
            from workloads w join apps a on a.id = w.app_id limit 1
-           returning id)
-insert into container_logs (container_id, stream, data, logged_at, request_id)
-select id, 'stdout', 'streaming', now(), $1 from c`, open)
+           returning id, workspace_id)
+insert into container_logs (container_id, workspace_id, stream, data, logged_at, request_id)
+select id, workspace_id, 'stdout', 'streaming', now(), $1 from c`, open)
 	if status := e.do("GET", "/v1/workspaces/acme/requests/"+open.String()+"/logs", e.owner, nil, &logs); status != 200 || len(logs.Data) != 1 || logs.Data[0].Data != "streaming" {
 		t.Fatalf("logs of a request still being served: %d %+v; want 200 and the line it wrote", status, logs)
 	}

@@ -32,20 +32,19 @@ type workload struct {
 }
 
 type release struct {
-	id          uuid.UUID
-	workload    uuid.UUID
-	preview     bool
-	workingTree bool
-	version     *int
-	spec        apitypes.WorkloadSpec
-	capacity    int
-	authorized  bool
-	timeout     time.Duration
-	keepWarm    time.Duration
-	maxPending  int
-	route       string
-	methods     []string
-	attempts    int
+	id         uuid.UUID
+	workload   uuid.UUID
+	kind       execution.ReleaseKind
+	version    *int
+	spec       apitypes.WorkloadSpec
+	capacity   int
+	authorized bool
+	timeout    time.Duration
+	keepWarm   time.Duration
+	maxPending int
+	route      string
+	methods    []string
+	attempts   int
 }
 
 func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*release, error) {
@@ -54,7 +53,7 @@ func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*releas
 		return nil, fmt.Errorf("decode release spec: %w", err)
 	}
 	r := &release{
-		id: id, workload: workload, preview: version != nil && *version < 0, workingTree: version == nil, spec: spec,
+		id: id, workload: workload, kind: execution.ReleaseKindOf(database.IntOf(version)), spec: spec,
 		version:  database.IntOf(version),
 		capacity: 1, authorized: true, timeout: time.Hour, maxPending: 100, attempts: 1,
 	}
@@ -260,22 +259,12 @@ func (e *Edge) readID(ctx context.Context, id uuid.UUID) (target, error) {
 	w := &workload{
 		id: row.WorkloadID, workspace: identity.WorkspaceID(row.WorkspaceID), workspaceName: row.WorkspaceName,
 		appID: row.AppID, app: row.AppName, name: row.Name, kind: apitypes.WorkloadKind(row.Kind),
-		refusal: refusalByID(r, row),
+		refusal: execution.NamedReleaseRefusal(r.kind, row.PreviewLive, row.AppName, row.AppState, row.DesiredState, errStopped),
 	}
 	return target{workload: w, release: r, container: container}.withPolicy(row.ActiveAuthorized), nil
 }
 
 var errStopped = errors.New("the deployment is stopped")
-
-func refusalByID(r *release, row ReleaseRouteRow) error {
-	switch {
-	case r.preview && row.PreviewLive, r.workingTree && row.AppState != "deleted" && row.DesiredState != "deleted":
-		return nil
-	case r.preview, r.workingTree:
-		return errStopped
-	}
-	return execution.Refusal(row.AppName, row.AppState, row.DesiredState, errStopped)
-}
 
 func (e *Edge) release(ctx context.Context, id uuid.UUID) (*release, error) {
 	e.mu.Lock()

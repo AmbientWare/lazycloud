@@ -21,15 +21,14 @@ func (s *server) receiveResendWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPublicRequestBytes))
 	if err != nil {
-		refusal := unreadBody(err)
-		s.refuseResendDelivery(w, r, refusal.Code.HTTPStatus(), refusal.Code, refusal.Message)
+		s.refuseResendDelivery(w, r, unreadBody(err))
 		return
 	}
 	err = notifications.VerifyWebhook(s.cfg.ResendWebhookSecret,
 		r.Header.Get(notifications.WebhookIDHeader), r.Header.Get(notifications.WebhookTimestampHeader),
 		r.Header.Get(notifications.WebhookSignatureHeader), body, time.Now())
 	if errors.Is(err, notifications.ErrBadSignature) {
-		s.refuseResendDelivery(w, r, http.StatusBadRequest, apitypes.InvalidRequest, err.Error())
+		s.refuseResendDelivery(w, r, apitypes.Invalid("%s", err.Error()))
 		return
 	}
 	if err != nil {
@@ -38,7 +37,7 @@ func (s *server) receiveResendWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	event, err := notifications.ParseWebhook(body)
 	if err != nil {
-		s.refuseResendDelivery(w, r, http.StatusBadRequest, apitypes.InvalidRequest, "the delivery is not a readable Resend event")
+		s.refuseResendDelivery(w, r, apitypes.Invalid("the delivery is not a readable Resend event"))
 		return
 	}
 	if event != nil {
@@ -50,8 +49,8 @@ func (s *server) receiveResendWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) refuseResendDelivery(w http.ResponseWriter, r *http.Request, status int, code apitypes.ErrorCode, reason string) {
+func (s *server) refuseResendDelivery(w http.ResponseWriter, r *http.Request, refusal error) {
 	s.logger.WarnContext(r.Context(), "refused a resend delivery",
-		"delivery_id", r.Header.Get(notifications.WebhookIDHeader), "status", status, "reason", reason)
-	apitypes.WriteError(w, status, code, reason)
+		"delivery_id", r.Header.Get(notifications.WebhookIDHeader), "reason", refusal)
+	s.writeError(w, r, refusal)
 }

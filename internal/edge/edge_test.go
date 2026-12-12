@@ -68,27 +68,36 @@ type answeringStream struct {
 	grpc.ServerStream
 	ctx      context.Context
 	heads    chan<- string
+	answers  []*hostproto.ForwardUp
 	answered int
+}
+
+func answering(data ...[]byte) []*hostproto.ForwardUp {
+	answers := []*hostproto.ForwardUp{{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusOK}}}}
+	for _, d := range data {
+		answers = append(answers, &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Data{Data: d}})
+	}
+	return append(answers, &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}})
 }
 
 func (s *answeringStream) Context() context.Context { return s.ctx }
 
 func (s *answeringStream) Send(down *hostproto.ForwardDown) error {
-	if head := down.GetHead(); head != nil {
+	if head := down.GetHead(); head != nil && s.heads != nil {
 		s.heads <- head.GetContainerId()
 	}
 	return nil
 }
 
 func (s *answeringStream) Recv() (*hostproto.ForwardUp, error) {
-	s.answered++
-	switch s.answered {
-	case 1:
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusOK}}}, nil
-	case 2:
-		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil
+	if s.answers == nil {
+		s.answers = answering()
 	}
-	return nil, io.EOF
+	s.answered++
+	if s.answered > len(s.answers) {
+		return nil, io.EOF
+	}
+	return s.answers[s.answered-1], nil
 }
 
 // connectHost keeps one answering stream of host parked at the edge and
@@ -977,9 +986,11 @@ func booked(t *testing.T, pool *pgxpool.Pool) bookedConnection {
 	t.Helper()
 	var b bookedConnection
 	if err := pool.QueryRow(t.Context(), `
-select count(*), coalesce(max(status), 0), coalesce(max(response_bytes), 0), (select coalesce(sum(bytes), 0) from egress_quarters)
-from http_requests`).Scan(&b.Records, &b.Status, &b.ResponseBytes, &b.Egress); err != nil {
+select count(*), coalesce(max(status), 0), coalesce(max(response_bytes), 0) from http_requests`).Scan(&b.Records, &b.Status, &b.ResponseBytes); err != nil {
 		t.Fatal(err)
+	}
+	for _, sent := range billedTo(t, pool) {
+		b.Egress += sent
 	}
 	return b
 }

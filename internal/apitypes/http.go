@@ -1,9 +1,27 @@
 package apitypes
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 )
+
+// StatusClientClosed is the status of a request whose client left before
+// it was answered.
+const StatusClientClosed = 499
+
+// WriteClientClosed answers a request whose client left before it was
+// answered. The server would otherwise answer an empty 200, which a client
+// that closed only its end of the connection reads as success.
+func WriteClientClosed(w http.ResponseWriter) {
+	WriteError(w, StatusClientClosed, Unavailable, "the request ended before it was answered")
+}
+
+// EndedFor is the refusal a request's context was ended for, if one was.
+func EndedFor(ctx context.Context) (*Error, bool) {
+	return errors.AsType[*Error](context.Cause(ctx))
+}
 
 // WriteJSON answers with status and body as JSON.
 func WriteJSON(w http.ResponseWriter, status int, body any) {

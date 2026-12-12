@@ -81,14 +81,19 @@ func (s *calledStream) Recv() (*hostproto.ForwardUp, error) {
 
 type hostStream = grpc.BidiStreamingServer[hostproto.ForwardUp, hostproto.ForwardDown]
 
-func (e *env) containerOnHost(t *testing.T, newStream func(context.Context) hostStream) uuid.UUID {
+func (e *env) readyContainer(t *testing.T) (container, host uuid.UUID) {
 	t.Helper()
 	release := e.deploy().Releases[0]
-	host := dbtest.NewHost(t, e.pool, 4000, 1<<32)
-	container := dbtest.One[uuid.UUID](t, e.pool, `
+	host = dbtest.NewHost(t, e.pool, 4000, 1<<32)
+	container = dbtest.One[uuid.UUID](t, e.pool, `
 insert into containers (workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes)
 select w.id, r.id, r.workload_id, 'ready', $2, now(), 1, 1000, 1 << 28 from releases r, workspaces w
 where r.id = $1 and w.name = 'acme' returning id`, release.Id, host)
+	return container, host
+}
+
+func (e *env) parkStreams(t *testing.T, host uuid.UUID, newStream func(context.Context) hostStream) {
+	t.Helper()
 	var running sync.WaitGroup
 	t.Cleanup(running.Wait)
 	running.Go(func() { _ = e.edge.Run(t.Context()) })
@@ -100,6 +105,12 @@ where r.id = $1 and w.name = 'acme' returning id`, release.Id, host)
 			cancel()
 		}
 	})
+}
+
+func (e *env) containerOnHost(t *testing.T, newStream func(context.Context) hostStream) uuid.UUID {
+	t.Helper()
+	container, host := e.readyContainer(t)
+	e.parkStreams(t, host, newStream)
 	return container
 }
 
@@ -269,17 +280,7 @@ with w as (insert into workloads (app_id, kind, name, desired_state)
 select 1`, control.Subdomain(workspace, "reports", "web", apitypes.WorkloadKindAsgi), workspace, host)
 	dbtest.Exec(t, e.pool, "update workloads set active_release_id = (select id from releases where workload_id = workloads.id) where name = 'web'")
 	taken := make(chan struct{}, 1)
-	var running sync.WaitGroup
-	t.Cleanup(running.Wait)
-	running.Go(func() { _ = e.edge.Run(t.Context()) })
-	hosts := e.edge.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
-	running.Go(func() {
-		for t.Context().Err() == nil {
-			ctx, cancel := context.WithCancel(t.Context())
-			_ = hosts.Forward(&silentStream{ctx: ctx, taken: taken})
-			cancel()
-		}
-	})
+	e.parkStreams(t, host, func(ctx context.Context) hostStream { return &silentStream{ctx: ctx, taken: taken} })
 
 	for n, c := range []struct {
 		ending string

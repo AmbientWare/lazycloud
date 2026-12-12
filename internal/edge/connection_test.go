@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -117,7 +118,7 @@ func TestAStreamedBodySentOverAConnectionWaitsForASlotAndArrivesWhole(t *testing
 	host.connect(t, pool, first, hostID, 4)
 	server := listening(t, second)
 
-	held := calling(t, first, "/hold")
+	held := calling(t, first, answerOnRelease)
 	testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
 	const size = 4 * shortBodyBytes
 	waiting := make(chan int, 1)
@@ -158,7 +159,7 @@ func TestARequestWithAShortBodyLeavesTheLineWhenItsClientLeaves(t *testing.T) {
 	host.connect(t, pool, e, hostID, 4)
 	server := listening(t, e)
 
-	held := calling(t, e, "/hold")
+	held := calling(t, e, answerOnRelease)
 	testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
 	conn := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\nContent-Length: 5\r\n\r\nhello")
 	testkit.Eventually(t, "the edge publishes the request with a short body as waiting", func() bool { return waitingAtEdges(t, pool) == 1 })
@@ -214,11 +215,12 @@ func TestADeclaredBodyThatIsNotSentTakesNoSlot(t *testing.T) {
 func TestAnAnswerBeforeTheBodyOfARequestSentWithExpectReachesTheClient(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, path string
-		ends       bool
+		name   string
+		answer hostAnswer
+		ends   bool
 	}{
-		{"an answer that ends", "/early", true},
-		{"an answer that does not end", "/early-open", false},
+		{"an answer that ends", answerEarly, true},
+		{"an answer that does not end", answerEarlyNeverEnds, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -235,7 +237,7 @@ func TestAnAnswerBeforeTheBodyOfARequestSentWithExpectReachesTheClient(t *testin
 			server := listening(t, e)
 
 			stalled := start(t, server, fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n",
-				row.path, sharedHost, 4*shortBodyBytes))
+				row.answer, sharedHost, 4*shortBodyBytes))
 			stalled.toldToContinue(t, "sent with Expect")
 			close(host.release)
 			status, body := stalled.next(t, "sent with Expect, answered before its body came,")
@@ -333,7 +335,7 @@ func TestARequestWithAnUnreadBodyLeavesTheLineWhenItsClientLeaves(t *testing.T) 
 			host.connect(t, pool, e, hostID, 4)
 			server := listening(t, e)
 
-			held := calling(t, e, "/hold")
+			held := calling(t, e, answerOnRelease)
 			testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
 			client := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.body)
 			testkit.Eventually(t, "the edge publishes the request with an unread body as waiting", func() bool { return waitingAtEdges(t, pool) == 1 })
@@ -367,7 +369,7 @@ func TestAPortsAnswerBeforeTheBodyOfItsRequestReachesTheClient(t *testing.T) {
 			// Too long to be read before the request is sent on, and short
 			// enough that a server that reads what is left of a body before
 			// it answers would wait for it.
-			stalled := start(t, server, fmt.Sprintf("POST /early HTTP/1.1\r\nHost: %s\r\n%sContent-Length: %d\r\n\r\n", address, row.expect, 2*shortBodyBytes))
+			stalled := start(t, server, fmt.Sprintf("POST "+string(answerEarly)+" HTTP/1.1\r\nHost: %s\r\n%sContent-Length: %d\r\n\r\n", address, row.expect, 2*shortBodyBytes))
 			if row.expect != "" {
 				stalled.toldToContinue(t, "to a port, sent with Expect")
 			}
@@ -392,7 +394,7 @@ func TestAPortsAnswerBeforeTheBodyOfItsRequestReachesTheClient(t *testing.T) {
 func TestAnAnswerThatEndedItsRequestsBodyIsOverWhenTheClientLeaves(t *testing.T) {
 	t.Parallel()
 	host, _, server, address := portHost(t)
-	stalled := start(t, server, fmt.Sprintf("POST /early-open HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", address, 4*shortBodyBytes))
+	stalled := start(t, server, fmt.Sprintf("POST "+string(answerEarlyNeverEnds)+" HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", address, 4*shortBodyBytes))
 	stalled.toldToContinue(t, "to a port, sent with Expect")
 	close(host.release)
 	if status, _ := stalled.next(t, "to a port, answered before its body came,"); status != http.StatusUnauthorized {
@@ -477,20 +479,20 @@ func TestARequestThatEndsWithItsClientGoneIsNotAnsweredSuccess(t *testing.T) {
 			host.connect(t, pool, e, hostID, 4)
 			server := listening(t, e)
 
-			held := calling(t, e, "/hold")
+			held := calling(t, e, answerOnRelease)
 			testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
 			client := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.rest)
 			testkit.Eventually(t, "the edge publishes the request as waiting", func() bool { return waitingAtEdges(t, pool) == 1 })
 			client.endSending(t)
-			if status, _ := client.next(t, "that left the line with its client gone"); status != statusClientClosed {
-				t.Fatalf("%s that left the line with its client gone was answered %d; want %d", row.name, status, statusClientClosed)
+			if status, _ := client.next(t, "that left the line with its client gone"); status != apitypes.StatusClientClosed {
+				t.Fatalf("%s that left the line with its client gone was answered %d; want %d", row.name, status, apitypes.StatusClientClosed)
 			}
 			recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
 				b := booked(t, pool)
 				return b, b.Records == 1
 			})
-			if recorded.Status != statusClientClosed {
-				t.Fatalf("%s whose client left is recorded with status %d; want %d", row.name, recorded.Status, statusClientClosed)
+			if recorded.Status != apitypes.StatusClientClosed {
+				t.Fatalf("%s whose client left is recorded with status %d; want %d", row.name, recorded.Status, apitypes.StatusClientClosed)
 			}
 			close(host.release)
 			answered(t, held, http.StatusOK, "that held the slot")
@@ -509,7 +511,7 @@ func TestARequestThatFailsPastTheEdgeWhileItsBodyIsStillSentAnswers502(t *testin
 		host := newBoundedHost()
 		host.admits = true
 		host.connect(t, pool, e, hostID, 4)
-		stillSendingAnswers502(t, host, listening(t, e), "/lost", sharedHost)
+		stillSendingAnswers502(t, host, listening(t, e), loseOnRelease, sharedHost)
 		recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
 			b := booked(t, pool)
 			return b, b.Records == 1
@@ -521,13 +523,13 @@ func TestARequestThatFailsPastTheEdgeWhileItsBodyIsStillSentAnswers502(t *testin
 	t.Run("a port whose container fails the request", func(t *testing.T) {
 		t.Parallel()
 		host, _, server, address := portHost(t)
-		stillSendingAnswers502(t, host, server, "/failed", address)
+		stillSendingAnswers502(t, host, server, failOnRelease, address)
 	})
 }
 
-func stillSendingAnswers502(t *testing.T, host *boundedHost, server *httptest.Server, path, address string) {
+func stillSendingAnswers502(t *testing.T, host *boundedHost, server *httptest.Server, answer hostAnswer, address string) {
 	t.Helper()
-	sending := start(t, server, fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", path, address, 4*shortBodyBytes))
+	sending := start(t, server, fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", answer, address, 4*shortBodyBytes))
 	sending.toldToContinue(t, "whose body is still being sent")
 	close(host.release)
 	if status, _ := sending.next(t, "that failed past the edge while its body was still being sent"); status != http.StatusBadGateway {
@@ -542,8 +544,8 @@ func TestAnAnswerThatBreaksOffNeverEndsAsAWholeOne(t *testing.T) {
 		closes        bool
 	}{
 		{"the host's stream failing while the body is still being sent",
-			fmt.Sprintf("POST /early-lost HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\npart", sharedHost, 4*shortBodyBytes), false},
-		{"its client closing its end of the connection", "GET /early-open HTTP/1.1\r\nHost: " + sharedHost + "\r\n\r\n", true},
+			fmt.Sprintf("POST "+string(answerEarlyThenLost)+" HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\npart", sharedHost, 4*shortBodyBytes), false},
+		{"its client closing its end of the connection", "GET " + string(answerEarlyNeverEnds) + " HTTP/1.1\r\nHost: " + sharedHost + "\r\n\r\n", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

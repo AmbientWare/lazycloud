@@ -20,7 +20,7 @@ func (s *server) workloadRoutes(mux *http.ServeMux) {
 func (s *server) serveWorkload(kind apitypes.WorkloadKind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		app, name := r.PathValue("app"), r.PathValue("name")
-		ws, err := s.admit(r.Context(), r.PathValue("workspace"), identity.RoleViewer, app)
+		ws, err := s.authorizeWhileAccessLasts(r.Context(), r.PathValue("workspace"), identity.RoleViewer, app)
 		if err != nil {
 			s.writeError(w, r, err)
 			return

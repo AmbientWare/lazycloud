@@ -117,7 +117,7 @@ func (s *server) forward(ctx context.Context, container uuid.UUID, body any) (wr
 	return func(w http.ResponseWriter) error {
 		w, done := s.egressOf(ctx, w, route.Workspace, route.AppID, route.Workload)
 		defer done()
-		return s.owners.Edge.Relay(w, r, *route.Host, container, out, "Content-Type", "Content-Length", "Lazycloud-Truncated", "Content-Disposition")
+		return s.owners.Edge.Relay(w, r, *route.Host, container, out)
 	}, nil
 }
 

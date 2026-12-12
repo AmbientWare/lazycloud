@@ -70,7 +70,6 @@ func (s *server) installArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Lazycloud-Agent-Version", release.Version)
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	http.ServeContent(w, r, compute.ArchiveName(arch), info.ModTime(), f)
 }

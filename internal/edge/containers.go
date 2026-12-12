@@ -27,7 +27,7 @@ type slot struct {
 	host        uuid.UUID
 	traceparent string
 	inflight    int
-	avoid       time.Time
+	busyUntil   time.Time
 }
 
 const avoidFor = 200 * time.Millisecond
@@ -147,7 +147,7 @@ type lease struct {
 	cold  bool
 }
 
-func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, refused *lease) (*lease, error) {
+func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turnedAway *lease) (*lease, error) {
 	e.mu.Lock()
 	ws := e.stateLocked(t.workload.id)
 	loaded := ws.loaded
@@ -159,7 +159,7 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, refuse
 	}
 	var load *releaseLoad
 	waiting, cold := false, false
-	elsewhere, counted := 0, false
+	elsewhere, countedElsewhere := 0, false
 	defer func() {
 		if waiting {
 			e.mu.Lock()
@@ -179,11 +179,9 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, refuse
 			}
 			continue
 		}
-		if refused != nil {
-			refused.endLocked(time.Now().Add(avoidFor))
-			refused = nil
-			load = e.countLocked(t.release, func(l *releaseLoad) { l.waiting++ })
-			waiting = true
+		if turnedAway != nil {
+			load, waiting = e.rejoinLineLocked(turnedAway, t.release), true
+			turnedAway = nil
 		}
 		s, any := e.pickLocked(ws, t)
 		if s != nil {
@@ -197,17 +195,16 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, refuse
 			return &lease{e: e, ws: ws, slot: s, load: load, cold: cold}, nil
 		}
 		if !waiting {
-			if !counted {
+			if !countedElsewhere {
 				e.mu.Unlock()
-				elsewhere, counted = e.waitingElsewhere(ctx, t.release.id, deadline), true
+				elsewhere, countedElsewhere = e.waitingElsewhere(ctx, t.release.id, deadline), true
 				continue
 			}
 			if e.lineFullLocked(t.release, elsewhere) {
 				e.mu.Unlock()
 				return nil, errTooManyWait
 			}
-			load = e.countLocked(t.release, func(l *releaseLoad) { l.waiting++ })
-			waiting = true
+			load, waiting = e.joinLineLocked(t.release), true
 		}
 		cold = cold || !any
 		check := false
@@ -247,6 +244,15 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, refuse
 	}
 }
 
+func (e *Edge) joinLineLocked(r *release) *releaseLoad {
+	return e.countLocked(r, func(l *releaseLoad) { l.waiting++ })
+}
+
+func (e *Edge) rejoinLineLocked(turnedAway *lease, r *release) *releaseLoad {
+	turnedAway.turnedAwayLocked()
+	return e.joinLineLocked(r)
+}
+
 func (e *Edge) pickLocked(ws *workloadState, t target) (*slot, bool) {
 	now := time.Now()
 	candidates := func(match func(*slot) bool) (*slot, bool) {
@@ -258,7 +264,7 @@ func (e *Edge) pickLocked(ws *workloadState, t target) (*slot, bool) {
 				continue
 			}
 			found = true
-			if now.Before(s.avoid) {
+			if now.Before(s.busyUntil) {
 				continue
 			}
 			free := e.capacityLocked(s) - s.inflight
@@ -298,8 +304,8 @@ func avoidedUntilLocked(ws *workloadState) time.Time {
 	now := time.Now()
 	var until time.Time
 	for _, s := range ws.containers {
-		if s.avoid.After(now) && s.avoid.After(until) {
-			until = s.avoid
+		if s.busyUntil.After(now) && s.busyUntil.After(until) {
+			until = s.busyUntil
 		}
 	}
 	return until
@@ -315,25 +321,33 @@ func (e *Edge) capacityLocked(s *slot) int {
 func (l *lease) end() {
 	l.e.mu.Lock()
 	defer l.e.mu.Unlock()
-	l.endLocked(time.Time{})
+	if l.returnSeatLocked() {
+		l.slot.busyUntil = time.Time{}
+	}
 }
 
 func (l *lease) turnedAway() {
 	l.e.mu.Lock()
 	defer l.e.mu.Unlock()
-	l.endLocked(time.Now().Add(avoidFor))
+	l.turnedAwayLocked()
 }
 
-func (l *lease) endLocked(avoid time.Time) {
+func (l *lease) turnedAwayLocked() {
+	if l.returnSeatLocked() {
+		l.slot.busyUntil = time.Now().Add(avoidFor)
+	}
+}
+
+func (l *lease) returnSeatLocked() bool {
 	if l.ended {
-		return
+		return false
 	}
 	l.ended = true
 	l.slot.inflight--
-	l.slot.avoid = avoid
 	l.load.inFlight--
 	l.load.sampleLocked(time.Now())
 	l.ws.wake()
+	return true
 }
 
 func (e *Edge) checkFailure(ctx context.Context, t target) error {
