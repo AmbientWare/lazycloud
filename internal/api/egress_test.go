@@ -78,13 +78,8 @@ func (s *containerStream) Recv() (*hostproto.ForwardUp, error) {
 func TestWhatAContainerSendsACallerThroughTheAPIIsBilledAsItsEgress(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	release := e.deploy().Releases[0]
-	host := dbtest.NewHost(t, e.pool, 4000, 1<<32)
-	function := dbtest.One[uuid.UUID](t, e.pool, "select workload_id from releases where id = $1", release.Id)
-	container := dbtest.One[uuid.UUID](t, e.pool, `
-insert into containers (workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes)
-select w.id, r.id, r.workload_id, 'ready', $2, now(), 1, 1000, 1 << 28 from releases r, workspaces w
-where r.id = $1 and w.name = 'acme' returning id`, release.Id, host)
+	container, host := e.readyContainer(t)
+	function := dbtest.One[uuid.UUID](t, e.pool, "select workload_id from containers where id = $1", container)
 	pod := dbtest.One[uuid.UUID](t, e.pool, `
 with w as (insert into workloads (app_id, kind, name, desired_state)
            select app_id, 'pod', 'box', 'active' from workloads where id = $1 returning id),
@@ -94,15 +89,8 @@ with w as (insert into workloads (app_id, kind, name, desired_state)
            select ws.id, r.id, r.workload_id, 'ready', $2, now(), 1, 1000, 1 << 28 from r, workspaces ws where ws.name = 'acme')
 select workload_id from r`, function, host)
 	dbtest.Exec(t, e.pool, "update workloads set active_release_id = (select id from releases where workload_id = $1) where id = $1", pod)
-
-	var running sync.WaitGroup
-	t.Cleanup(running.Wait)
-	running.Go(func() { _ = e.edge.Run(t.Context()) })
-	hosts := e.edge.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
-	running.Go(func() {
-		for t.Context().Err() == nil {
-			_ = hosts.Forward(&containerStream{ctx: t.Context(), up: make(chan *hostproto.ForwardUp, 3)})
-		}
+	e.parkStreams(t, host, func(ctx context.Context) hostStream {
+		return &containerStream{ctx: ctx, up: make(chan *hostproto.ForwardUp, 3)}
 	})
 
 	socket := func(path string) int {
@@ -195,17 +183,12 @@ type resultFunction struct {
 func newResultFunction(t *testing.T) resultFunction {
 	t.Helper()
 	e := newEnv(t)
-	release := e.deploy().Releases[0]
-	host := dbtest.NewHost(t, e.pool, 4000, 1<<32)
+	container, host := e.readyContainer(t)
 	f := resultFunction{
-		env: e, host: compute.HostID(host),
-		workspace: dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'"),
-		workload:  dbtest.One[uuid.UUID](t, e.pool, "select workload_id from releases where id = $1", release.Id),
-		container: dbtest.One[uuid.UUID](t, e.pool, `
-insert into containers (workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes)
-select w.id, r.id, r.workload_id, 'ready', $2, now(), 1, 1000, 1 << 28 from releases r, workspaces w
-where r.id = $1 and w.name = 'acme' returning id`, release.Id, host),
-		claims: database.NewListener(e.pool, slog.New(slog.DiscardHandler), database.ChannelClaim),
+		env: e, host: compute.HostID(host), container: container,
+		workspace: dbtest.One[uuid.UUID](t, e.pool, "select workspace_id from containers where id = $1", container),
+		workload:  dbtest.One[uuid.UUID](t, e.pool, "select workload_id from containers where id = $1", container),
+		claims:    database.NewListener(e.pool, slog.New(slog.DiscardHandler), database.ChannelClaim),
 	}
 	var running sync.WaitGroup
 	t.Cleanup(running.Wait)
