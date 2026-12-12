@@ -79,7 +79,8 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 // A machine that stops serving a devbox's disk loses the writes that had not
 // reached the disk. A devbox running then stops and says why. One that had
 // stopped has nothing left to say it, so the disk does, in both cases, until
-// its next start, which reads what had reached the disk.
+// its next start, which reads what had reached the disk. Either says it in
+// plain words, naming nothing of the machine.
 func TestADiskThatStoppedBeingServedSaysSoAndKeepsWhatReachedIt(t *testing.T) {
 	if err := diskengine.Check(); err != nil {
 		t.Skip(err)
@@ -103,6 +104,14 @@ func TestADiskThatStoppedBeingServedSaysSoAndKeepsWhatReachedIt(t *testing.T) {
 		}
 		return page.Disks[0]
 	}
+	plain := func(what, message string) {
+		t.Helper()
+		for _, host := range []string{"/", "qemu", "nbd", disk().Id.String()} {
+			if strings.Contains(message, host) {
+				t.Fatalf("%s names the machine's %q: %s", what, host, message)
+			}
+		}
+	}
 	signalDaemon := func(signal string) {
 		t.Helper()
 		out, err := exec.CommandContext(t.Context(), "pkill", "-"+signal, "-f", "qemu-storage-daemon.*"+disk().Id.String()).CombinedOutput()
@@ -119,6 +128,7 @@ func TestADiskThatStoppedBeingServedSaysSoAndKeepsWhatReachedIt(t *testing.T) {
 			return d.Status == apitypes.Detached && d.Failure != nil && d.Failure.Operation == apitypes.DiskOperationRelease &&
 				strings.Contains(d.Failure.Message, why)
 		})
+		plain("the disk's failure", disk().Failure.Message)
 		start()
 		running, _ := p.readyDevbox(uuid.Nil)
 		if read := p.shell(running, "sha256sum /root/moved"); read != written {
@@ -148,6 +158,7 @@ func TestADiskThatStoppedBeingServedSaysSoAndKeepsWhatReachedIt(t *testing.T) {
 		c := container(running)
 		return c.State == apitypes.ContainerStateStopped && c.ExitMessage != nil && strings.Contains(*c.ExitMessage, why)
 	})
+	plain("the devbox's exit", *container(running).ExitMessage)
 	running = restarted(written)
 
 	// The daemon answers nothing while the stopped devbox's disk is saved,

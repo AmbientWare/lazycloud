@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -241,6 +243,30 @@ func nbdRequests(device string) (answered uint64, waiting bool) {
 	return count(1) + count(5) + count(12) + count(16), count(9) > 0
 }
 
+// daemonRead is how many bytes the daemon has read of its files, which grows
+// as it answers what it holds, its device's requests or, once it quits and
+// its device is no longer answered, the reads of the base it drains.
+func daemonRead(pid int) uint64 {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/io", pid))
+	if err != nil {
+		return 0
+	}
+	for line := range strings.Lines(string(raw)) {
+		if value, ok := strings.CutPrefix(line, "rchar: "); ok {
+			n, _ := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+			return n
+		}
+	}
+	return 0
+}
+
+// progress is how far the daemon has got answering what it holds, and
+// whether its device waits on it.
+func (d served) progress() (answered uint64, waiting bool) {
+	answered, waiting = nbdRequests(d.a.Device)
+	return answered + daemonRead(d.a.DaemonPID), waiting
+}
+
 // served is an attachment as its daemon serves it. Whatever waits on the
 // daemon, an operation on its device or an exchange with its monitor, runs
 // through await.
@@ -248,34 +274,40 @@ type served struct {
 	p       diskPaths
 	a       *attachment
 	silence time.Duration
+	log     *slog.Logger
 }
 
-func (e *Engine) served(p diskPaths, a *attachment) served { return served{p, a, e.silence} }
+func (e *Engine) served(p diskPaths, a *attachment) served {
+	return served{p: p, a: a, silence: e.silence, log: e.log}
+}
 
 // wait runs op, which waits on the device.
 func (d served) wait(ctx context.Context, op func() error) error {
 	return d.await(ctx, false, func(context.Context) error { return op() })
 }
 
-// ask runs one exchange with the daemon's monitor: a connection, or a
-// command and its answer. The exchange ends when its context does.
+// ask runs one exchange with the daemon: a connection to its monitor, a
+// command and its answer, or the wait for it to exit. The exchange ends when
+// its context does.
 func (d served) ask(ctx context.Context, exchange func(context.Context) error) error {
 	return d.await(ctx, true, exchange)
 }
 
-// await runs op, which waits on the disk's daemon: on requests of the device,
-// or with asked set on the monitor. Neither ends with the daemon. The kernel
-// answers a request the daemon holds only once the device is disconnected,
-// and a killed daemon keeps its sockets open for as long as a thread of it
-// waits on a read of the base. So as soon as the daemon is seen gone, whether
-// it went before op or during it, the device is disconnected and op's
-// context ends, and await returns the error that brings.
+// await runs op, which waits on the disk's daemon: on requests of the
+// device, or with asked set on the daemon itself. Neither ends with the
+// daemon. The kernel answers a request the daemon holds only once the device
+// is disconnected, and a killed daemon keeps its sockets open for as long as
+// a thread of it waits on a read of the base. So as soon as the daemon is
+// seen gone, whether it went before op or during it, the device is
+// disconnected and op's context ends, and await returns the error that
+// brings.
 //
-// A daemon is silent when something waits on it, a request of the device or
-// the monitor's answer, and for the silence limit it has answered neither
-// the monitor nor any request of the device. A silent daemon is killed, so
-// that it is gone and writes nothing more to the disk, and await fails with
-// errSilent whatever op returns.
+// A daemon is silent when something waits on it, a request of the device,
+// the monitor's answer or its exit, and for the silence limit it has answered
+// neither the monitor nor any request of the device, nor read anything. A
+// silent daemon is killed, so that it is gone and writes nothing more to the
+// disk, why is kept beside it for whoever finds it gone, and await fails
+// with errSilent whatever op returns.
 func (d served) await(ctx context.Context, asked bool, op func(context.Context) error) error {
 	opCtx, gone := context.WithCancel(ctx)
 	defer gone()
@@ -297,10 +329,10 @@ func (d served) await(ctx context.Context, asked bool, op func(context.Context) 
 			}
 			return err
 		}
-		if count, waiting := nbdRequests(d.a.Device); !asked && !waiting || count != answered {
+		if count, waiting := d.progress(); !asked && !waiting || count != answered {
 			answered, since = count, time.Now()
-		} else if silent == nil && time.Since(since) > d.silence && killDaemon(d.p, d.a.DaemonPID) {
-			silent = fmt.Errorf("qemu-storage-daemon %d %w for %s and was killed", d.a.DaemonPID, errSilent, d.silence)
+		} else if silent == nil && time.Since(since) > d.silence {
+			silent = d.killSilent()
 		}
 		select {
 		case err := <-done:
@@ -311,6 +343,25 @@ func (d served) await(ctx context.Context, asked bool, op func(context.Context) 
 		case <-watch.C:
 		}
 	}
+}
+
+// killSilent kills the daemon for answering nothing when its command line
+// shows it to be this disk's daemon, and then returns why.
+func (d served) killSilent() error {
+	pid := d.a.DaemonPID
+	if args, err := processArgs(pid); err != nil || !isDaemon(d.p, args) {
+		return nil //nolint:nilerr // Only a process shown to be the daemon is killed.
+	}
+	silent := fmt.Errorf("qemu-storage-daemon %d %w for %s and was killed", pid, errSilent, d.silence)
+	if err := os.WriteFile(d.p.silencedFile(), []byte(silent.Error()), 0o600); err != nil {
+		d.log.Error("recording why a disk's daemon is killed failed", "disk_id", d.p.id, "error", err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		d.log.Error("killing a disk's daemon that answered nothing failed", "disk_id", d.p.id, "pid", pid, "error", err)
+		return nil
+	}
+	d.log.Warn("killed a disk's daemon that answered nothing", "disk_id", d.p.id, "pid", pid, "device", d.a.Device, "silence", d.silence)
+	return silent
 }
 
 func (d served) format(ctx context.Context) error {

@@ -18,9 +18,8 @@ import (
 )
 
 const (
-	exportID          = "disk"
-	exportName        = "disk"
-	daemonStopTimeout = 30 * time.Second
+	exportID   = "disk"
+	exportName = "disk"
 )
 
 type qmpClient struct {
@@ -205,7 +204,7 @@ func startDaemon(ctx context.Context, p diskPaths, state *diskState, basePath st
 	if err := os.MkdirAll(p.runDir(), 0o700); err != nil {
 		return 0, fmt.Errorf("create run directory: %w", err)
 	}
-	for _, stale := range []string{p.qmpSocket(), p.nbdSocket(), p.pidFile()} {
+	for _, stale := range []string{p.qmpSocket(), p.nbdSocket(), p.pidFile(), p.silencedFile()} {
 		if err := removeIfExists(stale); err != nil {
 			return 0, err
 		}
@@ -280,14 +279,6 @@ func isDaemon(p diskPaths, args []string) bool {
 	return slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, p.qmpSocket()) })
 }
 
-// killDaemon kills the process when its command line shows it to be this
-// disk's daemon, and reports whether it did. A daemon that answers nothing
-// handles neither a monitor command nor a signal it may catch.
-func killDaemon(p diskPaths, pid int) bool {
-	args, err := processArgs(pid)
-	return err == nil && isDaemon(p, args) && syscall.Kill(pid, syscall.SIGKILL) == nil
-}
-
 func (d served) stop(ctx context.Context) error {
 	p, pid := d.p, d.a.DaemonPID
 	if !daemonAlive(p, pid) {
@@ -305,16 +296,17 @@ func (d served) stop(ctx context.Context) error {
 			return fmt.Errorf("stop qemu-storage-daemon %d: quit failed (%w) and SIGTERM failed: %w", pid, quitErr, err)
 		}
 	}
-	deadline := time.Now().Add(daemonStopTimeout)
-	for daemonAlive(p, pid) {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("qemu-storage-daemon %d did not exit within %s", pid, daemonStopTimeout)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for qemu-storage-daemon %d to exit: %w", pid, ctx.Err())
-		case <-time.After(50 * time.Millisecond):
-		}
+	// The daemon exits once it has answered what it holds; one that answers
+	// nothing meanwhile is killed, which ends it as well.
+	err := d.ask(ctx, func(ctx context.Context) error {
+		<-ctx.Done()
+		return nil
+	})
+	if ctx.Err() != nil {
+		return fmt.Errorf("wait for qemu-storage-daemon %d to exit: %w", pid, ctx.Err())
+	}
+	if err != nil && !errors.Is(err, errSilent) {
+		return fmt.Errorf("wait for qemu-storage-daemon %d to exit: %w", pid, err)
 	}
 	return nil
 }

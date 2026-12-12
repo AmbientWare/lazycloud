@@ -100,7 +100,7 @@ type container struct {
 	loadError     *hostproto.RunnerError
 	commandExit   *int32
 	restoreFailed string
-	lost          string
+	lost          reason
 	link          *link
 	// admits is what the container's supervisor last said of itself: it
 	// says when a worker has a held request. The process may be older than
@@ -270,7 +270,7 @@ func (c *container) launch(ctx context.Context, spec *hostproto.StartContainer) 
 		}
 		c.log.Warn("container did not start", "error", err, "reason", reason)
 		c.mu.Lock()
-		message := cmp.Or(c.lost, err.Error())
+		message := cmp.Or(string(c.lost), err.Error())
 		c.mu.Unlock()
 		c.exited(&hostproto.ContainerExit{Reason: reason, Message: message})
 		return
@@ -622,7 +622,7 @@ type exitCauses struct {
 	stopping    bool
 	loadError   *hostproto.RunnerError
 	commandExit *int32
-	lost        string
+	lost        reason
 }
 
 func exitOf(state *containertypes.State, inspectErr error, causes exitCauses) *hostproto.ContainerExit {
@@ -650,7 +650,7 @@ func exitOf(state *containertypes.State, inspectErr error, causes exitCauses) *h
 		exit.ExitCode = *causes.commandExit
 		exit.Message = fmt.Sprintf("the command exited with code %d", *causes.commandExit)
 	case causes.lost != "":
-		exit.Message = causes.lost
+		exit.Message = string(causes.lost)
 	}
 	return exit
 }
@@ -741,13 +741,13 @@ func (c *container) detach() {
 	}
 }
 
-func (c *container) fail(ctx context.Context, reason string) {
+func (c *container) fail(ctx context.Context, why reason) {
 	c.mu.Lock()
 	if c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED {
 		c.mu.Unlock()
 		return
 	}
-	c.lost = cmp.Or(c.lost, reason)
+	c.lost = cmp.Or(c.lost, why)
 	started := c.started
 	drain := started && c.stopGrace > 0 && c.link != nil
 	draining := c.failing
