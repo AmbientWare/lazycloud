@@ -43,8 +43,6 @@ func (e *Execution) stopHostContainers(ctx context.Context, tx pgx.Tx, host comp
 	return containers, nil
 }
 
-func isRun(version *int) bool { return version == nil || *version <= 0 }
-
 func (e *Execution) failStrandedRuns(ctx context.Context, tx pgx.Tx, host uuid.UUID, workspaces []uuid.UUID) error {
 	q := e.queries.WithTx(tx)
 	pinned, err := q.QueuedReleasesPinnedToHost(ctx, QueuedReleasesPinnedToHostParams{HostID: host, WorkspaceIds: workspaces})
@@ -52,7 +50,7 @@ func (e *Execution) failStrandedRuns(ctx context.Context, tx pgx.Tx, host uuid.U
 		return fmt.Errorf("list queued work pinned to the host: %w", err)
 	}
 	for _, release := range pinned {
-		if !isRun(release.Version) {
+		if ReleaseKindOf(release.Version) == ReleaseDeployed {
 			continue
 		}
 		var refused *apitypes.Error

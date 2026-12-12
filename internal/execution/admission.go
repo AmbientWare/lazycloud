@@ -118,7 +118,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			return err
 		}
 		spec := fn.Spec
-		if isRun(fn.Version) {
+		if ReleaseKindOf(fn.Version) != ReleaseDeployed {
 			if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(req.Workspace), spec); err != nil {
 				return err
 			}
@@ -271,15 +271,52 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 }
 
 func submitRefusal(fn LockFunctionForSubmitRow, named bool) error {
-	workingTree := fn.Version == nil
-	preview := !workingTree && *fn.Version < 0
-	switch {
-	case named && workingTree, named && preview && fn.PreviewLive:
-		return nil
-	case named && preview:
-		return ErrNotAccepting
+	if named {
+		return NamedReleaseRefusal(ReleaseKindOf(fn.Version), fn.PreviewLive, fn.AppName, fn.AppState, fn.DesiredState, ErrNotAccepting)
 	}
 	return Refusal(fn.AppName, fn.AppState, fn.DesiredState, ErrNotAccepting)
+}
+
+// ReleaseKind is what a release's version makes it.
+type ReleaseKind int
+
+const (
+	ReleaseDeployed ReleaseKind = iota
+	ReleasePreview
+	ReleaseWorkingTree
+)
+
+// ReleaseKindOf reads a release's kind from its version: a working tree has
+// none and a preview's is negative.
+func ReleaseKindOf(version *int) ReleaseKind {
+	switch {
+	case version == nil:
+		return ReleaseWorkingTree
+	case *version < 0:
+		return ReleasePreview
+	}
+	return ReleaseDeployed
+}
+
+// NamedReleaseRefusal is why a release a caller names by id takes no new
+// work, or nil: a preview takes it while its lease lives, a working tree
+// until its app or workload is deleted, and a deployed version as Refusal
+// decides.
+func NamedReleaseRefusal(kind ReleaseKind, previewLive bool, app, appState, desiredState string, stopped error) error {
+	switch kind {
+	case ReleasePreview:
+		if previewLive {
+			return nil
+		}
+		return stopped
+	case ReleaseWorkingTree:
+		if appState != "deleted" && desiredState != "deleted" {
+			return nil
+		}
+		return stopped
+	case ReleaseDeployed:
+	}
+	return Refusal(app, appState, desiredState, stopped)
 }
 
 // Refusal is why a workload of app takes no new work, or nil while it and
