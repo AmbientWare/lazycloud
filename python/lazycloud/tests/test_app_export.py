@@ -413,3 +413,31 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
             output=output,
             openapi_paths={"status_page": "/docs/openapi.json"},
         )
+
+
+@pytest.mark.parametrize(
+    ("answer", "message", "code"),
+    [
+        ({"detail": "no item 8"}, "no item 8", ""),
+        (
+            {"code": "unavailable", "message": "every container is busy"},
+            "every container is busy",
+            "unavailable",
+        ),
+    ],
+    ids=["the app's own error", "the platform's error"],
+)
+def test_a_generated_client_raises_the_message_of_an_app_or_platform_error(
+    tmp_path: Path, fake_api: FakeApi, answer: dict[str, str], message: str, code: str
+) -> None:
+    _serve_http_app(fake_api)
+    result = _export("reports", "-o", str(tmp_path / "lazycloud_clients"))
+    assert result.exit_code == 0, result.output
+    sys.path.insert(0, str(tmp_path))
+    clients = importlib.import_module("lazycloud_clients.reports")
+
+    fake_api.route("GET", "/edge/shop/items/8")(lambda _: json_reply(answer, 503))
+    with pytest.raises(HttpApiError) as raised:
+        clients.shop.get_item(item_id=8)
+    assert (str(raised.value), raised.value.detail, raised.value.code) == (message, message, code)
+    assert raised.value.status_code == 503
