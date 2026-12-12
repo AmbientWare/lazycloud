@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing/billingtest"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
@@ -260,7 +261,7 @@ func TestVolumeDeletionChecksLiveMounts(t *testing.T) {
 		t.Fatalf("recreated volume files: %v err=%v", paths(listing.Files), err)
 	}
 
-	meter(t, f.pool)
+	billingtest.Meter(t, f.pool)
 	if _, err := s.Sweep(ctx, slog.Default()); err != nil {
 		t.Fatal(err)
 	}

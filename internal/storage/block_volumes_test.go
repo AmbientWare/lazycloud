@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/billing/billingtest"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -992,7 +993,7 @@ func TestWorkspaceDeletionWaitsForBlockStorage(t *testing.T) {
 			if empty, err = f.storage.DeleteWorkspaceStorage(t.Context(), f.logger, f.ws); err != nil {
 				t.Fatal(err)
 			}
-			meter(t, f.pool)
+			billingtest.Meter(t, f.pool)
 			f.pass()
 			if _, err := f.storage.Sweep(t.Context(), f.logger); err != nil {
 				t.Fatal(err)
