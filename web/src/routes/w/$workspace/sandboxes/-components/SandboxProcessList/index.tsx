@@ -30,10 +30,11 @@ export function SandboxProcessList({
   const queryClient = useQueryClient();
   const query = useQuery(sandboxProcessesQueryOptions(workspace.name, containerId));
   const [stopping, setStopping] = useState<Schemas["ProcessSummary"] | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const kill = useMutation({
     ...killSandboxProcessMutationOptions(workspace.name, containerId),
     onSuccess: () => {
-      setStopping(null);
+      setConfirming(false);
       return queryClient.invalidateQueries({
         queryKey: workspaceQueryKeys.sandboxes.processes(workspace.name, containerId),
       });
@@ -95,6 +96,7 @@ export function SandboxProcessList({
                   onClick={() => {
                     kill.reset();
                     setStopping(process);
+                    setConfirming(true);
                   }}
                 />
               ) : (
@@ -105,8 +107,8 @@ export function SandboxProcessList({
         )}
       </ContentTransition>
       <ConfirmDialog
-        open={stopping !== null}
-        onCancel={() => setStopping(null)}
+        open={confirming}
+        onCancel={() => setConfirming(false)}
         title={`Stop process ${stopping?.pid}?`}
         description={
           <>

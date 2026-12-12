@@ -112,7 +112,10 @@ export function TaskDrawer({
             result={task.data?.result ?? null}
             workspace={workspace.name}
             taskLink={taskLink}
-            onCancel={() => setCancelling(true)}
+            onCancel={() => {
+              cancel.reset();
+              setCancelling(true);
+            }}
             onRerun={() => rerun.mutate()}
             rerunPending={rerun.isPending}
             rerunError={rerun.isError ? rerun.error.message : null}

@@ -19,13 +19,24 @@ it("shows a workload's memory with its unit", () => {
   expect(screen.getByText("256 MiB (limit 512 MiB)")).toBeVisible();
 });
 
-it.each([
-  { name: "a pod that may run one instance", max: 1, scaleUp: false },
-  { name: "a pod scaled to zero", max: 0, scaleUp: true },
-])("tells $name to scale above zero only when it is at zero", ({ max, scaleUp }) => {
+it.each<{ name: string; pod: Partial<Schemas["Workload"]>; says: RegExp }>([
+  { name: "a pod that may run one instance", pod: {}, says: /gets a connection/ },
+  {
+    name: "a pod scaled to zero",
+    pod: { scaling: { min_containers: 0, max_containers: 0 } },
+    says: /Scale this Pod above zero/,
+  },
+  { name: "a stopped pod", pod: { state: "stopped" }, says: /Start this Pod/ },
+  {
+    name: "a pod of a paused app",
+    pod: { state: "paused", app_state: "paused" },
+    says: /Resume this app/,
+  },
+])("tells $name how an instance starts", ({ pod: overrides, says }) => {
   const pod = workloadFixture({
     kind: "pod",
-    scaling: { min_containers: 0, max_containers: max },
+    scaling: { min_containers: 0, max_containers: 1 },
+    ...overrides,
   });
   render(
     <PodInstances
@@ -46,5 +57,5 @@ it.each([
     { wrapper: queryClientWrapper() },
   );
 
-  expect(Boolean(screen.queryByText(/Scale this Pod above zero/))).toBe(scaleUp);
+  expect(screen.getByText(says)).toBeVisible();
 });

@@ -316,6 +316,10 @@ const STATE_RANK: Record<Schemas["ContainerState"], number> = {
 };
 
 function howAnInstanceStarts(workload: Schemas["Workload"]): string {
+  if (workload.app_state === "paused" || workload.state === "paused") {
+    return "Resume this app to start an instance.";
+  }
+  if (workload.state === "stopped") return "Start this Pod to run an instance.";
   return (workload.scaling?.max_containers ?? 0) > 0
     ? "An instance starts when this Pod gets a connection."
     : "Scale this Pod above zero to start an instance.";
