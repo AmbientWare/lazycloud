@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"slices"
 	"testing"
 
@@ -37,7 +38,7 @@ func TestAGPUGoesToOneContainerAtATime(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			a, _ := newTestAgent(t, newHostServer())
+			a, _ := newTestAgent(t, newHostServer(), os.Stderr)
 			a.gpus.offered = []gpuDevice{{UUID: gpu}}
 			row.before(t, a)
 			got, err := a.gpus.allocate("next", 1)

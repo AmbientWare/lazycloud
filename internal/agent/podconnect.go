@@ -16,7 +16,6 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -629,7 +628,7 @@ func (p *podEndpoint) local(ctx context.Context, container string, port int) (*h
 	if c == nil || !c.reachable() {
 		return nil, nil, errPodNotHere
 	}
-	conn, err := dialPort(ctx, filepath.Join(c.linkDir(), controlSocketName), port)
+	conn, err := dialPort(ctx, c.dialer(controlSocketName), port)
 	if err != nil {
 		return nil, nil, err
 	}

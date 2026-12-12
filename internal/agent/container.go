@@ -102,6 +102,7 @@ type container struct {
 	restoreFailed    string
 	lost             reason
 	link             *link
+	away             *supervisorAway
 	supervisorAdmits bool
 	claiming         bool
 	isBuild          bool
@@ -143,11 +144,10 @@ func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostpro
 	c.firstServed = make(chan struct{})
 	c.served = sync.OnceFunc(func() { close(c.firstServed) })
 	if httpServing != nil {
-		c.requests = socketTransport(filepath.Join(c.linkDir(), httpSocketName))
+		c.requests = socketTransport(c.dialer(httpSocketName))
 	}
-	control := filepath.Join(c.linkDir(), controlSocketName)
-	c.control = socketTransport(control)
-	c.ports = portTransport(control)
+	c.control = socketTransport(c.dialer(controlSocketName))
+	c.ports = portTransport(c.dialer(controlSocketName))
 	c.work, c.cancelWork = context.WithCancel(a.ctx)
 	c.claims, c.cancelClaims = context.WithCancel(c.work)
 	c.logs = containerLogs(a.payload, id, c.log)
@@ -907,6 +907,10 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 	running := c.attempts.reconcile(ready.GetRunningAttempts(), c.link.queuedAttempts(), now)
 	changed := c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_READY
 	c.phase, c.supervisorAdmits = hostproto.ContainerPhase_CONTAINER_PHASE_READY, ready.GetAdmits()
+	if c.away != nil && c.away.linkStopped {
+		close(c.away.back)
+		c.away = nil
+	}
 	var span trace.Span
 	if changed && !c.created.IsZero() {
 		c.startup = append(c.startup, &hostproto.StartupStage{Kind: hostproto.StartupStageKind_STARTUP_STAGE_KIND_RUNTIME,

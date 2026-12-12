@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -22,10 +23,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-func forwardingAgent(t *testing.T, serving *hostproto.HttpServing) (*dataServer, *container) {
+func forwardingAgent(t *testing.T, serving *hostproto.HttpServing, logs io.Writer) (*dataServer, *container) {
 	t.Helper()
 	server := newHostServer()
-	a, conn := newTestAgent(t, server)
+	a, conn := newTestAgent(t, server, logs)
 	phase := hostproto.ContainerPhase_CONTAINER_PHASE_READY
 	if serving != nil {
 		phase = hostproto.ContainerPhase_CONTAINER_PHASE_STARTING
@@ -96,7 +97,7 @@ func tunnelTo(t *testing.T, w http.ResponseWriter, r *http.Request, address stri
 
 func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	t.Parallel()
-	data, c := forwardingAgent(t, nil)
+	data, c := forwardingAgent(t, nil, os.Stderr)
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Upgrade") == "echo" {
 			conn, buffered, _ := http.NewResponseController(w).Hijack()
@@ -169,7 +170,7 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 
 func TestATunnelsCallerReadsTheReplyAfterItEndsWhatItSends(t *testing.T) {
 	t.Parallel()
-	data, c := forwardingAgent(t, nil)
+	data, c := forwardingAgent(t, nil, os.Stderr)
 	app := testkit.Listen(t)
 	go func() {
 		conn, err := app.Accept()
@@ -212,7 +213,7 @@ func TestATunnelsCallerReadsTheReplyAfterItEndsWhatItSends(t *testing.T) {
 
 func TestSupervisorSocketsAreNeverReachedThroughALink(t *testing.T) {
 	t.Parallel()
-	data, c := forwardingAgent(t, nil)
+	data, c := forwardingAgent(t, nil, os.Stderr)
 	outside := filepath.Join(t.TempDir(), "other.sock")
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", outside)
 	if err != nil {
@@ -261,7 +262,7 @@ func TestPortTunnelKeepsBytesSentWithTheUpgrade(t *testing.T) {
 		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "+supervisor.TunnelProtocol+"\r\nConnection: Upgrade\r\n\r\nearly")
 		_ = conn.Close()
 	}()
-	conn, err := dialPort(t.Context(), socket, 8000)
+	conn, err := dialPort(t.Context(), func(ctx context.Context) (net.Conn, error) { return dialSupervisor(ctx, socket) }, 8000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +342,7 @@ func (c *forwardCall) sendBody(t *testing.T, size int) {
 
 func TestAHeldRequestIsRefusedOrAdmittedBeforeItsBodyIsSent(t *testing.T) {
 	t.Parallel()
-	data, c := forwardingAgent(t, &hostproto.HttpServing{})
+	data, c := forwardingAgent(t, &hostproto.HttpServing{}, os.Stderr)
 	full, _ := supervisorFront(t, c, false)
 	supervisorReady(t, c, true)
 	const size = postedBytes
@@ -367,7 +368,7 @@ func TestAHeldRequestIsRefusedOrAdmittedBeforeItsBodyIsSent(t *testing.T) {
 
 func TestARequestThatIsNotHeldIsAnsweredWithItsResponseFirst(t *testing.T) {
 	t.Parallel()
-	data, c := forwardingAgent(t, &hostproto.HttpServing{})
+	data, c := forwardingAgent(t, &hostproto.HttpServing{}, os.Stderr)
 	supervisorFront(t, c, false)
 	supervisorReady(t, c, true)
 	const size = postedBytes
@@ -394,7 +395,7 @@ func TestAHeldRequestIsAskedOnlyOfASupervisorThatSaysItAdmits(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			data, c := forwardingAgent(t, &hostproto.HttpServing{})
+			data, c := forwardingAgent(t, &hostproto.HttpServing{}, os.Stderr)
 			_, asked := supervisorFront(t, c, !row.admits)
 			supervisorReady(t, c, row.admits)
 			const size = postedBytes
@@ -411,5 +412,90 @@ func TestAHeldRequestIsAskedOnlyOfASupervisorThatSaysItAdmits(t *testing.T) {
 				t.Fatalf("the supervisor was asked to say when a worker has the request: %v; want %v", got, row.admits)
 			}
 		})
+	}
+}
+
+type logWatch struct {
+	words string
+	seen  chan struct{}
+}
+
+func (w logWatch) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.words) {
+		select {
+		case w.seen <- struct{}{}:
+		default:
+		}
+	}
+	return os.Stderr.Write(p)
+}
+
+func TestARequestWhileTheSupervisorIsAwayForACheckpointIsServedOnceItReattaches(t *testing.T) {
+	t.Parallel()
+	held := logWatch{words: "waits for the supervisor to reattach", seen: make(chan struct{}, 1)}
+	data, c := forwardingAgent(t, &hostproto.HttpServing{}, held)
+	front := func() (*http.Server, error) {
+		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(c.linkDir(), httpSocketName))
+		if err != nil {
+			return nil, err
+		}
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "served") }), ReadHeaderTimeout: 5 * time.Second}
+		go func() { _ = server.Serve(listener) }()
+		t.Cleanup(func() { _ = server.Close() })
+		return server, nil
+	}
+	ready := &hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{}}}
+	away, err := front()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := linkClient(t, c.link.path).Connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(ready); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Eventually(t, "the container serves once its supervisor said it is ready", func() bool {
+		serves, _ := c.servesHTTP()
+		return serves
+	})
+	go func() {
+		for {
+			command, err := stream.Recv()
+			if err != nil {
+				t.Errorf("the supervisor was sent no detach: %v", err)
+				return
+			}
+			if command.GetDetach() != nil {
+				break
+			}
+		}
+		_ = away.Close()
+		_ = stream.Send(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Detached{Detached: &hostproto.Detached{}}})
+	}()
+	reattach := c.detachForCheckpoint(t.Context())
+	go func() {
+		select {
+		case <-held.seen:
+		case <-t.Context().Done():
+			return
+		}
+		reattach()
+		if _, err := front(); err != nil {
+			t.Error(err)
+			return
+		}
+		back, err := linkClient(t, c.link.path).Connect(t.Context())
+		if err == nil {
+			err = back.Send(ready)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+	head := &hostproto.RequestHead{ContainerId: c.id, Kind: &hostproto.RequestHead_Http{Http: &hostproto.HttpRequest{Method: http.MethodGet, Uri: "/", Host: "app.example"}}}
+	if got := data.forward(t, head, ""); got.status != http.StatusOK || got.body != "served" {
+		t.Fatalf("a request sent while the supervisor was away for a checkpoint was answered %d %q, refused %v; want it held and served once the supervisor reattached", got.status, got.body, got.err)
 	}
 }

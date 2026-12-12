@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -37,7 +38,7 @@ func dialHost(t *testing.T, server *hostServer) *grpc.ClientConn {
 	return conn
 }
 
-func newTestAgent(t *testing.T, server *hostServer) (*Agent, *grpc.ClientConn) {
+func newTestAgent(t *testing.T, server *hostServer, logs io.Writer) (*Agent, *grpc.ClientConn) {
 	t.Helper()
 	conn := dialHost(t, server)
 	dir := testkit.ShortDir(t)
@@ -45,7 +46,7 @@ func newTestAgent(t *testing.T, server *hostServer) (*Agent, *grpc.ClientConn) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		cfg:        Config{StateDir: dir, SocketDir: filepath.Join(dir, "s")},
-		log:        slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		log:        slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		payload:    hostproto.NewHostServiceClient(conn),
 		http:       http.DefaultClient,
 		layers:     layers,
@@ -67,7 +68,7 @@ func newTestAgent(t *testing.T, server *hostServer) (*Agent, *grpc.ClientConn) {
 
 func newTestContainer(t *testing.T, server *hostServer) *container {
 	t.Helper()
-	a, _ := newTestAgent(t, server)
+	a, _ := newTestAgent(t, server, os.Stderr)
 	c := a.newContainer(uuid.NewString(), "app:handle", 1, nil, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	l, err := c.listenLink(t.Context())
 	if err != nil {
