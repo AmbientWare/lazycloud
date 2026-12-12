@@ -15,7 +15,7 @@ config:
   # Platform and connected-account hosts launch only from these; a region
   # missing here launches nothing. Commit the workflow's output here
   # through a reviewed PR.
-  LAZYCLOUD_FLEET_IMAGES: '{"cpu":{"us-east-1":"ami-0130d8ec040d8bff9","us-east-2":"ami-0c475921739b4c4fb","us-west-1":"ami-0c93c933aae027a74","us-west-2":"ami-0b210ee939191ba53"},"gpu":{"us-east-1":"ami-0090f34a147308356","us-east-2":"ami-09310ac88fbcaf888","us-west-1":"ami-034f3b432c385f2b9","us-west-2":"ami-03fbef6256066e5a8"},"cpu_arm64":{"us-east-1":"ami-066dcc1d830d1ee80","us-east-2":"ami-0822d82fd22fad343","us-west-1":"ami-071a067422cb90c25","us-west-2":"ami-0e8dd1db5b7167f30"}}'
+  LAZYCLOUD_FLEET_IMAGES: '{"cpu":{"us-east-1":"ami-0d709b29a82c24a6f","us-east-2":"ami-06c640c290feedadb","us-west-1":"ami-0f73429ec944b5e44","us-west-2":"ami-009467e169e8abe7d"},"gpu":{"us-east-1":"ami-0cdd14b29adef5688","us-east-2":"ami-0092d377efad923af","us-west-1":"ami-00ebcaed9892af202","us-west-2":"ami-047a916a5d6612544"},"cpu_arm64":{"us-east-1":"ami-04d91a7af31201e13","us-east-2":"ami-0740f9d5b148f0f24","us-west-1":"ami-0daebe74cc7c97f25","us-west-2":"ami-03afc341ab403794f"}}'
 # Traces go to AWS X-Ray through the collector.
 telemetry:
   enabled: true
