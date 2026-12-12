@@ -110,7 +110,7 @@ with entry as (
     -- The offsets keep each step a read by key: of the attempts of one
     -- container, and below of the entries one attempt ran in.
     select c.id as container_id, a.task_id, a.started_at, a.finished_at,
-           a.started_at - make_interval(secs => $9::float8) as entries_after
+           a.started_at - make_interval(secs => $9::float8) as entry_starts_after
     from container c
     cross join lateral (
         select f.task_id, f.started_at, f.finished_at
@@ -133,11 +133,10 @@ with entry as (
 ), split as (
     select u.id, u.source_kind, u.source_id, u.started_at, u.ended_at, u.user_id, u.workspace_id, u.app_id, u.workload_id, u.category, u.billing_owner, u.rate_class, u.gpu_type, u.gpu_count, u.cpu_millis, u.memory_bytes, u.pricing_version, u.container_nanos, u.cpu_nanos, u.memory_nanos, u.gpu_nanos, u.stored_bytes, u.attached_bytes, u.storage_nanos, u.attached_nanos, u.egress_bytes, u.egress_nanos, u.cost_nanos, u.seats, u.seat_nanos, u.image_build_id, u.database_id, u.task_id, u.ran_seconds,
            (case when u.task_id is null
-                 then 1 - sum(u.ran_seconds) over (partition by u.source_id, u.started_at)
-                          / greatest(extract(epoch from u.ended_at - u.started_at)::float8,
-                                     sum(u.ran_seconds) over (partition by u.source_id, u.started_at))
-                 else u.ran_seconds / greatest(extract(epoch from u.ended_at - u.started_at)::float8,
-                                               sum(u.ran_seconds) over (partition by u.source_id, u.started_at))
+                 then 1 - run_share(sum(u.ran_seconds) over runs, sum(u.ran_seconds) over runs,
+                                    extract(epoch from u.ended_at - u.started_at)::float8)
+                 else run_share(u.ran_seconds, sum(u.ran_seconds) over runs,
+                                extract(epoch from u.ended_at - u.started_at)::float8)
             end)::float8 as share
     from (
         select e.id, e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id, e.app_id, e.workload_id, e.category, e.billing_owner, e.rate_class, e.gpu_type, e.gpu_count, e.cpu_millis, e.memory_bytes, e.pricing_version, e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos, e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos, e.cost_nanos, e.seats, e.seat_nanos, e.image_build_id, e.database_id, null::uuid as task_id, 0::float8 as ran_seconds
@@ -150,11 +149,12 @@ with entry as (
         cross join lateral (
             select o.id, o.source_kind, o.source_id, o.started_at, o.ended_at, o.user_id, o.workspace_id, o.app_id, o.workload_id, o.category, o.billing_owner, o.rate_class, o.gpu_type, o.gpu_count, o.cpu_millis, o.memory_bytes, o.pricing_version, o.container_nanos, o.cpu_nanos, o.memory_nanos, o.gpu_nanos, o.stored_bytes, o.attached_bytes, o.storage_nanos, o.attached_nanos, o.egress_bytes, o.egress_nanos, o.cost_nanos, o.seats, o.seat_nanos, o.image_build_id, o.database_id from ledger_entries o
             where o.source_kind = 'container' and o.source_id = a.container_id
-              and o.started_at > a.entries_after and o.started_at < a.finished_at and o.ended_at > a.started_at
+              and o.started_at > a.entry_starts_after and o.started_at < a.finished_at and o.ended_at > a.started_at
             offset 0
         ) e
         where e.user_id = $1 and e.started_at >= $2 and e.started_at < $3 and e.category is null
     ) u
+    window runs as (partition by u.source_id, u.started_at)
 ), page as (
 select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.workload_key::uuid as workload_key, g.task_key::uuid as task_key,
        g.category::text as category, g.storage_key::uuid as storage_key, g.build_key::uuid as build_key,

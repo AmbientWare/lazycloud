@@ -114,3 +114,7 @@ join workspace_images w on w.image_digest = i.digest;
 create function backup_stored(s block_volume_snapshots) returns boolean
 language sql stable parallel safe
 return s.state = 'ready' or coalesce(s.data_bytes, s.bytes) is not null;
+
+create function run_share(ran_seconds float8, all_runs_seconds float8, entry_seconds float8) returns float8
+language sql immutable parallel safe
+return ran_seconds / greatest(entry_seconds, all_runs_seconds);

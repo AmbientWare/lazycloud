@@ -34,7 +34,7 @@ with entry as (
     -- The offsets keep each step a read by key: of the attempts of one
     -- container, and below of the entries one attempt ran in.
     select c.id as container_id, a.task_id, a.started_at, a.finished_at,
-           a.started_at - make_interval(secs => @period_seconds::float8) as entries_after
+           a.started_at - make_interval(secs => @period_seconds::float8) as entry_starts_after
     from container c
     cross join lateral (
         select f.task_id, f.started_at, f.finished_at
@@ -57,11 +57,10 @@ with entry as (
 ), split as (
     select u.*,
            (case when u.task_id is null
-                 then 1 - sum(u.ran_seconds) over (partition by u.source_id, u.started_at)
-                          / greatest(extract(epoch from u.ended_at - u.started_at)::float8,
-                                     sum(u.ran_seconds) over (partition by u.source_id, u.started_at))
-                 else u.ran_seconds / greatest(extract(epoch from u.ended_at - u.started_at)::float8,
-                                               sum(u.ran_seconds) over (partition by u.source_id, u.started_at))
+                 then 1 - run_share(sum(u.ran_seconds) over runs, sum(u.ran_seconds) over runs,
+                                    extract(epoch from u.ended_at - u.started_at)::float8)
+                 else run_share(u.ran_seconds, sum(u.ran_seconds) over runs,
+                                extract(epoch from u.ended_at - u.started_at)::float8)
             end)::float8 as share
     from (
         select e.*, null::uuid as task_id, 0::float8 as ran_seconds
@@ -74,11 +73,12 @@ with entry as (
         cross join lateral (
             select o.* from ledger_entries o
             where o.source_kind = 'container' and o.source_id = a.container_id
-              and o.started_at > a.entries_after and o.started_at < a.finished_at and o.ended_at > a.started_at
+              and o.started_at > a.entry_starts_after and o.started_at < a.finished_at and o.ended_at > a.started_at
             offset 0
         ) e
         where e.user_id = @user_id and e.started_at >= @start_at and e.started_at < @end_at and e.category is null
     ) u
+    window runs as (partition by u.source_id, u.started_at)
 ), page as (
 select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.workload_key::uuid as workload_key, g.task_key::uuid as task_key,
        g.category::text as category, g.storage_key::uuid as storage_key, g.build_key::uuid as build_key,
