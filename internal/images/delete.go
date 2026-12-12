@@ -125,7 +125,7 @@ func HoldReleaseImage(ctx context.Context, tx DBTX, workspace identity.Workspace
 	if spec.ImageId == nil {
 		return nil
 	}
-	id := string(*spec.ImageId)
+	id := *spec.ImageId
 	_, err = q.LockWorkspaceImage(ctx, LockWorkspaceImageParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inUse("image %s of this version was deleted from the workspace; deploy again to use the version's code", id)
