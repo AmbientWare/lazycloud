@@ -19,7 +19,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func (e *env) get(path string) (int, []byte, http.Header) {
+func (e *env) get(path string) (int, []byte) {
 	e.t.Helper()
 	resp, err := e.send(http.MethodGet, path, "", nil, nil)
 	if err != nil {
@@ -30,7 +30,7 @@ func (e *env) get(path string) (int, []byte, http.Header) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return resp.StatusCode, body, resp.Header
+	return resp.StatusCode, body
 }
 
 func (e *env) archive(version string, data []byte) string {
@@ -61,12 +61,12 @@ func TestAgentInstallsServePublishedReleaseArchives(t *testing.T) {
 		t.Fatalf("republish 1.0.0 with another digest: %v, want Conflict", err)
 	}
 
-	status, script, _ := e.get("/install/agent")
+	status, script := e.get("/install/agent")
 	if status != 200 || !strings.Contains(string(script), `CONFIGURED_VERSION="1.0.0"`) ||
 		!strings.Contains(string(script), `CONFIGURED_AMD64_SHA256="`+digest+`"`) {
 		t.Fatalf("install script %d does not carry the target release:\n%.400s", status, script)
 	}
-	status, body, _ := e.get("/install/agent/1.0.0/linux/amd64")
+	status, body := e.get("/install/agent/1.0.0/linux/amd64")
 	if status != 200 || string(body) != string(data) {
 		t.Fatalf("GET the 1.0.0 archive: %d, %d bytes", status, len(body))
 	}
@@ -77,7 +77,7 @@ func TestAgentInstallsServePublishedReleaseArchives(t *testing.T) {
 		"/install/agent/1.0.0/darwin/amd64":   404,
 		"/install/agent/..%2Fetc/linux/amd64": 404,
 	} {
-		if status, _, _ := e.get(path); status != want {
+		if status, _ := e.get(path); status != want {
 			t.Errorf("GET %s: %d, want %d", path, status, want)
 		}
 	}

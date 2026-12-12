@@ -94,11 +94,12 @@ func (s *Server) ContainerAPI(stream grpc.BidiStreamingServer[hostproto.APIReque
 func (s *Server) serveContainerAPI(w http.ResponseWriter, req *http.Request) (err error) {
 	defer func() {
 		p := recover()
+		aborted, _ := p.(error)
 		switch {
 		case p == nil:
-		case p == http.ErrAbortHandler && req.Context().Err() != nil:
+		case errors.Is(aborted, http.ErrAbortHandler) && req.Context().Err() != nil:
 			err = status.Error(codes.Canceled, "the call ended before it was answered")
-		case p == http.ErrAbortHandler:
+		case errors.Is(aborted, http.ErrAbortHandler):
 			err = status.Error(codes.Aborted, "the answer broke off")
 		default:
 			s.logger.ErrorContext(req.Context(), "container API handler panicked", "panic", p, "stack", string(debug.Stack()))
