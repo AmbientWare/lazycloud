@@ -21,7 +21,7 @@ import (
 
 const internalDomain = "internal"
 
-const lastPodIndex = 1<<17 - 2
+const lastPodIndex = hostproto.LastPodIndex
 
 // ErrNetworkLimited refuses a pod connection from a container whose
 // outbound network is blocked or limited to an allow list.
