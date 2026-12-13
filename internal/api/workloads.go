@@ -398,6 +398,17 @@ func (s *server) SnapshotContainer(ctx context.Context, req SnapshotContainerReq
 	}, nil
 }
 
+func (s *server) DeleteMemorySnapshot(ctx context.Context, req DeleteMemorySnapshotRequestObject) (DeleteMemorySnapshotResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	err := s.owners.Execution.DeleteSnapshot(ctx, ws.ID, req.Snapshot, func(ctx context.Context) error {
+		return s.owners.Storage.DeleteSnapshot(ctx, ws.ID, req.Snapshot)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return DeleteMemorySnapshot204Response{}, nil
+}
+
 func (s *server) CreateFilesystemImage(ctx context.Context, req CreateFilesystemImageRequestObject) (CreateFilesystemImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	id, err := s.owners.Execution.CreateFilesystemImage(ctx, execution.CallerUser, ws.ID, execution.ContainerID(req.Container))

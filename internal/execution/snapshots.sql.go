@@ -13,6 +13,15 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteSnapshot = `-- name: DeleteSnapshot :exec
+delete from memory_snapshots where id = $1
+`
+
+func (q *Queries) DeleteSnapshot(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteSnapshot, id)
+	return err
+}
+
 const failStaleFilesystemImages = `-- name: FailStaleFilesystemImages :many
 update filesystem_images f
 set state = 'failed', failure = 'the container stopped or publishing timed out', finished_at = now()
@@ -221,6 +230,33 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 	return i, err
 }
 
+const lockSnapshotForDelete = `-- name: LockSnapshotForDelete :one
+select s.state, exists (
+    select 1 from containers c
+    where c.release_id = s.release_id and c.state in ('pending', 'starting')
+      and (c.snapshot_id = s.id or (s.automatic and c.snapshot_id is null and c.purpose = 'serve'))
+) as restoring
+from memory_snapshots s where s.id = $1 and s.workspace_id = $2
+for update of s
+`
+
+type LockSnapshotForDeleteParams struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+type LockSnapshotForDeleteRow struct {
+	State     string
+	Restoring bool
+}
+
+func (q *Queries) LockSnapshotForDelete(ctx context.Context, arg LockSnapshotForDeleteParams) (LockSnapshotForDeleteRow, error) {
+	row := q.db.QueryRow(ctx, lockSnapshotForDelete, arg.ID, arg.WorkspaceID)
+	var i LockSnapshotForDeleteRow
+	err := row.Scan(&i.State, &i.Restoring)
+	return i, err
+}
+
 const lockSnapshotSource = `-- name: LockSnapshotSource :one
 select c.id, c.host_id, c.release_id::uuid as release_id, c.state, c.purpose, w.kind, r.spec,
        h.checkpoints as host_checkpoints
@@ -397,6 +433,7 @@ func (q *Queries) RestoreSnapshot(ctx context.Context, containerID uuid.UUID) (R
 
 const snapshotOfWorkspace = `-- name: SnapshotOfWorkspace :one
 select s.id, s.release_id, s.state from memory_snapshots s where s.id = $1 and s.workspace_id = $2
+for share of s
 `
 
 type SnapshotOfWorkspaceParams struct {

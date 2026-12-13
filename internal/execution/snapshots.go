@@ -299,6 +299,36 @@ func (e *Execution) RestoreFailed(ctx context.Context, snapshot uuid.UUID, reaso
 	return nil
 }
 
+// DeleteSnapshot deletes a workspace's memory snapshot once remove has
+// deleted its archive. It refuses one a host is still taking and one a
+// pending or starting container restores.
+func (e *Execution) DeleteSnapshot(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID, remove func(context.Context) error) error {
+	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		q := e.queries.WithTx(tx)
+		row, err := q.LockSnapshotForDelete(ctx, LockSnapshotForDeleteParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock snapshot: %w", err)
+		}
+		switch {
+		case apitypes.MemorySnapshotState(row.State) == apitypes.MemorySnapshotStatePending:
+			return &apitypes.Error{Code: apitypes.Conflict, Message: "the snapshot is still being taken"}
+		case row.Restoring:
+			return &apitypes.Error{Code: apitypes.Conflict, Message: "a container that has not started yet restores the snapshot"}
+		}
+		if err := q.DeleteSnapshot(ctx, id); err != nil {
+			return fmt.Errorf("delete snapshot row: %w", err)
+		}
+		return remove(ctx)
+	})
+	if err != nil {
+		return fmt.Errorf("delete snapshot %s: %w", id, err)
+	}
+	return nil
+}
+
 // TakeAutomaticSnapshots requests a snapshot of the first ready container
 // of every checkpoint-enabled release that has none, and fails snapshots and
 // publishes whose container stopped or deadline passed. A release whose

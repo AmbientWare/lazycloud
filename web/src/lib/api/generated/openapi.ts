@@ -3634,6 +3634,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{workspace}/memory-snapshots/{snapshot}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                snapshot: components["parameters"]["MemorySnapshotPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a memory snapshot and its stored checkpoint
+         * @description Refused with `conflict` while the snapshot is being taken or a container that restores it has not started. An automatic snapshot is taken again while its release has a ready container.
+         */
+        delete: operations["deleteMemorySnapshot"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{workspace}/containers/{container}/filesystem-images": {
         parameters: {
             query?: never;
@@ -7412,6 +7435,7 @@ export interface components {
         PageLimit: number;
         DatabasePath: string;
         DatabaseCredentialPath: components["schemas"]["DatabaseCredentialName"];
+        MemorySnapshotPath: string;
         DatabaseBackupPath: string;
         /** @description Return entries with an id greater than this. */
         LogAfter: number;
@@ -13008,6 +13032,28 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MemorySnapshot"];
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteMemorySnapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                snapshot: components["parameters"]["MemorySnapshotPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };

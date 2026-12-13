@@ -30,6 +30,7 @@ select workspace_id, release_id, (select workload_id from releases where id = re
 		{"PUT", "/v1/workspaces/ws/containers/" + other.String() + "/network"},
 		{"PUT", "/v1/workspaces/ws/containers/" + other.String() + "/ttl"},
 		{"POST", "/v1/workspaces/ws/containers/" + other.String() + "/snapshots"},
+		{"DELETE", "/v1/workspaces/ws/memory-snapshots/" + uuid.NewString()},
 		{"POST", "/v1/workspaces/ws/containers/" + other.String() + "/filesystem-images"},
 		{"GET", "/v1/workspaces/ws/containers/" + other.String() + "/processes"},
 		{"POST", "/v1/workspaces/ws/containers/" + other.String() + "/stop"},

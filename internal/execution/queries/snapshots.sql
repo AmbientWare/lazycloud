@@ -83,7 +83,20 @@ update memory_snapshots set state = 'failed', failure = 'restore failed: ' || @r
 where id = @id and automatic and state = 'available';
 
 -- name: SnapshotOfWorkspace :one
-select s.id, s.release_id, s.state from memory_snapshots s where s.id = @id and s.workspace_id = @workspace_id;
+select s.id, s.release_id, s.state from memory_snapshots s where s.id = @id and s.workspace_id = @workspace_id
+for share of s;
+
+-- name: LockSnapshotForDelete :one
+select s.state, exists (
+    select 1 from containers c
+    where c.release_id = s.release_id and c.state in ('pending', 'starting')
+      and (c.snapshot_id = s.id or (s.automatic and c.snapshot_id is null and c.purpose = 'serve'))
+) as restoring
+from memory_snapshots s where s.id = @id and s.workspace_id = @workspace_id
+for update of s;
+
+-- name: DeleteSnapshot :exec
+delete from memory_snapshots where id = @id;
 
 -- name: InsertFilesystemImage :one
 insert into filesystem_images (workspace_id, container_id, state) values (@workspace_id, @container_id, 'publishing')
