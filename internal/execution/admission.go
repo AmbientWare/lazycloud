@@ -83,6 +83,8 @@ type SubmitRequest struct {
 	// spawns, admitted by no user's request, carry their root's.
 	SubmittedBy *identity.UserID
 	Inputs      []TaskInput
+	// Grant refuses the request for the spec of the release it targets.
+	Grant func(apitypes.WorkloadSpec) error
 }
 
 // Submit admits every input or none. A task whose
@@ -142,6 +144,11 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			return err
 		}
 		spec := fn.Spec
+		if req.Grant != nil {
+			if err := req.Grant(spec); err != nil {
+				return err
+			}
+		}
 		if req.Release != nil {
 			if err := HoldWorkspaceImages(ctx, tx, req.Workspace, spec); err != nil {
 				return err

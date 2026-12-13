@@ -113,7 +113,9 @@ def matrix() -> np.ndarray:
 ```
 
 The caller needs the same packages and class definitions. Results are
-unpickled, so they should come from code you trust.
+unpickled, so they should come from code you trust. Arguments are unpickled
+too, so a function can call another with them only when it lists every
+secret the other uses; see [Secrets](/concepts/secrets).
 
 HTTP calls, `lazycloud run --json`, and
 [exported clients](/concepts/apps#call-deployed-workloads-from-other-projects)

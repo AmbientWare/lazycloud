@@ -211,11 +211,16 @@ returning id`, workspace)
 	secret := spec("box", nil)
 	secret.Kind, secret.Handler, secret.Secrets = apitypes.WorkloadKindPod, nil, &[]string{"HF_TOKEN"}
 	secret.Pod = &apitypes.PodSpec{Kind: apitypes.PodKindPod, Command: &[]string{"sleep", "infinity"}}
+	keyed := spec("keyed", nil)
+	keyed.Secrets = &[]string{"HF_TOKEN"}
 	var pod apitypes.Deployment
 	if status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
-		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{secret}}, &pod); status != 200 || len(pod.Releases) != 1 {
-		t.Fatalf("deploy a pod with a secret: %d %+v", status, pod)
+		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{secret, keyed}}, &pod); status != 200 || len(pod.Releases) != 2 || pod.Releases[0].Name != "box" {
+		t.Fatalf("deploy a pod and a function with a secret: %d %+v", status, pod)
 	}
+	pickled := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingCloudpickle, Data: &[]byte{0x80, 0x05, 0x4e, 0x2e}}
+	plain := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: new(json.RawMessage(`{"args": [], "kwargs": {}}`))}
+	const keyedPath = "/v1/workspaces/acme/apps/reports/workloads/function/keyed"
 	held := spec("held", nil)
 	held.Secrets = &[]string{"HF_TOKEN"}
 	var preview apitypes.Preview
@@ -248,6 +253,14 @@ returning id`, workspace)
 			"/v1/workspaces/acme/instances", asJSON(apitypes.CreateInstanceRequest{ReleaseId: &pod.Releases[0].Id, Command: &[]string{"env"}}), http.StatusForbidden},
 		{"files written into a preview with a secret it does not list", nil,
 			"/v1/workspaces/acme/previews/" + preview.Id.String() + "/files", make([]byte, 1024), http.StatusForbidden},
+		{"pickled input to a function with a secret it does not list", nil,
+			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain, pickled}}), http.StatusForbidden},
+		{"a pickled run of a function with a secret it does not list", nil,
+			keyedPath + "/run", asJSON(apitypes.RunTaskRequest{Input: pickled}), http.StatusForbidden},
+		{"JSON input to a function with a secret it does not list", nil,
+			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain}}), http.StatusCreated},
+		{"pickled input to a function whose secrets it lists", []string{"HF_TOKEN"},
+			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{pickled}}), http.StatusCreated},
 		{"a deploy of only secrets it lists", []string{"HF_TOKEN", "STORE_KEY", "STORE_SECRET"},
 			deployments, asJSON(apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("both", &id, bucket)}}), http.StatusOK},
 	} {

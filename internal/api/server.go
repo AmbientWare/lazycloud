@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -224,6 +225,10 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 	submit := execution.SubmitRequest{
 		Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release, SubmittedBy: submitterFrom(ctx),
 	}
+	_, inside := containerFrom(ctx)
+	if inside && slices.ContainsFunc(inputs, func(i execution.TaskInput) bool { return i.Encoding == execution.EncodingCloudpickle }) {
+		submit.Grant = func(spec apitypes.WorkloadSpec) error { return pickledInputRefusal(s.grantSpec(ctx, ws.ID, spec)) }
+	}
 	switch c, ok := containerFrom(ctx); {
 	case ok && c.Task != nil:
 		submit.Parent = (*execution.TaskID)(c.Task)
@@ -234,6 +239,14 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 		submit.Parent = (*execution.TaskID)(parent)
 	}
 	return submit, nil
+}
+
+func pickledInputRefusal(err error) error {
+	var refused *apitypes.Error
+	if !errors.As(err, &refused) || refused.Code != apitypes.Forbidden {
+		return err
+	}
+	return &apitypes.Error{Code: apitypes.Forbidden, Message: "cloudpickle input runs as code in the called function, so the calling container must list every secret that function uses, or send JSON input: " + refused.Message}
 }
 
 func (s *server) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTaskResponseObject, error) {
