@@ -21,10 +21,11 @@ func (q *Queries) DeleteExpiredEndpointLoads(ctx context.Context) error {
 }
 
 const readyContainers = `-- name: ReadyContainers :many
-select c.id, c.host_id, c.release_id::uuid as release_id, r.version, c.traceparent
+select c.id, c.host_id, c.release_id::uuid as release_id, coalesce(r.version, 0)::int as version, c.traceparent
 from containers c
 join releases r on r.id = c.release_id
 where c.workload_id = $1::uuid and c.state = 'ready' and c.purpose = 'serve' and c.host_id is not null
+  and (r.version is not null or is_preview(r))
 order by r.version desc nulls last, c.ready_at, c.id
 `
 
@@ -32,7 +33,7 @@ type ReadyContainersRow struct {
 	ID          uuid.UUID
 	HostID      *uuid.UUID
 	ReleaseID   uuid.UUID
-	Version     *int
+	Version     int32
 	Traceparent *string
 }
 
