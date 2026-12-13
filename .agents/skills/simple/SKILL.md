@@ -1,6 +1,6 @@
 ---
 name: simple
-description: Reply format for every chat answer. Always use it, and whenever the user asks for shorter or simpler answers.
+description: Reply format for chat answers. Use for every chat reply, and when the user asks for shorter or simpler answers.
 ---
 
 # Simple replies

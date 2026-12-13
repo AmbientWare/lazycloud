@@ -1,6 +1,6 @@
 ---
 name: pr-prep
-description: Final review of the current branch before a PR, then put the PR up; run it before opening or proposing any PR. A short numbered checklist the agent works top to bottom and ticks off with evidence (bugs and architecture reviewed, bad comments removed, duplicate code merged, dead code and files removed, tests held to the Acceptance rules, docs updated, CI's checks passing, PR up). Use when the user asks to review, clean up or prep a branch for a PR, or to "put up a PR" after feature work.
+description: Final review of the current branch before a PR, then put the PR up; run it before opening or proposing any PR. A short numbered checklist the agent works top to bottom and ticks off with evidence (bugs and architecture reviewed, bad comments removed, duplicate code merged, dead code and files removed, tests held to the Acceptance rules, docs updated, CI's checks passing, PR up). Use when the user asks to review, clean up, trim tests on or prep a branch for a PR, or to "put up a PR" after feature work.
 ---
 
 # PR prep

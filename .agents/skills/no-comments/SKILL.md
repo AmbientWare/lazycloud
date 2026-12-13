@@ -1,6 +1,6 @@
 ---
 name: no-comments
-description: "Spawn Comment Sicko, fix accepted findings, and offer encodings for claimed constraints. The repo's only comment rule: use it when writing or reviewing any comment or docstring, and in pr-prep."
+description: "The repo's only comment rule. Use when writing or reviewing any comment, docstring or field comment, including the ones a change added, and in pr-prep. Spawns Comment Sicko, fixes accepted findings and offers encodings for claimed constraints."
 ---
 
 # No comments

@@ -1,8 +1,8 @@
 # Repository rules
 
-Guidance lives in AGENTS.md files, which Claude Code also loads; add no
-CLAUDE.md beside them. These files contain development standards and
-constraints.
+Guidance lives in AGENTS.md files, which Claude Code reads natively. Add no
+CLAUDE.md or CLAUDE.local.md to the repo: either one makes Claude Code skip
+every AGENTS.md.
 
 ## Architecture
 
@@ -61,10 +61,9 @@ constraints.
 - Domain modules own decisions, workflows and transitions. Repositories own
   queries. Binaries own composition and process lifetime. Transports validate,
   authorize, call one owner and map typed results.
-- Give each decision, state and value one owner and one copy. Execution owns
-  admission, workload scaling and container lifecycle; scheduling owns
-  placement; compute owns machine capacity. A cache or projection names its
-  durable source and how it rebuilds.
+- Give each decision, state and value one owner and one copy, as listed under
+  Architecture. A cache or projection names its durable source and how it
+  rebuilds.
 - One package per owner. Add a package or process only for a concrete
   dependency, security, scaling, reuse or lifetime boundary.
 - Pass dependencies explicitly from main. Define an interface at the consumer,
@@ -95,12 +94,6 @@ constraints.
 - Wrap errors with context (`%w`) and match them with errors.Is/As. Never
   ignore a returned error or panic for an expected failure. No unsafe or cgo
   without a documented need.
-- `./check.sh` runs every formatter and linter as CI does; `--fix` applies the
-  formatters first.
-- The skills and rules `lazycloud stack` installs live in the public
-  `lazycloud-connector` repository, pinned here as the submodule
-  `python/lazycloud/src/lazycloud/_guidance`. A new checkout runs
-  `git submodule update --init`; edit them there, then move the pin.
 - Use uv from the root for Python, Ruff for formatting and Bun for web. SDK
   and runner support Python 3.11+. Use Pydantic at Python wire boundaries.
 - Read consumers before changing contracts, statuses, defaults or ownership.
@@ -146,55 +139,42 @@ constraints.
 - Fakes of outside systems reproduce recorded provider behavior, never assumed
   behavior. Missing services or credentials are gaps to name, not a reason to
   mock.
-- Owner tests live beside code and need
-  `docker compose -f compose.test.yaml up -d --wait`; `acceptance/` covers
-  cross-owner workflows against real PostgreSQL, Docker and the managed
-  runtime. Tests that need root, a VM, Docker images or a cloud account stay
-  out of the default `go test ./...`; run them through
-  `deploy/local/test-vm.sh` before pushing when that boundary changes.
-- Implement the whole change before testing it. Run the narrowest checks first
-  (gofmt, go vet, golangci-lint, targeted `go test -race`, pytest -x), then
-  broaden when shared behavior changed. Say which checks were not run.
+- Owner tests live beside code; `acceptance/` covers cross-owner workflows
+  against real PostgreSQL, Docker and the managed runtime. Tests that need
+  root, a VM, Docker images or a cloud account stay out of the default
+  `go test ./...`; run them through `deploy/local/test-vm.sh` before pushing
+  when that boundary changes.
+- Implement the whole change before testing it. Run the narrowest checks
+  first, broaden when shared behavior changed, and say which were not run:
+  - Go: `docker compose -f compose.test.yaml up -d --wait`, then
+    `go test -race ./internal/<package>/...`.
+  - Python: `uv run --group dev pytest -x <path>`.
+  - Web, in `web/`: `bun run test <file>` and `bun run typecheck`.
+  - Every formatter and linter as CI runs them: `./check.sh`; `--fix`
+    applies the formatters first.
 - Decide designs and tuning from production measurements, and back
   simplification or speed claims with before/after numbers.
 
 ## Skills
 
 Shared skills live in `.agents/skills` (Codex, Cursor); `.claude/skills` links
-there (Claude Code). Edit them there, never in a personal copy.
-A skill states the outcome and the rules it must meet, not a procedure; the
-agent chooses how, subagents included. Helper scripts and known hazards are
-optional tools. `pr-prep` is the exception: a numbered checklist, worked in
-order, each step ticked only on evidence. `no-comments` keeps the steps it
-came with.
+there because Claude Code reads only that path. Edit them there, never in a
+personal copy. Each skill loads from its description, which says what it does
+and when to use it, key use case first. A skill's body states the outcome and
+the rules it must meet, not a procedure; the agent chooses how, subagents
+included. Helper scripts and known hazards are optional tools. `pr-prep` (a
+numbered checklist, each step ticked only on evidence) and `no-comments`
+keep their steps.
 
-- `pr-prep` before opening or proposing a PR, and whenever asked to review,
-  clean up or trim tests on a branch.
-- `release-notes` when asked for release notes, a feature overview or a
-  changes PDF.
-- `condense-commits` when asked to condense, squash or regroup a branch's
-  commits.
-- `no-comments` for every comment, docstring and field comment, and to
-  review the ones a change added.
-- `unslop` for every piece of prose: replies, comments, docs, prompts, commits
-  and PRs.
-- `simple` for every chat reply.
-- `web-design` before building, restyling or reviewing anything a person sees
-  in the dashboard or website.
-- [`lazycloud-video`](.agents/skills/lazycloud-video/SKILL.md) for creating,
-  recutting, scoring or reviewing LazyCloud video ads and bumpers. Use the
-  [video playbook](marketing/PLAYBOOK.md) for the visual style and a fresh,
-  understated soundtrack for each story.
-- `caucus` when asked for a panel of reviewers on code, a design, a document
-  or marketing content.
+Apply `simple` to every chat reply and `unslop` to every piece of prose.
 
 ### Engineering principles
 
 These skills come from [pstack](https://github.com/cursor/plugins/tree/main/pstack)
 under the MIT license in `.agents/skills/no-comments/LICENSE`, kept as
-written, steps included, so they can be refreshed from it. They do not load on their own:
-read `.agents/skills/<name>/SKILL.md` when its moment comes. Where one
-disagrees with this file, this file wins.
+written so they can be refreshed. They do not load on their own: read
+`.agents/skills/<name>/SKILL.md` when its moment comes. Where one disagrees
+with this file, this file wins.
 
 - Designing: `architect`, `principle-foundational-thinking`,
   `principle-model-the-domain`, `principle-type-system-discipline`,
