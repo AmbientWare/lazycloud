@@ -344,7 +344,8 @@ def cloud_disconnect(
             title="AWS disconnect needs your action",
             tone="warning",
             message=(
-                "`lazycloud cloud retry` tries again once the cause is fixed.\n"
+                "LazyCloud keeps retrying and finishes once the cause is fixed; "
+                "`lazycloud cloud retry` tries again at once.\n"
                 "`lazycloud cloud forget` removes the connection and lists what stays in AWS."
             ),
         ),

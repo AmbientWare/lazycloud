@@ -51,6 +51,7 @@ func notifyChannel(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 type customerAction struct {
 	label string
 	cause error
+	url   string
 }
 
 func (e *customerAction) Error() string { return e.label + ": " + describeAWSError(e.cause) }
@@ -67,7 +68,7 @@ type outcome struct {
 
 func moveTo(conn Connection, phase ConnectionPhase, next *time.Duration) outcome {
 	return outcome{done: func(ctx context.Context, _ pgx.Tx, q *Queries) error {
-		return setPhase(ctx, q, conn.ID, phase, next, 0, nil)
+		return setPhase(ctx, q, conn.ID, phase, next, 0)
 	}}
 }
 
@@ -98,19 +99,37 @@ func (c *Compute) settle(ctx context.Context, conn Connection, o outcome) error 
 		case errors.As(o.err, &refused):
 			step := *o.action
 			step.Label = database.Truncate(refused.label, maxMessage)
-			return setPhase(ctx, q, conn.ID, ConnActionRequire, nil, attempts, &step)
+			step.URL = cmp.Or(refused.url, step.URL)
+			return awaitCustomer(ctx, q, conn, attempts, &step)
 		case o.until != nil:
-			return setPhase(ctx, q, conn.ID, conn.Phase, new(min(time.Until(*o.until), time.Minute)), attempts, nil)
+			return setPhase(ctx, q, conn.ID, conn.stage(), new(min(time.Until(*o.until), time.Minute)), attempts)
+		case conn.Phase == ConnActionRequire:
+			return awaitCustomer(ctx, q, conn, attempts, conn.Customer)
 		case attempts >= cleanupAttempts:
-			return setPhase(ctx, q, conn.ID, ConnActionRequire, nil, attempts+1,
+			return awaitCustomer(ctx, q, conn, attempts,
 				cmp.Or(o.action, &CustomerStep{URL: stacksURL(connectionRegion), Label: "Review LazyCloud's resources in AWS"}))
 		}
-		return setPhase(ctx, q, conn.ID, conn.Phase, new(arith.Doubled(10*time.Second, 5*time.Minute, int(attempts))), attempts+1, nil)
+		return setPhase(ctx, q, conn.ID, conn.Phase, new(cleanupBackoff(attempts)), attempts+1)
 	})
 	if err == nil && o.err != nil && refused == nil {
 		err = fmt.Errorf("connection step: %w", o.err)
 	}
 	return err
+}
+
+func awaitCustomer(ctx context.Context, q *Queries, conn Connection, attempts int32, step *CustomerStep) error {
+	if _, err := q.SetConnectionPhase(ctx, SetConnectionPhaseParams{
+		ID: conn.ID, Phase: string(ConnActionRequire), StepAttempts: attempts + 1,
+		StepDelaySeconds: new(cleanupBackoff(attempts).Seconds()), ActionUrl: &step.URL, ActionLabel: &step.Label,
+		WaitsIn: new(string(conn.stage())),
+	}); err != nil {
+		return fmt.Errorf("set connection phase: %w", err)
+	}
+	return nil
+}
+
+func cleanupBackoff(attempts int32) time.Duration {
+	return arith.Doubled(10*time.Second, 5*time.Minute, int(attempts))
 }
 
 func (c *Compute) expirePending(conn Connection) outcome {
@@ -127,7 +146,7 @@ func retirePending(ctx context.Context, tx pgx.Tx, q *Queries, conn Connection) 
 	if err := q.SetAuthorizationPhase(ctx, SetAuthorizationPhaseParams{ID: conn.Pending.ID, Phase: string(AuthRetiring), Slot: new(string(slotRetiring))}); err != nil {
 		return fmt.Errorf("retire pending authorization: %w", err)
 	}
-	if err := setPhase(ctx, q, conn.ID, ConnRetiring, dueNow(), 0, nil); err != nil {
+	if err := setPhase(ctx, q, conn.ID, ConnRetiring, dueNow(), 0); err != nil {
 		return err
 	}
 	return notifyChannel(ctx, tx, conn.ID)
@@ -168,22 +187,13 @@ func (c *Compute) revoke(ctx context.Context, conn Connection) outcome {
 		return outcome{err: err}
 	} else if !ok {
 		if access.deleteRequested != nil {
-			// A stack from a template that does not retain its role deleted
-			// the role this removal acts through and ended DELETE_FAILED
-			// (stackTemplate.retainsRole). Only the customer can delete it;
-			// a retry after that is their word that they did.
-			unfinished := conn.removalRequested == nil || access.deleteRequested.After(*conn.removalRequested)
-			if unfinished && !templateRetainsRole(access.TemplateVersion) {
-				s := stackOf(access)
-				return roleRefused(nil, &CustomerStep{URL: s.action().URL, Label: "Finish deleting the stack " + s.name + " in AWS"})
-			}
 			if err := c.queries.StackDeleted(ctx, access.ID); err != nil {
 				return outcome{err: fmt.Errorf("record stack deleted: %w", err)}
 			}
 		}
 		return c.finishRevoke(ctx, conn)
 	}
-	if conn.Active != nil && conn.Phase == ConnRevoking {
+	if conn.Active != nil && conn.stage() == ConnRevoking {
 		left, err := c.sweepInstances(ctx, scope, conn)
 		if err != nil || left > 0 {
 			return outcome{err: err, action: c.instancesAction(conn)}
@@ -203,7 +213,7 @@ func (c *Compute) revoke(ctx context.Context, conn Connection) outcome {
 	for _, row := range stacks {
 		s := connectionStack{
 			authorization: row.ID, region: row.Region, name: row.StackName, id: pick.Value(row.StackID),
-			role: row.RoleArn, externalID: row.ExternalID, retainsRole: templateRetainsRole(pick.Value(row.TemplateVersion)),
+			role: row.RoleArn, externalID: row.ExternalID,
 		}
 		if row.ID == access.ID {
 			s.own = true
@@ -227,11 +237,11 @@ func (c *Compute) revoke(ctx context.Context, conn Connection) outcome {
 	gone, err := c.deleteStack(ctx, scope, last)
 	var refused *customerAction
 	switch {
-	case errors.As(err, &refused) && access.deleteRequested != nil:
-		// CloudFormation removes the role's policies just before the role;
-		// a later step finds the role gone.
-		return outcome{err: refused.cause, action: last.action()}
-	case err != nil || !gone && conn.Phase == ConnVerifying && access.deleteRequested != nil:
+	case errors.As(err, &refused) && accessDenied(refused.cause) && access.deleteRequested != nil:
+		// The role deleting itself lost its teardown policy before its
+		// DeleteRole.
+		return outcome{err: roleLeft(*last, refused.cause), action: last.action()}
+	case err != nil || !gone && conn.stage() == ConnVerifying && access.deleteRequested != nil:
 		return outcome{err: err, action: last.action()}
 	case !gone:
 		return moveTo(conn, ConnVerifying, new(10*time.Second))
@@ -330,7 +340,6 @@ type connectionStack struct {
 	region, name     string
 	id               string
 	role, externalID string
-	retainsRole      bool
 	// own: the scope deleting the stack is its own role's session.
 	own bool
 }
@@ -338,7 +347,7 @@ type connectionStack struct {
 func stackOf(a *Authorization) connectionStack {
 	return connectionStack{
 		authorization: a.ID, region: a.Region, name: a.StackName, id: a.StackID,
-		role: a.RoleARN, externalID: a.externalID, retainsRole: templateRetainsRole(a.TemplateVersion),
+		role: a.RoleARN, externalID: a.externalID,
 	}
 }
 
@@ -361,17 +370,16 @@ func (c *Compute) deleteStack(ctx context.Context, scope awsScope, s *connection
 		gone = out.Stacks[0].StackStatus == cftypes.StackStatusDeleteComplete
 	}
 	if gone {
-		if s.retainsRole {
-			if err := c.deleteRole(ctx, scope, s); err != nil {
-				return false, err
-			}
+		if err := c.deleteRole(ctx, scope, s); err != nil {
+			return false, err
 		}
 		if err := c.queries.StackDeleted(ctx, s.authorization); err != nil {
 			return false, fmt.Errorf("record stack deleted: %w", err)
 		}
 		return true, nil
 	}
-	if out.Stacks[0].StackStatus == cftypes.StackStatusDeleteInProgress {
+	stack := out.Stacks[0]
+	if stack.StackStatus == cftypes.StackStatusDeleteInProgress {
 		return false, nil
 	}
 	if _, err := cf.DeleteStack(ctx, &cloudformation.DeleteStackInput{StackName: aws.String(s.name)}); err != nil {
@@ -380,8 +388,14 @@ func (c *Compute) deleteStack(ctx context.Context, scope awsScope, s *connection
 	if err := c.queries.StackDeleteRequested(ctx, StackDeleteRequestedParams{ID: s.authorization, StackID: s.id}); err != nil {
 		return false, fmt.Errorf("record stack deletion: %w", err)
 	}
+	if stack.StackStatus == cftypes.StackStatusDeleteFailed {
+		reason := cmp.Or(aws.ToString(stack.StackStatusReason), string(stack.StackStatus))
+		return false, &customerAction{label: "AWS could not delete the stack " + s.name + ": " + reason, cause: errStackDeleteFailed}
+	}
 	return false, nil
 }
+
+var errStackDeleteFailed = errors.New("CloudFormation could not delete the stack")
 
 // teardownPolicy is the connection role's policy that lets it delete its
 // stacks and its connection's roles, itself included.
@@ -390,8 +404,8 @@ const teardownPolicy = "lazycloud-teardown"
 // deleteRole deletes the connection role a deleted stack retained: its
 // inline policies, then the role. A role deleting itself keeps
 // teardownPolicy until its last call, and IAM may apply that policy's
-// removal before the role's DeleteRole: what stays then grants nothing,
-// so it ends the removal all the same.
+// removal before the role's DeleteRole; the role then stays, granting
+// nothing, until the customer deletes it.
 func (c *Compute) deleteRole(ctx context.Context, scope awsScope, s *connectionStack) error {
 	client, name := c.aws().iam(scope), roleName(s.role)
 	var policies []string
@@ -399,8 +413,10 @@ func (c *Compute) deleteRole(ctx context.Context, scope awsScope, s *connectionS
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		switch {
-		case awsCode(err) == "NoSuchEntity", s.own && accessDenied(err):
+		case awsCode(err) == "NoSuchEntity":
 			return nil
+		case s.own && accessDenied(err):
+			return roleLeft(*s, err)
 		case err != nil:
 			return refusedOr(err, "list the policies of the role %s", name)
 		}
@@ -419,10 +435,21 @@ func (c *Compute) deleteRole(ctx context.Context, scope awsScope, s *connectionS
 		}
 	}
 	_, err := client.DeleteRole(ctx, &iam.DeleteRoleInput{RoleName: aws.String(name)})
-	if err == nil || awsCode(err) == "NoSuchEntity" || s.own {
+	switch {
+	case err == nil, awsCode(err) == "NoSuchEntity":
 		return nil
+	case s.own && accessDenied(err):
+		return roleLeft(*s, err)
 	}
 	return refusedOr(err, "delete the role %s", name)
+}
+
+func roleLeft(s connectionStack, cause error) *customerAction {
+	name := roleName(s.role)
+	return &customerAction{
+		label: "Delete the role " + name + " in AWS", cause: cause,
+		url: "https://us-east-1.console.aws.amazon.com/iam/home#/roles/details/" + url.PathEscape(name),
+	}
 }
 
 func refusedOr(err error, format string, args ...any) error {
@@ -543,7 +570,7 @@ func (c *Compute) retire(ctx context.Context, conn Connection) outcome {
 				return fmt.Errorf("retire authorization: %w", err)
 			}
 		}
-		return setPhase(ctx, q, conn.ID, ConnReady, nil, 0, nil)
+		return setPhase(ctx, q, conn.ID, ConnReady, nil, 0)
 	}}
 }
 

@@ -57,7 +57,7 @@ func TestWorkspaceDeletionLeavesBlockStorageInAnAccountThePlatformCannotReach(t 
 	f.passes()
 	dbtest.Exec(t, f.pool, `
 with owner as (insert into users (email) values ('connected-' || gen_random_uuid() || '@example.test') returning id),
-     conn as (insert into cloud_connections (account_id, aws_account_id, phase) select id, '123456789012', 'action_required' from owner returning id),
+     conn as (insert into cloud_connections (account_id, aws_account_id, phase, waits_in) select id, '123456789012', 'action_required', 'disconnect_draining' from owner returning id),
      moved as (update workspaces set connection_id = (select id from conn) where id = $1),
      backups as (update block_volume_snapshots set connection_id = (select id from conn) where workspace_id = $1)
 update block_volumes set connection_id = (select id from conn) where workspace_id = $1`, uuid.UUID(f.ws))

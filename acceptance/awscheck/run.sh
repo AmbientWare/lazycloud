@@ -97,7 +97,7 @@ role_arn="arn:aws:iam::$account:role/$role"
 # The connection role trusts the platform account with the external ID and
 # holds the connection template's WorkspaceBuckets and WorkspaceObjects
 # statements for this run's prefix.
-template="$root/internal/compute/connection_templates/2026-10-17.v1.json"
+template="$root/internal/compute/connection_templates/2026-12-13.v3.json"
 # shellcheck disable=SC2086 # one tag per word
 aws iam create-role --profile default-test --role-name "$connection_role" --max-session-duration 3600 --tags $tags \
   --assume-role-policy-document "$(jq -nc --arg account "$account" --arg external "$external_id" \
