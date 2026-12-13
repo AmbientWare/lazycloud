@@ -83,8 +83,9 @@ type SubmitRequest struct {
 	// spawns, admitted by no user's request, carry their root's.
 	SubmittedBy *identity.UserID
 	Inputs      []TaskInput
-	// Grant refuses the request for the spec of the release it targets.
-	Grant func(apitypes.WorkloadSpec) error
+	// GrantPickled refuses pickled input for the spec of the release it
+	// targets, which would run that input as code.
+	GrantPickled func(apitypes.WorkloadSpec) error
 }
 
 // Submit admits every input or none. A task whose
@@ -144,8 +145,8 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			return err
 		}
 		spec := fn.Spec
-		if req.Grant != nil {
-			if err := req.Grant(spec); err != nil {
+		if req.GrantPickled != nil && slices.ContainsFunc(req.Inputs, func(i TaskInput) bool { return i.Encoding == EncodingCloudpickle }) {
+			if err := req.GrantPickled(spec); err != nil {
 				return err
 			}
 		}

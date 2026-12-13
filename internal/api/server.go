@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -225,10 +224,7 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 	submit := execution.SubmitRequest{
 		Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release, SubmittedBy: submitterFrom(ctx),
 	}
-	_, inside := containerFrom(ctx)
-	if inside && slices.ContainsFunc(inputs, func(i execution.TaskInput) bool { return i.Encoding == execution.EncodingCloudpickle }) {
-		submit.Grant = func(spec apitypes.WorkloadSpec) error { return pickledInputRefusal(s.grantSpec(ctx, ws.ID, spec)) }
-	}
+	submit.GrantPickled = s.grantPickled(ctx, ws.ID)
 	switch c, ok := containerFrom(ctx); {
 	case ok && c.Task != nil:
 		submit.Parent = (*execution.TaskID)(c.Task)
@@ -239,6 +235,13 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 		submit.Parent = (*execution.TaskID)(parent)
 	}
 	return submit, nil
+}
+
+func (s *server) grantPickled(ctx context.Context, workspace identity.WorkspaceID) func(apitypes.WorkloadSpec) error {
+	if _, inside := containerFrom(ctx); !inside {
+		return nil
+	}
+	return func(spec apitypes.WorkloadSpec) error { return pickledInputRefusal(s.grantSpec(ctx, workspace, spec)) }
 }
 
 func pickledInputRefusal(err error) error {

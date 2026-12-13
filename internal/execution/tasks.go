@@ -446,8 +446,8 @@ func (e *Execution) TaskResult(ctx context.Context, workspace identity.Workspace
 
 // RerunTask submits the task's input again, with the same upstream tasks, to
 // the release it ran on, as a task by starts. Admission applies as for any
-// submit.
-func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID, by *identity.UserID) (Task, error) {
+// submit, grantPickled included.
+func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID, by *identity.UserID, grantPickled func(apitypes.WorkloadSpec) error) (Task, error) {
 	row, err := e.queries.TaskForRerun(ctx, TaskForRerunParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Task{}, ErrNotFound
@@ -461,7 +461,7 @@ func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceI
 	}
 	release := row.ReleaseID
 	tasks, err := e.Submit(ctx, SubmitRequest{
-		Workspace: workspace, App: row.AppName, Function: row.FunctionName, Release: &release, SubmittedBy: by,
+		Workspace: workspace, App: row.AppName, Function: row.FunctionName, Release: &release, SubmittedBy: by, GrantPickled: grantPickled,
 		Inputs: []TaskInput{{Payload: Payload{Encoding: Encoding(row.Encoding), Data: row.Data}, DependsOn: deps}},
 	})
 	if err != nil {

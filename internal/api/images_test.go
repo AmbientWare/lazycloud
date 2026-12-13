@@ -221,6 +221,10 @@ returning id`, workspace)
 	pickled := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingCloudpickle, Data: &[]byte{0x80, 0x05, 0x4e, 0x2e}}
 	plain := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: new(json.RawMessage(`{"args": [], "kwargs": {}}`))}
 	const keyedPath = "/v1/workspaces/acme/apps/reports/workloads/function/keyed"
+	var ran apitypes.SubmitTasksResponse
+	if status := e.do("POST", keyedPath+"/tasks", e.owner, apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{pickled}}, &ran); status != 201 {
+		t.Fatalf("a member submits pickled input: %d %+v", status, ran)
+	}
 	held := spec("held", nil)
 	held.Secrets = &[]string{"HF_TOKEN"}
 	var preview apitypes.Preview
@@ -257,6 +261,8 @@ returning id`, workspace)
 			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain, pickled}}), http.StatusForbidden},
 		{"a pickled run of a function with a secret it does not list", nil,
 			keyedPath + "/run", asJSON(apitypes.RunTaskRequest{Input: pickled}), http.StatusForbidden},
+		{"a rerun of pickled input on a function with a secret it does not list", nil,
+			"/v1/workspaces/acme/tasks/" + ran.Tasks[0].Id.String() + "/rerun", nil, http.StatusForbidden},
 		{"JSON input to a function with a secret it does not list", nil,
 			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain}}), http.StatusCreated},
 		{"pickled input to a function whose secrets it lists", []string{"HF_TOKEN"},
