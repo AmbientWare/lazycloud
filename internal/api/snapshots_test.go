@@ -78,6 +78,50 @@ select a.workspace_id, r.id, r.workload_id, $3, (select id from host), 1, 1000, 
 from releases r join workloads w on w.id = r.workload_id join apps a on a.id = w.app_id where r.id = $1`, s.release, s.id, state, purpose, explicit)
 }
 
+func TestDeletingAWorkloadOrAppDeletesItsMemorySnapshotsOnceNoneRestores(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	const function = "/workloads/function/summarize_sales"
+	deployed := map[string]uuid.UUID{}
+	for _, app := range []string{"reports", "ledger", "tools", "kept"} {
+		deployed[app] = e.deployApp(app).Releases[0].Id
+	}
+	for _, path := range []string{"/apps/reports" + function, "/apps/ledger", "/apps/tools" + function} {
+		if status := e.do("DELETE", "/v1/workspaces/acme"+path, e.owner, nil, nil); status >= 300 {
+			t.Fatalf("delete %s: %d", path, status)
+		}
+	}
+	ofDeletedWorkload := e.storedSnapshot(deployed["reports"], false, apitypes.MemorySnapshotStateAvailable)
+	ofDeletedApp := e.storedSnapshot(deployed["ledger"], true, apitypes.MemorySnapshotStateFailed)
+	restoring := e.storedSnapshot(deployed["tools"], false, apitypes.MemorySnapshotStateAvailable)
+	e.restoringContainer(restoring, "starting", "instance", true)
+	live := e.storedSnapshot(deployed["kept"], false, apitypes.MemorySnapshotStateAvailable)
+
+	if _, err := e.execution.DeleteSnapshotsOfDeletedWorkloads(t.Context(), e.storage.DeleteSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	for name, row := range map[string]struct {
+		snapshot storedSnapshot
+		kept     bool
+	}{
+		"of a deleted workload":                        {ofDeletedWorkload, false},
+		"of a deleted app":                             {ofDeletedApp, false},
+		"of a deleted workload a sandbox is restoring": {restoring, true},
+		"of a live workload":                           {live, true},
+	} {
+		want := http.StatusNotFound
+		if row.kept {
+			want = http.StatusOK
+		}
+		if status := e.snapshotArchiveStatus(row.snapshot); status != want {
+			t.Errorf("the archive of a snapshot %s answers %d, want %d", name, status, want)
+		}
+		if exists := dbtest.One[bool](t, e.pool, "select exists (select 1 from memory_snapshots where id = $1)", row.snapshot.id); exists != row.kept {
+			t.Errorf("a snapshot %s: row kept %v, want %v", name, exists, row.kept)
+		}
+	}
+}
+
 func TestDeletingAMemorySnapshotRemovesItsArchive(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

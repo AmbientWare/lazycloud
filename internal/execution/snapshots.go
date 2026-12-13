@@ -299,10 +299,13 @@ func (e *Execution) RestoreFailed(ctx context.Context, snapshot uuid.UUID, reaso
 	return nil
 }
 
+// RemoveArchive deletes a memory snapshot's stored archive.
+type RemoveArchive func(ctx context.Context, workspace identity.WorkspaceID, snapshot uuid.UUID) error
+
 // DeleteSnapshot deletes a workspace's memory snapshot once remove has
 // deleted its archive. It refuses one a host is still taking and one a
 // pending or starting container restores.
-func (e *Execution) DeleteSnapshot(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID, remove func(context.Context) error) error {
+func (e *Execution) DeleteSnapshot(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID, remove RemoveArchive) error {
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		q := e.queries.WithTx(tx)
 		row, err := q.LockSnapshotForDelete(ctx, LockSnapshotForDeleteParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
@@ -321,12 +324,36 @@ func (e *Execution) DeleteSnapshot(ctx context.Context, workspace identity.Works
 		if err := q.DeleteSnapshot(ctx, id); err != nil {
 			return fmt.Errorf("delete snapshot row: %w", err)
 		}
-		return remove(ctx)
+		return remove(ctx, workspace, id)
 	})
 	if err != nil {
 		return fmt.Errorf("delete snapshot %s: %w", id, err)
 	}
 	return nil
+}
+
+const deletedWorkloadSnapshotBatch = 100
+
+// DeleteSnapshotsOfDeletedWorkloads deletes, through DeleteSnapshot, the
+// memory snapshots of deleted workloads and apps that no container still
+// restores, and returns how many it deleted.
+func (e *Execution) DeleteSnapshotsOfDeletedWorkloads(ctx context.Context, remove RemoveArchive) (int, error) {
+	rows, err := e.queries.SnapshotsOfDeletedWorkloads(ctx, deletedWorkloadSnapshotBatch)
+	if err != nil {
+		return 0, fmt.Errorf("read snapshots of deleted workloads: %w", err)
+	}
+	deleted := 0
+	var errs []error
+	for _, row := range rows {
+		err := e.DeleteSnapshot(ctx, identity.WorkspaceID(row.WorkspaceID), row.ID, remove)
+		switch {
+		case err == nil:
+			deleted++
+		case !errors.Is(err, ErrNotFound) && apitypes.CodeOf(err) != apitypes.Conflict:
+			errs = append(errs, err)
+		}
+	}
+	return deleted, errors.Join(errs...)
 }
 
 // TakeAutomaticSnapshots requests a snapshot of the first ready container

@@ -95,6 +95,20 @@ select s.state, exists (
 from memory_snapshots s where s.id = @id and s.workspace_id = @workspace_id
 for update of s;
 
+-- name: SnapshotsOfDeletedWorkloads :many
+select s.id, s.workspace_id
+from memory_snapshots s
+join releases r on r.id = s.release_id
+join workloads w on w.id = r.workload_id
+join apps a on a.id = w.app_id
+where (w.desired_state = 'deleted' or a.state = 'deleted') and s.state <> 'pending'
+  and not exists (
+      select 1 from containers c
+      where c.release_id = s.release_id and c.state in ('pending', 'starting')
+  )
+order by s.id
+limit @row_limit;
+
 -- name: DeleteSnapshot :exec
 delete from memory_snapshots where id = @id;
 

@@ -492,6 +492,46 @@ func (q *Queries) SnapshotView(ctx context.Context, id uuid.UUID) (SnapshotViewR
 	return i, err
 }
 
+const snapshotsOfDeletedWorkloads = `-- name: SnapshotsOfDeletedWorkloads :many
+select s.id, s.workspace_id
+from memory_snapshots s
+join releases r on r.id = s.release_id
+join workloads w on w.id = r.workload_id
+join apps a on a.id = w.app_id
+where (w.desired_state = 'deleted' or a.state = 'deleted') and s.state <> 'pending'
+  and not exists (
+      select 1 from containers c
+      where c.release_id = s.release_id and c.state in ('pending', 'starting')
+  )
+order by s.id
+limit $1
+`
+
+type SnapshotsOfDeletedWorkloadsRow struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+func (q *Queries) SnapshotsOfDeletedWorkloads(ctx context.Context, rowLimit int32) ([]SnapshotsOfDeletedWorkloadsRow, error) {
+	rows, err := q.db.Query(ctx, snapshotsOfDeletedWorkloads, rowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SnapshotsOfDeletedWorkloadsRow
+	for rows.Next() {
+		var i SnapshotsOfDeletedWorkloadsRow
+		if err := rows.Scan(&i.ID, &i.WorkspaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const takeAutomaticSnapshots = `-- name: TakeAutomaticSnapshots :many
 insert into memory_snapshots (workspace_id, release_id, container_id, automatic, state, failure, finished_at, traceparent)
 select distinct on (c.release_id) c.workspace_id, c.release_id, c.id, true,

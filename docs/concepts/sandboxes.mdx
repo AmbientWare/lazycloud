@@ -116,7 +116,8 @@ refused there.
 
 A memory snapshot is stored until you delete it with
 `delete_memory_snapshot()`, which is refused while a sandbox restoring it
-has not started yet.
+has not started yet. Deleting the sandbox or its app deletes its memory
+snapshots once no sandbox is starting from them.
 
 ## Call it from async code
 
