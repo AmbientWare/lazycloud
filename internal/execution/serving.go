@@ -82,7 +82,8 @@ func (e *Execution) WaitingAtOtherEdges(ctx context.Context, edge, release uuid.
 
 // ReadyContainer is a ready serve container of an HTTP workload or pod.
 type ReadyContainer struct {
-	Release   uuid.UUID
+	Release uuid.UUID
+	// Version is 0 for a preview.
 	Version   int
 	Container ContainerID
 	Host      uuid.UUID
@@ -91,7 +92,7 @@ type ReadyContainer struct {
 }
 
 // ReadyContainers lists the ready serve containers of every deployed
-// release of workload, newest version first.
+// release and preview of workload, newest version first and previews last.
 func (e *Execution) ReadyContainers(ctx context.Context, workload uuid.UUID) ([]ReadyContainer, error) {
 	rows, err := e.queries.ReadyContainers(ctx, workload)
 	if err != nil {
@@ -99,12 +100,10 @@ func (e *Execution) ReadyContainers(ctx context.Context, workload uuid.UUID) ([]
 	}
 	out := make([]ReadyContainer, 0, len(rows))
 	for _, row := range rows {
-		if row.Version != nil {
-			out = append(out, ReadyContainer{
-				Release: row.ReleaseID, Version: *row.Version, Container: ContainerID(row.ID), Host: *row.HostID,
-				Traceparent: pick.Value(row.Traceparent),
-			})
-		}
+		out = append(out, ReadyContainer{
+			Release: row.ReleaseID, Version: int(row.Version), Container: ContainerID(row.ID), Host: *row.HostID,
+			Traceparent: pick.Value(row.Traceparent),
+		})
 	}
 	return out, nil
 }

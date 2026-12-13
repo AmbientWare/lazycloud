@@ -35,6 +35,42 @@ func TestOnlyTheActiveReleaseKeepsAContainerWarm(t *testing.T) {
 	}
 }
 
+func TestReadyContainersHoldDeployedReleasesThenPreviews(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	deployed := deployedWorkload(t, pool, "shop", "endpoint", "web", `{"kind": "endpoint", "http": {}}`)
+	unversioned := func(digest string) releaseFixture {
+		f := deployed
+		f.release = dbtest.One[uuid.UUID](t, pool, `
+insert into releases (workload_id, spec, spec_digest, source_sha256)
+select workload_id, spec, sha256($2::bytea), source_sha256 from releases where id = $1 returning id`, deployed.release, digest)
+		return f
+	}
+	preview, workingTree := unversioned("preview"), unversioned("working tree")
+	dbtest.Exec(t, pool, `
+with u as (insert into users (email) values ('previewer@example.com') returning id)
+insert into previews (release_id, workspace_id, user_id, kind, lease_expires_at)
+select $1, $2, u.id, 'endpoint', now() + interval '1 minute' from u`,
+		preview.release, deployed.workspace)
+	host := newHost(t, pool)
+	for _, f := range []releaseFixture{preview, workingTree, deployed} {
+		readyContainer(t, pool, f, host, time.Minute)
+	}
+
+	ready, err := e.ReadyContainers(t.Context(), deployed.workload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []uuid.UUID
+	for _, c := range ready {
+		got = append(got, c.Release)
+	}
+	if len(got) != 2 || got[0] != deployed.release || got[1] != preview.release || ready[1].Version != 0 {
+		t.Fatalf("ready containers of releases %v; want the deployed release %s then the preview %s", got, deployed.release, preview.release)
+	}
+}
+
 func TestPendingDemandCannotStartAReleaseAfterItsImageIsDeleted(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
