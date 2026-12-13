@@ -90,18 +90,19 @@ func callerIdentityReply(account, arn, userID string) ec2fake.Reply {
 }
 
 type cfnStack struct {
-	Name        string
-	ID          string
-	Status      string
-	Outputs     map[string]string
-	RetainsRole bool
+	Name         string
+	ID           string
+	Status       string
+	StatusReason string
+	Outputs      map[string]string
+	RetainsRole  bool
 }
 
 func describeStacksReply(s cfnStack) ec2fake.Reply {
 	var b strings.Builder
 	fmt.Fprintf(&b, `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member>`+
-		`<StackName>%s</StackName><StackId>%s</StackId><StackStatus>%s</StackStatus><CreationTime>2026-09-30T12:00:00Z</CreationTime><Outputs>`,
-		ec2fake.Esc(s.Name), ec2fake.Esc(s.ID), ec2fake.Esc(s.Status))
+		`<StackName>%s</StackName><StackId>%s</StackId><StackStatus>%s</StackStatus><StackStatusReason>%s</StackStatusReason><CreationTime>2026-09-30T12:00:00Z</CreationTime><Outputs>`,
+		ec2fake.Esc(s.Name), ec2fake.Esc(s.ID), ec2fake.Esc(s.Status), ec2fake.Esc(s.StatusReason))
 	keys := make([]string, 0, len(s.Outputs))
 	for k := range s.Outputs {
 		keys = append(keys, k)

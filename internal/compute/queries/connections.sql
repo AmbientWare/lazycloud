@@ -33,7 +33,7 @@ update cloud_connections
 set phase = @phase, revision = revision + 1,
     next_step_at = now() + make_interval(secs => sqlc.narg(step_delay_seconds)::float8),
     step_attempts = @step_attempts, action_url = sqlc.narg(action_url), action_label = sqlc.narg(action_label),
-    updated_at = now()
+    waits_in = sqlc.narg(waits_in), updated_at = now()
 where id = @id
 returning *;
 

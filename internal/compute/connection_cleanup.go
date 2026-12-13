@@ -67,7 +67,7 @@ type outcome struct {
 
 func moveTo(conn Connection, phase ConnectionPhase, next *time.Duration) outcome {
 	return outcome{done: func(ctx context.Context, _ pgx.Tx, q *Queries) error {
-		return setPhase(ctx, q, conn.ID, phase, next, 0, nil)
+		return setPhase(ctx, q, conn.ID, phase, next, 0)
 	}}
 }
 
@@ -98,19 +98,36 @@ func (c *Compute) settle(ctx context.Context, conn Connection, o outcome) error 
 		case errors.As(o.err, &refused):
 			step := *o.action
 			step.Label = database.Truncate(refused.label, maxMessage)
-			return setPhase(ctx, q, conn.ID, ConnActionRequire, nil, attempts, &step)
+			return awaitCustomer(ctx, q, conn, attempts, &step)
 		case o.until != nil:
-			return setPhase(ctx, q, conn.ID, conn.Phase, new(min(time.Until(*o.until), time.Minute)), attempts, nil)
+			return setPhase(ctx, q, conn.ID, conn.stage(), new(min(time.Until(*o.until), time.Minute)), attempts)
+		case conn.Phase == ConnActionRequire:
+			return awaitCustomer(ctx, q, conn, attempts, conn.Customer)
 		case attempts >= cleanupAttempts:
-			return setPhase(ctx, q, conn.ID, ConnActionRequire, nil, attempts+1,
+			return awaitCustomer(ctx, q, conn, attempts,
 				cmp.Or(o.action, &CustomerStep{URL: stacksURL(connectionRegion), Label: "Review LazyCloud's resources in AWS"}))
 		}
-		return setPhase(ctx, q, conn.ID, conn.Phase, new(arith.Doubled(10*time.Second, 5*time.Minute, int(attempts))), attempts+1, nil)
+		return setPhase(ctx, q, conn.ID, conn.Phase, new(cleanupBackoff(attempts)), attempts+1)
 	})
 	if err == nil && o.err != nil && refused == nil {
 		err = fmt.Errorf("connection step: %w", o.err)
 	}
 	return err
+}
+
+func awaitCustomer(ctx context.Context, q *Queries, conn Connection, attempts int32, step *CustomerStep) error {
+	if _, err := q.SetConnectionPhase(ctx, SetConnectionPhaseParams{
+		ID: conn.ID, Phase: string(ConnActionRequire), StepAttempts: attempts + 1,
+		StepDelaySeconds: new(cleanupBackoff(attempts).Seconds()), ActionUrl: &step.URL, ActionLabel: &step.Label,
+		WaitsIn: new(string(conn.stage())),
+	}); err != nil {
+		return fmt.Errorf("set connection phase: %w", err)
+	}
+	return nil
+}
+
+func cleanupBackoff(attempts int32) time.Duration {
+	return arith.Doubled(10*time.Second, 5*time.Minute, int(attempts))
 }
 
 func (c *Compute) expirePending(conn Connection) outcome {
@@ -127,7 +144,7 @@ func retirePending(ctx context.Context, tx pgx.Tx, q *Queries, conn Connection) 
 	if err := q.SetAuthorizationPhase(ctx, SetAuthorizationPhaseParams{ID: conn.Pending.ID, Phase: string(AuthRetiring), Slot: new(string(slotRetiring))}); err != nil {
 		return fmt.Errorf("retire pending authorization: %w", err)
 	}
-	if err := setPhase(ctx, q, conn.ID, ConnRetiring, dueNow(), 0, nil); err != nil {
+	if err := setPhase(ctx, q, conn.ID, ConnRetiring, dueNow(), 0); err != nil {
 		return err
 	}
 	return notifyChannel(ctx, tx, conn.ID)
@@ -183,7 +200,7 @@ func (c *Compute) revoke(ctx context.Context, conn Connection) outcome {
 		}
 		return c.finishRevoke(ctx, conn)
 	}
-	if conn.Active != nil && conn.Phase == ConnRevoking {
+	if conn.Active != nil && conn.stage() == ConnRevoking {
 		left, err := c.sweepInstances(ctx, scope, conn)
 		if err != nil || left > 0 {
 			return outcome{err: err, action: c.instancesAction(conn)}
@@ -227,11 +244,11 @@ func (c *Compute) revoke(ctx context.Context, conn Connection) outcome {
 	gone, err := c.deleteStack(ctx, scope, last)
 	var refused *customerAction
 	switch {
-	case errors.As(err, &refused) && access.deleteRequested != nil:
+	case errors.As(err, &refused) && accessDenied(refused.cause) && access.deleteRequested != nil:
 		// CloudFormation removes the role's policies just before the role;
 		// a later step finds the role gone.
 		return outcome{err: refused.cause, action: last.action()}
-	case err != nil || !gone && conn.Phase == ConnVerifying && access.deleteRequested != nil:
+	case err != nil || !gone && conn.stage() == ConnVerifying && access.deleteRequested != nil:
 		return outcome{err: err, action: last.action()}
 	case !gone:
 		return moveTo(conn, ConnVerifying, new(10*time.Second))
@@ -371,7 +388,8 @@ func (c *Compute) deleteStack(ctx context.Context, scope awsScope, s *connection
 		}
 		return true, nil
 	}
-	if out.Stacks[0].StackStatus == cftypes.StackStatusDeleteInProgress {
+	stack := out.Stacks[0]
+	if stack.StackStatus == cftypes.StackStatusDeleteInProgress {
 		return false, nil
 	}
 	if _, err := cf.DeleteStack(ctx, &cloudformation.DeleteStackInput{StackName: aws.String(s.name)}); err != nil {
@@ -380,8 +398,14 @@ func (c *Compute) deleteStack(ctx context.Context, scope awsScope, s *connection
 	if err := c.queries.StackDeleteRequested(ctx, StackDeleteRequestedParams{ID: s.authorization, StackID: s.id}); err != nil {
 		return false, fmt.Errorf("record stack deletion: %w", err)
 	}
+	if stack.StackStatus == cftypes.StackStatusDeleteFailed {
+		reason := cmp.Or(aws.ToString(stack.StackStatusReason), string(stack.StackStatus))
+		return false, &customerAction{label: "AWS could not delete the stack " + s.name + ": " + reason, cause: errStackDeleteFailed}
+	}
 	return false, nil
 }
+
+var errStackDeleteFailed = errors.New("CloudFormation could not delete the stack")
 
 // teardownPolicy is the connection role's policy that lets it delete its
 // stacks and its connection's roles, itself included.
@@ -543,7 +567,7 @@ func (c *Compute) retire(ctx context.Context, conn Connection) outcome {
 				return fmt.Errorf("retire authorization: %w", err)
 			}
 		}
-		return setPhase(ctx, q, conn.ID, ConnReady, nil, 0, nil)
+		return setPhase(ctx, q, conn.ID, ConnReady, nil, 0)
 	}}
 }
 

@@ -156,9 +156,10 @@ func newCustomerAWS(e *ec2fake.Emulator) *customerAWS {
 				return ec2fake.QueryError(http.StatusForbidden, "AccessDenied", "User is not authorized to perform: cloudformation:DeleteStack")
 			}
 			role := s.Outputs["ConnectionRoleArn"]
+			s.StatusReason = ""
 			switch {
 			case c.failDelete[name]:
-				s.Status = "DELETE_FAILED"
+				s.Status, s.StatusReason = "DELETE_FAILED", "The following resource(s) failed to delete: [NodeRole]. "
 			case s.RetainsRole:
 				s.Status = "DELETE_COMPLETE"
 			case call.AccessKey == assumedKey(role):
@@ -838,6 +839,17 @@ func removeUnattended(t *testing.T, o owners, account identity.UserID, conn comp
 	}
 }
 
+func advanceUntilRemoved(t *testing.T, o owners, account identity.UserID, conn compute.Connection) {
+	t.Helper()
+	for n := 0; n < 5 && phaseOf(t, o, account) != ""; n++ {
+		due(t, o, conn)
+		advance(t, o)
+	}
+	if c := current(t, o, account); c != nil {
+		t.Fatalf("the connection is %s (%+v), want removed", c.Phase, c.Customer)
+	}
+}
+
 func customerURL(c *compute.Connection) string {
 	if c.Customer == nil {
 		return ""
@@ -1233,7 +1245,7 @@ func TestARevokedRoleDuringTheDrainEndsInForget(t *testing.T) {
 		t.Fatal("the forgotten connection's host keeps its agent token")
 	}
 
-	t.Run("a stack that fails to delete is retried once the customer deletes it", func(t *testing.T) {
+	t.Run("a stack AWS fails to delete shows why and goes once the cause is cleared", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 		o, _, customer := connectionFleet(t)
@@ -1246,24 +1258,19 @@ func TestARevokedRoleDuringTheDrainEndsInForget(t *testing.T) {
 		if _, err := o.compute.Disconnect(ctx, alice); err != nil {
 			t.Fatal(err)
 		}
-		for n := 0; n < 30 && phaseOf(t, o, alice) != compute.ConnActionRequire; n++ {
+		for n := 0; n < 15 && phaseOf(t, o, alice) != compute.ConnActionRequire; n++ {
 			due(t, o, conn)
 			advance(t, o)
 		}
 		stuck := current(t, o, alice)
-		if stuck == nil || stuck.Phase != compute.ConnActionRequire || !strings.Contains(customerURL(stuck), "console.aws.amazon.com/cloudformation") {
-			t.Fatalf("after DELETE_FAILED: %+v, want action_required with the stack's console URL", stuck)
+		if stuck == nil || stuck.Phase != compute.ConnActionRequire || !strings.Contains(customerURL(stuck), "console.aws.amazon.com/cloudformation") ||
+			!strings.Contains(stuck.Customer.Label, "failed to delete: [NodeRole]") {
+			t.Fatalf("after DELETE_FAILED: %+v, want action_required with the stack's console URL and why AWS failed", stuck)
 		}
-		customer.deleteStack(conn.Active.StackName)
-		retried, err := o.compute.Retry(ctx, alice)
-		if err != nil || retried.Phase != compute.ConnDraining {
-			t.Fatalf("retry: %+v %v, want the removal started over", retried, err)
-		}
-		advance(t, o)
-		advance(t, o)
-		if phase := phaseOf(t, o, alice); phase != "" {
-			t.Fatalf("after retry the connection is %s, want deleted", phase)
-		}
+		customer.mu.Lock()
+		customer.failDelete[conn.Active.StackName] = false
+		customer.mu.Unlock()
+		advanceUntilRemoved(t, o, alice, conn)
 	})
 	t.Run("instances that outlast the drain bound", func(t *testing.T) {
 		t.Parallel()

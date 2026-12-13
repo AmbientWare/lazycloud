@@ -235,6 +235,7 @@ type Connection struct {
 	// it.
 	ConsoleURL       *string
 	removalRequested *time.Time
+	waitsIn          ConnectionPhase
 }
 
 // CustomerStep is what the customer does in AWS: Label, at URL.
@@ -245,6 +246,13 @@ type CustomerStep struct {
 // HostsWorkloads reports whether new workloads can be placed in the account.
 func (c Connection) HostsWorkloads() bool {
 	return c.Active != nil && hostsWorkloads(c.Phase, c.Active.Phase)
+}
+
+func (c Connection) stage() ConnectionPhase {
+	if c.Phase == ConnActionRequire {
+		return c.waitsIn
+	}
+	return c.Phase
 }
 
 func (c Connection) removing() bool {
@@ -501,6 +509,7 @@ func connectionOf(row CloudConnection, auths []CloudAuthorization) Connection {
 	conn := Connection{
 		ID: row.ID, AWSAccountID: row.AwsAccountID, Phase: ConnectionPhase(row.Phase), Revision: int(row.Revision),
 		NextRetryAt: row.NextStepAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, removalRequested: row.RemovalRequestedAt,
+		waitsIn: ConnectionPhase(pick.Value(row.WaitsIn)),
 	}
 	if row.ActionUrl != nil && row.ActionLabel != nil {
 		conn.Customer = &CustomerStep{URL: *row.ActionUrl, Label: *row.ActionLabel}
@@ -626,13 +635,10 @@ func (c *Compute) PublishConnectionTemplate(ctx context.Context) error {
 	return nil
 }
 
-func setPhase(ctx context.Context, q *Queries, id uuid.UUID, phase ConnectionPhase, next *time.Duration, attempts int32, action *CustomerStep) error {
+func setPhase(ctx context.Context, q *Queries, id uuid.UUID, phase ConnectionPhase, next *time.Duration, attempts int32) error {
 	params := SetConnectionPhaseParams{ID: id, Phase: string(phase), StepAttempts: attempts}
 	if next != nil {
 		params.StepDelaySeconds = new(next.Seconds())
-	}
-	if action != nil {
-		params.ActionUrl, params.ActionLabel = &action.URL, &action.Label
 	}
 	if _, err := q.SetConnectionPhase(ctx, params); err != nil {
 		return fmt.Errorf("set connection phase: %w", err)
@@ -682,7 +688,7 @@ func (c *Compute) Reconnect(ctx context.Context, account identity.UserID, roleAR
 		if err := c.insertAuthorization(ctx, q, row, gen, req); err != nil {
 			return err
 		}
-		return setPhase(ctx, q, row.ID, ConnReconnecting, dueNow(), 0, nil)
+		return setPhase(ctx, q, row.ID, ConnReconnecting, dueNow(), 0)
 	})
 	if err != nil {
 		return Connection{}, fmt.Errorf("reconnect AWS: %w", err)
@@ -784,7 +790,7 @@ func beginRemoval(ctx context.Context, tx pgx.Tx, q *Queries, conn Connection) (
 	if err := q.RequestRemoval(ctx, conn.ID); err != nil {
 		return false, fmt.Errorf("record removal: %w", err)
 	}
-	if err := setPhase(ctx, q, conn.ID, phase, dueNow(), 0, nil); err != nil {
+	if err := setPhase(ctx, q, conn.ID, phase, dueNow(), 0); err != nil {
 		return false, err
 	}
 	return false, notifyChannel(ctx, tx, conn.ID)
@@ -889,12 +895,12 @@ func (c *Compute) Retry(ctx context.Context, account identity.UserID) (Connectio
 			} else if err := q.RequestRemoval(ctx, row.ID); err != nil {
 				return fmt.Errorf("record removal: %w", err)
 			}
-			if err := setPhase(ctx, q, row.ID, next, dueNow(), 0, nil); err != nil {
+			if err := setPhase(ctx, q, row.ID, next, dueNow(), 0); err != nil {
 				return err
 			}
 			return notifyChannel(ctx, tx, row.ID)
 		case ConnDegraded, ConnAwaiting, ConnReconnecting:
-			return setPhase(ctx, q, row.ID, conn.Phase, dueNow(), 0, nil)
+			return setPhase(ctx, q, row.ID, conn.Phase, dueNow(), 0)
 		case ConnValidating, ConnReady, ConnRetiring, ConnDraining, ConnRevoking, ConnVerifying:
 		}
 		return nil

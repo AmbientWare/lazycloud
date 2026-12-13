@@ -148,7 +148,7 @@ func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual b
 			case conn.Active == nil && (failure.step != nil || failure.code == ErrAssumeRoleDenied || failure.code == ErrUpstreamUnavailabl):
 				phase = ConnAwaiting
 			}
-			return setPhase(ctx, q, id, phase, new(nextCheck(target, failure, attempts)), attempts, nil)
+			return setPhase(ctx, q, id, phase, new(nextCheck(target, failure, attempts)), attempts)
 		}
 		if err := q.AuthorizationValidated(ctx, AuthorizationValidatedParams{
 			ID: target.ID, StackID: pick.NilIfZero(result.stackID),
@@ -157,7 +157,7 @@ func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual b
 			return fmt.Errorf("record validation: %w", err)
 		}
 		if conn.Pending == nil || target.ID != conn.Pending.ID {
-			return setPhase(ctx, q, id, ConnReady, nil, 0, nil)
+			return setPhase(ctx, q, id, ConnReady, nil, 0)
 		}
 		if conn.Active != nil {
 			if err := q.SetAuthorizationPhase(ctx, SetAuthorizationPhaseParams{ID: conn.Active.ID, Phase: string(AuthRetiring), Slot: new(string(slotRetiring))}); err != nil {
@@ -168,9 +168,9 @@ func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual b
 			return fmt.Errorf("activate authorization: %w", err)
 		}
 		if conn.Active != nil {
-			return setPhase(ctx, q, id, ConnRetiring, dueNow(), 0, nil)
+			return setPhase(ctx, q, id, ConnRetiring, dueNow(), 0)
 		}
-		if err := setPhase(ctx, q, id, ConnReady, nil, 0, nil); err != nil {
+		if err := setPhase(ctx, q, id, ConnReady, nil, 0); err != nil {
 			return err
 		}
 		return notifyChannel(ctx, tx, id)
@@ -323,7 +323,7 @@ func (c *Compute) advanceConnection(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	switch conn.Phase {
+	switch conn.stage() {
 	case ConnAwaiting, ConnReconnecting, ConnDegraded, ConnValidating, ConnReady:
 		if p := conn.Pending; p != nil && p.expiresAt != nil && p.expiresAt.Before(time.Now()) {
 			return c.settle(ctx, conn, c.expirePending(conn))
