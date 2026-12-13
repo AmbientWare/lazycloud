@@ -48,8 +48,13 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.fail(w, r, err)
 		return
 	}
-	if t.authorized && e.turnedAway(w, r, t.workload) {
-		return
+	if t.authorized {
+		held, hold := e.admit(w, r, t.workload)
+		if held == nil {
+			return
+		}
+		defer hold.Release()
+		r = held
 	}
 	e.serveTarget(w, r, t, t.authorized)
 }
@@ -112,19 +117,17 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusForbidden, apitypes.Forbidden, err.Error())
 	case errors.Is(err, errTooManyWait):
 		apitypes.WriteError(w, http.StatusTooManyRequests, apitypes.Unavailable, "endpoint request buffer is full")
-	case errors.Is(err, errNoCapacity):
-		apitypes.WriteError(w, http.StatusGatewayTimeout, apitypes.Unavailable, err.Error())
 	case errors.As(err, &failed):
 		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, failed.Error())
 	case errors.Is(err, errBodyTooLarge):
 		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, err.Error())
-	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull):
+	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull), errors.Is(err, errNoCapacity):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
 	case clientLeft(r, err):
 		apitypes.WriteClientClosed(w)
 	default:
 		e.logger.ErrorContext(r.Context(), "edge request failed", "host", r.Host, "path", r.URL.Path, "error", err)
-		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the workload")
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the request could not reach the workload")
 	}
 }
 
@@ -366,7 +369,7 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 			gone := refusal.GetKind() == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING
 			if !busy && !gone {
 				e.logger.WarnContext(ctx, "forward failed", "container_id", held.slot.id, "message", refusal.GetMessage())
-				apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the workload's container failed: "+refusal.GetMessage())
+				apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the workload's container failed: "+refusal.GetMessage())
 				return
 			}
 			if gone {

@@ -115,14 +115,18 @@ func (a *accountLoops) deleteWorkspaces(ctx context.Context) (more bool) {
 		if !billed {
 			continue
 		}
-		emptyBarLatePresignedUploads, err := a.storage.DeleteWorkspaceStorage(ctx, a.logger, ws.ID)
+		progress, err := a.storage.DeleteWorkspaceStorage(ctx, a.logger, ws.ID)
 		if err != nil {
 			a.logger.ErrorContext(ctx, "delete workspace storage", "workspace", ws.Name, "error", err)
 			continue
 		}
-		if !emptyBarLatePresignedUploads {
+		switch progress {
+		case storage.DeletionMore:
 			more = true
 			continue
+		case storage.DeletionWaiting:
+			continue
+		case storage.DeletionDone:
 		}
 		if err := a.images.DeleteWorkspaceImages(ctx, ws.ID); err != nil {
 			a.logger.ErrorContext(ctx, "delete workspace images", "workspace", ws.Name, "error", err)

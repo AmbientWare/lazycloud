@@ -27,7 +27,8 @@ the time each one is a member.
 
 Every charge comes out of one prepaid credit balance, funded by trial credit,
 subscription credit, and credit you buy. Purchased credit doesn't expire. Trial
-and subscription credit expire on their stated dates. Credit that expires
+and subscription credit expire on their stated dates; Billing and
+`GET /v1/billing` list each credit with what is left and when it expires. Credit that expires
 first is spent first. Seats are the one exception: only credit you buy pays
 for them. Subscription fees bill separately. The Usage page breaks spend down
 by app and workload.
@@ -70,16 +71,19 @@ bills at half the base compute rate, plus its own disk. A size's monthly price
 is 730 hours of that, billed by the second while the database runs. Volume storage includes
 artifacts and prorates over a 30-day month.
 
-On a connected AWS account, AWS bills the machines and LazyCloud charges a
-management fee as a percentage of base compute rates. The
+On a connected AWS account, AWS bills the machines and the storage kept
+there: volumes, disks, and databases' disks and backups. LazyCloud charges a
+management fee as a percentage of base compute rates, so a standby's fee is
+half its primary's too. Artifacts, which LazyCloud stores, and egress through
+LazyCloud bill as they do anywhere. The
 [pricing catalog](https://lazycloud.dev/v1/pricing) has every published
 rate and its effective date.
 
 ## Plans
 
-Free has no fee and a one-time trial credit. Team adds monthly usage credit,
-higher concurrency, custom domains, disks, and three members across the
-account's workspaces. Business includes ten members and adds more credit and
+Free has no fee, a one-time trial credit and one workspace for you alone. Team
+adds monthly usage credit, higher concurrency, custom domains, disks, any
+number of workspaces, and three members across the account's workspaces. Business includes ten members and adds more credit and
 concurrency, longer log and artifact retention, seven daily
 [database backups](/concepts/databases#backups-and-restore) where Team keeps
 three, and a connected AWS account.
@@ -100,13 +104,15 @@ when those are created. On Business, a member past the included number needs a
 positive balance instead.
 
 A deploy checks what the plan allows before anything builds: the disk size
-limit, region selection, GPU models, GPUs per container, and a warm minimum
-that the concurrency limit could never meet. It also checks that every secret
+limit, region selection, GPU models, GPUs per container, and warm minimums
+that, added to the rest of the account's, the concurrency limit could never
+meet. It also checks that every secret
 a workload names exists. A refused deploy changes nothing and prints one line
 per workload and limit, with the card or plan that lifts it. Balance and
 spending limits are checked as work starts, since they change after a deploy.
 
 At a zero balance, new work and transfers stop and running compute shuts down.
+Its running tasks fail with the reason instead of retrying.
 Usage records periodically, so the balance can dip below zero first, and added
 credit covers that before anything else.
 

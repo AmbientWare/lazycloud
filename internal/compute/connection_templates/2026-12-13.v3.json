@@ -1,0 +1,297 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "LazyCloud: lets LazyCloud run its compute fleet in this account, in every region it runs in: its networks, instances and reserves, its workspaces' volumes and disks in buckets here, and its databases' EBS volumes and snapshots.",
+  "Parameters": {
+    "TargetAccountId": {"Type": "String", "AllowedPattern": "^[0-9]{12}$"},
+    "PlatformPrincipalArn": {"Type": "String"},
+    "ExternalId": {"Type": "String", "MinLength": 32, "NoEcho": true},
+    "ConnectionRoleName": {"Type": "String"},
+    "StackPrefix": {"Type": "String"},
+    "BucketPrefix": {"Type": "String", "AllowedPattern": "^[a-z0-9][a-z0-9-]{0,23}$"},
+    "FleetName": {"Type": "String"},
+    "NodeRoleName": {"Type": "String"},
+    "NodeInstanceProfileName": {"Type": "String"}
+  },
+  "Rules": {
+    "TargetAccountMustMatch": {
+      "Assertions": [
+        {
+          "Assert": {"Fn::Equals": [{"Ref": "TargetAccountId"}, {"Ref": "AWS::AccountId"}]},
+          "AssertDescription": "Open this authorization in the selected AWS account."
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "ConnectionRole": {
+      "Type": "AWS::IAM::Role",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RoleName": {"Ref": "ConnectionRoleName"},
+        "Tags": [{"Key": "lazycloud:fleet", "Value": {"Ref": "FleetName"}}],
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {"AWS": {"Ref": "PlatformPrincipalArn"}},
+              "Action": "sts:AssumeRole",
+              "Condition": {"StringEquals": {"sts:ExternalId": {"Ref": "ExternalId"}}}
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "lazycloud-compute",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "Describe",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSnapshots",
+                    "ec2:DescribeSpotInstanceRequests", "ec2:DescribeImages",
+                    "ec2:DescribeAvailabilityZones", "ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeInternetGateways",
+                    "ec2:DescribeRouteTables", "ec2:DescribeSecurityGroups", "ec2:DescribeVpcEndpoints",
+                    "ec2:DescribeSecurityGroupRules", "servicequotas:GetServiceQuota", "sts:GetCallerIdentity",
+                    "ssm:GetParameters"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "LaunchTagged",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"},
+                    {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:volume/*"}
+                  ],
+                  "Condition": {"StringEquals": {"aws:RequestTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "LaunchInFleetNetworks",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:network-interface/*"},
+                    {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:spot-instances-request/*"},
+                    {"Fn::Sub": "arn:${AWS::Partition}:ec2:*::image/*"}
+                  ]
+                },
+                {
+                  "Sid": "LaunchInFleetSubnets",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:subnet/*"},
+                    {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"}
+                  ],
+                  "Condition": {"StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "TagAtCreation",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateTags",
+                  "Resource": [
+                    {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:*"},
+                    {"Fn::Sub": "arn:${AWS::Partition}:ec2:*::snapshot/*"}
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:CreateAction": [
+                        "RunInstances", "AuthorizeSecurityGroupIngress", "CreateVpc", "CreateSubnet", "CreateInternetGateway",
+                        "CreateRouteTable", "CreateSecurityGroup", "CreateVpcEndpoint", "CreateVolume", "CreateSnapshot"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Sid": "CreateTaggedVolumes",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateVolume",
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:volume/*"},
+                  "Condition": {"StringEquals": {"aws:RequestTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "CreateTaggedSnapshots",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateSnapshot",
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*::snapshot/*"},
+                  "Condition": {"StringEquals": {"aws:RequestTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "UseTaggedVolumes",
+                  "Effect": "Allow",
+                  "Action": ["ec2:AttachVolume", "ec2:DetachVolume", "ec2:ModifyVolume", "ec2:DeleteVolume", "ec2:CreateSnapshot"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:volume/*"},
+                  "Condition": {"StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "AttachToTaggedInstances",
+                  "Effect": "Allow",
+                  "Action": ["ec2:AttachVolume", "ec2:DetachVolume"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"},
+                  "Condition": {"StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "UseTaggedSnapshots",
+                  "Effect": "Allow",
+                  "Action": ["ec2:CreateVolume", "ec2:DeleteSnapshot"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*::snapshot/*"},
+                  "Condition": {"StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "EncryptVolumes",
+                  "Effect": "Allow",
+                  "Action": ["kms:DescribeKey", "kms:GenerateDataKeyWithoutPlaintext", "kms:Decrypt", "kms:ReEncryptFrom", "kms:ReEncryptTo"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:kms:*:${AWS::AccountId}:key/*"},
+                  "Condition": {
+                    "StringLike": {"kms:ViaService": "ec2.*.amazonaws.com"},
+                    "StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}}
+                  }
+                },
+                {
+                  "Sid": "GrantVolumeKeysToEC2",
+                  "Effect": "Allow",
+                  "Action": "kms:CreateGrant",
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:kms:*:${AWS::AccountId}:key/*"},
+                  "Condition": {
+                    "StringLike": {"kms:ViaService": "ec2.*.amazonaws.com"},
+                    "StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}},
+                    "Bool": {"kms:GrantIsForAWSResource": "true"}
+                  }
+                },
+                {
+                  "Sid": "ActOnTagged",
+                  "Effect": "Allow",
+                  "Action": ["ec2:TerminateInstances", "ec2:StartInstances", "ec2:StopInstances"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"},
+                  "Condition": {"StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "CancelTaggedSpotRequests",
+                  "Effect": "Allow",
+                  "Action": "ec2:CancelSpotInstanceRequests",
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:spot-instances-request/*"},
+                  "Condition": {"StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "CreateFleetNetworks",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:CreateVpc", "ec2:CreateSubnet", "ec2:CreateInternetGateway", "ec2:CreateRouteTable",
+                    "ec2:CreateSecurityGroup", "ec2:CreateVpcEndpoint", "ec2:AuthorizeSecurityGroupIngress"
+                  ],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:*"},
+                  "Condition": {"StringEquals": {"aws:RequestTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "ManageFleetNetworks",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:CreateSubnet", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup", "ec2:CreateVpcEndpoint",
+                    "ec2:ModifyVpcAttribute", "ec2:ModifySubnetAttribute", "ec2:AttachInternetGateway",
+                    "ec2:DetachInternetGateway", "ec2:CreateRoute", "ec2:AssociateRouteTable", "ec2:AuthorizeSecurityGroupIngress",
+                    "ec2:DeleteVpc", "ec2:DeleteSubnet", "ec2:DeleteInternetGateway", "ec2:DeleteRouteTable",
+                    "ec2:DeleteSecurityGroup", "ec2:DeleteVpcEndpoints"
+                  ],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:*"},
+                  "Condition": {"StringEquals": {"aws:ResourceTag/lazycloud:fleet": {"Ref": "FleetName"}}}
+                },
+                {
+                  "Sid": "PassNodeRole",
+                  "Effect": "Allow",
+                  "Action": "iam:PassRole",
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${NodeRoleName}"},
+                  "Condition": {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}
+                },
+                {
+                  "Sid": "SpotServiceRole",
+                  "Effect": "Allow",
+                  "Action": "iam:CreateServiceLinkedRole",
+                  "Resource": "*",
+                  "Condition": {"StringEquals": {"iam:AWSServiceName": "spot.amazonaws.com"}}
+                },
+                {
+                  "Sid": "WorkspaceBuckets",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:CreateBucket", "s3:DeleteBucket", "s3:PutBucketCORS", "s3:PutLifecycleConfiguration", "s3:ListBucket",
+                    "s3:ListBucketMultipartUploads"
+                  ],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:s3:::${BucketPrefix}-${AWS::AccountId}-*"},
+                  "Condition": {"StringEquals": {"s3:ResourceAccount": {"Ref": "AWS::AccountId"}}}
+                },
+                {
+                  "Sid": "WorkspaceObjects",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"
+                  ],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:s3:::${BucketPrefix}-${AWS::AccountId}-*/*"},
+                  "Condition": {"StringEquals": {"s3:ResourceAccount": {"Ref": "AWS::AccountId"}}}
+                },
+                {
+                  "Sid": "DeleteOwnResources",
+                  "Effect": "Allow",
+                  "Action": [
+                    "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:GetRole", "iam:RemoveRoleFromInstanceProfile",
+                    "iam:DeleteInstanceProfile", "iam:GetInstanceProfile", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
+                    "iam:DetachRolePolicy"
+                  ],
+                  "Resource": "*",
+                  "Condition": {"StringEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com"}}
+                }
+              ]
+            }
+          },
+          {
+            "PolicyName": "lazycloud-teardown",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "OwnStacks",
+                  "Effect": "Allow",
+                  "Action": ["cloudformation:DescribeStacks", "cloudformation:DescribeStackEvents", "cloudformation:DeleteStack"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/${StackPrefix}*/*"}
+                },
+                {
+                  "Sid": "DeleteConnectionRoles",
+                  "Effect": "Allow",
+                  "Action": ["iam:ListRolePolicies", "iam:DeleteRolePolicy", "iam:DeleteRole"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${StackPrefix}-g*"}
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "NodeRole": {
+      "Type": "AWS::IAM::Role",
+      "DependsOn": "ConnectionRole",
+      "Properties": {
+        "RoleName": {"Ref": "NodeRoleName"},
+        "Tags": [{"Key": "lazycloud:fleet", "Value": {"Ref": "FleetName"}}],
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]
+        },
+        "ManagedPolicyArns": [{"Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"}]
+      }
+    },
+    "NodeInstanceProfile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "DependsOn": "ConnectionRole",
+      "Properties": {"InstanceProfileName": {"Ref": "NodeInstanceProfileName"}, "Roles": [{"Ref": "NodeRole"}]}
+    }
+  },
+  "Outputs": {
+    "ConnectionRoleArn": {"Value": {"Fn::GetAtt": ["ConnectionRole", "Arn"]}},
+    "NodeRoleArn": {"Value": {"Fn::GetAtt": ["NodeRole", "Arn"]}},
+    "NodeInstanceProfileName": {"Value": {"Ref": "NodeInstanceProfile"}}
+  }
+}

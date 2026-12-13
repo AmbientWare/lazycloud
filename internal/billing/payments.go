@@ -12,6 +12,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
@@ -23,9 +24,11 @@ const (
 	purchaseRetryWindow = 20 * time.Hour
 	paymentSweepBatch   = 50
 	reloadBatch         = 20
-	// settledRecheck is when a succeeded purchase is read again for refunds
-	// and disputes if no delivery reports them first.
+	// settledRecheck is how often a succeeded purchase is read again for
+	// refunds and disputes no delivery reported, until disputeWindow after
+	// it was made, past which a card payment can no longer be disputed.
 	settledRecheck = 30 * 24 * time.Hour
+	disputeWindow  = 120 * 24 * time.Hour
 	// maxError bounds the errors stored with purchases, plan changes and
 	// webhook events.
 	maxError = 500
@@ -196,7 +199,7 @@ func (b *Billing) openCheckout(ctx context.Context, s *stripeProvider, customer 
 	}
 	if err := b.queries.SetCheckout(ctx, SetCheckoutParams{
 		ID: purchase.ID, CheckoutSessionID: &session.id, CheckoutUrl: &session.url, CheckoutExpiresAt: &session.expires,
-		NextAttemptAt: session.expires.Add(time.Minute),
+		NextAttemptAt: new(time.Now().Add(time.Minute)),
 	}); err != nil {
 		return fmt.Errorf("record checkout: %w", err)
 	}
@@ -302,8 +305,27 @@ func (b *Billing) settlePurchase(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+func pendingRecheck(row CreditPurchase) *time.Time {
+	next := time.Now().Add(max(time.Minute, time.Since(row.CreatedAt)))
+	if row.CheckoutExpiresAt != nil {
+		next = pick.Earlier(next, row.CheckoutExpiresAt.Add(time.Minute))
+	}
+	return &next
+}
+
+// settledRecheckAt is when a succeeded purchase made at created is read
+// again after a read at now: settledRecheck on, and last at the end of its
+// dispute window; nil once that read is done.
+func settledRecheckAt(created, now time.Time) *time.Time {
+	closes := created.Add(disputeWindow)
+	if !now.Before(closes) {
+		return nil
+	}
+	return new(pick.Earlier(now.Add(settledRecheck), closes))
+}
+
 func recordPayment(ctx context.Context, q *Queries, row CreditPurchase, p payment) error {
-	params := SettlePurchaseParams{ID: row.ID, Status: p.status, ReversedNanos: row.ReversedNanos, NextAttemptAt: time.Now().Add(time.Minute)}
+	params := SettlePurchaseParams{ID: row.ID, Status: p.status, ReversedNanos: row.ReversedNanos, NextAttemptAt: pendingRecheck(row)}
 	if p.intent != "" {
 		params.PaymentIntentID = &p.intent
 	}
@@ -325,7 +347,7 @@ func recordPayment(ctx context.Context, q *Queries, row CreditPurchase, p paymen
 				return fmt.Errorf("reverse credit: %w", err)
 			}
 		}
-		params.NextAttemptAt = time.Now().Add(settledRecheck)
+		params.NextAttemptAt = settledRecheckAt(row.CreatedAt, time.Now())
 	}
 	if err := q.SettlePurchase(ctx, params); err != nil {
 		return fmt.Errorf("record payment: %w", err)
@@ -338,9 +360,6 @@ func recordPayment(ctx context.Context, q *Queries, row CreditPurchase, p paymen
 	return nil
 }
 
-// SweepPurchases settles pending purchases Stripe's deliveries have not:
-// calls that never returned, checkouts past their expiry and payments still
-// processing. A purchase that fails is retried with backoff.
 func (b *Billing) SweepPurchases(ctx context.Context) (int, error) {
 	if b.stripe == nil {
 		return 0, nil
@@ -352,7 +371,7 @@ func (b *Billing) SweepPurchases(ctx context.Context) (int, error) {
 	for _, id := range due {
 		if err := b.settlePurchase(ctx, id); err != nil {
 			b.logger.WarnContext(ctx, "settle credit purchase", "purchase_id", id, "error", err)
-			if err := b.queries.RetryPurchase(ctx, RetryPurchaseParams{ID: id, LastError: database.Truncate(err.Error(), maxError), NextAttemptAt: time.Now().Add(5 * time.Minute)}); err != nil {
+			if err := b.queries.RetryPurchase(ctx, RetryPurchaseParams{ID: id, LastError: database.Truncate(err.Error(), maxError), NextAttemptAt: new(time.Now().Add(5 * time.Minute))}); err != nil {
 				return 0, fmt.Errorf("retry purchase: %w", err)
 			}
 		}

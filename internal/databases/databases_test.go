@@ -535,16 +535,16 @@ func TestAWorkspaceLosingItsDataLosesItsDatabases(t *testing.T) {
 		{name: "the workspace is deleted",
 			delete: func(f *fixture) (int, error) { return f.databases.DeleteWorkspaceDatabases(f.t.Context(), f.ws) },
 			storage: func(f *fixture) {
-				emptied := false
+				var progress storage.DeletionProgress
 				for range databasestest.Rounds {
 					var err error
-					if emptied, err = f.storage.DeleteWorkspaceStorage(f.t.Context(), f.logger, f.ws); err != nil {
+					if progress, err = f.storage.DeleteWorkspaceStorage(f.t.Context(), f.logger, f.ws); err != nil {
 						f.t.Fatal(err)
 					}
 					billingtest.Meter(f.t, f.pool)
 					f.Pass()
 				}
-				if !emptied {
+				if progress != storage.DeletionDone {
 					f.t.Fatal("the workspace's storage is not deleted")
 				}
 				dbtest.Exec(f.t, f.pool, `delete from workspaces where id = $1`, uuid.UUID(f.ws))

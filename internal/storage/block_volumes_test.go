@@ -64,14 +64,14 @@ update block_volumes set connection_id = (select id from conn) where workspace_i
 	f.stop(container, "stopped")
 	dbtest.Exec(t, f.pool, `update databases set deleted_at = now() where id = $1`, f.db.id)
 
-	var empty bool
+	var progress DeletionProgress
 	for range blockRounds {
-		if empty, err = f.storage.DeleteWorkspaceStorage(t.Context(), f.logger, f.ws); err != nil {
+		if progress, err = f.storage.DeleteWorkspaceStorage(t.Context(), f.logger, f.ws); err != nil {
 			t.Fatal(err)
 		}
 		f.pass()
 	}
-	if !empty {
+	if progress != DeletionDone {
 		t.Fatalf("the workspace's storage is not deleted: its volume is %+v", f.volume(f.db.volume))
 	}
 	if len(f.ec2.Volumes()) != 1 || len(f.ec2.Snapshots()) != 1 {
@@ -593,6 +593,8 @@ func TestBlockVolumeCreatedBeforeACrashIsAdoptedByTag(t *testing.T) {
 				f.t.Fatal(err)
 			}
 			f.passes()
+			billingtest.Meter(f.t, f.pool)
+			f.passes()
 			if dbtest.One[bool](f.t, f.pool, `select exists (select 1 from block_volumes where id = $1)`, f.db.volume) {
 				f.t.Fatal("the volume row remains, want it gone")
 			}
@@ -927,6 +929,11 @@ func deletionWaitsForFinalSnapshot(t *testing.T, fails bool) {
 		}
 	}
 	f.passes()
+	billingtest.Meter(t, f.pool)
+	f.passes()
+	if !dbtest.One[bool](t, f.pool, `select exists (select 1 from ledger_entries where source_kind = 'database_volume' and source_id = $1)`, f.db.volume) {
+		t.Fatal("deleted database disk missing from usage")
+	}
 	got, err := f.storage.GetBlockVolumeSnapshot(t.Context(), f.ws, snapshot)
 	if err != nil || got.State != BlockVolumeSnapshotReady || got.Volume != nil {
 		t.Fatalf("the final snapshot = %+v, %v, want it ready and outliving its volume", got, err)
@@ -985,12 +992,12 @@ func TestWorkspaceDeletionWaitsForBlockStorage(t *testing.T) {
 	}
 	f.passes()
 
-	emptied := func() bool {
+	deleted := func() DeletionProgress {
 		t.Helper()
-		var empty bool
+		var progress DeletionProgress
 		for range blockRounds {
 			var err error
-			if empty, err = f.storage.DeleteWorkspaceStorage(t.Context(), f.logger, f.ws); err != nil {
+			if progress, err = f.storage.DeleteWorkspaceStorage(t.Context(), f.logger, f.ws); err != nil {
 				t.Fatal(err)
 			}
 			billingtest.Meter(t, f.pool)
@@ -999,12 +1006,12 @@ func TestWorkspaceDeletionWaitsForBlockStorage(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return empty
+		return progress
 	}
 	f.stop(container, "stopped")
 	dbtest.Exec(t, f.pool, `update databases set deleted_at = now() where id = $1`, f.db.id)
-	if emptied() {
-		t.Fatal("the workspace's storage counted as deleted while its volume is on a running host")
+	if progress := deleted(); progress != DeletionWaiting {
+		t.Fatalf("with its volume on a running host the workspace's storage deletion is %s, want waiting, which the caller does not repeat at once", progress)
 	}
 	if len(f.ec2.Snapshots()) != 0 || f.attachedTo(grant.EC2VolumeID) != firstInstance {
 		t.Fatalf("EC2 holds snapshots %+v and the volume on %q, want the snapshot deleted and the volume kept until its host ends",
@@ -1013,7 +1020,7 @@ func TestWorkspaceDeletionWaitsForBlockStorage(t *testing.T) {
 
 	f.terminate(host)
 	f.ec2.Settle()
-	if !emptied() {
+	if deleted() != DeletionDone {
 		t.Fatalf("the workspace's storage is not deleted with its host ended: %+v", f.volume(f.db.volume))
 	}
 	if volumes := f.ec2.Volumes(); len(volumes) != 0 {

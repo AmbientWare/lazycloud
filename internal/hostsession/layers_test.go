@@ -231,6 +231,41 @@ func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
 	}
 }
 
+func TestAPodFromAPublishedFilesystemRunsInTheWorkspaceItHolds(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	host, ctx := h.enroll()
+	ref := reference("filesystem")
+	h.publish(ref, h.storeLayer("filesystem"))
+	sum := sha256.Sum256([]byte(ref))
+	id := "img_" + hex.EncodeToString(sum[:12])
+	dbtest.Exec(t, h.pool, `insert into images (digest, id, dockerfile, python_version, architecture, reference, ready_at)
+		values ($1, $2, 'FROM scratch', '3.12', 'amd64', $3, now())`, sum[:], id, ref)
+	image := `"image": {"python_version": "3.12", "image_id": "` + id + `", "reference": "` + ref + `"}`
+	type row struct {
+		name, kind, spec string
+		source           bool
+	}
+	started := map[uuid.UUID]row{}
+	for _, c := range []row{
+		{"a sandbox from a published filesystem", "filesystem", `{"name": "box", ` + image + `, "pod": {"kind": "sandbox", "command": ["sleep", "infinity"]}}`, false},
+		{"a function from a published filesystem", "filesystem", `{"handler": "reports:summarize", ` + image + `}`, true},
+		{"a sandbox from a built image", "built", `{"name": "box", ` + image + `, "pod": {"kind": "sandbox", "command": ["sleep", "infinity"]}}`, true},
+	} {
+		ws, container := h.startingWith(host, c.spec)
+		dbtest.Exec(t, h.pool, "insert into workspace_images (workspace_id, image_digest, kind) values ($1, $2, $3)", uuid.UUID(ws), sum[:], c.kind)
+		started[container] = c
+	}
+	in := commands(t, open(t, ctx, h.client))
+	for range started {
+		start := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart()
+		c := started[uuid.MustParse(start.GetContainerId())]
+		if (start.GetSource() != nil) != c.source {
+			t.Fatalf("%s starts with source %v; want a source: %t", c.name, start.GetSource(), c.source)
+		}
+	}
+}
+
 // refreshedLifetime is a layer lifetime for tests that wait for a refresh: a
 // session signs a grant again a third of the way through it.
 const refreshedLifetime = 9 * time.Second

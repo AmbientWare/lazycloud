@@ -12,11 +12,20 @@ version, Deploy records it on the `prod` branch, and Argo CD syncs the chart
 | `gh workflow run deploy.yml -f version=<x.y.z>` | Writes `prod` as that version's tree plus `values-deployment.yaml`; an earlier version rolls back. Migrations do not roll back. The run ends when the API serves that version, or fails after 15 minutes |
 | `gh workflow run node-images.yml` | Bakes the CPU (amd64 and arm64) and GPU node images into every fleet region; its summary holds the `LAZYCLOUD_FLEET_IMAGES` value for the env file |
 
+The scheduler needs the same registry settings as the server to remove deleted images. Apply the shared registry values in `platform-deployment` before rolling out the scheduler.
+
 A sync migrates first, then replaces the server and scheduler. Once every
 server pod runs the version, the `publish-agent-release` hook makes its agent
 release the one hosts install and update to. A new server therefore meets the
 previous release's agents until they update, and a host protocol change keeps
 working with them.
+
+Publication does not wait for a canary host. A server serves only its own
+agent archive and the scheduler launches nothing until that release is the
+target, so no host could launch on the previous release while a canary
+proved this one. Hosts that update try the release and roll back when it
+opens no session. After Ship, check that the first new host of each image
+kind on the release reaches ready.
 
 Some releases need a step before Ship. New scheduler IAM applies
 `platform-deployment` first; it only adds permissions. A new release
@@ -52,7 +61,8 @@ the operator writes and Terraform only reads. All variables carry the
 | `CLOUDFLARE_API_TOKEN` (custom domains) | operator document | server |
 | `TCP_DNS_API_TOKEN` (DNS edit on the zone) | operator document | cert-manager |
 | Listen addresses, `PUBLIC_URL`, `EDGE_URL`, `EDGE_TCP_URL`, `EDGE_TCP_CERT`/`_KEY`, `AGENT_SERVER_ADDR`, `INSTALL_URL`, `CLIENT_RELEASE_VERSION`, `IMAGE_TEMPLATE`, `DRAIN_DELAY`, telemetry | chart | server; the scheduler takes `AGENT_SERVER_ADDR` and `INSTALL_URL` for user data |
-| Object store, workspace buckets, ECR registry and host role, Cloudflare zone, fleet account, networks, node role and instance profile, `AWS_REGION` | values | server, scheduler |
+| Object store, workspace buckets, ECR registry, repository and host role, fleet account, networks, node role and instance profile, `AWS_REGION` | values | server, scheduler |
+| Cloudflare zone | values | server |
 | `FLEET_IMAGES`, `FLEET_MAX_HOSTS`, `FLEET_MAX_DATABASE_HOSTS` (20 when unset), `LOG_FORMAT` | env file | server, scheduler |
 | `AGENT_DIST_DIR` | server image | server |
 | Agent `--server`, `--gateway`, `--cloud-host-id`, `--agent-version`, `--agent-sha256` | launcher user data | agent on fleet hosts |

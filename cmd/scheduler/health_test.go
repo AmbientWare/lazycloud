@@ -91,6 +91,7 @@ func schedulerEnv(t *testing.T, pool *pgxpool.Pool) {
 		"LAZYCLOUD_GARAGE_ADMIN_URL":               store.Workspaces.GarageAdminURL,
 		"LAZYCLOUD_GARAGE_ADMIN_TOKEN":             store.Workspaces.GarageAdminToken,
 		"LAZYCLOUD_RESEND_API_KEY":                 "",
+		"LAZYCLOUD_IMAGE_REGISTRY":                 "127.0.0.1:5000",
 	} {
 		t.Setenv(name, value)
 	}

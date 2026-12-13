@@ -168,8 +168,13 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	if err != nil {
 		return fmt.Errorf("LAZYCLOUD_BUILD_CPU: %w", err)
 	}
-	recoveryWithoutRegistry := images.Config{BuildCPU: buildCPU, PlatformTransferBackoff: images.PlatformTransferBackoff}
-	im, err := images.NewImages(pool, exec, vault, store, recoveryWithoutRegistry)
+	imageConfig := images.ConfigFromEnv()
+	imageConfig.BuildCPU = buildCPU
+	imageConfig.PlatformTransferBackoff = images.PlatformTransferBackoff
+	if err := imageConfig.LoadRegistryAuth(ctx); err != nil {
+		return err
+	}
+	im, err := images.NewImages(pool, exec, vault, store, imageConfig)
 	if err != nil {
 		return err
 	}

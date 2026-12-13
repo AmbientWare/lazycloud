@@ -445,7 +445,7 @@ func TestARequestThatEndsWithItsClientGoneIsNotAnsweredSuccess(t *testing.T) {
 	}
 }
 
-func TestARequestThatFailsPastTheEdgeWhileItsBodyIsStillSentAnswers502(t *testing.T) {
+func TestARequestThatFailsPastTheEdgeWhileItsBodyIsStillSentAnswersUnavailable(t *testing.T) {
 	t.Parallel()
 	t.Run("a workload whose host's stream fails", func(t *testing.T) {
 		t.Parallel()
@@ -455,8 +455,8 @@ func TestARequestThatFailsPastTheEdgeWhileItsBodyIsStillSentAnswers502(t *testin
 			b := booked(t, pool)
 			return b, b.Records == 1
 		})
-		if recorded.Status != http.StatusBadGateway {
-			t.Fatalf("a request whose host failed while its body was still being sent is recorded with status %d; want 502", recorded.Status)
+		if recorded.Status != http.StatusServiceUnavailable {
+			t.Fatalf("a request whose host failed while its body was still being sent is recorded with status %d; want 503", recorded.Status)
 		}
 	})
 	t.Run("a port whose container fails the request", func(t *testing.T) {
@@ -471,8 +471,8 @@ func stillSendingAnswers502(t *testing.T, host *boundedHost, server *httptest.Se
 	sending := start(t, server, fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", answer, address, 4*shortBodyBytes))
 	sending.toldToContinue(t, "whose body is still being sent")
 	close(host.release)
-	if status, _ := sending.next(t, "that failed past the edge while its body was still being sent"); status != http.StatusBadGateway {
-		t.Fatalf("a request that failed past the edge while its body was still being sent answered %d; want 502", status)
+	if status, _ := sending.next(t, "that failed past the edge while its body was still being sent"); status != http.StatusServiceUnavailable {
+		t.Fatalf("a request that failed past the edge while its body was still being sent answered %d; want 503", status)
 	}
 }
 

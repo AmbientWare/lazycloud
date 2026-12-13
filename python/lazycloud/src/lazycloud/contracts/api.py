@@ -144,6 +144,9 @@ class TokenList(APIModel):
 
 
 class TokenCreateRequest(APIModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
     name: Annotated[str, Field(max_length=100, min_length=1)]
     expires_in_seconds: Annotated[
         int | None,
@@ -254,6 +257,9 @@ class DeliveryState(StrEnum):
 
 
 class InvitationRequest(APIModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
     email: Annotated[str, Field(max_length=320, min_length=3)]
     role: InvitationRole = InvitationRole.member
     apps: Annotated[
@@ -415,6 +421,7 @@ class FailureKind(StrEnum):
     start_failed = "start_failed"
     system = "system"
     dependency_failed = "dependency_failed"
+    unfunded = "unfunded"
 
 
 class TaskFailure(APIModel):
@@ -1632,7 +1639,8 @@ class HttpRequest(APIModel):
     kind: WorkloadKind
     release_id: UUID
     version: Annotated[
-        int | None, Field(description="The deployed version; negative for a preview.")
+        int | None,
+        Field(description="The deployed version; absent for a working-tree or preview release."),
     ] = None
     container_id: UUID | None = None
     method: str
@@ -2706,31 +2714,28 @@ class AutomaticReload(APIModel):
     monthly_payment_committed_cents: int
 
 
-class BillingAccount(APIModel):
-    status: BillingStatus
-    currency: str
-    plan: BillingPlan
-    portal_available: Annotated[
-        bool,
-        Field(description="Stripe holds a customer for the account, so invoices can be shown."),
+class CreditKind(StrEnum):
+    trial = "trial"
+    subscription = "subscription"
+    purchased = "purchased"
+
+
+class BillingCredit(APIModel):
+    kind: CreditKind
+    granted_nanos: Annotated[
+        int, Field(description="What the credit added, less any refund or dispute.")
     ]
-    payment_method_on_file: bool
-    complimentary_since: Annotated[
-        AwareDatetime | None,
-        Field(description="When an administrator waived the account's usage charges."),
-    ] = None
-    entitlements: PlanEntitlements
-    usage: EntitlementUsage
-    balance_nanos: Annotated[
+    remaining_nanos: Annotated[
         int,
-        Field(description="Prepaid credit left; negative is usage the next credit covers first."),
+        Field(description="Left after settled usage; the balance also subtracts unsettled usage."),
     ]
-    usage_budget: UsageBudget
-    preferences: BillingPreferences
-    automatic_reload: AutomaticReload
-    plan_change_pending: Annotated[
-        bool, Field(description="A plan change is waiting on Stripe's answer.")
-    ]
+    effective_at: AwareDatetime
+    expires_at: Annotated[
+        AwareDatetime | None,
+        Field(
+            description="When what is left expires; absent for purchased credit, which never does."
+        ),
+    ] = None
 
 
 class PlanChangeRequest(APIModel):
@@ -3582,9 +3587,7 @@ class Container(APIModel):
     release_id: UUID
     version: Annotated[
         int | None,
-        Field(
-            description="The deployed version of the release; absent for a working-tree release."
-        ),
+        Field(description="The deployed version; absent for a working-tree or preview release."),
     ] = None
     state: ContainerState
     stop_reason: StopReason | None = None
@@ -3825,6 +3828,37 @@ class PricingCatalog(APIModel):
     credit_purchase: CreditPurchaseTerms
 
 
+class BillingAccount(APIModel):
+    status: BillingStatus
+    currency: str
+    plan: BillingPlan
+    portal_available: Annotated[
+        bool,
+        Field(description="Stripe holds a customer for the account, so invoices can be shown."),
+    ]
+    payment_method_on_file: bool
+    complimentary_since: Annotated[
+        AwareDatetime | None,
+        Field(description="When an administrator waived the account's usage charges."),
+    ] = None
+    entitlements: PlanEntitlements
+    usage: EntitlementUsage
+    balance_nanos: Annotated[
+        int,
+        Field(description="Prepaid credit left; negative is usage the next credit covers first."),
+    ]
+    usage_budget: UsageBudget
+    preferences: BillingPreferences
+    automatic_reload: AutomaticReload
+    plan_change_pending: Annotated[
+        bool, Field(description="A plan change is waiting on Stripe's answer.")
+    ]
+    credits: Annotated[
+        list[BillingCredit],
+        Field(description="The credit the account can spend now, in the order it is spent."),
+    ]
+
+
 class BillingAccountAdmin(APIModel):
     user: User
     plan: PlanId | None = None
@@ -4033,9 +4067,7 @@ class Release(APIModel):
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     version: Annotated[
         int | None,
-        Field(
-            description="The deployed version; absent for a release only working-tree calls use."
-        ),
+        Field(description="The deployed version; absent for a working-tree or preview release."),
     ] = None
     created_at: AwareDatetime
     spec: WorkloadSpec
@@ -4078,9 +4110,7 @@ class Task(APIModel):
     release_id: UUID
     version: Annotated[
         int | None,
-        Field(
-            description="The deployed version of the release; absent for a working-tree release."
-        ),
+        Field(description="The deployed version; absent for a working-tree or preview release."),
     ] = None
     status: TaskStatus
     attempts: Annotated[int, Field(description="Attempts started so far.")]

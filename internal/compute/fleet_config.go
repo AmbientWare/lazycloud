@@ -36,7 +36,7 @@ func LoadFleet(ctx context.Context, getenv func(string) string) (Fleet, error) {
 		StorageRegion:  getenv("LAZYCLOUD_OBJECT_STORE_REGION"),
 		Endpoints: Endpoints{
 			EC2: getenv("LAZYCLOUD_AWS_ENDPOINT_EC2"), STS: getenv("LAZYCLOUD_AWS_ENDPOINT_STS"),
-			CloudFormation: getenv("LAZYCLOUD_AWS_ENDPOINT_CLOUDFORMATION"),
+			CloudFormation: getenv("LAZYCLOUD_AWS_ENDPOINT_CLOUDFORMATION"), IAM: getenv("LAZYCLOUD_AWS_ENDPOINT_IAM"),
 		},
 	}
 	if f.BucketPrefix == "" {

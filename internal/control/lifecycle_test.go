@@ -205,12 +205,22 @@ func TestDeploymentStopStartVersionsAndDelete(t *testing.T) {
 		t.Fatalf("start on a missing version %v", err)
 	}
 
+	owner := dbtest.One[uuid.UUID](t, pool, "select user_id from workspace_members where workspace_id = $1 and role = 'owner'", uuid.UUID(ws))
+	served := function(name)
+	served.TimeoutSeconds = new(77)
+	preview, err := c.CreatePreview(t.Context(), ws, identity.UserID(owner), "reports", served, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run, err := c.PrepareRelease(t.Context(), ws, "reports", served); err != nil || run.Id == preview.Release || run.Version != nil {
+		t.Fatalf("a working-tree run of the preview's definition %+v %v", run, err)
+	}
 	versions, err := c.ListVersions(t.Context(), ws, id, 1, "")
 	if err != nil || len(versions.Versions) != 1 || versions.Versions[0].Version != 2 || versions.Versions[0].Active || versions.Next == "" {
 		t.Fatalf("first version page %+v %v", versions, err)
 	}
 	versions, err = c.ListVersions(t.Context(), ws, id, 1, versions.Next)
-	if err != nil || len(versions.Versions) != 1 || versions.Versions[0].ReleaseId != v1.Releases[0].Id || !versions.Versions[0].Active {
+	if err != nil || len(versions.Versions) != 1 || versions.Versions[0].ReleaseId != v1.Releases[0].Id || !versions.Versions[0].Active || versions.Next != "" {
 		t.Fatalf("second version page %+v %v", versions, err)
 	}
 	if _, err := c.ListVersions(t.Context(), ws, id, 1, "x"); !errors.Is(err, apitypes.ErrInvalidCursor) {

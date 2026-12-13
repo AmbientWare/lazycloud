@@ -107,6 +107,7 @@ export function useBillingSettingsController({
       go("card");
       return;
     }
+    change.reset();
     setConfirmingChangeTo(offer);
   };
 

@@ -576,8 +576,9 @@ type Pull struct {
 	Reference string
 	// Auth logs in to the platform registry; nil for other registries,
 	// which are public.
-	Auth     *Auth
-	Platform string
+	Auth       *Auth
+	Platform   string
+	Filesystem bool
 }
 
 func (i *Images) pull(ctx context.Context, reference, architecture string, window time.Duration) (Pull, error) {

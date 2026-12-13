@@ -48,10 +48,10 @@ func (b *Billing) ReceiveWebhook(ctx context.Context, payload []byte, signature 
 	object := event.GetObjectValue("id")
 	customer := event.GetObjectValue("customer")
 	switch {
-	case customer == "":
-		customer = event.GetPreviousValue("customer")
 	case strings.HasPrefix(string(event.Type), "customer.") && !strings.HasPrefix(string(event.Type), "customer.subscription."):
 		customer = object
+	case customer == "":
+		customer = event.GetPreviousValue("customer")
 	}
 	params := StoreEventParams{ID: event.ID, Type: string(event.Type), ObjectID: object}
 	if customer != "" {

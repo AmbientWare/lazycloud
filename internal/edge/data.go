@@ -224,8 +224,8 @@ func (e *Edge) Shutdown() {
 
 var errNoStream = errors.New("the container's host is not connected")
 
-func (h *hostStreams) take(ctx context.Context, host uuid.UUID) (*parkedStream, error) {
-	timer := time.NewTimer(streamWait)
+func (h *hostStreams) take(ctx context.Context, host uuid.UUID, until time.Time) (*parkedStream, error) {
+	timer := time.NewTimer(time.Until(until))
 	defer timer.Stop()
 	asked := false
 	for {

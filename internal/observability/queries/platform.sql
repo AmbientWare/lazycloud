@@ -21,7 +21,7 @@ with buckets as (
 ), deployed as (
     select date_bin(@bucket_width::interval, r.created_at, to_timestamp(0)) as bucket, count(*)::int as n
     from releases r
-    where r.id >= @from_id and r.id < @to_id and r.created_at >= @start_at and r.created_at < @end_at and r.version > 0
+    where r.id >= @from_id and r.id < @to_id and r.created_at >= @start_at and r.created_at < @end_at and r.version is not null
     group by 1
 ), task_work as (
     select date_bin(@bucket_width::interval, t.created_at, to_timestamp(0)) as bucket, t.workspace_id,

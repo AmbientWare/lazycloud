@@ -773,9 +773,6 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
         "url-in-LAZYCLOUD_DB_ORDERS_PUBLIC_URL\n",
         "",
     )
-    valkey_url = invoke_cli("database", "url", "cache")
-    assert valkey_url.stdout == "url-in-LAZYCLOUD_DB_CACHE_PUBLIC_URL\n"
-    assert "--sni cache.db.example.test" in valkey_url.stderr
     assert (
         invoke_json("database", "url", "orders", "--credential", "reports", "--read")["url"]
         == "url-in-LAZYCLOUD_DB_ORDERS__REPORTS_RO_PUBLIC_URL"

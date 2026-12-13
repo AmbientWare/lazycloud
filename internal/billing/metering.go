@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,11 +16,6 @@ import (
 )
 
 const (
-	// MeteringPeriod is the UTC grid entries end on, so a running
-	// container's or a stored source's usage reaches the ledger at most this
-	// late, and a volume's one period later when storage has not measured
-	// it since. The balance does not wait for compute: each pass writes live
-	// containers' open intervals as accrued cost.
 	MeteringPeriod   = 15 * time.Minute
 	maxStopCommitLag = 5 * time.Minute
 	// storageGone is how long a storage source's cursor outlives the source.
@@ -72,9 +68,13 @@ type source struct {
 	category   string
 	imageBuild *uuid.UUID
 	price      pricer
-	// shape is what a container prices; storage sources leave it zero.
-	shape   Shape
-	expired []time.Time
+	shape      Shape
+	// storageOwner is whose cloud keeps a storage source's bytes.
+	storageOwner BillingOwner
+	expired      []time.Time
+	// freeStorage are the owner's retention periods, which keep a storage
+	// source's bytes free.
+	freeStorage []span
 }
 
 type pricer func(card RateCard, d time.Duration) (Charge, error)
@@ -125,12 +125,6 @@ type meteredContainer struct {
 
 type span struct{ start, end time.Time }
 
-// Meter advances every metered source's cursor: stopped containers get
-// their last entries, live ones the entries up to their host's last report
-// on the metering grid, and stored sources and seats what planStored bills.
-// What containers have used and no entry holds yet is written as accrued
-// cost per account. Batches commit separately, so a failure keeps the
-// batches before it.
 func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	conn, err := b.session.Acquire(ctx)
 	if err != nil {
@@ -246,8 +240,15 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	if expired, err = b.lotExpiries(ctx, bills); err != nil {
 		return result, err
 	}
+	retained, err := b.retentionPeriods(ctx, bills)
+	if err != nil {
+		return result, err
+	}
 	for _, s := range stored {
 		s.src.expired = expired[s.src.owner]
+		if s.src.kind != kindSeats {
+			s.src.freeStorage = retained[s.src.owner]
+		}
 		p, err := b.planStored(s, now)
 		if err != nil {
 			result.Failed++
@@ -267,6 +268,9 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 		return result, err
 	}
 
+	if err := b.SettleDue(ctx); err != nil {
+		return result, err
+	}
 	users := make([]uuid.UUID, 0, len(accrued))
 	nanos := make([]int64, 0, len(accrued))
 	live := make([]int32, 0, len(accrued))
@@ -323,6 +327,7 @@ type StoredSource string
 const (
 	StoredVolume         StoredSource = kindVolume
 	StoredDisk           StoredSource = kindDisk
+	StoredDatabaseVolume StoredSource = kindDatabaseVolume
 	StoredDatabaseBackup StoredSource = kindDatabaseBackup
 )
 
@@ -362,6 +367,21 @@ func (b *Billing) lotExpiries(ctx context.Context, bills billedTime) (map[uuid.U
 	out := map[uuid.UUID][]time.Time{}
 	for _, r := range rows {
 		out[r.UserID] = append(out[r.UserID], r.ExpiresAt)
+	}
+	return out, nil
+}
+
+func (b *Billing) retentionPeriods(ctx context.Context, bills billedTime) (map[uuid.UUID][]span, error) {
+	if len(bills.owners) == 0 {
+		return nil, nil
+	}
+	rows, err := b.queries.UnfundedPeriods(ctx, UnfundedPeriodsParams{Owners: bills.owners, Since: bills.since, Until: bills.until})
+	if err != nil {
+		return nil, fmt.Errorf("read retention periods: %w", err)
+	}
+	out := map[uuid.UUID][]span{}
+	for _, r := range rows {
+		out[r.UserID] = append(out[r.UserID], span{r.StartedAt, r.EndedAt})
 	}
 	return out, nil
 }
@@ -517,23 +537,39 @@ func (b *Billing) planOpen(src source, start, horizon time.Time, billed []span, 
 }
 
 type storedSource struct {
-	src           source
-	from          time.Time
-	cursor        *time.Time
-	billingEnds   *time.Time
-	sizedAt       *time.Time
-	held          *int64
-	cursorStale   bool
-	priceAtCursor pricer
+	src         source
+	from        time.Time
+	cursor      *time.Time
+	billingEnds *time.Time
+	held        *int64
+	step        *heldStep
 }
 
-func (s storedSource) stepped(held int64, atCursor *int64, price func(held int64) pricer) storedSource {
+// heldStep is a change in a stored source's held amount since its cursor:
+// the time up to it bills at the cursor's amount.
+type heldStep struct {
+	// at is when the source measured the new amount; nil steps at the pass.
+	at *time.Time
+	// cursorPrice prices the cursor's amount; nil when the cursor holds none.
+	cursorPrice pricer
+}
+
+func (s storedSource) stepped(held int64, atCursor *int64, measuredAt *time.Time, price func(held int64) pricer) storedSource {
 	s.src.price, s.held = price(held), &held
-	s.cursorStale = atCursor == nil || *atCursor != held
-	if atCursor != nil && s.cursorStale {
-		s.priceAtCursor = price(*atCursor)
+	switch {
+	case atCursor == nil:
+		s.step = &heldStep{at: measuredAt}
+	case *atCursor != held:
+		s.step = &heldStep{at: measuredAt, cursorPrice: price(*atCursor)}
 	}
 	return s
+}
+
+func storedIn(connected bool) BillingOwner {
+	if connected {
+		return OwnerConnectedCloud
+	}
+	return ""
 }
 
 func (b *Billing) storageSources(ctx context.Context) ([]storedSource, error) {
@@ -545,9 +581,9 @@ func (b *Billing) storageSources(ctx context.Context) ([]storedSource, error) {
 	for _, v := range volumes {
 		out = append(out, storedSource{
 			src: source{kind: kindVolume, id: v.ID, owner: v.OwnerID, workspace: &v.WorkspaceID, category: kindVolume,
-				price: volumePrice(v.SizeBytes, v.Waived)},
-			from: v.CreatedAt, cursor: v.BilledThrough, billingEnds: v.BillingEndsAt, sizedAt: &v.MeasuredAt,
-		})
+				storageOwner: storedIn(v.Connected)},
+			from: v.CreatedAt, cursor: v.BilledThrough, billingEnds: v.BillingEndsAt,
+		}.stepped(v.SizeBytes, v.Held, &v.MeasuredAt, volumePrice))
 	}
 	artifacts, err := b.queries.MeteredArtifacts(ctx)
 	if err != nil {
@@ -555,10 +591,9 @@ func (b *Billing) storageSources(ctx context.Context) ([]storedSource, error) {
 	}
 	for _, a := range artifacts {
 		out = append(out, storedSource{
-			src: source{kind: kindArtifacts, id: a.SourceID, owner: a.OwnerID, workspace: &a.WorkspaceID, app: a.AppID,
-				category: kindArtifacts, price: volumePrice(a.StoredBytes, a.Waived)},
+			src:  source{kind: kindArtifacts, id: a.SourceID, owner: a.OwnerID, workspace: &a.WorkspaceID, app: a.AppID, category: kindArtifacts},
 			from: a.FirstStoredAt, cursor: a.BilledThrough, billingEnds: a.BillingEndsAt,
-		})
+		}.stepped(a.StoredBytes, a.Held, nil, volumePrice))
 	}
 	disks, err := b.queries.MeteredDisks(ctx)
 	if err != nil {
@@ -566,10 +601,10 @@ func (b *Billing) storageSources(ctx context.Context) ([]storedSource, error) {
 	}
 	for _, d := range disks {
 		out = append(out, storedSource{
-			src:  source{kind: kindDisk, id: d.ID, owner: d.OwnerID, workspace: &d.WorkspaceID, category: kindDisk},
+			src:  source{kind: kindDisk, id: d.ID, owner: d.OwnerID, workspace: &d.WorkspaceID, category: kindDisk, storageOwner: storedIn(d.Connected)},
 			from: d.CreatedAt, cursor: d.BilledThrough, billingEnds: d.BillingEndsAt,
-		}.stepped(d.AttachedBytes, d.Held, func(attached int64) pricer {
-			return diskPrice(Charge{StoredBytes: d.StoredBytes, AttachedBytes: attached}, d.Waived)
+		}.stepped(d.AttachedBytes, d.Held, nil, func(attached int64) pricer {
+			return diskPrice(Charge{StoredBytes: d.StoredBytes, AttachedBytes: attached})
 		}))
 	}
 	databases, err := b.queries.MeteredDatabaseStorage(ctx, databaseBackupDisksIncluded)
@@ -578,25 +613,15 @@ func (b *Billing) storageSources(ctx context.Context) ([]storedSource, error) {
 	}
 	for _, d := range databases {
 		s := storedSource{
-			src:  source{kind: d.Kind, id: d.ID, owner: d.OwnerID, workspace: &d.WorkspaceID, app: d.AppID, workload: d.WorkloadID},
+			src: source{kind: d.Kind, id: d.ID, owner: d.OwnerID, workspace: &d.WorkspaceID, app: d.AppID, workload: d.WorkloadID,
+				storageOwner: storedIn(d.Connected)},
 			from: d.BilledFrom, cursor: d.BilledThrough, billingEnds: d.BillingEndsAt,
 		}
 		switch d.Kind {
 		case kindDatabaseBackup:
-			s.src.price = volumePrice(d.Bytes, d.Waived)
+			s = s.stepped(d.Bytes, d.Held, nil, volumePrice)
 		case kindDatabaseVolume:
-			s = s.stepped(d.Bytes, d.Held, func(bytes int64) pricer {
-				return func(card RateCard, dur time.Duration) (Charge, error) {
-					if card.Disk == nil {
-						return Charge{}, errors.New("no disk rate was published then")
-					}
-					c := Charge{Version: card.Version, StoredBytes: bytes}
-					if !d.Waived {
-						c.StorageNanos = storageCost(card.Disk.AttachedGiBMonth, bytes, dur)
-					}
-					return c, nil
-				}
-			})
+			s = s.stepped(d.Bytes, d.Held, nil, databaseVolumePrice)
 		default:
 			return nil, fmt.Errorf("database storage %s has unknown kind %q", d.ID, d.Kind)
 		}
@@ -605,27 +630,30 @@ func (b *Billing) storageSources(ctx context.Context) ([]storedSource, error) {
 	return out, nil
 }
 
-func volumePrice(bytes int64, waived bool) pricer {
+func volumePrice(bytes int64) pricer {
 	return func(card RateCard, d time.Duration) (Charge, error) {
-		c := Charge{Version: card.Version, StoredBytes: bytes}
-		if !waived {
-			c.StorageNanos = storageCost(card.Platform.VolumeGiBMonth, bytes, d)
-		}
-		return c, nil
+		return Charge{Version: card.Version, StoredBytes: bytes, StorageNanos: storageCost(card.Platform.VolumeGiBMonth, bytes, d)}, nil
 	}
 }
 
-func diskPrice(holds Charge, waived bool) pricer {
+func databaseVolumePrice(bytes int64) pricer {
+	return func(card RateCard, d time.Duration) (Charge, error) {
+		if card.Disk == nil {
+			return Charge{}, errors.New("no disk rate was published then")
+		}
+		return Charge{Version: card.Version, StoredBytes: bytes, StorageNanos: storageCost(card.Disk.AttachedGiBMonth, bytes, d)}, nil
+	}
+}
+
+func diskPrice(holds Charge) pricer {
 	return func(card RateCard, d time.Duration) (Charge, error) {
 		if card.Disk == nil {
 			return Charge{}, errors.New("no disk rate was published then")
 		}
 		c := holds
 		c.Version = card.Version
-		if !waived {
-			c.StorageNanos = storageCost(card.Disk.StoredGiBMonth, c.StoredBytes, d)
-			c.AttachedNanos = storageCost(card.Disk.AttachedGiBMonth, c.AttachedBytes, d)
-		}
+		c.StorageNanos = storageCost(card.Disk.StoredGiBMonth, c.StoredBytes, d)
+		c.AttachedNanos = storageCost(card.Disk.AttachedGiBMonth, c.AttachedBytes, d)
 		return c, nil
 	}
 }
@@ -660,7 +688,7 @@ func (b *Billing) seatSources(ctx context.Context, now time.Time) ([]storedSourc
 		out = append(out, storedSource{
 			src:  source{kind: kindSeats, id: r.UserID, owner: r.UserID, category: kindSeats},
 			from: from, cursor: r.BilledThrough,
-		}.stepped(seats, r.Held, seatPrice))
+		}.stepped(seats, r.Held, nil, seatPrice))
 	}
 	return out, nil
 }
@@ -676,11 +704,18 @@ func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) 
 	if s.cursor != nil && s.cursor.After(start) {
 		start = *s.cursor
 	}
-	end, stepped, complete := sizeKnownThrough(now, s.sizedAt), now, false
-	if s.billingEnds != nil {
-		end, stepped, complete = *s.billingEnds, *s.billingEnds, true
+	stepped, cursorPrice := now, pricer(nil)
+	if s.step != nil {
+		cursorPrice = s.step.cursorPrice
+		if s.step.at != nil {
+			stepped = *s.step.at
+		}
 	}
-	plan := sourcePlan{src: s.src, complete: complete, held: s.held, advance: s.cursor == nil || complete || s.cursorStale}
+	end, complete := now.Truncate(MeteringPeriod), false
+	if s.billingEnds != nil {
+		end, stepped, complete = *s.billingEnds, pick.Earlier(stepped, *s.billingEnds), true
+	}
+	plan := sourcePlan{src: s.src, complete: complete, held: s.held, advance: s.cursor == nil || complete || s.step != nil}
 	bill := func(price pricer, to time.Time) error {
 		if price == nil || !to.After(start) {
 			return nil
@@ -694,7 +729,7 @@ func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) 
 		plan.entries, plan.advance, start = append(plan.entries, entries...), true, to
 		return nil
 	}
-	if err := bill(s.priceAtCursor, stepped); err != nil {
+	if err := bill(cursorPrice, stepped); err != nil {
 		return sourcePlan{}, err
 	}
 	if err := bill(s.src.price, end); err != nil {
@@ -704,17 +739,12 @@ func (b *Billing) planStored(s storedSource, now time.Time) (sourcePlan, error) 
 	return plan, nil
 }
 
-func sizeKnownThrough(now time.Time, sizedAt *time.Time) time.Time {
-	closed := now.Truncate(MeteringPeriod)
-	if sizedAt == nil {
-		return closed
-	}
-	return pick.Later(sizedAt.Truncate(MeteringPeriod), closed.Add(-MeteringPeriod))
-}
-
 func (b *Billing) entries(src source, start, end time.Time) ([]entry, error) {
 	var out []entry
 	cuts := slices.Concat(b.rates.changesBetween(start, end), src.expired)
+	for _, p := range src.freeStorage {
+		cuts = append(cuts, p.start, p.end)
+	}
 	slices.SortFunc(cuts, time.Time.Compare)
 	for from := start; from.Before(end); {
 		to := pick.Earlier(from.Truncate(MeteringPeriod).Add(MeteringPeriod), end)
@@ -732,10 +762,19 @@ func (b *Billing) entries(src source, start, end time.Time) ([]entry, error) {
 		if err != nil {
 			return nil, err
 		}
+		if src.storageFree(from) {
+			charge.StorageNanos, charge.AttachedNanos = 0, 0
+		}
 		out = append(out, entry{start: from, end: to, charge: charge})
 		from = to
 	}
 	return out, nil
+}
+
+func (s source) storageFree(at time.Time) bool {
+	return s.storageOwner == OwnerConnectedCloud || slices.ContainsFunc(s.freeStorage, func(p span) bool {
+		return !at.Before(p.start) && at.Before(p.end)
+	})
 }
 
 // writeMetering commits one batch: accounts for every owner, the entries
@@ -774,10 +813,7 @@ func ledgerParams(batch []sourcePlan) ([]uuid.UUID, InsertLedgerEntriesParams, A
 			if e.billed != nil {
 				shape = *e.billed
 			}
-			owner, class := shape.Owner, shape.Class
-			if owner == "" {
-				owner, class = OwnerPlatformFleet, ClassAuto
-			}
+			owner, class := cmp.Or(shape.Owner, src.storageOwner, OwnerPlatformFleet), cmp.Or(shape.Class, ClassAuto)
 			p.BillingOwners = append(p.BillingOwners, string(owner))
 			p.RateClasses = append(p.RateClasses, string(class))
 			p.GpuTypes = append(p.GpuTypes, string(shape.GPU))

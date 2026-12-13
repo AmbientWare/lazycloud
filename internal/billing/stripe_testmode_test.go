@@ -190,6 +190,21 @@ func TestStripeTestMode(t *testing.T) {
 	if n, err := f.billing.Reload(ctx); err != nil || n != 0 {
 		t.Fatalf("a funded account reloaded again: %d %v", n, err)
 	}
+	f.setAccount(owner, "reload_enabled = false")
+
+	if _, err := client.V1Refunds.Create(ctx, &stripe.RefundCreateParams{PaymentIntent: stripe.String(intent)}); err != nil {
+		t.Fatalf("refund the reload: %v", err)
+	}
+	if _, err := f.pool.Exec(ctx, "update credit_purchases set next_attempt_at = now() where id = $1", reload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.billing.SweepPurchases(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var reversed int64
+	if err := f.pool.QueryRow(ctx, "select reversed_nanos from credit_purchases where id = $1", reload).Scan(&reversed); err != nil || reversed != 20*NanosPerUSD {
+		t.Fatalf("the swept refund reversed %d: %v", reversed, err)
+	}
 
 	// Plan changes: subscribe, upgrade with proration, schedule a
 	// downgrade, cancel it, schedule Free and cancel that.
@@ -265,5 +280,87 @@ func TestStripeTestMode(t *testing.T) {
 	if features := configuration.Features; !features.InvoiceHistory.Enabled || !features.PaymentMethodUpdate.Enabled ||
 		features.SubscriptionUpdate.Enabled || features.SubscriptionCancel.Enabled {
 		t.Fatalf("portal features %+v", features)
+	}
+
+	clock, err := client.V1TestHelpersTestClocks.Create(ctx, &stripe.TestHelpersTestClockCreateParams{FrozenTime: stripe.Int64(time.Now().Unix())})
+	if err != nil {
+		t.Fatalf("create test clock: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := client.V1TestHelpersTestClocks.Delete(cleanup, clock.ID, nil); err != nil {
+			t.Errorf("delete test clock %s: %v", clock.ID, err)
+		}
+	})
+	advance := func(to time.Time) {
+		t.Helper()
+		if _, err := client.V1TestHelpersTestClocks.Advance(ctx, clock.ID, &stripe.TestHelpersTestClockAdvanceParams{FrozenTime: stripe.Int64(to.Unix())}); err != nil {
+			t.Fatalf("advance test clock: %v", err)
+		}
+		testkit.Await(t, "the test clock reaches "+to.String(), func() (stripe.TestHelpersTestClockStatus, bool) {
+			c, err := client.V1TestHelpersTestClocks.Retrieve(ctx, clock.ID, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c.Status, c.Status == stripe.TestHelpersTestClockStatusReady
+		})
+	}
+	renewer := f.user()
+	f.account(renewer)
+	renewing, err := client.V1Customers.Create(ctx, &stripe.CustomerCreateParams{
+		TestClock: stripe.String(clock.ID), Metadata: map[string]string{"lazycloud_user": renewer.String()},
+		PaymentMethod: stripe.String("pm_card_visa"), InvoiceSettings: &stripe.CustomerCreateInvoiceSettingsParams{DefaultPaymentMethod: stripe.String("pm_card_visa")},
+	})
+	if err != nil {
+		t.Fatalf("create clocked customer: %v", err)
+	}
+	if _, err := f.billing.queries.SetCustomer(ctx, SetCustomerParams{UserID: renewer, Customer: renewing.ID}); err != nil {
+		t.Fatal(err)
+	}
+	f.setAccount(renewer, "payment_method_attached_at = now()")
+	if _, err := f.billing.ChangePlan(ctx, renewer, apitypes.PlanChangeRequest{Plan: apitypes.PlanId(PlanTeam), TermsVersion: apitypes.TermsVersion(TermsTeam)}); err != nil {
+		t.Fatalf("subscribe the clocked customer: %v", err)
+	}
+	var subID string
+	var periodEnd time.Time
+	if err := f.pool.QueryRow(ctx, "select stripe_subscription_id, period_ended_at from billing_accounts where user_id = $1", renewer).Scan(&subID, &periodEnd); err != nil {
+		t.Fatal(err)
+	}
+	periodLots := func() (n int, effective time.Time) {
+		t.Helper()
+		if err := f.pool.QueryRow(ctx, `select count(*), coalesce(max(effective_at), 'epoch') from credit_lots
+			where user_id = $1 and kind = 'subscription' and effective_at >= $2`, renewer, periodEnd).Scan(&n, &effective); err != nil {
+			t.Fatal(err)
+		}
+		return n, effective
+	}
+	advance(periodEnd.Add(5 * time.Minute))
+	if err := f.billing.syncSubscription(ctx, subID); err != nil {
+		t.Fatal(err)
+	}
+	renewed, err := client.V1Subscriptions.Retrieve(ctx, subID, nil)
+	if err != nil || renewed.LatestInvoice == nil {
+		t.Fatalf("renewed subscription: %v", err)
+	}
+	draft, err := client.V1Invoices.Retrieve(ctx, renewed.LatestInvoice.ID, nil)
+	if err != nil || draft.Status != stripe.InvoiceStatusDraft {
+		t.Fatalf("the renewal invoice right after the period ended: %v %v", draft.Status, err)
+	}
+	if n, effective := periodLots(); n != 1 || !effective.Equal(periodEnd) {
+		t.Fatalf("the renewed period, its invoice a draft: %d lots from %s, want one from %s", n, effective, periodEnd)
+	}
+	advance(periodEnd.Add(2 * time.Hour))
+	if paid, err := client.V1Invoices.Retrieve(ctx, renewed.LatestInvoice.ID, nil); err != nil || paid.Status != stripe.InvoiceStatusPaid {
+		t.Fatalf("the renewal invoice an hour on: %v %v", paid.Status, err)
+	}
+	if err := f.billing.syncSubscription(ctx, subID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.billing.creditInvoice(ctx, renewed.LatestInvoice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := periodLots(); n != 1 {
+		t.Fatalf("the paid renewal credited its period %d times", n)
 	}
 }

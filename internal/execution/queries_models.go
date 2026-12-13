@@ -36,4 +36,5 @@ type ReleaseShape struct {
 	Machine       bool
 	StartFailures int32
 	LastStoppedAt *time.Time
+	MinContainers int32
 }

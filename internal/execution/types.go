@@ -115,6 +115,7 @@ const (
 	// FailureDependencyFailed: an upstream task the input refers to did not
 	// succeed, or the upstream results were too large to deliver.
 	FailureDependencyFailed FailureKind = "dependency_failed"
+	FailureUnfunded         FailureKind = "unfunded"
 )
 
 // Retryable reports whether a retry policy may follow a failure of kind with
@@ -123,7 +124,7 @@ func (k FailureKind) Retryable() bool {
 	switch k {
 	case FailureUserError, FailureTimeout, FailureLost:
 		return true
-	case FailurePreempted, FailureLoadError, FailureStartFailed, FailureSystem, FailureDependencyFailed:
+	case FailurePreempted, FailureLoadError, FailureStartFailed, FailureSystem, FailureDependencyFailed, FailureUnfunded:
 		return false
 	}
 	return false

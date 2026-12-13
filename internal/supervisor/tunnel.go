@@ -61,7 +61,7 @@ func (c *control) openPort(w http.ResponseWriter, r *http.Request) error {
 	}
 	target, err := dialTCP(r.Context(), "127.0.0.1", port)
 	if err != nil {
-		return apiErr(http.StatusBadGateway, apitypes.Unavailable, "nothing accepts connections on port %d: %v", port, err)
+		return apiErr(http.StatusServiceUnavailable, apitypes.Unavailable, "nothing accepts connections on port %d: %v", port, err)
 	}
 	conn, err := upgrade(w, r)
 	if err != nil {

@@ -54,7 +54,7 @@ An endpoint answered `503`: the containers it was sent to could not take the
 request, and it could not wait. This is rare, mostly while a container is
 being replaced, and a retry usually succeeds. A request to a full workload
 waits for a slot whatever its body: `429 endpoint request buffer is full`
-means the waiting line is full, and `504 no container became ready in time`
+means the waiting line is full, and `503 no container became ready in time`
 means no slot came free within `timeout_seconds`.
 `workers`, `concurrency`, and the autoscaler's `max_containers` add slots;
 `min_containers` and `keep_warm` avoid the start. See
@@ -76,11 +76,11 @@ arrives.
 
 ## the request could not reach the workload
 
-A workload or a pod's port answered `502`: the machine running its container
+A workload or a pod's port answered `503`: the machine running its container
 failed the request after the edge sent it on, for example when the container
-stopped mid-request. `502 the workload's container failed` carries the
+stopped mid-request. `503 the workload's container failed` carries the
 container's own reason, and a call to a container through the API answers
-`502 the request could not reach the container` for the same cause. The
+`503 the request could not reach the container` for the same cause. The
 request may have reached your code, so a retry fits work that is safe to
 repeat, and the container's logs show whether it stopped.
 

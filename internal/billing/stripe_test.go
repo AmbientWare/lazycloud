@@ -176,6 +176,16 @@ func TestWebhooksAreVerifiedAndStoredOnce(t *testing.T) {
 	if err := f.pool.QueryRow(t.Context(), "select processed_at is not null from stripe_events").Scan(&done); err != nil || !done {
 		t.Fatalf("event processed %v: %v", done, err)
 	}
+
+	updated := []byte(`{"id": "evt_2", "object": "event", "api_version": "2020-08-27", "type": "customer.updated",
+		"data": {"object": {"id": "cus_2", "object": "customer"}}}`)
+	if err := f.billing.ReceiveWebhook(t.Context(), updated, webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: updated, Secret: "whsec_test"}).Header); err != nil {
+		t.Fatalf("customer delivery: %v", err)
+	}
+	var updatedCustomer *string
+	if err := f.pool.QueryRow(t.Context(), "select customer_id from stripe_events where id = 'evt_2'").Scan(&updatedCustomer); err != nil || updatedCustomer == nil || *updatedCustomer != "cus_2" {
+		t.Fatalf("customer.updated stored customer %v: %v", updatedCustomer, err)
+	}
 }
 
 func TestPaymentOutcomesFundOnceAndTakeBackReversals(t *testing.T) {
@@ -301,7 +311,68 @@ func TestSubscriptionsSetTheAccountsPlan(t *testing.T) {
 	}
 }
 
-func TestIncludedCreditForNewUpgradedAndRenewedPeriods(t *testing.T) {
+func TestEachSubscriptionPeriodHoldsItsIncludedCreditFromItsStart(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	team, err := PlanFor(PlanTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := f.user()
+	f.account(owner)
+	apply := func(sub subscription) {
+		t.Helper()
+		if err := applySubscription(t.Context(), f.billing.queries, owner, sub); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type held struct {
+		effective, expires time.Time
+		left               int64
+	}
+	lots := func() []held {
+		t.Helper()
+		rows, err := f.pool.Query(t.Context(), `select effective_at, expires_at, amount_nanos - reversed_nanos from credit_lots
+			where user_id = $1 and kind = 'subscription' order by effective_at`, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []held
+		for rows.Next() {
+			var h held
+			if err := rows.Scan(&h.effective, &h.expires, &h.left); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, h)
+		}
+		return out
+	}
+	start := time.Now().UTC().Truncate(time.Second).Add(-30 * 24 * time.Hour)
+	renewed := start.Add(30 * 24 * time.Hour)
+	sub := subscription{id: "sub_1", status: stripe.SubscriptionStatusActive, terms: TermsTeam, periodStart: start, periodEnd: renewed}
+	apply(sub)
+	apply(sub)
+	if got := lots(); len(got) != 1 || got[0].left != team.IncludedNanos || !got[0].effective.Equal(start) || !got[0].expires.Equal(renewed) {
+		t.Fatalf("first period: %+v", got)
+	}
+	sub.periodStart, sub.periodEnd = renewed, renewed.Add(31*24*time.Hour)
+	apply(sub)
+	if got := lots(); len(got) != 2 || !got[1].effective.Equal(got[0].expires) || got[1].left != team.IncludedNanos {
+		t.Fatalf("the renewed period, its invoice not yet charged: %+v", got)
+	}
+	sub.status = stripe.SubscriptionStatusPastDue
+	apply(sub)
+	if got := lots(); got[1].left != 0 {
+		t.Fatalf("past due: %+v", got)
+	}
+	sub.status = stripe.SubscriptionStatusActive
+	apply(sub)
+	if got := lots(); got[1].left != team.IncludedNanos {
+		t.Fatalf("paid after all: %+v", got)
+	}
+}
+
+func TestUpgradeInvoicesGrantTheIncludedCreditDifference(t *testing.T) {
 	t.Parallel()
 	team, err := PlanFor(PlanTeam)
 	if err != nil {
@@ -316,8 +387,8 @@ func TestIncludedCreditForNewUpgradedAndRenewedPeriods(t *testing.T) {
 	end := start.AddDate(0, 1, 0)
 	half := start.Add(end.Sub(start) / 2)
 	full := invoice{id: "in_1", paid: true, paidAt: start, lines: []invoiceLine{{terms: TermsTeam, amount: teamCents, periodStart: start, periodEnd: end}}}
-	if amount, effective, ok := includedCredit(full, start, end); !ok || amount != team.IncludedNanos || !effective.Equal(start) {
-		t.Fatalf("new Team period: %d from %s", amount, effective)
+	if amount, _, ok := includedCredit(full, start, end); ok {
+		t.Fatalf("a new Team period's invoice granted %d", amount)
 	}
 	// Halfway through, Team to Business: Business's credit for the time
 	// left less Team's.
@@ -338,4 +409,24 @@ func TestIncludedCreditForNewUpgradedAndRenewedPeriods(t *testing.T) {
 
 func hosted(url string) apitypes.HostedSessionRequest {
 	return apitypes.HostedSessionRequest{ReturnUrl: url}
+}
+
+// A succeeded purchase is read again through its whole dispute window,
+// the window's last day included, and then no more.
+func TestSucceededPurchasesAreReadAgainUntilTheirDisputeWindowCloses(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	closes := created.Add(disputeWindow)
+	now := created
+	var reads []time.Time
+	for next := settledRecheckAt(created, now); next != nil; next = settledRecheckAt(created, now) {
+		if !next.After(now) || len(reads) > 100 {
+			t.Fatalf("reads %v do not advance", reads)
+		}
+		now = *next
+		reads = append(reads, now)
+	}
+	if len(reads) == 0 || !reads[len(reads)-1].Equal(closes) {
+		t.Fatalf("reads %v, want the last at %s", reads, closes)
+	}
 }

@@ -68,6 +68,7 @@ export function billingAccount(
     preferences: { reload_enabled: false, reload_threshold_cents: 500, reload_amount_cents: 500 },
     automatic_reload: { ...month, monthly_payment_committed_cents: 0 },
     plan_change_pending: false,
+    credits: [],
     ...overrides,
   };
 }

@@ -71,13 +71,9 @@ awk '/^  config.yaml: \|$/ { on = 1; next } /^---$/ { on = 0 } on { sub(/^    /,
 collector=$(sed -n 's/^ *image: //p' "$out/telemetry.yaml")
 docker run --rm -v "$out/otelcol.yaml:/etc/otelcol/config.yaml:ro" "$collector" validate --config=/etc/otelcol/config.yaml
 
-# Every LAZYCLOUD_* variable the chart gives a container is one its binary
-# reads: the server's and jobs' in cmd/server, the scheduler's in
-# cmd/scheduler, or the shared fleet, object store, Stripe and telemetry
-# settings.
 reads() {
   grep -rqsF "\"$2\"" "cmd/$1" internal/compute/fleet_config.go internal/storage/credentials.go \
-    internal/billing/billing.go internal/telemetry/env.go
+    internal/images/platform_login.go internal/billing/billing.go internal/telemetry/env.go
 }
 for binary in server scheduler; do
   case $binary in

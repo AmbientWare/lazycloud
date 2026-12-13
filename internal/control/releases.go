@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -28,8 +30,11 @@ func (c *Control) PrepareRelease(ctx context.Context, workspace identity.Workspa
 	}
 	var out apitypes.Release
 	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
+		if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(workspace), spec); err != nil {
+			return err
+		}
 		q := c.queries.WithTx(tx)
-		appRow, err := admit(ctx, tx, q, workspace, app, []resolvedFunction{f})
+		appRow, err := admit(ctx, tx, q, workspace, app, false, []resolvedFunction{f})
 		if err != nil {
 			return err
 		}
@@ -52,7 +57,7 @@ func (c *Control) PrepareRelease(ctx context.Context, workspace identity.Workspa
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("find release: %w", err)
 		}
-		inserted, err := addRelease(ctx, q, workload.ID, f, nil, false)
+		inserted, err := addRelease(ctx, q, workload.ID, f, nil)
 		if err != nil {
 			return err
 		}

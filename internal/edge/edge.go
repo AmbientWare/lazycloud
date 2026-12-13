@@ -96,7 +96,6 @@ type Edge struct {
 	// reloading serializes route reloads and guards reloadStarted.
 	reloading      sync.Mutex
 	reloadStarted  time.Time
-	auth           authCache
 	hosts          hostStreams
 	bodies         bodyBudget
 	relay          *relaying
@@ -130,8 +129,6 @@ type versionKey struct {
 	version  int32
 }
 
-// NewEdge returns the edge. listener must listen on database.ChannelTask
-// for function invocations.
 func NewEdge(pool *pgxpool.Pool, id *identity.Identity, exec *execution.Execution, listener *database.Listener, cfg Config, logger *slog.Logger) (*Edge, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -156,7 +153,6 @@ func NewEdge(pool *pgxpool.Pool, id *identity.Identity, exec *execution.Executio
 		records:      make(chan requestRecord, requestQueue),
 		podTicketKey: cfg.PodTicketKey,
 	}
-	e.auth.entries = map[authKey]time.Time{}
 	e.holds.first = make(chan struct{}, 1)
 	if cfg.TCPURL != "" {
 		if e.tcp, err = ParseTCPAddress(cfg.TCPURL); err != nil {

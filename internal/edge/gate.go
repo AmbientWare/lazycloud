@@ -29,21 +29,21 @@ const gateExpired = "the sign-in expired; open the app again"
 
 var errCrossOrigin = errors.New("a signed-in browser request must come from this app's own pages")
 
-func (e *Edge) turnedAway(w http.ResponseWriter, r *http.Request, target *workload) bool {
+func (e *Edge) admit(w http.ResponseWriter, r *http.Request, target *workload) (*http.Request, *identity.Hold) {
 	if r.URL.Path == gatePath {
 		e.completeGate(w, r)
-		return true
+		return nil, nil
 	}
-	err := e.authorize(r.Context(), r, target)
+	held, hold, err := e.authorize(r, target)
 	if err == nil {
-		return false
+		return held, hold
 	}
 	if errors.Is(err, identity.ErrUnauthenticated) && opensPage(r) {
 		e.startGate(w, r)
-		return true
+		return nil, nil
 	}
 	e.fail(w, r, err)
-	return true
+	return nil, nil
 }
 
 func opensPage(r *http.Request) bool {

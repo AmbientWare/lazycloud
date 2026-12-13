@@ -3,6 +3,7 @@ package execution
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,18 +124,16 @@ func TestSubmitNeedsCreditAndRoomForColdWork(t *testing.T) {
 	}
 }
 
-// An account billing finds unfunded stops every running container of its
-// workspace, past one listing's batch: each drains and its running attempts
-// are lost. A draining container is left alone.
 func TestUnfundedAccountsStopTheirContainers(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{}`)
+	f := deployedFunction(t, pool, `{"retry_policy": {"max_attempts": 3}}`)
 	unwaive(t, pool, f, billing.NanosPerUSD)
 	host := newHost(t, pool)
 	container := readyContainer(t, pool, f, host, 0)
 	attempt := attemptOn(t, pool, f, container, 0)
+	dbtest.Exec(t, pool, "update tasks set max_attempts = 3 where id = (select task_id from attempts where id = $1)", attempt)
 	dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
 		select $1, $2, (select workload_id from releases where id = $2), case when n = 0 then 'draining' else 'ready' end, $3, 1, 1000, 1 << 29, now(), now()
 		from generate_series(0, $4) n`, f.workspace, f.release, host, unfundedBatch)
@@ -156,6 +155,13 @@ func TestUnfundedAccountsStopTheirContainers(t *testing.T) {
 	var attemptState string
 	if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", attempt).Scan(&attemptState); err != nil || attemptState != string(AttemptLost) {
 		t.Fatalf("attempt %s: %v", attemptState, err)
+	}
+	var status string
+	var failure Failure
+	if err := pool.QueryRow(t.Context(), "select t.status, t.failure from tasks t join attempts a on a.task_id = t.id where a.id = $1", attempt).
+		Scan(&status, &failure); err != nil || status != string(TaskFailed) || failure.Kind != FailureUnfunded ||
+		!strings.Contains(failure.Message, unfunded[0].Reason) {
+		t.Fatalf("the task is %s with %+v (%v); want it failed for %q", status, failure, err, unfunded[0].Reason)
 	}
 	exited(t, e, host, ContainerID(container), ContainerExit{Reason: StopRequested, Message: "container exited with code 0"})
 	record, err := e.GetContainer(t.Context(), f.workspace, ContainerID(container))

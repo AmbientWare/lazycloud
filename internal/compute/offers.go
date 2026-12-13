@@ -64,6 +64,7 @@ type Endpoints struct {
 	STS            string
 	CloudFormation string
 	ServiceQuotas  string
+	IAM            string
 	// S3 serves the template bucket and connected accounts' buckets,
 	// path-style.
 	S3 string

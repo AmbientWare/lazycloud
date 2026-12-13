@@ -192,7 +192,7 @@ func (e *Execution) planRelease(ctx context.Context, tx pgx.Tx, release Planning
 	}
 	minimum := 0
 	if release.keepsWarmMinimum() {
-		minimum = int(release.MinContainers)
+		minimum = int(release.ReleaseShape.MinContainers)
 	}
 	desired := desiredContainers(
 		int(release.QueuedAvailable)+int(release.Running)-leave.attemptsOnDrained,

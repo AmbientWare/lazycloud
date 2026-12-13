@@ -13,6 +13,9 @@ import (
 
 func (s *server) ResolveImage(ctx context.Context, req ResolveImageRequestObject) (ResolveImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
+	if err := grantedFromHere(ctx, req.Body.Secrets); err != nil {
+		return nil, err
+	}
 	resolution, err := s.owners.Images.Resolve(ctx, ws.ID, *req.Body)
 	if err != nil {
 		return nil, err
@@ -22,6 +25,9 @@ func (s *server) ResolveImage(ctx context.Context, req ResolveImageRequestObject
 
 func (s *server) BuildImage(ctx context.Context, req BuildImageRequestObject) (BuildImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
+	if err := grantedFromHere(ctx, req.Body.Secrets); err != nil {
+		return nil, err
+	}
 	force := pick.Value(req.Params.Force)
 	resolution, err := s.owners.Images.Build(ctx, ws.ID, *req.Body, force)
 	if err != nil {

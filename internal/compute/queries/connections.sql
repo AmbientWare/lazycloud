@@ -117,13 +117,17 @@ with ended as (
 select id from ended union all select id from drained;
 
 -- name: ConnectionAccess :one
-select cc.aws_account_id, a.region, a.role_arn, a.external_id, a.phase, a.error_code, a.error_message, a.capabilities
+select cc.aws_account_id, a.id as authorization_id, a.region, a.role_arn, a.external_id, a.phase, a.error_code, a.error_message, a.capabilities
 from cloud_connections cc
 join cloud_authorizations a on a.connection_id = cc.id and a.slot = 'active'
 where cc.id = @id;
 
+-- name: CheckConnectionNow :exec
+update cloud_connections set next_step_at = now()
+where id = @id and phase = 'ready' and next_step_at is null;
+
 -- name: RemainingStacks :many
-select id, region, stack_name::text as stack_name, stack_id from cloud_authorizations
+select id, region, stack_name::text as stack_name, stack_id, role_arn, external_id, template_version from cloud_authorizations
 where connection_id = @connection_id and mode = 'managed_stack' and stack_name is not null and stack_deleted_at is null
 order by generation;
 

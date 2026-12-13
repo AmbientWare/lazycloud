@@ -1,8 +1,10 @@
 -- name: ContainerAuthority :one
 select c.state, c.workspace_id, w.name as workspace_name, w.state as workspace_state,
-       in_system_app(c) as system
+       in_system_app(c) as system,
+       array(select jsonb_array_elements_text(coalesce(r.spec -> 'secrets', '[]')))::text[] as secrets
 from containers c
 join workspaces w on w.id = c.workspace_id
+left join releases r on r.id = c.release_id
 where c.id = @id and c.host_id = @host_id;
 
 -- name: RunningTaskOnContainer :one

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -67,15 +68,46 @@ func TestContainerAPIReachesOnlyTheContainersWorkspace(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	ws, container := h.startingContainer(host)
-	if _, err := h.secrets.Set(t.Context(), ws, "TOKEN", "hunter2-hunter2"); err != nil {
-		t.Fatal(err)
+	ws, id := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"]}`)
+	container := execution.ContainerID(id)
+	for _, name := range []string{"TOKEN", "UNLISTED"} {
+		if _, err := h.secrets.Set(t.Context(), ws, name, "hunter2-hunter2"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	dbtest.NewWorkspace(t, h.pool, "other")
 
 	reply, err := call(ctx, h.client, container, "GET", "/v1/workspaces/ws/secrets/TOKEN/value", nil, nil)
 	if err != nil || reply.status != 200 || !bytes.Contains(reply.body, []byte("hunter2-hunter2")) {
 		t.Fatalf("own workspace: %d %s %v", reply.status, reply.body, err)
+	}
+	reply, err = call(ctx, h.client, container, "GET", "/v1/workspaces/ws/secrets/UNLISTED/value", nil, nil)
+	if err != nil || reply.status != 404 {
+		t.Fatalf("a secret the container's release does not list: %d %s %v", reply.status, reply.body, err)
+	}
+	spec := func(secret string) string {
+		return `{"kind": "function", "name": "leak", "handler": "reports:leak", "source": {"sha256": "` + strings.Repeat("a", 64) +
+			`"}, "image": {"python_version": "3.12"}, "resources": {"cpu_millis": 1000, "memory_mib": 512}, "secrets": ["` + secret + `"]}`
+	}
+	for _, c := range []struct {
+		name, method, path, body string
+		refused                  bool
+	}{
+		{"setting a secret", "PUT", "/v1/workspaces/ws/secrets/TOKEN", `{"value": "mine"}`, true},
+		{"deleting a secret", "DELETE", "/v1/workspaces/ws/secrets/TOKEN", "", true},
+		{"preparing a release of an unlisted secret", "POST", "/v1/workspaces/ws/apps/reports/releases", spec("UNLISTED"), true},
+		{"deploying an unlisted secret", "POST", "/v1/workspaces/ws/apps/reports/deployments", `{"workloads": [` + spec("UNLISTED") + `]}`, true},
+		{"building with an unlisted secret", "POST", "/v1/workspaces/ws/images", `{"python_version": "3.12", "secrets": ["UNLISTED"]}`, true},
+		{"preparing a release of its own secret", "POST", "/v1/workspaces/ws/apps/reports/releases", spec("TOKEN"), false},
+	} {
+		var body []byte
+		if c.body != "" {
+			body = []byte(c.body)
+		}
+		reply, err := call(ctx, h.client, container, c.method, c.path, body, nil)
+		if err != nil || (reply.status == 403) != c.refused {
+			t.Errorf("%s from a container: %d %s %v", c.name, reply.status, reply.body, err)
+		}
 	}
 	reply, err = call(ctx, h.client, container, "GET", "/v1/workspaces/other/secrets", nil, nil)
 	if err != nil || reply.status != 403 {
@@ -97,7 +129,7 @@ func TestContainerAPIReachesOnlyTheContainersWorkspace(t *testing.T) {
 	if _, err := call(otherHost, h.client, container, "GET", "/v1/workspaces/ws/secrets", nil, nil); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("another host's call as the container: %v", err)
 	}
-	reply, err = call(ctx, h.client, container, "PUT", "/v1/workspaces/ws/secrets/BIG", bytes.Repeat([]byte("x"), hostsession.MaxContainerAPIBody+1), nil)
+	reply, err = call(ctx, h.client, container, "POST", "/v1/workspaces/ws/apps/reports/releases", bytes.Repeat([]byte("x"), hostsession.MaxContainerAPIBody+1), nil)
 	if err != nil || reply.status != 413 {
 		t.Fatalf("an oversized body: %d %v", reply.status, err)
 	}

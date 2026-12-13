@@ -81,16 +81,10 @@ func (b *billingLoops) meter(ctx context.Context) {
 	if _, err := b.billing.Meter(ctx); err != nil {
 		b.logger.ErrorContext(ctx, "metering pass", "error", err)
 	}
-	var rollupErr error
-	for {
-		result, err := b.billing.Rollup(ctx)
-		if err != nil {
-			rollupErr = err
-			b.logger.ErrorContext(ctx, "balance rollup", "error", err)
-		}
-		if err != nil || !result.More {
-			break
-		}
+	// Credit and due cost reach balances even when metering failed partway.
+	settleErr := b.billing.SettleDue(ctx)
+	if settleErr != nil {
+		b.logger.ErrorContext(ctx, "balance rollup", "error", settleErr)
 	}
 	unfunded, err := b.billing.UnfundedAccounts(ctx)
 	if err != nil {
@@ -109,7 +103,7 @@ func (b *billingLoops) meter(ctx context.Context) {
 			}
 		}
 	}
-	if rollupErr != nil {
+	if settleErr != nil {
 		return
 	}
 	if _, err := b.billing.Reload(ctx); err != nil {

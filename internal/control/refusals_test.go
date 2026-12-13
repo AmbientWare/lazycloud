@@ -246,3 +246,39 @@ insert into image_reference_layers (reference, position, layer_id) select 'regis
 		t.Fatalf("a function's 2 GiB disk at /: %v", got)
 	}
 }
+
+func TestDeployHoldsTheAccountsWarmMinimumsToItsConcurrency(t *testing.T) {
+	t.Parallel()
+	pool, ws := fixture(t)
+	c := NewControl(pool)
+	account(t, pool, ws, billing.TermsFree, true)
+	free := plan(t, billing.PlanFree)
+	_, offered := comingSoonGPU(t)
+	warm := func(name string, floor int, gpu bool) apitypes.WorkloadSpec {
+		spec := function(name)
+		if gpu {
+			spec.Resources.Gpu = &[]apitypes.GpuType{offered}
+		}
+		spec.Autoscaler = &apitypes.Autoscaler{MinContainers: new(floor), MaxContainers: new(floor)}
+		return spec
+	}
+	halfCPU, halfGPU := free.MaxCPUContainers/2+1, free.MaxGPUs/2+1
+	if got := refusedBy(t, c, ws, warm("a", halfCPU, false), warm("b", halfCPU, false), warm("g", halfGPU, true), warm("h", halfGPU, true)); !slices.Equal(got,
+		[]string{"a warm_floor", "b warm_floor", "g warm_floor", "h warm_floor"}) {
+		t.Fatalf("two halves of each pool in one deploy: %v", got)
+	}
+	deploy(t, c, ws, false, warm("a", halfCPU, false))
+	if got := refusedBy(t, c, ws, warm("a", halfCPU, false)); got != nil {
+		t.Fatalf("a redeploy counted its own minimum twice: %v", got)
+	}
+	if _, err := c.Deploy(t.Context(), ws, "other", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{warm("b", halfCPU, false)}}); !errors.As(err, new(*RefusedError)) {
+		t.Fatalf("a second app's minimum over the first's: %v", err)
+	}
+	if got := refusedBy(t, c, ws, warm("b", halfCPU, false)); !slices.Equal(got, []string{"b warm_floor"}) {
+		t.Fatalf("a deploy that keeps the warm function: %v", got)
+	}
+	prune := true
+	if _, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{warm("b", halfCPU, false)}, Prune: &prune}); err != nil {
+		t.Fatalf("a deploy that prunes the warm function: %v", err)
+	}
+}

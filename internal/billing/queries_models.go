@@ -26,7 +26,7 @@ type CreditPurchase struct {
 	LotID             *uuid.UUID
 	ReversedNanos     int64
 	Attempts          int32
-	NextAttemptAt     time.Time
+	NextAttemptAt     *time.Time
 	LastError         string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time

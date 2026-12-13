@@ -291,10 +291,9 @@ Before turning it on, it helps to know what it exposes:
   [`read_only` credential](#credentials) limits what an outside client can do.
 - Every connection uses TLS. A Postgres client needs `sslmode=require` or
   stricter, and a Valkey client a `rediss://` URL. The printed URLs carry
-  both, and a Valkey one names its user:
-  `rediss://default:<password>@<host>:<port>/0`. `valkey-cli` and `redis-cli`
-  also need `--sni <host>`, because the address routes by the TLS server
-  name.
+  both. A Valkey URL's user starts with the first label of its host, as in
+  `rediss://<label>.default:<password>@<label>.<domain>:<port>/0`, so
+  `redis-cli -u <url>` and `valkey-cli -u <url>` work as printed.
 
 ## Sizes
 
@@ -421,7 +420,10 @@ a month, and
 [Plans and pricing](/platform/plans#compute-pricing) explains them. A database is always placed in one region and its primary is
 never preempted, and neither adds a multiplier. With high availability the
 standby bills at half that rate, and its disk at the full storage rate, so
-the compute costs one and a half times as much.
+the compute costs one and a half times as much. In a
+[connected AWS account](/platform/compute#your-own-aws-account), AWS bills
+the disks and backups, and the management fee halves for the standby the
+same way.
 
 `uv run lazycloud database options` and the dashboard's size picker show what
 each size costs over a 730-hour month, with and without high availability.

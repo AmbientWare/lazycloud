@@ -60,7 +60,7 @@ func TestUnfundedAccountsAreWarnedAndKeepTheirDataForTheRetentionWindow(t *testi
 	if expired, err := f.billing.ExpiredUnfunded(t.Context()); err != nil || len(expired) != 0 {
 		t.Fatalf("expired before the window: %+v %v", expired, err)
 	}
-	dbtest.Exec(t, f.pool, "update unfunded_periods set started_at = now() - $1::interval", UnfundedRetention+time.Minute)
+	dbtest.Exec(t, f.pool, "update unfunded_periods set started_at = now() - $1::interval where ended_at is null", UnfundedRetention+time.Minute)
 	// Credit granted on the last day keeps the data before any rollup has
 	// counted it.
 	late := f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:late", amount: 5 * NanosPerUSD, effective: f.now()})

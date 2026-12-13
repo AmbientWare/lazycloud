@@ -5,7 +5,7 @@ with candidates as (
     join releases r on r.id = c.release_id
     join workloads w on w.id = r.workload_id
     where c.state <> 'stopped' and c.purpose = 'serve' and c.release_id > @after_id::uuid
-      and (w.kind in ('endpoint', 'asgi') or (w.kind = 'function' and r.version < 0))
+      and (w.kind in ('endpoint', 'asgi') or (w.kind = 'function' and is_preview(r)))
     union
     select l.release_id from endpoint_loads l where l.expires_at > now() and l.release_id > @after_id
     union
@@ -14,21 +14,20 @@ with candidates as (
     select w.active_release_id
     from workloads w
     join apps a on a.id = w.app_id
-    join releases r on r.id = w.active_release_id
+    join release_shapes s on s.id = w.active_release_id
     where w.kind in ('endpoint', 'asgi')
       and w.desired_state = 'active'
       and a.state = 'active'
       and w.active_release_id > @after_id
-      and (r.spec -> 'autoscaler' ->> 'min_containers')::int > 0
+      and s.min_containers > 0
 ),
 batch as (
     select release_id from candidates order by release_id limit @batch_size
 )
 select a.workspace_id,
-       (r.version < 0)::bool as preview,
+       (p.release_id is not null)::bool as preview,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active')::bool as active,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
-       coalesce((r.spec -> 'autoscaler' ->> 'min_containers')::int, 0)::int as min_containers,
        coalesce((r.spec -> 'autoscaler' ->> 'max_containers')::int, 1)::int as max_containers,
        coalesce((r.spec -> 'autoscaler' ->> 'tasks_per_container')::int, 1)::int as tasks_per_container,
        coalesce((r.spec -> 'http' ->> 'workers')::int, (r.spec ->> 'concurrency')::int, 1)::int as slots,

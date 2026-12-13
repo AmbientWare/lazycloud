@@ -5,6 +5,7 @@ package databasestest
 import (
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,7 +100,7 @@ func (f *Fleet) Place(db databases.Database) Engine {
 
 func (f *Fleet) TryPlace(db databases.Database) (Engine, error) {
 	f.T.Helper()
-	e := Engine{Instance: "i-00000000000000" + uuid.NewString()[:3], Durable: db.Volume != nil}
+	e := Engine{Instance: "i-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:17], Durable: db.Volume != nil}
 	var host uuid.UUID
 	var zone string
 	err := f.Pool.QueryRow(f.T.Context(), `

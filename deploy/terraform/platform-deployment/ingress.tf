@@ -72,3 +72,29 @@ resource "aws_acm_certificate_validation" "hosts" {
   certificate_arn         = aws_acm_certificate.hosts.arn
   validation_record_fqdns = [for record in cloudflare_dns_record.hosts_validation : record.name]
 }
+
+# The zone's browser checks turn away clients whose user agent looks
+# scripted, such as Python's urllib, with error 1010. Only the dashboard's
+# pages are for browsers: the API, provider webhooks, agent installs and
+# every workload, custom hostnames among them, skip the checks. A zone has
+# one custom-rules entrypoint, so this resource owns all of its custom rules;
+# import the existing one before the first apply:
+#   terraform import cloudflare_ruleset.machine_clients zones/<zone id>/<ruleset id>
+resource "cloudflare_ruleset" "machine_clients" {
+  zone_id = var.cloudflare_zone_id
+  name    = "default"
+  kind    = "zone"
+  phase   = "http_request_firewall_custom"
+  rules = [{
+    description = "LazyCloud machine clients"
+    expression = join(" or ", concat(
+      ["http.host ne \"${var.domain}\""],
+      [for prefix in ["/v1/", "/webhooks/", "/install", "/health", "/gateway/"] : "starts_with(http.request.uri.path, \"${prefix}\")"],
+    ))
+    action = "skip"
+    action_parameters = {
+      products = ["bic", "hot", "securityLevel", "uaBlock", "waf", "zoneLockdown", "rateLimit"]
+    }
+    logging = { enabled = true }
+  }]
+}

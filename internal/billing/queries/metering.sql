@@ -214,12 +214,18 @@ using (
 ) old
 where u.source_kind = old.source_kind and u.source_id = old.source_id;
 
+-- name: UnfundedPeriods :many
+select user_id, started_at, coalesce(ended_at, @until::timestamptz)::timestamptz as ended_at
+from unfunded_periods
+where user_id = any(@owners::uuid[]) and coalesce(ended_at, 'infinity'::timestamptz) > @since::timestamptz
+  and started_at < @until::timestamptz
+order by user_id, started_at;
+
 -- name: MeteredVolumes :many
 select v.id, v.workspace_id, v.size_bytes, v.created_at,
        coalesce(v.size_measured_at, v.created_at)::timestamptz as measured_at,
        coalesce(v.deleted_at, w.deletion_requested_at) as billing_ends_at,
-       o.user_id as owner_id,
-       u.billed_through, exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
+       o.user_id as owner_id, u.billed_through, u.held, (w.connection_id is not null)::bool as connected
 from volumes v
 join workspaces w on w.id = v.workspace_id
 join workspace_members o on o.workspace_id = v.workspace_id and o.role = 'owner'
@@ -230,8 +236,7 @@ where not coalesce(u.complete, false);
 select d.id, d.workspace_id, d.stored_bytes, d.created_at,
        coalesce(d.deleted_at, w.deletion_requested_at) as billing_ends_at,
        (case when d.released_at is null and c.state <> 'stopped' then d.size_bytes else 0 end)::bigint as attached_bytes,
-       o.user_id as owner_id, u.billed_through, u.held,
-       exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
+       o.user_id as owner_id, u.billed_through, u.held, (w.connection_id is not null)::bool as connected
 from disks d
 join workspaces w on w.id = d.workspace_id
 join workspace_members o on o.workspace_id = d.workspace_id and o.role = 'owner'
@@ -244,7 +249,7 @@ select 'database_volume'::text as kind, v.id, v.workspace_id, (v.size_gib::bigin
        v.created_at::timestamptz as billed_from,
        coalesce(v.delete_requested_at, w.deletion_requested_at) as billing_ends_at,
        d.workload_id, l.app_id, o.user_id as owner_id, u.billed_through, u.held,
-       exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
+       (v.connection_id is not null)::bool as connected
 from block_volumes v
 join workspaces w on w.id = v.workspace_id
 join workspace_members o on o.workspace_id = v.workspace_id and o.role = 'owner'
@@ -256,10 +261,9 @@ union all
 select 'database_backup', s.id, s.workspace_id,
        least(s.held_bytes, greatest(0, s.kept_bytes - s.included_bytes))::bigint,
        s.taken_at, least(s.ended_at, w.deletion_requested_at),
-       d.workload_id, l.app_id, o.user_id, s.billed_through, null::bigint,
-       exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool
+       d.workload_id, l.app_id, o.user_id, s.billed_through, s.held, s.connected
 from (
-    select b.id, b.workspace_id, b.database_id, b.taken_at, u.billed_through, u.complete, b.held_bytes,
+    select b.id, b.workspace_id, b.database_id, b.taken_at, u.billed_through, u.complete, u.held, b.held_bytes, b.connected,
            case when not b.kept then least(b.expires_at, now()) end as ended_at,
            (coalesce(sum(b.held_bytes) filter (where b.kept) over (partition by b.database_id order by b.taken_at, b.id), 0)
             + case when b.kept then 0 else b.held_bytes end)::bigint as kept_bytes,
@@ -271,7 +275,7 @@ from (
         select k.id, k.workspace_id, k.database_id, k.taken_at, k.expires_at,
                coalesce(k.data_bytes, k.bytes, 0)::bigint as held_bytes,
                (k.state = 'ready' and (k.expires_at is null or k.expires_at > now())) as kept,
-               backup_stored(k) as stored
+               backup_stored(k) as stored, (k.connection_id is not null) as connected
         from block_volume_snapshots k
     ) b
     left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = b.id
@@ -288,14 +292,13 @@ where not coalesce(s.complete, false);
 select a.workspace_id, a.app_id, coalesce(a.app_id, a.workspace_id)::uuid as source_id,
        sum(a.size_bytes)::bigint as stored_bytes, min(a.stored_at)::timestamptz as first_stored_at,
        w.deletion_requested_at as billing_ends_at,
-       o.user_id as owner_id, u.billed_through,
-       exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
+       o.user_id as owner_id, u.billed_through, u.held
 from artifacts a
 join workspaces w on w.id = a.workspace_id
 join workspace_members o on o.workspace_id = a.workspace_id and o.role = 'owner'
 left join usage_cursors u on u.source_kind = 'artifacts' and u.source_id = coalesce(a.app_id, a.workspace_id)
 where a.state = 'stored' and not coalesce(u.complete, false)
-group by a.workspace_id, a.app_id, w.deletion_requested_at, o.user_id, u.billed_through;
+group by a.workspace_id, a.app_id, w.deletion_requested_at, o.user_id, u.billed_through, u.held;
 
 -- name: WorkspaceOwesEntries :one
 select (exists (
@@ -347,7 +350,9 @@ where s.members > @least_included::int or s.held > 0 or s.held_unknown;
 -- name: SourceBilled :one
 select (exists (
     select 1 from usage_cursors u where u.source_kind = @source_kind and u.source_id = @source_id and u.complete
-) or (@source_kind::text = 'database_backup' and not exists (
+) or (@source_kind::text = 'database_volume' and not exists (
+    select 1 from block_volumes v where v.id = @source_id and v.ec2_volume_id is not null and v.state <> 'lost'
+)) or (@source_kind::text = 'database_backup' and not exists (
     select 1 from block_volume_snapshots s where s.id = @source_id and backup_stored(s)
 )))::bool;
 

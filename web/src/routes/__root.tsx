@@ -12,6 +12,7 @@ import { Toaster } from "sonner";
 import instrumentSansUrl from "@fontsource-variable/instrument-sans/files/instrument-sans-latin-wght-normal.woff2?url";
 import jetbrainsMonoUrl from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
 
+import { NotFoundPage } from "@/components/shared/NotFoundPage";
 import { PreShellScreen } from "@/components/shared/PreShellScreen";
 import { Button } from "@/components/ui/button";
 
@@ -48,37 +49,34 @@ export const Route = createRootRoute({
       })),
     ],
   }),
+  shellComponent: RootDocument,
   component: RootComponent,
   errorComponent: RootErrorComponent,
+  notFoundComponent: NotFoundPage,
 });
 
 function RootComponent() {
   return (
-    <RootDocument>
-      <QueryClientProvider client={queryClient}>
-        <Outlet />
-        <Toaster richColors theme="dark" />
-      </QueryClientProvider>
-    </RootDocument>
+    <QueryClientProvider client={queryClient}>
+      <Outlet />
+      <Toaster richColors theme="dark" />
+    </QueryClientProvider>
   );
 }
 
 function RootErrorComponent({ error, reset }: ErrorComponentProps) {
   return (
-    <RootDocument>
-      <PreShellScreen role="alert">
-        <div className="flex items-start gap-2.5">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-          <div className="min-w-0">
-            <h1 className="text-xl font-semibold">Something went wrong</h1>
-            <p className="mt-1 break-words text-sm text-muted-foreground">
-              {error instanceof Error && error.message
-                ? error.message
-                : "An unexpected error stopped this page."}
-            </p>
-          </div>
-        </div>
-        <div className="mt-4 flex items-center gap-2">
+    <PreShellScreen
+      role="alert"
+      icon={<AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />}
+      title="Something went wrong"
+      description={
+        error instanceof Error && error.message
+          ? error.message
+          : "An unexpected error stopped this page."
+      }
+      actions={
+        <>
           <Button size="sm" onClick={() => window.location.reload()}>
             Reload dashboard
           </Button>
@@ -86,9 +84,9 @@ function RootErrorComponent({ error, reset }: ErrorComponentProps) {
             <RotateCcw />
             Try again
           </Button>
-        </div>
-      </PreShellScreen>
-    </RootDocument>
+        </>
+      }
+    />
   );
 }
 

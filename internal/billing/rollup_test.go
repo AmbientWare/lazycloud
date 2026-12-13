@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -132,6 +133,24 @@ from credit_lots where user_id = $1`, owner).Scan(&trial, &subscription, &purcha
 	}
 	if covered != cost {
 		t.Fatalf("subscription coverage %d, want %d", covered, cost)
+	}
+
+	account, err := f.billing.Account(t.Context(), owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []apitypes.BillingCredit{
+		{Kind: apitypes.Subscription, GrantedNanos: 25 * NanosPerUSD, RemainingNanos: 25*NanosPerUSD - cost},
+		{Kind: apitypes.Purchased, GrantedNanos: 10 * NanosPerUSD, RemainingNanos: 10 * NanosPerUSD},
+	}
+	if len(account.Credits) != len(want) {
+		t.Fatalf("credits %+v, want %+v", account.Credits, want)
+	}
+	for n, c := range account.Credits {
+		w := want[n]
+		if c.Kind != w.Kind || c.GrantedNanos != w.GrantedNanos || c.RemainingNanos != w.RemainingNanos || (c.ExpiresAt == nil) != (c.Kind == apitypes.Purchased) {
+			t.Fatalf("credit %d is %+v, want %+v", n, c, w)
+		}
 	}
 }
 

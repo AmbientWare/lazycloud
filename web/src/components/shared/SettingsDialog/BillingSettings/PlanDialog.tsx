@@ -64,6 +64,11 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
               </Button>
             </div>
           ) : null}
+          {controller.changeError && !confirmingChangeTo ? (
+            <Notice tone="danger" className="mb-4">
+              {controller.changeError.message}
+            </Notice>
+          ) : null}
           <div className="grid items-stretch gap-4 sm:grid-cols-3">
             {controller.offers.map((offer, n) => (
               <PlanCard
@@ -74,11 +79,6 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
               />
             ))}
           </div>
-          {controller.changeError ? (
-            <Notice tone="danger" className="mt-4">
-              {controller.changeError.message}
-            </Notice>
-          ) : null}
         </div>
       </DialogContent>
 
@@ -87,6 +87,7 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
           offer={confirmingChangeTo}
           summary={summary}
           pending={controller.changingTo !== null}
+          error={controller.changeError}
           onConfirm={controller.confirmChange}
           onCancel={controller.dismissChange}
         />
@@ -176,12 +177,14 @@ function ChangeConfirmation({
   offer,
   summary,
   pending,
+  error,
   onConfirm,
   onCancel,
 }: {
   offer: PlanOffer;
   summary: Schemas["BillingAccount"] | undefined;
   pending: boolean;
+  error: Error | null;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -230,6 +233,11 @@ function ChangeConfirmation({
         ) : null}
         <li>Your workloads keep running and usage remains billable.</li>
       </ul>
+      {error ? (
+        <Notice tone="danger" className="mt-3">
+          {error.message}
+        </Notice>
+      ) : null}
     </ConfirmDialog>
   );
 }

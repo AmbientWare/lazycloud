@@ -541,6 +541,7 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 	var source *hostproto.Source
 	var blockVolume *hostproto.BlockVolumeMount
 	version := string(start.Spec.Image.PythonVersion)
+	podOfPublishedFilesystem := start.Spec.Pod != nil && image.Filesystem
 	if isDatabase(start.Spec) {
 		version = ""
 		if d := start.Spec.Pod.Database; d != nil && d.Durable {
@@ -551,7 +552,7 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 				}
 			}
 		}
-	} else {
+	} else if !podOfPublishedFilesystem {
 		url, err := s.storage.SourceURL(ctx, start.Workspace, start.Source)
 		if err != nil {
 			return nil, layerGrant{}, err

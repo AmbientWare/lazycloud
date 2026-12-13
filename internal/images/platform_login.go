@@ -5,11 +5,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -49,8 +51,34 @@ func newPlatformLogin(config Config) *platformLogin {
 	return login
 }
 
-// IsECR reports whether registry is an Amazon ECR registry host.
-func IsECR(registry string) bool { return ecrHost.MatchString(registry) }
+func ConfigFromEnv() Config {
+	repository, set := os.LookupEnv("LAZYCLOUD_IMAGE_REPOSITORY")
+	if !set {
+		repository = "lazycloud"
+	}
+	return Config{
+		Registry:   os.Getenv("LAZYCLOUD_IMAGE_REGISTRY"),
+		Repository: repository,
+		Insecure:   os.Getenv("LAZYCLOUD_IMAGE_REGISTRY_INSECURE") == "true",
+	}
+}
+
+func (c *Config) LoadRegistryAuth(ctx context.Context) error {
+	switch user := os.Getenv("LAZYCLOUD_IMAGE_REGISTRY_USERNAME"); {
+	case c.Registry == "":
+		return errors.New("the image registry is required: set LAZYCLOUD_IMAGE_REGISTRY")
+	case user != "":
+		c.Auth = &Auth{Username: user, Password: os.Getenv("LAZYCLOUD_IMAGE_REGISTRY_PASSWORD")}
+	case ecrHost.MatchString(c.Registry):
+		cfg, err := config.LoadDefaultConfig(ctx)
+		if err != nil {
+			return fmt.Errorf("load AWS configuration for the image registry: %w", err)
+		}
+		c.ECR = &cfg
+		c.HostRole = os.Getenv("LAZYCLOUD_IMAGE_REGISTRY_HOST_ROLE_ARN")
+	}
+	return nil
+}
 
 func (l *platformLogin) auth(ctx context.Context) (*Auth, error) {
 	if l.ecr == nil {

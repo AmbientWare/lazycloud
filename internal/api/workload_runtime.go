@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -78,7 +80,28 @@ func (s *server) DeleteSecret(ctx context.Context, req DeleteSecretRequestObject
 	return DeleteSecret204Response{}, nil
 }
 
+// grantedFromHere refuses a container a deploy or build that names a secret
+// its own release does not list, which would hand that secret to code it runs.
+func grantedFromHere(ctx context.Context, named ...*[]string) error {
+	c, ok := containerFrom(ctx)
+	if !ok {
+		return nil
+	}
+	for _, names := range named {
+		for _, name := range pick.Value(names) {
+			if !slices.Contains(c.Secrets, name) {
+				return &apitypes.Error{Code: apitypes.Forbidden, Message: fmt.Sprintf(
+					"a container can only grant the secrets its own workload lists, and %s is not one of them", name)}
+			}
+		}
+	}
+	return nil
+}
+
 func (s *server) GetSecretValue(ctx context.Context, req GetSecretValueRequestObject) (GetSecretValueResponseObject, error) {
+	if c, ok := containerFrom(ctx); ok && !slices.Contains(c.Secrets, req.Secret) {
+		return nil, &secrets.NotFoundError{Name: req.Secret}
+	}
 	ws := workspaceFrom(ctx)
 	secret, value, err := s.owners.Secrets.Reveal(ctx, ws.ID, req.Secret)
 	if err != nil {

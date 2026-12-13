@@ -24,7 +24,7 @@ order by r.workload_id;
 select rel.id as release_id, rel.version, rel.spec,
        w.id as workload_id, w.kind, w.name, w.desired_state, (w.active_release_id is not distinct from rel.id)::bool as active,
        a.id as app_id, a.name as app_name, a.state as app_state, a.workspace_id, ws.name as workspace_name,
-       coalesce(preview_live(p), false)::bool as preview_live,
+       (p.release_id is not null)::bool as preview, coalesce(preview_live(p), false)::bool as preview_live,
        -- Whether the workload's active release requires a token; every host
        -- of every release follows it, so going private closes old URLs.
        coalesce((ar.spec ->> 'authorized')::bool, ar.id is not null)::bool as active_authorized

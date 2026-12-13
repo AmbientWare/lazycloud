@@ -19,6 +19,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/awsclient"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
@@ -77,22 +78,22 @@ func (g blockGroup) key() string {
 }
 
 func (s *Storage) blockPaused(g blockGroup) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return time.Now().Before(s.blockPauses[g.key()].until)
+	s.kept.Lock()
+	defer s.kept.Unlock()
+	return time.Now().Before(s.kept.blockPauses[g.key()].until)
 }
 
 func (s *Storage) pauseBlock(g blockGroup) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	wait := min(max(s.blockPauses[g.key()].wait*2, s.config.BlockVolumes.ThrottlePause), blockPauseLimit)
-	s.blockPauses[g.key()] = blockPause{until: time.Now().Add(wait), wait: wait}
+	s.kept.Lock()
+	defer s.kept.Unlock()
+	wait := min(max(s.kept.blockPauses[g.key()].wait*2, s.config.BlockVolumes.ThrottlePause), blockPauseLimit)
+	s.kept.blockPauses[g.key()] = blockPause{until: time.Now().Add(wait), wait: wait}
 }
 
 func (s *Storage) resumeBlock(g blockGroup) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.blockPauses, g.key())
+	s.kept.Lock()
+	defer s.kept.Unlock()
+	delete(s.kept.blockPauses, g.key())
 }
 
 func (s *Storage) blockRetryDelay(attempts int32) float64 {
@@ -537,6 +538,10 @@ func (p *volumePass) calm(ctx context.Context, r ActiveBlockVolumesRow) error {
 }
 
 func (p *volumePass) remove(ctx context.Context, r ActiveBlockVolumesRow) error {
+	billed, err := billing.Billed(ctx, p.db, billing.StoredDatabaseVolume, r.ID)
+	if err != nil || !billed {
+		return err
+	}
 	n, err := p.q.DeleteBlockVolumeRow(ctx, DeleteBlockVolumeRowParams{ID: r.ID, State: r.State, Version: r.Version})
 	if err != nil {
 		return fmt.Errorf("remove block volume %s: %w", r.ID, err)

@@ -74,14 +74,13 @@ func (q *Queries) EnqueueDeployedWebhook(ctx context.Context, arg EnqueueDeploye
 
 const insertRelease = `-- name: InsertRelease :one
 insert into releases (workload_id, version, spec, spec_digest, source_sha256, traceparent)
-values ($1, case when $2::bool then -nextval('preview_versions') else $3::int end,
-        $4, $5, $6, $7::text)
+values ($1, $2::int,
+        $3, $4, $5, $6::text)
 returning id, version, created_at
 `
 
 type InsertReleaseParams struct {
 	WorkloadID   uuid.UUID
-	Preview      bool
 	Version      *int32
 	Spec         apitypes.WorkloadSpec
 	SpecDigest   []byte
@@ -98,7 +97,6 @@ type InsertReleaseRow struct {
 func (q *Queries) InsertRelease(ctx context.Context, arg InsertReleaseParams) (InsertReleaseRow, error) {
 	row := q.db.QueryRow(ctx, insertRelease,
 		arg.WorkloadID,
-		arg.Preview,
 		arg.Version,
 		arg.Spec,
 		arg.SpecDigest,
@@ -117,7 +115,7 @@ where w.app_id = $1 and w.desired_state <> 'deleted'
   and w.active_release_id is not null
   and not (w.kind || ':' || w.name = any($2::text[]))
 returning w.name,
-          (select count(*) from releases r where r.workload_id = w.id and r.version > 0)::int as versions
+          (select count(*) from releases r where r.workload_id = w.id and r.version is not null)::int as versions
 `
 
 type PruneFunctionsParams struct {

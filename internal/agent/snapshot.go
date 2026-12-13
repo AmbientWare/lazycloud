@@ -58,6 +58,7 @@ type restorePoint struct {
 	dir       string
 	automatic bool
 	layout    snapshotLayout
+	workspace string
 }
 
 // snapshotLayout is what a snapshot records of its container's mounts, in a
@@ -69,23 +70,28 @@ type snapshotLayout struct {
 }
 
 const (
-	snapshotLayoutFile = "lazycloud-layout"
-	maxSnapshotLayout  = 4 << 10
+	snapshotLayoutFile    = "lazycloud-layout"
+	snapshotWorkspaceFile = "lazycloud-workspace.tar"
+	maxSnapshotLayout     = 4 << 10
 )
 
 func olderReleaseLayout(spec *hostproto.StartContainer) snapshotLayout {
 	return snapshotLayout{HostWorkspace: !rootDiskHoldsWorkspace(spec)}
 }
 
-func (c *container) recordLayout(ctx context.Context, dir string) error {
+func (c *container) mountLayout(ctx context.Context) (snapshotLayout, error) {
 	inspected, err := c.a.docker.ContainerInspect(ctx, c.dockerName(), client.ContainerInspectOptions{})
 	if err != nil {
-		return fmt.Errorf("read the container's mounts: %w", err)
+		return snapshotLayout{}, fmt.Errorf("read the container's mounts: %w", err)
 	}
 	var layout snapshotLayout
 	for _, m := range inspected.Container.Mounts {
 		layout.HostWorkspace = layout.HostWorkspace || m.Destination == containerWorkspace
 	}
+	return layout, nil
+}
+
+func recordLayout(dir string, layout snapshotLayout) error {
 	encoded, err := json.Marshal(layout)
 	if err != nil {
 		return fmt.Errorf("encode the snapshot's layout: %w", err)
@@ -121,15 +127,41 @@ func readLayout(dir string, unrecorded snapshotLayout) (snapshotLayout, error) {
 // from a checkpoint only in the container's own checkpoint directory, so
 // the unpacked snapshot moves there first; that takes an agent that runs as
 // root on the Docker host, as disks already do.
-func (a *Agent) restoreInto(ctx context.Context, id string, point *restorePoint) error {
-	target := filepath.Join(a.dockerRoot, "containers", id, "checkpoints", point.snapshot)
+func (c *container) restoreInto(ctx context.Context, id string, point *restorePoint) error {
+	if point.workspace != "" {
+		if err := c.restoreWorkspace(ctx, id, point.workspace); err != nil {
+			return err
+		}
+	}
+	target := filepath.Join(c.a.dockerRoot, "containers", id, "checkpoints", point.snapshot)
 	if err := moveDir(point.dir, target); err != nil {
 		return err
 	}
 	if err := markRestore(target, id); err != nil {
 		return err
 	}
-	return a.startDocker(ctx, id, client.ContainerStartOptions{CheckpointID: point.snapshot})
+	return c.a.startDocker(ctx, id, client.ContainerStartOptions{CheckpointID: point.snapshot})
+}
+
+func (c *container) restoreWorkspace(ctx context.Context, id, archive string) error {
+	file, err := os.Open(archive) //nolint:gosec // a path under the agent's own directory
+	if err != nil {
+		return fmt.Errorf("open the snapshot's workspace: %w", err)
+	}
+	defer func() {
+		_ = file.Close()
+		_ = os.Remove(archive)
+	}()
+	if err := os.RemoveAll(c.workspaceDir()); err != nil {
+		return fmt.Errorf("clear workspace: %w", err)
+	}
+	if err := os.MkdirAll(c.workspaceDir(), 0o755); err != nil {
+		return fmt.Errorf("create workspace: %w", err)
+	}
+	if _, err := c.a.docker.CopyToContainer(ctx, id, client.CopyToContainerOptions{DestinationPath: "/", Content: file}); err != nil {
+		return fmt.Errorf("restore the snapshot's workspace: %w", err)
+	}
+	return nil
 }
 
 // restoreMarker is a file the agent adds to a checkpoint before restoring
@@ -223,7 +255,17 @@ func (c *container) downloadRestore(ctx context.Context, restore *hostproto.Snap
 		_ = os.RemoveAll(target)
 		return nil, err
 	}
-	return &restorePoint{snapshot: id, dir: target, automatic: restore.GetAutomatic(), layout: layout}, nil
+	// The workspace leaves the checkpoint, which Docker stores whole again
+	// at the restore.
+	workspace := filepath.Join(dir, id+"-"+snapshotWorkspaceFile)
+	err = os.Rename(filepath.Join(target, snapshotWorkspaceFile), workspace)
+	if errors.Is(err, fs.ErrNotExist) {
+		workspace = ""
+	} else if err != nil {
+		_ = os.RemoveAll(target)
+		return nil, fmt.Errorf("set the snapshot's workspace aside: %w", err)
+	}
+	return &restorePoint{snapshot: id, dir: target, automatic: restore.GetAutomatic(), layout: layout, workspace: workspace}, nil
 }
 
 func (a *Agent) snapshot(request *hostproto.SnapshotContainer) {
@@ -299,24 +341,65 @@ func (a *Agent) takeSnapshot(ctx context.Context, request *hostproto.SnapshotCon
 			a.log.Warn("removing a snapshot directory failed", "dir", dir, "error", err)
 		}
 	}()
+	layout, err := c.mountLayout(ctx)
+	if err != nil {
+		return 0, "", err
+	}
 	err = telemetry.Step(ctx, "agent.checkpoint", func(ctx context.Context) error {
 		reattach, err := c.detachForCheckpoint(ctx)
 		if err != nil {
 			return err
 		}
-		err = a.checkpoint(ctx, c, client.CheckpointCreateOptions{CheckpointID: id, CheckpointDir: dir, Exit: false})
+		err = c.saveState(ctx, client.CheckpointCreateOptions{CheckpointID: id, CheckpointDir: dir, Exit: false}, layout)
 		return errors.Join(err, reattach())
 	})
 	if err != nil {
 		return 0, "", fmt.Errorf("checkpoint: %w", err)
 	}
-	if err := c.recordLayout(ctx, filepath.Join(dir, id)); err != nil {
+	if err := recordLayout(filepath.Join(dir, id), layout); err != nil {
 		return 0, "", err
 	}
 	uploadCtx, upload := telemetry.Start(ctx, "agent.snapshot_upload")
 	size, sum, err := a.uploadDir(uploadCtx, filepath.Join(dir, id), request.GetUploadUrl())
 	telemetry.Fail(upload, err)
 	return size, sum, err
+}
+
+// saveState checkpoints the container and saves the workspace the host
+// holds for it beside the checkpoint, both while the container is paused:
+// a runtime restores a checkpoint only beside the files its processes had.
+func (c *container) saveState(ctx context.Context, options client.CheckpointCreateOptions, layout snapshotLayout) error {
+	if !layout.HostWorkspace {
+		return c.a.checkpoint(ctx, c, options)
+	}
+	if _, err := c.a.docker.ContainerPause(ctx, c.dockerName(), client.ContainerPauseOptions{}); err != nil {
+		return fmt.Errorf("pause the container: %w", err)
+	}
+	err := c.a.checkpoint(ctx, c, options)
+	if err == nil {
+		err = c.saveWorkspace(ctx, filepath.Join(options.CheckpointDir, options.CheckpointID, snapshotWorkspaceFile))
+	}
+	if _, resume := c.a.docker.ContainerUnpause(context.WithoutCancel(ctx), c.dockerName(), client.ContainerUnpauseOptions{}); resume != nil {
+		err = errors.Join(err, fmt.Errorf("resume the container: %w", resume))
+	}
+	return err
+}
+
+func (c *container) saveWorkspace(ctx context.Context, path string) error {
+	copied, err := c.a.docker.CopyFromContainer(ctx, c.dockerName(), client.CopyFromContainerOptions{SourcePath: containerWorkspace})
+	if err != nil {
+		return fmt.Errorf("read the container's workspace: %w", err)
+	}
+	defer func() { _ = copied.Content.Close() }()
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a path under the agent's own directory
+	if err != nil {
+		return fmt.Errorf("save the container's workspace: %w", err)
+	}
+	_, err = io.Copy(file, copied.Content)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return fmt.Errorf("save the container's workspace: %w", err)
+	}
+	return nil
 }
 
 const detachTimeout = 10 * time.Second

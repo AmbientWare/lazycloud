@@ -143,6 +143,13 @@ func readRelease(ctx context.Context, q *Queries, workspace identity.WorkspaceID
 	return apitypes.Release{Id: row.ID, Name: row.Name, Version: database.IntOf(row.Version), CreatedAt: row.CreatedAt, Spec: row.Spec}, nil
 }
 
+func CallSpec(s apitypes.WorkloadSpec) apitypes.WorkloadSpec {
+	return apitypes.WorkloadSpec{
+		Kind: s.Kind, Name: s.Name, Source: s.Source, Image: apitypes.ImageSpec{PythonVersion: s.Image.PythonVersion},
+		Resources: s.Resources, TimeoutSeconds: s.TimeoutSeconds, ClientContract: s.ClientContract, Http: s.Http, Authorized: s.Authorized,
+	}
+}
+
 // StopWorkload stops admission to the workload. Planning drains its
 // deployed releases and cancels their queued tasks; running tasks finish.
 func (c *Control) StopWorkload(ctx context.Context, caller execution.Caller, workspace identity.WorkspaceID, id WorkloadID) (apitypes.Workload, error) {
@@ -365,7 +372,7 @@ func (c *Control) PlanDeployment(ctx context.Context, workspace identity.Workspa
 			current[key{row.Kind, row.Name}] = int(row.Versions)
 		}
 	}
-	refused, _, err := refusals(ctx, c.pool, uuid.UUID(workspace), req.Workloads)
+	refused, _, err := refusals(ctx, c.pool, uuid.UUID(workspace), app, prune, req.Workloads)
 	if err != nil {
 		return apitypes.DeploymentPlan{}, err
 	}

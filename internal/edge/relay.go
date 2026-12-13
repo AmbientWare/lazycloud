@@ -132,16 +132,26 @@ func (e *Edge) unlinkHost(ctx context.Context, host uuid.UUID) {
 }
 
 func (e *Edge) stream(ctx context.Context, host uuid.UUID) (*parkedStream, error) {
-	if !e.hosts.connected(host) {
-		peer, err := e.peerFor(ctx, host)
-		if err != nil {
-			return nil, err
+	deadline := time.Now().Add(streamWait)
+	for {
+		until := deadline
+		if !e.hosts.connected(host) {
+			peer, err := e.peerFor(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if peer.address != "" {
+				return e.relayTo(ctx, peer, host)
+			}
+			if next := time.Now().Add(peerTTL); next.Before(deadline) {
+				until = next
+			}
 		}
-		if peer.address != "" {
-			return e.relayTo(ctx, peer, host)
+		p, err := e.hosts.take(ctx, host, until)
+		if !errors.Is(err, errNoStream) || until.Equal(deadline) {
+			return p, err
 		}
 	}
-	return e.hosts.take(ctx, host)
 }
 
 func (e *Edge) peerFor(ctx context.Context, host uuid.UUID) (peerLink, error) {
@@ -317,7 +327,7 @@ func (s *RelayServer) Forward(stream hostproto.EdgeRelay_ForwardServer) error {
 	if !s.edge.hosts.connected(host) {
 		return status.Error(codes.Unavailable, "this edge does not hold the host's data connection")
 	}
-	p, err := s.edge.hosts.take(ctx, host)
+	p, err := s.edge.hosts.take(ctx, host, time.Now().Add(streamWait))
 	if err != nil {
 		return status.Error(codes.Unavailable, err.Error())
 	}

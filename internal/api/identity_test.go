@@ -334,6 +334,13 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 	if status := e.do("GET", "/v1/workspaces/acme/workloads", viewer, nil, &workloads); status != 200 || len(workloads.Workloads) != 1 || workloads.Workloads[0].App != "reports" {
 		t.Fatalf("workloads: %d %+v", status, workloads)
 	}
+	for token, wantHandler := range map[string]bool{e.owner: true, viewer: false} {
+		var detail apitypes.WorkloadDetail
+		if status := e.do("GET", "/v1/workspaces/acme/apps/reports"+function, token, nil, &detail); status != 200 ||
+			(detail.Release.Spec.Handler != nil) != wantHandler || detail.Release.Url == nil {
+			t.Fatalf("workload detail, handler shown %v: %d %+v", wantHandler, status, detail.Release)
+		}
+	}
 
 	for _, op := range []struct {
 		method, path string

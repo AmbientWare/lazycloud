@@ -34,6 +34,9 @@ var connectionTemplate20261017v1 string
 //go:embed connection_templates/2026-12-07.v2.json
 var connectionTemplate20261207v2 string
 
+//go:embed connection_templates/2026-12-13.v3.json
+var connectionTemplate20261213v3 string
+
 // Capability is something a connected account's authorization lets the
 // platform do there beyond running the fleet.
 type Capability string
@@ -46,13 +49,24 @@ type stackTemplate struct {
 	version      string
 	body         string
 	capabilities []Capability
+	// retainsRole: deleting the stack keeps its connection role for the
+	// platform to delete (deleteRole). CloudFormation deletes a stack with
+	// the caller's session, and a stack that deletes the role the platform
+	// calls through ends that session mid-delete: AWS deletes the role and
+	// leaves the stack DELETE_FAILED.
+	retainsRole bool
 }
 
 func stackTemplates() []stackTemplate {
 	return []stackTemplate{
 		{version: "2026-10-17.v1", body: connectionTemplate20261017v1},
 		{version: "2026-12-07.v2", body: connectionTemplate20261207v2, capabilities: []Capability{CapabilityBlockVolumes}},
+		{version: "2026-12-13.v3", body: connectionTemplate20261213v3, capabilities: []Capability{CapabilityBlockVolumes}, retainsRole: true},
 	}
+}
+
+func templateRetainsRole(version string) bool {
+	return slices.ContainsFunc(stackTemplates(), func(t stackTemplate) bool { return t.version == version && t.retainsRole })
 }
 
 func (t stackTemplate) sha256() string {
@@ -98,7 +112,7 @@ func (p ConnectionPhase) Detail() string {
 	case ConnReconnecting:
 		return "AWS compute remains available while replacement authorization is completed."
 	case ConnRetiring:
-		return "AWS compute remains available while previous authorization is removed."
+		return "Moving workloads onto hosts of the new authorization. A database or a pod with a disk stops for about a minute while it moves."
 	case ConnDraining:
 		return "Removing AWS compute."
 	case ConnRevoking:
@@ -262,9 +276,14 @@ func (c Connection) settingUp() bool {
 	return c.Pending != nil && c.Pending.SetupStep != nil
 }
 
-// Detail is the sentence users see for the connection: the setup step
-// while the customer creates the stack, else the phase.
 func (c Connection) Detail() string {
+	if c.Phase == ConnDegraded {
+		for _, a := range []*Authorization{c.Pending, c.Active} {
+			if a != nil && a.ErrorCode != nil {
+				return strings.TrimSuffix(c.Phase.Detail(), ".") + ": " + a.ErrorMessage
+			}
+		}
+	}
 	if c.Phase == ConnAwaiting || c.Phase == ConnValidating || c.Phase == ConnReconnecting {
 		if c.settingUp() {
 			switch *c.Pending.SetupStep {
@@ -699,12 +718,6 @@ func (c *Compute) CancelReconnect(ctx context.Context, account identity.UserID) 
 	return c.connectionByID(ctx, id)
 }
 
-// Disconnect removes the account's connection: the platform terminates its
-// instances in the account, deletes every connection stack it asked the
-// customer to create, then deletes the connection. It is refused while a
-// workspace lives in the account; a workspace's bucket there, which holds
-// its volumes and disks, goes before the workspace does. A removal under
-// way, or waiting on the customer, is left as it is.
 func (c *Compute) Disconnect(ctx context.Context, account identity.UserID) (*Connection, error) {
 	var id uuid.UUID
 	removed := false
@@ -936,11 +949,12 @@ func (c *Compute) PlaceWorkspace(ctx context.Context, tx pgx.Tx, account identit
 // account and the region of its active authorization, where the account's
 // workspace buckets are created.
 type ConnectedAccount struct {
-	AWSAccountID string
-	Region       string
-	role         string
-	externalID   string
-	capabilities []string
+	AWSAccountID  string
+	Authorization uuid.UUID
+	Region        string
+	role          string
+	externalID    string
+	capabilities  []string
 }
 
 // Can reports whether the account's active authorization grants capability.
@@ -963,7 +977,7 @@ func (c *Compute) ConnectedAccount(ctx context.Context, connection uuid.UUID) (C
 		return ConnectedAccount{}, &apitypes.Error{Code: apitypes.Conflict, Message: "the connected AWS account refuses LazyCloud its role: " + pick.Value(row.ErrorMessage)}
 	}
 	return ConnectedAccount{
-		AWSAccountID: row.AwsAccountID, Region: row.Region, role: row.RoleArn, externalID: row.ExternalID, capabilities: row.Capabilities,
+		AWSAccountID: row.AwsAccountID, Authorization: row.AuthorizationID, Region: row.Region, role: row.RoleArn, externalID: row.ExternalID, capabilities: row.Capabilities,
 	}, nil
 }
 

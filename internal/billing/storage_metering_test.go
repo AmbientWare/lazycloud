@@ -406,48 +406,126 @@ func TestHostEgressCountsEachByteOnceAndOnlyOnThePlatformsFleet(t *testing.T) {
 	}
 }
 
-func TestHeldDisksPayForTheirSizeAndRetainedDataIsFree(t *testing.T) {
+func TestStorageInAConnectedAccountIsTheAccountsOwn(t *testing.T) {
 	t.Parallel()
+	const gib = 10
 	f := newFixture(t)
 	owner := f.user()
 	ws := f.workspace(owner)
 	rel := f.release(ws)
-	host := f.host(time.Now())
-	holder := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: time.Now(), cpuMillis: 1000, memoryBytes: 1 << 30})
+	d := f.database(ws, gib)
+	created := f.aged(d)
+	dbtest.Exec(t, f.pool, `
+with conn as (insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '123456789012', 'ready') returning id),
+     moved as (update workspaces set connection_id = (select id from conn) where id = $2)
+update block_volumes set connection_id = (select id from conn) where id = $3`, owner, ws, d.volume)
+	holder := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: time.Now(), cpuMillis: 1000, memoryBytes: 1 << 30})
+	sources := map[string]uuid.UUID{
+		kindVolume: dbtest.One[uuid.UUID](t, f.pool, "insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at) values ($1, 'data', 1 << 30, $2, $2) returning id",
+			ws, created),
+		kindDisk: dbtest.One[uuid.UUID](t, f.pool, `insert into disks (workspace_id, name, size_bytes, stored_bytes, created_at, holder_container_id, lease_token)
+			values ($1, 'root', 1 << 30, 1 << 29, $2, $3, 'lease') returning id`, ws, created, holder),
+		kindDatabaseVolume: d.volume,
+		kindDatabaseBackup: dbtest.One[uuid.UUID](t, f.pool, `
+insert into block_volume_snapshots (workspace_id, connection_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
+select $1, connection_id, 'us-east-1', $2, $3, $4, 'postgres', 17, 'manual', 'ready', $5, $6 from workspaces where id = $1 returning id`,
+			ws, d.volume, d.id, d.name, created, int64(gib<<30)*(databaseBackupDisksIncluded+1)),
+		kindArtifacts: rel.app,
+	}
+	dbtest.Exec(t, f.pool, `insert into artifacts (workspace_id, app_id, filename, content_type, size_bytes, state, retention_seconds, stored_at, expires_at)
+		values ($1, $2, 'report.html', 'text/html', 1 << 30, 'stored', 86400, $3::timestamptz, $3::timestamptz + interval '1 day')`, ws, rel.app, created)
+	f.meter()
+	for kind, id := range sources {
+		var entries int
+		var bytes, cost int64
+		var owners []string
+		if err := f.pool.QueryRow(t.Context(), `select count(*)::int, coalesce(min(stored_bytes + attached_bytes), 0)::bigint, coalesce(sum(cost_nanos), 0)::bigint,
+			coalesce(array_agg(distinct billing_owner), '{}') from ledger_entries where source_kind = $1 and source_id = $2`, kind, id).Scan(&entries, &bytes, &cost, &owners); err != nil {
+			t.Fatal(err)
+		}
+		platform := kind == kindArtifacts
+		want := string(OwnerConnectedCloud)
+		if platform {
+			want = string(OwnerPlatformFleet)
+		}
+		if entries == 0 || bytes == 0 || (cost > 0) != platform || !slices.Equal(owners, []string{want}) {
+			t.Fatalf("%s: %d entries of at least %d bytes cost %d billed to %v, want %s's bytes recorded and charged only on the platform's storage",
+				kind, entries, bytes, cost, owners, want)
+		}
+	}
+}
+
+func TestStoredDataIsFreeExactlyThroughARetentionPeriod(t *testing.T) {
+	t.Parallel()
+	const diskSize, volumeSize = int64(100 << 30), int64(10 << 30)
 	created := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
-	var disk uuid.UUID
-	if err := f.pool.QueryRow(t.Context(), `insert into disks (workspace_id, name, size_bytes, stored_bytes, created_at, holder_container_id, lease_token)
-		values ($1, 'root', $2, 0, $3, $4, 'lease') returning id`, ws, int64(100<<30), created, holder).Scan(&disk); err != nil {
-		t.Fatal(err)
-	}
-	volume := dbtest.One[uuid.UUID](t, f.pool, "insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at) values ($1, 'data', $2, now(), $3) returning id",
-		ws, int64(10<<30), created)
-	f.account(owner)
-	dbtest.Exec(t, f.pool, "insert into unfunded_periods (user_id) values ($1)", owner)
-	f.meter()
-	attachedCost := func() int64 {
-		return dbtest.One[int64](t, f.pool, "select coalesce(sum(attached_nanos), 0)::bigint from ledger_entries where source_id = $1", disk)
-	}
-	volumeBilled := func() (entries, cost int64) {
-		return dbtest.One[int64](t, f.pool, "select count(*) from ledger_entries where source_id = $1", volume),
-			dbtest.One[int64](t, f.pool, "select coalesce(sum(cost_nanos), 0)::bigint from ledger_entries where source_id = $1", volume)
-	}
-	if entries, cost := volumeBilled(); attachedCost() != 0 || entries == 0 || cost != 0 {
-		t.Fatalf("during unfunded retention the disk cost %d attached and the volume %d over %d entries, want entries that cost nothing", attachedCost(), cost, entries)
-	}
-	dbtest.Exec(t, f.pool, "delete from unfunded_periods")
-	dbtest.Exec(t, f.pool, "delete from ledger_entries; delete from usage_cursors")
-	f.meter()
-	if _, cost := volumeBilled(); cost == 0 {
-		t.Fatal("with credit the volume cost nothing")
-	}
-	attached := attachedCost()
-	card, err := f.billing.rates.cardAt(created)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := storageCost(card.Disk.AttachedGiBMonth, 100<<30, f.cursor(kindDisk, disk).Sub(created)); abs(attached-want) > 20 {
-		t.Fatalf("held disk attached cost %d, want about %d", attached, want)
+	for _, c := range []struct {
+		name       string
+		start, end time.Duration
+		open       bool
+	}{
+		{name: "funded"},
+		{name: "unfunded throughout", start: -time.Minute, open: true},
+		{name: "credit returned before the pass", start: 20*time.Minute + 7*time.Second, end: 40*time.Minute + 3*time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			owner := f.user()
+			ws := f.workspace(owner)
+			rel := f.release(ws)
+			holder := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: time.Now(), cpuMillis: 1000, memoryBytes: 1 << 30})
+			disk := dbtest.One[uuid.UUID](t, f.pool, `insert into disks (workspace_id, name, size_bytes, stored_bytes, created_at, holder_container_id, lease_token)
+				values ($1, 'root', $2, 0, $3, $4, 'lease') returning id`, ws, diskSize, created, holder)
+			volume := dbtest.One[uuid.UUID](t, f.pool, "insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at) values ($1, 'data', $2, $3, $3) returning id",
+				ws, volumeSize, created)
+			f.account(owner)
+			period := span{created.Add(c.start), created.Add(c.end)}
+			switch {
+			case c.open:
+				period.end = time.Now().Add(time.Hour)
+				dbtest.Exec(t, f.pool, "insert into unfunded_periods (user_id, started_at) values ($1, $2)", owner, period.start)
+			case c.start != 0:
+				dbtest.Exec(t, f.pool, "insert into unfunded_periods (user_id, started_at, ended_at) values ($1, $2, $3)", owner, period.start, period.end)
+			}
+			f.meter()
+			card, err := f.billing.rates.cardAt(created)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range []struct {
+				id    uuid.UUID
+				bytes int64
+				rate  int64
+			}{{disk, diskSize, card.Disk.AttachedGiBMonth}, {volume, volumeSize, card.Platform.VolumeGiBMonth}} {
+				rows, err := f.pool.Query(t.Context(), "select started_at, ended_at, storage_nanos + attached_nanos from ledger_entries where source_id = $1 order by started_at", s.id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var entries []ledgerRow
+				for rows.Next() {
+					var e ledgerRow
+					if err := rows.Scan(&e.start, &e.end, &e.cost); err != nil {
+						t.Fatal(err)
+					}
+					entries = append(entries, e)
+				}
+				if err := rows.Err(); err != nil || len(entries) == 0 || !entries[0].start.Equal(created) {
+					t.Fatalf("entries %+v, %v, want them from %s", entries, err, created)
+				}
+				for _, e := range entries {
+					free := !e.start.Before(period.start) && e.start.Before(period.end)
+					want := storageCost(s.rate, s.bytes, e.end.Sub(e.start))
+					if free {
+						want = 0
+					}
+					straddles := (e.start.Before(period.start) && e.end.After(period.start)) || (e.start.Before(period.end) && e.end.After(period.end))
+					if e.cost != want || straddles {
+						t.Fatalf("the entry %s to %s costs %d, want %d for retention from %s to %s", e.start, e.end, e.cost, want, period.start, period.end)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -497,15 +575,14 @@ func TestADiskPaysForItsSizeOnlyWhileAContainerHoldsIt(t *testing.T) {
 	}
 }
 
-func TestAVolumesQuarterWaitsForASizeMeasuredAfterItClosed(t *testing.T) {
+func TestAVolumeBillsEachMeasuredSizeFromWhenItWasMeasured(t *testing.T) {
 	t.Parallel()
-	const written = int64(100663296)
+	const was, grown = int64(10 << 30), int64(100663296 + 10<<30)
 	f := newFixture(t)
 	ws := f.workspace(f.user())
-	closed := time.Now().UTC().Truncate(MeteringPeriod)
-	created := closed.Add(-(4*time.Minute + 12*time.Second + 113391*time.Microsecond))
+	created := time.Now().UTC().Truncate(MeteringPeriod).Add(-(2*MeteringPeriod + 4*time.Minute + 12*time.Second + 113391*time.Microsecond))
 	volume := dbtest.One[uuid.UUID](t, f.pool, `insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at)
-		values ($1, 'data', 0, $2, $2) returning id`, ws, created)
+		values ($1, 'data', $2, $3, $3) returning id`, ws, was, created)
 	card, err := f.billing.rates.cardAt(created)
 	if err != nil {
 		t.Fatal(err)
@@ -517,35 +594,16 @@ func TestAVolumesQuarterWaitsForASizeMeasuredAfterItClosed(t *testing.T) {
 		})
 	}
 	f.meter()
-	if got := stored(); len(got) != 0 {
-		t.Fatalf("billed %+v at a size measured before the quarter closed", got)
-	}
-	dbtest.Exec(t, f.pool, "update volumes set size_bytes = $2, size_measured_at = now() where id = $1", volume, written)
-	f.meter()
-	if got, want := stored(), []stretch{{created, f.cursor(kindVolume, volume), written}}; !sameStretches(got, want) {
-		t.Fatalf("billed %+v, want %+v", got, want)
-	}
-}
-
-func TestAVolumeStorageDoesNotMeasureBillsAtItsLastSizeAQuarterHourLate(t *testing.T) {
-	t.Parallel()
-	const size = int64(10 << 30)
-	f := newFixture(t)
-	ws := f.workspace(f.user())
-	created := time.Now().UTC().Truncate(MeteringPeriod).Add(-(2*MeteringPeriod + 4*time.Minute))
-	volume := dbtest.One[uuid.UUID](t, f.pool, `insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at)
-		values ($1, 'data', $2, $3, $3) returning id`, ws, size, created)
-	card, err := f.billing.rates.cardAt(created)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.meter()
-	got := f.stretches(kindVolume, volume, "stored_bytes", func(held int64, d time.Duration) int64 {
-		return storageCost(card.Platform.VolumeGiBMonth, held, d)
-	})
 	closed := dbtest.One[time.Time](t, f.pool, "select stopped_since from metering_state").Truncate(MeteringPeriod)
-	if want := []stretch{{created, closed.Add(-MeteringPeriod), size}}; !sameStretches(got, want) {
-		t.Fatalf("billed %+v, want %+v: every quarter-hour but the one that just closed", got, want)
+	if got, want := stored(), []stretch{{created, closed, was}}; !sameStretches(got, want) {
+		t.Fatalf("billed %+v, want %+v: every closed quarter-hour at the size last measured", got, want)
+	}
+	created, closed = created.Add(-time.Hour), f.elapse(kindVolume, volume, time.Hour)
+	measured := closed.Add(10*time.Minute + 3*time.Second)
+	dbtest.Exec(t, f.pool, "update volumes set size_bytes = $2, size_measured_at = $3, created_at = $4 where id = $1", volume, grown, measured, created)
+	f.meter()
+	if got, want := stored(), []stretch{{created, measured, was}, {measured, f.cursor(kindVolume, volume), grown}}; !sameStretches(got, want) {
+		t.Fatalf("billed %+v, want %+v", got, want)
 	}
 }
 

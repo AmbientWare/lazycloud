@@ -96,6 +96,21 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 		reason := apitypes.ReloadPauseReason(*row.ReloadPauseReason)
 		out.AutomaticReload.PauseReason = &reason
 	}
+	lots, err := q.OpenLots(ctx, user)
+	if err != nil {
+		return apitypes.BillingAccount{}, fmt.Errorf("read credit lots: %w", err)
+	}
+	out.Credits = []apitypes.BillingCredit{}
+	for _, r := range lots {
+		l := lot{remaining: r.RemainingNanos, effective: r.EffectiveAt, expires: r.ExpiresAt}
+		if l.remaining <= 0 || !l.live(row.Now) {
+			continue
+		}
+		out.Credits = append(out.Credits, apitypes.BillingCredit{
+			Kind: apitypes.CreditKind(r.Kind), GrantedNanos: r.GrantedNanos, RemainingNanos: r.RemainingNanos,
+			EffectiveAt: r.EffectiveAt, ExpiresAt: r.ExpiresAt,
+		})
+	}
 	return out, nil
 }
 

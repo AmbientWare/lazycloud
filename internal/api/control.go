@@ -71,6 +71,9 @@ func (s *server) PlanDeployment(ctx context.Context, req PlanDeploymentRequestOb
 
 func (s *server) PrepareRelease(ctx context.Context, req PrepareReleaseRequestObject) (PrepareReleaseResponseObject, error) {
 	ws := workspaceFrom(ctx)
+	if err := grantedFromHere(ctx, req.Body.Secrets); err != nil {
+		return nil, err
+	}
 	if err := s.pinImage(ctx, ws.ID, req.Body); err != nil {
 		return nil, err
 	}
@@ -151,6 +154,9 @@ func (s *server) GetWorkload(ctx context.Context, req GetWorkloadRequestObject) 
 		}
 	case apitypes.WorkloadKindPod, apitypes.WorkloadKindSandbox:
 		out.Release.Url = w.Url
+	}
+	if ws.Apps.Limited {
+		out.Release.Spec = control.CallSpec(out.Release.Spec)
 	}
 	return GetWorkload200JSONResponse(out), nil
 }

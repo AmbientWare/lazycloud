@@ -12,40 +12,22 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// rollupBatch bounds the accounts one rollup pass settles; each settles in
-// its own transaction.
-const rollupBatch = 200
-
 const (
 	kindSubscription = "subscription"
 	kindPurchased    = "purchased"
 )
 
-// RollupResult counts one rollup pass.
-type RollupResult struct {
-	Accounts int
-	// More means the pass stopped at its batch bound with accounts still
-	// due.
-	More bool
-}
-
-// Rollup settles due accounts: it covers their uncovered hours from credit,
-// oldest hour first, and writes each balance and month's spend. An account
-// fails alone and stays due.
-func (b *Billing) Rollup(ctx context.Context) (RollupResult, error) {
-	var result RollupResult
-	for result.Accounts < rollupBatch {
+// SettleDue settles every due account: it covers their uncovered hours
+// from credit, oldest hour first, and writes each balance and month's
+// spend. Each account settles in its own transaction, and one that fails
+// stays due.
+func (b *Billing) SettleDue(ctx context.Context) error {
+	for {
 		settled, err := b.rollupOne(ctx, nil)
-		if err != nil {
-			return result, err
+		if err != nil || !settled {
+			return err
 		}
-		if !settled {
-			return result, nil
-		}
-		result.Accounts++
 	}
-	result.More = true
-	return result, nil
 }
 
 // rollupOne settles the account user, or claims the next due account when

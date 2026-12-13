@@ -394,19 +394,19 @@ with recursive queued (release_id) as (
     from workloads w
     join apps a on a.id = w.app_id
     join workspaces ws on ws.id = a.workspace_id
-    join releases r on r.id = w.active_release_id
+    join release_shapes s on s.id = w.active_release_id
     where w.desired_state = 'active'
       and a.state = 'active'
       and ws.state = 'active'
       and w.active_release_id > $1
-      and (r.spec -> 'autoscaler' ->> 'min_containers')::int > 0
+      and s.min_containers > 0
 ),
 batch as (
     select c.release_id
     from candidates c
     join releases cr on cr.id = c.release_id
     join workloads cw on cw.id = cr.workload_id
-    where cw.kind = 'function' and (cr.version is null or cr.version > 0)
+    where cw.kind = 'function' and not is_preview(cr)
     order by c.release_id
     limit $2
 )
@@ -416,8 +416,7 @@ select a.workspace_id,
        (a.state = 'deleted' or w.desired_state = 'deleted' or ws.state = 'deleting'
         or (r.version is not null and (a.state <> 'active' or w.desired_state = 'stopped')))::bool as stopping,
        (a.state = 'deleted' or w.desired_state = 'deleted')::bool as retiring,
-       shape.id, shape.cpu_millis, shape.memory_bytes, shape.mounters, shape.gpu_count, shape.gpu_models, shape.preemptible, shape.pinned, shape.machine, shape.start_failures, shape.last_stopped_at,
-       coalesce((r.spec -> 'autoscaler' ->> 'min_containers')::int, 0)::int as min_containers,
+       shape.id, shape.cpu_millis, shape.memory_bytes, shape.mounters, shape.gpu_count, shape.gpu_models, shape.preemptible, shape.pinned, shape.machine, shape.start_failures, shape.last_stopped_at, shape.min_containers,
        coalesce((r.spec -> 'autoscaler' ->> 'max_containers')::int, 1)::int as max_containers,
        coalesce((r.spec -> 'autoscaler' ->> 'tasks_per_container')::int, 1)::int as tasks_per_container,
        coalesce((r.spec ->> 'concurrency')::int, 1)::int as slots,
@@ -476,7 +475,6 @@ type PlanningReleasesRow struct {
 	Stopping          bool
 	Retiring          bool
 	ReleaseShape      ReleaseShape
-	MinContainers     int32
 	MaxContainers     int32
 	TasksPerContainer int32
 	Slots             int32
@@ -516,7 +514,7 @@ func (q *Queries) PlanningReleases(ctx context.Context, arg PlanningReleasesPara
 			&i.ReleaseShape.Machine,
 			&i.ReleaseShape.StartFailures,
 			&i.ReleaseShape.LastStoppedAt,
-			&i.MinContainers,
+			&i.ReleaseShape.MinContainers,
 			&i.MaxContainers,
 			&i.TasksPerContainer,
 			&i.Slots,

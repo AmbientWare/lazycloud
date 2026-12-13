@@ -504,6 +504,19 @@ func databaseRates(auto []ComputeRate) []ComputeRate {
 	return out
 }
 
+func databaseFees(fleet shapeRate) []ComputeRate {
+	var out []ComputeRate
+	for _, n := range databaseNodes() {
+		out = append(out, ComputeRate{
+			Owner: OwnerConnectedCloud, Class: n.Class,
+			ContainerHour: managementFee(multiplied(fleet.containerHour, n.CPUMemoryTenths)),
+			CPUHour:       managementFee(multiplied(fleet.cpuHour, n.CPUMemoryTenths)),
+			MemoryGiBHour: managementFee(multiplied(fleet.memoryGiB, n.CPUMemoryTenths)),
+		})
+	}
+	return out
+}
+
 // rateHistory is the reviewed price history of the rate card.
 // Publications keep their original figures and dates; later ones override
 // earlier ones key by key.
@@ -579,6 +592,10 @@ func rateHistory() []rateChange {
 		{
 			version: "2026-12-09.a", effectiveAt: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC),
 			compute: databaseRates(computeRates(september, nil)),
+		},
+		{
+			version: "2026-12-14.a", effectiveAt: time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC),
+			compute: databaseFees(september[0]),
 		},
 	}
 }

@@ -192,6 +192,9 @@ func TestFilesystemImagesPublishConverted(t *testing.T) {
 	if _, err := f.images.Deployable(t.Context(), ws, id, "3.12"); !errors.Is(err, images.ErrNotReady) {
 		t.Fatalf("an unconverted filesystem image deploys: %v", err)
 	}
+	if prepared, err := f.images.Prepare(t.Context(), ws, id); err != nil || prepared.Build == nil {
+		t.Fatalf("preparing an unconverted filesystem image gives its conversion to follow: %+v %v", prepared, err)
+	}
 	if again, err := f.images.RegisterFilesystem(t.Context(), ws, pushed, "amd64", "3.12"); err != nil || again != id ||
 		dbtest.One[int](t, f.pool, "select count(*) from image_builds where state = 'building'") != 1 {
 		t.Fatalf("registering again joins the one build: %s %v", again, err)

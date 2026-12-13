@@ -3982,7 +3982,7 @@ paths:
           description: Permission bits, such as 420 for 0644.
           schema: { type: integer, minimum: 0, maximum: 4095, default: 420 }
       requestBody:
-        required: true
+        description: The file's bytes; an empty body writes an empty file.
         content:
           application/octet-stream:
             schema: { type: string, format: binary }
@@ -4787,6 +4787,7 @@ components:
     TokenCreateRequest:
       type: object
       required: [name]
+      additionalProperties: false
       properties:
         name: { type: string, minLength: 1, maxLength: 100 }
         expires_in_seconds:
@@ -4926,6 +4927,7 @@ components:
     InvitationRequest:
       type: object
       required: [email]
+      additionalProperties: false
       properties:
         email: { type: string, minLength: 3, maxLength: 320 }
         role:
@@ -5311,7 +5313,7 @@ components:
         id: { type: string, format: uuid }
         name: { $ref: "#/components/schemas/WorkloadName" }
         version:
-          description: The deployed version; absent for a release only working-tree calls use.
+          description: The deployed version; absent for a working-tree or preview release.
           type: integer
         created_at: { type: string, format: date-time }
         spec: { $ref: "#/components/schemas/WorkloadSpec" }
@@ -5489,7 +5491,7 @@ components:
         function: { $ref: "#/components/schemas/WorkloadName" }
         release_id: { type: string, format: uuid }
         version:
-          description: The deployed version of the release; absent for a working-tree release.
+          description: The deployed version; absent for a working-tree or preview release.
           type: integer
         status: { $ref: "#/components/schemas/TaskStatus" }
         attempts:
@@ -5567,7 +5569,7 @@ components:
 
     FailureKind:
       type: string
-      enum: [user_error, load_error, timeout, lost, preempted, start_failed, system, dependency_failed]
+      enum: [user_error, load_error, timeout, lost, preempted, start_failed, system, dependency_failed, unfunded]
 
     TaskFailure:
       type: object
@@ -7177,7 +7179,7 @@ components:
         function: { $ref: "#/components/schemas/WorkloadName" }
         release_id: { type: string, format: uuid }
         version:
-          description: The deployed version of the release; absent for a working-tree release.
+          description: The deployed version; absent for a working-tree or preview release.
           type: integer
         state: { $ref: "#/components/schemas/ContainerState" }
         stop_reason: { $ref: "#/components/schemas/StopReason" }
@@ -7596,7 +7598,7 @@ components:
         kind: { $ref: "#/components/schemas/WorkloadKind" }
         release_id: { type: string, format: uuid }
         version:
-          description: The deployed version; negative for a preview.
+          description: The deployed version; absent for a working-tree or preview release.
           type: integer
         container_id: { type: string, format: uuid }
         method: { type: string }
@@ -9083,6 +9085,7 @@ components:
         - preferences
         - automatic_reload
         - plan_change_pending
+        - credits
       properties:
         status: { $ref: "#/components/schemas/BillingStatus" }
         currency: { type: string }
@@ -9109,6 +9112,33 @@ components:
         plan_change_pending:
           description: A plan change is waiting on Stripe's answer.
           type: boolean
+        credits:
+          description: The credit the account can spend now, in the order it is spent.
+          type: array
+          items: { $ref: "#/components/schemas/BillingCredit" }
+
+    CreditKind:
+      type: string
+      enum: [trial, subscription, purchased]
+
+    BillingCredit:
+      type: object
+      required: [kind, granted_nanos, remaining_nanos, effective_at]
+      properties:
+        kind: { $ref: "#/components/schemas/CreditKind" }
+        granted_nanos:
+          description: What the credit added, less any refund or dispute.
+          type: integer
+          format: int64
+        remaining_nanos:
+          description: Left after settled usage; the balance also subtracts unsettled usage.
+          type: integer
+          format: int64
+        effective_at: { type: string, format: date-time }
+        expires_at:
+          description: When what is left expires; absent for purchased credit, which never does.
+          type: string
+          format: date-time
 
     PlanChangeRequest:
       type: object

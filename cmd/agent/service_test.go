@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -83,5 +85,30 @@ exit 1
 				t.Fatalf("the trial marker outlived the trial: %v", err)
 			}
 		})
+	}
+}
+
+func TestAnInstalledUpdateStartsAtOnceInTheAgentsProcessUnderTrial(t *testing.T) {
+	if os.Getenv("LAZYCLOUD_TEST_UPDATED_AGENT") != "" {
+		os.Exit(startInstalledRelease(slog.New(slog.DiscardHandler)))
+	}
+	root, state := serviceRoot(t, `echo $$ >"$LAZYCLOUD_AGENT_STATE_DIR/pid"`+"\n")
+	wrapper, err := os.ReadFile(wrapperName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, wrapperName), wrapper, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "LAZYCLOUD_TEST_UPDATED_AGENT=1", "LAZYCLOUD_AGENT_ROOT="+root, "LAZYCLOUD_AGENT_STATE_DIR="+state)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the updated agent exited %v: %s", err, out)
+	}
+	if got, want := readTrimmed(t, filepath.Join(state, "pid")), strconv.Itoa(cmd.Process.Pid); got != want {
+		t.Fatalf("the installed release ran as process %q, want the agent's own %s", got, want)
+	}
+	if got := readTrimmed(t, filepath.Join(state, "update-trial")); got != "2\nstart" {
+		t.Fatalf("the trial reads %q; the wrapper should have counted the start", got)
 	}
 }

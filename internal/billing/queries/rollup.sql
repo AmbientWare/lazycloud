@@ -25,7 +25,8 @@ order by hour;
 -- name: OpenLots :many
 -- Lots with credit left, or overdrawn by a reversal, in the order they are
 -- spent: earliest expiry first, then oldest.
-select id, kind, (amount_nanos - reversed_nanos - spent_nanos)::bigint as remaining_nanos, effective_at, expires_at
+select id, kind, (amount_nanos - reversed_nanos)::bigint as granted_nanos,
+       (amount_nanos - reversed_nanos - spent_nanos)::bigint as remaining_nanos, effective_at, expires_at
 from credit_lots
 where user_id = @user_id and spent_nanos <> amount_nanos - reversed_nanos
 order by expires_at nulls last, effective_at, id;

@@ -86,6 +86,16 @@ func (q *Queries) AuthorizationValidated(ctx context.Context, arg AuthorizationV
 	return err
 }
 
+const checkConnectionNow = `-- name: CheckConnectionNow :exec
+update cloud_connections set next_step_at = now()
+where id = $1 and phase = 'ready' and next_step_at is null
+`
+
+func (q *Queries) CheckConnectionNow(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, checkConnectionNow, id)
+	return err
+}
+
 const claimDueConnection = `-- name: ClaimDueConnection :one
 update cloud_connections set next_step_at = now() + make_interval(secs => $1::float8)
 where id = (
@@ -104,21 +114,22 @@ func (q *Queries) ClaimDueConnection(ctx context.Context, leaseSeconds float64) 
 }
 
 const connectionAccess = `-- name: ConnectionAccess :one
-select cc.aws_account_id, a.region, a.role_arn, a.external_id, a.phase, a.error_code, a.error_message, a.capabilities
+select cc.aws_account_id, a.id as authorization_id, a.region, a.role_arn, a.external_id, a.phase, a.error_code, a.error_message, a.capabilities
 from cloud_connections cc
 join cloud_authorizations a on a.connection_id = cc.id and a.slot = 'active'
 where cc.id = $1
 `
 
 type ConnectionAccessRow struct {
-	AwsAccountID string
-	Region       string
-	RoleArn      string
-	ExternalID   string
-	Phase        string
-	ErrorCode    *string
-	ErrorMessage *string
-	Capabilities []string
+	AwsAccountID    string
+	AuthorizationID uuid.UUID
+	Region          string
+	RoleArn         string
+	ExternalID      string
+	Phase           string
+	ErrorCode       *string
+	ErrorMessage    *string
+	Capabilities    []string
 }
 
 func (q *Queries) ConnectionAccess(ctx context.Context, id uuid.UUID) (ConnectionAccessRow, error) {
@@ -126,6 +137,7 @@ func (q *Queries) ConnectionAccess(ctx context.Context, id uuid.UUID) (Connectio
 	var i ConnectionAccessRow
 	err := row.Scan(
 		&i.AwsAccountID,
+		&i.AuthorizationID,
 		&i.Region,
 		&i.RoleArn,
 		&i.ExternalID,
@@ -616,16 +628,19 @@ func (q *Queries) OtherConnectionsOfAWSAccount(ctx context.Context, arg OtherCon
 }
 
 const remainingStacks = `-- name: RemainingStacks :many
-select id, region, stack_name::text as stack_name, stack_id from cloud_authorizations
+select id, region, stack_name::text as stack_name, stack_id, role_arn, external_id, template_version from cloud_authorizations
 where connection_id = $1 and mode = 'managed_stack' and stack_name is not null and stack_deleted_at is null
 order by generation
 `
 
 type RemainingStacksRow struct {
-	ID        uuid.UUID
-	Region    string
-	StackName string
-	StackID   *string
+	ID              uuid.UUID
+	Region          string
+	StackName       string
+	StackID         *string
+	RoleArn         string
+	ExternalID      string
+	TemplateVersion *string
 }
 
 func (q *Queries) RemainingStacks(ctx context.Context, connectionID uuid.UUID) ([]RemainingStacksRow, error) {
@@ -642,6 +657,9 @@ func (q *Queries) RemainingStacks(ctx context.Context, connectionID uuid.UUID) (
 			&i.Region,
 			&i.StackName,
 			&i.StackID,
+			&i.RoleArn,
+			&i.ExternalID,
+			&i.TemplateVersion,
 		); err != nil {
 			return nil, err
 		}

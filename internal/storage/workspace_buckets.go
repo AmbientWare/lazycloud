@@ -59,9 +59,9 @@ func (s *Storage) storeOf(ctx context.Context, name, region string, connection *
 	if connection != nil {
 		key += " " + connection.String()
 	}
-	s.mu.Lock()
-	b, ok := s.clients[key]
-	s.mu.Unlock()
+	s.kept.Lock()
+	b, ok := s.kept.clients[key]
+	s.kept.Unlock()
 	if !ok {
 		options := []func(*s3.Options){func(o *s3.Options) { o.Region = region }}
 		if connection != nil {
@@ -79,13 +79,13 @@ func (s *Storage) storeOf(ctx context.Context, name, region string, connection *
 		}
 		client := s3.New(s.platform.client.Options(), options...)
 		b = bucketClient{region: region, connection: connection, client: client, presign: s3.NewPresignClient(client)}
-		s.mu.Lock()
-		if cached, ok := s.clients[key]; ok {
+		s.kept.Lock()
+		if cached, ok := s.kept.clients[key]; ok {
 			b = cached
 		} else {
-			s.clients[key] = b
+			s.kept.clients[key] = b
 		}
-		s.mu.Unlock()
+		s.kept.Unlock()
 	}
 	b.name = name
 	return b, nil
@@ -126,25 +126,49 @@ func (s *Storage) connectedAccount(ctx context.Context, connection uuid.UUID) (c
 	return account, nil
 }
 
+// accountRecheck is how long storage signs for a connected account before
+// it reads the account's active authorization again: the most it keeps the
+// role of an authorization a reconnect replaced. Retiring deletes a role
+// its stack retained at least one connection step (10 s) after deleting
+// the stack.
+const accountRecheck = 5 * time.Second
+
+// accountCredentials signs for a connected account with the role of the
+// authorization it last read, until accountRecheck.
+type accountCredentials struct {
+	signing       *aws.CredentialsCache
+	authorization uuid.UUID
+	role          *aws.CredentialsCache
+}
+
 func (s *Storage) connectionCredentials(connection uuid.UUID) aws.CredentialsProvider {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cached, ok := s.credentials[connection]; ok {
-		return cached
+	s.kept.Lock()
+	defer s.kept.Unlock()
+	if c, ok := s.kept.credentials[connection]; ok {
+		return c.signing
 	}
-	credentials := aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+	c := &accountCredentials{}
+	c.signing = aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
 		account, err := s.connectedAccount(ctx, connection)
 		if err != nil {
 			return aws.Credentials{}, err
 		}
-		creds, err := s.connections.AssumeConnectionRole(ctx, account, "lazycloud-storage", "", time.Hour)
+		if c.role == nil || c.authorization != account.Authorization {
+			c.authorization, c.role = account.Authorization, aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+				return s.connections.AssumeConnectionRole(ctx, account, "lazycloud-storage", "", time.Hour)
+			}), renewEarly)
+		}
+		creds, err := c.role.Retrieve(ctx)
 		if err != nil {
 			return aws.Credentials{}, fmt.Errorf("connection %s: %w", connection, err)
 		}
+		if recheck := time.Now().Add(accountRecheck); !creds.CanExpire || creds.Expires.After(recheck) {
+			creds.CanExpire, creds.Expires = true, recheck
+		}
 		return creds, nil
-	}), renewEarly)
-	s.credentials[connection] = credentials
-	return credentials
+	}))
+	s.kept.credentials[connection] = c
+	return c.signing
 }
 
 func (s *Storage) providerOf(ctx context.Context, store bucketClient) (bucketProvider, error) {

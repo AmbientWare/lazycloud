@@ -661,6 +661,27 @@ func (e ContainerState) Valid() bool {
 	}
 }
 
+// Defines values for CreditKind.
+const (
+	Purchased    CreditKind = "purchased"
+	Subscription CreditKind = "subscription"
+	Trial        CreditKind = "trial"
+)
+
+// Valid indicates whether the value is a known member of the CreditKind enum.
+func (e CreditKind) Valid() bool {
+	switch e {
+	case Purchased:
+		return true
+	case Subscription:
+		return true
+	case Trial:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CreditPaymentStatus.
 const (
 	CreditPaymentStatusActionRequired CreditPaymentStatus = "action_required"
@@ -1342,6 +1363,7 @@ const (
 	FailureKindStartFailed      FailureKind = "start_failed"
 	FailureKindSystem           FailureKind = "system"
 	FailureKindTimeout          FailureKind = "timeout"
+	FailureKindUnfunded         FailureKind = "unfunded"
 	FailureKindUserError        FailureKind = "user_error"
 )
 
@@ -1361,6 +1383,8 @@ func (e FailureKind) Valid() bool {
 	case FailureKindSystem:
 		return true
 	case FailureKindTimeout:
+		return true
+	case FailureKindUnfunded:
 		return true
 	case FailureKindUserError:
 		return true
@@ -3273,7 +3297,10 @@ type BillingAccount struct {
 	BalanceNanos int64 `json:"balance_nanos"`
 
 	// ComplimentarySince When an administrator waived the account's usage charges.
-	ComplimentarySince  *time.Time       `json:"complimentary_since,omitempty"`
+	ComplimentarySince *time.Time `json:"complimentary_since,omitempty"`
+
+	// Credits The credit the account can spend now, in the order it is spent.
+	Credits             []BillingCredit  `json:"credits"`
 	Currency            string           `json:"currency"`
 	Entitlements        PlanEntitlements `json:"entitlements"`
 	PaymentMethodOnFile bool             `json:"payment_method_on_file"`
@@ -3313,6 +3340,21 @@ type BillingAccountAdminPage struct {
 
 	// NextCursor Present when more accounts follow.
 	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+// BillingCredit defines model for BillingCredit.
+type BillingCredit struct {
+	EffectiveAt time.Time `json:"effective_at"`
+
+	// ExpiresAt When what is left expires; absent for purchased credit, which never does.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// GrantedNanos What the credit added, less any refund or dispute.
+	GrantedNanos int64      `json:"granted_nanos"`
+	Kind         CreditKind `json:"kind"`
+
+	// RemainingNanos Left after settled usage; the balance also subtracts unsettled usage.
+	RemainingNanos int64 `json:"remaining_nanos"`
 }
 
 // BillingOwner Who pays for the machine a container ran on: the platform's fleet bills catalog rates, a connected cloud account a management fee, and self-hosted machines nothing.
@@ -3613,7 +3655,7 @@ type Container struct {
 	StopReason *StopReason `json:"stop_reason,omitempty"`
 	StoppedAt  *time.Time  `json:"stopped_at,omitempty"`
 
-	// Version The deployed version of the release; absent for a working-tree release.
+	// Version The deployed version; absent for a working-tree or preview release.
 	Version *int `json:"version,omitempty"`
 }
 
@@ -3833,6 +3875,9 @@ type CreatedToken struct {
 	// Token The secret; it is not shown again.
 	Token string `json:"token"`
 }
+
+// CreditKind defines model for CreditKind.
+type CreditKind string
 
 // CreditPaymentStatus defines model for CreditPaymentStatus.
 type CreditPaymentStatus string
@@ -4783,7 +4828,7 @@ type HttpRequest struct {
 	StartedAt     time.Time          `json:"started_at"`
 	Status        int                `json:"status"`
 
-	// Version The deployed version; negative for a preview.
+	// Version The deployed version; absent for a working-tree or preview release.
 	Version *int `json:"version,omitempty"`
 }
 
@@ -5675,7 +5720,7 @@ type Release struct {
 	// Url Where the workload answers, following the active release.
 	Url *string `json:"url,omitempty"`
 
-	// Version The deployed version; absent for a release only working-tree calls use.
+	// Version The deployed version; absent for a working-tree or preview release.
 	Version *int `json:"version,omitempty"`
 }
 
@@ -6089,7 +6134,7 @@ type Task struct {
 	StartedAt    *time.Time `json:"started_at,omitempty"`
 	Status       TaskStatus `json:"status"`
 
-	// Version The deployed version of the release; absent for a working-tree release.
+	// Version The deployed version; absent for a working-tree or preview release.
 	Version *int `json:"version,omitempty"`
 }
 

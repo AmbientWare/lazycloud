@@ -85,7 +85,7 @@ func TestMeteringMarksDueBehindAConcurrentRollup(t *testing.T) {
 	rel := f.release(ws)
 	f.account(owner)
 	stopped := time.Now().UTC()
-	f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: stopped.Add(-time.Minute), stopped: &stopped, cpuMillis: 1000, memoryBytes: 1 << 30})
+	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: stopped.Add(-time.Minute), stopped: &stopped, cpuMillis: 1000, memoryBytes: 1 << 30})
 
 	// A rollup holds the balance, which is committed as due, and is about
 	// to clear it.
@@ -106,8 +106,12 @@ func TestMeteringMarksDueBehindAConcurrentRollup(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if !f.balance(owner).due {
-		t.Fatal("new cost written behind a rollup left the balance not due")
+	var cost int64
+	for _, e := range f.ledger(c) {
+		cost += e.cost
+	}
+	if b := f.balance(owner); cost == 0 || (!b.due && b.balance != TrialNanos-cost) {
+		t.Fatalf("new cost %d written behind a rollup is neither due nor settled: %+v", cost, b)
 	}
 }
 
