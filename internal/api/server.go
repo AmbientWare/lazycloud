@@ -33,7 +33,7 @@ func refusedToContainers(operationID string) bool {
 	switch operationID {
 	case "ScaleWorkload", "GetDevbox", "StartDevbox", "StopDevbox", "ListSandboxes", "GetSandboxStats",
 		"CreateSshCertificate", "ListSshHosts", "SetContainerTtl", "GetContainerNetwork", "SetContainerNetwork",
-		"SnapshotContainer", "CreateFilesystemImage", "OpenContainerShell", "OpenSshTunnel",
+		"SnapshotContainer", "DeleteMemorySnapshot", "CreateFilesystemImage", "OpenContainerShell", "OpenSshTunnel",
 		"GetDatabaseOptions", "ListDatabases", "CreateDatabase", "GetDatabase", "UpdateDatabase", "DeleteDatabase", "StartDatabase", "StopDatabase",
 		"StreamDatabaseLogs", "CreateDatabaseBackup", "ListDatabaseBackups", "GetDatabaseBackup", "DeleteDatabaseBackup",
 		"ListDatabaseCredentials", "CreateDatabaseCredential", "GetDatabaseCredential", "RotateDatabaseCredential", "DeleteDatabaseCredential",

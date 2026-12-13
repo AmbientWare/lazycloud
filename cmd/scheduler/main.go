@@ -345,7 +345,11 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 				return accounts.notifications.AlertSpend(ctx, spend.HourlyMicros(), spend.WindowMicros)
 			}})},
 		{name: "storage_sweep", cadence: cadence{every: t.sweep}, watch: tracked,
-			pass: steps(logger, step{what: "storage sweep incomplete", warn: true, do: discard(store.Sweep)})},
+			pass: steps(logger, step{what: "storage sweep incomplete", warn: true, do: discard(store.Sweep)},
+				step{what: "deleted workload snapshot sweep incomplete", warn: true, do: func(ctx context.Context, _ *slog.Logger) error {
+					_, err := exec.DeleteSnapshotsOfDeletedWorkloads(ctx, store.DeleteSnapshot)
+					return err
+				}})},
 		{name: "image_layer_sweep", cadence: cadence{every: t.layerSweep}, watch: tracked,
 			pass: steps(logger, step{what: "image layer sweep incomplete", warn: true, do: im.SweepLayers})},
 		{name: "build_recovery", cadence: cadence{every: t.buildRecovery}, wake: buildWake, watch: tracked,

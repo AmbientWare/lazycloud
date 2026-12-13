@@ -52,6 +52,7 @@ uv run lazycloud deployment scale web --containers 3
 uv run lazycloud container list [--limit <n>]                        # recent containers, default 100
 uv run lazycloud container attach CONTAINER_ID                       # stream output until it exits
 uv run lazycloud container checkpoint CONTAINER_ID [--checkpoint-id <id>]
+uv run lazycloud container delete-checkpoint CHECKPOINT_ID
 uv run lazycloud container stop CONTAINER_IDS...
 ```
 
