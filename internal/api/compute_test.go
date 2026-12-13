@@ -317,3 +317,40 @@ select encode(sha256('src'), 'hex')`)
 		t.Fatalf("deploy of an amd64 image pinned to an arm64 machine: %d %q, want 400 naming both architectures", status, apiErr.Message)
 	}
 }
+
+func TestARunPinnedToAnOfflineMachineFailsAtOnceEvenWhenItsWorkingTreeIsDeployed(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	dbtest.Exec(t, e.pool, `
+with machine as (
+    insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id, phase)
+    values ('pi', sha256('pi'), 'online', now(), 4000, 8::bigint << 30, 'machine', (select id from users where email = 'owner@example.com'), 'ready')
+    returning id)
+insert into host_workspaces (host_id, workspace_id) select machine.id, w.id from machine, workspaces w where w.name = 'acme'`)
+	source := dbtest.One[string](t, e.pool, `
+insert into source_objects (workspace_id, sha256, size_bytes) select id, sha256('src'), 1 from workspaces where name = 'acme'
+returning encode(sha256, 'hex')`)
+	spec := apitypes.WorkloadSpec{
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312},
+		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
+		Placement: &apitypes.Placement{Machine: new("pi")},
+	}
+	const deployments, releases = "/v1/workspaces/acme/apps/reports/deployments", "/v1/workspaces/acme/apps/reports/releases"
+	if status := e.do("POST", deployments, e.owner, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}}, nil); status != 200 {
+		t.Fatalf("deploy pinned to a ready machine: %d", status)
+	}
+	var deployed apitypes.Release
+	if status := e.do("POST", releases, e.owner, spec, &deployed); status != 200 || deployed.Version == nil {
+		t.Fatalf("run of the deployed working tree on a ready machine: %d %+v, want the deployed release", status, deployed)
+	}
+
+	dbtest.Exec(t, e.pool, "update hosts set last_seen_at = now() - make_interval(secs => $1) where name = 'pi'", (2 * compute.LivenessTimeout).Seconds())
+	var refused apitypes.Error
+	if status := e.do("POST", releases, e.owner, spec, &refused); status != 409 || !strings.Contains(refused.Message, "offline") {
+		t.Fatalf("run of the deployed working tree on an offline machine: %d %q, want 409 saying it is offline", status, refused.Message)
+	}
+	if status := e.do("POST", deployments, e.owner, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}}, nil); status != 200 {
+		t.Fatalf("deploy pinned to an offline machine: %d, want it accepted to wait", status)
+	}
+}

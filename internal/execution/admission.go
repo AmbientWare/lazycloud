@@ -147,7 +147,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 				return err
 			}
 		}
-		if ReleaseKindOf(fn.Version) != ReleaseDeployed {
+		if fn.Version == nil {
 			if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(req.Workspace), spec); err != nil {
 				return err
 			}
@@ -301,12 +301,11 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 
 func submitRefusal(fn LockFunctionForSubmitRow, named bool) error {
 	if named {
-		return NamedReleaseRefusal(ReleaseKindOf(fn.Version), fn.PreviewLive, fn.AppName, fn.AppState, fn.DesiredState, ErrNotAccepting)
+		return NamedReleaseRefusal(ReleaseKindOf(fn.Version, fn.Preview), fn.PreviewLive, fn.AppName, fn.AppState, fn.DesiredState, ErrNotAccepting)
 	}
 	return Refusal(fn.AppName, fn.AppState, fn.DesiredState, ErrNotAccepting)
 }
 
-// ReleaseKind is what a release's version makes it.
 type ReleaseKind int
 
 const (
@@ -315,14 +314,12 @@ const (
 	ReleaseWorkingTree
 )
 
-// ReleaseKindOf reads a release's kind from its version: a working tree has
-// none and a preview's is negative.
-func ReleaseKindOf(version *int) ReleaseKind {
+func ReleaseKindOf(version *int, preview bool) ReleaseKind {
 	switch {
+	case preview:
+		return ReleasePreview
 	case version == nil:
 		return ReleaseWorkingTree
-	case *version < 0:
-		return ReleasePreview
 	}
 	return ReleaseDeployed
 }

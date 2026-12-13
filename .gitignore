@@ -44,3 +44,4 @@ kubeconfig
 /cmd/server/server
 /cmd/snapshotter/snapshotter
 /cmd/supervisor/supervisor
+/agent

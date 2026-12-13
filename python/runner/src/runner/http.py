@@ -197,10 +197,10 @@ class EndpointApp:
             return error_response(500, f"{type(exc).__name__}: {exc}")
         if status < 200:
             return error_response(
-                502, "endpoint returned an informational response without a final response"
+                500, "endpoint returned an informational response without a final response"
             )
         if status > 599:
-            return error_response(502, f"endpoint returned the invalid status {status}")
+            return error_response(500, f"endpoint returned the invalid status {status}")
         return status, headers, body
 
 

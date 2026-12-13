@@ -1012,8 +1012,9 @@ func hostOf(alias string) (string, error) {
 
 // A Valkey URL names its user, the default one included: a client that is
 // given an empty user sends it as one. A Postgres client names the host in
-// its TLS handshake only when it asks for TLS, and a Valkey client only
-// under the rediss scheme; the TCP edge routes by that name.
+// its TLS handshake only when it asks for TLS, and the TCP edge routes by
+// that name. Some Valkey clients send no name, so a public Valkey user also
+// carries the host's label, which the edge strips as the client signs in.
 func (e engine) url(host string, port int, user, password string, public bool) string {
 	if e.name == apitypes.Postgres {
 		query := ""

@@ -90,14 +90,16 @@ type Storage struct {
 	config      Config
 	buckets     bucketProvider
 	connections *compute.Compute
-	// mu guards clients, storeOf's clients by account and region, and
-	// credentials, each connection's role credentials, which its clients
-	// in every region share.
-	mu          sync.Mutex
-	clients     map[string]bucketClient
-	credentials map[uuid.UUID]aws.CredentialsProvider
-	blockPauses map[string]blockPause
+	kept        kept
 	orphanAge   time.Duration
+}
+
+// kept is what a Storage keeps between calls.
+type kept struct {
+	sync.Mutex
+	clients     map[string]bucketClient
+	credentials map[uuid.UUID]*accountCredentials
+	blockPauses map[string]blockPause
 }
 
 // NewStorage returns the storage owner over pool and the configured bucket.
@@ -132,9 +134,8 @@ func NewStorage(pool *pgxpool.Pool, cfg Config, connections *compute.Compute) *S
 	}
 	return &Storage{
 		pool: pool, queries: New(pool), platform: platform, layers: layers, replicas: replicas, config: cfg,
-		buckets: newBucketProvider(cfg), connections: connections, clients: map[string]bucketClient{},
-		credentials: map[uuid.UUID]aws.CredentialsProvider{}, orphanAge: orphanAge,
-		blockPauses: map[string]blockPause{},
+		buckets: newBucketProvider(cfg), connections: connections, orphanAge: orphanAge,
+		kept: kept{clients: map[string]bucketClient{}, credentials: map[uuid.UUID]*accountCredentials{}, blockPauses: map[string]blockPause{}},
 	}
 }
 

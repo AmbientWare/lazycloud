@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -40,27 +41,64 @@ const platformPrincipal = "arn:aws:iam::999988887777:role/lazycloud-platform"
 // wrong external ID, with AccessDenied, and CloudFormation answers
 // DescribeStacks on a stack name it has no live stack of with
 // ValidationError, as their API references record. Deleting a stack
-// removes the role it made, which the connection template deletes last.
+// removes the role it made unless its template retains the role; deleted
+// through that role's own session, such a stack ends DELETE_FAILED, as
+// production recorded, since the role's deletion ends the session
+// CloudFormation deletes with. A role's session may call what the
+// statements of its inline policies grant, conditions aside, except those
+// only CloudFormation may use. IAM applies a policy's removal to
+// authorization later than to the role, or at once with immediate, and
+// refuses to delete a role that keeps a policy.
 type customerAWS struct {
 	mu         sync.Mutex
-	roles      map[string]role
+	roles      map[string]*role
 	stacks     map[string]*cfnStack
 	failDelete map[string]bool
+	immediate  bool
 	vpcs       *fakeVPCs
 }
 
 type role struct {
 	externalID string
 	open       bool
+	policies   map[string][]grant
+	granting   map[string][]grant
+	stripped   map[string][]grant
+}
+
+type grant struct{ actions, resources []string }
+
+func globMatch(patterns []string, s string) bool {
+	return slices.ContainsFunc(patterns, func(p string) bool {
+		return regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(p), `\*`, ".*") + "$").MatchString(s)
+	})
+}
+
+// allowed reports whether the session with the access key may call action
+// on resource.
+func (c *customerAWS) allowed(accessKey, action, resource string) bool {
+	for arn, r := range c.roles {
+		if assumedKey(arn) != accessKey {
+			continue
+		}
+		for _, grants := range r.granting {
+			for _, g := range grants {
+				if globMatch(g.actions, action) && globMatch(g.resources, resource) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func assumedKey(roleARN string) string {
 	account := strings.Split(roleARN, ":")[4]
-	return "ASIA-" + account + "-" + roleARN[strings.LastIndex(roleARN, "/")+1:]
+	return "ASIA-" + account + "-" + roleNameOf(roleARN)
 }
 
 func newCustomerAWS(e *ec2fake.Emulator) *customerAWS {
-	c := &customerAWS{roles: map[string]role{}, stacks: map[string]*cfnStack{}, failDelete: map[string]bool{}}
+	c := &customerAWS{roles: map[string]*role{}, stacks: map[string]*cfnStack{}, failDelete: map[string]bool{}}
 	e.On("AssumeRole", func(call ec2fake.Call) ec2fake.Reply {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -91,6 +129,9 @@ func newCustomerAWS(e *ec2fake.Emulator) *customerAWS {
 				s, ok = byID, true
 			}
 		}
+		if ok && strings.HasPrefix(call.AccessKey, "ASIA-") && !c.allowed(call.AccessKey, "cloudformation:DescribeStacks", s.ID) {
+			return ec2fake.QueryError(http.StatusForbidden, "AccessDenied", "User is not authorized to perform: cloudformation:DescribeStacks")
+		}
 		if !ok || !strings.HasPrefix(call.AccessKey, "ASIA-") || s.Name == named && s.Status == "DELETE_COMPLETE" {
 			return ec2fake.QueryError(http.StatusBadRequest, "ValidationError", "Stack with id "+named+" does not exist")
 		}
@@ -111,18 +152,175 @@ func newCustomerAWS(e *ec2fake.Emulator) *customerAWS {
 		defer c.mu.Unlock()
 		name := call.Form.Get("StackName")
 		if s, ok := c.stacks[name]; ok {
-			s.Status = "DELETE_COMPLETE"
-			if c.failDelete[name] {
+			if !c.allowed(call.AccessKey, "cloudformation:DeleteStack", s.ID) {
+				return ec2fake.QueryError(http.StatusForbidden, "AccessDenied", "User is not authorized to perform: cloudformation:DeleteStack")
+			}
+			role := s.Outputs["ConnectionRoleArn"]
+			switch {
+			case c.failDelete[name]:
 				s.Status = "DELETE_FAILED"
-			} else {
-				delete(c.roles, s.Outputs["ConnectionRoleArn"])
+			case s.RetainsRole:
+				s.Status = "DELETE_COMPLETE"
+			case call.AccessKey == assumedKey(role):
+				s.Status = "DELETE_FAILED"
+				delete(c.roles, role)
+			default:
+				s.Status = "DELETE_COMPLETE"
+				delete(c.roles, role)
 			}
 		}
 		return deleteStackReply()
 	})
-	e.On("DescribeInstances", func(ec2fake.Call) ec2fake.Reply { return ec2fake.DescribeInstancesReply() })
+	e.On("DescribeInstances", func(call ec2fake.Call) ec2fake.Reply {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !c.allowed(call.AccessKey, "ec2:DescribeInstances", "*") {
+			return ec2fake.Error(http.StatusForbidden, "UnauthorizedOperation", "You are not authorized to perform this operation.")
+		}
+		return ec2fake.DescribeInstancesReply()
+	})
+	// target resolves the role an IAM call names, in the caller's account,
+	// and whether the caller may call the action on it.
+	target := func(call ec2fake.Call) (string, *role, ec2fake.Reply, bool) {
+		account := strings.SplitN(call.AccessKey, "-", 3)[1]
+		arn := "arn:aws:iam::" + account + ":role/" + call.Form.Get("RoleName")
+		if !c.allowed(call.AccessKey, "iam:"+call.Action, arn) {
+			return "", nil, ec2fake.QueryError(http.StatusForbidden, "AccessDenied", "User is not authorized to perform: iam:"+call.Action+" on resource: "+arn), false
+		}
+		r, ok := c.roles[arn]
+		if !ok {
+			return "", nil, ec2fake.QueryError(http.StatusNotFound, "NoSuchEntity", "The role with name "+call.Form.Get("RoleName")+" cannot be found."), false
+		}
+		return arn, r, ec2fake.Reply{}, true
+	}
+	e.On("ListRolePolicies", func(call ec2fake.Call) ec2fake.Reply {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, r, refused, ok := target(call)
+		if !ok {
+			return refused
+		}
+		var b strings.Builder
+		for _, p := range slices.Sorted(maps.Keys(r.policies)) {
+			b.WriteString("<member>" + ec2fake.Esc(p) + "</member>")
+		}
+		return ec2fake.OK(`<ListRolePoliciesResponse><ListRolePoliciesResult><PolicyNames>` + b.String() +
+			`</PolicyNames><IsTruncated>false</IsTruncated></ListRolePoliciesResult></ListRolePoliciesResponse>`)
+	})
+	e.On("DeleteRolePolicy", func(call ec2fake.Call) ec2fake.Reply {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, r, refused, ok := target(call)
+		if !ok {
+			return refused
+		}
+		delete(r.policies, call.Form.Get("PolicyName"))
+		if c.immediate {
+			delete(r.granting, call.Form.Get("PolicyName"))
+		}
+		return ec2fake.OK(`<DeleteRolePolicyResponse></DeleteRolePolicyResponse>`)
+	})
+	e.On("DeleteRole", func(call ec2fake.Call) ec2fake.Reply {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		arn, r, refused, ok := target(call)
+		switch {
+		case !ok:
+			return refused
+		case len(r.policies) > 0:
+			return ec2fake.QueryError(http.StatusConflict, "DeleteConflict", "Cannot delete entity, must delete policies first.")
+		}
+		delete(c.roles, arn)
+		return ec2fake.OK(`<DeleteRoleResponse></DeleteRoleResponse>`)
+	})
 	c.vpcs = newFakeVPCs(e)
 	return c
+}
+
+func roleNameOf(arn string) string { return arn[strings.LastIndex(arn, "/")+1:] }
+
+// stackTemplateAt reads the connection template a console link names by
+// its digest: whether deleting the stack retains the connection role, and
+// what the role's inline policies grant with the link's parameters.
+func stackTemplateAt(t *testing.T, stack quickCreate) (retainsRole bool, policies map[string][]grant) {
+	t.Helper()
+	files, err := os.ReadDir("connection_templates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		body, err := os.ReadFile("connection_templates/" + f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(body)
+		if !strings.HasSuffix(stack.templateURL, "/connection/"+hex.EncodeToString(sum[:])+".json") {
+			continue
+		}
+		var template struct {
+			Resources struct {
+				ConnectionRole struct {
+					DeletionPolicy string
+					Properties     struct {
+						Policies []struct {
+							PolicyName     string
+							PolicyDocument struct {
+								Statement []struct {
+									Action    any
+									Resource  any
+									Condition map[string]map[string]any
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		if err := json.Unmarshal(body, &template); err != nil {
+			t.Fatal(err)
+		}
+		vars := regexp.MustCompile(`\$\{([^}]+)\}`)
+		sub := func(v any) []string {
+			var raw []any
+			switch v := v.(type) {
+			case []any:
+				raw = v
+			default:
+				raw = []any{v}
+			}
+			var out []string
+			for _, r := range raw {
+				switch r := r.(type) {
+				case string:
+					out = append(out, r)
+				case map[string]any:
+					out = append(out, vars.ReplaceAllStringFunc(r["Fn::Sub"].(string), func(m string) string {
+						switch name := m[2 : len(m)-1]; name {
+						case "AWS::Partition":
+							return "aws"
+						case "AWS::AccountId":
+							return stack.params["TargetAccountId"]
+						default:
+							return stack.params[name]
+						}
+					}))
+				}
+			}
+			return out
+		}
+		policies = map[string][]grant{}
+		for _, p := range template.Resources.ConnectionRole.Properties.Policies {
+			for _, s := range p.PolicyDocument.Statement {
+				if _, viaStack := s.Condition["StringEquals"]["aws:CalledViaFirst"]; viaStack {
+					continue
+				}
+				policies[p.PolicyName] = append(policies[p.PolicyName], grant{actions: sub(s.Action), resources: sub(s.Resource)})
+			}
+		}
+		return template.Resources.ConnectionRole.DeletionPolicy == "Retain", policies
+	}
+	t.Fatalf("no connection template has the digest in %s", stack.templateURL)
+	return false, nil
 }
 
 type quickCreate struct {
@@ -160,11 +358,13 @@ func (c *customerAWS) authorize(t *testing.T, o owners, conn compute.Connection,
 	if r.externalID == "" && !r.open {
 		r.externalID = stack.params["ExternalId"]
 	}
+	retains, policies := stackTemplateAt(t, stack)
+	r.policies, r.granting = policies, maps.Clone(policies)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.roles["arn:aws:iam::"+account+":role/"+stack.params["ConnectionRoleName"]] = r
+	c.roles["arn:aws:iam::"+account+":role/"+stack.params["ConnectionRoleName"]] = &r
 	c.stacks[stack.stackName] = &cfnStack{
-		Name: stack.stackName, Status: "CREATE_COMPLETE",
+		Name: stack.stackName, Status: "CREATE_COMPLETE", RetainsRole: retains,
 		ID: "arn:aws:cloudformation:us-east-2:" + account + ":stack/" + stack.stackName + "/" + uuid.NewString(),
 		Outputs: map[string]string{
 			"ConnectionRoleArn":       "arn:aws:iam::" + account + ":role/" + stack.params["ConnectionRoleName"],
@@ -178,7 +378,67 @@ func (c *customerAWS) deleteStack(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stacks[name].Status = "DELETE_COMPLETE"
-	delete(c.roles, c.stacks[name].Outputs["ConnectionRoleArn"])
+	if !c.stacks[name].RetainsRole {
+		delete(c.roles, c.stacks[name].Outputs["ConnectionRoleArn"])
+	}
+}
+
+func (c *customerAWS) hasRole(arn string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.roles[arn]
+	return ok
+}
+
+func (c *customerAWS) fromOldTemplate(t *testing.T, o owners, conn compute.Connection) {
+	t.Helper()
+	body, err := os.ReadFile("connection_templates/2026-12-07.v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	dbtest.Exec(t, o.pool, "update cloud_authorizations set template_version = '2026-12-07.v2', template_sha256 = $2 where id = $1",
+		conn.Active.ID, hex.EncodeToString(sum[:]))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stacks[conn.Active.StackName].RetainsRole = false
+}
+
+func (c *customerAWS) finishFailedDeletes() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range c.stacks {
+		if s.Status == "DELETE_FAILED" {
+			s.Status = "DELETE_COMPLETE"
+			delete(c.roles, s.Outputs["ConnectionRoleArn"])
+		}
+	}
+}
+
+func (c *customerAWS) stripPolicy(arn string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := c.roles[arn]
+	r.stripped, r.policies, r.granting = r.policies, map[string][]grant{}, map[string][]grant{}
+}
+
+func (c *customerAWS) restorePolicy(arn string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := c.roles[arn]
+	r.policies, r.granting = r.stripped, maps.Clone(r.stripped)
+}
+
+// policiesOf lists the role's inline policies, and false once the role is
+// gone.
+func (c *customerAWS) policiesOf(arn string) ([]string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r, ok := c.roles[arn]
+	if !ok {
+		return nil, false
+	}
+	return slices.Sorted(maps.Keys(r.policies)), true
 }
 
 func (c *customerAWS) deleteRole(arn string) {
@@ -249,6 +509,23 @@ func advance(t *testing.T, o owners) {
 func due(t *testing.T, o owners, conn compute.Connection) {
 	t.Helper()
 	dbtest.Exec(t, o.pool, "update cloud_connections set next_step_at = now() where id = $1", conn.ID)
+}
+
+func removeAll(t *testing.T, o owners, customer *customerAWS, account identity.UserID, conn compute.Connection) {
+	t.Helper()
+	for n := 0; n < 15 && phaseOf(t, o, account) != ""; n++ {
+		if phaseOf(t, o, account) == compute.ConnActionRequire {
+			customer.finishFailedDeletes()
+			if _, err := o.compute.Retry(t.Context(), account); err != nil {
+				t.Fatal(err)
+			}
+		}
+		due(t, o, conn)
+		advance(t, o)
+	}
+	if phase := phaseOf(t, o, account); phase != "" {
+		t.Fatalf("the connection is %s, want removed", phase)
+	}
 }
 
 func current(t *testing.T, o owners, account identity.UserID) *compute.Connection {
@@ -352,7 +629,7 @@ func TestConnectionRoleStorageIsScopedToItsOwnBuckets(t *testing.T) {
 
 func connectionTemplate(t *testing.T) []byte {
 	t.Helper()
-	body, err := os.ReadFile("connection_templates/2026-12-07.v2.json")
+	body, err := os.ReadFile("connection_templates/2026-12-13.v3.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,6 +740,7 @@ func TestReconnectRetiresTheReplacedStack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	o, emulator, customer := connectionFleet(t)
+	customer.immediate = true
 	alice := newUser(t, o.pool, "alice@example.com")
 	first := connected(t, o, customer, alice)
 
@@ -503,6 +781,9 @@ func TestReconnectRetiresTheReplacedStack(t *testing.T) {
 	if conn := current(t, o, alice); conn == nil || conn.Phase != compute.ConnReady || conn.Retiring != nil || conn.Active.Generation != 2 {
 		t.Fatalf("after the old stack is gone: %+v, want ready on the second generation", conn)
 	}
+	if roleDeletedBy(emulator, first.Active.RoleARN) != assumedKey(conn.Active.RoleARN) || customer.hasRole(first.Active.RoleARN) {
+		t.Fatalf("DeleteRole calls %v, want the first generation's role deleted through the new role", emulator.Calls("DeleteRole"))
+	}
 
 	again, err := o.compute.Reconnect(ctx, alice, "")
 	if err != nil {
@@ -525,6 +806,35 @@ func TestReconnectRetiresTheReplacedStack(t *testing.T) {
 	if len(deletes) != 2 || deletes[1].Form.Get("StackName") != again.Pending.StackName ||
 		deletes[1].AccessKey != assumedKey(kept.Active.RoleARN) {
 		t.Fatalf("DeleteStack calls %v, want the cancelled replacement's stack deleted through the active role", deletes)
+	}
+	if roleDeletedBy(emulator, again.Pending.RoleARN) != assumedKey(kept.Active.RoleARN) || customer.hasRole(again.Pending.RoleARN) {
+		t.Fatalf("DeleteRole calls %v, want the cancelled replacement's role deleted through the active role", emulator.Calls("DeleteRole"))
+	}
+}
+
+// roleDeletedBy returns the access key of the DeleteRole call on the role.
+func roleDeletedBy(e *ec2fake.Emulator, arn string) string {
+	for _, c := range e.Calls("DeleteRole") {
+		if c.Form.Get("RoleName") == roleNameOf(arn) {
+			return c.AccessKey
+		}
+	}
+	return ""
+}
+
+// removeUnattended advances the account's disconnect until the connection
+// is gone, failing on any step left to the customer.
+func removeUnattended(t *testing.T, o owners, account identity.UserID, conn compute.Connection) {
+	t.Helper()
+	for n := 0; n < 15 && phaseOf(t, o, account) != ""; n++ {
+		if c := current(t, o, account); c.Phase == compute.ConnActionRequire {
+			t.Fatalf("the removal stopped for the customer: %+v", c.Customer)
+		}
+		due(t, o, conn)
+		advance(t, o)
+	}
+	if phase := phaseOf(t, o, account); phase != "" {
+		t.Fatalf("the connection is %s, want removed", phase)
 	}
 }
 
@@ -649,9 +959,16 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 		t.Fatalf("terminated connection host is %s, want deleted", phase)
 	}
 	describe := emulator.Handler("DescribeStacks")
-	emulator.On("DescribeStacks", func(ec2fake.Call) ec2fake.Reply { return dropped() })
+	var unanswered atomic.Bool
+	emulator.On("DescribeStacks", func(ec2fake.Call) ec2fake.Reply {
+		unanswered.Store(true)
+		return dropped()
+	})
 	due(t, o, conn)
 	advance(t, o)
+	if !unanswered.Load() {
+		t.Fatal("the removal did not read the stack")
+	}
 	if n := dbtest.One[int](t, o.pool, "select count(*)::int from cloud_authorizations where id = $1 and stack_deleted_at is null", conn.Active.ID); n != 1 || phaseOf(t, o, alice) == "" {
 		t.Fatal("a stack read without an answer was recorded as the stack deleted")
 	}
@@ -676,7 +993,16 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 	due(t, o, conn)
 	advance(t, o)
 	if phase := phaseOf(t, o, alice); phase != "" {
-		t.Fatalf("after the stack is gone the connection is %s, want deleted", phase)
+		t.Fatalf("after the stack was deleted the connection is %s, want deleted", phase)
+	}
+	customer.mu.Lock()
+	status := customer.stacks[conn.Active.StackName].Status
+	customer.mu.Unlock()
+	if status != "DELETE_COMPLETE" || customer.hasRole(conn.Active.RoleARN) {
+		t.Fatalf("stack %s and the connection role kept %t, want the stack deleted and no role left", status, customer.hasRole(conn.Active.RoleARN))
+	}
+	if deletes := emulator.Calls("DeleteRole"); len(deletes) != 1 || deletes[0].AccessKey != assumedKey(conn.Active.RoleARN) {
+		t.Fatalf("DeleteRole calls %v, want the role deleting itself", deletes)
 	}
 	if !unshared(emulator) {
 		t.Fatalf("ModifyImageAttribute calls %v, want the platform removing 111111111111's launch permission on ami-0baked",
@@ -693,6 +1019,77 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 		}
 	})
 
+	t.Run("a role IAM strips before it deletes itself ends the removal", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		o, _, customer := connectionFleet(t)
+		customer.immediate = true
+		alice := newUser(t, o.pool, "alice@example.com")
+		conn := connected(t, o, customer, alice)
+
+		if _, err := o.compute.Disconnect(ctx, alice); err != nil {
+			t.Fatal(err)
+		}
+		removeUnattended(t, o, alice, conn)
+		if policies, kept := customer.policiesOf(conn.Active.RoleARN); kept && len(policies) != 0 {
+			t.Fatalf("the role kept policies %v, want it gone or granting nothing", policies)
+		}
+	})
+	t.Run("a removal goes on after the role's compute policy went without an answer", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		o, emulator, customer := connectionFleet(t)
+		customer.immediate = true
+		alice := newUser(t, o.pool, "alice@example.com")
+		conn := connected(t, o, customer, alice)
+		customer.deleteStack(conn.Active.StackName)
+		deletePolicy := emulator.Handler("DeleteRolePolicy")
+		var answered atomic.Bool
+		emulator.On("DeleteRolePolicy", func(call ec2fake.Call) ec2fake.Reply {
+			reply := deletePolicy(call)
+			if call.Form.Get("PolicyName") == "lazycloud-compute" && !answered.Swap(true) {
+				return dropped()
+			}
+			return reply
+		})
+
+		if _, err := o.compute.Disconnect(ctx, alice); err != nil {
+			t.Fatal(err)
+		}
+		removeUnattended(t, o, alice, conn)
+		if policies, kept := customer.policiesOf(conn.Active.RoleARN); kept && len(policies) != 0 || !answered.Load() {
+			t.Fatalf("the role kept policies %v, want it gone or granting nothing", policies)
+		}
+	})
+	t.Run("a stack from a template that deleted its role ends in a step for the customer", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		o, _, customer := connectionFleet(t)
+		alice := newUser(t, o.pool, "alice@example.com")
+		conn := connected(t, o, customer, alice)
+		customer.fromOldTemplate(t, o, conn)
+
+		if _, err := o.compute.Disconnect(ctx, alice); err != nil {
+			t.Fatal(err)
+		}
+		for n := 0; n < 15 && phaseOf(t, o, alice) != compute.ConnActionRequire; n++ {
+			due(t, o, conn)
+			advance(t, o)
+		}
+		stuck := current(t, o, alice)
+		if stuck == nil || stuck.Phase != compute.ConnActionRequire || !strings.Contains(customerURL(stuck), url.QueryEscape(conn.Active.StackID)) {
+			t.Fatalf("after AWS could not finish deleting the stack through its own role: %+v, want action_required linking the stack", stuck)
+		}
+		customer.finishFailedDeletes()
+		if _, err := o.compute.Retry(ctx, alice); err != nil {
+			t.Fatal(err)
+		}
+		advance(t, o)
+		advance(t, o)
+		if phase := phaseOf(t, o, alice); phase != "" {
+			t.Fatalf("after the customer deleted the stack the connection is %s, want deleted", phase)
+		}
+	})
 	t.Run("mid-reconnect deletes both generations' stacks", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
@@ -708,13 +1105,7 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 		if _, err := o.compute.Disconnect(ctx, alice); err != nil {
 			t.Fatal(err)
 		}
-		for n := 0; n < 10 && phaseOf(t, o, alice) != ""; n++ {
-			due(t, o, first)
-			advance(t, o)
-		}
-		if phase := phaseOf(t, o, alice); phase != "" {
-			t.Fatalf("the connection is %s, want deleted", phase)
-		}
+		removeAll(t, o, customer, alice, first)
 		deletes := emulator.Calls("DeleteStack")
 		if got := deletedStacks(emulator); !slices.Equal(got, []string{reconnecting.Pending.StackName, first.Active.StackName}) {
 			t.Fatalf("DeleteStack calls %v, want the replacement's stack, then the active one", got)
@@ -742,13 +1133,7 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 		if phase := phaseOf(t, o, bob); phase != "" {
 			t.Fatalf("connection %q with no stack in AWS, want removed", phase)
 		}
-		for n := 0; n < 5 && phaseOf(t, o, carol) != ""; n++ {
-			dbtest.Exec(t, o.pool, "update cloud_connections set next_step_at = now()")
-			advance(t, o)
-		}
-		if phase := phaseOf(t, o, carol); phase != "" {
-			t.Fatalf("connection %q remains, want removed", phase)
-		}
+		removeAll(t, o, customer, carol, creating)
 		if got := deletedStacks(emulator); !slices.Equal(got, []string{creating.Pending.StackName}) {
 			t.Fatalf("DeleteStack calls %v, want only the stack the customer created", got)
 		}
@@ -769,6 +1154,9 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 			t.Fatalf("connection %q with %d DeleteStack calls and image calls %v, want it removed with the launch permission",
 				phase, len(emulator.Calls("DeleteStack")), emulator.Calls("ModifyImageAttribute"))
 		}
+		if customer.hasRole(conn.Active.RoleARN) {
+			t.Fatal("the role the deleted stack retained is left")
+		}
 	})
 }
 
@@ -786,13 +1174,7 @@ func TestRemovingOneOfTwoConnectionsToAnAccountKeepsItsNetworks(t *testing.T) {
 	if _, err := o.compute.Disconnect(ctx, alice); err != nil {
 		t.Fatal(err)
 	}
-	for n := 0; n < 10 && phaseOf(t, o, alice) != ""; n++ {
-		due(t, o, gone)
-		advance(t, o)
-	}
-	if phase := phaseOf(t, o, alice); phase != "" {
-		t.Fatalf("alice's connection is %s, want removed", phase)
-	}
+	removeAll(t, o, customer, alice, gone)
 	customer.vpcs.with(func() {
 		if len(customer.vpcs.vpcs) != 1 {
 			t.Fatalf("VPCs %v, want the account's network kept for bob's connection", customer.vpcs.vpcs)
@@ -1098,4 +1480,30 @@ func TestAConnectionTakesWorkWhileItsRoleIsRevalidated(t *testing.T) {
 			t.Fatalf("place a workspace: %v, want Conflict", err)
 		}
 	})
+}
+
+func TestAReadyConnectionAWSRefusesTurnsDegradedOnItsOwn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	o, _, customer := connectionFleet(t)
+	alice := newUser(t, o.pool, "alice@example.com")
+	conn := connected(t, o, customer, alice)
+
+	customer.stripPolicy(conn.Active.RoleARN)
+	if err := o.compute.Reconcile(ctx, discard()); err != nil {
+		t.Fatal(err)
+	}
+	advance(t, o)
+	degraded := current(t, o, alice)
+	if degraded == nil || degraded.Phase != compute.ConnDegraded || degraded.HostsWorkloads() ||
+		code(degraded.Active) != compute.ErrPermissionDrift || !strings.Contains(degraded.Detail(), "AWS refused") {
+		t.Fatalf("after AWS refused the fleet the connection's role: %+v, want degraded naming what AWS refused", degraded)
+	}
+
+	customer.restorePolicy(conn.Active.RoleARN)
+	due(t, o, conn)
+	advance(t, o)
+	if phase := phaseOf(t, o, alice); phase != compute.ConnReady {
+		t.Fatalf("with the role's policy back the connection is %s, want ready", phase)
+	}
 }

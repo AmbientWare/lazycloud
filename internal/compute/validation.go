@@ -11,6 +11,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -206,13 +208,33 @@ func (c *Compute) checkAuthorization(ctx context.Context, conn Connection, a Aut
 			return validated{}, fail(ErrExternalIDOpen, "AWS authorization role accepted AssumeRole without the exact external ID")
 		}
 	}
-	if a.Mode == ModeManagedStack {
-		return c.checkStack(ctx, clients, assumed, a)
-	}
-	return validated{
+	result := validated{
 		instanceProfile: existingRoleNodeProfile,
 		nodeRoleARN:     fmt.Sprintf("arn:aws:iam::%s:role/%s", accountOfRole(a.RoleARN), existingRoleNodeProfile),
-	}, nil
+	}
+	if a.Mode == ModeManagedStack {
+		if result, err = c.checkStack(ctx, clients, assumed, a); err != nil {
+			return validated{}, err
+		}
+	}
+	return result, c.checkFleetAccess(ctx, clients, assumed, a)
+}
+
+func (c *Compute) checkFleetAccess(ctx context.Context, clients awsClients, scope awsScope, a Authorization) error {
+	_, err := clients.ec2(scope, a.Region).DescribeInstances(ctx, &ec2.DescribeInstancesInput{
+		Filters: []ec2types.Filter{c.fleetFilter()}, MaxResults: aws.Int32(5),
+	})
+	switch {
+	case err == nil:
+		return nil
+	case !accessDenied(err):
+		return fail(ErrUpstreamUnavailabl, "AWS EC2: %s", describeAWSError(err))
+	case a.SetupStep != nil:
+		// IAM applies a new role's policy to EC2 a few seconds after
+		// CloudFormation reports the role created.
+		return setupFailure(SetupStackCreating, ErrPermissionDrift, "AWS refused DescribeInstances while it applies the role's permissions: %s", describeAWSError(err))
+	}
+	return fail(ErrPermissionDrift, "AWS refused DescribeInstances: %s", describeAWSError(err))
 }
 
 func roleRefusedDuringSetup(a Authorization, err error) *validationFailure {
@@ -302,7 +324,7 @@ func (c *Compute) advanceConnection(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 	switch conn.Phase {
-	case ConnAwaiting, ConnReconnecting, ConnDegraded, ConnValidating:
+	case ConnAwaiting, ConnReconnecting, ConnDegraded, ConnValidating, ConnReady:
 		if p := conn.Pending; p != nil && p.expiresAt != nil && p.expiresAt.Before(time.Now()) {
 			return c.settle(ctx, conn, c.expirePending(conn))
 		}
@@ -317,7 +339,7 @@ func (c *Compute) advanceConnection(ctx context.Context, id uuid.UUID) error {
 		return c.settle(ctx, conn, c.drain(ctx, conn))
 	case ConnRevoking, ConnVerifying:
 		return c.settle(ctx, conn, c.revoke(ctx, conn))
-	case ConnReady, ConnActionRequire:
+	case ConnActionRequire:
 	}
 	return nil
 }

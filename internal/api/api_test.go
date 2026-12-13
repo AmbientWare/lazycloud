@@ -378,6 +378,10 @@ func TestAuthenticationAuthorizationAndValidation(t *testing.T) {
 		map[string]any{"sha256": "XYZ", "size_bytes": 10}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
 		t.Fatalf("bad digest: %d %+v", status, apiErr)
 	}
+	if status := e.do("POST", "/v1/tokens", e.owner,
+		map[string]any{"name": "ci", "expires_in_days": 1}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
+		t.Fatalf("a token request with a field the contract does not name: %d %+v", status, apiErr)
+	}
 }
 
 func TestARequestMayNameEveryContainerAPlanAllows(t *testing.T) {

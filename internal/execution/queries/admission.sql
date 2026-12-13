@@ -11,7 +11,7 @@ limit 1;
 -- name: LockFunctionForSubmit :one
 select w.id, w.name, w.desired_state, a.name as app_name, a.state as app_state,
        r.id as release_id, r.version, r.spec,
-       coalesce(preview_live(p), false)::bool as preview_live
+       (p.release_id is not null)::bool as preview, coalesce(preview_live(p), false)::bool as preview_live
 from workloads w
 join apps a on a.id = w.app_id
 join releases r on r.id = coalesce(sqlc.narg(release_id)::uuid, w.active_release_id) and r.workload_id = w.id

@@ -145,7 +145,7 @@ def cloud_connect_aws(
         typer.Option("--role-arn", help="Existing cross-account management role."),
     ] = None,
 ) -> None:
-    """Connect an AWS account, which backs every workspace you own."""
+    """Connect an AWS account for workspaces you create with `--cloud aws`."""
     fields: dict[str, object] = {"account_id": account_id}
     if role_arn is not None:
         fields["role_arn"] = role_arn

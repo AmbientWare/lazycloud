@@ -4,17 +4,13 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/rootdisk"
 )
 
-// Declared is what one workload declares that its account's plan must allow
-// whatever the account's funds. A deploy holds every workload to it before
-// anything changes; Admit holds each start to the region and GPU model rules
-// again.
 type Declared struct {
 	// GPUs is the cards each container holds; 0 is a CPU container.
 	GPUs int
@@ -24,9 +20,7 @@ type Declared struct {
 	// Pinned marks placement in a chosen region or zone.
 	Pinned bool
 	// Machine marks work pinned to a joined machine.
-	Machine bool
-	// MinContainers is the warm floor the workload keeps running; only a
-	// deploy holds it to the plan.
+	Machine       bool
 	MinContainers int
 }
 
@@ -73,16 +67,71 @@ type Refusal struct {
 
 func (r Refusal) sentence() string { return r.Message + "; " + r.Remedy }
 
+// The concurrency pools warm minimums hold: CPU containers, and the cards
+// of GPU containers.
+const (
+	CPUPool = iota
+	GPUPool
+	pools
+)
+
+func poolUnit(pool int) string {
+	if pool == GPUPool {
+		return "GPUs"
+	}
+	return "containers"
+}
+
+// WarmFloors is what warm minimums hold of each pool.
+type WarmFloors [pools]int
+
+func (d Declared) WarmFloors() WarmFloors {
+	var f WarmFloors
+	if d.GPUs == 0 {
+		f[CPUPool] = d.MinContainers
+	} else {
+		f[GPUPool] = d.MinContainers * d.GPUs
+	}
+	return f
+}
+
+// Add is f and g held together.
+func (f WarmFloors) Add(g WarmFloors) WarmFloors {
+	for p := range pools {
+		f[p] += g[p]
+	}
+	return f
+}
+
+func (e Entitlements) poolLimit(pool int) int {
+	if pool == GPUPool {
+		return e.MaxGPUs
+	}
+	return e.MaxCPUContainers
+}
+
+func (e Entitlements) holdsDisk(declaredBytes int64) bool {
+	return declaredBytes <= int64(e.MaxWorkspaceDiskGiB)*bytesPerGiB
+}
+
+type Replacing struct {
+	App       string
+	Workloads []WorkloadKey
+	Prune     bool
+}
+
+type WorkloadKey struct{ Kind, Name string }
+
 // Allowance is what a workspace's account may deploy, read once for a
 // deploy. Funds are not part of it: they change after a deploy, so Admit
 // checks them at each start.
 type Allowance struct {
 	s         standing
 	connected bool
+	held      WarmFloors
 }
 
-// ReadAllowance reads the plan entitlements of workspace's owner.
-func ReadAllowance(ctx context.Context, db DBTX, workspace uuid.UUID) (Allowance, error) {
+func ReadAllowance(ctx context.Context, db DBTX, workspace uuid.UUID, replacing Replacing) (Allowance, error) {
 	q := New(db)
 	ws, err := q.AdmissionWorkspace(ctx, workspace)
 	if err != nil {
@@ -92,7 +141,46 @@ func ReadAllowance(ctx context.Context, db DBTX, workspace uuid.UUID) (Allowance
 	if err != nil {
 		return Allowance{}, err
 	}
-	return Allowance{s: s, connected: ws.Connected}, nil
+	listed := make([]string, len(replacing.Workloads))
+	for n, w := range replacing.Workloads {
+		listed[n] = w.Kind + "/" + w.Name
+	}
+	held, err := readHeldWarmFloors(ctx, q, HeldWarmFloorsParams{
+		UserID: ws.UserID, WorkspaceID: workspace, App: replacing.App, WholeApp: replacing.Prune, Workloads: listed,
+	})
+	if err != nil {
+		return Allowance{}, err
+	}
+	return Allowance{s: s, connected: ws.Connected, held: held}, nil
+}
+
+func readHeldWarmFloors(ctx context.Context, q *Queries, p HeldWarmFloorsParams) (WarmFloors, error) {
+	held, err := q.HeldWarmFloors(ctx, p)
+	if err != nil {
+		return WarmFloors{}, fmt.Errorf("read held warm minimums: %w", err)
+	}
+	return WarmFloors{CPUPool: int(held.CpuContainers), GPUPool: int(held.Gpus)}, nil
+}
+
+// FloorRefusals refuse, in each pool the declared warm minimums hold, the
+// minimums that together with the account's others pass its limit.
+func (a Allowance) FloorRefusals(declared WarmFloors) [pools]*Refusal {
+	var out [pools]*Refusal
+	total := a.held.Add(declared)
+	for p := range pools {
+		limit := a.s.entitlements.poolLimit(p)
+		if declared[p] == 0 || total[p] <= limit {
+			continue
+		}
+		out[p] = &Refusal{
+			Gate: apitypes.WarmFloor,
+			Message: fmt.Sprintf("min_containers across this account's workloads keeps %d %s running, more than the %d the plan allows",
+				total[p], poolUnit(p), limit),
+			Remedy: a.s.lift(func(e Entitlements) bool { return e.poolLimit(p) >= total[p] },
+				fmt.Sprintf("lower min_containers until they keep %d fewer %s", total[p]-limit, poolUnit(p))),
+		}
+	}
+	return out
 }
 
 // Refusals are the plan rules d breaks.
@@ -104,15 +192,6 @@ func (a Allowance) Refusals(d Declared) []Refusal {
 		out = append(out, s.regionRefusal())
 	}
 	if d.GPUs == 0 {
-		if d.MinContainers > e.MaxCPUContainers {
-			out = append(out, Refusal{
-				Gate: apitypes.WarmFloor,
-				Message: fmt.Sprintf("min_containers %d keeps more containers running than the %d the plan allows",
-					d.MinContainers, e.MaxCPUContainers),
-				Remedy: s.lift(func(e Entitlements) bool { return e.MaxCPUContainers >= d.MinContainers },
-					fmt.Sprintf("lower min_containers to %d", e.MaxCPUContainers)),
-			})
-		}
 		return out
 	}
 	if fleet {
@@ -129,14 +208,6 @@ func (a Allowance) Refusals(d Declared) []Refusal {
 			Message: fmt.Sprintf("each container holds %d GPUs, more than the %d the plan allows", d.GPUs, e.MaxGPUs),
 			Remedy: s.lift(func(e Entitlements) bool { return e.MaxGPUs >= d.GPUs },
 				fmt.Sprintf("lower gpu_count to %d", e.MaxGPUs)),
-		})
-	} else if floor := d.MinContainers * d.GPUs; floor > e.MaxGPUs {
-		out = append(out, Refusal{
-			Gate: apitypes.WarmFloor,
-			Message: fmt.Sprintf("min_containers %d at %d GPUs each keeps %d GPUs running, more than the %d the plan allows",
-				d.MinContainers, d.GPUs, floor, e.MaxGPUs),
-			Remedy: s.lift(func(e Entitlements) bool { return e.MaxGPUs >= floor },
-				fmt.Sprintf("lower min_containers to %d", e.MaxGPUs/d.GPUs)),
 		})
 	}
 	return out
@@ -165,14 +236,14 @@ func (s standing) gpuModelRefusal(model GPUType) Refusal {
 }
 
 func (s standing) diskRefusal(declaredBytes int64) *Refusal {
-	allows := func(e Entitlements) bool { return declaredBytes <= int64(e.MaxWorkspaceDiskGiB)*bytesPerGiB }
+	allows := func(e Entitlements) bool { return e.holdsDisk(declaredBytes) }
 	if allows(s.entitlements) {
 		return nil
 	}
 	return &Refusal{
 		Gate: apitypes.DiskAllowance,
 		Message: fmt.Sprintf("this workspace's disks and database volumes would declare %s GiB, more than its plan allows (%d GiB)",
-			strings.TrimSuffix(fmt.Sprintf("%.1f", float64(declaredBytes)/float64(bytesPerGiB)), ".0"), s.entitlements.MaxWorkspaceDiskGiB),
+			rootdisk.GiB(declaredBytes), s.entitlements.MaxWorkspaceDiskGiB),
 		Remedy: s.lift(allows, "delete disks or databases it no longer needs or declare smaller ones"),
 	}
 }

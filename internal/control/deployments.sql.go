@@ -52,7 +52,7 @@ const listVersions = `-- name: ListVersions :many
 select r.id, r.version::int as version, r.created_at, (r.id = w.active_release_id)::bool as active
 from releases r
 join workloads w on w.id = r.workload_id
-where r.workload_id = $1 and r.version is not null and r.version < $2
+where r.workload_id = $1 and r.version < $2
 order by r.version desc
 limit $3::bigint
 `

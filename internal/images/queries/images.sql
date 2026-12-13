@@ -186,10 +186,11 @@ select build_gpu from images where digest = @digest;
 select exists (select 1 from source_objects where workspace_id = @workspace_id and sha256 = @sha256)::bool;
 
 -- name: ImageOf :one
--- An image and whether reference, a reference of it, has layer rows.
-select digest, python_version, architecture,
-       exists (select 1 from image_reference_layers r where r.reference = @reference)::bool as converted
-from images where id = @id;
+select i.digest, i.python_version, i.architecture,
+       exists (select 1 from image_reference_layers r where r.reference = @reference)::bool as converted,
+       exists (select 1 from workspace_images w
+               where w.workspace_id = @workspace_id and w.image_digest = i.digest and w.kind = 'filesystem')::bool as filesystem
+from images i where i.id = @id;
 
 
 -- name: ImageFrames :one

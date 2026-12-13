@@ -29,7 +29,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
@@ -172,7 +171,7 @@ type serveConfig struct {
 
 func serve(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	var cfg serveConfig
+	cfg := serveConfig{images: images.ConfigFromEnv()}
 	cfg.databaseURL = databaseFlag(fs)
 	cfg.sessionURL = sessionFlag(fs)
 	fs.StringVar(&cfg.httpAddr, "http-addr", env("LAZYCLOUD_HTTP_ADDR", "127.0.0.1:8080"), "public API address (LAZYCLOUD_HTTP_ADDR)")
@@ -184,9 +183,9 @@ func serve(ctx context.Context, args []string) error {
 	fs.StringVar(&cfg.identity.PublicURL, "public-url", env("LAZYCLOUD_PUBLIC_URL", "http://127.0.0.1:8080"), "dashboard origin for sign-in, device login and invitation links (LAZYCLOUD_PUBLIC_URL)")
 	fs.StringVar(&cfg.identity.WorkOS.ClientID, "workos-client-id", env("LAZYCLOUD_WORKOS_CLIENT_ID", ""), "WorkOS client id for dashboard sign-in (LAZYCLOUD_WORKOS_CLIENT_ID)")
 	fs.StringVar(&cfg.api.ClientReleaseVersion, "client-release-version", env("LAZYCLOUD_CLIENT_RELEASE_VERSION", ""), "CLI version older clients are told to update to (LAZYCLOUD_CLIENT_RELEASE_VERSION)")
-	fs.StringVar(&cfg.images.Registry, "image-registry", env("LAZYCLOUD_IMAGE_REGISTRY", ""), "registry host[:port] that builds publish to; an ECR host without LAZYCLOUD_IMAGE_REGISTRY_USERNAME logs in with AWS credentials (LAZYCLOUD_IMAGE_REGISTRY)")
-	fs.StringVar(&cfg.images.Repository, "image-repository", env("LAZYCLOUD_IMAGE_REPOSITORY", "lazycloud"), "path under the registry for images and build cache (LAZYCLOUD_IMAGE_REPOSITORY)")
-	fs.BoolVar(&cfg.images.Insecure, "image-registry-insecure", env("LAZYCLOUD_IMAGE_REGISTRY_INSECURE", "") == "true", "the image registry speaks plain HTTP (LAZYCLOUD_IMAGE_REGISTRY_INSECURE)")
+	fs.StringVar(&cfg.images.Registry, "image-registry", cfg.images.Registry, "registry host[:port] that builds publish to; an ECR host without LAZYCLOUD_IMAGE_REGISTRY_USERNAME logs in with AWS credentials (LAZYCLOUD_IMAGE_REGISTRY)")
+	fs.StringVar(&cfg.images.Repository, "image-repository", cfg.images.Repository, "path under the registry for images and build cache (LAZYCLOUD_IMAGE_REPOSITORY)")
+	fs.BoolVar(&cfg.images.Insecure, "image-registry-insecure", cfg.images.Insecure, "the image registry speaks plain HTTP (LAZYCLOUD_IMAGE_REGISTRY_INSECURE)")
 	fs.StringVar(&cfg.edgeAddr, "edge-addr", env("LAZYCLOUD_EDGE_ADDR", "127.0.0.1:8082"), "workload traffic address (LAZYCLOUD_EDGE_ADDR)")
 	fs.StringVar(&cfg.edgeURL, "edge-url", env("LAZYCLOUD_EDGE_URL", "http://lazycloud.localhost:8082"), "public base URL workloads answer under (LAZYCLOUD_EDGE_URL)")
 	fs.StringVar(&cfg.relayAddr, "edge-relay-addr", env("LAZYCLOUD_EDGE_RELAY_ADDR", "127.0.0.1:8083"),
@@ -231,8 +230,8 @@ func serve(ctx context.Context, args []string) error {
 	if cfg.objectStore, err = storage.ConfigFromEnv(fleet); err != nil {
 		return err
 	}
-	if cfg.images.Registry == "" {
-		return errors.New("the image registry is required: set LAZYCLOUD_IMAGE_REGISTRY or -image-registry")
+	if err := cfg.images.LoadRegistryAuth(ctx); err != nil {
+		return err
 	}
 	if !strings.Contains(cfg.imageTemplate, "{version}") {
 		return errors.New("the managed image template is required: set LAZYCLOUD_IMAGE_TEMPLATE or -image-template to the Python base images deploy/images/python builds, with {version} for the minor version")
@@ -243,19 +242,6 @@ func serve(ctx context.Context, args []string) error {
 		return fmt.Errorf("build CPU: %w", err)
 	}
 	cfg.images.BuildCPU = buildCPU
-	// An ECR registry without a static login takes tokens minted from the
-	// AWS default credential chain, such as the pod's identity.
-	switch user := os.Getenv("LAZYCLOUD_IMAGE_REGISTRY_USERNAME"); {
-	case user != "":
-		cfg.images.Auth = &images.Auth{Username: user, Password: os.Getenv("LAZYCLOUD_IMAGE_REGISTRY_PASSWORD")}
-	case images.IsECR(cfg.images.Registry):
-		awsConfig, err := config.LoadDefaultConfig(ctx)
-		if err != nil {
-			return fmt.Errorf("load AWS configuration for the image registry: %w", err)
-		}
-		cfg.images.ECR = &awsConfig
-		cfg.images.HostRole = os.Getenv("LAZYCLOUD_IMAGE_REGISTRY_HOST_ROLE_ARN")
-	}
 	readSecretsFromEnvNotFlags(&cfg)
 	cfg.api.PublicURL = cfg.identity.PublicURL
 	if cfg.secretsKey == "" {

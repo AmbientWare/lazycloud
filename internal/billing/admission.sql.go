@@ -90,6 +90,45 @@ func (q *Queries) ConnectedCloudCount(ctx context.Context, userID uuid.UUID) (in
 	return column_1, err
 }
 
+const heldWarmFloors = `-- name: HeldWarmFloors :one
+select coalesce(sum(f.min_containers) filter (where f.gpu_count = 0), 0)::int as cpu_containers,
+       coalesce(sum(f.min_containers * f.gpu_count) filter (where f.gpu_count > 0), 0)::int as gpus
+from workspace_members m
+join workspaces ws on ws.id = m.workspace_id and ws.state = 'active'
+join apps a on a.workspace_id = ws.id and a.state = 'active'
+join workloads w on w.app_id = a.id and w.desired_state = 'active'
+join release_shapes f on f.id = w.active_release_id
+where m.user_id = $1 and m.role = 'owner' and f.min_containers > 0
+  and not (ws.id = $2 and a.name = $3::text
+           and ($4::bool or w.kind || '/' || w.name = any($5::text[])))
+`
+
+type HeldWarmFloorsParams struct {
+	UserID      uuid.UUID
+	WorkspaceID uuid.UUID
+	App         string
+	WholeApp    bool
+	Workloads   []string
+}
+
+type HeldWarmFloorsRow struct {
+	CpuContainers int32
+	Gpus          int32
+}
+
+func (q *Queries) HeldWarmFloors(ctx context.Context, arg HeldWarmFloorsParams) (HeldWarmFloorsRow, error) {
+	row := q.db.QueryRow(ctx, heldWarmFloors,
+		arg.UserID,
+		arg.WorkspaceID,
+		arg.App,
+		arg.WholeApp,
+		arg.Workloads,
+	)
+	var i HeldWarmFloorsRow
+	err := row.Scan(&i.CpuContainers, &i.Gpus)
+	return i, err
+}
+
 const lockAccountPlanLimitedAdditions = `-- name: LockAccountPlanLimitedAdditions :exec
 select pg_advisory_xact_lock(hashtextextended('billing-account:' || cast($1::uuid as text), 0))
 `
@@ -111,6 +150,39 @@ func (q *Queries) OwnedWorkspaceCount(ctx context.Context, userID uuid.UUID) (in
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const ownedWorkspaces = `-- name: OwnedWorkspaces :many
+select ws.id, ws.name
+from workspace_members m
+join workspaces ws on ws.id = m.workspace_id and ws.state = 'active'
+where m.user_id = $1 and m.role = 'owner'
+order by ws.name
+`
+
+type OwnedWorkspacesRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+func (q *Queries) OwnedWorkspaces(ctx context.Context, userID uuid.UUID) ([]OwnedWorkspacesRow, error) {
+	rows, err := q.db.Query(ctx, ownedWorkspaces, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OwnedWorkspacesRow
+	for rows.Next() {
+		var i OwnedWorkspacesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const ownerHasMember = `-- name: OwnerHasMember :one
@@ -213,6 +285,23 @@ where o.user_id = $1 and o.role = 'owner' and i.expires_at > now()
 // accepting them cannot pass the plan.
 func (q *Queries) OwnerOpenInvitations(ctx context.Context, ownerID uuid.UUID) (int32, error) {
 	row := q.db.QueryRow(ctx, ownerOpenInvitations, ownerID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const ownerPinnedWorkloads = `-- name: OwnerPinnedWorkloads :one
+select count(*)::int
+from workspace_members m
+join workspaces ws on ws.id = m.workspace_id and ws.state = 'active'
+join apps a on a.workspace_id = ws.id and a.state = 'active'
+join workloads w on w.app_id = a.id and w.desired_state = 'active'
+join release_shapes shape on shape.id = w.active_release_id
+where m.user_id = $1 and m.role = 'owner' and shape.pinned
+`
+
+func (q *Queries) OwnerPinnedWorkloads(ctx context.Context, userID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, ownerPinnedWorkloads, userID)
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err

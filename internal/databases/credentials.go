@@ -253,19 +253,25 @@ func (d *Databases) project(ctx context.Context, tx pgx.Tx, q *Queries, root Loc
 			return err
 		}
 	}
-	publicHost, publicReadHost, port := "", "", 0
-	if public, err := d.publicID(ctx, q, workspace, root.Name); err != nil {
+	var public, publicRead *uuid.UUID
+	var publicURL func(id uuid.UUID, user, password string) string
+	if public, err = d.publicID(ctx, q, workspace, root.Name); err != nil {
 		return err
 	} else if public != nil {
 		address, edgePort, err := d.tcpEdge()
 		if err != nil {
 			return err
 		}
-		publicHost, port = address.Host(*public, e.port), edgePort
-		if read, err := d.publicID(ctx, q, workspace, readAlias(root.Name)); err != nil {
+		publicURL = func(id uuid.UUID, user, password string) string {
+			if e.name == apitypes.Valkey {
+				user = address.ValkeyUser(id, e.port, user)
+			}
+			return e.url(address.Host(id, e.port), edgePort, user, password, true)
+		}
+		if publicRead, err = d.publicID(ctx, q, workspace, readAlias(root.Name)); err != nil {
 			return err
-		} else if read != nil && root.HighAvailability {
-			publicReadHost = address.Host(*read, e.port)
+		} else if !root.HighAvailability {
+			publicRead = nil
 		}
 	}
 	credentials, err := q.DatabaseCredentials(ctx, root.ID)
@@ -282,11 +288,11 @@ func (d *Databases) project(ctx context.Context, tx pgx.Tx, q *Queries, root Loc
 		if readHost != "" {
 			values[names.ReadURL] = e.url(readHost, e.port, user, string(password), false)
 		}
-		if publicHost != "" {
-			values[names.PublicURL] = e.url(publicHost, port, user, string(password), true)
+		if public != nil {
+			values[names.PublicURL] = publicURL(*public, user, string(password))
 		}
-		if publicReadHost != "" {
-			values[names.PublicReadURL] = e.url(publicReadHost, port, user, string(password), true)
+		if publicRead != nil {
+			values[names.PublicReadURL] = publicURL(*publicRead, user, string(password))
 		}
 		if names.Password != nil {
 			values[*names.Password] = string(password)

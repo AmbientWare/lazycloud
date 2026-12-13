@@ -90,7 +90,7 @@ func TestPortTunnelSplicesBothWaysWithHalfClose(t *testing.T) {
 	refusing, _ := refusingPort(t)
 	_, status, body := h.dialTunnel("/ports/" + strconv.Itoa(refusing))
 	var e apitypes.Error
-	if err := json.Unmarshal(body, &e); err != nil || status != http.StatusBadGateway || e.Code != apitypes.Unavailable {
+	if err := json.Unmarshal(body, &e); err != nil || status != http.StatusServiceUnavailable || e.Code != apitypes.Unavailable {
 		t.Fatalf("refused port: %d %s %v", status, body, err)
 	}
 }

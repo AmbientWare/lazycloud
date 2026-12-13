@@ -44,7 +44,7 @@ func (q *Queries) CustomerOf(ctx context.Context, userID uuid.UUID) (CustomerOfR
 
 const duePurchases = `-- name: DuePurchases :many
 select id from credit_purchases
-where status = 'pending' and next_attempt_at <= now()
+where status in ('pending', 'succeeded') and next_attempt_at <= now()
 order by next_attempt_at
 limit $1
 `
@@ -364,7 +364,7 @@ where id = $3
 
 type RetryPurchaseParams struct {
 	LastError     string
-	NextAttemptAt time.Time
+	NextAttemptAt *time.Time
 	ID            uuid.UUID
 }
 
@@ -401,12 +401,10 @@ type SetCheckoutParams struct {
 	CheckoutSessionID *string
 	CheckoutUrl       *string
 	CheckoutExpiresAt *time.Time
-	NextAttemptAt     time.Time
+	NextAttemptAt     *time.Time
 	ID                uuid.UUID
 }
 
-// The session is the purchase's until it settles. Until the session
-// expires, Stripe's delivery settles the purchase, so the sweep waits.
 func (q *Queries) SetCheckout(ctx context.Context, arg SetCheckoutParams) error {
 	_, err := q.db.Exec(ctx, setCheckout,
 		arg.CheckoutSessionID,
@@ -454,7 +452,7 @@ type SettlePurchaseParams struct {
 	LotID           *uuid.UUID
 	ReversedNanos   int64
 	FundedAt        *time.Time
-	NextAttemptAt   time.Time
+	NextAttemptAt   *time.Time
 	ID              uuid.UUID
 }
 

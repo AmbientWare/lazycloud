@@ -121,8 +121,8 @@ select done.id, live.id, c.id from done, live, c`, uuid.UUID(doomed.ID), uuid.UU
 		[]uuid.UUID{uuid.UUID(container), buildContainer}).Scan(&billed); err != nil || billed != 2 {
 		t.Fatalf("containers billed before their rows went: %d %v", billed, err)
 	}
-	if empty, err := store.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), doomed.ID); err != nil || !empty {
-		t.Fatalf("objects left: empty %v err %v", empty, err)
+	if progress, err := store.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), doomed.ID); err != nil || progress != storage.DeletionDone {
+		t.Fatalf("objects left: %s err %v", progress, err)
 	}
 	var rows int
 	if err := pool.QueryRow(ctx, `select (select count(*) from tasks where workspace_id = $1) + (select count(*) from containers where workspace_id = $1)

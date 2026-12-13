@@ -56,12 +56,13 @@ func TestAPublicDatabaseAnswersOutsideAtItsPrimaryUntilItIsClosed(t *testing.T) 
 	t.Parallel()
 	yes, no := true, false
 	for _, tc := range []struct {
-		engine apitypes.DatabaseEngine
-		scheme string
-		query  string
+		engine      apitypes.DatabaseEngine
+		scheme      string
+		query       string
+		labeledUser bool
 	}{
 		{engine: apitypes.Postgres, scheme: "postgresql", query: "sslmode=require"},
-		{engine: apitypes.Valkey, scheme: "rediss"},
+		{engine: apitypes.Valkey, scheme: "rediss", labeledUser: true},
 	} {
 		t.Run(string(tc.engine), func(t *testing.T) {
 			t.Parallel()
@@ -89,9 +90,18 @@ func TestAPublicDatabaseAnswersOutsideAtItsPrimaryUntilItIsClosed(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
+				inner, err := url.Parse(values[names.URL])
+				if err != nil {
+					t.Fatal(err)
+				}
+				user := inner.User.Username()
+				if tc.labeledUser {
+					label, _, _ := strings.Cut(at, ".")
+					user = label + "." + user
+				}
 				if password, _ := u.User.Password(); u.Scheme != tc.scheme || u.Hostname() != at || u.Port() != strconv.Itoa(port) ||
-					password != values[*names.Password] || u.RawQuery != tc.query {
-					t.Fatalf("the public secret %s is not a %s URL to %s:%d with the database's password that asks for TLS", name, tc.scheme, at, port)
+					u.User.Username() != user || password != values[*names.Password] || u.RawQuery != tc.query {
+					t.Fatalf("the public secret %s is not a %s URL to %s:%d as %s with the database's password that asks for TLS", name, tc.scheme, at, port, user)
 				}
 			}
 			for _, name := range inside {

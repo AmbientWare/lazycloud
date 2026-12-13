@@ -240,7 +240,7 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		return err
 	}
 	if restore != nil {
-		err := a.restoreInto(ctx, id, restore)
+		err := c.restoreInto(ctx, id, restore)
 		if err == nil {
 			c.log.Info("container restored from a snapshot", "snapshot_id", restore.snapshot)
 			return nil

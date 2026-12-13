@@ -165,7 +165,9 @@ func (e *Execution) StopContainer(ctx context.Context, caller Caller, workspace 
 		if err := admitCaller(ctx, q, caller, workspace, id); err != nil {
 			return err
 		}
-		return e.stopContainer(ctx, tx, workspace, id, stopCause{exit: "stopped by request", lost: "the container was stopped by request"})
+		return e.stopContainer(ctx, tx, workspace, id, stopCause{
+			exit: "stopped by request", attempt: Failure{Kind: FailureLost, Message: "the container was stopped by request"},
+		})
 	})
 	if err != nil {
 		return Container{}, fmt.Errorf("stop container %s: %w", id, err)
@@ -173,7 +175,10 @@ func (e *Execution) StopContainer(ctx context.Context, caller Caller, workspace 
 	return e.GetContainer(ctx, workspace, id)
 }
 
-type stopCause struct{ exit, lost string }
+type stopCause struct {
+	exit    string
+	attempt Failure
+}
 
 func (e *Execution) stopContainer(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, id ContainerID, cause stopCause) error {
 	q := e.queries.WithTx(tx)
@@ -206,10 +211,7 @@ func (e *Execution) stopContainer(ctx context.Context, tx pgx.Tx, workspace iden
 	}
 	outcomes := make([]AttemptOutcome, len(attempts))
 	for n, attempt := range attempts {
-		outcomes[n] = AttemptOutcome{
-			Attempt: AttemptID(attempt), State: AttemptLost,
-			Failure: &Failure{Kind: FailureLost, Message: cause.lost},
-		}
+		outcomes[n] = AttemptOutcome{Attempt: AttemptID(attempt), State: AttemptLost, Failure: &cause.attempt}
 	}
 	if _, err := e.finishAttempts(ctx, tx, outcomes); err != nil {
 		return err

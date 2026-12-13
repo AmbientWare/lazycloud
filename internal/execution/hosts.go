@@ -50,7 +50,7 @@ func (e *Execution) failStrandedRuns(ctx context.Context, tx pgx.Tx, host uuid.U
 		return fmt.Errorf("list queued work pinned to the host: %w", err)
 	}
 	for _, release := range pinned {
-		if ReleaseKindOf(release.Version) == ReleaseDeployed {
+		if release.Version != nil {
 			continue
 		}
 		var refused *apitypes.Error

@@ -244,9 +244,6 @@ def database_url(
         )
         return
     write_stream(f"{url}\n")
-    if database.engine is api.DatabaseEngine.valkey:
-        host = database.public_read_host if read else database.public_host
-        write_stream(f"valkey-cli and redis-cli also need `--sni {host}`.\n", error=True)
 
 
 @database_app.command("start", help="Run a stopped database again.")

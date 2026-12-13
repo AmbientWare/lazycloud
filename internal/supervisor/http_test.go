@@ -278,8 +278,8 @@ func TestAWorkerThatFailsARequestIsAnsweredTheContractsError(t *testing.T) {
 	h := startHTTP(t, "app:crashing", hostproto.HttpKind_HTTP_KIND_ASGI, 1, 1)
 	status, header, body := h.get(t, "crash")
 	var answer any
-	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusBadGateway || header.Get(BusyHeader) != "" {
-		t.Fatalf("answered %d busy=%q %q; want 502 and not busy", status, header.Get(BusyHeader), body)
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusServiceUnavailable || header.Get(BusyHeader) != "" {
+		t.Fatalf("answered %d busy=%q %q; want 503 and not busy", status, header.Get(BusyHeader), body)
 	}
 	if err := document.Components.Schemas["Error"].Value.VisitJSON(answer); err != nil {
 		t.Fatalf("answered %s, which is not the contract's Error: %v", body, err)

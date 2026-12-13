@@ -98,3 +98,31 @@ select (select coalesce(sum(k.size_bytes), 0) from disks k
         where v.workspace_id = @workspace_id and v.delete_requested_at is null
           and (sqlc.narg(except_database)::uuid is null
                or coalesce(d.replica_of, d.id) is distinct from sqlc.narg(except_database)::uuid))::bigint as volume_bytes;
+
+-- name: HeldWarmFloors :one
+select coalesce(sum(f.min_containers) filter (where f.gpu_count = 0), 0)::int as cpu_containers,
+       coalesce(sum(f.min_containers * f.gpu_count) filter (where f.gpu_count > 0), 0)::int as gpus
+from workspace_members m
+join workspaces ws on ws.id = m.workspace_id and ws.state = 'active'
+join apps a on a.workspace_id = ws.id and a.state = 'active'
+join workloads w on w.app_id = a.id and w.desired_state = 'active'
+join release_shapes f on f.id = w.active_release_id
+where m.user_id = @user_id and m.role = 'owner' and f.min_containers > 0
+  and not (ws.id = @workspace_id and a.name = @app::text
+           and (@whole_app::bool or w.kind || '/' || w.name = any(@workloads::text[])));
+
+-- name: OwnedWorkspaces :many
+select ws.id, ws.name
+from workspace_members m
+join workspaces ws on ws.id = m.workspace_id and ws.state = 'active'
+where m.user_id = @user_id and m.role = 'owner'
+order by ws.name;
+
+-- name: OwnerPinnedWorkloads :one
+select count(*)::int
+from workspace_members m
+join workspaces ws on ws.id = m.workspace_id and ws.state = 'active'
+join apps a on a.workspace_id = ws.id and a.state = 'active'
+join workloads w on w.app_id = a.id and w.desired_state = 'active'
+join release_shapes shape on shape.id = w.active_release_id
+where m.user_id = @user_id and m.role = 'owner' and shape.pinned;

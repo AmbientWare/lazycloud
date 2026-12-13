@@ -18,8 +18,6 @@ import (
 // output renews it, so a closed terminal stops it within this long.
 const PreviewLease = time.Minute
 
-// Preview is a release that runs one container for `lazycloud serve`. It
-// takes a negative version, so it is never deployed or active.
 type Preview struct {
 	Release   uuid.UUID
 	App, Name string
@@ -58,7 +56,7 @@ func (c *Control) CreatePreview(ctx context.Context, workspace identity.Workspac
 	out := Preview{App: app, Name: spec.Name, Kind: PreviewKind(resolved), Spec: resolved, Live: true}
 	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		appRow, err := admit(ctx, tx, q, workspace, app, []resolvedFunction{f})
+		appRow, err := admit(ctx, tx, q, workspace, app, false, []resolvedFunction{f})
 		if err != nil {
 			return err
 		}
@@ -68,7 +66,7 @@ func (c *Control) CreatePreview(ctx context.Context, workspace identity.Workspac
 		if err != nil {
 			return fmt.Errorf("ensure workload: %w", err)
 		}
-		release, err := addRelease(ctx, q, workload.ID, f, nil, true)
+		release, err := addRelease(ctx, q, workload.ID, f, nil)
 		if err != nil {
 			return err
 		}

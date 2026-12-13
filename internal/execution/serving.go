@@ -166,7 +166,7 @@ func servingDesired(row ServingReleasesRow, active int) int {
 	}
 	if row.Active {
 		demand := max(int(row.Demand), int(row.Peak))
-		return desiredContainers(demand, int(row.TasksPerContainer), int(row.MinContainers), int(row.MaxContainers))
+		return desiredContainers(demand, int(row.TasksPerContainer), int(row.ReleaseShape.MinContainers), int(row.MaxContainers))
 	}
 	desired := desiredContainers(int(row.Demand), int(row.TasksPerContainer), 0, int(row.MaxContainers))
 	if replacementReady := row.ActiveReady; replacementReady {

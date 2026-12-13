@@ -94,27 +94,17 @@ func TestADatabaseVolumeBillsItsProvisionedSizeWhileNoContainerHoldsIt(t *testin
 	t.Parallel()
 	const gib = 40
 	for _, c := range []struct {
-		name      string
-		connected bool
-		end       string
+		name string
+		end  string
 	}{
 		{name: "stopped"},
-		{name: "stopped in a connected account", connected: true},
 		{name: "deletion asked for", end: "update block_volumes set delete_requested_at = $2 where id = $1"},
 		{name: "workspace deletion asked for", end: "update workspaces set state = 'deleting', deletion_requested_at = $2 where id = (select workspace_id from block_volumes where id = $1)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			owner := f.user()
-			ws := f.workspace(owner)
-			d := f.database(ws, gib)
-			if c.connected {
-				dbtest.Exec(t, f.pool, `
-with conn as (insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '123456789012', 'ready') returning id),
-     moved as (update workspaces set connection_id = (select id from conn) where id = $2)
-update block_volumes set connection_id = (select id from conn) where id = $3`, owner, ws, d.volume)
-			}
+			d := f.database(f.workspace(f.user()), gib)
 			from := f.aged(d)
 			end := from.Add(owed / 2)
 			if c.end != "" {
@@ -213,6 +203,66 @@ values ($1, 'us-east-1', $2, $3, $4, 'postgres', 17, 'scheduled', $5, $6, case w
 	}
 }
 
+func TestAStandbyCostsHalfItsPrimary(t *testing.T) {
+	t.Parallel()
+	history := rateHistory()
+	latest := history[len(history)-1].effectiveAt
+	for _, owner := range billingOwners() {
+		sizes, err := DatabaseSizePrices(latest, owner)
+		if err != nil || len(sizes) == 0 {
+			t.Fatalf("%s: %+v, %v", owner, sizes, err)
+		}
+		for _, s := range sizes {
+			if standby := s.HighAvailabilityMonthlyNanos - s.MonthlyNanos; abs(2*standby-s.MonthlyNanos) > s.MonthlyNanos/100 {
+				t.Fatalf("on %s a %s standby costs %d a month and its primary %d", owner, s.Name, standby, s.MonthlyNanos)
+			}
+		}
+	}
+}
+
+func TestABackupBillsToItsEndWhatItHeldPastTheAllowance(t *testing.T) {
+	t.Parallel()
+	const gib = 10
+	allowance := int64(gib<<30) * databaseBackupDisksIncluded
+	for _, c := range []struct {
+		name         string
+		held         []int64
+		dropDatabase bool
+	}{
+		{name: "deleted with the backups before it", held: []int64{allowance / 2, allowance / 2, allowance / 4}},
+		{name: "inside the allowance when its database is deleted", held: []int64{allowance / 16}, dropDatabase: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			ws := f.workspace(f.user())
+			d := f.database(ws, gib)
+			taken := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+			var ids []uuid.UUID
+			var kept int64
+			for n, held := range c.held {
+				ids = append(ids, dbtest.One[uuid.UUID](t, f.pool, `
+insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes, data_bytes)
+values ($1, 'us-east-1', $2, $3, $4, 'postgres', 17, 'scheduled', 'ready', $5, $6, $7) returning id`,
+					ws, d.volume, d.id, d.name, taken.Add(time.Duration(n)*time.Second), int64(gib<<30), held))
+				kept += held
+			}
+			f.meter()
+			if c.dropDatabase {
+				dbtest.Exec(t, f.pool, "update databases set deleted_at = now() where id = $1", d.id)
+			}
+			ended := dbtest.One[time.Time](t, f.pool, "update block_volume_snapshots set state = 'deleting', expires_at = now() where database_id = $1 returning expires_at", d.id)
+			f.meter()
+			last := c.held[len(c.held)-1]
+			past := min(last, max(0, kept-allowance))
+			got := f.billed(kindDatabaseBackup, ids[len(ids)-1], past, volumeRate)
+			if !got.to.Equal(ended) || got.cost != got.want || (past > 0) != (got.cost > 0) {
+				t.Fatalf("billed %+v through %s, want %d bytes to %s", got, got.to, past, ended)
+			}
+		})
+	}
+}
+
 func TestABackupOfAReplicasVolumeIsBilledUnderItsDatabase(t *testing.T) {
 	t.Parallel()
 	const gib = 40
@@ -247,7 +297,7 @@ func TestDatabaseStorageIsFreeThroughAnUnfundedPeriod(t *testing.T) {
 	if n := dbtest.One[int](t, f.pool, "select count(*)::int from unfunded_periods where user_id = $1", owner); n != 1 {
 		t.Fatalf("%d retention periods for an unfunded account that holds a database volume", n)
 	}
-	f.aged(d)
+	dbtest.Exec(t, f.pool, "update unfunded_periods set started_at = $2 where user_id = $1", owner, f.aged(d))
 	f.meter()
 	if got := f.billed(kindDatabaseVolume, d.volume, gib<<30, attachedRate); got.entries == 0 || got.cost != 0 || got.want == 0 {
 		t.Fatalf("through the period the volume billed %+v, want its bytes recorded at no charge", got)

@@ -21,27 +21,27 @@ resource "aws_s3_object" "values" {
     networkPolicy = { nodeCIDRs = [local.core.vpc_cidr_block], hostCIDRs = [local.core.vpc_cidr_block] }
     cloudflared   = { tunnelId = cloudflare_zero_trust_tunnel_cloudflared.public.id }
     config = {
-      LAZYCLOUD_OBJECT_STORE_REGION       = var.region
-      LAZYCLOUD_OBJECT_STORE_BUCKET       = aws_s3_bucket.storage["objects"].id
-      LAZYCLOUD_OBJECT_STORE_LAYER_BUCKET = aws_s3_bucket.layers[var.region].id
-      LAZYCLOUD_WORKSPACE_BUCKET_PROVIDER = "aws"
-      LAZYCLOUD_WORKSPACE_BUCKET_PREFIX   = local.workspace_bucket_prefix
-      LAZYCLOUD_WORKSPACE_BUCKET_ROLE_ARN = aws_iam_role.workspace_storage.arn
-      LAZYCLOUD_FLEET_NAME                = local.fleet_name
-      LAZYCLOUD_FLEET_ACCOUNT_ID          = local.account_id
-      LAZYCLOUD_FLEET_NODE_ROLE_ARN       = aws_iam_role.fleet_node.arn
-      LAZYCLOUD_FLEET_INSTANCE_PROFILE    = aws_iam_instance_profile.fleet_node.name
-      LAZYCLOUD_FLEET_REGIONS             = join(",", sort(local.fleet_regions))
-      LAZYCLOUD_AWS_PRINCIPAL_ARN         = aws_iam_role.control_plane.arn
+      LAZYCLOUD_OBJECT_STORE_REGION          = var.region
+      LAZYCLOUD_OBJECT_STORE_BUCKET          = aws_s3_bucket.storage["objects"].id
+      LAZYCLOUD_OBJECT_STORE_LAYER_BUCKET    = aws_s3_bucket.layers[var.region].id
+      LAZYCLOUD_WORKSPACE_BUCKET_PROVIDER    = "aws"
+      LAZYCLOUD_WORKSPACE_BUCKET_PREFIX      = local.workspace_bucket_prefix
+      LAZYCLOUD_WORKSPACE_BUCKET_ROLE_ARN    = aws_iam_role.workspace_storage.arn
+      LAZYCLOUD_FLEET_NAME                   = local.fleet_name
+      LAZYCLOUD_FLEET_ACCOUNT_ID             = local.account_id
+      LAZYCLOUD_FLEET_NODE_ROLE_ARN          = aws_iam_role.fleet_node.arn
+      LAZYCLOUD_FLEET_INSTANCE_PROFILE       = aws_iam_instance_profile.fleet_node.name
+      LAZYCLOUD_FLEET_REGIONS                = join(",", sort(local.fleet_regions))
+      LAZYCLOUD_AWS_PRINCIPAL_ARN            = aws_iam_role.control_plane.arn
+      LAZYCLOUD_IMAGE_REGISTRY               = local.core.ecr_registry
+      LAZYCLOUD_IMAGE_REPOSITORY             = local.core.workload_image_repository
+      LAZYCLOUD_IMAGE_REGISTRY_HOST_ROLE_ARN = aws_iam_role.registry_hosts.arn
     }
     server = {
       config = {
-        LAZYCLOUD_IMAGE_REGISTRY               = local.core.ecr_registry
-        LAZYCLOUD_IMAGE_REPOSITORY             = local.core.workload_image_repository
-        LAZYCLOUD_IMAGE_REGISTRY_HOST_ROLE_ARN = aws_iam_role.registry_hosts.arn
-        LAZYCLOUD_CLOUDFLARE_ZONE_ID           = var.cloudflare_zone_id
-        LAZYCLOUD_AWS_TEMPLATE_BUCKET          = aws_s3_bucket.templates.id
-        LAZYCLOUD_OBJECT_STORE_LAYER_REPLICAS  = jsonencode({ for region in local.layer_replica_regions : region => aws_s3_bucket.layers[region].id })
+        LAZYCLOUD_CLOUDFLARE_ZONE_ID          = var.cloudflare_zone_id
+        LAZYCLOUD_AWS_TEMPLATE_BUCKET         = aws_s3_bucket.templates.id
+        LAZYCLOUD_OBJECT_STORE_LAYER_REPLICAS = jsonencode({ for region in local.layer_replica_regions : region => aws_s3_bucket.layers[region].id })
       }
       hostService = { certificateArn = aws_acm_certificate_validation.hosts.certificate_arn }
     }

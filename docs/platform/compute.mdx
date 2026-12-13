@@ -39,9 +39,10 @@ its fleet there exactly as it runs its own: the same instance types, regions,
 warm hosts and stopped reserves, launched when work arrives and shut down when
 idle. The instances, containers, and an S3 bucket per workspace holding its
 volumes and disks all live in your account. So do the EBS volumes and
-snapshots of its [databases](/concepts/databases). AWS bills the machines, the bucket and
-what containers send to the internet, and LazyCloud charges a management fee
-based on compute rates.
+snapshots of its [databases](/concepts/databases). AWS bills the machines, the bucket, those
+volumes and snapshots, and what containers send to the internet. LazyCloud
+charges a management fee based on compute rates and no storage rate for any
+of them; [plans](/platform/plans#compute-pricing) lists what still bills.
 
 Connect from the dashboard under Settings, then Compute, with Connect AWS. Or
 from the CLI:
@@ -62,9 +63,12 @@ LazyCloud picks instance types, regions, and warm capacity. Each workload still
 sets its own CPU, memory, and GPU. While no workspace uses the account,
 nothing runs there.
 
-`cloud status` reports a broken authorization, for example after a role change.
-`cloud reconnect` starts a replacement. Deleting a workspace empties and
-deletes its bucket.
+LazyCloud checks the authorization again whenever AWS refuses it, so
+`cloud status` reports a broken one within a minute or two, for example
+after a role change, and names what AWS refused. `cloud reconnect` starts a
+replacement. Once it is ready, workloads move onto new hosts. A database or
+a pod with a disk stops for about a minute while it moves. Deleting a
+workspace empties and deletes its bucket.
 
 Databases need the permission to keep EBS volumes and snapshots, which a
 connection made before databases existed doesn't have.
@@ -74,10 +78,16 @@ the key needs the tag `lazycloud:fleet` set to the stack's `FleetName`.
 
 Disconnecting needs every workspace in the account deleted first. LazyCloud
 then terminates its instances, deletes the networks it made and the stacks it
-asked you to create, and removes the connection. If a step can't finish, for example a stack AWS
-refuses to delete, the connection shows Action required. Retry once the
-cause is fixed, or forget the connection. Forgetting removes it at once and lists what
+asked you to create, then the role LazyCloud acted through deletes itself
+and the connection goes. If a step can't finish, the connection shows
+Action required with a link to what is left. Retry once the cause is fixed,
+or forget the connection. Forgetting removes it at once and lists what
 stayed in AWS, each with a Console link, for you to delete.
+
+A stack created before 2026-12-13 deletes that role with it, so AWS can't
+finish deleting the stack and the connection shows Action required once.
+Delete the stack in the Console, then retry. A `cloud reconnect` first moves
+the connection to a stack that avoids this.
 
 ## Your own machines
 

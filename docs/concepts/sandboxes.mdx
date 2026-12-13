@@ -94,7 +94,8 @@ An exposed URL lives as long as the container, and what the sandbox sends
 through it bills as [egress](/platform/plans#what-you-pay-for). `ports=[8000]` on the sandbox
 exposes ports at start. Outbound access is either blocked or limited to CIDR
 ranges. A sandbox with an allow list still reaches LazyCloud's own storage
-without listing it; a blocked one reaches nothing.
+without listing it; a blocked one reaches no address at all. Either way its
+mounted volumes keep working: its machine serves them, not its network.
 
 ## Snapshot and restore
 
@@ -105,8 +106,10 @@ restored = sandbox.create_from_memory_snapshot(snapshot_id)
 image_id = instance.create_image_from_filesystem()
 ```
 
-A memory snapshot restores a running sandbox. A filesystem image captures the
-disk for reuse with `Image.from_id(...)`. A sandbox created with
+A memory snapshot restores a running sandbox, `/workspace` included. A
+filesystem image captures the disk for reuse with `Image.from_id(...)`; a
+sandbox started from it finds the image's `/workspace` in place of a fresh copy
+of the app's files. A sandbox created with
 `docker_enabled=True` has no memory snapshots, so `snapshot_memory()` is
 refused there.
 

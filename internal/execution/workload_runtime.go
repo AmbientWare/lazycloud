@@ -44,6 +44,7 @@ func (e *Execution) ContainerPrincipal(ctx context.Context, host compute.HostID,
 		Workspace: identity.Workspace{
 			ID: identity.WorkspaceID(row.WorkspaceID), Name: row.WorkspaceName, State: identity.WorkspaceState(row.WorkspaceState),
 		},
+		Secrets: row.Secrets,
 	}
 	if task == nil {
 		return p, nil

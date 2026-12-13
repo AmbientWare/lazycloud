@@ -40,20 +40,29 @@ func planned(spec apitypes.WorkloadSpec) apitypes.DeploymentPlanWorkload {
 	return w
 }
 
-func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, workloads []apitypes.DeploymentPlanWorkload) (out []apitypes.DeploymentRefusal, growingDisks []string, err error) {
-	allowance, err := billing.ReadAllowance(ctx, db, workspace)
+func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, app string, prune bool, workloads []apitypes.DeploymentPlanWorkload) (out []apitypes.DeploymentRefusal, growingDisks []string, err error) {
+	replacing := billing.Replacing{App: app, Prune: prune}
+	for _, w := range workloads {
+		replacing.Workloads = append(replacing.Workloads, billing.WorkloadKey{Kind: string(w.Kind), Name: w.Name})
+	}
+	allowance, err := billing.ReadAllowance(ctx, db, workspace, replacing)
 	if err != nil {
 		return nil, nil, err
 	}
 	add := func(w apitypes.DeploymentPlanWorkload, gate apitypes.DeploymentGate, message, remedy string) {
 		out = append(out, apitypes.DeploymentRefusal{Kind: w.Kind, Name: w.Name, Gate: gate, Message: message, Remedy: remedy})
 	}
+	floors := make([]billing.WarmFloors, len(workloads))
+	var floor billing.WarmFloors
 	declared := map[string]int64{}
 	var named []string
-	for _, w := range workloads {
-		for _, r := range allowance.Refusals(billing.DeclaredBy(w.Resources, w.Placement, w.Autoscaler)) {
+	for n, w := range workloads {
+		d := billing.DeclaredBy(w.Resources, w.Placement, w.Autoscaler)
+		for _, r := range allowance.Refusals(d) {
 			add(w, r.Gate, r.Message, r.Remedy)
 		}
+		floors[n] = d.WarmFloors()
+		floor = floor.Add(floors[n])
 		for _, d := range disksOf(w) {
 			declared[d.Name] = max(declared[d.Name], d.SizeBytes)
 			if devbox := w.PodKind != nil && *w.PodKind == apitypes.PodKindDevbox; devbox && d.MountPath == rootMountPath && d.SizeBytes < rootdisk.MinBytes {
@@ -64,6 +73,14 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, workloads []api
 		}
 		if w.Secrets != nil {
 			named = append(named, *w.Secrets...)
+		}
+	}
+	refused := allowance.FloorRefusals(floor)
+	for n, w := range workloads {
+		for p, r := range refused {
+			if r != nil && floors[n][p] > 0 {
+				add(w, r.Gate, r.Message, r.Remedy)
+			}
 		}
 	}
 	if len(declared) > 0 {
@@ -99,12 +116,12 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, workloads []api
 	return out, growingDisks, nil
 }
 
-func checkDeploy(ctx context.Context, db DBTX, workspace uuid.UUID, specs []apitypes.WorkloadSpec) error {
+func checkDeploy(ctx context.Context, db DBTX, workspace uuid.UUID, app string, prune bool, specs []apitypes.WorkloadSpec) error {
 	workloads := make([]apitypes.DeploymentPlanWorkload, len(specs))
 	for n, spec := range specs {
 		workloads[n] = planned(spec)
 	}
-	refused, growingDisks, err := refusals(ctx, db, workspace, workloads)
+	refused, growingDisks, err := refusals(ctx, db, workspace, app, prune, workloads)
 	if err != nil {
 		return err
 	}

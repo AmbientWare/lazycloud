@@ -115,11 +115,14 @@ function WorkspaceNotFound({
   workspaceNames: string[];
 }) {
   return (
-    <PreShellScreen>
-      <h1 className="text-xl font-semibold">Workspace not found</h1>
-      <p className="mt-1 text-sm text-muted-foreground">
-        You cannot access a workspace named <code className="font-mono">{workspaceName}</code>.
-      </p>
+    <PreShellScreen
+      title="Workspace not found"
+      description={
+        <>
+          You cannot access a workspace named <code className="font-mono">{workspaceName}</code>.
+        </>
+      }
+    >
       <div className="mt-4 space-y-1">
         {workspaceNames.map((name) => (
           <Link

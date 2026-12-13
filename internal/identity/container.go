@@ -11,6 +11,7 @@ import (
 type ContainerPrincipal struct {
 	Container uuid.UUID
 	Workspace Workspace
+	Secrets   []string
 	// Task is set when the request names a task whose current attempt runs
 	// on the container; Attempt and RootTask belong to it.
 	Task     *uuid.UUID

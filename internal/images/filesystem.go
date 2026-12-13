@@ -23,11 +23,18 @@ func (i *Images) RegisterFilesystem(ctx context.Context, workspace identity.Work
 		return "", fmt.Errorf("keep %s: %w", reference, err)
 	}
 	p := stepless(apitypes.Filesystem, sum[:], "# The filesystem of a sandbox container, published as one layer.\nFROM "+reference+"\n", python, architecture)
-	r, err := i.build(ctx, workspace, p, false, buildOwnMirror)
+	r, err := i.build(ctx, workspace, p, false, builtAs(apitypes.Filesystem))
 	if err != nil {
 		return "", fmt.Errorf("register filesystem image: %w", err)
 	}
 	return r.Image.ID, nil
+}
+
+func builtAs(kind apitypes.ImageKind) buildKind {
+	if kind == apitypes.Filesystem {
+		return buildOwnMirror
+	}
+	return buildDefinition
 }
 
 // FilesystemRepository is where a host pushes a workspace's filesystem

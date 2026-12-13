@@ -2,13 +2,22 @@ import { useId, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { ActionError } from "@/components/shared/ActionError";
+import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { billingAccountQueryOptions, purchaseCredit } from "@/lib/queries/billing";
 import { CENTS_PER_DOLLAR, dollarsToCents, formatCostNanos } from "@/lib/money";
 import { pricingCatalogQueryOptions } from "@/lib/queries/pricing";
 
+import type { Schemas } from "@/lib/api/client";
+
 import { AmountSelect } from "./AmountSelect";
+
+const CREDIT_LABELS: Record<Schemas["CreditKind"], string> = {
+  trial: "trial credit",
+  subscription: "plan credit",
+  purchased: "purchased credit",
+};
 
 export function PrepaidCredit({ paymentMethodOnFile }: { paymentMethodOnFile: boolean }) {
   const pricing = useQuery(pricingCatalogQueryOptions());
@@ -41,6 +50,26 @@ export function PrepaidCredit({ paymentMethodOnFile }: { paymentMethodOnFile: bo
           <p className="mt-1 text-xs text-destructive">
             Add credit to resume work. New credit covers any negative balance first.
           </p>
+        ) : null}
+        {balance.data && balance.data.credits.length > 0 ? (
+          <ul className="mt-2 space-y-1 text-xs text-muted-foreground" aria-label="Credits">
+            {balance.data.credits.map((credit) => (
+              <li key={`${credit.kind}-${credit.effective_at}`} className="flex gap-1.5">
+                <span className="readout text-foreground">
+                  {formatCostNanos(credit.remaining_nanos)}
+                </span>
+                <span>{CREDIT_LABELS[credit.kind]}</span>
+                <span aria-hidden="true">·</span>
+                {credit.expires_at ? (
+                  <span>
+                    expires <LiveRelativeTime value={credit.expires_at} upcoming />
+                  </span>
+                ) : (
+                  <span>never expires</span>
+                )}
+              </li>
+            ))}
+          </ul>
         ) : null}
       </div>
       <form

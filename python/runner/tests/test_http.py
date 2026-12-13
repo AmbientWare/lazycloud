@@ -137,7 +137,7 @@ def test_endpoint_results_map_to_responses(serve: Any) -> None:
         "bytes": (200, "application/octet-stream", b"\x00\x01"),
         "created": (201, "application/json", b'{"made": true}'),
         "pair": (200, "application/json", b'["a", "b"]'),
-        "informational": (502, "application/json", None),
+        "informational": (500, "application/json", None),
         "none": (200, "application/json", b"null"),
         "boom": (500, "application/json", None),
     }

@@ -25,7 +25,7 @@ select id, version, spec_digest, created_at from releases where id = @id;
 
 -- name: InsertRelease :one
 insert into releases (workload_id, version, spec, spec_digest, source_sha256, traceparent)
-values (@workload_id, case when @preview::bool then -nextval('preview_versions') else sqlc.narg(version)::int end,
+values (@workload_id, sqlc.narg(version)::int,
         @spec, @spec_digest, @source_sha256, sqlc.narg(traceparent)::text)
 returning id, version, created_at;
 
@@ -39,7 +39,7 @@ where w.app_id = @app_id and w.desired_state <> 'deleted'
   and w.active_release_id is not null
   and not (w.kind || ':' || w.name = any(@keep::text[]))
 returning w.name,
-          (select count(*) from releases r where r.workload_id = w.id and r.version > 0)::int as versions;
+          (select count(*) from releases r where r.workload_id = w.id and r.version is not null)::int as versions;
 
 -- name: EnqueueDeployedWebhook :exec
 -- The workload.deployed event of a release that became active, replacing

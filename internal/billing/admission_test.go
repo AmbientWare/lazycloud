@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -414,5 +415,39 @@ func TestPlanChangesCannotGoBelowHeldLimits(t *testing.T) {
 	}
 	if account, err := f.billing.Account(t.Context(), owner); err != nil || account.Usage.ConnectedClouds != 1 {
 		t.Fatalf("usage %+v: %v", account.Usage, err)
+	}
+
+	activeRelease := func(ws uuid.UUID, spec string) {
+		r := f.release(ws)
+		dbtest.Exec(t, f.pool, "update releases set spec = $2::jsonb where id = $1", r.id, spec)
+		dbtest.Exec(t, f.pool, "update workloads set active_release_id = $2 where id = $1", r.workload, r.id)
+	}
+	for _, held := range []struct {
+		name string
+		hold func(owner, ws uuid.UUID)
+	}{
+		{"a disk", func(_, ws uuid.UUID) {
+			dbtest.Exec(t, f.pool, "insert into disks (workspace_id, name, size_bytes) values ($1, 'd', $2)", ws, bytesPerGiB)
+		}},
+		{"a custom domain", func(owner, _ uuid.UUID) {
+			dbtest.Exec(t, f.pool, "insert into custom_domains (user_id, hostname, phase) values ($1, $2, 'ready')", owner, owner.String()+".example.com")
+		}},
+		{"a workload in a chosen region", func(_, ws uuid.UUID) {
+			activeRelease(ws, `{"placement": {"region": "us-east"}}`)
+		}},
+		{"warm minimums past Free's concurrency", func(_, ws uuid.UUID) {
+			activeRelease(ws, fmt.Sprintf(`{"autoscaler": {"min_containers": %d}}`, free.MaxCPUContainers+1))
+		}},
+	} {
+		owner := f.user()
+		f.setAccount(owner, "terms_version = $2, payment_method_attached_at = now()", string(TermsTeam))
+		ws := f.workspace(owner)
+		if err := planFits(t.Context(), f.billing.queries, owner, plan(PlanFree), true); err != nil {
+			t.Fatalf("%s: moving to Free before holding it: %v", held.name, err)
+		}
+		held.hold(owner, ws)
+		if err := planFits(t.Context(), f.billing.queries, owner, plan(PlanFree), true); apitypes.CodeOf(err) != apitypes.Conflict {
+			t.Fatalf("moving to Free with %s: %v", held.name, err)
+		}
 	}
 }

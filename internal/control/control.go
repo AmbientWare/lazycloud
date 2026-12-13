@@ -134,9 +134,9 @@ func resolveFunction(spec apitypes.WorkloadSpec) (resolvedFunction, error) {
 	return resolvedFunction{spec: resolved, digest: digest[:], source: source}, nil
 }
 
-func addRelease(ctx context.Context, q *Queries, workload uuid.UUID, f resolvedFunction, version *int32, preview bool) (InsertReleaseRow, error) {
+func addRelease(ctx context.Context, q *Queries, workload uuid.UUID, f resolvedFunction, version *int32) (InsertReleaseRow, error) {
 	row, err := q.InsertRelease(ctx, InsertReleaseParams{
-		WorkloadID: workload, Preview: preview, Version: version,
+		WorkloadID: workload, Version: version,
 		Spec: f.spec, SpecDigest: f.digest, SourceSha256: f.source[:], Traceparent: telemetry.StoredTraceParent(ctx),
 	})
 	if err != nil {
@@ -147,13 +147,13 @@ func addRelease(ctx context.Context, q *Queries, workload uuid.UUID, f resolvedF
 
 // admit refuses functions a deploy may not hold, then returns their app,
 // created when missing, once every source is registered.
-func admit(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, functions []resolvedFunction) (UpsertAppRow, error) {
+func admit(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, prune bool, functions []resolvedFunction) (UpsertAppRow, error) {
 	for _, f := range functions {
 		if f.spec.Pod != nil && f.spec.Pod.Kind == apitypes.PodKindDatabase {
 			return UpsertAppRow{}, invalidSpec(f.spec.Name, "a database is created as a database, not deployed")
 		}
 	}
-	appRow, err := ensureApp(ctx, tx, q, workspace, app, false, functions)
+	appRow, err := ensureApp(ctx, tx, q, workspace, app, false, prune, functions)
 	if errors.Is(err, errAppOfOtherKind) {
 		return UpsertAppRow{}, reserved(app)
 	}
@@ -163,12 +163,12 @@ func admit(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.Worksp
 	return appRow, requireSources(ctx, q, workspace, functions)
 }
 
-func ensureApp(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, system bool, functions []resolvedFunction) (UpsertAppRow, error) {
+func ensureApp(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, system, prune bool, functions []resolvedFunction) (UpsertAppRow, error) {
 	specs := make([]apitypes.WorkloadSpec, len(functions))
 	for n, f := range functions {
 		specs[n] = f.spec
 	}
-	if err := checkDeploy(ctx, tx, uuid.UUID(workspace), specs); err != nil {
+	if err := checkDeploy(ctx, tx, uuid.UUID(workspace), app, prune, specs); err != nil {
 		return UpsertAppRow{}, err
 	}
 	if err := execution.HoldWorkspaceImages(ctx, tx, workspace, specs...); err != nil {
@@ -233,7 +233,7 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 	var out apitypes.Deployment
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		appRow, err := admit(ctx, tx, q, workspace, app, functions)
+		appRow, err := admit(ctx, tx, q, workspace, app, req.Prune != nil && *req.Prune, functions)
 		if err != nil {
 			return err
 		}
@@ -338,7 +338,7 @@ func deployFunction(ctx context.Context, tx pgx.Tx, q *Queries, workspace uuid.U
 			}, workload.ID, nil
 		}
 	}
-	inserted, err := addRelease(ctx, q, workload.ID, f, &workload.NextVersion, false)
+	inserted, err := addRelease(ctx, q, workload.ID, f, &workload.NextVersion)
 	if err != nil {
 		return apitypes.Release{}, uuid.Nil, err
 	}

@@ -56,9 +56,7 @@ function SignInCallbackPage() {
 
   if (failure) {
     return (
-      <PreShellScreen>
-        <h1 className="text-xl font-semibold">Sign-in did not complete</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{failure}</p>
+      <PreShellScreen title="Sign-in did not complete" description={failure}>
         <Button asChild className="mt-4 w-full">
           <a href={signInHref("/dashboard")}>Try again</a>
         </Button>

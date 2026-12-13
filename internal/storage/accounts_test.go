@@ -42,6 +42,9 @@ type assumed struct {
 // the test Garage, reached through an STS stand-in that hands out that key
 // for the connection's role. The stand-in answers with the AssumeRole
 // response and the AccessDenied error body of the AWS STS API reference.
+// Each session carries its role in its token, and S3 refuses a session of
+// a role that is no longer the connection's, as AWS does once the role is
+// deleted.
 type connectedStorage struct {
 	t          *testing.T
 	pool       *pgxpool.Pool
@@ -77,7 +80,7 @@ func newConnectedStorage(t *testing.T) *connectedStorage {
 		t.Fatal(err)
 	}
 	c.owners = map[string]int{}
-	c.s3 = httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
 		r.SetURL(garage)
 		r.Out.Host = r.In.Host
 		owner := cmp.Or(r.In.Header.Get("X-Amz-Expected-Bucket-Owner"), r.In.URL.Query().Get("x-amz-expected-bucket-owner"))
@@ -89,7 +92,18 @@ func newConnectedStorage(t *testing.T) *connectedStorage {
 		case r.In.Method != http.MethodPut || r.In.URL.RawQuery != "" || strings.Count(strings.Trim(r.In.URL.Path, "/"), "/") > 0:
 			c.unowned++
 		}
-	}})
+	}}
+	c.s3 = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.mu.Lock()
+		current := sessionToken(c.role)
+		c.mu.Unlock()
+		if token := r.Header.Get("X-Amz-Security-Token"); token != "" && token != current {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `<Error><Code>InvalidToken</Code><Message>The provided token is malformed or otherwise invalid.</Message></Error>`)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
 	t.Cleanup(c.s3.Close)
 	c.compute = compute.NewCompute(c.pool, nil, compute.Config{Fleet: compute.Fleet{
 		AWS:       aws.Config{Region: "us-east-2", Credentials: credentials.NewStaticCredentialsProvider("AKIAPLATFORM0000TEST", "platform-secret", "")},
@@ -138,9 +152,12 @@ func (c *connectedStorage) assumeRole(w http.ResponseWriter, r *http.Request) {
 	_ = xml.EscapeText(&escaped, []byte(c.account.SecretAccessKey))
 	_, _ = fmt.Fprintf(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult>
 <AssumedRoleUser><AssumedRoleId>AROAEXAMPLE:%[3]s</AssumedRoleId><Arn>arn:aws:sts::%[4]s:assumed-role/connection/%[3]s</Arn></AssumedRoleUser>
-<Credentials><AccessKeyId>%[1]s</AccessKeyId><SecretAccessKey>%[2]s</SecretAccessKey><SessionToken></SessionToken><Expiration>%[5]s</Expiration></Credentials>
-</AssumeRoleResult></AssumeRoleResponse>`, c.account.AccessKeyID, escaped.String(), call.session, customerAccount, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+<Credentials><AccessKeyId>%[1]s</AccessKeyId><SecretAccessKey>%[2]s</SecretAccessKey><SessionToken>%[6]s</SessionToken><Expiration>%[5]s</Expiration></Credentials>
+</AssumeRoleResult></AssumeRoleResponse>`, c.account.AccessKeyID, escaped.String(), call.session, customerAccount, time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		sessionToken(call.role))
 }
+
+func sessionToken(role string) string { return "session-of-" + role[strings.LastIndex(role, "/")+1:] }
 
 func (c *connectedStorage) assumedCalls() []assumed {
 	c.mu.Lock()
@@ -171,11 +188,11 @@ func (c *connectedStorage) deleteWorkspace(ws identity.WorkspaceID) {
 		c.t.Fatal(err)
 	}
 	for n := 0; ; n++ {
-		empty, err := c.storage.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), ws)
+		progress, err := c.storage.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), ws)
 		if err != nil {
 			c.t.Fatalf("delete workspace storage: %v", err)
 		}
-		if empty {
+		if progress == DeletionDone {
 			break
 		}
 		if n == 5 {
@@ -365,5 +382,40 @@ func TestARevokedConnectionRefusesStorageAndKeepsItsBuckets(t *testing.T) {
 	}
 	if _, err := c.compute.Disconnect(ctx, c.user); err != nil {
 		t.Fatalf("disconnect after the workspaces went: %v", err)
+	}
+}
+
+func TestStorageUsesTheRoleOfTheActiveAuthorizationAfterAReconnect(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c := newConnectedStorage(t)
+	ws := c.workspace(&c.connection)
+	if _, err := c.storage.HostGrant(ctx, compute.HostID(uuid.New()), ws); err != nil {
+		t.Fatal(err)
+	}
+	bucket, _, _ := c.bucketRow(ws)
+	if _, err := c.accountClient().PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String("volumes/x/file"), Body: strings.NewReader("x")}); err != nil {
+		t.Fatal(err)
+	}
+	signing := ConnectionCredentials(c.storage, c.connection)
+	before, err := signing.Retrieve(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := "arn:aws:iam::" + customerAccount + ":role/lazycloud-connection-g2"
+	dbtest.Exec(t, c.pool, "update cloud_authorizations set slot = null, phase = 'retired' where connection_id = $1", c.connection)
+	dbtest.Exec(t, c.pool, `insert into cloud_authorizations (connection_id, generation, mode, slot, phase, role_arn, external_id, region)
+		values ($1, 2, 'managed_stack', 'active', 'ready', $2, $3, $4)`, c.connection, replacement, c.externalID, c.account.Region)
+	if within, err := signing.Retrieve(ctx); err != nil || within.SessionToken != before.SessionToken {
+		t.Fatalf("within the recheck storage signs with %+v %v, want the role it read", within, err)
+	}
+	c.mu.Lock()
+	c.role = replacement
+	c.mu.Unlock()
+
+	PassAccountRecheck(c.storage)
+	c.deleteWorkspace(ws)
+	if !slices.ContainsFunc(c.assumedCalls(), func(a assumed) bool { return a.session == "lazycloud-storage" && a.role == replacement }) {
+		t.Fatalf("assumed %+v, want the storage session of the replacement role", c.assumedCalls())
 	}
 }

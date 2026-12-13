@@ -148,16 +148,16 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	if err != nil {
 		t.Fatal(err)
 	}
-	containerAPI, err := api.NewContainerHandler(document, api.Owners{
-		Identity: ident, Control: control.NewControl(pool), Storage: store, Execution: e,
-		Secrets: vault, Schedules: schedules.NewSchedules(pool, e), Listener: listener, Edge: edges,
-	}, api.Config{}, logger)
-	if err != nil {
-		t.Fatal(err)
-	}
 	im, err := images.NewImages(pool, e, vault, store, images.Config{
 		Registry: "127.0.0.1:1", Repository: "lazycloud", ManagedBase: managedTemplate, PlatformTransferBackoff: images.PlatformTransferBackoff,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	containerAPI, err := api.NewContainerHandler(document, api.Owners{
+		Identity: ident, Control: control.NewControl(pool), Storage: store, Execution: e, Compute: c, Images: im,
+		Secrets: vault, Schedules: schedules.NewSchedules(pool, e), Listener: listener, Edge: edges,
+	}, api.Config{}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

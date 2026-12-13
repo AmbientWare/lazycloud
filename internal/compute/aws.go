@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -75,6 +76,16 @@ func (a awsClients) cloudFormation(scope awsScope, region string) *cloudformatio
 	return cloudformation.NewFromConfig(a.config(scope, region), func(o *cloudformation.Options) {
 		if a.endpoints.CloudFormation != "" {
 			o.BaseEndpoint = aws.String(a.endpoints.CloudFormation)
+		}
+		o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient)
+	})
+}
+
+// iam reaches IAM, which serves every region from us-east-1.
+func (a awsClients) iam(scope awsScope) *iam.Client {
+	return iam.NewFromConfig(a.config(scope, "us-east-1"), func(o *iam.Options) {
+		if a.endpoints.IAM != "" {
+			o.BaseEndpoint = aws.String(a.endpoints.IAM)
 		}
 		o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient)
 	})

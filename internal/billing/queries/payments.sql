@@ -43,8 +43,6 @@ select id from credit_purchases where checkout_session_id = sqlc.arg(checkout_se
 select id from credit_purchases where payment_intent_id = sqlc.arg(payment_intent_id)::text;
 
 -- name: SetCheckout :exec
--- The session is the purchase's until it settles. Until the session
--- expires, Stripe's delivery settles the purchase, so the sweep waits.
 update credit_purchases
 set checkout_session_id = @checkout_session_id, checkout_url = @checkout_url, checkout_expires_at = @checkout_expires_at,
     next_attempt_at = @next_attempt_at, updated_at = now()
@@ -55,7 +53,7 @@ update credit_purchases
 set status = @status, payment_intent_id = coalesce(payment_intent_id, sqlc.narg(payment_intent_id)::text),
     lot_id = coalesce(lot_id, sqlc.narg(lot_id)::uuid), reversed_nanos = @reversed_nanos,
     funded_at = coalesce(funded_at, sqlc.narg(funded_at)::timestamptz), last_error = '',
-    next_attempt_at = @next_attempt_at, updated_at = now()
+    next_attempt_at = sqlc.narg(next_attempt_at), updated_at = now()
 where id = @id;
 
 -- name: RetryPurchase :exec
@@ -65,7 +63,7 @@ where id = @id;
 
 -- name: DuePurchases :many
 select id from credit_purchases
-where status = 'pending' and next_attempt_at <= now()
+where status in ('pending', 'succeeded') and next_attempt_at <= now()
 order by next_attempt_at
 limit @row_limit;
 

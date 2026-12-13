@@ -338,6 +338,86 @@ func TestADatabaseAnswersOnTheTCPEdgeOnlyUnderAPublishedAliasWhichItFollows(t *t
 	})
 }
 
+func resp(args ...string) string {
+	out := "*" + strconv.Itoa(len(args)) + "\r\n"
+	for _, arg := range args {
+		out += "$" + strconv.Itoa(len(arg)) + "\r\n" + arg + "\r\n"
+	}
+	return out
+}
+
+func TestAValkeyClientReachesItsPublicDatabaseWhetherOrNotItSendsTheServerName(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	ctx := t.Context()
+	e := newTestEdgeConfig(t, pool, Config{RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval, TCPURL: "tls://" + tcpTestHost + ":1995"})
+	host := dbtest.NewHost(t, pool, 4000, 1<<32)
+	acme := dbtest.NewWorkspace(t, pool, "acme")
+	rows := dbtest.NewDatabase(t, pool, dbtest.Database{Workspace: acme, Name: "cache", Engine: apitypes.Valkey, Spec: apitypes.WorkloadSpec{
+		Kind: apitypes.WorkloadKindPod, Name: "cache", Authorized: new(true),
+		Pod: &apitypes.PodSpec{
+			Kind: apitypes.PodKindDatabase, Tcp: new(false), Ports: &map[string]int{"valkey": podFixturePort},
+			Database: &apitypes.PodDatabase{Engine: apitypes.Valkey},
+		},
+	}})
+	readyPodContainer(t, pool, rows.Workload, host)
+	dbtest.OwnWorkspaces(t, pool)
+	var public uuid.UUID
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) (err error) {
+		public, err = execution.PublishPodAlias(ctx, tx, identity.WorkspaceID(acme), "cache")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
+		return &echoingStream{ctx: ctx, up: make(chan *hostproto.ForwardUp, 16)}
+	})
+	certificate, _ := tcpCertificate(t)
+	listener := testkit.Listen(t)
+	served := make(chan error, 1)
+	go func() { served <- e.ServeTCP(ctx, listener, TCPConfig{Certificate: certificate}) }()
+	t.Cleanup(func() {
+		if err := <-served; err != nil {
+			t.Errorf("serving TCP ended with %v", err)
+		}
+	})
+
+	user := e.tcp.ValkeyUser(public, podFixturePort, "default")
+	for _, tc := range []struct {
+		name, serverName, send, want string
+	}{
+		{"AUTH without a server name", "", resp("AUTH", user, "pw") + resp("PING"), resp("AUTH", "default", "pw") + resp("PING")},
+		{"HELLO without a server name", "", resp("HELLO", "3", "AUTH", user, "pw"), resp("HELLO", "3", "AUTH", "default", "pw")},
+		{"AUTH with the server name", e.tcp.Host(public, podFixturePort), resp("AUTH", user, "pw"), resp("AUTH", "default", "pw")},
+		{"a plain user with the server name", e.tcp.Host(public, podFixturePort), resp("AUTH", "default", "pw"), resp("AUTH", "default", "pw")},
+		{"a plain user without a server name", "", resp("AUTH", "default", "pw"), ""},
+		{"another target's label without a server name", "", resp("AUTH", e.tcp.ValkeyUser(rows.Workload, podFixturePort, "default"), "pw"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = raw.Close() }()
+			if err := raw.SetDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
+				t.Fatal(err)
+			}
+			// redis-cli sends no server name and checks no host name.
+			conn := tls.Client(raw, &tls.Config{ServerName: tc.serverName, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+			if _, err := conn.Write([]byte(tc.send)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(io.LimitReader(conn, int64(len(tc.want))))
+			if tc.want == "" {
+				got, err = io.ReadAll(conn)
+			}
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("the database received %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestTCPConnectionsAreBoundedPerTarget(t *testing.T) {
 	t.Parallel()
 	var targets tcpTargets

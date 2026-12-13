@@ -2,10 +2,12 @@ package edge
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"slices"
@@ -19,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
@@ -64,7 +67,17 @@ func ParseTCPAddress(raw string) (TCPAddress, error) {
 // Host is one label under the address's host, which is all the edge's
 // wildcard certificate covers.
 func (a TCPAddress) Host(id uuid.UUID, port int) string {
-	return id.String() + "-" + strconv.Itoa(port) + "." + a.host
+	return tcpLabel(id, port) + "." + a.host
+}
+
+// ValkeyUser is user under the label of Host, so a Valkey client that sends
+// no server name, such as redis-cli, still names its target as it signs in.
+func (a TCPAddress) ValkeyUser(id uuid.UUID, port int, user string) string {
+	return tcpLabel(id, port) + "." + user
+}
+
+func tcpLabel(id uuid.UUID, port int) string {
+	return id.String() + "-" + strconv.Itoa(port)
 }
 
 func (a TCPAddress) Port() (int, bool) {
@@ -179,8 +192,16 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 		return
 	}
 	defer func() { _ = conn.Close() }()
+	reader := bufio.NewReader(conn)
+	var signIn *valkeySignIn
 	sni := strings.ToLower(conn.ConnectionState().ServerName)
 	label, ok := strings.CutSuffix(sni, "."+e.tcp.host)
+	if sni == "" {
+		if signIn, err = readValkeySignIn(conn, reader); err != nil {
+			return
+		}
+		label, ok = signIn.label, signIn.label != ""
+	}
 	if !ok {
 		return
 	}
@@ -198,6 +219,19 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	if err != nil {
 		return
 	}
+	valkey := t.spec.Pod != nil && t.spec.Pod.Database != nil && t.spec.Pod.Database.Engine == apitypes.Valkey
+	if signIn != nil && !valkey {
+		return
+	}
+	if signIn == nil && valkey {
+		if signIn, err = readValkeySignIn(conn, reader); err != nil {
+			return
+		}
+	}
+	var in io.Reader = reader
+	if signIn != nil {
+		in = io.MultiReader(bytes.NewReader(signIn.command(label)), reader)
+	}
 	connCtx, cancelConn := context.WithCancel(ctx)
 	defer cancelConn()
 	container, host, err := e.podContainer(connCtx, t, time.Now().Add(PodConnectTimeout))
@@ -212,7 +246,7 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	}
 	flow := e.OpenFlow(t.workspace, t.appID, t.workload)
 	defer flow.Close()
-	pipe(&countedConn{Conn: conn, flow: flow}, conn, tunnel)
+	pipe(&countedConn{Conn: conn, flow: flow}, in, tunnel)
 }
 
 func (e *Edge) resolveTCP(ctx context.Context, id uuid.UUID, port int) (podTarget, error) {
@@ -266,4 +300,93 @@ func (t *tcpTargets) give(id uuid.UUID) {
 	if t.counts[id]--; t.counts[id] <= 0 {
 		delete(t.counts, id)
 	}
+}
+
+const maxValkeySignIn = 4096
+
+var errNotRESP = errors.New("the first valkey command is not RESP")
+
+type valkeySignIn struct {
+	args  [][]byte
+	user  int
+	label string
+}
+
+func readValkeySignIn(conn net.Conn, reader *bufio.Reader) (*valkeySignIn, error) {
+	if err := conn.SetReadDeadline(time.Now().Add(tcpHandshakeTimeout)); err != nil {
+		return nil, fmt.Errorf("bound the first valkey command: %w", err)
+	}
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
+	in := &valkeySignIn{user: -1}
+	head, err := reader.Peek(1)
+	if err != nil {
+		return nil, fmt.Errorf("read the first valkey command: %w", err)
+	}
+	if head[0] != '*' {
+		return in, nil
+	}
+	budget := maxValkeySignIn
+	count, err := readRESPLength(reader, '*', &budget)
+	if err != nil {
+		return nil, err
+	}
+	in.args = make([][]byte, count)
+	for n := range in.args {
+		size, err := readRESPLength(reader, '$', &budget)
+		if err != nil {
+			return nil, err
+		}
+		if budget -= size + 2; budget < 0 {
+			return nil, errNotRESP
+		}
+		arg := make([]byte, size+2)
+		if _, err := io.ReadFull(reader, arg); err != nil {
+			return nil, fmt.Errorf("read the first valkey command: %w", err)
+		}
+		if !bytes.HasSuffix(arg, []byte("\r\n")) {
+			return nil, errNotRESP
+		}
+		in.args[n] = arg[:size]
+	}
+	switch {
+	case count == 3 && strings.EqualFold(string(in.args[0]), "auth"):
+		in.user = 1
+	case count >= 5 && strings.EqualFold(string(in.args[0]), "hello") && strings.EqualFold(string(in.args[2]), "auth"):
+		in.user = 3
+	}
+	if in.user >= 0 {
+		if label, _, ok := strings.Cut(string(in.args[in.user]), "."); ok {
+			in.label = label
+		}
+	}
+	return in, nil
+}
+
+func readRESPLength(reader *bufio.Reader, kind byte, budget *int) (int, error) {
+	line, err := reader.ReadSlice('\n')
+	if *budget -= len(line); err != nil || *budget < 0 || len(line) < 4 || line[0] != kind || line[len(line)-2] != '\r' {
+		return 0, errNotRESP
+	}
+	n, err := strconv.Atoi(string(line[1 : len(line)-2]))
+	if err != nil || n < 0 || n > maxValkeySignIn {
+		return 0, errNotRESP
+	}
+	return n, nil
+}
+
+func (in *valkeySignIn) command(label string) []byte {
+	if in.args == nil {
+		return nil
+	}
+	args := in.args
+	if in.user >= 0 && in.label == label {
+		args = slices.Clone(args)
+		args[in.user] = args[in.user][len(label)+1:]
+	}
+	var out bytes.Buffer
+	fmt.Fprintf(&out, "*%d\r\n", len(args))
+	for _, arg := range args {
+		fmt.Fprintf(&out, "$%d\r\n%s\r\n", len(arg), arg)
+	}
+	return out.Bytes()
 }

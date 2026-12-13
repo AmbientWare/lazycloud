@@ -17,6 +17,7 @@ select r.id, r.version, r.created_at
 from releases r
 where r.workload_id = $1 and r.spec_digest = $2
   and (not $3::bool or r.version is null)
+  and not is_preview(r)
 order by (r.id = $4::uuid) desc nulls last, r.id desc
 limit 1
 `
@@ -34,8 +35,6 @@ type ReleaseByDigestRow struct {
 	CreatedAt time.Time
 }
 
-// The active release when it matches, else the newest matching one. With
-// unversioned_only it matches working-tree releases alone.
 func (q *Queries) ReleaseByDigest(ctx context.Context, arg ReleaseByDigestParams) (ReleaseByDigestRow, error) {
 	row := q.db.QueryRow(ctx, releaseByDigest,
 		arg.WorkloadID,

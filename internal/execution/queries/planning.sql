@@ -19,19 +19,19 @@ with recursive queued (release_id) as (
     from workloads w
     join apps a on a.id = w.app_id
     join workspaces ws on ws.id = a.workspace_id
-    join releases r on r.id = w.active_release_id
+    join release_shapes s on s.id = w.active_release_id
     where w.desired_state = 'active'
       and a.state = 'active'
       and ws.state = 'active'
       and w.active_release_id > @after_id
-      and (r.spec -> 'autoscaler' ->> 'min_containers')::int > 0
+      and s.min_containers > 0
 ),
 batch as (
     select c.release_id
     from candidates c
     join releases cr on cr.id = c.release_id
     join workloads cw on cw.id = cr.workload_id
-    where cw.kind = 'function' and (cr.version is null or cr.version > 0)
+    where cw.kind = 'function' and not is_preview(cr)
     order by c.release_id
     limit @batch_size
 )
@@ -42,7 +42,6 @@ select a.workspace_id,
         or (r.version is not null and (a.state <> 'active' or w.desired_state = 'stopped')))::bool as stopping,
        (a.state = 'deleted' or w.desired_state = 'deleted')::bool as retiring,
        sqlc.embed(shape),
-       coalesce((r.spec -> 'autoscaler' ->> 'min_containers')::int, 0)::int as min_containers,
        coalesce((r.spec -> 'autoscaler' ->> 'max_containers')::int, 1)::int as max_containers,
        coalesce((r.spec -> 'autoscaler' ->> 'tasks_per_container')::int, 1)::int as tasks_per_container,
        coalesce((r.spec ->> 'concurrency')::int, 1)::int as slots,

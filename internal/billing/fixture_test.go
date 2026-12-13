@@ -154,7 +154,7 @@ func (f *fixture) meter() MeterResult {
 
 func (f *fixture) rollup() {
 	f.t.Helper()
-	if _, err := f.billing.Rollup(f.t.Context()); err != nil {
+	if err := f.billing.SettleDue(f.t.Context()); err != nil {
 		f.t.Fatalf("rollup: %v", err)
 	}
 }

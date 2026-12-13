@@ -34,7 +34,6 @@ type workload struct {
 type release struct {
 	id         uuid.UUID
 	workload   uuid.UUID
-	kind       execution.ReleaseKind
 	version    *int
 	spec       apitypes.WorkloadSpec
 	capacity   int
@@ -53,7 +52,7 @@ func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*releas
 		return nil, fmt.Errorf("decode release spec: %w", err)
 	}
 	r := &release{
-		id: id, workload: workload, kind: execution.ReleaseKindOf(database.IntOf(version)), spec: spec,
+		id: id, workload: workload, spec: spec,
 		version:  database.IntOf(version),
 		capacity: 1, authorized: true, timeout: time.Hour, maxPending: 100, attempts: 1,
 	}
@@ -259,7 +258,7 @@ func (e *Edge) readID(ctx context.Context, id uuid.UUID) (target, error) {
 	w := &workload{
 		id: row.WorkloadID, workspace: identity.WorkspaceID(row.WorkspaceID), workspaceName: row.WorkspaceName,
 		appID: row.AppID, app: row.AppName, name: row.Name, kind: apitypes.WorkloadKind(row.Kind),
-		refusal: execution.NamedReleaseRefusal(r.kind, row.PreviewLive, row.AppName, row.AppState, row.DesiredState, errStopped),
+		refusal: execution.NamedReleaseRefusal(execution.ReleaseKindOf(database.IntOf(row.Version), row.Preview), row.PreviewLive, row.AppName, row.AppState, row.DesiredState, errStopped),
 	}
 	return target{workload: w, release: r, container: container}.withPolicy(row.ActiveAuthorized), nil
 }

@@ -21,7 +21,7 @@ func emulatorFleet(e *ec2fake.Emulator, f compute.Fleet) compute.Fleet {
 		Credentials: credentials.NewStaticCredentialsProvider(platformAccessKey, "platform-secret", ""),
 		Retryer:     func() aws.Retryer { return aws.NopRetryer{} },
 	}
-	f.Endpoints = compute.Endpoints{EC2: e.URL(), STS: e.URL(), CloudFormation: e.URL(), ServiceQuotas: e.URL()}
+	f.Endpoints = compute.Endpoints{EC2: e.URL(), STS: e.URL(), CloudFormation: e.URL(), ServiceQuotas: e.URL(), IAM: e.URL()}
 	return f
 }
 
@@ -60,7 +60,7 @@ func terminateInstancesReply(call ec2fake.Call) ec2fake.Reply {
 
 func assumeRoleReply(accessKey, roleARN, session string) ec2fake.Reply {
 	account := strings.Split(roleARN, ":")[4]
-	role := roleARN[strings.LastIndex(roleARN, "/")+1:]
+	role := roleNameOf(roleARN)
 	return ec2fake.OK(fmt.Sprintf(`<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
   <AssumeRoleResult>
     <AssumedRoleUser>
@@ -90,10 +90,11 @@ func callerIdentityReply(account, arn, userID string) ec2fake.Reply {
 }
 
 type cfnStack struct {
-	Name    string
-	ID      string
-	Status  string
-	Outputs map[string]string
+	Name        string
+	ID          string
+	Status      string
+	Outputs     map[string]string
+	RetainsRole bool
 }
 
 func describeStacksReply(s cfnStack) ec2fake.Reply {

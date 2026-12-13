@@ -827,7 +827,7 @@ select a.workspace_id,
        (select count(*) from containers wc
         where wc.workload_id = w.id and wc.state <> 'stopped' and wc.purpose = 'serve')::int as workload_live,
        coalesce((r.spec -> 'autoscaler' ->> 'max_containers')::int, 1)::int as max_containers,
-       shape.id, shape.cpu_millis, shape.memory_bytes, shape.mounters, shape.gpu_count, shape.gpu_models, shape.preemptible, shape.pinned, shape.machine, shape.start_failures, shape.last_stopped_at,
+       shape.id, shape.cpu_millis, shape.memory_bytes, shape.mounters, shape.gpu_count, shape.gpu_models, shape.preemptible, shape.pinned, shape.machine, shape.start_failures, shape.last_stopped_at, shape.min_containers,
        coalesce((r.spec -> 'pod' ->> 'block_network')::boolean, false)::bool as block_network,
        coalesce(array(select jsonb_array_elements_text(r.spec -> 'pod' -> 'allow_list')), '{}')::text[] as allow_list,
        exists (
@@ -950,6 +950,7 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 			&i.ReleaseShape.Machine,
 			&i.ReleaseShape.StartFailures,
 			&i.ReleaseShape.LastStoppedAt,
+			&i.ReleaseShape.MinContainers,
 			&i.BlockNetwork,
 			&i.AllowList,
 			&i.ActiveReady,

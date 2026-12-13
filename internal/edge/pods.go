@@ -250,13 +250,18 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 		return
 	}
 	platformTokenConsumed := t.authorized()
-	if platformTokenConsumed && e.turnedAway(w, r, &workload{workspace: t.workspace, workspaceName: t.workspaceName, app: t.app}) {
-		return
+	if platformTokenConsumed {
+		held, hold := e.admit(w, r, &workload{workspace: t.workspace, workspaceName: t.workspaceName, app: t.app})
+		if held == nil {
+			return
+		}
+		defer hold.Release()
+		r = held
 	}
 	flow := e.OpenFlow(t.workspace, t.appID, t.workload)
 	defer flow.Close()
 	w = flow.Writer(w)
-	ctx, left := context.WithCancel(ctx)
+	ctx, left := context.WithCancel(r.Context())
 	defer left()
 	r = r.WithContext(ctx)
 	rc := http.NewResponseController(w)

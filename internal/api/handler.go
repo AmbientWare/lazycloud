@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -317,89 +315,28 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		case header == "" && !safeMethod(r.Method) && s.refuseCrossOrigin(w, r):
 			return
 		}
-		ctx, end := context.WithCancelCause(r.Context())
-		held := &standing{authenticate: authenticate, end: end}
-		defer held.release()
-		ctx = context.WithValue(context.WithValue(ctx, principalKey{}, p), standingKey{}, held)
+		ctx, held := identity.NewHold(r.Context(), authenticate)
+		defer held.Release()
+		ctx = context.WithValue(context.WithValue(ctx, principalKey{}, p), holdKey{}, held)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-const (
-	accessRecheck = time.Minute
-	accessRetry   = time.Second
-)
-
-type standing struct {
-	authenticate func(context.Context) (identity.Principal, error)
-	end          context.CancelCauseFunc
-	watching     sync.WaitGroup
-}
-
-type standingKey struct{}
-
-func (h *standing) release() {
-	h.end(nil)
-	h.watching.Wait()
-}
+type holdKey struct{}
 
 func (s *server) authorizeWhileAccessLasts(ctx context.Context, name string, required identity.Role, apps ...string) (identity.Workspace, error) {
-	ws, err := withinApps(apps)(s.workspace(ctx, name, required))
+	ws, err := s.workspace(ctx, name, required)
+	if err == nil {
+		err = ws.Apps.Require(apps...)
+	}
 	if err != nil {
 		return ws, err
 	}
-	if held, ok := ctx.Value(standingKey{}).(*standing); ok {
-		s.endRequestWhenAccessEnds(ctx, held, ws.ID, required, apps)
+	if held, ok := ctx.Value(holdKey{}).(*identity.Hold); ok {
+		p, _ := principalFrom(ctx)
+		s.owners.Identity.WhileAccessLasts(ctx, held, s.owners.Listener, s.logger, p, ws.ID, required, apps...)
 	}
 	return ws, nil
-}
-
-func withinApps(apps []string) func(identity.Workspace, error) (identity.Workspace, error) {
-	return func(ws identity.Workspace, err error) (identity.Workspace, error) {
-		for _, app := range apps {
-			if err == nil {
-				err = ws.Apps.Require(app)
-			}
-		}
-		return ws, err
-	}
-}
-
-func (s *server) endRequestWhenAccessEnds(ctx context.Context, held *standing, workspace identity.WorkspaceID, required identity.Role, apps []string) {
-	p, _ := principalFrom(ctx)
-	notified, unsubscribe := s.owners.Listener.Notified(identity.ChannelAccess, p.User.String(), workspace.String())
-	held.watching.Go(func() {
-		defer unsubscribe()
-		wait, retry := accessRecheck, accessRetry
-		timer := time.NewTimer(wait)
-		defer timer.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-notified:
-			case <-timer.C:
-			}
-			p, err := held.authenticate(ctx)
-			if err == nil {
-				_, err = withinApps(apps)(s.owners.Identity.ReauthorizeWorkspace(ctx, p, workspace, required))
-			}
-			var refusal *apitypes.Error
-			switch {
-			case err == nil:
-				wait, retry = accessRecheck, accessRetry
-			case errors.As(err, &refusal):
-				held.end(err)
-				return
-			default:
-				if retry == accessRetry && ctx.Err() == nil {
-					s.logger.WarnContext(ctx, "access could not be checked; the request stays open", "workspace", workspace, "error", err)
-				}
-				wait, retry = retry, min(2*retry, accessRecheck)
-			}
-			timer.Reset(wait)
-		}
-	})
 }
 
 func (s *server) refuseCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
@@ -463,7 +400,7 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the container is not running")
 	case errors.Is(err, edge.ErrHostFailed):
 		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
-		apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the request could not reach the container")
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the request could not reach the container")
 	case r.Context().Err() != nil:
 		apitypes.WriteClientClosed(w)
 	default:

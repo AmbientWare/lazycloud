@@ -111,7 +111,8 @@ func (q *Queries) MonthSpent(ctx context.Context, arg MonthSpentParams) (int64, 
 }
 
 const openLots = `-- name: OpenLots :many
-select id, kind, (amount_nanos - reversed_nanos - spent_nanos)::bigint as remaining_nanos, effective_at, expires_at
+select id, kind, (amount_nanos - reversed_nanos)::bigint as granted_nanos,
+       (amount_nanos - reversed_nanos - spent_nanos)::bigint as remaining_nanos, effective_at, expires_at
 from credit_lots
 where user_id = $1 and spent_nanos <> amount_nanos - reversed_nanos
 order by expires_at nulls last, effective_at, id
@@ -120,6 +121,7 @@ order by expires_at nulls last, effective_at, id
 type OpenLotsRow struct {
 	ID             uuid.UUID
 	Kind           string
+	GrantedNanos   int64
 	RemainingNanos int64
 	EffectiveAt    time.Time
 	ExpiresAt      *time.Time
@@ -139,6 +141,7 @@ func (q *Queries) OpenLots(ctx context.Context, userID uuid.UUID) ([]OpenLotsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Kind,
+			&i.GrantedNanos,
 			&i.RemainingNanos,
 			&i.EffectiveAt,
 			&i.ExpiresAt,

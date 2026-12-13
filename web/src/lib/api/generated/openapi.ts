@@ -4235,7 +4235,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: components["schemas"]["WorkloadName"];
-            /** @description The deployed version; absent for a release only working-tree calls use. */
+            /** @description The deployed version; absent for a working-tree or preview release. */
             version?: number;
             /** Format: date-time */
             created_at: string;
@@ -4334,7 +4334,7 @@ export interface components {
             function: components["schemas"]["WorkloadName"];
             /** Format: uuid */
             release_id: string;
-            /** @description The deployed version of the release; absent for a working-tree release. */
+            /** @description The deployed version; absent for a working-tree or preview release. */
             version?: number;
             status: components["schemas"]["TaskStatus"];
             /** @description Attempts started so far. */
@@ -4397,7 +4397,7 @@ export interface components {
         /** @enum {string} */
         TaskPendingReason: "queued" | "dependencies" | "retry" | "capacity_busy" | "capacity_unavailable" | "capacity_limit" | "provisioning_compute" | "starting_container";
         /** @enum {string} */
-        FailureKind: "user_error" | "load_error" | "timeout" | "lost" | "preempted" | "start_failed" | "system" | "dependency_failed";
+        FailureKind: "user_error" | "load_error" | "timeout" | "lost" | "preempted" | "start_failed" | "system" | "dependency_failed" | "unfunded";
         TaskFailure: {
             kind: components["schemas"]["FailureKind"];
             /** @description The exception type the handler raised. */
@@ -5397,7 +5397,7 @@ export interface components {
             function: components["schemas"]["WorkloadName"];
             /** Format: uuid */
             release_id: string;
-            /** @description The deployed version of the release; absent for a working-tree release. */
+            /** @description The deployed version; absent for a working-tree or preview release. */
             version?: number;
             state: components["schemas"]["ContainerState"];
             stop_reason?: components["schemas"]["StopReason"];
@@ -5666,7 +5666,7 @@ export interface components {
             kind: components["schemas"]["WorkloadKind"];
             /** Format: uuid */
             release_id: string;
-            /** @description The deployed version; negative for a preview. */
+            /** @description The deployed version; absent for a working-tree or preview release. */
             version?: number;
             /** Format: uuid */
             container_id?: string;
@@ -6778,6 +6778,30 @@ export interface components {
             automatic_reload: components["schemas"]["AutomaticReload"];
             /** @description A plan change is waiting on Stripe's answer. */
             plan_change_pending: boolean;
+            /** @description The credit the account can spend now, in the order it is spent. */
+            credits: components["schemas"]["BillingCredit"][];
+        };
+        /** @enum {string} */
+        CreditKind: "trial" | "subscription" | "purchased";
+        BillingCredit: {
+            kind: components["schemas"]["CreditKind"];
+            /**
+             * Format: int64
+             * @description What the credit added, less any refund or dispute.
+             */
+            granted_nanos: number;
+            /**
+             * Format: int64
+             * @description Left after settled usage; the balance also subtracts unsettled usage.
+             */
+            remaining_nanos: number;
+            /** Format: date-time */
+            effective_at: string;
+            /**
+             * Format: date-time
+             * @description When what is left expires; absent for purchased credit, which never does.
+             */
+            expires_at?: string;
         };
         PlanChangeRequest: {
             plan: components["schemas"]["PlanId"];
@@ -12704,7 +12728,8 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        /** @description The file's bytes; an empty body writes an empty file. */
+        requestBody?: {
             content: {
                 "application/octet-stream": string;
             };

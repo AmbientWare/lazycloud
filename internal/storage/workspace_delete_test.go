@@ -25,15 +25,15 @@ func TestDeleteWorkspaceStorageIsBoundedPerCall(t *testing.T) {
 	prefix := fmt.Sprintf("workspaces/%s/", ws)
 	putObjects(t, cfg.Bucket, prefix, int(cfg.DeleteChunk)+1)
 
-	empty, err := s.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), ws)
-	if err != nil || empty {
-		t.Fatalf("first call: empty %v err %v, want more objects left", empty, err)
+	progress, err := s.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), ws)
+	if err != nil || progress != DeletionMore {
+		t.Fatalf("first call: %s err %v, want more objects left", progress, err)
 	}
 	if left := countObjects(t, cfg.Bucket, prefix); left != 1 {
 		t.Fatalf("%d objects left after the first call, want 1", left)
 	}
-	if empty, err = s.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), ws); err != nil || !empty {
-		t.Fatalf("second call: empty %v err %v, want empty", empty, err)
+	if progress, err = s.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), ws); err != nil || progress != DeletionDone {
+		t.Fatalf("second call: %s err %v, want done", progress, err)
 	}
 	if left := countObjects(t, cfg.Bucket, prefix); left != 0 {
 		t.Fatalf("%d objects left", left)

@@ -36,7 +36,8 @@ func refusedToContainers(operationID string) bool {
 		"SnapshotContainer", "CreateFilesystemImage", "OpenContainerShell", "OpenSshTunnel",
 		"GetDatabaseOptions", "ListDatabases", "CreateDatabase", "GetDatabase", "UpdateDatabase", "DeleteDatabase", "StartDatabase", "StopDatabase",
 		"StreamDatabaseLogs", "CreateDatabaseBackup", "ListDatabaseBackups", "GetDatabaseBackup", "DeleteDatabaseBackup",
-		"ListDatabaseCredentials", "CreateDatabaseCredential", "GetDatabaseCredential", "RotateDatabaseCredential", "DeleteDatabaseCredential":
+		"ListDatabaseCredentials", "CreateDatabaseCredential", "GetDatabaseCredential", "RotateDatabaseCredential", "DeleteDatabaseCredential",
+		"SetSecret", "DeleteSecret":
 		return true
 	}
 	return false
@@ -166,6 +167,11 @@ func (s *server) CreateSourceUpload(ctx context.Context, req CreateSourceUploadR
 
 func (s *server) DeployApp(ctx context.Context, req DeployAppRequestObject) (DeployAppResponseObject, error) {
 	ws := workspaceFrom(ctx)
+	for _, spec := range req.Body.Workloads {
+		if err := grantedFromHere(ctx, spec.Secrets); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.checkImages(ctx, ws.ID, req.Body); err != nil {
 		return nil, err
 	}

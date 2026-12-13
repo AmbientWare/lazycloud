@@ -64,7 +64,7 @@ func DeployDatabase(ctx context.Context, tx pgx.Tx, workspace identity.Workspace
 		return DatabaseRelease{}, err
 	}
 	q := New(tx)
-	app, err := ensureApp(ctx, tx, q, workspace, DatabaseApp, true, []resolvedFunction{f})
+	app, err := ensureApp(ctx, tx, q, workspace, DatabaseApp, true, false, []resolvedFunction{f})
 	if errors.Is(err, errAppOfOtherKind) {
 		return DatabaseRelease{}, &apitypes.Error{
 			Code:    apitypes.Conflict,

@@ -365,6 +365,36 @@ func TestAFleetHostsContainersReachNoPortTheFleetOpensBetweenHosts(t *testing.T)
 	}
 }
 
+func TestAContainerReachesNoInstanceMetadataService(t *testing.T) {
+	t.Parallel()
+	metadata := awayTargets(t, imagefstest.Label+"=metadata-"+uuid.NewString()[:8], instanceMetadata)[0]
+	for _, tc := range []struct {
+		name  string
+		fleet bool
+	}{
+		{name: "joined machine"},
+		{name: "fleet host", fleet: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.startAgent(func(cfg *Config) {
+				if tc.fleet {
+					cfg.JoinToken, cfg.CloudHostID, cfg.IMDSEndpoint, cfg.InterruptionPoll = "", e.server.hostID, newIMDSEmulator(t).URL, time.Second
+				}
+			})
+			session := e.session()
+			start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", strayConnect, "metadata", metadata}})
+			id := start.GetStart().GetContainerId()
+			session.send(t, start)
+			waitLog(t, e.server, id, "metadata ")
+			if log := e.server.containerLog(id); !strings.Contains(log, "metadata refused") {
+				t.Fatalf("the container printed %q; want the metadata service refused", log)
+			}
+		})
+	}
+}
+
 const hostsWatcher = `
 import os, time
 with open("/etc/hosts", "a") as hosts:
@@ -1000,14 +1030,14 @@ func TestAGeneralHostsWorkloadsReachATargetThatIsNotTheirHost(t *testing.T) {
 	reachFromHost(t, false, "reach open open open open ConnectionRefusedError end")
 }
 
-func awayTargets(t *testing.T, label string) []string {
+func awayTargets(t *testing.T, label string, addresses ...string) []string {
 	t.Helper()
 	run := func(name string, args ...string) {
 		if out, err := exec.CommandContext(t.Context(), name, args...).CombinedOutput(); err != nil {
 			t.Fatalf("%s %v: %v: %s", name, args, err, out)
 		}
 	}
-	server := strings.TrimSpace(testkit.MustDocker(t, "run", "-d", "--rm", "--network", "none", "--label", label,
+	server := strings.TrimSpace(testkit.MustDocker(t, "run", "-d", "-q", "--rm", "--network", "none", "--label", label,
 		copyOf(t, platformimages.Mount), "httpd", "-f", "-p", "80"))
 	t.Cleanup(func() { _, _ = testkit.Docker(t, "rm", "-f", server) })
 	namespace := strings.TrimSpace(testkit.MustDocker(t, "inspect", "-f", "{{.State.Pid}}", server))
@@ -1022,11 +1052,7 @@ func awayTargets(t *testing.T, label string) []string {
 	run("ip", "addr", "add", fmt.Sprintf("192.0.2.%d/32", 1+id[0]%250), "dev", near)
 	inside("route", "add", "default", "dev", far)
 	var targets []string
-	for _, address := range []string{
-		fmt.Sprintf("169.254.%d.%d", 1+id[1]%250, 1+id[2]%250),
-		fmt.Sprintf("10.255.%d.%d", id[3], 1+id[4]%250),
-		fmt.Sprintf("198.51.100.%d", 1+id[5]%250),
-	} {
+	for _, address := range addresses {
 		inside("addr", "add", address+"/32", "dev", far)
 		run("ip", "route", "add", address+"/32", "dev", near)
 		targets = append(targets, net.JoinHostPort(address, "80"))
@@ -1053,7 +1079,12 @@ func reachFromHost(t *testing.T, databaseHost bool, want string) {
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 	primaryHost := newEnv(t)
 	targets := []string{net.JoinHostPort(startTargetServer(t, primaryHost.label()), "80")}
-	targets = append(targets, awayTargets(t, primaryHost.label())...)
+	away := uuid.New()
+	targets = append(targets, awayTargets(t, primaryHost.label(),
+		fmt.Sprintf("169.254.%d.%d", 1+away[1]%250, 1+away[2]%250),
+		fmt.Sprintf("10.255.%d.%d", away[3], 1+away[4]%250),
+		fmt.Sprintf("198.51.100.%d", 1+away[5]%250),
+	)...)
 	targets = append(targets, net.JoinHostPort(primaryHost.bridgeGateway(t).String(), port))
 	if databaseHost {
 		targets = append(targets, net.JoinHostPort(hostproto.StorageForwardAddress().String(), port))

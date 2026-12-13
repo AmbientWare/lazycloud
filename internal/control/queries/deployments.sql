@@ -78,7 +78,7 @@ update workloads set active_release_id = @release_id::uuid where id = @id;
 select r.id, r.version::int as version, r.created_at, (r.id = w.active_release_id)::bool as active
 from releases r
 join workloads w on w.id = r.workload_id
-where r.workload_id = @workload_id and r.version is not null and r.version < @before
+where r.workload_id = @workload_id and r.version < @before
 order by r.version desc
 limit sqlc.arg(max_rows)::bigint;
 

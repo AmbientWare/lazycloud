@@ -12,12 +12,8 @@ import (
 
 const unfundedBatch = 100
 
-// StopUnfunded stops the workspace's function containers because its billing
-// account may not run them: each drains, its running attempts end as lost
-// and retry by policy, and planning starts no container until the account
-// can pay. Image builds finish. It returns how many containers it stopped.
 func (e *Execution) StopUnfunded(ctx context.Context, workspace identity.WorkspaceID, reason string) (int, error) {
-	cause := stopCause{exit: reason, lost: "the container was stopped: " + reason}
+	cause := stopCause{exit: reason, attempt: Failure{Kind: FailureUnfunded, Message: "the container was stopped: " + reason}}
 	stopped := 0
 	for {
 		ids, err := e.queries.LiveFunctionContainers(ctx, LiveFunctionContainersParams{

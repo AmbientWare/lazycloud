@@ -8,7 +8,7 @@ resource "stripe_webhook_endpoint" "billing" {
     "checkout.session.completed", "checkout.session.expired",
     "setup_intent.succeeded", "payment_method.attached", "payment_method.detached", "customer.updated",
     "payment_intent.succeeded", "payment_intent.payment_failed", "payment_intent.canceled", "payment_intent.requires_action",
-    "charge.refunded",
+    "charge.refunded", "charge.refund.updated",
     "charge.dispute.created", "charge.dispute.updated", "charge.dispute.closed",
     "charge.dispute.funds_reinstated", "charge.dispute.funds_withdrawn",
     "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted",

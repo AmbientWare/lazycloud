@@ -352,6 +352,24 @@ func TestARequestWaitsWhileAnotherEdgesRequestsFillEveryContainer(t *testing.T) 
 	answered(t, waiting, http.StatusOK, "that waited for a slot another edge's request held")
 }
 
+func TestARequestWaitingForARestartingAgentIsServedThroughTheEdgeItReconnectsTo(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+	sharedWorkload(t, pool, hostID, 1)
+	first, second := servingEdge(t, pool), servingEdge(t, pool)
+
+	waiting := calling(t, first, "/")
+	testkit.Eventually(t, "the request waits for the host's agent", func() bool {
+		first.hosts.mu.Lock()
+		defer first.hosts.mu.Unlock()
+		pool := first.hosts.hosts[hostID]
+		return pool != nil && pool.waiting > 0
+	})
+	newBoundedHost().connect(t, pool, second, hostID, 2)
+	answered(t, waiting, http.StatusOK, "whose host's agent connected to another edge")
+}
+
 func TestMaxPendingTasksCountsTheRequestsWaitingAtEveryEdge(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

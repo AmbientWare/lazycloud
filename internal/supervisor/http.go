@@ -370,7 +370,7 @@ func workerRestarting(err error) bool {
 }
 
 func answerAsWorkload(w http.ResponseWriter, err error) {
-	apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the worker failed: "+err.Error())
+	apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the worker failed: "+err.Error())
 }
 
 func (h *httpWorker) stopAccepting() {

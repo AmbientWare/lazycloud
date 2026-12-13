@@ -258,11 +258,11 @@ func TestConnectedAccountKeepsTheWorkspaceBucket(t *testing.T) {
 		t.Errorf("write outside volumes/ and disks/: %v, want AccessDenied", err)
 	}
 	for range 5 {
-		empty, err := store.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), workspace)
+		progress, err := store.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), workspace)
 		if err != nil {
 			t.Fatalf("delete workspace storage: %v", err)
 		}
-		if empty {
+		if progress == storage.DeletionDone {
 			return
 		}
 	}

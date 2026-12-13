@@ -14,6 +14,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/rootdisk"
 )
 
 const (
@@ -123,6 +125,47 @@ func planFits(ctx context.Context, q *Queries, user uuid.UUID, target Plan, hasC
 		}
 		if connections > 0 {
 			violations = append(violations, "a connected cloud account, which the plan does not include")
+		}
+	}
+	if !e.CustomDomains {
+		domains, err := q.CustomDomainCount(ctx, user)
+		if err != nil {
+			return fmt.Errorf("count custom domains: %w", err)
+		}
+		if domains > 0 {
+			violations = append(violations, fmt.Sprintf("%d custom domains, which the plan does not include", domains))
+		}
+	}
+	if !e.RegionSelection {
+		pinned, err := q.OwnerPinnedWorkloads(ctx, user)
+		if err != nil {
+			return fmt.Errorf("count pinned workloads: %w", err)
+		}
+		if pinned > 0 {
+			violations = append(violations, fmt.Sprintf("%d workloads placed in a chosen region or zone, which the plan does not include", pinned))
+		}
+	}
+	owned, err := q.OwnedWorkspaces(ctx, user)
+	if err != nil {
+		return fmt.Errorf("list owned workspaces: %w", err)
+	}
+	for _, ws := range owned {
+		held, err := q.WorkspaceDeclaredStorage(ctx, WorkspaceDeclaredStorageParams{WorkspaceID: ws.ID})
+		if err != nil {
+			return fmt.Errorf("read declared storage: %w", err)
+		}
+		if declared := held.DiskBytes + held.VolumeBytes; !e.holdsDisk(declared) {
+			violations = append(violations, fmt.Sprintf("%s GiB of disks and database volumes in workspace %s (limit %d GiB)",
+				rootdisk.GiB(declared), ws.Name, e.MaxWorkspaceDiskGiB))
+		}
+	}
+	floors, err := readHeldWarmFloors(ctx, q, HeldWarmFloorsParams{UserID: user})
+	if err != nil {
+		return err
+	}
+	for p, held := range floors {
+		if limit := e.poolLimit(p); held > limit {
+			violations = append(violations, fmt.Sprintf("warm minimums of %d %s (limit %d)", held, poolUnit(p), limit))
 		}
 	}
 	if len(violations) > 0 {
@@ -278,11 +321,45 @@ func applySubscription(ctx context.Context, q *Queries, user uuid.UUID, sub subs
 		if sub.status != stripe.SubscriptionStatusActive && sub.status != stripe.SubscriptionStatusTrialing {
 			params.Status = statusPastDue
 		}
+		if err := periodCredit(ctx, q, user, sub, params.Status == statusActive); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("subscription %s has status %q", sub.id, sub.status)
 	}
 	if err := q.SetSubscription(ctx, params); err != nil {
 		return fmt.Errorf("record subscription: %w", err)
+	}
+	return nil
+}
+
+// periodCredit holds the plan's included credit for the subscription's
+// current period from the moment Stripe reports the period, which at a
+// renewal is when the last one ends and an hour before Stripe charges its
+// invoice, so the account is never without it. While the subscription is
+// not in good standing the credit is withheld; it is restored once it is.
+func periodCredit(ctx context.Context, q *Queries, user uuid.UUID, sub subscription, held bool) error {
+	plan, err := planOfTerms(sub.terms)
+	if err != nil {
+		return err
+	}
+	if plan.IncludedNanos == 0 {
+		return nil
+	}
+	end := sub.periodEnd
+	lot, err := addCredit(ctx, q, creditGrant{
+		user: user, kind: kindSubscription, source: fmt.Sprintf("period:%s:%d", sub.id, sub.periodStart.Unix()),
+		amount: plan.IncludedNanos, effective: sub.periodStart, expires: &end,
+	})
+	if err != nil {
+		return err
+	}
+	var withheld int64
+	if !held {
+		withheld = plan.IncludedNanos
+	}
+	if err := q.ReverseCredit(ctx, ReverseCreditParams{ID: lot, ReversedNanos: withheld}); err != nil {
+		return fmt.Errorf("hold period credit: %w", err)
 	}
 	return nil
 }
@@ -311,10 +388,6 @@ func (b *Billing) syncSubscription(ctx context.Context, id string) error {
 	return nil
 }
 
-// creditInvoice grants the subscription credit a paid invoice bought for
-// the current period: a plan's included credit for a new or renewed
-// period, and for an upgrade the difference over the time left, once per
-// invoice.
 func (b *Billing) creditInvoice(ctx context.Context, id string) error {
 	s, err := b.payments()
 	if err != nil {
@@ -352,10 +425,10 @@ func (b *Billing) creditInvoice(ctx context.Context, id string) error {
 	return nil
 }
 
-// includedCredit is the usage credit an invoice's lines for the period
-// [start, end) bought. A full-period line grants the plan's included
-// credit; a prorated line grants its share of the period, capped by its
-// share of the price; an unused-time line takes back the old plan's share.
+// includedCredit is the usage credit an invoice's prorated lines for the
+// period [start, end) bought: a line for the new plan grants its share of
+// the period, capped by its share of the price, from when it was paid; an
+// unused-time line takes back the old plan's share.
 func includedCredit(inv invoice, start, end time.Time) (int64, time.Time, bool) {
 	duration := end.Sub(start).Microseconds()
 	if duration <= 0 {
@@ -365,7 +438,7 @@ func includedCredit(inv invoice, start, end time.Time) (int64, time.Time, bool) 
 	var effective time.Time
 	positive := false
 	for _, line := range inv.lines {
-		if !line.periodEnd.Equal(end) || line.periodStart.Before(start) {
+		if !line.proration || !line.periodEnd.Equal(end) || line.periodStart.Before(start) {
 			continue
 		}
 		plan, err := planOfTerms(line.terms)
@@ -375,16 +448,11 @@ func includedCredit(inv invoice, start, end time.Time) (int64, time.Time, bool) 
 		share := big.NewRat(line.periodEnd.Sub(line.periodStart).Microseconds(), duration)
 		switch {
 		case line.amount > 0:
-			if line.proration {
-				if paid := big.NewRat(line.amount*nanosPerCent, plan.MonthlyNanos); paid.Cmp(share) < 0 {
-					share = paid
-				}
+			if paid := big.NewRat(line.amount*nanosPerCent, plan.MonthlyNanos); paid.Cmp(share) < 0 {
+				share = paid
 			}
 			included.Add(included, new(big.Rat).Mul(share, new(big.Rat).SetInt64(plan.IncludedNanos)))
-			at := line.periodStart
-			if line.proration && inv.paidAt.After(at) {
-				at = inv.paidAt
-			}
+			at := pick.Later(line.periodStart, inv.paidAt)
 			if !positive || at.After(effective) {
 				effective = at
 			}

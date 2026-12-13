@@ -500,7 +500,9 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 	e.startAgent()
 	session := e.session()
 	target := startTargetServer(t, e.label())
-	start := e.podCommand(&hostproto.PodWorkload{Command: countingPod(target), Ports: []int32{8000}})
+	command := countingPod(target)
+	command[2] = "held = open('/workspace/written', 'w+')\nheld.write('before the snapshot')\nheld.flush()\n" + command[2]
+	start := e.podCommand(&hostproto.PodWorkload{Command: command, Ports: []int32{8000}})
 	start.GetStart().Checkpointable = true
 	id := start.GetStart().GetContainerId()
 	session.send(t, start)
@@ -545,7 +547,7 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 	t.Logf("serving again %s after the snapshot began", time.Since(began))
 
 	for range 2 {
-		restored := e.podCommand(&hostproto.PodWorkload{Command: countingPod(target), Ports: []int32{8000}, Network: &hostproto.NetworkPolicy{Block: true}})
+		restored := e.podCommand(&hostproto.PodWorkload{Command: command, Ports: []int32{8000}, Network: &hostproto.NetworkPolicy{Block: true}})
 		restored.GetStart().Checkpointable = true
 		restored.GetStart().Restore = &hostproto.SnapshotRestore{SnapshotId: snapshotID, Url: store.URL, Sha256: r.GetSha256()}
 		restoredID := restored.GetStart().GetContainerId()
@@ -577,6 +579,9 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 		}
 		if port := e.server.data.forward(t, portHead(restoredID, 8000, "/"), ""); port.status != http.StatusOK {
 			t.Fatalf("the restored pod does not serve: %+v", port)
+		}
+		if written := e.server.data.forward(t, controlHead(restoredID, http.MethodGet, "/files/content?path=/workspace/written"), ""); written.body != "before the snapshot" {
+			t.Fatalf("the restored pod's workspace holds %+v; want the file it wrote before the snapshot", written)
 		}
 	}
 }

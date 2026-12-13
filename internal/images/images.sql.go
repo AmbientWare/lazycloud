@@ -412,14 +412,17 @@ func (q *Queries) ImageHolder(ctx context.Context, arg ImageHolderParams) (Image
 }
 
 const imageOf = `-- name: ImageOf :one
-select digest, python_version, architecture,
-       exists (select 1 from image_reference_layers r where r.reference = $1)::bool as converted
-from images where id = $2
+select i.digest, i.python_version, i.architecture,
+       exists (select 1 from image_reference_layers r where r.reference = $1)::bool as converted,
+       exists (select 1 from workspace_images w
+               where w.workspace_id = $2 and w.image_digest = i.digest and w.kind = 'filesystem')::bool as filesystem
+from images i where i.id = $3
 `
 
 type ImageOfParams struct {
-	Reference string
-	ID        string
+	Reference   string
+	WorkspaceID uuid.UUID
+	ID          string
 }
 
 type ImageOfRow struct {
@@ -427,17 +430,18 @@ type ImageOfRow struct {
 	PythonVersion string
 	Architecture  string
 	Converted     bool
+	Filesystem    bool
 }
 
-// An image and whether reference, a reference of it, has layer rows.
 func (q *Queries) ImageOf(ctx context.Context, arg ImageOfParams) (ImageOfRow, error) {
-	row := q.db.QueryRow(ctx, imageOf, arg.Reference, arg.ID)
+	row := q.db.QueryRow(ctx, imageOf, arg.Reference, arg.WorkspaceID, arg.ID)
 	var i ImageOfRow
 	err := row.Scan(
 		&i.Digest,
 		&i.PythonVersion,
 		&i.Architecture,
 		&i.Converted,
+		&i.Filesystem,
 	)
 	return i, err
 }

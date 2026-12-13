@@ -33,8 +33,10 @@ const (
 // EC2 gives two minutes' warning.
 const DefaultInterruptionPoll = 5 * time.Second
 
+const instanceMetadata = "169.254.169.254"
+
 // DefaultIMDSEndpoint is the EC2 instance metadata service.
-const DefaultIMDSEndpoint = "http://169.254.169.254"
+const DefaultIMDSEndpoint = "http://" + instanceMetadata
 
 func newIMDS(endpoint string) *imds.Client {
 	return imds.New(imds.Options{Endpoint: endpoint})

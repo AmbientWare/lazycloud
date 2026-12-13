@@ -53,6 +53,11 @@ func (c *Compute) Reconcile(ctx context.Context, logger *slog.Logger) error {
 				return err
 			}
 			logger.ErrorContext(ctx, "reconcile region", "owner", p.account.key(), "region", p.region, "error", err)
+			if p.account.connection != nil && accessDenied(err) {
+				if err := c.queries.CheckConnectionNow(ctx, *p.account.connection); err != nil {
+					logger.ErrorContext(ctx, "schedule a check of the connection AWS refused", "connection", p.account.connection.String(), "error", err)
+				}
+			}
 		}
 	}
 	return nil

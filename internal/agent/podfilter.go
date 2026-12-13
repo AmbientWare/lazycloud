@@ -284,9 +284,13 @@ func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 		Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter,
 	})
 	toUnreached := []expr.Any{&expr.Verdict{Kind: expr.VerdictJump, Chain: unreached.Name}}
+	// The machine's metadata service answers whoever reaches it as the
+	// machine itself.
+	toMetadata := in(ipv4DestinationOffset, netip.MustParsePrefix(instanceMetadata+"/32"))
 	for _, bridge := range bridges {
 		rule(host, from(bridge.device), toPods, toUnreached)
 		rule(forwarded, from(bridge.device), toPods, toUnreached)
+		rule(forwarded, from(bridge.device), toMetadata, toUnreached)
 	}
 	rule(host, guarded, toServed)
 	for _, bridge := range builds {

@@ -51,7 +51,7 @@ func (i *Images) Prepare(ctx context.Context, workspace identity.WorkspaceID, id
 		return Resolution{Image: image}, err
 	}
 	if image.unconverted == nil {
-		alone, err := i.buildsAlone(ctx, i.queries, workspace, image, false, buildDefinition)
+		alone, err := i.buildsAlone(ctx, i.queries, workspace, image, false, builtAs(image.Kind))
 		if err != nil {
 			return Resolution{}, err
 		}
@@ -111,7 +111,7 @@ func (i *Images) CheckRuns(ctx context.Context, host compute.HostID, id string) 
 // workspace's own image where its builds run, for it alone. Every start
 // waits on the one build with a BuildWaitError until it publishes.
 func (i *Images) ConvertedPull(ctx context.Context, workspace identity.WorkspaceID, id, reference string) (Pull, error) {
-	image, err := i.queries.ImageOf(ctx, ImageOfParams{ID: id, Reference: reference})
+	image, err := i.queries.ImageOf(ctx, ImageOfParams{ID: id, Reference: reference, WorkspaceID: uuid.UUID(workspace)})
 	if err != nil {
 		return Pull{}, fmt.Errorf("read image %s: %w", id, err)
 	}
@@ -120,7 +120,9 @@ func (i *Images) ConvertedPull(ctx context.Context, workspace identity.Workspace
 			return Pull{}, err
 		}
 	}
-	return i.pull(ctx, reference, image.Architecture, pullWindow)
+	pull, err := i.pull(ctx, reference, image.Architecture, pullWindow)
+	pull.Filesystem = image.Filesystem
+	return pull, err
 }
 
 func (i *Images) convertReference(ctx context.Context, workspace identity.WorkspaceID, python, architecture, reference string) error {

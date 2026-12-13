@@ -160,9 +160,11 @@ func (s AppScope) Reaches(app string) bool {
 
 // Require answers ErrNotFound for an app outside the scope, as for an app
 // that does not exist.
-func (s AppScope) Require(app string) error {
-	if !s.Reaches(app) {
-		return ErrNotFound
+func (s AppScope) Require(apps ...string) error {
+	for _, app := range apps {
+		if !s.Reaches(app) {
+			return ErrNotFound
+		}
 	}
 	return nil
 }
