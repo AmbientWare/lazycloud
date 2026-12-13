@@ -216,6 +216,15 @@ func (s *server) CreateInstance(ctx context.Context, req CreateInstanceRequestOb
 		if in.Shell || in.Snapshot != nil {
 			return nil, errFromContainer
 		}
+		if in.Release != nil {
+			spec, err := s.owners.Execution.ReleaseSpec(ctx, ws.ID, *in.Release)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.grantSpec(ctx, ws.ID, spec); err != nil {
+				return nil, err
+			}
+		}
 		in.CreatedBy = new(execution.ContainerID(p.Container))
 	}
 	if b.Command != nil {

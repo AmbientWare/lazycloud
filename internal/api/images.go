@@ -116,19 +116,11 @@ func (s *server) admitSpec(ctx context.Context, workspace identity.WorkspaceID, 
 	if err := s.owners.Compute.CheckPlacement(ctx, workspace, *spec); err != nil {
 		return err
 	}
-	image := &spec.Image
-	image.Reference = nil
-	used := secrets.Used(*spec)
-	if image.ImageId != nil {
-		built, err := s.owners.Images.BuildSecrets(ctx, workspace, *image.ImageId)
-		if err != nil {
-			return fmt.Errorf("function %s: %w", spec.Name, err)
-		}
-		used = append(used, built...)
-	}
-	if err := grantedFromHere(ctx, used); err != nil {
+	if err := s.grantSpec(ctx, workspace, *spec); err != nil {
 		return err
 	}
+	image := &spec.Image
+	image.Reference = nil
 	if image.ImageId == nil {
 		return nil
 	}
@@ -138,6 +130,18 @@ func (s *server) admitSpec(ctx context.Context, workspace identity.WorkspaceID, 
 	}
 	image.Reference = &reference
 	return nil
+}
+
+func (s *server) grantSpec(ctx context.Context, workspace identity.WorkspaceID, spec apitypes.WorkloadSpec) error {
+	used := secrets.Used(spec)
+	if id := spec.Image.ImageId; id != nil {
+		built, err := s.owners.Images.BuildSecrets(ctx, workspace, *id)
+		if err != nil {
+			return fmt.Errorf("function %s: %w", spec.Name, err)
+		}
+		used = append(used, built...)
+	}
+	return grantedFromHere(ctx, used)
 }
 
 func imageOut(i images.Image) apitypes.Image {

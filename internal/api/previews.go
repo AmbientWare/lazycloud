@@ -137,8 +137,11 @@ func (s *server) StopPreview(ctx context.Context, req StopPreviewRequestObject) 
 }
 
 func (s *server) SyncPreviewFiles(ctx context.Context, req SyncPreviewFilesRequestObject) (SyncPreviewFilesResponseObject, error) {
-	_, p, err := s.preview(ctx, req.Preview)
+	ws, p, err := s.preview(ctx, req.Preview)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.grantSpec(ctx, ws.ID, p.Spec); err != nil {
 		return nil, err
 	}
 	c, found, err := s.owners.Execution.NewestContainer(ctx, p.Release)

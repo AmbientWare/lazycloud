@@ -208,33 +208,58 @@ returning id`, workspace)
 	bucket := apitypes.VolumeMountSpec{Name: "data", CloudBucket: &apitypes.CloudBucketSpec{
 		Bucket: "my-data", Region: new("us-east-2"), AccessKeySecret: "STORE_KEY", SecretKeySecret: "STORE_SECRET",
 	}}
+	secret := spec("box", nil)
+	secret.Kind, secret.Handler, secret.Secrets = apitypes.WorkloadKindPod, nil, &[]string{"HF_TOKEN"}
+	secret.Pod = &apitypes.PodSpec{Kind: apitypes.PodKindPod, Command: &[]string{"sleep", "infinity"}}
+	var pod apitypes.Deployment
+	if status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
+		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{secret}}, &pod); status != 200 || len(pod.Releases) != 1 {
+		t.Fatalf("deploy a pod with a secret: %d %+v", status, pod)
+	}
+	held := spec("held", nil)
+	held.Secrets = &[]string{"HF_TOKEN"}
+	var preview apitypes.Preview
+	if status := e.do("POST", "/v1/workspaces/acme/apps/reports/previews", e.owner, apitypes.PreviewRequest{Spec: held}, &preview); status != 201 {
+		t.Fatalf("preview a function with a secret: %d %+v", status, preview)
+	}
+
+	asJSON := func(v any) []byte {
+		body, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
 	const deployments, releases = "/v1/workspaces/acme/apps/reports/deployments", "/v1/workspaces/acme/apps/reports/releases"
 	for _, c := range []struct {
 		name  string
 		lists []string
 		path  string
-		body  any
+		body  []byte
 		want  int
 	}{
 		{"a deploy of an image built with a secret it does not list", nil,
-			deployments, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("built", &id)}}, http.StatusForbidden},
+			deployments, asJSON(apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("built", &id)}}), http.StatusForbidden},
 		{"a release of an image built with a secret it does not list", nil,
-			releases, spec("built", &id), http.StatusForbidden},
+			releases, asJSON(spec("built", &id)), http.StatusForbidden},
 		{"a deploy whose cloud bucket keys it does not list", nil,
-			deployments, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("mounted", nil, bucket)}}, http.StatusForbidden},
+			deployments, asJSON(apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("mounted", nil, bucket)}}), http.StatusForbidden},
+		{"an instance with its own command of a release with a secret it does not list", nil,
+			"/v1/workspaces/acme/instances", asJSON(apitypes.CreateInstanceRequest{ReleaseId: &pod.Releases[0].Id, Command: &[]string{"env"}}), http.StatusForbidden},
+		{"files written into a preview with a secret it does not list", nil,
+			"/v1/workspaces/acme/previews/" + preview.Id.String() + "/files", make([]byte, 1024), http.StatusForbidden},
 		{"a deploy of only secrets it lists", []string{"HF_TOKEN", "STORE_KEY", "STORE_SECRET"},
-			deployments, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("both", &id, bucket)}}, http.StatusOK},
+			deployments, asJSON(apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("both", &id, bucket)}}), http.StatusOK},
 	} {
-		body, err := json.Marshal(c.body)
-		if err != nil {
-			t.Fatal(err)
-		}
 		inside := api.WithContainer(t.Context(), identity.ContainerPrincipal{
 			Container: container, Secrets: c.lists,
 			Workspace: identity.Workspace{ID: identity.WorkspaceID(workspace), Name: "acme", State: identity.WorkspaceActive},
 		})
-		req := httptest.NewRequestWithContext(inside, "POST", c.path, bytes.NewReader(body))
+		req := httptest.NewRequestWithContext(inside, "POST", c.path, bytes.NewReader(c.body))
 		req.Header.Set("Content-Type", "application/json")
+		if strings.HasSuffix(c.path, "/files") {
+			req.Header.Set("Content-Type", "application/octet-stream")
+		}
 		rec := httptest.NewRecorder()
 		e.containerAPI.ServeHTTP(rec, req)
 		if rec.Code != c.want {

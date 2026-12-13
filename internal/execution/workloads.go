@@ -611,6 +611,18 @@ type PodRoute struct {
 	Spec    apitypes.WorkloadSpec
 }
 
+// ReleaseSpec reads the spec of release in workspace.
+func (e *Execution) ReleaseSpec(ctx context.Context, workspace identity.WorkspaceID, release uuid.UUID) (apitypes.WorkloadSpec, error) {
+	row, err := e.queries.InstanceRelease(ctx, InstanceReleaseParams{ReleaseID: release, WorkspaceID: uuid.UUID(workspace)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return apitypes.WorkloadSpec{}, ErrNotFound
+	}
+	if err != nil {
+		return apitypes.WorkloadSpec{}, fmt.Errorf("read release: %w", err)
+	}
+	return row.Spec, nil
+}
+
 // PodRelease reads a pod or sandbox release for routing; ErrNotFound for
 // any other release.
 func (e *Execution) PodRelease(ctx context.Context, release uuid.UUID) (PodRoute, error) {
