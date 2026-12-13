@@ -15,3 +15,7 @@
   dependency directories.
 - Examples under `_examples` use only the public SDK and CLI and match the
   docs. EXAMPLES.md covers the catalog.
+- The skills and rules `lazycloud stack` installs live in the public
+  `lazycloud-connector` repository, pinned as the submodule
+  `src/lazycloud/_guidance`. A new checkout runs
+  `git submodule update --init`; edit them there, then move the pin.
