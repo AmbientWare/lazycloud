@@ -205,6 +205,11 @@ class WorkloadsClient:
             read_timeout=_PUBLISH_TIMEOUT_SECONDS,
         )
 
+    def delete_snapshot(self, snapshot_id: UUID) -> None:
+        self.api._send(
+            None, "DELETE", workspace_path(self.workspace, "memory-snapshots", str(snapshot_id))
+        )
+
     def create_filesystem_image(self, container_id: UUID) -> FilesystemImage:
         return self.api._send(
             FilesystemImage,

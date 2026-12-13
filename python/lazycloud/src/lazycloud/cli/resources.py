@@ -584,6 +584,21 @@ def container_checkpoint(
     )
 
 
+@container_app.command("delete-checkpoint", help="Delete a container checkpoint.")
+def container_delete_checkpoint(
+    ctx: typer.Context,
+    checkpoint_id: str,
+    workspace: WorkspaceOption = None,
+) -> None:
+    client = workloads_client(resolve_control_client_config(workspace=workspace))
+    client.delete_snapshot(parse_id(checkpoint_id, "CHECKPOINT_ID"))
+    emit(
+        ctx,
+        payload={"checkpoint_id": checkpoint_id},
+        view=notice_card(f"Deleted checkpoint {checkpoint_id}.", tone="success"),
+    )
+
+
 @container_app.command("stop", help="Stop one or more containers.")
 def container_stop(
     ctx: typer.Context,

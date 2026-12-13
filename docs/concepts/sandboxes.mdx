@@ -102,6 +102,7 @@ mounted volumes keep working: its machine serves them, not its network.
 ```python
 snapshot_id = instance.snapshot_memory()
 restored = sandbox.create_from_memory_snapshot(snapshot_id)
+sandbox.delete_memory_snapshot(snapshot_id)
 
 image_id = instance.create_image_from_filesystem()
 ```
@@ -112,6 +113,10 @@ sandbox started from it finds the image's `/workspace` in place of a fresh copy
 of the app's files. A sandbox created with
 `docker_enabled=True` has no memory snapshots, so `snapshot_memory()` is
 refused there.
+
+A memory snapshot is stored until you delete it with
+`delete_memory_snapshot()`, which is refused while a sandbox restoring it
+has not started yet.
 
 ## Call it from async code
 
