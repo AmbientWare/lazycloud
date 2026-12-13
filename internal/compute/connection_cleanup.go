@@ -51,6 +51,7 @@ func notifyChannel(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 type customerAction struct {
 	label string
 	cause error
+	url   string
 }
 
 func (e *customerAction) Error() string { return e.label + ": " + describeAWSError(e.cause) }
@@ -98,6 +99,7 @@ func (c *Compute) settle(ctx context.Context, conn Connection, o outcome) error 
 		case errors.As(o.err, &refused):
 			step := *o.action
 			step.Label = database.Truncate(refused.label, maxMessage)
+			step.URL = cmp.Or(refused.url, step.URL)
 			return awaitCustomer(ctx, q, conn, attempts, &step)
 		case o.until != nil:
 			return setPhase(ctx, q, conn.ID, conn.stage(), new(min(time.Until(*o.until), time.Minute)), attempts)
@@ -244,6 +246,10 @@ func (c *Compute) revoke(ctx context.Context, conn Connection) outcome {
 	gone, err := c.deleteStack(ctx, scope, last)
 	var refused *customerAction
 	switch {
+	case errors.As(err, &refused) && accessDenied(refused.cause) && access.deleteRequested != nil && last.retainsRole:
+		// The role deleting itself lost its teardown policy before its
+		// DeleteRole.
+		return outcome{err: roleLeft(*last, refused.cause), action: last.action()}
 	case errors.As(err, &refused) && accessDenied(refused.cause) && access.deleteRequested != nil:
 		// CloudFormation removes the role's policies just before the role;
 		// a later step finds the role gone.
@@ -414,8 +420,8 @@ const teardownPolicy = "lazycloud-teardown"
 // deleteRole deletes the connection role a deleted stack retained: its
 // inline policies, then the role. A role deleting itself keeps
 // teardownPolicy until its last call, and IAM may apply that policy's
-// removal before the role's DeleteRole: what stays then grants nothing,
-// so it ends the removal all the same.
+// removal before the role's DeleteRole; the role then stays, granting
+// nothing, until the customer deletes it.
 func (c *Compute) deleteRole(ctx context.Context, scope awsScope, s *connectionStack) error {
 	client, name := c.aws().iam(scope), roleName(s.role)
 	var policies []string
@@ -423,8 +429,10 @@ func (c *Compute) deleteRole(ctx context.Context, scope awsScope, s *connectionS
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		switch {
-		case awsCode(err) == "NoSuchEntity", s.own && accessDenied(err):
+		case awsCode(err) == "NoSuchEntity":
 			return nil
+		case s.own && accessDenied(err):
+			return roleLeft(*s, err)
 		case err != nil:
 			return refusedOr(err, "list the policies of the role %s", name)
 		}
@@ -443,10 +451,21 @@ func (c *Compute) deleteRole(ctx context.Context, scope awsScope, s *connectionS
 		}
 	}
 	_, err := client.DeleteRole(ctx, &iam.DeleteRoleInput{RoleName: aws.String(name)})
-	if err == nil || awsCode(err) == "NoSuchEntity" || s.own {
+	switch {
+	case err == nil, awsCode(err) == "NoSuchEntity":
 		return nil
+	case s.own && accessDenied(err):
+		return roleLeft(*s, err)
 	}
 	return refusedOr(err, "delete the role %s", name)
+}
+
+func roleLeft(s connectionStack, cause error) *customerAction {
+	name := roleName(s.role)
+	return &customerAction{
+		label: "Delete the role " + name + " in AWS", cause: cause,
+		url: "https://us-east-1.console.aws.amazon.com/iam/home#/roles/details/" + url.PathEscape(name),
+	}
 }
 
 func refusedOr(err error, format string, args ...any) error {

@@ -1031,7 +1031,7 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 		}
 	})
 
-	t.Run("a role IAM strips before it deletes itself ends the removal", func(t *testing.T) {
+	t.Run("a role IAM strips before it deletes itself keeps the removal until the role is gone", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 		o, _, customer := connectionFleet(t)
@@ -1042,16 +1042,21 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 		if _, err := o.compute.Disconnect(ctx, alice); err != nil {
 			t.Fatal(err)
 		}
-		removeUnattended(t, o, alice, conn)
-		if policies, kept := customer.policiesOf(conn.Active.RoleARN); kept && len(policies) != 0 {
-			t.Fatalf("the role kept policies %v, want it gone or granting nothing", policies)
+		for n := 0; n < 15 && phaseOf(t, o, alice) != compute.ConnActionRequire && phaseOf(t, o, alice) != ""; n++ {
+			due(t, o, conn)
+			advance(t, o)
 		}
+		stuck := current(t, o, alice)
+		if stuck == nil || stuck.Phase != compute.ConnActionRequire || !strings.Contains(customerURL(stuck), "/iam/home#/roles/details/"+roleNameOf(conn.Active.RoleARN)) {
+			t.Fatalf("with the role %s left (%t): %+v, want action_required linking the role", conn.Active.RoleARN, customer.hasRole(conn.Active.RoleARN), stuck)
+		}
+		customer.deleteRole(conn.Active.RoleARN)
+		advanceUntilRemoved(t, o, alice, conn)
 	})
 	t.Run("a removal goes on after the role's compute policy went without an answer", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 		o, emulator, customer := connectionFleet(t)
-		customer.immediate = true
 		alice := newUser(t, o.pool, "alice@example.com")
 		conn := connected(t, o, customer, alice)
 		customer.deleteStack(conn.Active.StackName)
