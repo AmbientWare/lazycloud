@@ -9,11 +9,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/secrets"
 )
 
 func (s *server) ResolveImage(ctx context.Context, req ResolveImageRequestObject) (ResolveImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	if err := grantedFromHere(ctx, req.Body.Secrets); err != nil {
+	if err := grantedFromHere(ctx, pick.Value(req.Body.Secrets)); err != nil {
 		return nil, err
 	}
 	resolution, err := s.owners.Images.Resolve(ctx, ws.ID, *req.Body)
@@ -25,7 +26,7 @@ func (s *server) ResolveImage(ctx context.Context, req ResolveImageRequestObject
 
 func (s *server) BuildImage(ctx context.Context, req BuildImageRequestObject) (BuildImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	if err := grantedFromHere(ctx, req.Body.Secrets); err != nil {
+	if err := grantedFromHere(ctx, pick.Value(req.Body.Secrets)); err != nil {
 		return nil, err
 	}
 	force := pick.Value(req.Params.Force)
@@ -102,21 +103,32 @@ func (s *server) StreamImageBuildLogs(ctx context.Context, req StreamImageBuildL
 	}, "build log stream", "build", req.Build.String()), nil
 }
 
-func (s *server) checkImages(ctx context.Context, workspace identity.WorkspaceID, req *apitypes.DeploymentRequest) error {
+func (s *server) admitSpecs(ctx context.Context, workspace identity.WorkspaceID, req *apitypes.DeploymentRequest) error {
 	for n := range req.Workloads {
-		if err := s.pinImage(ctx, workspace, &req.Workloads[n]); err != nil {
+		if err := s.admitSpec(ctx, workspace, &req.Workloads[n]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *server) pinImage(ctx context.Context, workspace identity.WorkspaceID, spec *apitypes.WorkloadSpec) error {
+func (s *server) admitSpec(ctx context.Context, workspace identity.WorkspaceID, spec *apitypes.WorkloadSpec) error {
 	if err := s.owners.Compute.CheckPlacement(ctx, workspace, *spec); err != nil {
 		return err
 	}
 	image := &spec.Image
 	image.Reference = nil
+	used := secrets.Used(*spec)
+	if image.ImageId != nil {
+		built, err := s.owners.Images.BuildSecrets(ctx, workspace, *image.ImageId)
+		if err != nil {
+			return fmt.Errorf("function %s: %w", spec.Name, err)
+		}
+		used = append(used, built...)
+	}
+	if err := grantedFromHere(ctx, used); err != nil {
+		return err
+	}
 	if image.ImageId == nil {
 		return nil
 	}

@@ -58,18 +58,6 @@ func refusal(what string, err error) error {
 	return &storageRefusal{reason: what + " unavailable: " + cause, err: fmt.Errorf("%s: %w", what, err)}
 }
 
-func bucketKeys(spec apitypes.WorkloadSpec) []string {
-	var names []string
-	if spec.Volumes != nil {
-		for _, v := range *spec.Volumes {
-			if b := v.CloudBucket; b != nil {
-				names = append(names, b.AccessKeySecret, b.SecretKeySecret)
-			}
-		}
-	}
-	return names
-}
-
 func (s *Server) volumeMounts(ctx context.Context, start execution.StartCommand, secrets map[string]string) ([]*hostproto.VolumeMount, error) {
 	if start.Spec.Volumes == nil || len(*start.Spec.Volumes) == 0 {
 		return nil, nil

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // CallbackSigningKey is the secret that signs task callbacks. It is created
@@ -410,4 +412,16 @@ func (s *Secrets) SigningKey(ctx context.Context, workspace identity.WorkspaceID
 		return values[CallbackSigningKey], nil
 	}
 	return key, nil
+}
+
+// Used names every secret a workload's containers read: those its spec
+// lists and those keying its cloud bucket volumes.
+func Used(spec apitypes.WorkloadSpec) []string {
+	names := slices.Clone(pick.Value(spec.Secrets))
+	for _, v := range pick.Value(spec.Volumes) {
+		if b := v.CloudBucket; b != nil {
+			names = append(names, b.AccessKeySecret, b.SecretKeySecret)
+		}
+	}
+	return names
 }

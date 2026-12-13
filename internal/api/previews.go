@@ -57,7 +57,7 @@ func (s *server) CreatePreview(ctx context.Context, req CreatePreviewRequestObje
 	if err != nil {
 		return nil, err
 	}
-	if err := s.pinImage(ctx, ws.ID, &req.Body.Spec); err != nil {
+	if err := s.admitSpec(ctx, ws.ID, &req.Body.Spec); err != nil {
 		return nil, err
 	}
 	p, err := s.owners.Control.CreatePreview(ctx, ws.ID, caller.User, req.App, req.Body.Spec, pick.Value(req.Body.TimeoutSeconds))

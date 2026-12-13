@@ -563,11 +563,8 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 	if start.Spec.Environment != nil {
 		env = *start.Spec.Environment
 	}
-	var names []string
-	if start.Spec.Secrets != nil {
-		names = *start.Spec.Secrets
-	}
-	resolved, err := s.config.Secrets.Resolve(ctx, start.Workspace, append(slices.Clone(names), bucketKeys(start.Spec)...))
+	names := pick.Value(start.Spec.Secrets)
+	resolved, err := s.config.Secrets.Resolve(ctx, start.Workspace, secrets.Used(start.Spec))
 	if err != nil {
 		return nil, layerGrant{}, err
 	}

@@ -1,10 +1,19 @@
 package api_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
 func TestDeployPinsTheImageReference(t *testing.T) {
@@ -158,5 +167,78 @@ insert into image_reference_layers (reference, position, layer_id) select $2, 0,
 	}
 	if status := e.do("GET", list, e.owner, nil, &page); status != 200 || len(page.Images) != 0 {
 		t.Fatalf("list after the delete: %d %+v", status, page)
+	}
+}
+
+func TestAContainerGrantsOnlyTheSecretsItsWorkloadLists(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	source := e.deploy().Releases[0].Spec.Source
+	const imageID = "img_000000000000000000000003"
+	reference := "registry.example.com/lazycloud/images@sha256:" + strings.Repeat("4", 64)
+	dbtest.Exec(t, e.pool, `
+with ws as (select id from workspaces where name = 'acme'),
+     img as (insert into images (digest, id, dockerfile, python_version, architecture, reference, ready_at, build_secrets)
+             values (sha256('image'), $1, 'FROM x', '3.12', 'amd64', $2, now(), '{"HF_TOKEN": "v1"}') returning digest),
+     held as (insert into workspace_images (workspace_id, image_digest) select ws.id, img.digest from ws, img),
+     layer as (insert into image_layers (id, blob_digest, diff_id, frames)
+               values (gen_random_uuid(), 'sha256:' || encode(sha256('l'), 'hex'), 'sha256:' || encode(sha256('l'), 'hex'), 0) returning id)
+insert into image_reference_layers (reference, position, layer_id) select $2, 0, id from layer`, imageID, reference)
+	workspace := dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'")
+	for _, name := range []string{"HF_TOKEN", "STORE_KEY", "STORE_SECRET"} {
+		if _, err := e.secrets.Set(t.Context(), identity.WorkspaceID(workspace), name, "value"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	container := dbtest.One[uuid.UUID](t, e.pool, `
+with host as (insert into hosts (name, token_hash, state, cpu_millis, memory_bytes)
+              values ('h', sha256('h'), 'online', 4000, 1 << 32) returning id)
+insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
+select $1, r.id, r.workload_id, 'ready', host.id, 1, 1000, 1 << 28 from releases r, host
+returning id`, workspace)
+
+	id := imageID
+	spec := func(name string, image *string, volumes ...apitypes.VolumeMountSpec) apitypes.WorkloadSpec {
+		return apitypes.WorkloadSpec{
+			Kind: apitypes.WorkloadKindFunction, Name: name, Handler: new("reports:" + name), Source: source,
+			Image: apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: image}, Volumes: new(append([]apitypes.VolumeMountSpec{}, volumes...)),
+			Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
+		}
+	}
+	bucket := apitypes.VolumeMountSpec{Name: "data", CloudBucket: &apitypes.CloudBucketSpec{
+		Bucket: "my-data", Region: new("us-east-2"), AccessKeySecret: "STORE_KEY", SecretKeySecret: "STORE_SECRET",
+	}}
+	const deployments, releases = "/v1/workspaces/acme/apps/reports/deployments", "/v1/workspaces/acme/apps/reports/releases"
+	for _, c := range []struct {
+		name  string
+		lists []string
+		path  string
+		body  any
+		want  int
+	}{
+		{"a deploy of an image built with a secret it does not list", nil,
+			deployments, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("built", &id)}}, http.StatusForbidden},
+		{"a release of an image built with a secret it does not list", nil,
+			releases, spec("built", &id), http.StatusForbidden},
+		{"a deploy whose cloud bucket keys it does not list", nil,
+			deployments, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("mounted", nil, bucket)}}, http.StatusForbidden},
+		{"a deploy of only secrets it lists", []string{"HF_TOKEN", "STORE_KEY", "STORE_SECRET"},
+			deployments, apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("both", &id, bucket)}}, http.StatusOK},
+	} {
+		body, err := json.Marshal(c.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inside := api.WithContainer(t.Context(), identity.ContainerPrincipal{
+			Container: container, Secrets: c.lists,
+			Workspace: identity.Workspace{ID: identity.WorkspaceID(workspace), Name: "acme", State: identity.WorkspaceActive},
+		})
+		req := httptest.NewRequestWithContext(inside, "POST", c.path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		e.containerAPI.ServeHTTP(rec, req)
+		if rec.Code != c.want {
+			t.Errorf("%s: %d %s, want %d", c.name, rec.Code, rec.Body, c.want)
+		}
 	}
 }

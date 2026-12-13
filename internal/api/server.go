@@ -167,12 +167,7 @@ func (s *server) CreateSourceUpload(ctx context.Context, req CreateSourceUploadR
 
 func (s *server) DeployApp(ctx context.Context, req DeployAppRequestObject) (DeployAppResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	for _, spec := range req.Body.Workloads {
-		if err := grantedFromHere(ctx, spec.Secrets); err != nil {
-			return nil, err
-		}
-	}
-	if err := s.checkImages(ctx, ws.ID, req.Body); err != nil {
+	if err := s.admitSpecs(ctx, ws.ID, req.Body); err != nil {
 		return nil, err
 	}
 	deployment, err := s.owners.Control.Deploy(ctx, ws.ID, req.App, *req.Body)

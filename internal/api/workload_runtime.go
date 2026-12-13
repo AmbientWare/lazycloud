@@ -80,19 +80,15 @@ func (s *server) DeleteSecret(ctx context.Context, req DeleteSecretRequestObject
 	return DeleteSecret204Response{}, nil
 }
 
-// grantedFromHere refuses a container a deploy or build that names a secret
-// its own release does not list, which would hand that secret to code it runs.
-func grantedFromHere(ctx context.Context, named ...*[]string) error {
+func grantedFromHere(ctx context.Context, names []string) error {
 	c, ok := containerFrom(ctx)
 	if !ok {
 		return nil
 	}
-	for _, names := range named {
-		for _, name := range pick.Value(names) {
-			if !slices.Contains(c.Secrets, name) {
-				return &apitypes.Error{Code: apitypes.Forbidden, Message: fmt.Sprintf(
-					"a container can only grant the secrets its own workload lists, and %s is not one of them", name)}
-			}
+	for _, name := range names {
+		if !slices.Contains(c.Secrets, name) {
+			return &apitypes.Error{Code: apitypes.Forbidden, Message: fmt.Sprintf(
+				"a container can only grant the secrets its own workload lists, and %s is not one of them", name)}
 		}
 	}
 	return nil
