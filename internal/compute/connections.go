@@ -28,12 +28,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-//go:embed connection_templates/2026-10-17.v1.json
-var connectionTemplate20261017v1 string
-
-//go:embed connection_templates/2026-12-07.v2.json
-var connectionTemplate20261207v2 string
-
 //go:embed connection_templates/2026-12-13.v3.json
 var connectionTemplate20261213v3 string
 
@@ -49,24 +43,6 @@ type stackTemplate struct {
 	version      string
 	body         string
 	capabilities []Capability
-	// retainsRole: deleting the stack keeps its connection role for the
-	// platform to delete (deleteRole). CloudFormation deletes a stack with
-	// the caller's session, and a stack that deletes the role the platform
-	// calls through ends that session mid-delete: AWS deletes the role and
-	// leaves the stack DELETE_FAILED.
-	retainsRole bool
-}
-
-func stackTemplates() []stackTemplate {
-	return []stackTemplate{
-		{version: "2026-10-17.v1", body: connectionTemplate20261017v1},
-		{version: "2026-12-07.v2", body: connectionTemplate20261207v2, capabilities: []Capability{CapabilityBlockVolumes}},
-		{version: "2026-12-13.v3", body: connectionTemplate20261213v3, capabilities: []Capability{CapabilityBlockVolumes}, retainsRole: true},
-	}
-}
-
-func templateRetainsRole(version string) bool {
-	return slices.ContainsFunc(stackTemplates(), func(t stackTemplate) bool { return t.version == version && t.retainsRole })
 }
 
 func (t stackTemplate) sha256() string {
@@ -77,8 +53,7 @@ func (t stackTemplate) sha256() string {
 func (t stackTemplate) key() string { return "connection/" + t.sha256() + ".json" }
 
 func currentTemplate() stackTemplate {
-	templates := stackTemplates()
-	return templates[len(templates)-1]
+	return stackTemplate{version: "2026-12-13.v3", body: connectionTemplate20261213v3, capabilities: []Capability{CapabilityBlockVolumes}}
 }
 
 const connectionRegion = "us-east-2"
@@ -964,7 +939,7 @@ type ConnectedAccount struct {
 }
 
 // Can reports whether the account's active authorization grants capability.
-// One made from an older template does not until the account reconnects.
+// One for an existing role does not.
 func (a ConnectedAccount) Can(capability Capability) bool {
 	return slices.Contains(a.capabilities, string(capability))
 }

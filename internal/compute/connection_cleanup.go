@@ -187,15 +187,6 @@ func (c *Compute) revoke(ctx context.Context, conn Connection) outcome {
 		return outcome{err: err}
 	} else if !ok {
 		if access.deleteRequested != nil {
-			// A stack from a template that does not retain its role deleted
-			// the role this removal acts through and ended DELETE_FAILED
-			// (stackTemplate.retainsRole). Only the customer can delete it;
-			// a retry after that is their word that they did.
-			unfinished := conn.removalRequested == nil || access.deleteRequested.After(*conn.removalRequested)
-			if unfinished && !templateRetainsRole(access.TemplateVersion) {
-				s := stackOf(access)
-				return roleRefused(nil, &CustomerStep{URL: s.action().URL, Label: "Finish deleting the stack " + s.name + " in AWS"})
-			}
 			if err := c.queries.StackDeleted(ctx, access.ID); err != nil {
 				return outcome{err: fmt.Errorf("record stack deleted: %w", err)}
 			}
@@ -222,7 +213,7 @@ func (c *Compute) revoke(ctx context.Context, conn Connection) outcome {
 	for _, row := range stacks {
 		s := connectionStack{
 			authorization: row.ID, region: row.Region, name: row.StackName, id: pick.Value(row.StackID),
-			role: row.RoleArn, externalID: row.ExternalID, retainsRole: templateRetainsRole(pick.Value(row.TemplateVersion)),
+			role: row.RoleArn, externalID: row.ExternalID,
 		}
 		if row.ID == access.ID {
 			s.own = true
@@ -246,14 +237,10 @@ func (c *Compute) revoke(ctx context.Context, conn Connection) outcome {
 	gone, err := c.deleteStack(ctx, scope, last)
 	var refused *customerAction
 	switch {
-	case errors.As(err, &refused) && accessDenied(refused.cause) && access.deleteRequested != nil && last.retainsRole:
+	case errors.As(err, &refused) && accessDenied(refused.cause) && access.deleteRequested != nil:
 		// The role deleting itself lost its teardown policy before its
 		// DeleteRole.
 		return outcome{err: roleLeft(*last, refused.cause), action: last.action()}
-	case errors.As(err, &refused) && accessDenied(refused.cause) && access.deleteRequested != nil:
-		// CloudFormation removes the role's policies just before the role;
-		// a later step finds the role gone.
-		return outcome{err: refused.cause, action: last.action()}
 	case err != nil || !gone && conn.stage() == ConnVerifying && access.deleteRequested != nil:
 		return outcome{err: err, action: last.action()}
 	case !gone:
@@ -353,7 +340,6 @@ type connectionStack struct {
 	region, name     string
 	id               string
 	role, externalID string
-	retainsRole      bool
 	// own: the scope deleting the stack is its own role's session.
 	own bool
 }
@@ -361,7 +347,7 @@ type connectionStack struct {
 func stackOf(a *Authorization) connectionStack {
 	return connectionStack{
 		authorization: a.ID, region: a.Region, name: a.StackName, id: a.StackID,
-		role: a.RoleARN, externalID: a.externalID, retainsRole: templateRetainsRole(a.TemplateVersion),
+		role: a.RoleARN, externalID: a.externalID,
 	}
 }
 
@@ -384,10 +370,8 @@ func (c *Compute) deleteStack(ctx context.Context, scope awsScope, s *connection
 		gone = out.Stacks[0].StackStatus == cftypes.StackStatusDeleteComplete
 	}
 	if gone {
-		if s.retainsRole {
-			if err := c.deleteRole(ctx, scope, s); err != nil {
-				return false, err
-			}
+		if err := c.deleteRole(ctx, scope, s); err != nil {
+			return false, err
 		}
 		if err := c.queries.StackDeleted(ctx, s.authorization); err != nil {
 			return false, fmt.Errorf("record stack deleted: %w", err)

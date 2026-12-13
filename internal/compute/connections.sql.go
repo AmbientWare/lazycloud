@@ -633,19 +633,18 @@ func (q *Queries) OtherConnectionsOfAWSAccount(ctx context.Context, arg OtherCon
 }
 
 const remainingStacks = `-- name: RemainingStacks :many
-select id, region, stack_name::text as stack_name, stack_id, role_arn, external_id, template_version from cloud_authorizations
+select id, region, stack_name::text as stack_name, stack_id, role_arn, external_id from cloud_authorizations
 where connection_id = $1 and mode = 'managed_stack' and stack_name is not null and stack_deleted_at is null
 order by generation
 `
 
 type RemainingStacksRow struct {
-	ID              uuid.UUID
-	Region          string
-	StackName       string
-	StackID         *string
-	RoleArn         string
-	ExternalID      string
-	TemplateVersion *string
+	ID         uuid.UUID
+	Region     string
+	StackName  string
+	StackID    *string
+	RoleArn    string
+	ExternalID string
 }
 
 func (q *Queries) RemainingStacks(ctx context.Context, connectionID uuid.UUID) ([]RemainingStacksRow, error) {
@@ -664,7 +663,6 @@ func (q *Queries) RemainingStacks(ctx context.Context, connectionID uuid.UUID) (
 			&i.StackID,
 			&i.RoleArn,
 			&i.ExternalID,
-			&i.TemplateVersion,
 		); err != nil {
 			return nil, err
 		}

@@ -95,7 +95,6 @@ type cfnStack struct {
 	Status       string
 	StatusReason string
 	Outputs      map[string]string
-	RetainsRole  bool
 }
 
 func describeStacksReply(s cfnStack) ec2fake.Reply {
