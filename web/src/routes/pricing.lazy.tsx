@@ -28,7 +28,6 @@ import {
   type Meter,
   type RateGroup,
 } from "./-marketing/UsageRates";
-import "./pricing.css";
 
 export const Route = createLazyFileRoute("/pricing")({
   component: MarketingPricing,

@@ -4,7 +4,6 @@ import { MarketingCard } from "./MarketingPrimitives";
 import type { RunModeExample } from "./runModeExamples";
 import { CloudWorkloadView, DeployedWorkloadView, LocalInspection } from "./RunWorkloadViews";
 import { usePreviewActivity } from "./usePreviewActivity";
-import "./runModes.css";
 
 type RunMode = "local" | "cloud" | "production";
 

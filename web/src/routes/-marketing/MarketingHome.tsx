@@ -10,7 +10,6 @@ import { EngineeringBento } from "./EngineeringBento";
 import { MarketingReveal } from "./MarketingReveal";
 import { FinalCta, MarketingCard, SectionHeading, section, shell } from "./MarketingPrimitives";
 import { marketingUseCases } from "./marketingUseCases";
-import "./projectExamples.css";
 
 export function MarketingHome() {
   return (

@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { EXAMPLES_URL } from "@/lib/env";
 import { CloudMascot, FireworksOverlay } from "./CloudMascot";
 import { GetStartedButton, MarketingHero } from "./MarketingPrimitives";
-import "./cloudHero.css";
 
 export function CloudHero() {
   const fireworks = useRef<HTMLCanvasElement>(null);
