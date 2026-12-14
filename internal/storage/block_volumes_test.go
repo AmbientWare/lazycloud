@@ -1028,6 +1028,39 @@ func TestWorkspaceDeletionWaitsForBlockStorage(t *testing.T) {
 	}
 }
 
+func TestBlockStorageNoRowReferencesIsReportedAndKept(t *testing.T) {
+	t.Parallel()
+	f := newBlockFixture(t)
+	referenced := f.db
+	orphaned := f.database("ledger", BlockVolumeSpec{SizeGiB: 20, IOPS: 3000, Throughput: 125})
+	foreign := f.database("archive", BlockVolumeSpec{SizeGiB: 20, IOPS: 3000, Throughput: 125})
+	ec2IDs := map[uuid.UUID]string{}
+	for n, db := range []blockDatabase{referenced, orphaned, foreign} {
+		host := f.hostOf(&db, []string{firstInstance, secondInstance, "i-0000000000000000c"}[n])
+		ec2IDs[db.volume] = f.mustAcquire(host, f.containerOf(db, host)).EC2VolumeID
+	}
+	f.ec2.SetVolume(ec2IDs[orphaned.volume], func(v *ec2fake.Volume) {
+		v.Tags["lazycloud:block-volume"] = uuid.NewString()
+		v.Attachment, v.State = nil, "available"
+	})
+	f.ec2.SetVolume(ec2IDs[foreign.volume], func(v *ec2fake.Volume) {
+		v.Tags["lazycloud:fleet"] = "another-deployment"
+		v.Tags["lazycloud:block-volume"] = uuid.NewString()
+	})
+
+	report, err := f.storage.ReportUnknownBlockStorage(t.Context(), f.logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Volumes != 1 || report.Snapshots != 0 {
+		t.Fatalf("the report counts %+v, want the one volume of this fleet no row references", report)
+	}
+	f.ec2.Settle()
+	if volumes := f.ec2.Volumes(); len(volumes) != len(ec2IDs) {
+		t.Fatalf("EC2 holds %d volumes after the report, want all %d kept", len(volumes), len(ec2IDs))
+	}
+}
+
 func TestAReplicaNodeHoldsOnlyItsOwnVolumeAndItsBackupIsItsDatabases(t *testing.T) {
 	t.Parallel()
 	f := newBlockFixture(t)

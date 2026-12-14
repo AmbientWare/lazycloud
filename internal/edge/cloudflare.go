@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -28,12 +29,13 @@ type Cloudflare struct {
 	zone   string
 	token  string
 	client *http.Client
+	logger *slog.Logger
 }
 
 // NewCloudflare returns the provider for zone. base is CloudflareAPI except
 // in tests.
-func NewCloudflare(base, zone, token string) *Cloudflare {
-	return &Cloudflare{base: strings.TrimSuffix(base, "/"), zone: zone, token: token, client: &http.Client{Timeout: 30 * time.Second}}
+func NewCloudflare(base, zone, token string, logger *slog.Logger) *Cloudflare {
+	return &Cloudflare{base: strings.TrimSuffix(base, "/"), zone: zone, token: token, client: &http.Client{Timeout: 30 * time.Second}, logger: logger}
 }
 
 type cfHostname struct {
@@ -142,6 +144,10 @@ func (c *Cloudflare) do(ctx context.Context, method, path string, body any, resu
 		message := strings.Join(parts, "; ")
 		if message == "" {
 			message = fmt.Sprintf("Cloudflare rejected the request (%d)", resp.StatusCode)
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			c.logger.ErrorContext(ctx, "Cloudflare refused the custom domains credential", "status", resp.StatusCode, "errors", message)
+			return &apitypes.Error{Code: apitypes.Unavailable, Message: "custom domains are unavailable: the DNS provider refused the platform's credential"}
 		}
 		code := apitypes.Unavailable
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {

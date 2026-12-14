@@ -145,6 +145,7 @@ type platform struct {
 	newEdge   func(url, relay string) (*edge.Edge, error)
 	compute   *compute.Compute
 	images    *images.Images
+	schedules *schedules.Schedules
 	hosts     string
 	join      string
 	dirs      string
@@ -152,13 +153,15 @@ type platform struct {
 	// refuses a second agent's metrics.
 	agents int
 	ctx    context.Context
+	cancel context.CancelFunc
 	wg     *sync.WaitGroup
 	logger *slog.Logger
 	tel    *telemetry.Telemetry
 }
 
 type serverOptions struct {
-	dist string
+	dist     string
+	hostLoss bool
 }
 
 func (p *platform) port() string {
@@ -230,6 +233,24 @@ func startPlatform(t *testing.T) *platform {
 func startServer(t *testing.T, opts serverOptions) *platform {
 	t.Helper()
 	runtimeDir(t)
+	pool := dbtest.NewPrepared(t, "converted images", convertImages)
+	ident := identity.NewIdentity(pool, identity.Config{PublicURL: "http://127.0.0.1"})
+	if _, err := ident.CreateUser(t.Context(), "dev@lazycloud.test", false); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := ident.CreateWorkspace(t.Context(), "ws", "dev@lazycloud.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := ident.CreateToken(t.Context(), "dev@lazycloud.test", "", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serve(t, pool, ws, token, opts)
+}
+
+func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string, opts serverOptions) *platform {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -238,23 +259,12 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tel.Shutdown(context.Background()) })
-	pool := dbtest.NewPrepared(t, "converted images", convertImages)
 	p := &platform{
 		t: t, pool: pool, control: control.NewControl(pool), storage: storage.NewStorage(pool, objectStore, compute.NewCompute(pool, nil, compute.Config{})),
-		execution: execution.NewExecution(pool), ctx: ctx, wg: &wg, logger: logger, tel: tel,
+		execution: execution.NewExecution(pool), ctx: ctx, cancel: cancel, wg: &wg, logger: logger, tel: tel, workspace: ws, token: token,
 	}
+	p.schedules = schedules.NewSchedules(pool, p.execution)
 	ident := identity.NewIdentity(pool, identity.Config{PublicURL: "http://127.0.0.1"})
-	if _, err := ident.CreateUser(ctx, "dev@lazycloud.test", false); err != nil {
-		t.Fatal(err)
-	}
-	ws, err := ident.CreateWorkspace(ctx, "ws", "dev@lazycloud.test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.workspace = ws
-	if p.token, err = ident.CreateToken(ctx, "dev@lazycloud.test", "", "test"); err != nil {
-		t.Fatal(err)
-	}
 
 	listener := database.NewListener(pool, logger, append(api.Channels(), database.ChannelHost, database.ChannelPodNames, database.ChannelExecution)...)
 	edgeListener, relayListener := testkit.Listen(t), testkit.Listen(t)
@@ -289,7 +299,7 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	sshKeys := execution.NewSSHKeys(pool, vault)
 	owners := api.Owners{
 		Identity: ident, Control: p.control, Storage: p.storage, Execution: p.execution, Images: p.images, Compute: p.compute,
-		Secrets: vault, Webhooks: callbacks.NewWebhooks(pool), Schedules: schedules.NewSchedules(pool, p.execution), Listener: listener, Edge: p.edge, SSH: sshKeys,
+		Secrets: vault, Webhooks: callbacks.NewWebhooks(pool), Schedules: p.schedules, Listener: listener, Edge: p.edge, SSH: sshKeys,
 	}
 	document, err := api.GetSpec()
 	if err != nil {
@@ -333,6 +343,9 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	wg.Go(func() { _ = relayServer.Serve(relayListener) })
 	wg.Go(func() { _ = edgeServer.Serve(edgeListener) })
 	wg.Go(func() { _ = apiServer.Serve(apiListener) })
+	if opts.hostLoss {
+		wg.Go(func() { _ = compute.RunServerHeartbeat(ctx, pool, logger) })
+	}
 	wg.Go(func() {
 		defer cancelWake()
 		ticker := time.NewTicker(time.Second)
@@ -350,6 +363,11 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 			}
 			if _, err := sched.Place(passCtx); err != nil && ctx.Err() == nil {
 				t.Logf("place: %v", err)
+			}
+			if opts.hostLoss {
+				if err := p.execution.ReleaseLostHosts(passCtx, logger); err != nil && ctx.Err() == nil {
+					t.Logf("host loss: %v", err)
+				}
 			}
 			span.End()
 			select {
@@ -394,12 +412,22 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	p.dirs = t.TempDir()
 	// Cleanups run last first: this one stops everything before the
 	// database and directories go.
-	t.Cleanup(func() {
-		cancel()
-		wg.Wait()
-		p.removeContainers()
-	})
+	t.Cleanup(p.stop)
 	return p
+}
+
+func (p *platform) stop() {
+	p.cancel()
+	p.wg.Wait()
+	p.removeContainers()
+}
+
+func (p *platform) restart(opts serverOptions) *platform {
+	p.t.Helper()
+	p.stop()
+	next := serve(p.t, p.pool, p.workspace, p.token, opts)
+	next.runAgent()
+	return next
 }
 
 func (p *platform) dir() string {
@@ -432,12 +460,12 @@ func (p *platform) runAgent() {
 	})
 }
 
-func (p *platform) awaitHost() {
+func (p *platform) awaitHost(gone ...uuid.UUID) {
 	p.t.Helper()
 	ctx := p.t.Context()
 	testkit.Eventually(p.t, "a host online with the managed image converted", func() bool {
 		var host uuid.UUID
-		if err := p.pool.QueryRow(ctx, "select id from hosts where state = 'online' limit 1").Scan(&host); err != nil {
+		if err := p.pool.QueryRow(ctx, "select id from hosts where state = 'online' and id <> all(coalesce($1::uuid[], '{}')) limit 1", gone).Scan(&host); err != nil {
 			return false
 		}
 		_, err := p.images.ManagedPull(ctx, compute.HostID(host), pythonVersion)
