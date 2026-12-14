@@ -168,7 +168,7 @@ each machine's phase:
 | `stopped` | Stopped in the reserve. |
 | `resuming` | Starting from the reserve. |
 | `terminating` | Shutdown requested. |
-| `deleted` | Gone. Leaves the list. |
+| `deleted` | Gone. Leaves `machine list` at once, and `compute instances` and the dashboard after a day. |
 | `failed` | Never became ready, or stopped serving. The chip names the reason. |
 
 `machine list` shows how long an offline machine has been quiet.
