@@ -12,8 +12,8 @@ import (
 )
 
 func (s *server) installRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /install/agent", s.installScript)
-	mux.HandleFunc("GET /install/agent/{version}/{os}/{arch}", s.installArchive)
+	mux.Handle("GET /install/agent", named("GetAgentInstallScript", http.HandlerFunc(s.installScript)))
+	mux.Handle("GET /install/agent/{version}/{os}/{arch}", named("GetAgentArchive", http.HandlerFunc(s.installArchive)))
 }
 
 func (s *server) installScript(w http.ResponseWriter, r *http.Request) {

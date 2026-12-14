@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +53,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/telemetry"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -63,6 +66,7 @@ type env struct {
 	t            *testing.T
 	pool         *pgxpool.Pool
 	url          string
+	handler      http.Handler
 	execution    *execution.Execution
 	edge         *edge.Edge
 	compute      *compute.Compute
@@ -212,7 +216,7 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 		t.Fatal(err)
 	}
 	return &env{
-		t: t, pool: pool, url: server.URL, execution: e, edge: edges, compute: comp, identity: id, workos: wos, owner: owner, outsider: outsider,
+		t: t, pool: pool, url: server.URL, handler: handler, execution: e, edge: edges, compute: comp, identity: id, workos: wos, owner: owner, outsider: outsider,
 		distDir: dist, containerAPI: containerAPI, secrets: secretStore, storage: store, engines: engines, warnings: logged,
 	}
 }
@@ -874,6 +878,67 @@ func TestEveryReadOfAnEmptyWorkspaceAnswersWithinTheContract(t *testing.T) {
 				t.Errorf("GET %s: %d", path, status)
 			}
 		}
+	}
+}
+
+func TestEveryRouteIsMeasuredByItsOperationWithoutItsPath(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	tel, err := telemetry.New(t.Context(), telemetry.Config{Service: "server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(tel.HTTPHandler(e.handler, slog.New(slog.DiscardHandler)))
+	defer server.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	routes := []struct{ method, path, operation string }{
+		{"GET", "/v1/me", "GetMe"},
+		{"GET", "/v1/workspaces/acme/apps/reports/workloads/endpoint/summarize/invoke", "InvokeEndpoint"},
+		{"POST", "/v1/workspaces/acme/apps/reports/workloads/asgi/web/invoke/orders/42", "InvokeAsgi"},
+		{"GET", "/install/agent", "GetAgentInstallScript"},
+		{"GET", "/v1/links/" + uuid.NewString(), "OpenLink"},
+		{"POST", "/webhooks/stripe", "ReceiveStripeWebhook"},
+		{"GET", "/auth/start", "StartSignIn"},
+	}
+	want := map[string]bool{}
+	for _, route := range routes {
+		req, err := http.NewRequestWithContext(t.Context(), route.method, server.URL+route.path, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+e.owner)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		want[route.operation] = true
+	}
+	var measured map[string]bool
+	testkit.Eventually(t, "every request is measured", func() bool {
+		measured = map[string]bool{}
+		requests := uint64(0)
+		families, err := tel.Registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range families {
+			if family.GetName() != "lazycloud_http_request_duration_seconds" {
+				continue
+			}
+			for _, metric := range family.GetMetric() {
+				requests += metric.GetHistogram().GetSampleCount()
+				for _, label := range metric.GetLabel() {
+					if label.GetName() == "operation" {
+						measured[label.GetValue()] = true
+					}
+				}
+			}
+		}
+		return requests == uint64(len(routes))
+	})
+	if !maps.Equal(measured, want) {
+		t.Fatalf("requests are measured as %v, want %v", slices.Sorted(maps.Keys(measured)), slices.Sorted(maps.Keys(want)))
 	}
 }
 
