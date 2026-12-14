@@ -72,6 +72,7 @@ func (h hardwareAddress) key() []byte { return h[:] }
 
 type bridgeFilter struct {
 	name      string
+	host      string
 	families  []nftables.TableFamily
 	workloads containerBridge
 	builds    []containerBridge
@@ -110,13 +111,14 @@ func newBridgeFilter(name string, workloads containerBridge, builds []containerB
 	}
 }
 
-func installBridgeFilter(workloads containerBridge, builds []containerBridge, port uint16, fleet bool) (*bridgeFilter, error) {
+func installBridgeFilter(host string, workloads containerBridge, builds []containerBridge, port uint16, fleet bool) (*bridgeFilter, error) {
 	started, ok := processStart(os.Getpid())
 	if !ok {
 		return nil, errors.New("read this process's start time")
 	}
-	name := fmt.Sprintf("%s%d-%d-%s", hostproto.BridgeTablePrefix, os.Getpid(), started, uuid.NewString()[:8])
+	name := fmt.Sprintf("%s%d-%d-%s-%s", hostproto.BridgeTablePrefix, os.Getpid(), started, uuid.NewString()[:8], host)
 	f := newBridgeFilter(name, workloads, builds, port, fleet)
+	f.host = host
 	return f, f.install()
 }
 
@@ -383,7 +385,7 @@ func protocol(number byte) []expr.Any {
 	}
 }
 
-func removeStaleTables() error {
+func (f *bridgeFilter) removeStaleTables() error {
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
@@ -399,7 +401,7 @@ func removeStaleTables() error {
 				return fmt.Errorf("list netfilter tables: %w", err)
 			}
 			for _, other := range tables {
-				if owner, ok := strings.CutPrefix(other.Name, hostproto.BridgeTablePrefix); ok && !processRuns(owner) {
+				if f.stale(other.Name) {
 					conn.DelTable(other)
 					stale++
 				}
@@ -532,17 +534,26 @@ func (f *bridgeFilter) holdWhileAway() error {
 	return nil
 }
 
-func processRuns(owner string) bool {
-	parts := strings.Split(owner, "-")
-	if len(parts) != 3 {
+func (f *bridgeFilter) stale(name string) bool {
+	owner, ok := strings.CutPrefix(name, hostproto.BridgeTablePrefix)
+	if !ok || name == f.name {
 		return false
 	}
-	pid, err := strconv.Atoi(parts[0])
+	parts := strings.SplitN(owner, "-", 4)
+	if len(parts) != 4 {
+		return true
+	}
+	pid, started, host := parts[0], parts[1], parts[3]
+	return host == f.host || !processRuns(pid, started)
+}
+
+func processRuns(pid, started string) bool {
+	id, err := strconv.Atoi(pid)
 	if err != nil {
 		return false
 	}
-	started, ok := processStart(pid)
-	return ok && strconv.FormatUint(started, 10) == parts[1]
+	at, ok := processStart(id)
+	return ok && strconv.FormatUint(at, 10) == started
 }
 
 func processStart(pid int) (uint64, bool) {

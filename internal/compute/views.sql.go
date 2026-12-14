@@ -75,7 +75,8 @@ const connectionInstances = `-- name: ConnectionInstances :many
 select h.id, h.region, h.availability_zone, h.instance_id, h.instance_type, h.market,
        h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at, h.capacity_state,
        h.capacity_reason, h.gpu_type, h.gpu_count, h.cpu_millis, h.memory_bytes, h.launch_attempts,
-       h.agent_version, h.launched_at, h.created_at, coalesce(h.hourly_micros, 0)::bigint as hourly_micros
+       h.agent_version, h.launched_at, h.created_at, coalesce(h.hourly_micros, 0)::bigint as hourly_micros,
+       h.hibernation_configured
 from hosts h
 where h.connection_id = $1::uuid and h.kind = 'connection'
   and (h.phase not in ('deleted', 'failed') or h.phase_at > now() - interval '1 day')
@@ -92,29 +93,30 @@ type ConnectionInstancesParams struct {
 }
 
 type ConnectionInstancesRow struct {
-	ID               uuid.UUID
-	Region           string
-	AvailabilityZone string
-	InstanceID       *string
-	InstanceType     string
-	Market           *string
-	Phase            string
-	PhaseMessage     string
-	PhaseAt          time.Time
-	Failure          *string
-	State            string
-	LastSeenAt       *time.Time
-	CapacityState    string
-	CapacityReason   string
-	GpuType          string
-	GpuCount         int32
-	CpuMillis        cpu.Millis
-	MemoryBytes      int64
-	LaunchAttempts   int32
-	AgentVersion     string
-	LaunchedAt       *time.Time
-	CreatedAt        time.Time
-	HourlyMicros     int64
+	ID                    uuid.UUID
+	Region                string
+	AvailabilityZone      string
+	InstanceID            *string
+	InstanceType          string
+	Market                *string
+	Phase                 string
+	PhaseMessage          string
+	PhaseAt               time.Time
+	Failure               *string
+	State                 string
+	LastSeenAt            *time.Time
+	CapacityState         string
+	CapacityReason        string
+	GpuType               string
+	GpuCount              int32
+	CpuMillis             cpu.Millis
+	MemoryBytes           int64
+	LaunchAttempts        int32
+	AgentVersion          string
+	LaunchedAt            *time.Time
+	CreatedAt             time.Time
+	HourlyMicros          int64
+	HibernationConfigured bool
 }
 
 func (q *Queries) ConnectionInstances(ctx context.Context, arg ConnectionInstancesParams) ([]ConnectionInstancesRow, error) {
@@ -150,6 +152,7 @@ func (q *Queries) ConnectionInstances(ctx context.Context, arg ConnectionInstanc
 			&i.LaunchedAt,
 			&i.CreatedAt,
 			&i.HourlyMicros,
+			&i.HibernationConfigured,
 		); err != nil {
 			return nil, err
 		}

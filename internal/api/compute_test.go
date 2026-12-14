@@ -201,6 +201,29 @@ from cloud_connections`, h.state, h.silent.Seconds(), h.phase, h.failure)
 	}
 }
 
+func TestComputeStatusEstimatesAStoppedReserveAtLessThanItsRunningPrice(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.deploy()
+	e.connectAccount()
+	const running = 1_000_000
+	for _, phase := range []string{"ready", "stopped"} {
+		dbtest.Exec(t, e.pool, `
+insert into hosts (name, state, last_seen_at, cpu_millis, memory_bytes, kind, provider, connection_id, phase,
+                   region, instance_type, market, hourly_micros)
+select 'lazycloud-m7i.xlarge', 'online', now(), 4000, 16::bigint << 30, 'connection', 'aws', id, $1,
+       'us-east-2', 'm7i.xlarge', 'on_demand', $2
+from cloud_connections`, phase, running)
+	}
+	var status apitypes.ComputeSummary
+	if code := e.do("GET", "/v1/workspaces/acme/compute", e.owner, nil, &status); code != 200 || status.Cost.HourlyMicros == nil {
+		t.Fatalf("compute status: %d %+v", code, status.Cost)
+	}
+	if hourly := *status.Cost.HourlyMicros; hourly <= running || hourly >= 2*running {
+		t.Fatalf("a running host and a stopped reserve at %d an hour running are estimated at %d; want the running price and the reserve's disk", running, hourly)
+	}
+}
+
 func TestAMachineThatStoppedReportingIsListedOffline(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

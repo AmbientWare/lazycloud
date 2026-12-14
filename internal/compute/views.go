@@ -55,9 +55,7 @@ func (c *Compute) WorkspaceSummary(ctx context.Context, workspace identity.Works
 			continue
 		}
 		s.Total++
-		if i.Phase != PhaseFailed {
-			*s.HourlyMicros += i.HourlyMicros
-		}
+		*s.HourlyMicros += i.HourlyMicros
 		switch {
 		case i.Phase == PhaseFailed || offline(i.Phase, i.Connected):
 			s.Degraded++
@@ -144,9 +142,10 @@ type Instance struct {
 	MemoryBytes    int64
 	LaunchAttempts int
 	AgentVersion   string
-	HourlyMicros   int64
-	LaunchedAt     *time.Time
-	CreatedAt      time.Time
+	// HourlyMicros is what the instance costs an hour in its phase.
+	HourlyMicros int64
+	LaunchedAt   *time.Time
+	CreatedAt    time.Time
 }
 
 // Lifecycle is the phase the instance's account is shown, and what it means.
@@ -186,8 +185,9 @@ func (c *Compute) instances(ctx context.Context, connection, before uuid.UUID, l
 			PhaseMessage: row.PhaseMessage, PhaseAt: row.PhaseAt, Connected: connected(row.State, row.LastSeenAt, time.Now()),
 			CapacityState: CapacityState(row.CapacityState), CapacityReason: row.CapacityReason,
 			GPUType: row.GpuType, GPUCount: int(row.GpuCount), CPUMillis: row.CpuMillis, MemoryBytes: row.MemoryBytes,
-			LaunchAttempts: max(int(row.LaunchAttempts), 1), AgentVersion: row.AgentVersion, HourlyMicros: row.HourlyMicros,
+			LaunchAttempts: max(int(row.LaunchAttempts), 1), AgentVersion: row.AgentVersion,
 			LaunchedAt: row.LaunchedAt, CreatedAt: row.CreatedAt,
+			HourlyMicros: Phase(row.Phase).hourlyMicros(row.HourlyMicros, stoppedMicros(row.InstanceType, row.Region, row.HibernationConfigured)),
 		}
 		if row.Failure != nil {
 			f := Failure(*row.Failure)
