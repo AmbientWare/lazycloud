@@ -1,4 +1,4 @@
-import { elapsedMs, formatDuration } from "@/lib/format";
+import { elapsedMs, exactTime, formatDuration, formatTimestamp } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type LifecycleStage = {
@@ -68,9 +68,13 @@ export function ContainerLifecycle({
               <span className="text-xs font-medium text-foreground">{stage.label}</span>
               <span
                 className="font-mono mt-0.5 max-w-[6.5rem] truncate text-2xs tabular-nums text-muted-foreground sm:max-w-none"
-                title={stage.timestamp ? stageTime(stage.timestamp) : undefined}
+                title={stage.timestamp ? exactTime(stage.timestamp) : undefined}
               >
-                {stage.timestamp ? stageTime(stage.timestamp) : running ? "Now" : "Not reached"}
+                {stage.timestamp
+                  ? formatTimestamp(stage.timestamp, "MMM d, HH:mm:ss")
+                  : running
+                    ? "Now"
+                    : "Not reached"}
               </span>
               {stage.elapsedMs !== null ? (
                 <span className="mt-0.5 text-2xs tabular-nums text-muted-foreground">
@@ -84,17 +88,4 @@ export function ContainerLifecycle({
       </ol>
     </div>
   );
-}
-
-function stageTime(value: string): string {
-  const timestamp = new Date(value);
-  return Number.isNaN(timestamp.getTime())
-    ? value
-    : timestamp.toLocaleString([], {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
 }
