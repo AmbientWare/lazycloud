@@ -81,7 +81,7 @@ func Splice(ctx context.Context, a, b Stream) {
 	relay := func(dst, src Stream) {
 		_, _ = io.Copy(dst, src)
 		_ = dst.CloseWrite()
-		if awaitHangup(src) {
+		if AwaitHangup(src) {
 			hungUp <- struct{}{}
 		}
 	}
@@ -102,8 +102,13 @@ func Splice(ctx context.Context, a, b Stream) {
 	<-copied
 }
 
-func awaitHangup(s Stream) bool {
-	conn, ok := s.(syscall.Conn)
+// AwaitHangup waits until the peer of c, a socket whose peer stopped
+// sending, also stops receiving, and reports whether it did. It reports
+// false at once when c has no descriptor, and once c closes. A TCP peer that
+// closes shows as hung up only once it resets the connection or stops
+// answering keepalives.
+func AwaitHangup(c any) bool {
+	conn, ok := c.(syscall.Conn)
 	if !ok {
 		return false
 	}
