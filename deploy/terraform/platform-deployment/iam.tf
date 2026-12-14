@@ -133,11 +133,11 @@ data "aws_iam_policy_document" "control_plane" {
   }
 
   # The server publishes the connection template at start unless it is
-  # already there. Listing lets a HEAD of a missing object answer 404
-  # rather than 403.
+  # already there, then deletes every older one. Listing finds them and lets
+  # a HEAD of a missing object answer 404 rather than 403.
   statement {
     sid       = "PublishConnectionTemplates"
-    actions   = ["s3:GetObject", "s3:PutObject"]
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
     resources = ["${aws_s3_bucket.templates.arn}/connection/*"]
   }
 

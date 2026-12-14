@@ -70,11 +70,11 @@ with candidates as (
     join releases r on r.id = c.release_id
     join workloads w on w.id = r.workload_id
     where c.state <> 'stopped' and c.purpose = 'serve' and c.release_id > $2::uuid
-      and (w.kind in ('endpoint', 'asgi') or (w.kind = 'function' and is_preview(r)))
+      and (w.kind in ('endpoint', 'asgi') or is_preview(r))
     union
     select l.release_id from endpoint_loads l where l.expires_at > now() and l.release_id > $2
     union
-    select p.release_id from previews p where p.stopped_at is null and p.release_id > $2
+    select p.release_id from previews p where preview_live(p) and p.release_id > $2
     union
     select w.active_release_id
     from workloads w

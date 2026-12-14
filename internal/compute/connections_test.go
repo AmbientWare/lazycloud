@@ -623,6 +623,55 @@ func TestConnectLinksTheConsoleToThePublishedTemplate(t *testing.T) {
 	}
 }
 
+func TestPublishingTheTemplateRemovesOlderOnes(t *testing.T) {
+	t.Parallel()
+	store := storagetest.Config(t)
+	o := newOwners(t, fleetConfig(compute.Fleet{
+		PrincipalARN: platformPrincipal, BucketPrefix: "lazycloud-ws-test", TemplateBucket: store.Bucket,
+		AWS:       aws.Config{Region: store.Region, Credentials: credentials.NewStaticCredentialsProvider(store.AccessKeyID, store.SecretAccessKey, "")},
+		Endpoints: compute.Endpoints{S3: store.Endpoint},
+	}))
+	client := storagetest.Client()
+	put := func(key string) {
+		t.Helper()
+		if _, err := client.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &store.Bucket, Key: &key, Body: strings.NewReader("{}")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := func() []string {
+		t.Helper()
+		out, err := client.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &store.Bucket})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for _, o := range out.Contents {
+			keys = append(keys, aws.ToString(o.Key))
+		}
+		return keys
+	}
+	sum := sha256.Sum256(connectionTemplate(t))
+	current := "connection/" + hex.EncodeToString(sum[:]) + ".json"
+
+	put("connection/" + strings.Repeat("a", 64) + ".json")
+	put("connection/" + strings.Repeat("b", 64) + ".json")
+	put("other/kept.json")
+	if err := o.compute.PublishConnectionTemplate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(); !slices.Equal(got, []string{current, "other/kept.json"}) {
+		t.Fatalf("objects after publishing %v, want only the current template %s and the object outside connection/", got, current)
+	}
+
+	put("connection/" + strings.Repeat("c", 64) + ".json")
+	if err := o.compute.PublishConnectionTemplate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(); !slices.Equal(got, []string{current, "other/kept.json"}) {
+		t.Fatalf("objects after publishing over an existing template %v, want only %s and the object outside connection/", got, current)
+	}
+}
+
 func TestValidationProvesTheRole(t *testing.T) {
 	t.Parallel()
 	o, _, customer := connectionFleet(t)

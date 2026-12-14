@@ -34,8 +34,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "storage" {
   }
 }
 
-# The server publishes each connection template as connection/<sha256>.json
-# (LAZYCLOUD_AWS_TEMPLATE_BUCKET). CloudFormation reads it there for the
+# The server publishes the current connection template as
+# connection/<sha256>.json (LAZYCLOUD_AWS_TEMPLATE_BUCKET) and deletes the
+# others. CloudFormation reads it there for the
 # console links customers open in their own accounts, so anyone may read
 # connection/*. The public access block lets that bucket policy through and
 # still refuses public ACLs.
