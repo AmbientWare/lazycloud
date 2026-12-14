@@ -45,9 +45,9 @@ export function watchFailures(page: Page): string[] {
 
 export async function call(
   request: APIRequestContext,
-  method: "POST" | "PUT",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
-  data: unknown,
+  data?: unknown,
 ): Promise<unknown> {
   const response = await request.fetch(path, {
     method,
