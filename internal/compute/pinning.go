@@ -11,14 +11,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // CheckPlacement refuses a spec no host it may be placed on can run. One
 // pinned to a machine is refused when the machine does not exist, does not
-// serve the workspace, said it cannot run the spec, or joined with another
-// architecture than the spec's image is built for. A machine that has not
+// serve the workspace, said it cannot run the spec or has room for fewer
+// disks than the spec mounts, or joined with another architecture than the
+// spec's image is built for. A machine that has not
 // said, as one that has yet to connect, is not refused, and a deployment
 // pinned to a machine that exists waits for it while it is offline. A spec
 // pinned to no machine is refused when its image is built for an
@@ -83,6 +85,11 @@ func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes
 	if saidNo := row.RunsDocker != nil && !*row.RunsDocker; saidNo && pick.Value(spec.DockerEnabled) {
 		return "", row, apitypes.Invalid(
 			"machine %q cannot run docker_enabled workloads; remove docker_enabled or the machine pin", machine)
+	}
+	if disks := len(pick.Value(spec.Disks)); row.LastSeenAt != nil && int(row.DiskSlots) < disks {
+		return "", row, apitypes.Invalid(
+			"machine %q has room for %d disks and %s mounts %d; give the machine a data volume at %s of %d GiB or more and restart its agent, or remove the machine pin",
+			machine, row.DiskSlots, spec.Name, disks, hostproto.DataRoot, hostproto.DataVolumeBytes(disks)/gib)
 	}
 	if row.Architecture != "" && row.ImageArchitecture != "" && row.Architecture != row.ImageArchitecture {
 		return "", row, apitypes.Invalid(

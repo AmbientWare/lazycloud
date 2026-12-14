@@ -103,7 +103,7 @@ from hosts h
 where h.id = @id;
 
 -- name: PinnedMachine :one
-select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at, h.runs_docker,
+select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at, h.runs_docker, h.disk_slots,
        joined_architecture(h) as architecture,
        coalesce((select i.architecture from images i where i.id = @image_id), '')::text as image_architecture
 from hosts h

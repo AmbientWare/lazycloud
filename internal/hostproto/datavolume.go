@@ -16,3 +16,8 @@ const (
 func DiskSlots(volumeBytes int64) int64 {
 	return max(0, (volumeBytes-FrameCacheBytes+DiskDirtyBytes/2)/DiskDirtyBytes)
 }
+
+// DataVolumeBytes is the data volume that holds room for disks.
+func DataVolumeBytes(disks int) int64 {
+	return FrameCacheBytes + int64(disks)*DiskDirtyBytes
+}

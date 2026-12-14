@@ -146,6 +146,41 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	}
 }
 
+func TestADiskWorkloadIsRefusedOnAMachineThatSaidItHasNoRoomForItsDisks(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	o := newOwners(t, machineConfig())
+	alice := newUser(t, o.pool, "alice@example.com")
+	dev := newWorkspace(t, o.pool, "dev", alice)
+	publish(t, o.compute)
+	disks := []apitypes.DiskMountSpec{{Name: "data", MountPath: "/data", SizeBytes: 1 << 30}, {Name: "cache", MountPath: "/cache", SizeBytes: 1 << 30}}
+	spec := apitypes.WorkloadSpec{Name: "box", Disks: &disks, Placement: &apitypes.Placement{Machine: new("gpu-1")}}
+	deploys := func() error { return o.compute.CheckPlacement(ctx, identity.WorkspaceID(dev), spec) }
+
+	cmd, err := o.compute.CreateMachineJoin(ctx, compute.MachineJoin{Account: alice, Name: "gpu-1", Workspaces: []uuid.UUID{dev}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, _, err := o.compute.Enroll(ctx, joinToken(t, cmd), compute.HostReport{Hostname: "gpu-1", Capacity: machineCapacity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deploys(); err != nil {
+		t.Fatalf("disk workload pinned to a machine that has not connected: %v, want it accepted to wait", err)
+	}
+	for slots, refused := range map[int]bool{0: true, 1: true, 2: false} {
+		capacity := machineCapacity
+		capacity.DiskSlots = slots
+		if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{BootID: "boot", Capacity: capacity}); err != nil {
+			t.Fatal(err)
+		}
+		err := deploys()
+		if got := apitypes.CodeOf(err) == apitypes.InvalidRequest; got != refused {
+			t.Fatalf("two disks pinned to a machine with room for %d: %v, want refused %t", slots, err, refused)
+		}
+	}
+}
+
 func TestARunAdmittedJustBeforeItsMachineIsLostFailsWithTheMachine(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
