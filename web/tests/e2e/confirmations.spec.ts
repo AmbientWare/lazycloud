@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
 import { call, signIn, stack, watchFailures } from "./fixtures/stack";
+import type { Schemas } from "./fixtures/workspaces";
 
 test.skip(!stack.running, "WEB_E2E_STACK=1 and a running platform are required");
 
@@ -13,7 +14,7 @@ type Confirmation = {
 
 type Row = {
   thing: string;
-  create: (request: APIRequestContext, id: string) => Promise<string>;
+  create: (on: { page: Page; request: APIRequestContext }, id: string) => Promise<string>;
   show: (page: Page, name: string) => Promise<Locator>;
   confirmation: (page: Page, name: string) => Confirmation;
 };
@@ -44,7 +45,7 @@ async function openWorkspaceMenu(page: Page, name: string) {
 const rows: Row[] = [
   {
     thing: "a secret",
-    create: async (request, id) => {
+    create: async ({ request }, id) => {
       const name = id.toUpperCase().replaceAll("-", "_");
       await call(request, "PUT", `${workspacePath}/secrets/${name}`, { value: "test-only" });
       return name;
@@ -54,7 +55,7 @@ const rows: Row[] = [
   },
   {
     thing: "a volume",
-    create: async (request, id) => {
+    create: async ({ request }, id) => {
       await call(request, "POST", `${workspacePath}/volumes`, { name: id });
       return id;
     },
@@ -64,7 +65,7 @@ const rows: Row[] = [
   },
   {
     thing: "an access token",
-    create: async (request, id) => {
+    create: async ({ request }, id) => {
       await call(request, "POST", "/v1/tokens", { name: id, expires_in_seconds: 86_400 });
       return id;
     },
@@ -74,7 +75,7 @@ const rows: Row[] = [
   },
   {
     thing: "a webhook",
-    create: async (request, id) => {
+    create: async ({ request }, id) => {
       const url = `http://127.0.0.1:9/${id}`;
       await call(request, "POST", `${workspacePath}/webhooks`, { url, events: ["task.failed"] });
       return url;
@@ -84,8 +85,45 @@ const rows: Row[] = [
     confirmation: (page, url) => confirmButton(page, `Delete webhook to ${url}`),
   },
   {
+    thing: "a custom domain",
+    // Registering a domain takes the DNS provider's account, which the local stack lacks.
+    create: async ({ page }, id) => {
+      const hostname = `${id}.example.com`;
+      const at = new Date().toISOString();
+      let registered = true;
+      await page.route(`**/v1/domains/${hostname}`, (route) => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        registered = false;
+        return route.fulfill({ status: 204 });
+      });
+      await page.route(/\/v1\/domains(\?.*)?$/, (route) =>
+        route.fulfill({
+          json: {
+            data: registered
+              ? [
+                  {
+                    id: "01a27221-b0ce-7e39-8c64-1f2600000003",
+                    hostname,
+                    phase: "awaiting_verification",
+                    cname_target: "edge.example.net",
+                    required_records: [],
+                    created_at: at,
+                    updated_at: at,
+                  },
+                ]
+              : [],
+          } satisfies Schemas["DomainList"],
+        }),
+      );
+      return hostname;
+    },
+    show: (page, hostname) =>
+      shownAt(page, `/w/${stack.workspace}/apps?settings=domains`, `Remove ${hostname}`),
+    confirmation: (page, hostname) => confirmButton(page, `Remove ${hostname}`),
+  },
+  {
     thing: "a workspace invitation",
-    create: async (request, id) => {
+    create: async ({ request }, id) => {
       const email = `${id}@example.com`;
       await call(request, "POST", `${workspacePath}/invitations`, { email });
       return email;
@@ -100,7 +138,7 @@ const rows: Row[] = [
   },
   {
     thing: "a workspace",
-    create: async (request, id) => {
+    create: async ({ request }, id) => {
       await call(request, "POST", "/v1/workspaces", { name: id });
       return id;
     },
@@ -137,7 +175,7 @@ for (const row of rows) {
   }, testInfo) => {
     const failures = watchFailures(page);
     const id = `e2e-${testInfo.project.name}-${Date.now().toString(36)}`;
-    const name = await row.create(request, id);
+    const name = await row.create({ page, request }, id);
     await signIn(page, baseURL!);
     const confirmation = row.confirmation(page, name);
 
