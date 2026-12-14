@@ -148,6 +148,7 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	}
 	comp := compute.NewCompute(pool, exec, computeConfig)
 	store := storage.NewStorage(pool, objectStore, comp)
+	exec.RemoveArchive = store.DeleteSnapshot
 	keyFile := os.Getenv("LAZYCLOUD_SECRETS_KEY_FILE")
 	if keyFile == "" {
 		return errors.New("LAZYCLOUD_SECRETS_KEY_FILE is required: callbacks are signed with workspace secrets")
@@ -346,10 +347,7 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 			}})},
 		{name: "storage_sweep", cadence: cadence{every: t.sweep}, watch: tracked,
 			pass: steps(logger, step{what: "storage sweep incomplete", warn: true, do: discard(store.Sweep)},
-				step{what: "deleted workload snapshot sweep incomplete", warn: true, do: func(ctx context.Context, _ *slog.Logger) error {
-					_, err := exec.DeleteSnapshotsOfDeletedWorkloads(ctx, store.DeleteSnapshot)
-					return err
-				}})},
+				step{what: "deleted workload snapshot sweep incomplete", warn: true, do: func(ctx context.Context, _ *slog.Logger) error { return exec.DeleteSnapshotsOfDeletedWorkloads(ctx) }})},
 		{name: "image_layer_sweep", cadence: cadence{every: t.layerSweep}, watch: tracked,
 			pass: steps(logger, step{what: "image layer sweep incomplete", warn: true, do: im.SweepLayers})},
 		{name: "build_recovery", cadence: cadence{every: t.buildRecovery}, wake: buildWake, watch: tracked,

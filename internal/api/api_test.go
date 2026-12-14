@@ -153,6 +153,7 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 		storeConfig.BlockVolumes, engines.EC2 = databasestest.BlockVolumes(t)
 	}
 	store := storage.NewStorage(pool, storeConfig, comp)
+	e.RemoveArchive = store.DeleteSnapshot
 	if fleet {
 		engines.Storage = store
 	}

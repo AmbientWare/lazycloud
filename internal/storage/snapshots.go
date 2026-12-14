@@ -36,7 +36,6 @@ func (s *Storage) SnapshotUploadURL(ctx context.Context, workspace identity.Work
 	return req.URL, nil
 }
 
-// DeleteSnapshot deletes a snapshot's archive.
 func (s *Storage) DeleteSnapshot(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID) error {
 	if err := s.deleteKeys(ctx, s.platform, []string{snapshotKey(workspace, id)}); err != nil {
 		return fmt.Errorf("delete snapshot archive: %w", err)

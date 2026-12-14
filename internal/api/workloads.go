@@ -403,7 +403,7 @@ func (s *server) SnapshotContainer(ctx context.Context, req SnapshotContainerReq
 
 func (s *server) DeleteMemorySnapshot(ctx context.Context, req DeleteMemorySnapshotRequestObject) (DeleteMemorySnapshotResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	if err := s.owners.Execution.DeleteSnapshot(ctx, ws.ID, req.Snapshot, s.owners.Storage.DeleteSnapshot); err != nil {
+	if err := s.owners.Execution.DeleteSnapshot(ctx, ws.ID, req.Snapshot); err != nil {
 		return nil, err
 	}
 	return DeleteMemorySnapshot204Response{}, nil

@@ -69,13 +69,14 @@ func (e *env) snapshotArchiveStatus(s storedSnapshot) int {
 
 func (e *env) restoringContainer(s storedSnapshot, state, purpose string, explicit bool) {
 	e.t.Helper()
+	var host *uuid.UUID
+	if state != "pending" {
+		host = new(dbtest.NewHost(e.t, e.pool, 4000, 1<<32))
+	}
 	dbtest.Exec(e.t, e.pool, `
-with host as (insert into hosts (name, token_hash, state, cpu_millis, memory_bytes)
-              select 'h-' || gen_random_uuid(), sha256(gen_random_uuid()::text::bytea), 'online', 4000, 1 << 32
-              where $3 <> 'pending' returning id)
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, purpose, snapshot_id)
-select a.workspace_id, r.id, r.workload_id, $3, (select id from host), 1, 1000, 1 << 28, $4, case when $5 then $2::uuid end
-from releases r join workloads w on w.id = r.workload_id join apps a on a.id = w.app_id where r.id = $1`, s.release, s.id, state, purpose, explicit)
+select a.workspace_id, r.id, r.workload_id, $3, $6, 1, 1000, 1 << 28, $4, case when $5 then $2::uuid end
+from releases r join workloads w on w.id = r.workload_id join apps a on a.id = w.app_id where r.id = $1`, s.release, s.id, state, purpose, explicit, host)
 }
 
 func TestDeletingAWorkloadOrAppDeletesItsMemorySnapshotsOnceNoneRestores(t *testing.T) {
@@ -97,7 +98,7 @@ func TestDeletingAWorkloadOrAppDeletesItsMemorySnapshotsOnceNoneRestores(t *test
 	e.restoringContainer(restoring, "starting", "instance", true)
 	live := e.storedSnapshot(deployed["kept"], false, apitypes.MemorySnapshotStateAvailable)
 
-	if _, err := e.execution.DeleteSnapshotsOfDeletedWorkloads(t.Context(), e.storage.DeleteSnapshot); err != nil {
+	if err := e.execution.DeleteSnapshotsOfDeletedWorkloads(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	for name, row := range map[string]struct {
