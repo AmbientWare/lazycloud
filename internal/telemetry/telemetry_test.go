@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -99,7 +100,7 @@ func TestRequestsExportSpansAndMetrics(t *testing.T) {
 	handler := tel.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		telemetry.SetRoute(r.Context(), "tasks")
 		w.WriteHeader(http.StatusTeapot)
-	}))
+	}), slog.New(slog.DiscardHandler))
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	traceID := "4bf92f3577b34da6a3ce929d0e0e4736"
@@ -150,6 +151,97 @@ func TestRequestsExportSpansAndMetrics(t *testing.T) {
 	stop()
 	if err := <-served; err != nil {
 		t.Fatal(err)
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestARequestItsCallerLeftUnansweredIsLoggedByOperationAndRayWithoutItsPath(t *testing.T) {
+	t.Parallel()
+	tel, err := telemetry.New(t.Context(), telemetry.Config{Service: "server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out lockedBuffer
+	logger := telemetry.NewLogger(&out, telemetry.LogJSON, "server")
+	waiting := make(chan struct{}, 1)
+	handler := tel.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		operation, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		telemetry.SetRoute(r.Context(), operation)
+		if operation == "waits" {
+			telemetry.SetWaits(r.Context())
+		}
+		if operation != "answers" {
+			waiting <- struct{}{}
+			<-r.Context().Done()
+		}
+		w.WriteHeader(http.StatusTeapot)
+	}), logger)
+	served := make(chan struct{}, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+		served <- struct{}{}
+	}))
+	defer server.Close()
+	call := func(operation string) {
+		ctx, leave := context.WithCancel(t.Context())
+		defer leave()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/"+operation+"/secret-id?token=secret", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Cf-Ray", "ray-"+operation)
+		req.Header.Set("Authorization", "Bearer secret")
+		if operation == "answers" {
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			return
+		}
+		left := make(chan struct{})
+		go func() {
+			defer close(left)
+			resp, err := http.DefaultClient.Do(req)
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+		<-waiting
+		leave()
+		<-left
+	}
+	for _, operation := range []string{"answers", "waits", "abandoned"} {
+		call(operation)
+		<-served
+	}
+	logged := out.String()
+	var record map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(logged)), &record); err != nil {
+		t.Fatalf("want exactly one record, got %s: %v", logged, err)
+	}
+	if record["level"] != "WARN" || record["operation"] != "abandoned" || record["caller_left"] != true ||
+		record["method"] != http.MethodGet || record["request_id"] == nil {
+		t.Fatalf("the abandoned request is logged as %s", logged)
+	}
+	if strings.Contains(logged, "secret") {
+		t.Fatalf("the log carries the request's path, query or credentials: %s", logged)
 	}
 }
 
