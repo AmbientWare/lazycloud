@@ -159,7 +159,7 @@ func (p *podEndpoint) open(ctx context.Context, builds []containerBridge, route 
 		_ = listener.Close()
 		return fmt.Errorf("the listener for the containers' pod connections has the address %s, which is not TCP", listener.Addr())
 	}
-	if p.filter, err = installBridgeFilter(workloads, builds, address.AddrPort().Port(), fleet); err != nil {
+	if p.filter, err = installBridgeFilter(p.a.identity.HostID, workloads, builds, address.AddrPort().Port(), fleet); err != nil {
 		_ = listener.Close()
 		return err
 	}
@@ -300,7 +300,7 @@ func (p *podEndpoint) removeStaleTablesOnceAdoptedAttach(ctx context.Context) {
 	if p.filter == nil || ctx.Err() != nil {
 		return
 	}
-	if err := removeStaleTables(); err != nil {
+	if err := p.filter.removeStaleTables(); err != nil {
 		p.a.log.Error("the bridge tables of agents that are gone remain", "error", err)
 	}
 }

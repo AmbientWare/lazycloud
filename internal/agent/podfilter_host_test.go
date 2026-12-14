@@ -84,7 +84,7 @@ func staleTable(t *testing.T) string {
 	if err := gone.Run(); err != nil {
 		t.Fatal(err)
 	}
-	stale := fmt.Sprintf("%s%d-0-%s", hostproto.BridgeTablePrefix, gone.Process.Pid, uuid.NewString()[:8])
+	stale := fmt.Sprintf("%s%d-0-%s-%s", hostproto.BridgeTablePrefix, gone.Process.Pid, uuid.NewString()[:8], uuid.NewString())
 	conn, err := nftables.New()
 	if err != nil {
 		t.Fatal(err)
@@ -408,6 +408,34 @@ func TestAPodAddressTheTableDidNotTakeIsTriedAgain(t *testing.T) {
 	testkit.Eventually(t, "the container's hosts file names the pod's new address", func() bool {
 		hosts, _ := testkit.Docker(t, "exec", "lazycloud-"+id, "cat", "/etc/hosts")
 		return strings.Contains(hosts, "198.18.0.8")
+	})
+}
+
+func TestAnAgentRestartedInPlaceKeepsOnlyItsRunningContainersFromTheHost(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	first := e.startAgent()
+	session := e.session()
+	running := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "600"}})
+	stopped := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "600"}})
+	for _, start := range []*hostproto.ServerMessage{running, stopped} {
+		session.send(t, start)
+		session.phase(t, start.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	}
+	kept, released := e.bridgeAddress(t, running.GetStart().GetContainerId()), e.bridgeAddress(t, stopped.GetStart().GetContainerId())
+	first.stop()
+
+	e.startAgent()
+	next := e.session()
+	next.send(t, stopCommand(stopped.GetStart().GetContainerId(), 0))
+	next.phase(t, stopped.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+	hosts := func(address netip.Addr) int {
+		return len(slices.DeleteFunc(tablesKeeping(t, nftables.TableFamilyIPv4, "containers", address.AsSlice()), func(name string) bool {
+			return !strings.HasSuffix(name, "-"+e.server.hostID)
+		}))
+	}
+	testkit.Eventually(t, "one table of the host keeps the running container and none the stopped one", func() bool {
+		return hosts(kept) == 1 && hosts(released) == 0
 	})
 }
 
