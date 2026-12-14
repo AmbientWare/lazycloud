@@ -1256,3 +1256,42 @@ func TestHolderCollectsASupersededUpload(t *testing.T) {
 		t.Fatal("the lost upload's index outlived its collection")
 	}
 }
+
+type leavingAfterSend struct {
+	net.Conn
+	command []byte
+	leave   context.CancelFunc
+}
+
+func (c *leavingAfterSend) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if bytes.Contains(b, c.command) {
+		c.leave()
+	}
+	return n, err
+}
+
+func TestASealWhoseCallerLeavesOnceTheDaemonHasTheNewLayerRecordsTheLayerTheDaemonExports(t *testing.T) {
+	requireTools(t, toolDaemon, toolImage, toolRunUnit, "qemu-io")
+	store := testStore(t)
+	first := newHost(t, 64*frame, http.DefaultClient)
+	p, state := attachUnmounted(t, first, store, AttachRequest{DiskID: uuid.NewString(), SizeBytes: testDiskBytes, Mountpoint: "/unused"})
+	writeExport(t, p, 0, frame, 0xa1)
+	client, err := first.engine.served(p, state.Attachment).dialMonitor(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileHead(t.Context(), p, state, client); err != nil {
+		t.Fatal(err)
+	}
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	client.conn = &leavingAfterSend{Conn: client.conn, command: []byte(`"transaction"`), leave: leave}
+	sealErr := sealFrozen(ctx, p, state, client)
+	_ = client.close()
+
+	recorded := reload(t, p)
+	if err := first.engine.served(p, recorded.Attachment).monitor(t.Context(), recorded, func(*qmpClient) error { return nil }); err != nil {
+		t.Fatalf("after a seal whose caller left (%v) the disk's daemon could not be used: %v", sealErr, err)
+	}
+}

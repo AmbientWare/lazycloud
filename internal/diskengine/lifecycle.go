@@ -164,6 +164,10 @@ func sealFrozen(ctx context.Context, p diskPaths, state *diskState, client *qmpC
 		state.Head = previous
 		return errors.Join(cause, saveState(p, state), removeIfExists(path))
 	}
+	// A caller that leaves once the daemon has a command would roll back a
+	// layer the daemon may already export; the daemon's answer, or the kill
+	// of a silent daemon, ends the wait instead.
+	ctx = context.WithoutCancel(ctx)
 	if err := client.execute(ctx, "blockdev-add", layerBlockdev(p, next, nil, true), nil); err != nil {
 		return rollback(err)
 	}
@@ -174,7 +178,7 @@ func sealFrozen(ctx context.Context, p diskPaths, state *diskState, client *qmpC
 		}},
 	}, nil)
 	if err != nil {
-		delErr := client.execute(context.WithoutCancel(ctx), "blockdev-del", map[string]any{"node-name": next.node()}, nil)
+		delErr := client.execute(ctx, "blockdev-del", map[string]any{"node-name": next.node()}, nil)
 		return rollback(errors.Join(err, delErr))
 	}
 	return nil
