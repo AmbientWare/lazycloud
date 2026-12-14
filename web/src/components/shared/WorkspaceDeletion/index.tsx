@@ -31,18 +31,19 @@ export function WorkspaceDeletionProvider({ children }: { children: ReactNode })
 }
 
 function WorkspaceDeletionDialog({ controller }: { controller: WorkspaceDeletionController }) {
-  const workspace = controller.target?.workspace ?? null;
+  const workspace = controller.target?.workspace;
+  if (!workspace) return null;
   return (
     <ConfirmDialog
-      open={workspace !== null}
+      open={controller.open}
       onCancel={controller.close}
-      title={`${workspace?.state === "deleting" ? "Resume deleting" : "Delete"} ${workspace?.name}?`}
+      title={`${workspace.state === "deleting" ? "Resume deleting" : "Delete"} ${workspace.name}?`}
       description="This permanently deletes the workspace, its access tokens and configuration, and the resources it owns. Enter the workspace name to continue."
       cancelLabel="Keep workspace"
       confirmLabel="Delete permanently"
       icon={<Trash2 />}
       pending={controller.isPending}
-      disabled={workspace === null || controller.confirmation !== workspace.name}
+      disabled={controller.confirmation !== workspace.name}
       error={controller.error}
       onConfirm={controller.submit}
     >

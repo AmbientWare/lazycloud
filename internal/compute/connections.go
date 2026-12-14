@@ -50,7 +50,9 @@ func (t stackTemplate) sha256() string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (t stackTemplate) key() string { return "connection/" + t.sha256() + ".json" }
+const templatePrefix = "connection/"
+
+func (t stackTemplate) key() string { return templatePrefix + t.sha256() + ".json" }
 
 func currentTemplate() stackTemplate {
 	return stackTemplate{version: "2026-12-13.v3", body: connectionTemplate20261213v3, capabilities: []Capability{CapabilityBlockVolumes}}
@@ -587,6 +589,8 @@ func (c *Compute) RunTemplatePublisher(ctx context.Context, logger *slog.Logger)
 	}
 }
 
+// PublishConnectionTemplate puts the current connection template in the
+// templates bucket and deletes every other template there.
 func (c *Compute) PublishConnectionTemplate(ctx context.Context) error {
 	if c.fleet.PrincipalARN == "" {
 		return nil
@@ -597,15 +601,29 @@ func (c *Compute) PublishConnectionTemplate(ctx context.Context) error {
 	_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: bucket, Key: key})
 	var missing *s3types.NotFound
 	switch {
-	case err == nil:
-		return nil
-	case !errors.As(err, &missing):
+	case errors.As(err, &missing):
+		if _, err := client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket: bucket, Key: key, Body: strings.NewReader(template.body), ContentType: aws.String("application/json"),
+		}); err != nil {
+			return fmt.Errorf("publish the connection template: %w", err)
+		}
+	case err != nil:
 		return fmt.Errorf("check the published connection template: %w", err)
 	}
-	if _, err := client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: bucket, Key: key, Body: strings.NewReader(template.body), ContentType: aws.String("application/json"),
-	}); err != nil {
-		return fmt.Errorf("publish the connection template: %w", err)
+	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: bucket, Prefix: aws.String(templatePrefix)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return fmt.Errorf("list published connection templates: %w", err)
+		}
+		for _, o := range page.Contents {
+			if aws.ToString(o.Key) == *key {
+				continue
+			}
+			if _, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: o.Key}); err != nil {
+				return fmt.Errorf("delete connection template %s: %w", aws.ToString(o.Key), err)
+			}
+		}
 	}
 	return nil
 }

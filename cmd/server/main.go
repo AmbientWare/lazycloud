@@ -357,7 +357,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 		tcpConfig = edge.TCPConfig{URL: cfg.tcp.url, Certificate: cert, Tracer: tel.Tracer()}
 	}
 	if cfg.cloudflare.zone != "" && cfg.cloudflare.token != "" {
-		edgeConfig.Domains = edge.NewCloudflare(edge.CloudflareAPI, cfg.cloudflare.zone, cfg.cloudflare.token)
+		edgeConfig.Domains = edge.NewCloudflare(edge.CloudflareAPI, cfg.cloudflare.zone, cfg.cloudflare.token, logger)
 	}
 	edges, err := edge.NewEdge(pool, ident, exec, listener, edgeConfig, logger)
 	if err != nil {

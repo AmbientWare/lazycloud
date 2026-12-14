@@ -4,6 +4,7 @@ import { Plus, Trash2 } from "lucide-react";
 
 import { ActionError } from "@/components/shared/ActionError";
 import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
+import { ConfirmButton } from "@/components/shared/ConfirmButton";
 import { CopyId } from "@/components/shared/CopyId";
 import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
 import { Panel } from "@/components/shared/Panel";
@@ -128,6 +129,7 @@ export function DomainSettings({ onUpgrade }: { onUpgrade: () => void }) {
                 key={domain.id}
                 domain={domain}
                 disabled={pending}
+                removing={remove.isPending && remove.variables === domain.hostname}
                 onRemove={() => remove.mutate(domain.hostname)}
               />
             ))}
@@ -146,10 +148,12 @@ export function DomainSettings({ onUpgrade }: { onUpgrade: () => void }) {
 function DomainRow({
   domain,
   disabled,
+  removing,
   onRemove,
 }: {
   domain: Domain;
   disabled: boolean;
+  removing: boolean;
   onRemove: () => void;
 }) {
   return (
@@ -164,15 +168,13 @@ function DomainRow({
         ) : null}
         <ActionError error={domain.error_message} className="mt-0.5" />
       </div>
-      <Button
-        variant="ghost"
-        size="sm"
-        aria-label={`Remove ${domain.hostname}`}
-        disabled={disabled}
-        onClick={onRemove}
-      >
-        <Trash2 />
-      </Button>
+      <ConfirmButton
+        label={`Remove ${domain.hostname}`}
+        icon={Trash2}
+        disabled={disabled && !removing}
+        pending={removing}
+        onConfirm={onRemove}
+      />
     </li>
   );
 }

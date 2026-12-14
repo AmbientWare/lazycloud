@@ -108,7 +108,6 @@ export function WorkspaceMembersDialog({
               }}
               self
               manages={false}
-              choosesApps={false}
               onLeft={onClose}
             />
           </ul>
@@ -128,7 +127,6 @@ export function WorkspaceMembersDialog({
                 member={member}
                 self={member.user_id === user.id}
                 manages={manages}
-                choosesApps
                 onLeft={onClose}
               />
             ))}
@@ -326,14 +324,12 @@ function MemberRow({
   member,
   self,
   manages,
-  choosesApps,
   onLeft,
 }: {
   workspace: Workspace;
   member: Schemas["Member"];
   self: boolean;
   manages: boolean;
-  choosesApps: boolean;
   onLeft: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -411,7 +407,7 @@ function MemberRow({
           ) : null}
         </span>
       </div>
-      {choosesApps && member.role === "viewer" ? (
+      {manages && member.role === "viewer" ? (
         <ViewerApps workspace={workspace} member={member} />
       ) : null}
     </li>

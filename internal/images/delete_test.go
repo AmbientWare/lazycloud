@@ -153,6 +153,27 @@ func TestAnImageInUseIsNotDeleted(t *testing.T) {
 	}
 }
 
+func TestAnExpiredPreviewHoldsNoImageOfADeletedApp(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := t.Context()
+	ws := f.workspace(t, "a")
+	id, reference := f.built(t, ws, f.host(t), numpy())
+	workload, release := f.deploy(t, ws, "thumbs", "function", "resize", id, reference)
+	dbtest.Exec(t, f.pool, "update workloads set active_release_id = null where id = $1", workload)
+	dbtest.Exec(t, f.pool, `insert into previews (release_id, workspace_id, user_id, kind, lease_expires_at)
+		select $1, workspace_id, user_id, 'function', now() + interval '1 minute' from workspace_members where workspace_id = $2`, release, uuid.UUID(ws))
+	dbtest.Exec(t, f.pool, "update apps set state = 'deleted' where id = (select app_id from workloads where id = $1)", workload)
+	if err := f.images.Delete(ctx, ws, id); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("an image a live preview runs is deleted: %v", err)
+	}
+
+	dbtest.Exec(t, f.pool, "update previews set lease_expires_at = now() - interval '1 second' where release_id = $1", release)
+	if err := f.images.Delete(ctx, ws, id); err != nil {
+		t.Fatalf("a preview whose lease expired without a stop still holds its image: %v", err)
+	}
+}
+
 func digestOf(reference string) string {
 	_, digest, _ := strings.Cut(reference, "@")
 	return digest

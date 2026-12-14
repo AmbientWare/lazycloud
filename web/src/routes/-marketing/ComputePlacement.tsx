@@ -1,5 +1,4 @@
 import { computeDestinations } from "./computeDestinations";
-import "./computePlacement.css";
 
 const stackSlots = Array.from({ length: 39 }, (_, index) => index - 12);
 

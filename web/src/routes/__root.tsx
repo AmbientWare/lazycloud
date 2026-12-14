@@ -18,6 +18,14 @@ import { Button } from "@/components/ui/button";
 
 import "../styles.css";
 import "./-marketing/marketing.css";
+import "./-marketing/bento.css";
+import "./-marketing/cloudHero.css";
+import "./-marketing/computePlacement.css";
+import "./-marketing/devbox.css";
+import "./-marketing/projectExamples.css";
+import "./-marketing/runModes.css";
+import "./-marketing/typedExport.css";
+import "./pricing.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {

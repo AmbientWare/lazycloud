@@ -475,6 +475,7 @@ func TestAViewerReachesOnlyTheAppsTheyWereGiven(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	owner := f.account("owner@example.com", false)
+	admin := f.account("admin@example.com", false)
 	member := f.account("member@example.com", false)
 	guest := f.account("guest@example.com", false)
 	platform := f.account("platform@example.com", true)
@@ -482,8 +483,8 @@ func TestAViewerReachesOnlyTheAppsTheyWereGiven(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'member'), ($1, $3, 'viewer')`,
-		uuid.UUID(ws.ID), uuid.UUID(member.User), uuid.UUID(platform.User))
+	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'administrator'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
+		uuid.UUID(ws.ID), uuid.UUID(admin.User), uuid.UUID(member.User), uuid.UUID(platform.User))
 	dbtest.Exec(t, f.pool, `insert into apps (workspace_id, name, state) values
 		($1, 'reports', 'active'), ($1, 'ledger', 'active'), ($1, 'retired', 'deleted')`, uuid.UUID(ws.ID))
 
@@ -530,13 +531,16 @@ func TestAViewerReachesOnlyTheAppsTheyWereGiven(t *testing.T) {
 	if _, err := f.id.SetViewerApps(ctx, guest, "acme", guest.User, []string{"ledger"}); apitypes.CodeOf(err) != apitypes.Forbidden {
 		t.Fatalf("a viewer widens their own reach: %v", err)
 	}
-	if _, err := f.id.SetViewerApps(ctx, member, "acme", member.User, []string{"ledger"}); apitypes.CodeOf(err) != apitypes.Conflict {
+	if _, err := f.id.SetViewerApps(ctx, member, "acme", guest.User, []string{"ledger"}); apitypes.CodeOf(err) != apitypes.Forbidden {
+		t.Fatalf("a member chooses a viewer's apps: %v", err)
+	}
+	if _, err := f.id.SetViewerApps(ctx, admin, "acme", member.User, []string{"ledger"}); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("apps chosen for a member: %v", err)
 	}
-	if _, err := f.id.SetViewerApps(ctx, member, "acme", guest.User, []string{"ledger", "nowhere"}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+	if _, err := f.id.SetViewerApps(ctx, admin, "acme", guest.User, []string{"ledger", "nowhere"}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("unknown app: %v", err)
 	}
-	changed, err := f.id.SetViewerApps(ctx, member, "acme", guest.User, []string{"ledger", "ledger"})
+	changed, err := f.id.SetViewerApps(ctx, admin, "acme", guest.User, []string{"ledger", "ledger"})
 	if err != nil || !slices.Equal(changed.Apps, []string{"ledger"}) {
 		t.Fatalf("replace apps %+v %v", changed, err)
 	}

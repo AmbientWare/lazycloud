@@ -237,7 +237,7 @@ function MapEntryInspector({
           if (!open) setEditing(null);
         }}
       >
-        <DialogContent className="max-h-[90vh] overflow-y-auto" aria-describedby={undefined}>
+        <DialogContent aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>Edit value</DialogTitle>
           </DialogHeader>

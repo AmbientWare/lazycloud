@@ -50,7 +50,7 @@ export function CreateDatabaseDialog(props: DialogProps) {
 
   return (
     <Dialog open onOpenChange={(next) => (next || busy ? undefined : onClose())}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+      <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{backup ? "Restore to a new database" : "New database"}</DialogTitle>
           <DialogDescription>

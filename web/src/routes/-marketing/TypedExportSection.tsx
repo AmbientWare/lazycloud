@@ -9,7 +9,6 @@ import {
   typedClientPhase,
   useTypedClientClock,
 } from "./TypedClientPreview";
-import "./typedExport.css";
 
 const defineExample = `from lazycloud import App
 from pydantic import BaseModel

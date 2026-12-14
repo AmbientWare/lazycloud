@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { DOCS_URL } from "@/lib/env";
 
 import type { createDevboxScene } from "./devboxScene";
-import "./devbox.css";
 
 export function DevboxSection() {
   const canvas = useRef<HTMLCanvasElement>(null);

@@ -6,7 +6,6 @@ import { cn } from "@/lib/utils";
 import { StatusDot } from "./MarketingPrimitives";
 import { MarketingReveal } from "./MarketingReveal";
 import { usePreviewActivity, usePreviewClock } from "./usePreviewActivity";
-import "./bento.css";
 
 export const floating = "absolute border border-input bg-card";
 
