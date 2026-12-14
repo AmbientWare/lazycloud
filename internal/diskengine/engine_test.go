@@ -380,6 +380,11 @@ func attachDisk(t *testing.T, silence time.Duration) *attachedDisk {
 	}
 	h := newHost(t, 64*frame, http.DefaultClient)
 	h.engine.silence = silence
+	return h.attachDisk(t)
+}
+
+func (h *host) attachDisk(t *testing.T) *attachedDisk {
+	t.Helper()
 	req := AttachRequest{DiskID: uuid.NewString(), SizeBytes: 1 << 30, Mountpoint: filepath.Join(t.TempDir(), "mnt")}
 	store := testStore(t)
 	h.grant(t, store, req.DiskID)
@@ -1099,6 +1104,54 @@ func TestSealReportsALostAttachmentOnlyOnceItReleasedIt(t *testing.T) {
 	}
 	if err := d.engine.Seal(ctx, d.req.DiskID); !errors.Is(err, ErrAttachmentLost) {
 		t.Fatalf("sealing the lost disk once its mount was free returned %v, want ErrAttachmentLost", err)
+	}
+	d.attachesAgain(t)
+}
+
+func TestSealReleasesADiskWhoseFilesystemFailedAfterAWriteDidNotReachIt(t *testing.T) {
+	if err := Check(); err != nil {
+		t.Fatal(err)
+	}
+	h := newHost(t, 64*frame, http.DefaultClient)
+	if err := os.MkdirAll(h.engine.root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mount("tmpfs", h.engine.root, "tmpfs", 0, "size=256m"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(h.engine.root, unix.MNT_DETACH) })
+	d := h.attachDisk(t)
+	ctx := context.WithoutCancel(t.Context())
+	if err := d.engine.Seal(ctx, d.req.DiskID); err != nil {
+		t.Fatal(err)
+	}
+
+	filler, err := os.Create(filepath.Join(h.engine.root, "filler"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st unix.Statfs_t
+	if err := unix.Statfs(h.engine.root, &st); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Fallocate(int(filler.Fd()), 0, 0, int64(st.Bavail)*st.Bsize); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.rewrite(d.unwritten(), true); err == nil {
+		t.Fatal("a write the machine had no room for reported success")
+	}
+	testkit.Eventually(t, "the disk's filesystem stops taking writes", func() bool {
+		return errors.Is(os.WriteFile(filepath.Join(d.req.Mountpoint, "probe"), nil, 0o600), unix.EROFS)
+	})
+	if err := errors.Join(filler.Close(), os.Remove(filler.Name())); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.engine.Seal(ctx, d.req.DiskID); !errors.Is(err, ErrAttachmentLost) {
+		t.Fatalf("sealing a disk whose filesystem failed returned %v, want ErrAttachmentLost", err)
+	}
+	if disks, err := d.engine.List(ctx); err != nil || len(disks) != 1 || disks[0].Attached || disks[0].Lost != lostFilesystem {
+		t.Fatalf("the engine lists %+v, %v; want the disk detached and its loss recorded as %q", disks, err, lostFilesystem)
 	}
 	d.attachesAgain(t)
 }

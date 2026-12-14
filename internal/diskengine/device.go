@@ -399,10 +399,15 @@ func (d served) ioctl(ctx context.Context, request uint) error {
 
 func (d served) sync(ctx context.Context) error {
 	return d.onFilesystem(ctx, func(fd int) error {
-		if err := unix.Syncfs(fd); err != nil {
+		err := unix.Syncfs(fd)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, unix.EROFS), errors.Is(err, unix.EIO):
+			return fmt.Errorf("sync %s: %w: %w", d.a.Mountpoint, errFilesystemStopped, err)
+		default:
 			return fmt.Errorf("sync %s: %w", d.a.Mountpoint, err)
 		}
-		return nil
 	})
 }
 
