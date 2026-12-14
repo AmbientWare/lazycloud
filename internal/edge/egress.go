@@ -2,14 +2,12 @@ package edge
 
 import (
 	"bufio"
-
 	"fmt"
-
 	"net"
 	"net/http"
-
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/google/uuid"
 
@@ -85,6 +83,14 @@ func (w *MeteredWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 type countedConn struct {
 	net.Conn
 	flow *Flow
+}
+
+func (c *countedConn) SyscallConn() (syscall.RawConn, error) {
+	conn, ok := c.Conn.(syscall.Conn)
+	if !ok {
+		return nil, fmt.Errorf("a %T has no descriptor", c.Conn)
+	}
+	return conn.SyscallConn() //nolint:wrapcheck // the embedded connection's own answer
 }
 
 func (c *countedConn) Write(p []byte) (int, error) {

@@ -95,14 +95,14 @@ func NewHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Lo
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+signInStartPath, s.startSignIn)
-	mux.HandleFunc("GET "+identity.SignInCallbackPath, s.completeSignIn)
-	mux.HandleFunc("GET "+edge.AppSignInPath, s.signInToApp)
-	mux.HandleFunc("POST /webhooks/resend", s.receiveResendWebhook)
-	mux.HandleFunc("POST /webhooks/stripe", s.receiveStripeWebhook)
+	mux.Handle("GET "+signInStartPath, named("StartSignIn", http.HandlerFunc(s.startSignIn)))
+	mux.Handle("GET "+identity.SignInCallbackPath, named("CompleteSignIn", http.HandlerFunc(s.completeSignIn)))
+	mux.Handle("GET "+edge.AppSignInPath, named("SignInToApp", http.HandlerFunc(s.signInToApp)))
+	mux.Handle("POST /webhooks/resend", named("ReceiveResendWebhook", http.HandlerFunc(s.receiveResendWebhook)))
+	mux.Handle("POST /webhooks/stripe", named("ReceiveStripeWebhook", http.HandlerFunc(s.receiveStripeWebhook)))
 	s.installRoutes(mux)
 	// net/http routes HEAD to a GET pattern.
-	mux.HandleFunc("GET "+LinksPath+"{token}", s.openLink)
+	mux.Handle("GET "+LinksPath+"{token}", named("OpenLink", http.HandlerFunc(s.openLink)))
 	mux.Handle("/", s.authenticate(ops))
 	outer := http.NewServeMux()
 	s.workloadRoutes(outer)
@@ -209,6 +209,13 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 var errUnreadBody = errors.New("the request body could not be read")
 
 func unreadBody(err error) error { return fmt.Errorf("%w: %w", errUnreadBody, err) }
+
+func named(operation string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		telemetry.SetRoute(r.Context(), operation)
+		next.ServeHTTP(w, r)
+	})
+}
 
 func nameOperation(next StrictHandlerFunc, operationID string) StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {

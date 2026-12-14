@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -311,7 +312,7 @@ func (b *clientBody) Read(p []byte) (int, error) {
 	if err == nil {
 		n, err = b.r.Read(p)
 	}
-	if err != nil && !errors.Is(err, io.EOF) && !b.ended.Load() {
+	if err != nil && !errors.Is(err, io.EOF) && (!b.ended.Load() || !errors.Is(err, os.ErrDeadlineExceeded)) {
 		b.failed = err
 	}
 	return n, err

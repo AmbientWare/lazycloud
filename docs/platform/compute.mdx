@@ -93,6 +93,11 @@ The host needs Linux on amd64 or arm64 with systemd, nftables and root
 access, a rootful Docker 25 or later on the system containerd, and outbound
 DNS and TCP 443. No inbound port or static IP.
 
+[Disks](/concepts/disks) on the machine also need `qemu-utils` and
+`nbd-client` (their Debian and Ubuntu package names) and the `nbd` kernel
+module, loaded at boot with `nbds_max=128`. Without them the machine still
+joins and runs workloads, but takes no workload with a disk.
+
 Joining installs `lazycloud-snapshotter`, which serves image layers as
 containers read them. It switches Docker to the containerd image store with the
 snapshotter as its storage driver and restarts Docker, so containers you run

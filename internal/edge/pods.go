@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"slices"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -301,37 +299,21 @@ func switchProtocols(w http.ResponseWriter, header http.Header, tunnel io.ReadWr
 	if err := rw.Flush(); err != nil {
 		return
 	}
-	pipe(conn, rw.Reader, tunnel)
+	pipe(conn, conn, rw.Reader, tunnel)
 }
 
-// endedTunnelQuiet is how long a tunnel whose caller has ended what it sends
-// stays open while the container sends nothing. A caller that has gone looks
-// the same as one that still reads the reply, until a write to it fails.
-const endedTunnelQuiet = 5 * time.Minute
-
-type writerFunc func([]byte) (int, error)
-
-func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
-
-func pipe(conn net.Conn, in io.Reader, tunnel io.ReadWriteCloser) {
-	var ended atomic.Bool
-	silent := time.AfterFunc(math.MaxInt64, func() { _ = tunnel.Close() })
-	defer silent.Stop()
+func pipe(conn net.Conn, socket net.Conn, in io.Reader, tunnel io.ReadWriteCloser) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		_, _ = io.Copy(tunnel, in)
 		if cw, ok := tunnel.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
-		ended.Store(true)
-		silent.Reset(endedTunnelQuiet)
-	})
-	_, _ = io.Copy(writerFunc(func(p []byte) (int, error) {
-		if ended.Load() {
-			silent.Reset(endedTunnelQuiet)
+		if hostproto.AwaitHangup(socket) {
+			_ = tunnel.Close()
 		}
-		return conn.Write(p)
-	}), tunnel)
+	})
+	_, _ = io.Copy(conn, tunnel)
 	_ = conn.Close()
 	_ = tunnel.Close()
 	wg.Wait()
