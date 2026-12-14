@@ -503,9 +503,13 @@ func ends(t *testing.T, what string, done <-chan error) error {
 func (d *attachedDisk) attachesAgain(t *testing.T) {
 	t.Helper()
 	d.attachesOn(t, d.host)
-	if device := d.attached.Device; nbdInUse(device) {
-		t.Fatalf("%s is still in use", device)
-	}
+	released(t, d.attached.Device)
+}
+
+func released(t *testing.T, device string) {
+	t.Helper()
+	testkit.Eventually(t, "the kernel releases "+device+" at its last close, which a udev probe of it may still hold",
+		func() bool { return !nbdInUse(device) })
 }
 
 func (d *attachedDisk) attachesOn(t *testing.T, h *host) {
@@ -715,9 +719,7 @@ func TestAttachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItFormatsAndTheNe
 		if reload(t, p).Attachment != nil {
 			t.Fatal("the disk whose attach failed is still recorded attached")
 		}
-		if nbdInUse(connected.Device) {
-			t.Fatalf("%s is still in use", connected.Device)
-		}
+		released(t, connected.Device)
 		if err := h.engine.Attach(ctx, req); err != nil {
 			t.Fatalf("attaching the disk again: %v", err)
 		}
@@ -749,9 +751,10 @@ func TestSealReleasesADiskWhoseDaemonAnswersItsMonitorNothing(t *testing.T) {
 			if daemonMayRun(d.p, d.attached.DaemonPID) {
 				t.Fatal("the daemon that answered nothing still runs")
 			}
-			if reload(t, d.p).Attachment != nil || nbdInUse(d.attached.Device) {
+			if reload(t, d.p).Attachment != nil {
 				t.Fatal("the disk is still attached")
 			}
+			released(t, d.attached.Device)
 			disks, err := d.engine.List(ctx)
 			if err != nil || len(disks) != 1 || disks[0].Lost != lostSilent {
 				t.Fatalf("the engine lists %+v, %v; want the disk with why its attachment was lost", disks, err)
