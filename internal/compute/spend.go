@@ -35,6 +35,23 @@ func (s FleetSpend) HourlyMicros() int64 { return s.Running.HourlyMicros + s.Sto
 
 func (p Phase) billed() bool { return slices.Contains(billedPhases(), string(p)) }
 
+func (p Phase) hourlyMicros(launched, stopped int64) int64 {
+	switch {
+	case p.billed():
+		return launched
+	case p == PhaseStopped:
+		return stopped
+	}
+	return 0
+}
+
+func stoppedMicros(instanceType, region string, hibernation bool) int64 {
+	if t, ok := CatalogTypeNamed(instanceType); ok {
+		return t.volumesMicros(region, hibernation, false)
+	}
+	return 0
+}
+
 // billedPhases are the phases in which a provider charges for the
 // instance as running.
 func billedPhases() []string {
@@ -55,10 +72,7 @@ func (c *Compute) FleetSpend(ctx context.Context) (FleetSpend, error) {
 	out := FleetSpend{ObservedAt: now}
 	var window float64
 	for _, r := range rows {
-		var stopped int64
-		if t, ok := CatalogTypeNamed(r.InstanceType); ok {
-			stopped = t.volumesMicros(r.Region, r.HibernationConfigured, false)
-		}
+		stopped := stoppedMicros(r.InstanceType, r.Region, r.HibernationConfigured)
 		window += float64(r.HourlyMicros)*r.RunningSeconds/3600 + float64(stopped)*r.StoppedSeconds/3600
 		switch phase := Phase(r.Phase); {
 		case phase.billed():
