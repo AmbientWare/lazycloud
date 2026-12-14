@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -57,6 +58,52 @@ type refusingLink struct {
 
 func (l *refusingLink) API(hostproto.ContainerLink_APIServer) error {
 	return status.Error(l.code, "refused")
+}
+
+type limitingLink struct {
+	linkServer
+	limit    int
+	inFlight atomic.Int32
+}
+
+func (l *limitingLink) API(stream hostproto.ContainerLink_APIServer) error {
+	defer l.inFlight.Add(-1)
+	if int(l.inFlight.Add(1)) > l.limit {
+		return status.Error(codes.ResourceExhausted, "too many calls")
+	}
+	<-stream.Context().Done()
+	return stream.Context().Err()
+}
+
+func TestContainerAPICallsOverTheHostsLimitAreRefusedAtOnce(t *testing.T) {
+	t.Parallel()
+	link := &limitingLink{limit: 40}
+	client := containerAPI(t, link)
+	call := func(ctx context.Context) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://container/v1/x", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client.Do(req)
+	}
+	held, release := context.WithCancel(t.Context())
+	defer release()
+	for range link.limit {
+		go func() {
+			if resp, err := call(held); err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+	}
+	testkit.Eventually(t, "every call within the limit reaches the host", func() bool { return int(link.inFlight.Load()) == link.limit })
+	resp, err := call(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("a call over the host's limit answered %d, want 429", resp.StatusCode)
+	}
 }
 
 func TestAContainerAPIRefusalAnswersAStatusThatAgreesWithItsCode(t *testing.T) {

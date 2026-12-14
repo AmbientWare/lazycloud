@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -200,13 +201,90 @@ type clientBody struct {
 	r       io.Reader
 	rc      *http.ResponseController
 	conn    net.Conn
-	unread  *connWatch
+	budget  *bodyBudget
+	left    func()
 	reading sync.Mutex
 	ended   atomic.Bool
 	failed  error
+
+	mu       sync.Mutex
+	changed  sync.Cond
+	ahead    [][]byte
+	reserved int64
+	readsOn  bool
+	stopped  error
+	sending  bool
+	unread   *connWatch
+	done     chan struct{}
 }
 
 var errBodyEnded = errors.New("the reading of the request body was ended")
+
+func newClientBody(r *http.Request, rc *http.ResponseController, budget *bodyBudget, left func()) *clientBody {
+	b := &clientBody{r: r.Body, rc: rc, conn: connOf(r), budget: budget, left: left, done: make(chan struct{})}
+	b.changed.L = &b.mu
+	if r.Header.Get("Expect") != "" || r.Header.Get("Upgrade") != "" {
+		b.unread = watchConn(b.conn, left)
+		close(b.done)
+		return b
+	}
+	b.readsOn = true
+	go b.readAhead()
+	return b
+}
+
+// readAhead reads the body into the edge's budget until it is sent on. A
+// proxy that carries many requests on one connection, as the Cloudflare
+// tunnel does, sends that connection more only as its requests are read, so
+// one waiting body left unread would stall the bodies of the others.
+func (b *clientBody) readAhead() {
+	defer close(b.done)
+	chunk := make([]byte, hostproto.ForwardChunk)
+	for {
+		b.mu.Lock()
+		if b.sending {
+			b.stopLocked(nil)
+			b.mu.Unlock()
+			return
+		}
+		if !b.budget.reserveWithin(hostproto.ForwardChunk, maxReadAheadBytes) {
+			b.unread = watchConn(b.conn, b.left)
+			b.stopLocked(nil)
+			b.mu.Unlock()
+			return
+		}
+		b.mu.Unlock()
+		n, err := b.r.Read(chunk)
+		b.budget.used.Add(int64(n - len(chunk)))
+		b.mu.Lock()
+		if n > 0 {
+			b.ahead = append(b.ahead, bytes.Clone(chunk[:n]))
+			b.reserved += int64(n)
+		}
+		if err == nil {
+			b.changed.Broadcast()
+			b.mu.Unlock()
+			continue
+		}
+		b.stopLocked(err)
+		waiting := !b.sending && !b.ended.Load() && !errors.Is(err, io.EOF)
+		_, broken := errors.AsType[net.Error](err)
+		gone := waiting && (broken || errors.Is(err, io.ErrUnexpectedEOF))
+		if waiting && !gone {
+			b.unread = watchConn(b.conn, b.left)
+		}
+		b.mu.Unlock()
+		if gone {
+			b.left()
+		}
+		return
+	}
+}
+
+func (b *clientBody) stopLocked(err error) {
+	b.readsOn, b.stopped = false, err
+	b.changed.Broadcast()
+}
 
 func (b *clientBody) Read(p []byte) (int, error) {
 	b.reading.Lock()
@@ -214,7 +292,25 @@ func (b *clientBody) Read(p []byte) (int, error) {
 	if b.ended.Load() {
 		return 0, errBodyEnded
 	}
-	n, err := b.r.Read(p)
+	b.mu.Lock()
+	for len(b.ahead) == 0 && b.readsOn {
+		b.changed.Wait()
+	}
+	if len(b.ahead) > 0 {
+		n := copy(p, b.ahead[0])
+		if b.ahead[0] = b.ahead[0][n:]; len(b.ahead[0]) == 0 {
+			b.ahead = b.ahead[1:]
+		}
+		b.reserved -= int64(n)
+		b.budget.used.Add(-int64(n))
+		b.mu.Unlock()
+		return n, nil
+	}
+	n, err := 0, b.stopped
+	b.mu.Unlock()
+	if err == nil {
+		n, err = b.r.Read(p)
+	}
 	if err != nil && !errors.Is(err, io.EOF) && !b.ended.Load() {
 		b.failed = err
 	}
@@ -230,11 +326,37 @@ func (b *clientBody) end() {
 	_ = b.rc.SetReadDeadline(time.Now())
 	b.reading.Lock()
 	defer b.reading.Unlock()
+	<-b.done
+}
+
+func (b *clientBody) start() {
+	b.mu.Lock()
+	b.sending = true
+	b.mu.Unlock()
+	b.unwatch()
 }
 
 func (b *clientBody) unwatch() {
-	b.unread.stop(time.Time{})
+	b.mu.Lock()
+	watch := b.unread
 	b.unread = nil
+	b.mu.Unlock()
+	watch.stop(time.Time{})
+}
+
+func (b *clientBody) release() {
+	b.mu.Lock()
+	reads := b.readsOn
+	b.mu.Unlock()
+	if reads {
+		b.end()
+	}
+	<-b.done
+	b.unwatch()
+	b.mu.Lock()
+	b.budget.used.Add(-b.reserved)
+	b.ahead, b.reserved = nil, 0
+	b.mu.Unlock()
 }
 
 func (b *requestBody) resendable() bool { return b.stream == nil || !b.started }
@@ -245,8 +367,14 @@ const maxBufferedBodyBytes = 512 << 20
 
 type bodyBudget struct{ used atomic.Int64 }
 
-func (b *bodyBudget) reserve(n int64) bool {
-	if b.used.Add(n) > maxBufferedBodyBytes {
+// Bodies read ahead while they wait leave the rest of the budget to bodies
+// the edge must hold to send them.
+const maxReadAheadBytes = maxBufferedBodyBytes / 2
+
+func (b *bodyBudget) reserve(n int64) bool { return b.reserveWithin(n, maxBufferedBodyBytes) }
+
+func (b *bodyBudget) reserveWithin(n, limit int64) bool {
+	if b.used.Add(n) > limit {
 		b.used.Add(-n)
 		return false
 	}
@@ -271,9 +399,9 @@ func (br *budgetReader) Read(p []byte) (int, error) {
 }
 
 // readBody returns r's body on its way to a container. The server sees a
-// client leave only once the body is read to its end, so until a body left
-// unread here is read its connection is watched instead, and left is
-// called if the client leaves meanwhile.
+// client leave only once the body is read to its end, so while a body is
+// left unread here its connection is watched instead, and left is called if
+// the client leaves meanwhile.
 func (e *Edge) readBody(r *http.Request, rc *http.ResponseController, endpoint bool, left func()) (*requestBody, error) {
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
 		return &requestBody{release: func() {}}, nil
@@ -287,10 +415,9 @@ func (e *Edge) readBody(r *http.Request, rc *http.ResponseController, endpoint b
 		err = e.keep(body, shortBodyBytes)
 	default:
 		_ = rc.EnableFullDuplex()
-		client := &clientBody{r: r.Body, rc: rc, conn: connOf(r)}
-		client.unread = watchConn(client.conn, left)
+		client := newClientBody(r, rc, &e.bodies, left)
 		body.client, body.stream = client, client
-		body.release = client.unwatch
+		body.release = client.release
 	}
 	if err != nil {
 		body.release()
@@ -493,7 +620,7 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 	}
 	send := func() {
 		if body.client != nil && !body.upgrade {
-			body.client.unwatch()
+			body.client.start()
 		}
 		ex.started, body.started = true, true
 		go func() {

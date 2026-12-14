@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
@@ -337,6 +339,74 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 	if code := testkit.MustDocker(t, "wait", name); code != "0" {
 		logs, _ := testkit.Docker(t, "logs", name)
 		t.Fatalf("drained devbox exited %s: %s", code, logs)
+	}
+}
+
+func TestDevboxRootSeedReachesTheDiskBeforeItsMarker(t *testing.T) {
+	bin := dockerTest(t)
+	if _, err := exec.LookPath("mkfs.ext4"); err != nil {
+		t.Skip("mkfs.ext4 is not installed")
+	}
+	dir := t.TempDir()
+	link, root, image := filepath.Join(dir, "link"), filepath.Join(dir, "root"), filepath.Join(dir, "root.img")
+	for _, d := range []string{link, root} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := func(name string, args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(t.Context(), name, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s %v: %v: %s", name, args, err, out)
+		}
+	}
+	command("truncate", "-s", "256M", image)
+	command("mkfs.ext4", "-q", "-F", image)
+	command("mount", "-o", "loop", image, root)
+	t.Cleanup(func() { _ = unix.Unmount(root, 0) })
+
+	h := &harness{t: t, socket: filepath.Join(link, "agent.sock"), server: &linkServer{conns: make(chan *linkConn, 4)}}
+	h.listen()
+	t.Cleanup(h.grpc.Stop)
+	name := runContainer(t, "--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined",
+		"-v", bin+":/opt/lazycloud/bin/supervisor:ro", "-v", link+":/run/lazycloud", "-v", root+":/lazycloud/root",
+		"-e", SocketEnv+"=/run/lazycloud/agent.sock", "--entrypoint", "/opt/lazycloud/bin/supervisor", busybox)
+	c := h.accept()
+	c.configurePod(t, &hostproto.PodProcess{Root: "/lazycloud/root", WorkingDirectory: "/", Command: []string{"sleep", "600"}}, "")
+	c.until(t, isReady)
+
+	// The journal commits the marker on its own timer; committing it now
+	// and then stopping the filesystem without flushing anything more is
+	// the disk lost at that moment.
+	marker, err := os.Open(filepath.Join(root, seededMarker))
+	if err != nil {
+		t.Fatalf("the seeded root has no marker: %v", err)
+	}
+	if err := marker.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	// EXT4_IOC_SHUTDOWN, _IOR('X', 125, __u32), with EXT4_GOING_FLAGS_NOLOGFLUSH.
+	const shutdown, withoutFlush = 0x8004587D, 2
+	if err := unix.IoctlSetPointerInt(int(marker.Fd()), shutdown, withoutFlush); err != nil {
+		t.Fatalf("stop the root's filesystem: %v", err)
+	}
+	_ = marker.Close()
+	testkit.MustDocker(t, "rm", "-f", name)
+	if err := unix.Unmount(root, 0); err != nil {
+		t.Fatal(err)
+	}
+	command("mount", "-o", "loop", image, root)
+
+	if _, err := os.Stat(filepath.Join(root, seededMarker)); err != nil {
+		t.Fatalf("the committed marker is gone: %v", err)
+	}
+	want := testkit.MustDocker(t, "run", "--rm", busybox, "stat", "-c", "%s", "/bin/busybox")
+	info, err := os.Stat(filepath.Join(root, "bin/busybox"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strconv.FormatInt(info.Size(), 10); got != want {
+		t.Fatalf("the root marked seeded holds bin/busybox of %s bytes, want %s", got, want)
 	}
 }
 

@@ -83,7 +83,7 @@ func (t CatalogType) DataVolumeGiB() int64 {
 	if t.InstanceStore {
 		return 0
 	}
-	return (hostproto.FrameCacheBytes + int64(t.DiskSlots())*hostproto.DiskDirtyBytes) / gib
+	return hostproto.DataVolumeBytes(t.DiskSlots()) / gib
 }
 
 func (t CatalogType) volumesMicros(region string, hibernate, reserve bool) int64 {

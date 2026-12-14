@@ -22,10 +22,7 @@ import (
 // SDK in the container sends its API calls there.
 const APISocketEnv = "LAZYCLOUD_CONTAINER_API"
 
-const (
-	maxAPIBody  = 32 << 20
-	maxAPICalls = 32
-)
+const maxAPIBody = 32 << 20
 
 const identifiedBySocketNotCredential = "Authorization"
 
@@ -46,7 +43,7 @@ func (s *Supervisor) serveAPI(ctx context.Context, path string, client hostproto
 		_ = listener.Close()
 		return fmt.Errorf("chmod API socket: %w", err)
 	}
-	proxy := &apiProxy{client: client, calls: make(chan struct{}, maxAPICalls)}
+	proxy := &apiProxy{client: client}
 	server := &http.Server{Handler: proxy, ReadHeaderTimeout: 10 * time.Second}
 	stopped := context.AfterFunc(ctx, func() { _ = server.Close() })
 	defer stopped()
@@ -58,18 +55,11 @@ func (s *Supervisor) serveAPI(ctx context.Context, path string, client hostproto
 
 type apiProxy struct {
 	client hostproto.ContainerLinkClient
-	calls  chan struct{}
 }
 
 func (p *apiProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength > maxAPIBody {
 		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the request body exceeds 32 MiB")
-		return
-	}
-	select {
-	case p.calls <- struct{}{}:
-		defer func() { <-p.calls }()
-	case <-r.Context().Done():
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())

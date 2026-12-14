@@ -340,7 +340,7 @@ func (q *Queries) PinnedDeployments(ctx context.Context, arg PinnedDeploymentsPa
 }
 
 const pinnedMachine = `-- name: PinnedMachine :one
-select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at, h.runs_docker,
+select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at, h.runs_docker, h.disk_slots,
        joined_architecture(h) as architecture,
        coalesce((select i.architecture from images i where i.id = $1), '')::text as image_architecture
 from hosts h
@@ -362,6 +362,7 @@ type PinnedMachineRow struct {
 	CapacityState     string
 	LastSeenAt        *time.Time
 	RunsDocker        *bool
+	DiskSlots         int32
 	Architecture      string
 	ImageArchitecture string
 }
@@ -376,6 +377,7 @@ func (q *Queries) PinnedMachine(ctx context.Context, arg PinnedMachineParams) (P
 		&i.CapacityState,
 		&i.LastSeenAt,
 		&i.RunsDocker,
+		&i.DiskSlots,
 		&i.Architecture,
 		&i.ImageArchitecture,
 	)

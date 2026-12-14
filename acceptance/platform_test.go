@@ -326,7 +326,7 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 	grpcListener := testkit.Listen(t)
 	p.hosts = grpcListener.Addr().String()
 	edgeServer := &http.Server{Handler: tel.EdgeHandler(p.edge), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
-	apiServer := &http.Server{Handler: tel.HTTPHandler(apiHandler), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
+	apiServer := &http.Server{Handler: tel.HTTPHandler(apiHandler, logger), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
 	sched := scheduling.NewScheduling(pool, p.execution, logger)
 	planWake, cancelWake := listener.Subscribe(database.ChannelExecution, "")
 	deliveryConfig := callbacks.DefaultCallbackConfig()

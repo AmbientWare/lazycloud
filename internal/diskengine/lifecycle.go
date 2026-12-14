@@ -14,9 +14,10 @@ import (
 // Seal makes everything written to an attached disk so far part of a sealed
 // layer, which Publish then uploads. It flushes the filesystem and freezes
 // it only when the head took writes. An attachment whose daemon, device,
-// mount or served base is gone, before the seal or during it, or whose
-// daemon answers nothing for the silence limit and is killed, is released
-// and its head sealed with the writes that reached it; Seal then returns
+// mount or served base is gone, whose filesystem stops after a write
+// failed, before the seal or during it, or whose daemon answers nothing for
+// the silence limit and is killed, is released and its head sealed with
+// the writes that reached it; Seal then returns
 // ErrAttachmentLost, saying what went, and the disk is detached. A detached
 // disk whose head may hold unsealed writes is sealed without a daemon.
 // Sealing a disk with nothing new succeeds without change.
@@ -35,11 +36,13 @@ func (e *Engine) Seal(ctx context.Context, diskID string) error {
 				return nil
 			}
 			if lost = attachmentLost(p, state); lost == nil {
-				return err
+				if lost = filesystemLost(err); lost == nil {
+					return err
+				}
 			}
 		}
 		mountpoint := state.Attachment.Mountpoint
-		if err := e.releaseAttachment(ctx, p, state); err != nil {
+		if err := e.releaseAttachment(ctx, p, state, lost); err != nil {
 			return fmt.Errorf("release disk %s, whose attachment was lost (%s): %w", p.id, lost.Error(), err)
 		}
 		return fmt.Errorf("disk %s at %s: %w", p.id, mountpoint, lost)
@@ -56,7 +59,7 @@ func attachmentLost(p diskPaths, state *diskState) *lostError {
 	case err != nil:
 		return &lostError{lostChecked, err}
 	case healthy:
-		return nil
+		return filesystemReadOnly(a)
 	}
 	if daemonMayRun(p, a.DaemonPID) {
 		return &lostError{lostDevice, fmt.Errorf("its NBD device %s or mount at %s went", a.Device, a.Mountpoint)}
@@ -161,6 +164,10 @@ func sealFrozen(ctx context.Context, p diskPaths, state *diskState, client *qmpC
 		state.Head = previous
 		return errors.Join(cause, saveState(p, state), removeIfExists(path))
 	}
+	// A caller that leaves once the daemon has a command would roll back a
+	// layer the daemon may already export; the daemon's answer, or the kill
+	// of a silent daemon, ends the wait instead.
+	ctx = context.WithoutCancel(ctx)
 	if err := client.execute(ctx, "blockdev-add", layerBlockdev(p, next, nil, true), nil); err != nil {
 		return rollback(err)
 	}
@@ -171,7 +178,7 @@ func sealFrozen(ctx context.Context, p diskPaths, state *diskState, client *qmpC
 		}},
 	}, nil)
 	if err != nil {
-		delErr := client.execute(context.WithoutCancel(ctx), "blockdev-del", map[string]any{"node-name": next.node()}, nil)
+		delErr := client.execute(ctx, "blockdev-del", map[string]any{"node-name": next.node()}, nil)
 		return rollback(errors.Join(err, delErr))
 	}
 	return nil
@@ -186,7 +193,7 @@ func sealFrozen(ctx context.Context, p diskPaths, state *diskState, client *qmpC
 func (e *Engine) Detach(ctx context.Context, diskID string) error {
 	return e.withDisk(ctx, diskID, loadState, func(p diskPaths, state *diskState) error {
 		if state != nil {
-			if err := e.teardown(ctx, p, state); err != nil {
+			if err := e.teardown(ctx, p, state, nil); err != nil {
 				return err
 			}
 		}
@@ -210,7 +217,7 @@ func (e *Engine) Recover(ctx context.Context, diskID string) error {
 			return nil
 		}
 		if state.Attachment != nil {
-			if err := e.releaseAttachment(ctx, p, state); err != nil {
+			if err := e.releaseAttachment(ctx, p, state, nil); err != nil {
 				return err
 			}
 		} else if err := sealOrphanedHead(ctx, p, state); err != nil {
@@ -221,9 +228,9 @@ func (e *Engine) Recover(ctx context.Context, diskID string) error {
 	})
 }
 
-func (e *Engine) releaseAttachment(ctx context.Context, p diskPaths, state *diskState) error {
+func (e *Engine) releaseAttachment(ctx context.Context, p diskPaths, state *diskState, lost *lostError) error {
 	state.Head = headMayHoldWrites
-	if err := e.teardown(ctx, p, state); err != nil {
+	if err := e.teardown(ctx, p, state, lost); err != nil {
 		return err
 	}
 	return sealOrphanedHead(ctx, p, state)

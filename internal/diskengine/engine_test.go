@@ -380,6 +380,11 @@ func attachDisk(t *testing.T, silence time.Duration) *attachedDisk {
 	}
 	h := newHost(t, 64*frame, http.DefaultClient)
 	h.engine.silence = silence
+	return h.attachDisk(t)
+}
+
+func (h *host) attachDisk(t *testing.T) *attachedDisk {
+	t.Helper()
 	req := AttachRequest{DiskID: uuid.NewString(), SizeBytes: 1 << 30, Mountpoint: filepath.Join(t.TempDir(), "mnt")}
 	store := testStore(t)
 	h.grant(t, store, req.DiskID)
@@ -1103,6 +1108,54 @@ func TestSealReportsALostAttachmentOnlyOnceItReleasedIt(t *testing.T) {
 	d.attachesAgain(t)
 }
 
+func TestSealReleasesADiskWhoseFilesystemFailedAfterAWriteDidNotReachIt(t *testing.T) {
+	if err := Check(); err != nil {
+		t.Fatal(err)
+	}
+	h := newHost(t, 64*frame, http.DefaultClient)
+	if err := os.MkdirAll(h.engine.root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mount("tmpfs", h.engine.root, "tmpfs", 0, "size=256m"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(h.engine.root, unix.MNT_DETACH) })
+	d := h.attachDisk(t)
+	ctx := context.WithoutCancel(t.Context())
+	if err := d.engine.Seal(ctx, d.req.DiskID); err != nil {
+		t.Fatal(err)
+	}
+
+	filler, err := os.Create(filepath.Join(h.engine.root, "filler"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st unix.Statfs_t
+	if err := unix.Statfs(h.engine.root, &st); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Fallocate(int(filler.Fd()), 0, 0, int64(st.Bavail)*st.Bsize); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.rewrite(d.unwritten(), true); err == nil {
+		t.Fatal("a write the machine had no room for reported success")
+	}
+	testkit.Eventually(t, "the disk's filesystem stops taking writes", func() bool {
+		return errors.Is(os.WriteFile(filepath.Join(d.req.Mountpoint, "probe"), nil, 0o600), unix.EROFS)
+	})
+	if err := errors.Join(filler.Close(), os.Remove(filler.Name())); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.engine.Seal(ctx, d.req.DiskID); !errors.Is(err, ErrAttachmentLost) {
+		t.Fatalf("sealing a disk whose filesystem failed returned %v, want ErrAttachmentLost", err)
+	}
+	if disks, err := d.engine.List(ctx); err != nil || len(disks) != 1 || disks[0].Attached || disks[0].Lost != lostFilesystem {
+		t.Fatalf("the engine lists %+v, %v; want the disk detached and its loss recorded as %q", disks, err, lostFilesystem)
+	}
+	d.attachesAgain(t)
+}
+
 func TestDetachDropsTheGrantOfADiskNeverServed(t *testing.T) {
 	h := newHost(t, 64*frame, http.DefaultClient)
 	diskID := uuid.NewString()
@@ -1201,5 +1254,44 @@ func TestHolderCollectsASupersededUpload(t *testing.T) {
 	lostIndex := hostproto.DiskIndexKey(diskID, lost.Generation, lost.IndexSHA256)
 	if _, err := storagetest.Client().HeadObject(ctx, &s3.HeadObjectInput{Bucket: &store.Bucket, Key: &lostIndex}); err == nil {
 		t.Fatal("the lost upload's index outlived its collection")
+	}
+}
+
+type leavingAfterSend struct {
+	net.Conn
+	command []byte
+	leave   context.CancelFunc
+}
+
+func (c *leavingAfterSend) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if bytes.Contains(b, c.command) {
+		c.leave()
+	}
+	return n, err
+}
+
+func TestASealWhoseCallerLeavesOnceTheDaemonHasTheNewLayerRecordsTheLayerTheDaemonExports(t *testing.T) {
+	requireTools(t, toolDaemon, toolImage, toolRunUnit, "qemu-io")
+	store := testStore(t)
+	first := newHost(t, 64*frame, http.DefaultClient)
+	p, state := attachUnmounted(t, first, store, AttachRequest{DiskID: uuid.NewString(), SizeBytes: testDiskBytes, Mountpoint: "/unused"})
+	writeExport(t, p, 0, frame, 0xa1)
+	client, err := first.engine.served(p, state.Attachment).dialMonitor(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileHead(t.Context(), p, state, client); err != nil {
+		t.Fatal(err)
+	}
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	client.conn = &leavingAfterSend{Conn: client.conn, command: []byte(`"transaction"`), leave: leave}
+	sealErr := sealFrozen(ctx, p, state, client)
+	_ = client.close()
+
+	recorded := reload(t, p)
+	if err := first.engine.served(p, recorded.Attachment).monitor(t.Context(), recorded, func(*qmpClient) error { return nil }); err != nil {
+		t.Fatalf("after a seal whose caller left (%v) the disk's daemon could not be used: %v", sealErr, err)
 	}
 }

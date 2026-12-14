@@ -722,9 +722,9 @@ def machine_join(
         bool,
         typer.Option(
             "--background/--foreground",
-            help="Install a background service. Runs in the foreground by default.",
+            help="Install the agent as a service that keeps running, or run it in this terminal.",
         ),
-    ] = False,
+    ] = True,
     service_manager: Annotated[
         str,
         typer.Option("--service-manager", help="Service manager for background installs."),

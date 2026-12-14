@@ -9,6 +9,9 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // BufferedConn is a connection whose first bytes were already read into
@@ -20,6 +23,15 @@ type BufferedConn struct {
 
 func (c *BufferedConn) Read(p []byte) (int, error) {
 	return c.Reader.Read(p) //nolint:wrapcheck // Readers compare io.EOF.
+}
+
+// SyscallConn reaches the connection's descriptor when it has one.
+func (c *BufferedConn) SyscallConn() (syscall.RawConn, error) {
+	conn, ok := c.Conn.(syscall.Conn)
+	if !ok {
+		return nil, fmt.Errorf("a %T has no descriptor", c.Conn)
+	}
+	return conn.SyscallConn() //nolint:wrapcheck // the embedded connection's own answer
 }
 
 // CloseWrite half-closes the connection when it supports that.
@@ -56,27 +68,59 @@ type Stream interface {
 	CloseWrite() error
 }
 
-// Splice copies between a and b until both directions end or ctx does, and
-// closes both. When one stops sending, the other is told so and may still
-// answer.
+// Splice copies between a and b until both directions end, a side that
+// stopped sending also stops receiving, or ctx ends, and closes both. When
+// one stops sending, the other is told so and may still answer.
 func Splice(ctx context.Context, a, b Stream) {
 	stop := context.AfterFunc(ctx, func() {
 		_ = a.Close()
 		_ = b.Close()
 	})
 	defer stop()
+	hungUp := make(chan struct{}, 2)
+	relay := func(dst, src Stream) {
+		_, _ = io.Copy(dst, src)
+		_ = dst.CloseWrite()
+		if awaitHangup(src) {
+			hungUp <- struct{}{}
+		}
+	}
 	var copies sync.WaitGroup
-	copies.Go(func() {
-		_, _ = io.Copy(b, a)
-		_ = b.CloseWrite()
-	})
-	copies.Go(func() {
-		_, _ = io.Copy(a, b)
-		_ = a.CloseWrite()
-	})
-	copies.Wait()
+	copies.Go(func() { relay(b, a) })
+	copies.Go(func() { relay(a, b) })
+	copied := make(chan struct{})
+	go func() {
+		copies.Wait()
+		close(copied)
+	}()
+	select {
+	case <-copied:
+	case <-hungUp:
+	}
 	_ = a.Close()
 	_ = b.Close()
+	<-copied
+}
+
+func awaitHangup(s Stream) bool {
+	conn, ok := s.(syscall.Conn)
+	if !ok {
+		return false
+	}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return false
+	}
+	hungUp := false
+	err = raw.Read(func(fd uintptr) bool {
+		fds := []unix.PollFd{{Fd: int32(fd)}} //nolint:gosec // a descriptor fits an int32
+		if _, err := unix.Poll(fds, 0); err != nil {
+			return false
+		}
+		hungUp = fds[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
+		return hungUp
+	})
+	return err == nil && hungUp
 }
 
 // RouteSource is the address this machine sends from to reach address, a

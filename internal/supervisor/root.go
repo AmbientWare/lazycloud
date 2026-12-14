@@ -45,11 +45,8 @@ func enterRoot(root string) error {
 			}
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, seededMarker)), 0o755); err != nil {
-			return fmt.Errorf("record the seeded root: %w", err)
-		}
-		if err := os.WriteFile(filepath.Join(root, seededMarker), nil, 0o644); err != nil {
-			return fmt.Errorf("record the seeded root: %w", err)
+		if err := markSeeded(root); err != nil {
+			return err
 		}
 		fmt.Fprintf(os.Stderr, "seeded the devbox root %s in %s\n", root, time.Since(started).Round(time.Millisecond))
 	} else if err != nil {
@@ -162,6 +159,38 @@ func bindInto(root string, m hostproto.Mount) error {
 		if err := unix.Mount("", target, "", unix.MS_BIND|unix.MS_REMOUNT|flags, ""); err != nil {
 			return fmt.Errorf("remount %s in the devbox root: %w", m.Path, err)
 		}
+	}
+	return nil
+}
+
+// markSeeded records a finished seed only once the copy is on the disk, so
+// a disk lost after the marker reached it never holds a root of empty files
+// that later starts take as seeded.
+func markSeeded(root string) error {
+	if err := syncFilesystem(root); err != nil {
+		return fmt.Errorf("flush the seeded root: %w", err)
+	}
+	marker := filepath.Join(root, seededMarker)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		return fmt.Errorf("record the seeded root: %w", err)
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		return fmt.Errorf("record the seeded root: %w", err)
+	}
+	if err := syncFilesystem(root); err != nil {
+		return fmt.Errorf("record the seeded root: %w", err)
+	}
+	return nil
+}
+
+func syncFilesystem(path string) error {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := unix.Syncfs(fd); err != nil {
+		return fmt.Errorf("sync %s: %w", path, err)
 	}
 	return nil
 }

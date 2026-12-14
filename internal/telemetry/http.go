@@ -31,10 +31,13 @@ const RequestIDHeader = "X-Request-Id"
 
 type routeKey struct{}
 
-type route struct{ name string }
+type route struct {
+	name  string
+	waits bool
+}
 
-// SetRoute names the operation serving the request. Metrics and the span use
-// it instead of the raw path, which holds ids.
+// SetRoute names the operation serving the request. Metrics, the span and
+// the slow request log use it instead of the raw path, which holds ids.
 func SetRoute(ctx context.Context, name string) {
 	if r, ok := ctx.Value(routeKey{}).(*route); ok {
 		r.name = name
@@ -42,9 +45,24 @@ func SetRoute(ctx context.Context, name string) {
 	trace.SpanFromContext(ctx).SetName(name)
 }
 
+// SetWaits marks an operation that holds its answer on purpose, as a long
+// poll does, so the slow request log leaves it out.
+func SetWaits(ctx context.Context) {
+	if r, ok := ctx.Value(routeKey{}).(*route); ok {
+		r.waits = true
+	}
+}
+
+// SlowRequest is how long a request may go unanswered before the slow
+// request log records it.
+const SlowRequest = 2 * time.Second
+
 // HTTPHandler traces next, assigns each request an id that its logs carry,
-// and records its operation, status and duration on t's registry.
-func (t *Telemetry) HTTPHandler(next http.Handler) http.Handler {
+// and records its operation, status and duration on t's registry. It logs
+// at warn each request answered after SlowRequest or left by its caller
+// before any answer, unless its operation waits by design; a stream counts
+// as answered once its headers are sent.
+func (t *Telemetry) HTTPHandler(next http.Handler, logger *slog.Logger) http.Handler {
 	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "lazycloud_http_request_duration_seconds",
 		Help:    "Public API request duration by operation and status, up to the end of the response.",
@@ -61,12 +79,23 @@ func (t *Telemetry) HTTPHandler(next http.Handler) http.Handler {
 		rt := &route{name: "unmatched"}
 		ctx := context.WithValue(r.Context(), routeKey{}, rt)
 		ctx = With(ctx, slog.String(KeyRequest, id))
-		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		began := time.Now()
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK, began: began, caller: r.Context()}
 		inFlight.Inc()
 		defer func() {
 			inFlight.Dec()
-			duration.WithLabelValues(rt.name, strconv.Itoa(recorder.status)).Observe(time.Since(began).Seconds())
+			took := time.Since(began)
+			duration.WithLabelValues(rt.name, strconv.Itoa(recorder.status)).Observe(took.Seconds())
+			answered, left := took, r.Context().Err() != nil
+			if recorder.wroteHeader {
+				answered, left = recorder.answered, recorder.left
+			}
+			if rt.waits || !left && answered < SlowRequest {
+				return
+			}
+			logger.WarnContext(ctx, "slow or abandoned request", "method", r.Method, "operation", rt.name,
+				"status", recorder.status, "answered_after", answered, "duration", took,
+				"caller_left", left, "cf_ray", r.Header.Get("Cf-Ray"))
 		}()
 		next.ServeHTTP(recorder, r.WithContext(ctx))
 	})
@@ -92,17 +121,28 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
+	began       time.Time
+	caller      context.Context //nolint:containedctx // read when the answer starts
+	answered    time.Duration
+	left        bool
+}
+
+func (r *statusRecorder) answer() {
+	if !r.wroteHeader {
+		r.wroteHeader, r.answered, r.left = true, time.Since(r.began), r.caller.Err() != nil
+	}
 }
 
 func (r *statusRecorder) WriteHeader(status int) {
 	if !r.wroteHeader {
-		r.status, r.wroteHeader = status, true
+		r.status = status
 	}
+	r.answer()
 	r.ResponseWriter.WriteHeader(status)
 }
 
 func (r *statusRecorder) Write(b []byte) (int, error) {
-	r.wroteHeader = true
+	r.answer()
 	return r.ResponseWriter.Write(b)
 }
 

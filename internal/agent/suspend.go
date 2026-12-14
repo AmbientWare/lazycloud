@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc/connectivity"
 )
 
 const sleepThreshold = time.Second
@@ -117,13 +118,22 @@ func (a *Agent) watchSleep(ctx context.Context) {
 			continue
 		}
 		a.log.Info("resumed from sleep; reconnecting", "slept_seconds", slept.Seconds())
-		a.resumed()
+		a.resumed(ctx)
 	}
 }
 
-func (a *Agent) resumed() {
+func (a *Agent) resumed(ctx context.Context) {
+	ready := make([]bool, len(a.serverConns))
+	for i, conn := range a.serverConns {
+		ready[i] = conn.GetState() == connectivity.Ready
+	}
 	a.conns.closeAll()
-	for _, conn := range a.serverConns {
+	// gRPC sees a closed socket only once its reader fails; a session opened
+	// before then is sent down the closed connection and fails again.
+	for i, conn := range a.serverConns {
+		if ready[i] {
+			conn.WaitForStateChange(ctx, connectivity.Ready)
+		}
 		conn.ResetConnectBackoff()
 	}
 	a.mu.Lock()

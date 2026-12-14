@@ -26,6 +26,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 )
@@ -40,19 +42,46 @@ var (
 	// failed attach: it holds nothing to publish.
 	ErrNoLocalState = errors.New("disk has no local state")
 	// ErrAttachmentLost marks an attached disk whose daemon, device, mount
-	// or served generation had gone, or whose daemon answered nothing and
-	// was killed. Seal releases what remained and seals what had reached the
-	// head, so the disk is detached and its writes publish.
+	// or served generation had gone, whose filesystem stopped after a write
+	// failed, or whose daemon answered nothing and was killed. Seal releases
+	// what remained and seals what had reached the head, so the disk is
+	// detached and its writes publish.
 	ErrAttachmentLost = errors.New("disk attachment lost")
 )
 
 const (
-	lostBase    = "the machine's storage service restarted"
-	lostChecked = "the machine could not check the disk"
-	lostDevice  = "the disk's connection on the machine closed"
-	lostDaemon  = "the machine's disk service stopped"
-	lostSilent  = "the machine's disk service stopped responding"
+	lostBase       = "the machine's storage service restarted"
+	lostChecked    = "the machine could not check the disk"
+	lostDevice     = "the disk's connection on the machine closed"
+	lostDaemon     = "the machine's disk service stopped"
+	lostSilent     = "the machine's disk service stopped responding"
+	lostFilesystem = "a write to the disk failed on the machine"
 )
+
+// A write to a disk that fails, as when the machine's data volume fills,
+// loses what the filesystem had taken, and the kernel stops the filesystem
+// until it is unmounted. Some kernels mark it read-only, which statfs
+// shows; others keep it writable and fail its flushes with EROFS or EIO,
+// which sync marks errFilesystemStopped.
+var errFilesystemStopped = errors.New("the disk's filesystem stopped after a write failed")
+
+func filesystemLost(err error) *lostError {
+	if !errors.Is(err, errFilesystemStopped) {
+		return nil
+	}
+	return &lostError{lostFilesystem, err}
+}
+
+func filesystemReadOnly(a *attachment) *lostError {
+	var st unix.Statfs_t
+	if err := unix.Statfs(a.Mountpoint, &st); err != nil {
+		return &lostError{lostChecked, fmt.Errorf("stat the filesystem at %s: %w", a.Mountpoint, err)}
+	}
+	if st.Flags&unix.ST_RDONLY == 0 {
+		return nil
+	}
+	return &lostError{lostFilesystem, fmt.Errorf("%w: %s turned read-only", errFilesystemStopped, a.Mountpoint)}
+}
 
 type lostError struct {
 	reason string

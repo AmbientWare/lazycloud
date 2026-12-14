@@ -47,7 +47,7 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 				}
 				return nil
 			}
-			if err := e.teardown(ctx, p, state); err != nil {
+			if err := e.teardown(ctx, p, state, nil); err != nil {
 				return fmt.Errorf("release the previous attachment: %w", err)
 			}
 		}
@@ -63,7 +63,7 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 		err = telemetry.Step(ctx, "diskengine.connect_and_mount", func(ctx context.Context) error { return e.connectAndMount(ctx, p, state) },
 			attribute.Bool("lazycloud.format", formats))
 		if err != nil {
-			return errors.Join(err, e.teardown(context.WithoutCancel(ctx), p, state))
+			return errors.Join(err, e.teardown(context.WithoutCancel(ctx), p, state, nil))
 		}
 		e.log.InfoContext(ctx, "disk attached", "disk_id", p.id, "generation", generationOf(state.Base),
 			"formatted", formats, "device", state.Attachment.Device)
@@ -278,13 +278,15 @@ func baseLost(a *attachment) error {
 	return nil
 }
 
-func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState) error {
+func (e *Engine) teardown(ctx context.Context, p diskPaths, state *diskState, lost *lostError) error {
 	a := state.Attachment
 	if a == nil {
 		return nil
 	}
 	d := e.served(p, a)
-	lost := attachmentLost(p, state)
+	if lost == nil {
+		lost = attachmentLost(p, state)
+	}
 	if lost != nil && a.Mounted {
 		state.Lost = lost.reason
 		e.log.WarnContext(ctx, "disk attachment lost", "disk_id", p.id, "cause", lost)
