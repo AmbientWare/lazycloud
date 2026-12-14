@@ -404,7 +404,7 @@ func Run(ctx context.Context, cfg Config) error {
 	a.volumes.sources = snapshotter.Volumes
 	a.diskEngine = diskengine.New(layersource.DiskRoot, snapshotter.Disks, a.log.With("component", "disk"))
 	if a.diskErr = diskErr; a.diskErr != nil {
-		a.log.Info("durable disks are unavailable on this host", "reason", a.diskErr)
+		a.log.Warn("durable disks are unavailable on this host", "reason", a.diskErr)
 	}
 	if infoErr != nil {
 		return infoErr

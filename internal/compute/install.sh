@@ -48,6 +48,7 @@ main() {
   resolve_release
   require_host
   require_docker
+  warn_disks
   choose_paths
   install_release
 
@@ -185,6 +186,19 @@ require_docker() {
   fi
 }
 
+warn_disks() {
+  packages=""
+  { command -v qemu-storage-daemon && command -v qemu-img; } >/dev/null 2>&1 || packages="$packages qemu-utils"
+  command -v nbd-client >/dev/null 2>&1 || packages="$packages nbd-client"
+  { command -v mkfs.ext4 && command -v resize2fs; } >/dev/null 2>&1 || packages="$packages e2fsprogs"
+  if [ -n "$packages" ]; then
+    warn "disks won't be available on this machine until you install$packages (Debian and Ubuntu package names)"
+  fi
+  if [ ! -d /sys/module/nbd ]; then
+    warn "disks won't be available on this machine until the nbd kernel module loads; load it now and at boot with: modprobe nbd nbds_max=128 && echo nbd > /etc/modules-load.d/nbd.conf && echo 'options nbd nbds_max=128' > /etc/modprobe.d/nbd.conf"
+  fi
+}
+
 choose_paths() {
   ROOT=/opt/lazycloud/agent
   [ -n "$STATE_DIR" ] || STATE_DIR=/var/lib/lazycloud/agent
@@ -284,6 +298,10 @@ install_service() {
 
 say() {
   printf '=> %s\n' "$1" >&2
+}
+
+warn() {
+  printf 'warning: %s\n' "$1" >&2
 }
 
 fail() {
