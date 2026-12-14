@@ -1,8 +1,10 @@
 package edge
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -37,9 +39,10 @@ func TestDomainRegistrationAsksTheProviderOnItsZoneAndARefusedCredentialRegister
 		status     int
 		body       string
 		registered bool
+		refusal    apitypes.ErrorCode
 	}{
 		{name: "accepted", status: http.StatusOK, body: cloudflareCreated, registered: true},
-		{name: "credential refused", status: http.StatusForbidden, body: cloudflareAuthenticationError},
+		{name: "credential refused", status: http.StatusForbidden, body: cloudflareAuthenticationError, refusal: apitypes.Unavailable},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -61,9 +64,11 @@ func TestDomainRegistrationAsksTheProviderOnItsZoneAndARefusedCredentialRegister
 			}))
 			t.Cleanup(provider.Close)
 
+			var logged bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelError}))
 			pool := dbtest.New(t)
 			e := newTestEdgeConfig(t, pool, Config{
-				Domains: NewCloudflare(provider.URL, zone, token), RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval,
+				Domains: NewCloudflare(provider.URL, zone, token, logger), RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval,
 			})
 			dbtest.NewWorkspace(t, pool, "ws")
 			dbtest.OwnWorkspaces(t, pool)
@@ -77,12 +82,14 @@ func TestDomainRegistrationAsksTheProviderOnItsZoneAndARefusedCredentialRegister
 			if len(got) != 1 || got[0] != want {
 				t.Fatalf("the provider received %+v; want one %+v", got, want)
 			}
-			if c.registered {
-				if err != nil {
-					t.Fatalf("register: %v", err)
-				}
-			} else if code := apitypes.CodeOf(err); err == nil || code == apitypes.Internal {
-				t.Fatalf("register with the provider refusing the credential = %v (%s); want a typed refusal, not an internal error", err, code)
+			if c.registered && err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			if !c.registered && apitypes.CodeOf(err) != c.refusal {
+				t.Fatalf("register with the provider refusing the credential = %v (%s); want %s", err, apitypes.CodeOf(err), c.refusal)
+			}
+			if errorLogged := logged.Len() > 0; errorLogged != (c.refusal != "") {
+				t.Fatalf("error-level log %q; want one only when the provider refuses the credential", logged.String())
 			}
 			_, err = e.GetDomain(t.Context(), user, "shop.example.com")
 			if registered := err == nil; registered != c.registered || (!registered && apitypes.CodeOf(err) != apitypes.NotFound) {
