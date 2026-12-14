@@ -31,6 +31,7 @@ export function useWorkspaceDeletionController({
   const queryClient = useQueryClient();
   const commandInFlight = useRef(false);
   const [target, setTarget] = useState<WorkspaceDeletionTarget | null>(null);
+  const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
 
   const remove = useMutation({
@@ -62,8 +63,7 @@ export function useWorkspaceDeletionController({
         replacePath(`/w/${encodeURIComponent(nextWorkspace.name)}/map`);
       }
 
-      setTarget(null);
-      setConfirmation("");
+      setOpen(false);
       void queryClient.invalidateQueries({ queryKey: sessionKey, exact: true });
     },
     onSettled: () => {
@@ -76,17 +76,18 @@ export function useWorkspaceDeletionController({
     remove.reset();
     setConfirmation("");
     setTarget({ workspace, selected });
+    setOpen(true);
   };
 
   const close = () => {
     if (remove.isPending) return;
     remove.reset();
-    setConfirmation("");
-    setTarget(null);
+    setOpen(false);
   };
 
   const submit = () => {
     if (
+      !open ||
       !target ||
       confirmation !== target.workspace.name ||
       remove.isPending ||
@@ -104,6 +105,7 @@ export function useWorkspaceDeletionController({
     confirmation,
     error: remove.error,
     isPending: remove.isPending,
+    open,
     setConfirmation,
     submit,
     target,

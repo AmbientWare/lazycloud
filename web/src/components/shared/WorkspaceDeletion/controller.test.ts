@@ -37,7 +37,7 @@ describe("workspace deletion controller", () => {
     act(() => result.current.setConfirmation(target.name));
     act(() => result.current.submit());
 
-    await waitFor(() => expect(result.current.target).toBeNull());
+    await waitFor(() => expect(result.current.open).toBe(false));
     expect(deleteCommand).toHaveBeenCalledWith(target.name);
     expect(queryClient.getQueryData(currentSessionQueryOptions().queryKey)).toEqual({
       user: sessionUser(),
@@ -67,8 +67,9 @@ describe("workspace deletion controller", () => {
     });
 
     act(() => result.current.begin(kept, false));
-    expect(result.current.target).toBeNull();
+    expect(result.current.open).toBe(false);
     act(() => result.current.begin(spare, false));
+    expect(result.current.open).toBe(true);
     expect(result.current.target?.workspace).toBe(spare);
   });
 });
