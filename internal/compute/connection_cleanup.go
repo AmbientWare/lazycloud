@@ -103,13 +103,11 @@ func (c *Compute) settle(ctx context.Context, conn Connection, o outcome) error 
 			return awaitCustomer(ctx, q, conn, attempts, &step)
 		case o.until != nil:
 			return setPhase(ctx, q, conn.ID, conn.stage(), new(min(time.Until(*o.until), time.Minute)), attempts)
-		case conn.Phase == ConnActionRequire:
-			return awaitCustomer(ctx, q, conn, attempts, conn.Customer)
-		case attempts >= cleanupAttempts:
+		case o.err != nil && conn.Phase == ConnActionRequire, attempts >= cleanupAttempts:
 			return awaitCustomer(ctx, q, conn, attempts,
-				cmp.Or(o.action, &CustomerStep{URL: stacksURL(connectionRegion), Label: "Review LazyCloud's resources in AWS"}))
+				cmp.Or(o.action, conn.Customer, &CustomerStep{URL: stacksURL(connectionRegion), Label: "Review LazyCloud's resources in AWS"}))
 		}
-		return setPhase(ctx, q, conn.ID, conn.Phase, new(cleanupBackoff(attempts)), attempts+1)
+		return setPhase(ctx, q, conn.ID, conn.stage(), new(cleanupBackoff(attempts)), attempts+1)
 	})
 	if err == nil && o.err != nil && refused == nil {
 		err = fmt.Errorf("connection step: %w", o.err)

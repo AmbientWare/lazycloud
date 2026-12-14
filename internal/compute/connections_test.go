@@ -388,18 +388,6 @@ func (c *customerAWS) restorePolicy(arn string) {
 	r.policies, r.granting = r.stripped, maps.Clone(r.stripped)
 }
 
-// policiesOf lists the role's inline policies, and false once the role is
-// gone.
-func (c *customerAWS) policiesOf(arn string) ([]string, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	r, ok := c.roles[arn]
-	if !ok {
-		return nil, false
-	}
-	return slices.Sorted(maps.Keys(r.policies)), true
-}
-
 func (c *customerAWS) deleteRole(arn string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -769,25 +757,14 @@ func roleDeletedBy(e *ec2fake.Emulator, arn string) string {
 func removeUnattended(t *testing.T, o owners, account identity.UserID, conn compute.Connection) {
 	t.Helper()
 	for n := 0; n < 15 && phaseOf(t, o, account) != ""; n++ {
-		if c := current(t, o, account); c.Phase == compute.ConnActionRequire {
-			t.Fatalf("the removal stopped for the customer: %+v", c.Customer)
-		}
 		due(t, o, conn)
 		advance(t, o)
+		if c := current(t, o, account); c != nil && c.Phase == compute.ConnActionRequire {
+			t.Fatalf("the removal stopped for the customer: %+v", c.Customer)
+		}
 	}
 	if phase := phaseOf(t, o, account); phase != "" {
 		t.Fatalf("the connection is %s, want removed", phase)
-	}
-}
-
-func advanceUntilRemoved(t *testing.T, o owners, account identity.UserID, conn compute.Connection) {
-	t.Helper()
-	for n := 0; n < 5 && phaseOf(t, o, account) != ""; n++ {
-		due(t, o, conn)
-		advance(t, o)
-	}
-	if c := current(t, o, account); c != nil {
-		t.Fatalf("the connection is %s (%+v), want removed", c.Phase, c.Customer)
 	}
 }
 
@@ -988,11 +965,11 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 			advance(t, o)
 		}
 		stuck := current(t, o, alice)
-		if stuck == nil || stuck.Phase != compute.ConnActionRequire || !strings.Contains(customerURL(stuck), "/iam/home#/roles/details/"+roleNameOf(conn.Active.RoleARN)) {
+		if stuck == nil || stuck.Phase != compute.ConnActionRequire || !strings.Contains(customerURL(stuck), roleNameOf(conn.Active.RoleARN)) {
 			t.Fatalf("with the role %s left (%t): %+v, want action_required linking the role", conn.Active.RoleARN, customer.hasRole(conn.Active.RoleARN), stuck)
 		}
 		customer.deleteRole(conn.Active.RoleARN)
-		advanceUntilRemoved(t, o, alice, conn)
+		removeUnattended(t, o, alice, conn)
 	})
 	t.Run("a removal goes on after the role's compute policy went without an answer", func(t *testing.T) {
 		t.Parallel()
@@ -1015,8 +992,8 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 			t.Fatal(err)
 		}
 		removeUnattended(t, o, alice, conn)
-		if policies, kept := customer.policiesOf(conn.Active.RoleARN); kept && len(policies) != 0 || !answered.Load() {
-			t.Fatalf("the role kept policies %v, want it gone or granting nothing", policies)
+		if left := customer.hasRole(conn.Active.RoleARN); left || !answered.Load() {
+			t.Fatalf("role left %t after the dropped DeleteRolePolicy (sent %t), want it deleted", left, answered.Load())
 		}
 	})
 	t.Run("mid-reconnect deletes both generations' stacks", func(t *testing.T) {
@@ -1187,7 +1164,14 @@ func TestARevokedRoleDuringTheDrainEndsInForget(t *testing.T) {
 		customer.mu.Lock()
 		customer.failDelete[conn.Active.StackName] = false
 		customer.mu.Unlock()
-		advanceUntilRemoved(t, o, alice, conn)
+		customer.setStatus(conn.Active.StackName, "DELETE_IN_PROGRESS")
+		due(t, o, conn)
+		advance(t, o)
+		if c := current(t, o, alice); c == nil || c.Phase == compute.ConnActionRequire || c.Customer != nil {
+			t.Fatalf("while AWS deletes the stack again: %+v, want the removal back in its own step", c)
+		}
+		customer.deleteStack(conn.Active.StackName)
+		removeUnattended(t, o, alice, conn)
 	})
 	t.Run("instances that outlast the drain bound", func(t *testing.T) {
 		t.Parallel()
