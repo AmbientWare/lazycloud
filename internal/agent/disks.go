@@ -271,7 +271,7 @@ func (c *container) publishLoop(ctx context.Context) {
 		case <-reclaiming:
 			reclaiming, now = nil, true
 		case <-stopping:
-			stopping = nil
+			stopping, now = nil, true
 		}
 		if time.Now().After(due) {
 			now, due = true, time.Now().Add(publishEvery)
