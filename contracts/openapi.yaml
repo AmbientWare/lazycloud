@@ -324,7 +324,7 @@ paths:
         schema: { type: string, format: uuid }
     put:
       operationId: setViewerApps
-      summary: Replace the apps a viewer may use; any member may
+      summary: Replace the apps a viewer may use; administrators only
       requestBody:
         required: true
         content:

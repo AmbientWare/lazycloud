@@ -293,7 +293,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Replace the apps a viewer may use; any member may */
+        /** Replace the apps a viewer may use; administrators only */
         put: operations["setViewerApps"];
         post?: never;
         delete?: never;

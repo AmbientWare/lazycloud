@@ -92,10 +92,10 @@ func keepViewerApps(ctx context.Context, q *Queries, ws WorkspaceID, user UserID
 	return nil
 }
 
-// SetViewerApps replaces the apps a viewer may use. Any member may: members
-// reach every app, so they decide who else uses one.
+// SetViewerApps replaces the apps a viewer may use. It takes an
+// administrator, like every other change to who reaches the workspace.
 func (i *Identity) SetViewerApps(ctx context.Context, p Principal, workspace string, user UserID, apps []string) (Member, error) {
-	ws, err := i.AuthorizeWorkspaceRole(ctx, p, workspace, RoleMember)
+	ws, err := i.AuthorizeWorkspaceRole(ctx, p, workspace, RoleAdministrator)
 	if err != nil {
 		return Member{}, err
 	}
