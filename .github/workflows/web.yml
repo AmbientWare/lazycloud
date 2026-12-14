@@ -77,8 +77,8 @@ jobs:
         working-directory: web
         run: bunx playwright install --only-shell chromium
 
-      # The specs mock the API, except stack.spec.ts, which skips without a
-      # running platform.
+      # The specs mock the API, except stack.spec.ts and confirmations.spec.ts,
+      # which skip without a running platform.
       - name: Browser specs
         working-directory: web
         env:

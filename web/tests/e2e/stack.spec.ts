@@ -1,48 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-const stack = process.env.WEB_E2E_STACK === "1";
-const session = process.env.WEB_E2E_SESSION ?? "";
-const token = process.env.WEB_E2E_TOKEN ?? "";
-const workspace = process.env.WEB_E2E_WORKSPACE ?? "";
-const app = process.env.WEB_E2E_APP ?? "";
-const invitation = process.env.WEB_E2E_INVITATION ?? "";
-const guestSession = process.env.WEB_E2E_GUEST_SESSION ?? "";
+import { signIn, stack, watchFailures } from "./fixtures/stack";
 
-test.skip(!stack, "WEB_E2E_STACK=1 and a running platform are required");
+const { token, workspace, app, invitation, guestSession } = stack;
+
+test.skip(!stack.running, "WEB_E2E_STACK=1 and a running platform are required");
 test.setTimeout(90_000);
-
-const startSignIn = `/auth/start?return_to=${encodeURIComponent("/callback#code=%2Fdashboard")}`;
-
-async function signIn(page: Page, baseURL: string, value = session) {
-  const { hostname } = new URL(baseURL);
-  await page.context().addCookies([
-    {
-      name: "__Host-lazycloud_session",
-      value,
-      domain: hostname,
-      path: "/",
-      secure: true,
-      httpOnly: true,
-      sameSite: "Lax",
-    },
-  ]);
-  await page.goto(startSignIn);
-  await page.waitForURL(
-    (url) => !url.pathname.startsWith("/auth/") && url.pathname !== "/callback",
-  );
-}
-
-function watchFailures(page: Page): string[] {
-  const failures: string[] = [];
-  page.on("pageerror", (error) => failures.push(error.message));
-  page.on("response", (response) => {
-    const path = new URL(response.url()).pathname;
-    if (path.startsWith("/v1/") && response.status() >= 500) {
-      failures.push(`${response.status()} ${path}`);
-    }
-  });
-  return failures;
-}
 
 test("a signed-out visitor is sent to sign in, and a session opens the dashboard", async ({
   page,

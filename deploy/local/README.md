@@ -39,6 +39,15 @@ The Python tests that need a running platform read `LAZYCLOUD_TEST_ENDPOINT`,
 its second export line, and skip without them:
 `uv run --group dev pytest -x -s python/tests/acceptance python/lazycloud/tests/test_*_live.py`.
 
+The browser specs that need a running platform (`web/tests/e2e/stack.spec.ts`
+and `confirmations.spec.ts`) skip unless `WEB_E2E_STACK=1`. They sign in
+with `WEB_E2E_SESSION` from `bin/server admin create-session --email
+dev@lazycloud.local`, call the API with `WEB_E2E_TOKEN` and work in
+`WEB_E2E_WORKSPACE=dev`. The server accepts dashboard requests only from
+`LAZYCLOUD_PUBLIC_URL`, so start it with `http://127.0.0.1:4175`, the
+origin Playwright serves the dashboard on, then run `bun run test:e2e` in
+`web/`.
+
 ## Test VM
 
 `deploy/local/test-vm.sh` runs the tests CI runs on runners set up as
