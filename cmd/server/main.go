@@ -263,7 +263,7 @@ func serve(ctx context.Context, args []string) error {
 	defer closePools()
 	var ls listeners
 	defer func() { ls.close() }()
-	var lc net.ListenConfig
+	lc := net.ListenConfig{KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3}}
 	for _, l := range []struct {
 		addr string
 		into *net.Listener
