@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -170,6 +172,79 @@ func TestAStreamedBodySentOverAConnectionWaitsForASlotAndArrivesWhole(t *testing
 					bodies, broke, size)
 			}
 		})
+	}
+}
+
+// multiplexing serves e behind a proxy that carries every request on one
+// HTTP/2 connection and is sent more of it only as it reads, as the
+// Cloudflare tunnel is, and returns a client of that one connection.
+func multiplexing(t *testing.T, e *Edge) (*httptest.Server, *http.Client) {
+	t.Helper()
+	target, err := url.Parse(listening(t, e).URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewUnstartedServer(&httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = pr.In.Host
+		},
+		FlushInterval: -1,
+	})
+	front.Config.Protocols = &http.Protocols{}
+	front.Config.Protocols.SetUnencryptedHTTP2(true)
+	front.Start()
+	transport := &http.Transport{Protocols: &http.Protocols{}}
+	transport.Protocols.SetUnencryptedHTTP2(true)
+	t.Cleanup(func() {
+		transport.CloseIdleConnections()
+		front.CloseClientConnections()
+		front.Close()
+	})
+	return front, &http.Client{Transport: transport}
+}
+
+func TestStreamedBodiesWaitingForASlotOverOneSharedConnectionAreEachServed(t *testing.T) {
+	t.Parallel()
+	pool, host, e, _ := singleSlotServer(t, true)
+	front, client := multiplexing(t, e)
+
+	held := calling(t, e, answerOnRelease)
+	testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
+	const uploads, size = 4, 16 << 20
+	waiting := make(chan int, uploads)
+	for range uploads {
+		go func() {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, front.URL+"/", io.MultiReader(bytes.NewReader(make([]byte, size))))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Host = sharedHost
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = resp.Body.Close()
+			waiting <- resp.StatusCode
+		}()
+	}
+	testkit.Eventually(t, "every upload waits for the slot", func() bool { return waitingAtEdges(t, pool) == uploads })
+	close(host.release)
+	answered(t, held, http.StatusOK, "that held the slot")
+	for range uploads {
+		answered(t, waiting, http.StatusOK, "with a streamed body that waited for the slot over a connection other waiting uploads share")
+	}
+	bodies, broke := host.served()
+	whole := 0
+	for _, n := range bodies {
+		if n == size {
+			whole++
+		}
+	}
+	if broke != "" || whole != uploads {
+		t.Fatalf("the container was sent bodies of %v bytes and the edge broke the protocol by %q; want %d bodies of %d bytes", bodies, broke, uploads, size)
 	}
 }
 
