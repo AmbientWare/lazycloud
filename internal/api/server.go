@@ -224,7 +224,7 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 	submit := execution.SubmitRequest{
 		Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release, SubmittedBy: submitterFrom(ctx),
 	}
-	submit.GrantPickled = s.grantPickled(ctx, ws.ID)
+	submit.GrantPickled = grantPickled(ctx)
 	switch c, ok := containerFrom(ctx); {
 	case ok && c.Task != nil:
 		submit.Parent = (*execution.TaskID)(c.Task)
@@ -237,11 +237,14 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 	return submit, nil
 }
 
-func (s *server) grantPickled(ctx context.Context, workspace identity.WorkspaceID) func(apitypes.WorkloadSpec) error {
-	if _, inside := containerFrom(ctx); !inside {
+func grantPickled(ctx context.Context) execution.Grant {
+	c, inside := containerFrom(ctx)
+	if !inside {
 		return nil
 	}
-	return func(spec apitypes.WorkloadSpec) error { return pickledInputRefusal(s.grantSpec(ctx, workspace, spec)) }
+	return func(spec apitypes.WorkloadSpec, buildSecrets []string) error {
+		return pickledInputRefusal(specGranted(c, spec, buildSecrets))
+	}
 }
 
 func pickledInputRefusal(err error) error {

@@ -9,7 +9,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/pick"
-	"github.com/AmbientWare/lazycloud/internal/secrets"
 )
 
 func (s *server) ResolveImage(ctx context.Context, req ResolveImageRequestObject) (ResolveImageResponseObject, error) {
@@ -133,15 +132,18 @@ func (s *server) admitSpec(ctx context.Context, workspace identity.WorkspaceID, 
 }
 
 func (s *server) grantSpec(ctx context.Context, workspace identity.WorkspaceID, spec apitypes.WorkloadSpec) error {
-	used := secrets.Used(spec)
+	c, inside := containerFrom(ctx)
+	if !inside {
+		return nil
+	}
+	var built []string
 	if id := spec.Image.ImageId; id != nil {
-		built, err := s.owners.Images.BuildSecrets(ctx, workspace, *id)
-		if err != nil {
+		var err error
+		if built, err = s.owners.Images.BuildSecrets(ctx, workspace, *id); err != nil {
 			return fmt.Errorf("function %s: %w", spec.Name, err)
 		}
-		used = append(used, built...)
 	}
-	return grantedFromHere(ctx, used)
+	return specGranted(c, spec, built)
 }
 
 func imageOut(i images.Image) apitypes.Image {

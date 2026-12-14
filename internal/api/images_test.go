@@ -12,7 +12,9 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -190,12 +192,14 @@ insert into image_reference_layers (reference, position, layer_id) select $2, 0,
 			t.Fatal(err)
 		}
 	}
-	container := dbtest.One[uuid.UUID](t, e.pool, `
-with host as (insert into hosts (name, token_hash, state, cpu_millis, memory_bytes)
-              values ('h', sha256('h'), 'online', 4000, 1 << 32) returning id)
+	host := dbtest.NewHost(t, e.pool, 4000, 1<<32)
+	running := func(release uuid.UUID) uuid.UUID {
+		return dbtest.One[uuid.UUID](t, e.pool, `
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
-select $1, r.id, r.workload_id, 'ready', host.id, 1, 1000, 1 << 28 from releases r, host
-returning id`, workspace)
+select $1, r.id, r.workload_id, 'ready', $2, 1, 1000, 1 << 28 from releases r where r.id = $3
+returning id`, workspace, host, release)
+	}
+	container := running(dbtest.One[uuid.UUID](t, e.pool, "select id from releases limit 1"))
 
 	id := imageID
 	spec := func(name string, image *string, volumes ...apitypes.VolumeMountSpec) apitypes.WorkloadSpec {
@@ -215,8 +219,12 @@ returning id`, workspace)
 	keyed.Secrets = &[]string{"HF_TOKEN"}
 	var pod apitypes.Deployment
 	if status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
-		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{secret, keyed}}, &pod); status != 200 || len(pod.Releases) != 2 || pod.Releases[0].Name != "box" {
-		t.Fatalf("deploy a pod and a function with a secret: %d %+v", status, pod)
+		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{secret, keyed, spec("own", &id, bucket)}}, &pod); status != 200 || len(pod.Releases) != 3 || pod.Releases[0].Name != "box" {
+		t.Fatalf("deploy a pod, a function with a secret and one of the built image and the bucket: %d %+v", status, pod)
+	}
+	own, err := e.execution.ContainerPrincipal(t.Context(), compute.HostID(host), execution.ContainerID(running(pod.Releases[2].Id)), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
 	pickled := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingCloudpickle, Data: &[]byte{0x80, 0x05, 0x4e, 0x2e}}
 	plain := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: new(json.RawMessage(`{"args": [], "kwargs": {}}`))}
@@ -243,37 +251,46 @@ returning id`, workspace)
 	for _, c := range []struct {
 		name  string
 		lists []string
+		self  bool
 		path  string
 		body  []byte
 		want  int
 	}{
-		{"a deploy of an image built with a secret it does not list", nil,
+		{"a deploy of an image built with a secret it does not list", nil, false,
 			deployments, asJSON(apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("built", &id)}}), http.StatusForbidden},
-		{"a release of an image built with a secret it does not list", nil,
+		{"a release of an image built with a secret it does not list", nil, false,
 			releases, asJSON(spec("built", &id)), http.StatusForbidden},
-		{"a deploy whose cloud bucket keys it does not list", nil,
+		{"a deploy whose cloud bucket keys it does not list", nil, false,
 			deployments, asJSON(apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("mounted", nil, bucket)}}), http.StatusForbidden},
-		{"an instance with its own command of a release with a secret it does not list", nil,
+		{"an instance with its own command of a release with a secret it does not list", nil, false,
 			"/v1/workspaces/acme/instances", asJSON(apitypes.CreateInstanceRequest{ReleaseId: &pod.Releases[0].Id, Command: &[]string{"env"}}), http.StatusForbidden},
-		{"files written into a preview with a secret it does not list", nil,
+		{"files written into a preview with a secret it does not list", nil, false,
 			"/v1/workspaces/acme/previews/" + preview.Id.String() + "/files", make([]byte, 1024), http.StatusForbidden},
-		{"pickled input to a function with a secret it does not list", nil,
+		{"pickled input to a function with a secret it does not list", nil, false,
 			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain, pickled}}), http.StatusForbidden},
-		{"a pickled run of a function with a secret it does not list", nil,
+		{"a pickled run of a function with a secret it does not list", nil, false,
 			keyedPath + "/run", asJSON(apitypes.RunTaskRequest{Input: pickled}), http.StatusForbidden},
-		{"a rerun of pickled input on a function with a secret it does not list", nil,
+		{"a rerun of pickled input on a function with a secret it does not list", nil, false,
 			"/v1/workspaces/acme/tasks/" + ran.Tasks[0].Id.String() + "/rerun", nil, http.StatusForbidden},
-		{"JSON input to a function with a secret it does not list", nil,
+		{"JSON input to a function with a secret it does not list", nil, false,
 			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain}}), http.StatusCreated},
-		{"pickled input to a function whose secrets it lists", []string{"HF_TOKEN"},
+		{"pickled input to a function whose secrets it lists", []string{"HF_TOKEN"}, false,
 			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{pickled}}), http.StatusCreated},
-		{"a deploy of only secrets it lists", []string{"HF_TOKEN", "STORE_KEY", "STORE_SECRET"},
+		{"pickled input to a function with its own image and bucket, from its own container", nil, true,
+			"/v1/workspaces/acme/apps/reports/workloads/function/own/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{pickled}}), http.StatusCreated},
+		{"a deploy of its own image and bucket, from its own container", nil, true,
+			deployments, asJSON(apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("again", &id, bucket)}}), http.StatusOK},
+		{"a deploy of only secrets it lists", []string{"HF_TOKEN", "STORE_KEY", "STORE_SECRET"}, false,
 			deployments, asJSON(apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("both", &id, bucket)}}), http.StatusOK},
 	} {
-		inside := api.WithContainer(t.Context(), identity.ContainerPrincipal{
-			Container: container, Secrets: c.lists,
+		caller := identity.ContainerPrincipal{
+			Container: container, Spec: apitypes.WorkloadSpec{Secrets: &c.lists},
 			Workspace: identity.Workspace{ID: identity.WorkspaceID(workspace), Name: "acme", State: identity.WorkspaceActive},
-		})
+		}
+		if c.self {
+			caller = own
+		}
+		inside := api.WithContainer(t.Context(), caller)
 		req := httptest.NewRequestWithContext(inside, "POST", c.path, bytes.NewReader(c.body))
 		req.Header.Set("Content-Type", "application/json")
 		if strings.HasSuffix(c.path, "/files") {

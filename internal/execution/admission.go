@@ -81,12 +81,14 @@ type SubmitRequest struct {
 	ScheduledFor *time.Time
 	// SubmittedBy is the user whose request admits the tasks. Tasks a task
 	// spawns, admitted by no user's request, carry their root's.
-	SubmittedBy *identity.UserID
-	Inputs      []TaskInput
-	// GrantPickled refuses pickled input for the spec of the release it
-	// targets, which would run that input as code.
-	GrantPickled func(apitypes.WorkloadSpec) error
+	SubmittedBy  *identity.UserID
+	Inputs       []TaskInput
+	GrantPickled Grant
 }
+
+// Grant refuses a calling container the release with spec, whose image was
+// built with buildSecrets. Admission calls it inside its transaction.
+type Grant func(spec apitypes.WorkloadSpec, buildSecrets []string) error
 
 // Submit admits every input or none. A task whose
 // upstream tasks have not all succeeded waits until they do; one whose
@@ -146,7 +148,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		}
 		spec := fn.Spec
 		if req.GrantPickled != nil && slices.ContainsFunc(req.Inputs, func(i TaskInput) bool { return i.Encoding == EncodingCloudpickle }) {
-			if err := req.GrantPickled(spec); err != nil {
+			if err := req.GrantPickled(spec, fn.BuildSecrets); err != nil {
 				return err
 			}
 		}

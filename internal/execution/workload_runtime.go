@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -39,12 +40,16 @@ func (e *Execution) ContainerPrincipal(ctx context.Context, host compute.HostID,
 	case ContainerPending, ContainerStopped:
 		return identity.ContainerPrincipal{}, ErrNotAssigned
 	}
+	var spec apitypes.WorkloadSpec
+	if err := json.Unmarshal(row.Spec, &spec); err != nil {
+		return identity.ContainerPrincipal{}, fmt.Errorf("read container spec: %w", err)
+	}
 	p := identity.ContainerPrincipal{
 		Container: uuid.UUID(container),
 		Workspace: identity.Workspace{
 			ID: identity.WorkspaceID(row.WorkspaceID), Name: row.WorkspaceName, State: identity.WorkspaceState(row.WorkspaceState),
 		},
-		Secrets: row.Secrets,
+		Spec: spec,
 	}
 	if task == nil {
 		return p, nil

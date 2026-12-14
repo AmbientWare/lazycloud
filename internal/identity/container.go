@@ -2,6 +2,8 @@ package identity
 
 import (
 	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
 // ContainerPrincipal is the caller of a container API request: code running
@@ -11,7 +13,8 @@ import (
 type ContainerPrincipal struct {
 	Container uuid.UUID
 	Workspace Workspace
-	Secrets   []string
+	// Spec is the container's release spec; zero for an image build.
+	Spec apitypes.WorkloadSpec
 	// Task is set when the request names a task whose current attempt runs
 	// on the container; Attempt and RootTask belong to it.
 	Task     *uuid.UUID

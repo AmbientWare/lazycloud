@@ -446,8 +446,8 @@ func (e *Execution) TaskResult(ctx context.Context, workspace identity.Workspace
 
 // RerunTask submits the task's input again, with the same upstream tasks, to
 // the release it ran on, as a task by starts. Admission applies as for any
-// submit, grantPickled included.
-func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID, by *identity.UserID, grantPickled func(apitypes.WorkloadSpec) error) (Task, error) {
+// submit.
+func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID, by *identity.UserID, grantPickled Grant) (Task, error) {
 	row, err := e.queries.TaskForRerun(ctx, TaskForRerunParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Task{}, ErrNotFound
