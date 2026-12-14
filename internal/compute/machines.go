@@ -174,7 +174,7 @@ func (c *Compute) CreateMachineJoin(ctx context.Context, req MachineJoin) (JoinC
 }
 
 func (c *Compute) joinCommand(token string, release TargetReleaseRow) string {
-	args := append(c.installArgs(release.Version), "--join-token", hostproto.ShellQuote(token))
+	args := append(c.installArgs(release.Version), "--join-token", hostproto.ShellQuote(token), "--background")
 	if release.Sha256Amd64 != nil {
 		args = append(args, "--agent-amd64-sha256", hostproto.ShellQuote(*release.Sha256Amd64))
 	}

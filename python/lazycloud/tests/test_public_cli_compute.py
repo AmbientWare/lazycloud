@@ -59,7 +59,12 @@ def test_machine_join_runs_the_servers_command_with_the_given_limits_and_exits_w
         "workspaces": ["team", "dev"],
         "gpu": ["L4"],
     }
-    assert recorded.read_text().splitlines() == ["--foreground", *limits]
+    assert recorded.read_text().splitlines() == ["--background", *limits]
+
+    background = ["--foreground", "--gpu-ids", "0,1"]
+    code, _ = join("0", *background)
+    assert code == 0
+    assert recorded.read_text().splitlines() == background
 
     background = ["--background", "--service-manager", "systemd", "--gpu-ids", "0,1"]
     code, out = join("0", "--json", *background)

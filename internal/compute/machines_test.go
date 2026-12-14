@@ -2,6 +2,8 @@ package compute_test
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -47,6 +49,21 @@ func gpu1(t *testing.T, o owners, account identity.UserID) *compute.Machine {
 		}
 	}
 	return nil
+}
+
+func TestAMachinesJoinCommandInstallsTheAgentAsAServiceThatOutlivesTheTerminal(t *testing.T) {
+	t.Parallel()
+	o := newOwners(t, machineConfig())
+	alice := newUser(t, o.pool, "alice@example.com")
+	dev := newWorkspace(t, o.pool, "dev", alice)
+	publish(t, o.compute)
+	cmd, err := o.compute.CreateMachineJoin(t.Context(), compute.MachineJoin{Account: alice, Name: "gpu-1", Workspaces: []uuid.UUID{dev}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(strings.Fields(cmd.Command), "--background") {
+		t.Fatalf("the join command runs the agent in the terminal that ran it:\n%s", cmd.Command)
+	}
 }
 
 func TestMachineJoinEnrollsOnceUnderAnUnambiguousName(t *testing.T) {
