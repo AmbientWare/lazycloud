@@ -58,6 +58,7 @@ type InstanceRequest struct {
 	// CreatedBy is the function container that asked for the instance
 	// through the container API; only it may drive the instance there.
 	CreatedBy *ContainerID
+	Grant     Grant
 }
 
 // Instance is a container started on request, as its caller sees it.
@@ -125,6 +126,11 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "the workload is deleted"}
 		}
 		spec := row.Spec
+		if req.Grant != nil {
+			if err := req.Grant(spec, row.BuildSecrets); err != nil {
+				return err
+			}
+		}
 		if err := HoldWorkspaceImages(ctx, tx, workspace, spec); err != nil {
 			return err
 		}

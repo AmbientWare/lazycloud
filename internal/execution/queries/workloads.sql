@@ -1,6 +1,7 @@
 -- name: InstanceRelease :one
 select r.id, r.workload_id, w.kind, w.name, a.name as app_name, a.workspace_id, r.version, r.spec,
        release_mounters(r.spec) as mounters,
+       image_build_secrets(a.workspace_id, r.spec -> 'image' ->> 'image_id')::text[] as build_secrets,
        a.state as app_state,
        (w.desired_state <> 'deleted' and a.state = 'active' and ws.state = 'active')::bool as live
 from releases r

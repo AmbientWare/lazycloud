@@ -270,8 +270,15 @@ func (p *platform) startHostAgent(root, state string) *hostAgent {
 	p.t.Helper()
 	ctx, cancel := context.WithCancel(p.ctx)
 	a := &hostAgent{cancel: cancel, done: make(chan struct{})}
+	wrapper, err := os.ReadFile("../cmd/agent/agent-service.sh")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "agent-service.sh"), wrapper, 0o600); err != nil {
+		p.t.Fatal(err)
+	}
 	args := []string{
-		"../cmd/agent/agent-service.sh", "join", "--server", p.hosts, "--server-plaintext", "--state-dir", state,
+		filepath.Join(root, "agent-service.sh"), "join", "--server", p.hosts, "--server-plaintext", "--state-dir", state,
 		"--socket-dir", p.socketDir, "--join-token", p.join, "--runtime-dir", runtimeDir(p.t),
 		"--supervisor", filepath.Join(root, "current", "supervisor"), "--oci-runtime", imagefstest.OCIRuntime(),
 		"--geesefs", suite.GeeseFS, "--trust-bundle", tlsStore.CA, "--build-network", "host",

@@ -550,6 +550,19 @@ func (i *Images) Get(ctx context.Context, workspace identity.WorkspaceID, id str
 	return i.workspaceImage(ctx, i.queries, workspace, id)
 }
 
+// BuildSecrets names the workspace secrets image id was built with, which
+// its layers may hold.
+func (i *Images) BuildSecrets(ctx context.Context, workspace identity.WorkspaceID, id string) ([]string, error) {
+	names, err := i.queries.WorkspaceImageBuildSecrets(ctx, WorkspaceImageBuildSecretsParams{WorkspaceID: uuid.UUID(workspace), ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read image build secrets: %w", err)
+	}
+	return names, nil
+}
+
 // Deployable checks that workspace may run image id with the runtime for
 // python, a minor version, and returns the reference a release pins.
 func (i *Images) Deployable(ctx context.Context, workspace identity.WorkspaceID, id, python string) (string, error) {

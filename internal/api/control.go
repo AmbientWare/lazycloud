@@ -71,10 +71,7 @@ func (s *server) PlanDeployment(ctx context.Context, req PlanDeploymentRequestOb
 
 func (s *server) PrepareRelease(ctx context.Context, req PrepareReleaseRequestObject) (PrepareReleaseResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	if err := grantedFromHere(ctx, req.Body.Secrets); err != nil {
-		return nil, err
-	}
-	if err := s.pinImage(ctx, ws.ID, req.Body); err != nil {
+	if err := s.admitSpec(ctx, ws.ID, req.Body); err != nil {
 		return nil, err
 	}
 	release, err := s.owners.Control.PrepareRelease(ctx, ws.ID, req.App, *req.Body)
@@ -267,7 +264,7 @@ func (s *server) StopTasks(ctx context.Context, req StopTasksRequestObject) (Sto
 
 func (s *server) RerunTask(ctx context.Context, req RerunTaskRequestObject) (RerunTaskResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	task, err := s.owners.Execution.RerunTask(ctx, ws.ID, execution.TaskID(req.Task), submitterFrom(ctx))
+	task, err := s.owners.Execution.RerunTask(ctx, ws.ID, execution.TaskID(req.Task), submitterFrom(ctx), grantPickled(ctx))
 	if err != nil {
 		return nil, err
 	}

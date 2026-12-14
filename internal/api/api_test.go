@@ -73,6 +73,7 @@ type env struct {
 	distDir      string
 	containerAPI http.Handler
 	secrets      *secrets.Secrets
+	storage      *storage.Storage
 	engines      *databasestest.Fleet
 	warnings     *warnings
 }
@@ -152,6 +153,7 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 		storeConfig.BlockVolumes, engines.EC2 = databasestest.BlockVolumes(t)
 	}
 	store := storage.NewStorage(pool, storeConfig, comp)
+	e.RemoveArchive = store.DeleteSnapshot
 	if fleet {
 		engines.Storage = store
 	}
@@ -211,7 +213,7 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 	}
 	return &env{
 		t: t, pool: pool, url: server.URL, execution: e, edge: edges, compute: comp, identity: id, workos: wos, owner: owner, outsider: outsider,
-		distDir: dist, containerAPI: containerAPI, secrets: secretStore, engines: engines, warnings: logged,
+		distDir: dist, containerAPI: containerAPI, secrets: secretStore, storage: store, engines: engines, warnings: logged,
 	}
 }
 

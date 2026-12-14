@@ -179,6 +179,12 @@ where build_id = @build_id and id > @after
 order by id
 limit @max_entries;
 
+-- name: WorkspaceImageBuildSecrets :one
+select array(select jsonb_object_keys(i.build_secrets))::text[] as secrets
+from images i
+join workspace_images w on w.image_digest = i.digest
+where w.workspace_id = @workspace_id and i.id = @id;
+
 -- name: ImageBuildGPU :one
 select build_gpu from images where digest = @digest;
 

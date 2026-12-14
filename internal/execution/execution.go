@@ -13,6 +13,9 @@ type Execution struct {
 	// line, since visibility is cluster-wide. NewExecution sets
 	// DefaultLogSettle.
 	LogSettle time.Duration
+	// RemoveArchive deletes a memory snapshot's stored archive. The
+	// binary sets it once storage exists.
+	RemoveArchive RemoveArchive
 
 	pool    *pgxpool.Pool
 	queries *Queries

@@ -33,7 +33,7 @@ func refusedToContainers(operationID string) bool {
 	switch operationID {
 	case "ScaleWorkload", "GetDevbox", "StartDevbox", "StopDevbox", "ListSandboxes", "GetSandboxStats",
 		"CreateSshCertificate", "ListSshHosts", "SetContainerTtl", "GetContainerNetwork", "SetContainerNetwork",
-		"SnapshotContainer", "CreateFilesystemImage", "OpenContainerShell", "OpenSshTunnel",
+		"SnapshotContainer", "DeleteMemorySnapshot", "CreateFilesystemImage", "OpenContainerShell", "OpenSshTunnel",
 		"GetDatabaseOptions", "ListDatabases", "CreateDatabase", "GetDatabase", "UpdateDatabase", "DeleteDatabase", "StartDatabase", "StopDatabase",
 		"StreamDatabaseLogs", "CreateDatabaseBackup", "ListDatabaseBackups", "GetDatabaseBackup", "DeleteDatabaseBackup",
 		"ListDatabaseCredentials", "CreateDatabaseCredential", "GetDatabaseCredential", "RotateDatabaseCredential", "DeleteDatabaseCredential",
@@ -167,12 +167,7 @@ func (s *server) CreateSourceUpload(ctx context.Context, req CreateSourceUploadR
 
 func (s *server) DeployApp(ctx context.Context, req DeployAppRequestObject) (DeployAppResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	for _, spec := range req.Body.Workloads {
-		if err := grantedFromHere(ctx, spec.Secrets); err != nil {
-			return nil, err
-		}
-	}
-	if err := s.checkImages(ctx, ws.ID, req.Body); err != nil {
+	if err := s.admitSpecs(ctx, ws.ID, req.Body); err != nil {
 		return nil, err
 	}
 	deployment, err := s.owners.Control.Deploy(ctx, ws.ID, req.App, *req.Body)
@@ -229,6 +224,7 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 	submit := execution.SubmitRequest{
 		Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release, SubmittedBy: submitterFrom(ctx),
 	}
+	submit.GrantPickled = grantPickled(ctx)
 	switch c, ok := containerFrom(ctx); {
 	case ok && c.Task != nil:
 		submit.Parent = (*execution.TaskID)(c.Task)
@@ -239,6 +235,24 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 		submit.Parent = (*execution.TaskID)(parent)
 	}
 	return submit, nil
+}
+
+func grantPickled(ctx context.Context) execution.Grant {
+	c, inside := containerFrom(ctx)
+	if !inside {
+		return nil
+	}
+	return func(spec apitypes.WorkloadSpec, buildSecrets []string) error {
+		return pickledInputRefusal(specGranted(c, spec, buildSecrets))
+	}
+}
+
+func pickledInputRefusal(err error) error {
+	var refused *apitypes.Error
+	if !errors.As(err, &refused) || refused.Code != apitypes.Forbidden {
+		return err
+	}
+	return &apitypes.Error{Code: apitypes.Forbidden, Message: "cloudpickle input runs as code in the called function, so the calling container must list every secret that function uses, or send JSON input: " + refused.Message}
 }
 
 func (s *server) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTaskResponseObject, error) {

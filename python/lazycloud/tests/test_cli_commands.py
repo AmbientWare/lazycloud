@@ -224,6 +224,11 @@ COMMANDS = [
         body={"snapshot_id": SNAPSHOT_ID},
     ),
     Command(
+        ("container", "delete-checkpoint", SNAPSHOT_ID),
+        "DELETE",
+        f"{TEAM}/memory-snapshots/{SNAPSHOT_ID}",
+    ),
+    Command(
         ("devbox", "list", "--limit", "1"),
         "GET",
         f"{TEAM}/ssh/hosts",

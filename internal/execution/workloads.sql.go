@@ -435,6 +435,7 @@ func (q *Queries) InsertInstance(ctx context.Context, arg InsertInstanceParams) 
 const instanceRelease = `-- name: InstanceRelease :one
 select r.id, r.workload_id, w.kind, w.name, a.name as app_name, a.workspace_id, r.version, r.spec,
        release_mounters(r.spec) as mounters,
+       image_build_secrets(a.workspace_id, r.spec -> 'image' ->> 'image_id')::text[] as build_secrets,
        a.state as app_state,
        (w.desired_state <> 'deleted' and a.state = 'active' and ws.state = 'active')::bool as live
 from releases r
@@ -450,17 +451,18 @@ type InstanceReleaseParams struct {
 }
 
 type InstanceReleaseRow struct {
-	ID          uuid.UUID
-	WorkloadID  uuid.UUID
-	Kind        string
-	Name        string
-	AppName     string
-	WorkspaceID uuid.UUID
-	Version     *int
-	Spec        apitypes.WorkloadSpec
-	Mounters    int32
-	AppState    string
-	Live        bool
+	ID           uuid.UUID
+	WorkloadID   uuid.UUID
+	Kind         string
+	Name         string
+	AppName      string
+	WorkspaceID  uuid.UUID
+	Version      *int
+	Spec         apitypes.WorkloadSpec
+	Mounters     int32
+	BuildSecrets []string
+	AppState     string
+	Live         bool
 }
 
 func (q *Queries) InstanceRelease(ctx context.Context, arg InstanceReleaseParams) (InstanceReleaseRow, error) {
@@ -476,6 +478,7 @@ func (q *Queries) InstanceRelease(ctx context.Context, arg InstanceReleaseParams
 		&i.Version,
 		&i.Spec,
 		&i.Mounters,
+		&i.BuildSecrets,
 		&i.AppState,
 		&i.Live,
 	)

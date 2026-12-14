@@ -4164,6 +4164,22 @@ paths:
               schema: { $ref: "#/components/schemas/MemorySnapshot" }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/workspaces/{workspace}/memory-snapshots/{snapshot}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/MemorySnapshotPath"
+    delete:
+      operationId: deleteMemorySnapshot
+      tags: [workloads]
+      summary: Delete a memory snapshot and its stored checkpoint
+      description: >-
+        Refused with `conflict` while the snapshot is being taken or a
+        container that restores it has not started. An automatic snapshot is
+        taken again while its release has a ready container.
+      responses:
+        "204": { description: Deleted }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/workspaces/{workspace}/containers/{container}/filesystem-images:
     parameters:
       - $ref: "#/components/parameters/WorkspacePath"
@@ -4439,6 +4455,11 @@ components:
       in: path
       required: true
       schema: { $ref: "#/components/schemas/DatabaseCredentialName" }
+    MemorySnapshotPath:
+      name: snapshot
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     DatabaseBackupPath:
       name: backup
       in: path

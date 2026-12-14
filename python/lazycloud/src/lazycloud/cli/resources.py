@@ -344,7 +344,8 @@ def cloud_disconnect(
             title="AWS disconnect needs your action",
             tone="warning",
             message=(
-                "`lazycloud cloud retry` tries again once the cause is fixed.\n"
+                "LazyCloud keeps retrying and finishes once the cause is fixed; "
+                "`lazycloud cloud retry` tries again at once.\n"
                 "`lazycloud cloud forget` removes the connection and lists what stays in AWS."
             ),
         ),
@@ -581,6 +582,21 @@ def container_checkpoint(
         ctx,
         payload=response.model_dump(mode="json"),
         view=notice_card(f"Created checkpoint {response.id}.", tone="success"),
+    )
+
+
+@container_app.command("delete-checkpoint", help="Delete a container checkpoint.")
+def container_delete_checkpoint(
+    ctx: typer.Context,
+    checkpoint_id: str,
+    workspace: WorkspaceOption = None,
+) -> None:
+    client = workloads_client(resolve_control_client_config(workspace=workspace))
+    client.delete_snapshot(parse_id(checkpoint_id, "CHECKPOINT_ID"))
+    emit(
+        ctx,
+        payload={"checkpoint_id": checkpoint_id},
+        view=notice_card(f"Deleted checkpoint {checkpoint_id}.", tone="success"),
     )
 
 

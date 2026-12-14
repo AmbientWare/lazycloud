@@ -317,6 +317,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	exec := execution.NewExecution(pool)
 	comp := compute.NewCompute(pool, exec, cfg.compute)
 	store := storage.NewStorage(pool, cfg.objectStore, comp)
+	exec.RemoveArchive = store.DeleteSnapshot
 	if err := store.AllowBrowserAccess(ctx); err != nil {
 		logger.WarnContext(ctx, "dashboard transfers of artifacts will fail", "error", err)
 	}

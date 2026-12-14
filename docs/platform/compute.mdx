@@ -70,24 +70,18 @@ replacement. Once it is ready, workloads move onto new hosts. A database or
 a pod with a disk stops for about a minute while it moves. Deleting a
 workspace empties and deletes its bucket.
 
-Databases need the permission to keep EBS volumes and snapshots, which a
-connection made before databases existed doesn't have.
-`lazycloud database options` says so, and `cloud reconnect` adds it with a
-new stack. If the account's default EBS encryption key is one you manage,
-the key needs the tag `lazycloud:fleet` set to the stack's `FleetName`.
+If the account's default EBS encryption key is one you manage, the key
+needs the tag `lazycloud:fleet` set to the stack's `FleetName` for
+databases to keep EBS volumes and snapshots there.
 
 Disconnecting needs every workspace in the account deleted first. LazyCloud
 then terminates its instances, deletes the networks it made and the stacks it
 asked you to create, then the role LazyCloud acted through deletes itself
 and the connection goes. If a step can't finish, the connection shows
-Action required with a link to what is left. Retry once the cause is fixed,
-or forget the connection. Forgetting removes it at once and lists what
-stayed in AWS, each with a Console link, for you to delete.
-
-A stack created before 2026-12-13 deletes that role with it, so AWS can't
-finish deleting the stack and the connection shows Action required once.
-Delete the stack in the Console, then retry. A `cloud reconnect` first moves
-the connection to a stack that avoids this.
+Action required with what AWS reported and a link to what is left.
+LazyCloud keeps retrying and finishes once the cause is fixed; retry runs
+the removal again at once. Forgetting the connection removes it at once and
+lists what stayed in AWS, each with a Console link, for you to delete.
 
 ## Your own machines
 

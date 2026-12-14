@@ -6952,6 +6952,9 @@ type MapKeyPath = MapKey
 // MapPath A queue or map name; any characters except control characters.
 type MapPath = CollectionName
 
+// MemorySnapshotPath defines model for MemorySnapshotPath.
+type MemorySnapshotPath = openapi_types.UUID
+
 // PageLimit defines model for PageLimit.
 type PageLimit = int
 

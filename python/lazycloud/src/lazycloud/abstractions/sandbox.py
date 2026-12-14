@@ -1417,6 +1417,10 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
             CreateInstanceRequest(snapshot_id=UUID(snapshot_id)), timeout_seconds=timeout_seconds
         )
 
+    def delete_memory_snapshot(self, snapshot_id: str, *, workspace: str | None = None) -> None:
+        """Delete a memory snapshot; refused while a sandbox restoring it has not started."""
+        self._client_for(workspace).delete_snapshot(UUID(snapshot_id))
+
     def connect(
         self,
         sandbox_id: str,

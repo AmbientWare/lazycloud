@@ -28,12 +28,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-//go:embed connection_templates/2026-10-17.v1.json
-var connectionTemplate20261017v1 string
-
-//go:embed connection_templates/2026-12-07.v2.json
-var connectionTemplate20261207v2 string
-
 //go:embed connection_templates/2026-12-13.v3.json
 var connectionTemplate20261213v3 string
 
@@ -49,24 +43,6 @@ type stackTemplate struct {
 	version      string
 	body         string
 	capabilities []Capability
-	// retainsRole: deleting the stack keeps its connection role for the
-	// platform to delete (deleteRole). CloudFormation deletes a stack with
-	// the caller's session, and a stack that deletes the role the platform
-	// calls through ends that session mid-delete: AWS deletes the role and
-	// leaves the stack DELETE_FAILED.
-	retainsRole bool
-}
-
-func stackTemplates() []stackTemplate {
-	return []stackTemplate{
-		{version: "2026-10-17.v1", body: connectionTemplate20261017v1},
-		{version: "2026-12-07.v2", body: connectionTemplate20261207v2, capabilities: []Capability{CapabilityBlockVolumes}},
-		{version: "2026-12-13.v3", body: connectionTemplate20261213v3, capabilities: []Capability{CapabilityBlockVolumes}, retainsRole: true},
-	}
-}
-
-func templateRetainsRole(version string) bool {
-	return slices.ContainsFunc(stackTemplates(), func(t stackTemplate) bool { return t.version == version && t.retainsRole })
 }
 
 func (t stackTemplate) sha256() string {
@@ -77,8 +53,7 @@ func (t stackTemplate) sha256() string {
 func (t stackTemplate) key() string { return "connection/" + t.sha256() + ".json" }
 
 func currentTemplate() stackTemplate {
-	templates := stackTemplates()
-	return templates[len(templates)-1]
+	return stackTemplate{version: "2026-12-13.v3", body: connectionTemplate20261213v3, capabilities: []Capability{CapabilityBlockVolumes}}
 }
 
 const connectionRegion = "us-east-2"
@@ -235,6 +210,7 @@ type Connection struct {
 	// it.
 	ConsoleURL       *string
 	removalRequested *time.Time
+	waitsIn          ConnectionPhase
 }
 
 // CustomerStep is what the customer does in AWS: Label, at URL.
@@ -245,6 +221,13 @@ type CustomerStep struct {
 // HostsWorkloads reports whether new workloads can be placed in the account.
 func (c Connection) HostsWorkloads() bool {
 	return c.Active != nil && hostsWorkloads(c.Phase, c.Active.Phase)
+}
+
+func (c Connection) stage() ConnectionPhase {
+	if c.Phase == ConnActionRequire {
+		return c.waitsIn
+	}
+	return c.Phase
 }
 
 func (c Connection) removing() bool {
@@ -501,6 +484,7 @@ func connectionOf(row CloudConnection, auths []CloudAuthorization) Connection {
 	conn := Connection{
 		ID: row.ID, AWSAccountID: row.AwsAccountID, Phase: ConnectionPhase(row.Phase), Revision: int(row.Revision),
 		NextRetryAt: row.NextStepAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, removalRequested: row.RemovalRequestedAt,
+		waitsIn: ConnectionPhase(pick.Value(row.WaitsIn)),
 	}
 	if row.ActionUrl != nil && row.ActionLabel != nil {
 		conn.Customer = &CustomerStep{URL: *row.ActionUrl, Label: *row.ActionLabel}
@@ -626,13 +610,10 @@ func (c *Compute) PublishConnectionTemplate(ctx context.Context) error {
 	return nil
 }
 
-func setPhase(ctx context.Context, q *Queries, id uuid.UUID, phase ConnectionPhase, next *time.Duration, attempts int32, action *CustomerStep) error {
+func setPhase(ctx context.Context, q *Queries, id uuid.UUID, phase ConnectionPhase, next *time.Duration, attempts int32) error {
 	params := SetConnectionPhaseParams{ID: id, Phase: string(phase), StepAttempts: attempts}
 	if next != nil {
 		params.StepDelaySeconds = new(next.Seconds())
-	}
-	if action != nil {
-		params.ActionUrl, params.ActionLabel = &action.URL, &action.Label
 	}
 	if _, err := q.SetConnectionPhase(ctx, params); err != nil {
 		return fmt.Errorf("set connection phase: %w", err)
@@ -682,7 +663,7 @@ func (c *Compute) Reconnect(ctx context.Context, account identity.UserID, roleAR
 		if err := c.insertAuthorization(ctx, q, row, gen, req); err != nil {
 			return err
 		}
-		return setPhase(ctx, q, row.ID, ConnReconnecting, dueNow(), 0, nil)
+		return setPhase(ctx, q, row.ID, ConnReconnecting, dueNow(), 0)
 	})
 	if err != nil {
 		return Connection{}, fmt.Errorf("reconnect AWS: %w", err)
@@ -784,7 +765,7 @@ func beginRemoval(ctx context.Context, tx pgx.Tx, q *Queries, conn Connection) (
 	if err := q.RequestRemoval(ctx, conn.ID); err != nil {
 		return false, fmt.Errorf("record removal: %w", err)
 	}
-	if err := setPhase(ctx, q, conn.ID, phase, dueNow(), 0, nil); err != nil {
+	if err := setPhase(ctx, q, conn.ID, phase, dueNow(), 0); err != nil {
 		return false, err
 	}
 	return false, notifyChannel(ctx, tx, conn.ID)
@@ -889,12 +870,12 @@ func (c *Compute) Retry(ctx context.Context, account identity.UserID) (Connectio
 			} else if err := q.RequestRemoval(ctx, row.ID); err != nil {
 				return fmt.Errorf("record removal: %w", err)
 			}
-			if err := setPhase(ctx, q, row.ID, next, dueNow(), 0, nil); err != nil {
+			if err := setPhase(ctx, q, row.ID, next, dueNow(), 0); err != nil {
 				return err
 			}
 			return notifyChannel(ctx, tx, row.ID)
 		case ConnDegraded, ConnAwaiting, ConnReconnecting:
-			return setPhase(ctx, q, row.ID, conn.Phase, dueNow(), 0, nil)
+			return setPhase(ctx, q, row.ID, conn.Phase, dueNow(), 0)
 		case ConnValidating, ConnReady, ConnRetiring, ConnDraining, ConnRevoking, ConnVerifying:
 		}
 		return nil
@@ -958,7 +939,7 @@ type ConnectedAccount struct {
 }
 
 // Can reports whether the account's active authorization grants capability.
-// One made from an older template does not until the account reconnects.
+// One for an existing role does not.
 func (a ConnectedAccount) Can(capability Capability) bool {
 	return slices.Contains(a.capabilities, string(capability))
 }

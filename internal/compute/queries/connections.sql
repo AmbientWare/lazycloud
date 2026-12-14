@@ -33,7 +33,7 @@ update cloud_connections
 set phase = @phase, revision = revision + 1,
     next_step_at = now() + make_interval(secs => sqlc.narg(step_delay_seconds)::float8),
     step_attempts = @step_attempts, action_url = sqlc.narg(action_url), action_label = sqlc.narg(action_label),
-    updated_at = now()
+    waits_in = sqlc.narg(waits_in), updated_at = now()
 where id = @id
 returning *;
 
@@ -127,7 +127,7 @@ update cloud_connections set next_step_at = now()
 where id = @id and phase = 'ready' and next_step_at is null;
 
 -- name: RemainingStacks :many
-select id, region, stack_name::text as stack_name, stack_id, role_arn, external_id, template_version from cloud_authorizations
+select id, region, stack_name::text as stack_name, stack_id, role_arn, external_id from cloud_authorizations
 where connection_id = @connection_id and mode = 'managed_stack' and stack_name is not null and stack_deleted_at is null
 order by generation;
 

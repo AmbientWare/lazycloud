@@ -130,6 +130,7 @@ func (q *Queries) InsertTasks(ctx context.Context, arg InsertTasksParams) ([]Ins
 const lockFunctionForSubmit = `-- name: LockFunctionForSubmit :one
 select w.id, w.name, w.desired_state, a.name as app_name, a.state as app_state,
        r.id as release_id, r.version, r.spec,
+       image_build_secrets(a.workspace_id, r.spec -> 'image' ->> 'image_id')::text[] as build_secrets,
        (p.release_id is not null)::bool as preview, coalesce(preview_live(p), false)::bool as preview_live
 from workloads w
 join apps a on a.id = w.app_id
@@ -156,6 +157,7 @@ type LockFunctionForSubmitRow struct {
 	ReleaseID    uuid.UUID
 	Version      *int
 	Spec         apitypes.WorkloadSpec
+	BuildSecrets []string
 	Preview      bool
 	PreviewLive  bool
 }
@@ -177,6 +179,7 @@ func (q *Queries) LockFunctionForSubmit(ctx context.Context, arg LockFunctionFor
 		&i.ReleaseID,
 		&i.Version,
 		&i.Spec,
+		&i.BuildSecrets,
 		&i.Preview,
 		&i.PreviewLive,
 	)

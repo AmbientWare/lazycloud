@@ -216,6 +216,9 @@ func (s *server) CreateInstance(ctx context.Context, req CreateInstanceRequestOb
 		if in.Shell || in.Snapshot != nil {
 			return nil, errFromContainer
 		}
+		in.Grant = func(spec apitypes.WorkloadSpec, buildSecrets []string) error {
+			return specGranted(p, spec, buildSecrets)
+		}
 		in.CreatedBy = new(execution.ContainerID(p.Container))
 	}
 	if b.Command != nil {
@@ -396,6 +399,14 @@ func (s *server) SnapshotContainer(ctx context.Context, req SnapshotContainerReq
 		Id: snap.ID, ContainerId: req.Container, ReleaseId: snap.Release, State: snap.State,
 		SizeBytes: snap.SizeBytes, CreatedAt: snap.CreatedAt,
 	}, nil
+}
+
+func (s *server) DeleteMemorySnapshot(ctx context.Context, req DeleteMemorySnapshotRequestObject) (DeleteMemorySnapshotResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	if err := s.owners.Execution.DeleteSnapshot(ctx, ws.ID, req.Snapshot); err != nil {
+		return nil, err
+	}
+	return DeleteMemorySnapshot204Response{}, nil
 }
 
 func (s *server) CreateFilesystemImage(ctx context.Context, req CreateFilesystemImageRequestObject) (CreateFilesystemImageResponseObject, error) {

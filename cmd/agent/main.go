@@ -65,8 +65,7 @@ func main() {
 }
 
 func startInstalledRelease(logger *slog.Logger) int {
-	wrapper := filepath.Join(os.Getenv("LAZYCLOUD_AGENT_ROOT"), wrapperName)
-	err := syscall.Exec("/bin/sh", append([]string{"/bin/sh", wrapper}, os.Args[1:]...), os.Environ()) //nolint:gosec // The wrapper install-service wrote, with this process's own arguments.
+	err := syscall.Exec("/bin/sh", append([]string{"/bin/sh", "-c", serviceWrapper, wrapperName}, os.Args[1:]...), os.Environ()) //nolint:gosec // The embedded service wrapper, with this process's own arguments.
 	logger.Error("the installed release could not start in place; the service restarts it", "error", err)
 	return agent.ExitRestart
 }

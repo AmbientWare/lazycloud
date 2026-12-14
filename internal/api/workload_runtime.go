@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
@@ -80,26 +82,44 @@ func (s *server) DeleteSecret(ctx context.Context, req DeleteSecretRequestObject
 	return DeleteSecret204Response{}, nil
 }
 
-// grantedFromHere refuses a container a deploy or build that names a secret
-// its own release does not list, which would hand that secret to code it runs.
-func grantedFromHere(ctx context.Context, named ...*[]string) error {
+func grantedFromHere(ctx context.Context, names []string) error {
 	c, ok := containerFrom(ctx)
 	if !ok {
 		return nil
 	}
-	for _, names := range named {
-		for _, name := range pick.Value(names) {
-			if !slices.Contains(c.Secrets, name) {
-				return &apitypes.Error{Code: apitypes.Forbidden, Message: fmt.Sprintf(
-					"a container can only grant the secrets its own workload lists, and %s is not one of them", name)}
-			}
+	return granted(c, names)
+}
+
+func granted(c identity.ContainerPrincipal, names []string) error {
+	for _, name := range names {
+		if !slices.Contains(pick.Value(c.Spec.Secrets), name) {
+			return &apitypes.Error{Code: apitypes.Forbidden, Message: fmt.Sprintf(
+				"a container can only grant the secrets its own workload lists, and %s is not one of them", name)}
 		}
 	}
 	return nil
 }
 
+// specGranted refuses c a workload that exposes a secret c's own workload
+// does not: one it lists, the keys of a cloud bucket c does not mount the
+// same way, or the build secrets of an image c does not run.
+func specGranted(c identity.ContainerPrincipal, spec apitypes.WorkloadSpec, buildSecrets []string) error {
+	names := slices.Clone(pick.Value(spec.Secrets))
+	for _, v := range pick.Value(spec.Volumes) {
+		if b := v.CloudBucket; b != nil && !slices.ContainsFunc(pick.Value(c.Spec.Volumes), func(own apitypes.VolumeMountSpec) bool {
+			return own.CloudBucket != nil && reflect.DeepEqual(*own.CloudBucket, *b) && (!pick.Value(own.ReadOnly) || pick.Value(v.ReadOnly))
+		}) {
+			names = append(names, b.AccessKeySecret, b.SecretKeySecret)
+		}
+	}
+	if pick.Value(spec.Image.ImageId) != pick.Value(c.Spec.Image.ImageId) {
+		names = append(names, buildSecrets...)
+	}
+	return granted(c, names)
+}
+
 func (s *server) GetSecretValue(ctx context.Context, req GetSecretValueRequestObject) (GetSecretValueResponseObject, error) {
-	if c, ok := containerFrom(ctx); ok && !slices.Contains(c.Secrets, req.Secret) {
+	if c, ok := containerFrom(ctx); ok && !slices.Contains(pick.Value(c.Spec.Secrets), req.Secret) {
 		return nil, &secrets.NotFoundError{Name: req.Secret}
 	}
 	ws := workspaceFrom(ctx)

@@ -242,7 +242,7 @@ func (q *Queries) ConnectionLiveHosts(ctx context.Context, connectionID *uuid.UU
 }
 
 const connectionOfAccount = `-- name: ConnectionOfAccount :one
-select id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at from cloud_connections where account_id = $1
+select id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at, waits_in from cloud_connections where account_id = $1
 `
 
 func (q *Queries) ConnectionOfAccount(ctx context.Context, accountID uuid.UUID) (CloudConnection, error) {
@@ -261,6 +261,7 @@ func (q *Queries) ConnectionOfAccount(ctx context.Context, accountID uuid.UUID) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RemovalRequestedAt,
+		&i.WaitsIn,
 	)
 	return i, err
 }
@@ -447,7 +448,7 @@ func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizati
 const insertConnection = `-- name: InsertConnection :one
 insert into cloud_connections (account_id, aws_account_id, phase, next_step_at)
 values ($1, $2, 'awaiting_authorization', now())
-returning id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at
+returning id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at, waits_in
 `
 
 type InsertConnectionParams struct {
@@ -471,6 +472,7 @@ func (q *Queries) InsertConnection(ctx context.Context, arg InsertConnectionPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RemovalRequestedAt,
+		&i.WaitsIn,
 	)
 	return i, err
 }
@@ -507,7 +509,7 @@ func (q *Queries) LiveConnectionInstances(ctx context.Context, connectionID *uui
 }
 
 const lockConnection = `-- name: LockConnection :one
-select id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at from cloud_connections where id = $1 for update
+select id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at, waits_in from cloud_connections where id = $1 for update
 `
 
 func (q *Queries) LockConnection(ctx context.Context, id uuid.UUID) (CloudConnection, error) {
@@ -526,12 +528,13 @@ func (q *Queries) LockConnection(ctx context.Context, id uuid.UUID) (CloudConnec
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RemovalRequestedAt,
+		&i.WaitsIn,
 	)
 	return i, err
 }
 
 const lockConnectionOfAccount = `-- name: LockConnectionOfAccount :one
-select id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at from cloud_connections where account_id = $1 for update
+select id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at, waits_in from cloud_connections where account_id = $1 for update
 `
 
 func (q *Queries) LockConnectionOfAccount(ctx context.Context, accountID uuid.UUID) (CloudConnection, error) {
@@ -550,12 +553,13 @@ func (q *Queries) LockConnectionOfAccount(ctx context.Context, accountID uuid.UU
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RemovalRequestedAt,
+		&i.WaitsIn,
 	)
 	return i, err
 }
 
 const lockWorkspaceConnection = `-- name: LockWorkspaceConnection :one
-select id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at from cloud_connections where account_id = $1 for share
+select id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at, waits_in from cloud_connections where account_id = $1 for share
 `
 
 // The connection's phase holds until the caller's transaction commits.
@@ -575,6 +579,7 @@ func (q *Queries) LockWorkspaceConnection(ctx context.Context, accountID uuid.UU
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RemovalRequestedAt,
+		&i.WaitsIn,
 	)
 	return i, err
 }
@@ -628,19 +633,18 @@ func (q *Queries) OtherConnectionsOfAWSAccount(ctx context.Context, arg OtherCon
 }
 
 const remainingStacks = `-- name: RemainingStacks :many
-select id, region, stack_name::text as stack_name, stack_id, role_arn, external_id, template_version from cloud_authorizations
+select id, region, stack_name::text as stack_name, stack_id, role_arn, external_id from cloud_authorizations
 where connection_id = $1 and mode = 'managed_stack' and stack_name is not null and stack_deleted_at is null
 order by generation
 `
 
 type RemainingStacksRow struct {
-	ID              uuid.UUID
-	Region          string
-	StackName       string
-	StackID         *string
-	RoleArn         string
-	ExternalID      string
-	TemplateVersion *string
+	ID         uuid.UUID
+	Region     string
+	StackName  string
+	StackID    *string
+	RoleArn    string
+	ExternalID string
 }
 
 func (q *Queries) RemainingStacks(ctx context.Context, connectionID uuid.UUID) ([]RemainingStacksRow, error) {
@@ -659,7 +663,6 @@ func (q *Queries) RemainingStacks(ctx context.Context, connectionID uuid.UUID) (
 			&i.StackID,
 			&i.RoleArn,
 			&i.ExternalID,
-			&i.TemplateVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -721,9 +724,9 @@ update cloud_connections
 set phase = $1, revision = revision + 1,
     next_step_at = now() + make_interval(secs => $2::float8),
     step_attempts = $3, action_url = $4, action_label = $5,
-    updated_at = now()
-where id = $6
-returning id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at
+    waits_in = $6, updated_at = now()
+where id = $7
+returning id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at, waits_in
 `
 
 type SetConnectionPhaseParams struct {
@@ -732,6 +735,7 @@ type SetConnectionPhaseParams struct {
 	StepAttempts     int32
 	ActionUrl        *string
 	ActionLabel      *string
+	WaitsIn          *string
 	ID               uuid.UUID
 }
 
@@ -742,6 +746,7 @@ func (q *Queries) SetConnectionPhase(ctx context.Context, arg SetConnectionPhase
 		arg.StepAttempts,
 		arg.ActionUrl,
 		arg.ActionLabel,
+		arg.WaitsIn,
 		arg.ID,
 	)
 	var i CloudConnection
@@ -758,6 +763,7 @@ func (q *Queries) SetConnectionPhase(ctx context.Context, arg SetConnectionPhase
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RemovalRequestedAt,
+		&i.WaitsIn,
 	)
 	return i, err
 }

@@ -57,7 +57,7 @@ func (s *server) CreatePreview(ctx context.Context, req CreatePreviewRequestObje
 	if err != nil {
 		return nil, err
 	}
-	if err := s.pinImage(ctx, ws.ID, &req.Body.Spec); err != nil {
+	if err := s.admitSpec(ctx, ws.ID, &req.Body.Spec); err != nil {
 		return nil, err
 	}
 	p, err := s.owners.Control.CreatePreview(ctx, ws.ID, caller.User, req.App, req.Body.Spec, pick.Value(req.Body.TimeoutSeconds))
@@ -137,8 +137,11 @@ func (s *server) StopPreview(ctx context.Context, req StopPreviewRequestObject) 
 }
 
 func (s *server) SyncPreviewFiles(ctx context.Context, req SyncPreviewFilesRequestObject) (SyncPreviewFilesResponseObject, error) {
-	_, p, err := s.preview(ctx, req.Preview)
+	ws, p, err := s.preview(ctx, req.Preview)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.grantSpec(ctx, ws.ID, p.Spec); err != nil {
 		return nil, err
 	}
 	c, found, err := s.owners.Execution.NewestContainer(ctx, p.Release)

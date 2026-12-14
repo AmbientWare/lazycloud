@@ -299,6 +299,59 @@ func (e *Execution) RestoreFailed(ctx context.Context, snapshot uuid.UUID, reaso
 	return nil
 }
 
+// RemoveArchive deletes a memory snapshot's stored archive.
+type RemoveArchive func(ctx context.Context, workspace identity.WorkspaceID, snapshot uuid.UUID) error
+
+// DeleteSnapshot deletes a workspace's memory snapshot once RemoveArchive
+// has deleted its archive. It refuses one a host is still taking and one a
+// pending or starting container restores.
+func (e *Execution) DeleteSnapshot(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID) error {
+	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		q := e.queries.WithTx(tx)
+		row, err := q.LockSnapshotForDelete(ctx, LockSnapshotForDeleteParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock snapshot: %w", err)
+		}
+		switch {
+		case apitypes.MemorySnapshotState(row.State) == apitypes.MemorySnapshotStatePending:
+			return &apitypes.Error{Code: apitypes.Conflict, Message: "the snapshot is still being taken"}
+		case row.Restoring:
+			return &apitypes.Error{Code: apitypes.Conflict, Message: "a container that has not started yet restores the snapshot"}
+		}
+		if err := q.DeleteSnapshot(ctx, id); err != nil {
+			return fmt.Errorf("delete snapshot row: %w", err)
+		}
+		return e.RemoveArchive(ctx, workspace, id)
+	})
+	if err != nil {
+		return fmt.Errorf("delete snapshot %s: %w", id, err)
+	}
+	return nil
+}
+
+const deletedWorkloadSnapshotBatch = 100
+
+// DeleteSnapshotsOfDeletedWorkloads deletes, through DeleteSnapshot, the
+// memory snapshots of deleted workloads and apps that no container still
+// restores.
+func (e *Execution) DeleteSnapshotsOfDeletedWorkloads(ctx context.Context) error {
+	rows, err := e.queries.SnapshotsOfDeletedWorkloads(ctx, deletedWorkloadSnapshotBatch)
+	if err != nil {
+		return fmt.Errorf("read snapshots of deleted workloads: %w", err)
+	}
+	var errs []error
+	for _, row := range rows {
+		err := e.DeleteSnapshot(ctx, identity.WorkspaceID(row.WorkspaceID), row.ID)
+		if err != nil && !errors.Is(err, ErrNotFound) && apitypes.CodeOf(err) != apitypes.Conflict {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // TakeAutomaticSnapshots requests a snapshot of the first ready container
 // of every checkpoint-enabled release that has none, and fails snapshots and
 // publishes whose container stopped or deadline passed. A release whose

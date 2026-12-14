@@ -385,6 +385,7 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		{"POST", "/databases/" + uuid.NewString() + "/stop", nil, 403},
 		{"POST", "/databases/" + uuid.NewString() + "/backups", nil, 403},
 		{"DELETE", "/database-backups/" + uuid.NewString(), nil, 403},
+		{"DELETE", "/memory-snapshots/" + uuid.NewString(), nil, 403},
 		{"GET", "/members", nil, 403},
 		{"GET", "/changes/stream", nil, 403},
 		{"PUT", "/members/" + me.User.Id.String() + "/apps", apitypes.ViewerAppsRequest{Apps: []string{"ledger"}}, 403},

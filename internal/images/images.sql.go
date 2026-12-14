@@ -918,6 +918,25 @@ func (q *Queries) WorkspaceImage(ctx context.Context, arg WorkspaceImageParams) 
 	return i, err
 }
 
+const workspaceImageBuildSecrets = `-- name: WorkspaceImageBuildSecrets :one
+select array(select jsonb_object_keys(i.build_secrets))::text[] as secrets
+from images i
+join workspace_images w on w.image_digest = i.digest
+where w.workspace_id = $1 and i.id = $2
+`
+
+type WorkspaceImageBuildSecretsParams struct {
+	WorkspaceID uuid.UUID
+	ID          string
+}
+
+func (q *Queries) WorkspaceImageBuildSecrets(ctx context.Context, arg WorkspaceImageBuildSecretsParams) ([]string, error) {
+	row := q.db.QueryRow(ctx, workspaceImageBuildSecrets, arg.WorkspaceID, arg.ID)
+	var secrets []string
+	err := row.Scan(&secrets)
+	return secrets, err
+}
+
 const workspaceOnCustomerHosts = `-- name: WorkspaceOnCustomerHosts :one
 select (connection_id is not null)::bool from workspaces where id = $1
 `
