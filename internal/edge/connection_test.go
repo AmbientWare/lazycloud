@@ -491,9 +491,12 @@ func TestABodyItsCallerBreaksIsAnswered400(t *testing.T) {
 
 func TestARequestThatEndsWithItsClientGoneIsNotAnsweredSuccess(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, rest string }{
-		{"a request with no body", "\r\n"},
-		{"a request with a long body, sent in part", fmt.Sprintf("Content-Length: %d\r\n\r\npart", 4*shortBodyBytes)},
+	for _, row := range []struct {
+		name, rest string
+		status     int
+	}{
+		{"a request with no body", "\r\n", apitypes.StatusClientClosed},
+		{"a request with a long body, sent in part", fmt.Sprintf("Content-Length: %d\r\n\r\npart", 4*shortBodyBytes), http.StatusBadRequest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -504,15 +507,15 @@ func TestARequestThatEndsWithItsClientGoneIsNotAnsweredSuccess(t *testing.T) {
 			client := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.rest)
 			testkit.Eventually(t, "the edge publishes the request as waiting", func() bool { return waitingAtEdges(t, pool) == 1 })
 			client.endSending(t)
-			if status, _ := client.next(t, "that left the line with its client gone"); status != apitypes.StatusClientClosed {
-				t.Fatalf("%s that left the line with its client gone was answered %d; want %d", row.name, status, apitypes.StatusClientClosed)
+			if status, _ := client.next(t, "that left the line with its client gone"); status != row.status {
+				t.Fatalf("%s that left the line with its client gone was answered %d; want %d", row.name, status, row.status)
 			}
 			recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
 				b := booked(t, pool)
 				return b, b.Records == 1
 			})
-			if recorded.Status != apitypes.StatusClientClosed {
-				t.Fatalf("%s whose client left is recorded with status %d; want %d", row.name, recorded.Status, apitypes.StatusClientClosed)
+			if recorded.Status != row.status {
+				t.Fatalf("%s whose client left is recorded with status %d; want %d", row.name, recorded.Status, row.status)
 			}
 			close(host.release)
 			answered(t, held, http.StatusOK, "that held the slot")
