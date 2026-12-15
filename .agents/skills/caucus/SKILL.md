@@ -57,8 +57,8 @@ wrong: stop and ask the user.
 Keep scope still. A caucus always has one more idea; your job is to take the findings that make
 this piece of work do its job and decline the rest, saying which you declined.
 
-Record the rounds where the work's record lives (a PR description, a spot's `NOTES.md`), or in
-the final reply if it has none:
+Record the rounds in the PR description or the project's review record.
+If neither exists, include them in the final reply.
 
 ```markdown
 ## Caucus
