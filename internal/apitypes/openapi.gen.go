@@ -4538,6 +4538,16 @@ type DomainRequest struct {
 	Hostname string `json:"hostname"`
 }
 
+// EnterpriseInquiry Surrounding whitespace is trimmed from every field, and none may be blank.
+type EnterpriseInquiry struct {
+	Company string `json:"company"`
+
+	// Email A single address such as name@example.com.
+	Email   string `json:"email"`
+	Message string `json:"message"`
+	Name    string `json:"name"`
+}
+
 // EntitlementUsage defines model for EntitlementUsage.
 type EntitlementUsage struct {
 	ConcurrentCpuContainers int `json:"concurrent_cpu_containers"`
@@ -7700,6 +7710,9 @@ type PollDeviceLoginJSONRequestBody = DeviceTokenRequest
 
 // RegisterDomainJSONRequestBody defines body for RegisterDomain for application/json ContentType.
 type RegisterDomainJSONRequestBody = DomainRequest
+
+// SubmitEnterpriseInquiryJSONRequestBody defines body for SubmitEnterpriseInquiry for application/json ContentType.
+type SubmitEnterpriseInquiryJSONRequestBody = EnterpriseInquiry
 
 // SubmitFeedbackJSONRequestBody defines body for SubmitFeedback for application/json ContentType.
 type SubmitFeedbackJSONRequestBody = FeedbackRequest

@@ -1,5 +1,6 @@
 import { Check, CreditCard } from "lucide-react";
 
+import { EnterpriseContact } from "@/components/shared/EnterpriseContact";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { Notice } from "@/components/shared/Notice";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
@@ -79,6 +80,16 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
               />
             ))}
           </div>
+          <section className="mt-4 flex flex-col gap-3 rounded-md border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <h3 className="text-base font-semibold">Enterprise</h3>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                Need more than {controller.offers.at(-1)?.name ?? "these plans"}? We&apos;ll work
+                out limits and a price with you.
+              </p>
+            </div>
+            <EnterpriseContact size="sm" className="shrink-0" />
+          </section>
         </div>
       </DialogContent>
 

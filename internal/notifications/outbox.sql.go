@@ -23,7 +23,7 @@ where o.id in (
     limit $2
     for update skip locked
 )
-returning o.id, o.recipient, o.subject, o.html, o.body_text, o.attempts
+returning o.id, o.recipient, o.reply_to, o.subject, o.html, o.body_text, o.attempts
 `
 
 type ClaimDueParams struct {
@@ -34,6 +34,7 @@ type ClaimDueParams struct {
 type ClaimDueRow struct {
 	ID        uuid.UUID
 	Recipient string
+	ReplyTo   string
 	Subject   string
 	Html      string
 	BodyText  string
@@ -55,6 +56,7 @@ func (q *Queries) ClaimDue(ctx context.Context, arg ClaimDueParams) ([]ClaimDueR
 		if err := rows.Scan(
 			&i.ID,
 			&i.Recipient,
+			&i.ReplyTo,
 			&i.Subject,
 			&i.Html,
 			&i.BodyText,
@@ -116,13 +118,14 @@ func (q *Queries) DiscardQueued(ctx context.Context, ids []uuid.UUID) (int64, er
 }
 
 const enqueueEmail = `-- name: EnqueueEmail :one
-insert into email_outbox (recipient, subject, html, body_text)
-values ($1, $2, $3, $4)
+insert into email_outbox (recipient, reply_to, subject, html, body_text)
+values ($1, $2, $3, $4, $5)
 returning id
 `
 
 type EnqueueEmailParams struct {
 	Recipient string
+	ReplyTo   string
 	Subject   string
 	Html      string
 	BodyText  string
@@ -131,6 +134,7 @@ type EnqueueEmailParams struct {
 func (q *Queries) EnqueueEmail(ctx context.Context, arg EnqueueEmailParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, enqueueEmail,
 		arg.Recipient,
+		arg.ReplyTo,
 		arg.Subject,
 		arg.Html,
 		arg.BodyText,

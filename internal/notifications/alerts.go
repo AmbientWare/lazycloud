@@ -41,11 +41,14 @@ func (n *Notifications) SetAdminAlerts(ctx context.Context, a apitypes.AdminAler
 }
 
 // Alert is an administrator alert: its subject, which also heads the body,
-// a few labelled facts and a closing note.
+// a few labelled facts, what a person wrote and a closing note. ReplyTo is
+// that person's address.
 type Alert struct {
 	Subject string
 	Facts   []Fact
+	Message string
 	Note    string
+	ReplyTo string
 }
 
 // Fact is one labelled value; Link, when set, is where the value points.
@@ -76,11 +79,15 @@ func enqueueAlert(ctx context.Context, tx pgx.Tx, to string, a Alert) error {
 			`</td><td style="padding:8px 0;text-align:right;font-weight:500">` + value + `</td></tr>`)
 	}
 	body.WriteString(`</table>`)
+	if a.Message != "" {
+		text.WriteString("\n" + a.Message + "\n")
+		body.WriteString(`<p style="margin:20px 0 0;font-size:14px;white-space:pre-wrap">` + h(a.Message) + `</p>`)
+	}
 	if a.Note != "" {
 		text.WriteString("\n" + a.Note + "\n")
 		body.WriteString(`<p style="margin:20px 0 0;font-size:13px;color:#888">` + h(a.Note) + `</p>`)
 	}
-	_, err := Enqueue(ctx, tx, Email{To: to, Subject: a.Subject, HTML: Page(a.Subject, body.String()), Text: text.String()})
+	_, err := Enqueue(ctx, tx, Email{To: to, ReplyTo: a.ReplyTo, Subject: a.Subject, HTML: Page(a.Subject, body.String()), Text: text.String()})
 	return err
 }
 

@@ -2,7 +2,7 @@
 // transaction of the change a message announces, delivery through Resend
 // with retries, and the delivery reports Resend sends back. It also owns
 // administrator alerts: the address they go to and the fleet spend limits
-// that raise them.
+// that raise them, and the enterprise inquiries sent to that address.
 package notifications
 
 import (
@@ -54,7 +54,9 @@ const (
 // Email is one complete message. Both bodies are required: clients that do
 // not render HTML show the text.
 type Email struct {
-	To      string
+	To string
+	// ReplyTo is where replies go; empty leaves them to the sender address.
+	ReplyTo string
 	Subject string
 	HTML    string
 	Text    string
@@ -84,7 +86,7 @@ const (
 // Enqueue queues email in tx, so it is sent exactly when tx commits.
 func Enqueue(ctx context.Context, tx pgx.Tx, email Email) (MessageID, error) {
 	id, err := New(tx).EnqueueEmail(ctx, EnqueueEmailParams{
-		Recipient: email.To, Subject: email.Subject, Html: email.HTML, BodyText: email.Text,
+		Recipient: email.To, ReplyTo: email.ReplyTo, Subject: email.Subject, Html: email.HTML, BodyText: email.Text,
 	})
 	if err != nil {
 		return MessageID{}, fmt.Errorf("enqueue email: %w", err)
@@ -205,7 +207,7 @@ type outcome struct {
 
 func (n *Notifications) deliverOne(ctx context.Context, row ClaimDueRow) outcome {
 	id := MessageID(row.ID)
-	providerID, sendErr := n.sender.Send(ctx, id, Email{To: row.Recipient, Subject: row.Subject, HTML: row.Html, Text: row.BodyText})
+	providerID, sendErr := n.sender.Send(ctx, id, Email{To: row.Recipient, ReplyTo: row.ReplyTo, Subject: row.Subject, HTML: row.Html, Text: row.BodyText})
 	settleCtx := context.WithoutCancel(ctx)
 	var refused *RefusedError
 	switch {

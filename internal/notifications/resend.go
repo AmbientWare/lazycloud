@@ -59,10 +59,14 @@ func (e *RefusedError) Error() string {
 // idempotency key, so a retry of a send whose answer was lost does not send
 // the message twice.
 func (r *Resend) Send(ctx context.Context, id MessageID, email Email) (string, error) {
-	body, err := json.Marshal(map[string]any{
+	message := map[string]any{
 		"from": r.cfg.From, "to": []string{email.To}, "subject": email.Subject,
 		"html": email.HTML, "text": email.Text,
-	})
+	}
+	if email.ReplyTo != "" {
+		message["reply_to"] = email.ReplyTo
+	}
+	body, err := json.Marshal(message)
 	if err != nil {
 		return "", fmt.Errorf("encode email: %w", err)
 	}

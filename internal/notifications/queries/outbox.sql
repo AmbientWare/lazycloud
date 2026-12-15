@@ -1,6 +1,6 @@
 -- name: EnqueueEmail :one
-insert into email_outbox (recipient, subject, html, body_text)
-values (@recipient, @subject, @html, @body_text)
+insert into email_outbox (recipient, reply_to, subject, html, body_text)
+values (@recipient, @reply_to, @subject, @html, @body_text)
 returning id;
 
 -- name: DiscardQueued :execrows
@@ -27,7 +27,7 @@ where o.id in (
     limit @batch_size
     for update skip locked
 )
-returning o.id, o.recipient, o.subject, o.html, o.body_text, o.attempts;
+returning o.id, o.recipient, o.reply_to, o.subject, o.html, o.body_text, o.attempts;
 
 -- name: MarkSent :execrows
 update email_outbox

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createLazyFileRoute } from "@tanstack/react-router";
 import { ArrowDown, CornerDownRight } from "lucide-react";
 
+import { EnterpriseContact } from "@/components/shared/EnterpriseContact";
 import type { Schemas } from "@/lib/api/client";
 import { planAdditions } from "@/lib/entitlements";
 import { DOCS_URL } from "@/lib/env";
@@ -233,6 +234,25 @@ function MarketingPricing() {
                       </article>
                     </MarketingCard>
                   ))}
+                </MarketingReveal>
+
+                <MarketingReveal className="mt-4" delay={100}>
+                  <MarketingCard surface="frame" asChild>
+                    <article className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-8 sm:p-5">
+                      <div className="min-w-0">
+                        <h3 className="text-xl font-medium tracking-tight">Enterprise</h3>
+                        <p className="mt-1.5 max-w-prose text-sm leading-relaxed text-muted-foreground">
+                          For teams that need more than {catalog.plans.at(-1)?.name} allows. Tell us
+                          the containers, GPUs and regions you need, and we&apos;ll work out limits
+                          and a price with you.
+                        </p>
+                      </div>
+                      <EnterpriseContact
+                        size="lg"
+                        className="shrink-0 max-sm:w-full [@media(pointer:coarse)]:min-h-11"
+                      />
+                    </article>
+                  </MarketingCard>
                 </MarketingReveal>
 
                 <p className="mt-4 flex items-start gap-2.5 text-xs leading-relaxed text-muted-foreground">
