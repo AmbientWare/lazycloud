@@ -527,6 +527,25 @@ paths:
           description: Deleted
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/enterprise-inquiries:
+    post:
+      operationId: submitEnterpriseInquiry
+      summary: Ask the platform's administrators about an enterprise plan
+      description: >-
+        Emails the administrators; their reply goes to `email`. Past 3 a day
+        from one address, or 20 an hour from everyone, it answers 429
+        `rate_limited`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EnterpriseInquiry" }
+      responses:
+        "204":
+          description: Recorded and queued for delivery
+        default: { $ref: "#/components/responses/Error" }
+
   # Function execution
 
   /v1/workspaces/{workspace}/sources:
@@ -4705,6 +4724,20 @@ components:
           type: string
           format: uuid
 
+    EnterpriseInquiry:
+      description: Surrounding whitespace is trimmed from every field, and none may be blank.
+      type: object
+      required: [name, email, company, message]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        email:
+          description: A single address such as name@example.com.
+          type: string
+          minLength: 3
+          maxLength: 320
+        company: { type: string, minLength: 1, maxLength: 120 }
+        message: { type: string, minLength: 1, maxLength: 2000 }
+
     PlatformRole:
       description: An account's standing on the platform; administrators reach every workspace.
       type: string
@@ -8725,7 +8758,7 @@ components:
           type: string
           maxLength: 254
           pattern: '^$|^[^@\s]+@[^@\s]+$'
-          description: Where alerts go; empty sends none.
+          description: Where alerts and enterprise inquiries go; empty turns both off.
         hourly_limit_micros:
           type: integer
           format: int64

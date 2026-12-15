@@ -493,6 +493,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/enterprise-inquiries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the platform's administrators about an enterprise plan
+         * @description Emails the administrators; their reply goes to `email`. Past 3 a day from one address, or 20 an hour from everyone, it answers 429 `rate_limited`.
+         */
+        post: operations["submitEnterpriseInquiry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{workspace}/sources": {
         parameters: {
             query?: never;
@@ -3880,6 +3900,14 @@ export interface components {
              */
             next_cursor?: string;
         };
+        /** @description Surrounding whitespace is trimmed from every field, and none may be blank. */
+        EnterpriseInquiry: {
+            name: string;
+            /** @description A single address such as name@example.com. */
+            email: string;
+            company: string;
+            message: string;
+        };
         /**
          * @description An account's standing on the platform; administrators reach every workspace.
          * @enum {string}
@@ -6523,7 +6551,7 @@ export interface components {
         };
         /** @description A limit left out alerts on nothing. */
         AdminAlerts: {
-            /** @description Where alerts go; empty sends none. */
+            /** @description Where alerts and enterprise inquiries go; empty turns both off. */
             email: string;
             /**
              * Format: int64
@@ -8184,6 +8212,29 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    submitEnterpriseInquiry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnterpriseInquiry"];
+            };
+        };
+        responses: {
+            /** @description Recorded and queued for delivery */
             204: {
                 headers: {
                     [name: string]: unknown;

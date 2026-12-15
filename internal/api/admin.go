@@ -72,6 +72,13 @@ func (s *server) SubmitFeedback(ctx context.Context, req SubmitFeedbackRequestOb
 	return SubmitFeedback204Response{}, nil
 }
 
+func (s *server) SubmitEnterpriseInquiry(ctx context.Context, req SubmitEnterpriseInquiryRequestObject) (SubmitEnterpriseInquiryResponseObject, error) {
+	if err := s.owners.Notifications.SubmitInquiry(ctx, *req.Body); err != nil {
+		return nil, err
+	}
+	return SubmitEnterpriseInquiry204Response{}, nil
+}
+
 func (s *server) GetAdminAlerts(ctx context.Context, _ GetAdminAlertsRequestObject) (GetAdminAlertsResponseObject, error) {
 	if err := s.admin(ctx); err != nil {
 		return nil, err

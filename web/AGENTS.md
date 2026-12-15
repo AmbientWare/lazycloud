@@ -72,7 +72,9 @@ scenes read theme variables with `getComputedStyle` or take colors from
   border) for every framed region, `bg-popover` with `shadow-lg` for
   overlays only, `bg-muted` for inputs and inline fills. Corners are square
   (`--radius: 0`); `rounded-full` is only for dots, avatars and switches.
-  The textured `surface-*` utilities belong to the website.
+  The textured `surface-*` utilities belong to the website and to
+  `PlanCards`, which shows plans the same way on the pricing page and in
+  the dashboard.
 - Spacing: 4px steps. Dashboard pages pad `p-3 md:p-4` with `gap-3` between
   panels; panel headers `px-3 py-2`, panel bodies `p-3` or `p-4`, rows
   `px-3`. Widths are `max-w-workspace` for dashboard pages and `max-w-site`

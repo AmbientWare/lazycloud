@@ -77,6 +77,18 @@ class FeedbackRequest(APIModel):
     ]
 
 
+class EnterpriseInquiry(APIModel):
+    name: Annotated[str, Field(max_length=120, min_length=1)]
+    email: Annotated[
+        str,
+        Field(
+            description="A single address such as name@example.com.", max_length=320, min_length=3
+        ),
+    ]
+    company: Annotated[str, Field(max_length=120, min_length=1)]
+    message: Annotated[str, Field(max_length=2000, min_length=1)]
+
+
 class PlatformRole(StrEnum):
     administrator = "administrator"
     member = "member"
@@ -2474,7 +2486,7 @@ class AdminAlerts(APIModel):
     email: Annotated[
         str,
         Field(
-            description="Where alerts go; empty sends none.",
+            description="Where alerts and enterprise inquiries go; empty turns both off.",
             max_length=254,
             pattern="^$|^[^@\\s]+@[^@\\s]+$",
         ),

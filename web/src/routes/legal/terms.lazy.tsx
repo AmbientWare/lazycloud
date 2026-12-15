@@ -1,6 +1,7 @@
 import { createLazyFileRoute, Link } from "@tanstack/react-router";
 
 import { LegalDocument, type LegalSection } from "../-marketing/LegalDocument";
+import { SUPPORT_EMAIL } from "@/lib/contact";
 
 export const Route = createLazyFileRoute("/legal/terms")({
   component: TermsOfService,
@@ -8,7 +9,6 @@ export const Route = createLazyFileRoute("/legal/terms")({
 
 const EFFECTIVE_DATE = "December 5, 2026";
 const LEGAL_EMAIL = "legal@lazycloud.dev";
-const SUPPORT_EMAIL = "support@lazycloud.dev";
 
 const sections = [
   {

@@ -2,7 +2,7 @@
 // transaction of the change a message announces, delivery through Resend
 // with retries, and the delivery reports Resend sends back. It also owns
 // administrator alerts: the address they go to and the fleet spend limits
-// that raise them.
+// that raise them, and the enterprise inquiries sent to that address.
 package notifications
 
 import (
@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
@@ -55,9 +58,22 @@ const (
 // not render HTML show the text.
 type Email struct {
 	To      string
+	ReplyTo *string
 	Subject string
 	HTML    string
 	Text    string
+}
+
+var addressPattern = regexp.MustCompile("^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(\\.[a-z0-9-]+)+$")
+
+// NormalizeAddress trims and lowercases an address and refuses anything but
+// one the provider delivers to, such as name@example.com.
+func NormalizeAddress(value string) (string, error) {
+	address := strings.ToLower(strings.TrimSpace(value))
+	if len(address) > 320 || !addressPattern.MatchString(address) {
+		return "", apitypes.Invalid("email must be a single address such as name@example.com")
+	}
+	return address, nil
 }
 
 // Page is the HTML body every message shares: an escaped heading over inner,
@@ -84,7 +100,7 @@ const (
 // Enqueue queues email in tx, so it is sent exactly when tx commits.
 func Enqueue(ctx context.Context, tx pgx.Tx, email Email) (MessageID, error) {
 	id, err := New(tx).EnqueueEmail(ctx, EnqueueEmailParams{
-		Recipient: email.To, Subject: email.Subject, Html: email.HTML, BodyText: email.Text,
+		Recipient: email.To, ReplyTo: email.ReplyTo, Subject: email.Subject, Html: email.HTML, BodyText: email.Text,
 	})
 	if err != nil {
 		return MessageID{}, fmt.Errorf("enqueue email: %w", err)
@@ -205,7 +221,7 @@ type outcome struct {
 
 func (n *Notifications) deliverOne(ctx context.Context, row ClaimDueRow) outcome {
 	id := MessageID(row.ID)
-	providerID, sendErr := n.sender.Send(ctx, id, Email{To: row.Recipient, Subject: row.Subject, HTML: row.Html, Text: row.BodyText})
+	providerID, sendErr := n.sender.Send(ctx, id, Email{To: row.Recipient, ReplyTo: row.ReplyTo, Subject: row.Subject, HTML: row.Html, Text: row.BodyText})
 	settleCtx := context.WithoutCancel(ctx)
 	var refused *RefusedError
 	switch {
