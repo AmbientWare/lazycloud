@@ -11,23 +11,15 @@ function limitFigure(limit: Ceiling): string {
   return limit === undefined ? UNLIMITED : limit.toLocaleString();
 }
 
-function limitPhrase(limit: Ceiling, singular: string, plural = `${singular}s`): string {
-  return limit === undefined ? `${UNLIMITED} ${plural}` : countLabel(limit, singular, plural);
-}
-
 function seatPrice(e: Entitlements, seatNanos: number): string | undefined {
   return e.extra_members && seatNanos > 0 ? formatWholeDollars(seatNanos) : undefined;
 }
 
-function memberLimit(e: Entitlements, seatNanos: number): { figure: string; phrase: string } {
-  if (e.max_members === 1 && !e.extra_members) return { figure: "Just you", phrase: "Just you" };
-  const included = countLabel(e.max_members, "member");
+function memberFigure(e: Entitlements, seatNanos: number): string {
+  if (e.max_members === 1 && !e.extra_members) return "Just you";
+  const included = e.max_members.toLocaleString();
   const seat = seatPrice(e, seatNanos);
-  if (!seat) return { figure: e.max_members.toLocaleString(), phrase: `${included} included` };
-  return {
-    figure: `${e.max_members.toLocaleString()}, then ${seat}/mo each`,
-    phrase: `${included} included, then ${seat} a month for each extra`,
-  };
+  return seat ? `${included}, then ${seat}/mo each` : included;
 }
 
 function diskAllowanceFigure(gib: number): string {
@@ -41,34 +33,29 @@ const COUNTED_LABELS = {
   members: "Members",
 } as const;
 
-type PlanPoint = { key: string; label: string; figure: string; phrase: string };
+type PlanPoint = { key: string; label: string; figure: string };
 
 function planPoints(e: Entitlements, seatNanos: number): PlanPoint[] {
-  const members = memberLimit(e, seatNanos);
   const points: PlanPoint[] = [
     {
       key: "cpu",
       label: COUNTED_LABELS.cpu,
       figure: e.max_concurrent_cpu_containers.toLocaleString(),
-      phrase: `${countLabel(e.max_concurrent_cpu_containers, "CPU container")} running at once`,
     },
     {
       key: "gpu",
       label: COUNTED_LABELS.gpu,
       figure: e.max_concurrent_gpus.toLocaleString(),
-      phrase: `${countLabel(e.max_concurrent_gpus, "GPU card")} allocated at once`,
     },
     {
       key: "workspaces",
       label: COUNTED_LABELS.workspaces,
       figure: limitFigure(e.max_workspaces),
-      phrase: limitPhrase(e.max_workspaces, "workspace"),
     },
     {
       key: "members",
       label: COUNTED_LABELS.members,
-      figure: members.figure,
-      phrase: members.phrase,
+      figure: memberFigure(e, seatNanos),
     },
   ];
   if (e.max_workspace_disk_gib > 0) {
@@ -77,13 +64,11 @@ function planPoints(e: Entitlements, seatNanos: number): PlanPoint[] {
       key: "disks",
       label: "Disks per workspace",
       figure: size,
-      phrase: `${size} of disks per workspace`,
     });
     points.push({
       key: "database-backups",
       label: "Backups kept per database",
       figure: e.database_backups.toLocaleString(),
-      phrase: `${countLabel(e.database_backups, "backup")} kept per database`,
     });
   }
   const capabilities = [
@@ -91,29 +76,25 @@ function planPoints(e: Entitlements, seatNanos: number): PlanPoint[] {
       key: "connected-cloud",
       held: e.connected_cloud,
       label: "Connected cloud",
-      phrase: "Connected cloud accounts",
     },
     {
       key: "custom-domains",
       held: e.custom_domains,
       label: "Custom domains",
-      phrase: "Custom domains",
     },
     {
       key: "self-hosted",
       held: e.self_hosted,
       label: "Self-hosted",
-      phrase: "Self-hosted compute",
     },
   ];
-  for (const { key, held, label, phrase } of capabilities) {
-    if (held) points.push({ key, label, figure: "Included", phrase });
+  for (const { key, held, label } of capabilities) {
+    if (held) points.push({ key, label, figure: "Included" });
   }
   points.push({
     key: "retention",
     label: "Log and artifact retention",
     figure: countLabel(e.retention_days, "day"),
-    phrase: `${e.retention_days}-day log and artifact retention`,
   });
   return points;
 }

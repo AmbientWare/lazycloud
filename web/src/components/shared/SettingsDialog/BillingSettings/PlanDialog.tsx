@@ -1,16 +1,14 @@
-import { Check, CreditCard } from "lucide-react";
+import { CreditCard } from "lucide-react";
 
-import { EnterpriseContact } from "@/components/shared/EnterpriseContact";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { Notice } from "@/components/shared/Notice";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
+import { PlanCards } from "@/components/shared/PlanCards";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Schemas } from "@/lib/api/client";
-import { planAdditions } from "@/lib/entitlements";
 import { countLabel } from "@/lib/format";
 import { formatCostNanos } from "@/lib/money";
-import { cn } from "@/lib/utils";
 
 import type { BillingSettingsController, PlanOffer } from "./controller";
 
@@ -32,7 +30,7 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
     <>
       <DialogContent
         aria-describedby={undefined}
-        className="flex max-h-[min(46rem,calc(100svh-2rem))] max-w-3xl flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl"
+        className="flex max-h-[calc(100svh-2rem)] max-w-5xl flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl"
       >
         <DialogHeader className="shrink-0 border-b border-border bg-muted/20 px-5 py-4 pr-12 text-left">
           <DialogTitle className="text-base">Change plan</DialogTitle>
@@ -70,26 +68,12 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
               {controller.changeError.message}
             </Notice>
           ) : null}
-          <div className="grid items-stretch gap-4 sm:grid-cols-3">
-            {controller.offers.map((offer, n) => (
-              <PlanCard
-                key={offer.terms_version}
-                offer={offer}
-                previous={controller.offers[n - 1]}
-                controller={controller}
-              />
-            ))}
-          </div>
-          <section className="mt-4 flex flex-col gap-3 rounded-md border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0">
-              <h3 className="text-base font-semibold">Enterprise</h3>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                Need more than {controller.offers.at(-1)?.name ?? "these plans"}? We&apos;ll work
-                out limits and a price with you.
-              </p>
-            </div>
-            <EnterpriseContact size="sm" className="shrink-0" />
-          </section>
+          <PlanCards
+            plans={controller.offers}
+            seatNanos={controller.seatNanos}
+            isCurrent={(offer) => offer.action === "current"}
+            action={(offer) => <PlanAction offer={offer} controller={controller} />}
+          />
         </div>
       </DialogContent>
 
@@ -107,80 +91,39 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
   );
 }
 
-function PlanCard({
+function PlanAction({
   offer,
-  previous,
   controller,
 }: {
   offer: PlanOffer;
-  previous: PlanOffer | undefined;
   controller: BillingSettingsController;
 }) {
-  const current = offer.action === "current";
-  const pending = controller.changingTo === offer.terms_version;
-
-  return (
-    <section
-      className={cn(
-        "flex h-full flex-col rounded-md border bg-card p-4",
-        current ? "border-brand/70" : "border-border",
-      )}
-    >
-      <div className="flex items-center justify-between gap-3">
-        <h3 className="text-base font-semibold">{offer.name}</h3>
-        {current ? <span className="text-xs font-medium text-brand">Current</span> : null}
-      </div>
-      <p className="readout mt-3 text-figure">
-        {formatCostNanos(offer.monthly_nanos)}
-        <span className="ml-1 font-sans text-xs font-normal text-muted-foreground">/ month</span>
+  if (offer.action === "current") {
+    return (
+      <p className="flex h-9 items-center justify-center text-sm font-medium text-brand">
+        Current plan
       </p>
-      <ul className="mt-4 flex-1 space-y-2 border-t border-border/80 pt-4 text-xs leading-5">
-        <PlanPoint>
-          {offer.included_nanos > 0
-            ? `${formatCostNanos(offer.included_nanos)} usage credit each month`
-            : "Pay for usage with prepaid credit"}
-        </PlanPoint>
-        {previous ? (
-          <li className="text-muted-foreground">Everything in {previous.name}, plus</li>
-        ) : null}
-        {planAdditions(offer.entitlements, previous?.entitlements, controller.seatNanos).map(
-          (point) => (
-            <PlanPoint key={point.key}>{point.phrase}</PlanPoint>
-          ),
-        )}
-        {offer.terms.map((term) => (
-          <PlanPoint key={term}>{term}</PlanPoint>
-        ))}
-      </ul>
-      {!current ? (
-        <div className="mt-5 border-t border-border/80 pt-4">
-          <Button
-            size="sm"
-            variant={offer.action === "downgrade" ? "outline" : "default"}
-            className="w-full"
-            disabled={controller.busy || controller.settling || controller.complimentary}
-            pending={pending || (offer.action === "card" && controller.leaving === "card")}
-            icon={offer.action === "card" ? <CreditCard /> : undefined}
-            onClick={() => controller.choose(offer)}
-          >
-            {offer.action === "card"
-              ? `Add payment method for ${offer.name}`
-              : offer.action === "downgrade"
-                ? `Move to ${offer.name}`
-                : `Switch to ${offer.name}`}
-          </Button>
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
-function PlanPoint({ children }: { children: React.ReactNode }) {
+    );
+  }
   return (
-    <li className="flex gap-2">
-      <Check className="mt-0.5 size-3.5 shrink-0 text-positive" aria-hidden="true" />
-      <span className="min-w-0">{children}</span>
-    </li>
+    <Button
+      size="lg"
+      variant={offer.action === "downgrade" ? "outline" : "default"}
+      className="w-full"
+      disabled={controller.busy || controller.settling || controller.complimentary}
+      pending={
+        controller.changingTo === offer.terms_version ||
+        (offer.action === "card" && controller.leaving === "card")
+      }
+      icon={offer.action === "card" ? <CreditCard /> : undefined}
+      onClick={() => controller.choose(offer)}
+    >
+      {offer.action === "card"
+        ? `Add payment method for ${offer.name}`
+        : offer.action === "downgrade"
+          ? `Move to ${offer.name}`
+          : `Switch to ${offer.name}`}
+    </Button>
   );
 }
 
