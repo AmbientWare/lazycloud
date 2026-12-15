@@ -19,7 +19,8 @@ done. User documentation lives in [docs/](docs/index.mdx).
 - `deploy/`: images, the Helm chart, Terraform and the local stack.
 - `acceptance/`: cross-owner Go tests against real services.
 - `docs/`: the public documentation.
-- `marketing/`: video ads.
+- `marketing/brand/` holds the logo, fonts and licenses. Use the
+  [video skill](.agents/skills/lazycloud-video/SKILL.md) for production.
 
 [AGENTS.md](AGENTS.md) describes the architecture and development rules.
 
