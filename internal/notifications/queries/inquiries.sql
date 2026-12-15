@@ -1,3 +1,7 @@
+-- name: LockInquiryRecipient :one
+-- Concurrent inquiries wait here, so each counts the ones before it.
+select email from admin_alerts for update;
+
 -- name: RecentInquiries :one
 select count(*) filter (where created_at > now() - interval '1 hour') as last_hour,
        count(*) filter (where email = @email) as from_address

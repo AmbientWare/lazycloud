@@ -63,8 +63,8 @@ func (r *Resend) Send(ctx context.Context, id MessageID, email Email) (string, e
 		"from": r.cfg.From, "to": []string{email.To}, "subject": email.Subject,
 		"html": email.HTML, "text": email.Text,
 	}
-	if email.ReplyTo != "" {
-		message["reply_to"] = email.ReplyTo
+	if email.ReplyTo != nil {
+		message["reply_to"] = *email.ReplyTo
 	}
 	body, err := json.Marshal(message)
 	if err != nil {

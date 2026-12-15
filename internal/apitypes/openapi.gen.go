@@ -2956,7 +2956,7 @@ type AdminAlerts struct {
 	// DailyLimitMicros Alert when the fleet costs more than this over 24 hours, in USD micros.
 	DailyLimitMicros *int64 `json:"daily_limit_micros,omitempty"`
 
-	// Email Where alerts go; empty sends none.
+	// Email Where alerts and enterprise inquiries go; empty turns both off.
 	Email string `json:"email"`
 
 	// HourlyLimitMicros Alert when the fleet costs more than this an hour, in USD micros.

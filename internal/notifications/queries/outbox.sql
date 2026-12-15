@@ -1,6 +1,6 @@
 -- name: EnqueueEmail :one
 insert into email_outbox (recipient, reply_to, subject, html, body_text)
-values (@recipient, @reply_to, @subject, @html, @body_text)
+values (@recipient, sqlc.narg(reply_to), @subject, @html, @body_text)
 returning id;
 
 -- name: DiscardQueued :execrows

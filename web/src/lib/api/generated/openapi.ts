@@ -6551,7 +6551,7 @@ export interface components {
         };
         /** @description A limit left out alerts on nothing. */
         AdminAlerts: {
-            /** @description Where alerts go; empty sends none. */
+            /** @description Where alerts and enterprise inquiries go; empty turns both off. */
             email: string;
             /**
              * Format: int64

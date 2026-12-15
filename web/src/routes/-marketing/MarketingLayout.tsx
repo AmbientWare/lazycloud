@@ -9,6 +9,7 @@ import { DOCS_URL, EXAMPLES_URL } from "@/lib/env";
 import { cn } from "@/lib/utils";
 
 import { GetStartedButton, shell, type MarketingRoute } from "./MarketingPrimitives";
+import { SUPPORT_EMAIL } from "@/lib/contact";
 
 const navigation: readonly { label: string; to?: MarketingRoute; href?: string }[] = [
   { label: "Platform", to: "/platform" },
@@ -112,7 +113,7 @@ export function MarketingLayout({ children }: { children: ReactNode }) {
             <a className={footerLink} href={DOCS_URL}>
               Docs
             </a>
-            <a className={footerLink} href="mailto:support@lazycloud.dev">
+            <a className={footerLink} href={`mailto:${SUPPORT_EMAIL}`}>
               Support
             </a>
             <Link className={footerLink} to="/legal/privacy">

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,7 +52,7 @@ type Invitation struct {
 // email in the same transaction. apps are what a viewer may use once they
 // accept; no other role takes any. It takes a workspace administrator.
 func (i *Identity) Invite(ctx context.Context, p Principal, workspace, email string, role Role, apps []string) (Invitation, error) {
-	address, err := normalizeEmail(email)
+	address, err := notifications.NormalizeAddress(email)
 	if err != nil {
 		return Invitation{}, err
 	}
@@ -397,16 +396,6 @@ func withdraw(ctx context.Context, tx pgx.Tx, q *Queries, id uuid.UUID, message 
 
 func (i *Identity) invitationLink(token string) string {
 	return i.cfg.PublicURL + "/invitations/" + token
-}
-
-func normalizeEmail(value string) (string, error) {
-	email := strings.ToLower(strings.TrimSpace(value))
-	local, domain, ok := strings.Cut(email, "@")
-	if len(email) > 320 || !ok || strings.Contains(domain, "@") || strings.ContainsAny(email, " \t\r\n") ||
-		local == "" || !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") {
-		return "", apitypes.Invalid("invitation email must be a single address such as name@example.com")
-	}
-	return email, nil
 }
 
 func invitationEmail(to string, role Role, expires time.Time, workspace, inviter, link string) notifications.Email {

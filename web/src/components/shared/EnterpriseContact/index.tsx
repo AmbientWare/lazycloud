@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { CircleCheck } from "lucide-react";
 
@@ -13,12 +13,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { SUPPORT_EMAIL } from "@/lib/contact";
 import { INQUIRY_LIMITS, submitEnterpriseInquiryMutationOptions } from "@/lib/queries/enterprise";
 
-export function EnterpriseContact({
-  size,
-  className,
-}: Pick<ComponentProps<typeof Button>, "size" | "className">) {
+export function EnterpriseContact() {
   const [open, setOpen] = useState(false);
 
   return (
@@ -26,8 +24,8 @@ export function EnterpriseContact({
       <Button
         type="button"
         variant="secondary"
-        size={size}
-        className={className}
+        size="lg"
+        className="shrink-0 max-sm:w-full [@media(pointer:coarse)]:min-h-11"
         onClick={() => setOpen(true)}
       >
         Contact us
@@ -116,7 +114,21 @@ function ContactDialog({ onClose }: { onClose: () => void }) {
                   />
                 </Field>
               </fieldset>
-              <ActionError error={send.error} />
+              {send.error ? (
+                <div className="grid gap-1 text-xs text-muted-foreground">
+                  <ActionError error={send.error} />
+                  <p>
+                    You can also write to{" "}
+                    <a
+                      className="interactive-link text-foreground underline underline-offset-4"
+                      href={`mailto:${SUPPORT_EMAIL}`}
+                    >
+                      {SUPPORT_EMAIL}
+                    </a>
+                    .
+                  </p>
+                </div>
+              ) : null}
               <div className="flex justify-end gap-2">
                 <Button
                   type="button"

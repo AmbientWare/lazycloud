@@ -8758,7 +8758,7 @@ components:
           type: string
           maxLength: 254
           pattern: '^$|^[^@\s]+@[^@\s]+$'
-          description: Where alerts go; empty sends none.
+          description: Where alerts and enterprise inquiries go; empty turns both off.
         hourly_limit_micros:
           type: integer
           format: int64

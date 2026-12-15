@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
@@ -54,12 +57,23 @@ const (
 // Email is one complete message. Both bodies are required: clients that do
 // not render HTML show the text.
 type Email struct {
-	To string
-	// ReplyTo is where replies go; empty leaves them to the sender address.
-	ReplyTo string
+	To      string
+	ReplyTo *string
 	Subject string
 	HTML    string
 	Text    string
+}
+
+var addressPattern = regexp.MustCompile("^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(\\.[a-z0-9-]+)+$")
+
+// NormalizeAddress trims and lowercases an address and refuses anything but
+// one the provider delivers to, such as name@example.com.
+func NormalizeAddress(value string) (string, error) {
+	address := strings.ToLower(strings.TrimSpace(value))
+	if len(address) > 320 || !addressPattern.MatchString(address) {
+		return "", apitypes.Invalid("email must be a single address such as name@example.com")
+	}
+	return address, nil
 }
 
 // Page is the HTML body every message shares: an escaped heading over inner,

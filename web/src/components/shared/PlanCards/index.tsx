@@ -46,10 +46,7 @@ export function PlanCards<Plan extends Schemas["PublishedPlan"]>({
             and regions you need, and we&apos;ll work out limits and a price with you.
           </p>
         </div>
-        <EnterpriseContact
-          size="lg"
-          className="shrink-0 max-sm:w-full [@media(pointer:coarse)]:min-h-11"
-        />
+        <EnterpriseContact />
       </article>
     </div>
   );

@@ -31,6 +31,18 @@ func (q *Queries) InsertInquiry(ctx context.Context, arg InsertInquiryParams) er
 	return err
 }
 
+const lockInquiryRecipient = `-- name: LockInquiryRecipient :one
+select email from admin_alerts for update
+`
+
+// Concurrent inquiries wait here, so each counts the ones before it.
+func (q *Queries) LockInquiryRecipient(ctx context.Context) (string, error) {
+	row := q.db.QueryRow(ctx, lockInquiryRecipient)
+	var email string
+	err := row.Scan(&email)
+	return email, err
+}
+
 const recentInquiries = `-- name: RecentInquiries :one
 select count(*) filter (where created_at > now() - interval '1 hour') as last_hour,
        count(*) filter (where email = $1) as from_address

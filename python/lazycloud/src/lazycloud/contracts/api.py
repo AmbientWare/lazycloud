@@ -2486,7 +2486,7 @@ class AdminAlerts(APIModel):
     email: Annotated[
         str,
         Field(
-            description="Where alerts go; empty sends none.",
+            description="Where alerts and enterprise inquiries go; empty turns both off.",
             max_length=254,
             pattern="^$|^[^@\\s]+@[^@\\s]+$",
         ),

@@ -40,15 +40,13 @@ func (n *Notifications) SetAdminAlerts(ctx context.Context, a apitypes.AdminAler
 	return nil
 }
 
-// Alert is an administrator alert: its subject, which also heads the body,
-// a few labelled facts, what a person wrote and a closing note. ReplyTo is
-// that person's address.
+// Alert is one email to the administrators; Subject also heads its body.
 type Alert struct {
 	Subject string
 	Facts   []Fact
 	Message string
 	Note    string
-	ReplyTo string
+	ReplyTo *string
 }
 
 // Fact is one labelled value; Link, when set, is where the value points.

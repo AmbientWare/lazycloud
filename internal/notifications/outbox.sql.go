@@ -34,7 +34,7 @@ type ClaimDueParams struct {
 type ClaimDueRow struct {
 	ID        uuid.UUID
 	Recipient string
-	ReplyTo   string
+	ReplyTo   *string
 	Subject   string
 	Html      string
 	BodyText  string
@@ -125,7 +125,7 @@ returning id
 
 type EnqueueEmailParams struct {
 	Recipient string
-	ReplyTo   string
+	ReplyTo   *string
 	Subject   string
 	Html      string
 	BodyText  string
