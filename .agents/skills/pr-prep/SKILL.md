@@ -97,8 +97,7 @@ committed and uncommitted. `/pr-prep [title]` gives the PR title.
 
    Remove scratch files, debug logs and test scripts. Remove planning, notes,
    status and analysis files an agent wrote, old ones included: markdown
-   plans, task lists, findings, summaries. AGENTS.md files, skills and
-   each ad's `NOTES.md` stay.
+   plans, task lists, findings, summaries. Keep AGENTS.md files and skills.
    Evidence: the greps come back empty, the superseded list with each old
    path deleted or its live caller named, both tool outputs, and `git status`
    and `git diff origin/main --stat -- '*.md'` showing no stray files.

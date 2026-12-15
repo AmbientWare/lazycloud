@@ -1,3 +1,4 @@
 interface:
-  display_name: "LazyCloud Video"
-  short_description: "Make and review concise LazyCloud video ads"
+  display_name: "Video production"
+  short_description: "Plan, make and review ads and videos with sound"
+  default_prompt: "Use $lazycloud-video to turn my brief into an editable video, check the full cut and deliver a private preview."

@@ -1,7 +1,2 @@
-.tools/
-ads/*/out.mp4
-ads/*/sheet.png
-ads/*/work/
-ads/*/node_modules
-ads/*/.hyperframes/
-ads/*/.media/
+/ads/
+/.tools/
