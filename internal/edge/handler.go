@@ -198,10 +198,15 @@ type requestBody struct {
 	release  func()
 }
 
-// failure is the client's body that broke off before it ended, else err.
-func (b *requestBody) failure(err error) error {
+// failure is the client's body that broke off before it ended, else err. The
+// server cancels ctx within the read that finds the client gone, before that
+// read returns what it found, so once ctx is done the reading is let finish.
+func (b *requestBody) failure(ctx context.Context, err error) error {
 	if b.client == nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		b.client.settle()
 	}
 	b.client.mu.Lock()
 	defer b.client.mu.Unlock()
@@ -285,7 +290,7 @@ func (b *clientBody) readAhead() {
 		_, broken := errors.AsType[net.Error](err)
 		short := errors.Is(err, io.ErrUnexpectedEOF)
 		gone := waiting && (broken || short)
-		if waiting && short {
+		if short {
 			b.failed = err
 		}
 		if waiting && !gone {
@@ -364,7 +369,7 @@ func (b *clientBody) unwatch() {
 	watch.stop(time.Time{})
 }
 
-func (b *clientBody) release() {
+func (b *clientBody) settle() {
 	b.mu.Lock()
 	reads := b.readsOn
 	b.mu.Unlock()
@@ -372,6 +377,10 @@ func (b *clientBody) release() {
 		b.end()
 	}
 	<-b.done
+}
+
+func (b *clientBody) release() {
+	b.settle()
 	b.unwatch()
 	b.mu.Lock()
 	b.budget.used.Add(-b.reserved)
@@ -489,7 +498,7 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 	for attempt, tries, notRunning := 1, 0, 0; ; tries++ {
 		next, err := e.tracedAcquire(ctx, t, deadline, turnedAway)
 		if err != nil {
-			e.fail(w, r, body.failure(err))
+			e.fail(w, r, body.failure(ctx, err))
 			return
 		}
 		held, turnedAway = next, nil
@@ -645,7 +654,7 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 		ex.started, body.started = true, true
 		go func() {
 			defer close(ex.sending)
-			if sendRequestBody(p, body) != nil && body.failure(nil) != nil {
+			if sendRequestBody(p, body) != nil && body.failure(ctx, nil) != nil {
 				p.finish(status.Error(codes.Canceled, "the request body could not be read"))
 			}
 		}()
@@ -668,7 +677,7 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 	}
 	if err != nil {
 		left := ex.close()
-		if failed := body.failure(nil); failed != nil {
+		if failed := body.failure(ctx, nil); failed != nil {
 			return nil, failed
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
