@@ -2448,6 +2448,35 @@ class FleetSpend(APIModel):
     last_day_micros: Annotated[int, Field(description="The fleet's cost over the last 24 hours")]
 
 
+class FleetGuardSettings(APIModel):
+    enabled: bool
+    limit_micros: Annotated[
+        int | None,
+        Field(description="USD micros the window may cost; required while enabled.", ge=1),
+    ] = None
+    start_minute_utc: Annotated[
+        int, Field(description="Minutes after midnight UTC the daily window starts.", ge=0, le=1439)
+    ]
+    end_minute_utc: Annotated[
+        int,
+        Field(description="The next day's minute when it is not after the start.", ge=0, le=1439),
+    ]
+
+
+class FleetGuard(APIModel):
+    settings: FleetGuardSettings
+    window_micros: Annotated[
+        int | None, Field(description="USD micros the open window has cost; absent outside one.")
+    ] = None
+    stopped_at: Annotated[
+        AwareDatetime | None, Field(description="Set while the platform is stopped.")
+    ] = None
+    stopped_micros: Annotated[
+        int | None,
+        Field(description="What the window cost at the limit's stop; absent for a manual one."),
+    ] = None
+
+
 class AdminMetricsRange(StrEnum):
     field_24h = "24h"
     field_7d = "7d"

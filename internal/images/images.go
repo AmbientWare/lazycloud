@@ -1085,17 +1085,22 @@ func (i *Images) recoverBuild(ctx context.Context, id uuid.UUID, digest []byte) 
 			return nil, fmt.Errorf("reset build log count: %w", err)
 		}
 		ctx := telemetry.WithTraceParent(ctx, pick.Value(build.Traceparent))
+		workspace := identity.WorkspaceID(build.WorkspaceID)
 		if build.Mirror {
-			_, err = i.execution.CreatePlatformBuildContainer(ctx, tx, identity.WorkspaceID(build.WorkspaceID), id, i.config.BuildCPU, buildMemoryBytes)
-			return nil, err
+			_, err = i.execution.CreatePlatformBuildContainer(ctx, tx, workspace, id, i.config.BuildCPU, buildMemoryBytes)
+		} else {
+			gpu, gpuErr := q.ImageBuildGPU(ctx, digest)
+			if gpuErr != nil {
+				return nil, fmt.Errorf("read build GPU: %w", gpuErr)
+			}
+			_, err = i.execution.CreateBuildContainer(ctx, tx, workspace, id, i.config.BuildCPU, buildMemoryBytes, gpu)
 		}
-		gpu, err := q.ImageBuildGPU(ctx, digest)
-		if err != nil {
-			return nil, fmt.Errorf("read build GPU: %w", err)
-		}
-		_, err = i.execution.CreateBuildContainer(ctx, tx, identity.WorkspaceID(build.WorkspaceID), id, i.config.BuildCPU, buildMemoryBytes, gpu)
-		if code := apitypes.CodeOf(err); code == apitypes.PaymentRequired || code == apitypes.LimitReached || code == apitypes.Unsupported {
+		code := apitypes.CodeOf(err)
+		if code == apitypes.PaymentRequired || code == apitypes.LimitReached || code == apitypes.Unsupported {
 			return fail(reason+"; "+err.Error(), false)
+		}
+		if code == apitypes.Unavailable {
+			return fail(reason+"; "+err.Error(), true)
 		}
 		return nil, err
 	})

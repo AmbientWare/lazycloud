@@ -260,6 +260,7 @@ export const accountQueryKeys = {
     },
     spend: () => [...accountRoot, "admin", "spend"] as const,
     alerts: () => [...accountRoot, "admin", "alerts"] as const,
+    guard: () => [...accountRoot, "admin", "guard"] as const,
     metrics: (range: Schemas["AdminMetricsRange"]) =>
       [...accountRoot, "admin", "metrics", range] as const,
     feedback: Object.assign(

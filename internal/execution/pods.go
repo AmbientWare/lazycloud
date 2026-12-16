@@ -118,6 +118,7 @@ func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, 
 				return nil
 			}
 			create.RateClass = string(billing.DatabaseClass(role))
+			plan.database = true
 		}
 		if !row.AlwaysOn {
 			create.KeepWarmSeconds = new(row.KeepWarmSeconds)
@@ -239,6 +240,35 @@ func (e *Execution) ScalePod(ctx context.Context, workspace identity.WorkspaceID
 	})
 	if err != nil {
 		return fmt.Errorf("scale pod: %w", err)
+	}
+	return nil
+}
+
+// AdmitPod returns billing's refusal to start a container of the pod's
+// active release, leaving aside the account's concurrency limit, which a
+// wake waits out.
+func (e *Execution) AdmitPod(ctx context.Context, workspace identity.WorkspaceID, workload uuid.UUID) error {
+	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		q := e.queries.WithTx(tx)
+		row, err := e.lockPod(ctx, q, workspace, workload)
+		if err != nil || row.ActiveReleaseID == nil {
+			return err
+		}
+		releases, err := q.ReleaseSpecs(ctx, []uuid.UUID{*row.ActiveReleaseID})
+		if err != nil {
+			return fmt.Errorf("read release spec: %w", err)
+		}
+		for _, r := range releases {
+			req := billing.DeclaredBy(&r.Spec.Resources, r.Spec.Placement, r.Spec.Autoscaler).Request(uuid.UUID(workspace))
+			req.Database = r.Spec.Pod != nil && r.Spec.Pod.Kind == apitypes.PodKindDatabase
+			if _, err := billing.Admit(ctx, tx, req); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("admit pod: %w", err)
 	}
 	return nil
 }

@@ -725,14 +725,20 @@ func (q *Queries) MoveLaunchPool(ctx context.Context, arg MoveLaunchPoolParams) 
 }
 
 const platformInUse = `-- name: PlatformInUse :one
-select exists (select 1 from workspaces where connection_id is null and state = 'active')::boolean
+select exists (select 1 from workspaces where connection_id is null and state = 'active')::boolean as in_use,
+       fleet_stopped()::boolean as stopped
 `
 
-func (q *Queries) PlatformInUse(ctx context.Context) (bool, error) {
+type PlatformInUseRow struct {
+	InUse   bool
+	Stopped bool
+}
+
+func (q *Queries) PlatformInUse(ctx context.Context) (PlatformInUseRow, error) {
 	row := q.db.QueryRow(ctx, platformInUse)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
+	var i PlatformInUseRow
+	err := row.Scan(&i.InUse, &i.Stopped)
+	return i, err
 }
 
 const purgeHostPhaseChanges = `-- name: PurgeHostPhaseChanges :execrows

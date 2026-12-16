@@ -119,9 +119,9 @@ func (n *Notifications) AlertSpend(ctx context.Context, hourlyMicros, dailyMicro
 			if err := enqueueAlert(ctx, tx, row.Email, Alert{
 				Subject: "Fleet spend is over your " + c.alert + " limit",
 				Facts: []Fact{
-					{Label: "Now", Value: dollars(hourlyMicros) + " an hour"},
-					{Label: "Last 24 hours", Value: dollars(dailyMicros)},
-					{Label: "Limit", Value: dollars(*c.limit)},
+					{Label: "Now", Value: Dollars(hourlyMicros) + " an hour"},
+					{Label: "Last 24 hours", Value: Dollars(dailyMicros)},
+					{Label: "Limit", Value: Dollars(*c.limit)},
 				},
 				Note: "Change limits under Settings, Admin, Spend.",
 			}); err != nil {
@@ -139,7 +139,7 @@ func (n *Notifications) AlertSpend(ctx context.Context, hourlyMicros, dailyMicro
 	return nil
 }
 
-func dollars(micros int64) string {
+func Dollars(micros int64) string {
 	cents := (micros + 5_000) / 10_000
 	return fmt.Sprintf("$%d.%02d", cents/100, cents%100)
 }

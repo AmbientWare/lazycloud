@@ -11,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
-import { formatCostNanos, MICROS_PER_DOLLAR, NANOS_PER_DOLLAR } from "@/lib/money";
 import {
   adminAlertsQueryOptions,
   fleetSpendQueryOptions,
@@ -19,14 +18,8 @@ import {
 } from "@/lib/queries/spend";
 import { accountQueryKeys } from "@/lib/queries/workspace-keys";
 
-const usd = (micros: number) =>
-  formatCostNanos((micros * NANOS_PER_DOLLAR) / MICROS_PER_DOLLAR, "USD", 2);
-
-function limitMicros(text: string): number | undefined | null {
-  if (!text.trim()) return undefined;
-  const micros = Math.round(Number(text) * MICROS_PER_DOLLAR);
-  return Number.isFinite(micros) && micros >= 1 ? micros : null;
-}
+import { dollarsText, limitMicros, usd } from "./amounts";
+import { SpendGuard } from "./SpendGuard";
 
 export function SpendSettings() {
   const client = useQueryClient();
@@ -93,6 +86,7 @@ export function SpendSettings() {
           </FactGrid>
         ) : null}
       </section>
+      <SpendGuard alertEmail={alerts.data?.email} />
       {alerts.error ? <ApiErrorNotice error={alerts.error} title="Could not load alerts" /> : null}
       {alerts.isPending ? <Skeleton className="m-4 h-40" /> : null}
       {alerts.data ? <AlertsForm saved={alerts.data} /> : null}
@@ -102,11 +96,9 @@ export function SpendSettings() {
 
 function AlertsForm({ saved }: { saved: Schemas["AdminAlerts"] }) {
   const client = useQueryClient();
-  const text = (micros: number | undefined) =>
-    micros === undefined ? "" : String(micros / MICROS_PER_DOLLAR);
   const [email, setEmail] = useState(saved.email);
-  const [hourly, setHourly] = useState(text(saved.hourly_limit_micros));
-  const [daily, setDaily] = useState(text(saved.daily_limit_micros));
+  const [hourly, setHourly] = useState(dollarsText(saved.hourly_limit_micros));
+  const [daily, setDaily] = useState(dollarsText(saved.daily_limit_micros));
   const next = {
     email: email.trim(),
     hourly_limit_micros: limitMicros(hourly),

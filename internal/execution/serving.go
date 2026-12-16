@@ -176,8 +176,8 @@ func servingDesired(row ServingReleasesRow, active int) int {
 
 // AdmitCold asks billing whether the workspace may start a container of
 // spec for a request that has none.
-// It returns billing's Unsupported, PaymentRequired or LimitReached
-// refusal.
+// It returns billing's Unsupported, PaymentRequired, LimitReached or
+// Unavailable refusal.
 func (e *Execution) AdmitCold(ctx context.Context, workspace uuid.UUID, spec apitypes.WorkloadSpec) error {
 	req := billing.DeclaredBy(&spec.Resources, spec.Placement, spec.Autoscaler).Request(workspace)
 	req.Cold = true

@@ -3119,6 +3119,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/fleet/guard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The fleet's spend limit and whether the platform is stopped
+         * @description Platform administrators only.
+         */
+        get: operations["getFleetGuard"];
+        /**
+         * Replace the fleet's spend limit
+         * @description Platform administrators only. Once the fleet's cost within the daily window reaches the limit, the platform stops until an administrator resumes it. Turning the limit on counts cost from then.
+         */
+        put: operations["setFleetGuard"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/fleet/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Stop the platform's work until it is resumed
+         * @description Platform administrators only. Stops every container on the platform fleet except databases and refuses new work. Connected accounts and joined machines keep running.
+         */
+        put: operations["stopFleet"];
+        post?: never;
+        /**
+         * Let the platform take work again
+         * @description Platform administrators only. The current window's cost counts from zero again.
+         */
+        delete: operations["resumeFleet"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin-alerts": {
         parameters: {
             query?: never;
@@ -6486,6 +6534,36 @@ export interface components {
              * @description The fleet's cost over the last 24 hours
              */
             last_day_micros: number;
+        };
+        FleetGuardSettings: {
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description USD micros the window may cost; required while enabled.
+             */
+            limit_micros?: number;
+            /** @description Minutes after midnight UTC the daily window starts. */
+            start_minute_utc: number;
+            /** @description The next day's minute when it is not after the start. */
+            end_minute_utc: number;
+        };
+        FleetGuard: {
+            settings: components["schemas"]["FleetGuardSettings"];
+            /**
+             * Format: int64
+             * @description USD micros the open window has cost; absent outside one.
+             */
+            window_micros?: number;
+            /**
+             * Format: date-time
+             * @description Set while the platform is stopped.
+             */
+            stopped_at?: string;
+            /**
+             * Format: int64
+             * @description What the window cost at the limit's stop; absent for a manual one.
+             */
+            stopped_micros?: number;
         };
         /**
          * @default 7d
@@ -12240,6 +12318,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FleetSpend"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getFleetGuard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The limit and the stop */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetGuard"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    setFleetGuard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetGuardSettings"];
+            };
+        };
+        responses: {
+            /** @description The saved limit and the stop */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetGuard"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    stopFleet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The limit and the stop */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetGuard"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    resumeFleet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The limit and the stop */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetGuard"];
                 };
             };
             default: components["responses"]["Error"];
