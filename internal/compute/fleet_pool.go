@@ -127,7 +127,7 @@ func DatabaseHostFailures(ctx context.Context, db DBTX, databases []uuid.UUID) (
 }
 
 type poolLimits struct {
-	maxHosts     int
+	hostRoom     int
 	placeWithin  time.Duration
 	blockVolumes bool
 	failures     map[poolKey]poolFailures
@@ -296,7 +296,7 @@ func planPool(p Policy, now time.Time, hosts []poolHost, demand []databaseDemand
 		switch {
 		case !limits.blockVolumes:
 			return FleetOffer{}, WaitNoOffer, nil
-		case live+len(plan.buys) >= limits.maxHosts:
+		case live+len(plan.buys) >= limits.hostRoom:
 			return FleetOffer{}, WaitLimit, nil
 		}
 		return poolOffer(p, now, d, size, in, limits)
@@ -431,7 +431,7 @@ func poolOffer(p Policy, now time.Time, d databaseDemand, size billing.DatabaseS
 	return FleetOffer{}, WaitNoOffer, nil
 }
 
-func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, demand []databaseDemand, in OfferInputs, others []FleetHost) (map[QuotaKey]int64, error) {
+func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, demand []databaseDemand, in OfferInputs, others []FleetHost, hostRoom int) (used map[QuotaKey]int64, roomLeft int, err error) {
 	planned := make(map[uuid.UUID]bool, len(demand))
 	for _, d := range demand {
 		planned[d.container] = true
@@ -459,14 +459,14 @@ func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, demand []databaseDe
 		}
 		hosts = append(hosts, host)
 	}
-	used := QuotaUse(held, FleetCatalog())
+	used = QuotaUse(held, FleetCatalog())
 	in.QuotaUsed = QuotaUse(slices.Concat(others, held), FleetCatalog())
 	plan, err := planPool(ps.p, ps.r.now, hosts, demand, in, poolLimits{
-		maxHosts: ps.c.fleet.MaxDatabaseHosts, placeWithin: ps.c.fleet.DatabasePlaceTimeout, blockVolumes: a.blockVolumes,
+		hostRoom: hostRoom, placeWithin: ps.c.fleet.DatabasePlaceTimeout, blockVolumes: a.blockVolumes,
 		failures: ps.r.poolFailed, reclaimed: ps.r.poolReclaimed,
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for _, b := range plan.buys {
 		h := requested(b.host, a, b.offer, FleetAction{Kind: ActionBuy, Reason: ReasonWork})
@@ -481,7 +481,12 @@ func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, demand []databaseDe
 	ps.w.unplaced = append(ps.w.unplaced, plan.unplaced...)
 	ps.settleWaits(FleetPlan{Waits: plan.waits}, nil)
 	maps.Copy(ps.spotRoom, plan.spotRoom)
-	return used, nil
+	roomLeft = hostRoom - len(held) - len(plan.buys)
+	databaseWillRetry := slices.ContainsFunc(plan.waits, func(w ContainerWait) bool { return w.Wait != nil && *w.Wait == WaitCooldown })
+	if databaseWillRetry {
+		roomLeft--
+	}
+	return used, roomLeft, nil
 }
 
 func quotasLess(quotas []VCPUQuota, used map[QuotaKey]int64) []VCPUQuota {
