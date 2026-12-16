@@ -14,7 +14,9 @@ import { MarketingReveal } from "./MarketingReveal";
 export type MarketingRoute =
   "/" | "/platform" | "/pricing" | "/legal/privacy" | "/legal/terms" | "/dashboard";
 
-export const section = "border-t border-input bg-background py-18 sm:py-22 lg:py-28";
+export const sectionPadding = "py-18 sm:py-22 lg:py-28";
+
+export const section = cn("border-t border-input bg-background", sectionPadding);
 
 export const shell =
   "ml-[max(var(--marketing-gutter),env(safe-area-inset-left),calc((100%_-_var(--container-site))/2))] w-auto max-w-site mr-[max(var(--marketing-gutter),env(safe-area-inset-right),calc((100%_-_var(--container-site))/2))]";
@@ -212,11 +214,13 @@ export function FinalCta({
 }) {
   const fireworks = useRef<HTMLCanvasElement>(null);
   return (
-    <section className="relative min-h-[clamp(32rem,75svh,43.125rem)] overflow-hidden border-t border-input bg-background [@media(max-height:500px)]:min-h-[27rem]">
+    <section className="relative overflow-hidden border-t border-input bg-background">
       <MarketingReveal
         className={cn(
           shell,
-          "relative z-2 flex min-h-[clamp(32rem,75svh,43.125rem)] flex-col items-center justify-center py-16 text-center sm:py-20 lg:py-30 [@media(max-height:500px)]:min-h-[27rem] [@media(max-height:500px)]:py-12",
+          sectionPadding,
+          "relative z-2 flex flex-col items-center justify-center text-center [@media(max-height:500px)]:py-12",
+          mascot && "min-h-[clamp(32rem,75svh,43.125rem)] [@media(max-height:500px)]:min-h-[27rem]",
         )}
       >
         {mascot && <CloudMascot fireworks={fireworks} className="relative mb-4 h-32 w-44" />}

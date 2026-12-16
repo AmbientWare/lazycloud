@@ -87,10 +87,10 @@ export function MarketingHome() {
         <FinalCta
           title={
             <>
-              Deploy your first <em>Python app.</em>
+              Take your next idea <em>live.</em>
             </>
           }
-          body="Start with the quickstart project or deploy an existing app with the CLI."
+          body="Tell your agent what to build, then put it online with LazyCloud."
         />
       </main>
     </MarketingLayout>

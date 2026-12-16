@@ -1,4 +1,4 @@
-import { Circle, CircleCheck, CornerDownLeft } from "lucide-react";
+import { Circle, CircleCheck } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 
 import { cn } from "@/lib/utils";
@@ -6,62 +6,11 @@ import { cn } from "@/lib/utils";
 import { BentoCell, BentoGrid, floating } from "./Bento";
 import { StackVisual } from "./LazyStack";
 import { SectionHeading, section, shell } from "./MarketingPrimitives";
-
-const asks = [
-  { ask: "Run it every Monday at 9", code: 'cron="0 9 * * 1",' },
-  { ask: "Retry it if it fails", code: "retries=3," },
-  { ask: "Give it a GPU", code: "gpu=GpuType.L4," },
-] as const;
-
-function CodeVisual({ tick }: { tick: number }) {
-  const current = Math.min(Math.floor(tick / 3), asks.length - 1);
-  return (
-    <>
-      <div
-        className={cn(
-          floating,
-          "top-18 -right-10 -bottom-6 left-6 font-mono text-xs leading-relaxed sm:left-10",
-        )}
-      >
-        <p className="border-b border-input px-4 py-2 text-2xs text-muted-foreground">
-          training.py
-        </p>
-        <pre className="m-0 py-2 text-muted-foreground">
-          <span className="block px-4">
-            <span className="text-brand">@app.function</span>(
-          </span>
-          {asks.map((entry, index) => (
-            <span
-              className={cn(
-                "block border-l-2 px-4 pl-10 text-foreground transition-colors duration-500",
-                index === current ? "border-brand bg-brand/10" : "border-transparent",
-              )}
-              key={entry.code}
-            >
-              {entry.code}
-            </span>
-          ))}
-          <span className="block px-4">)</span>
-          <span className="block px-4 text-foreground">def train_model():</span>
-          <span className="block px-4">{"    "}return train(dataset)</span>
-        </pre>
-      </div>
-      <p
-        className={cn(
-          floating,
-          "top-2 right-6 left-6 flex items-center justify-between gap-3 px-4 py-3 text-sm sm:left-10",
-        )}
-      >
-        {asks[current].ask}
-        <CornerDownLeft className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      </p>
-    </>
-  );
-}
+import { RequestVisual } from "./RequestVisual";
 
 const stages = [
   { place: "Build on your laptop", command: "your editor and debugger", result: "Done" },
-  { place: "Run it in the cloud", command: "lazycloud run", result: "Done" },
+  { place: "Run it locally or in the cloud", command: ".local() or lazycloud run", result: "Done" },
   { place: "Deploy to production", command: "lazycloud deploy", result: "Live" },
 ] as const;
 
@@ -111,32 +60,32 @@ export function EngineeringBento() {
           place="center"
           title={
             <>
-              Infrastructure in <em>Python.</em>
+              From idea to <em>production.</em>
             </>
           }
-          body="Your team can review changes to compute, schedules, and retries in the same pull request as the code."
+          body="Tell your agent what you need, and have it live without setting up servers."
         />
         <BentoGrid>
           {(tick) => (
             <>
               <BentoCell
                 size="large"
-                title="Configure each function"
-                body="Give a training job a GPU, set a retry limit, or schedule the next run in its decorator."
+                title="Ask for what you need"
+                body="Describe it in your own words. Your agent builds it and puts it online."
               >
-                <CodeVisual tick={tick} />
+                <RequestVisual />
               </BentoCell>
               <BentoCell
                 size="large"
-                title="Deploy the code you test"
-                body="Debug locally, run once in the cloud, then deploy the same file from your terminal or CI."
+                title="Go live when it works"
+                body="Run it on your laptop or in the cloud, then put it in production."
               >
                 <CheckVisual tick={tick} />
               </BentoCell>
               <BentoCell
                 size="wide"
-                title="LazyStack"
-                body="Give Claude Code, Codex, and Cursor the same project rules for tests, code review, and deployment."
+                title="Code you can trust"
+                body="LazyStack gives Claude Code, Codex, and Cursor the same rules for testing and reviewing their work."
               >
                 <StackVisual tick={tick} />
               </BentoCell>
