@@ -334,7 +334,16 @@ func (ps *fleetPass) account(a account, groups []pendingGroup, databases []datab
 		p, holds = unusedPolicy(p), nil
 	}
 	in := ps.r.inputs(ps.c.fleet, a, hosts)
-	pooled, err := ps.pool(a, bound, databases, in, hosts)
+	held, reserves := 0, 0
+	for _, h := range hosts {
+		if h.reserve() {
+			reserves++
+		}
+		if !h.reserve() || h.State == FleetPreparing || h.State == FleetStopping {
+			held++
+		}
+	}
+	pooled, hostRoom, err := ps.pool(a, bound, databases, in, hosts, ps.c.fleet.MaxHosts-held)
 	if err != nil {
 		return err
 	}
@@ -347,19 +356,10 @@ func (ps *fleetPass) account(a account, groups []pendingGroup, databases []datab
 	}
 	in.Cooldowns = append(in.Cooldowns, unproven...)
 	ps.cool(a.key(), unproven, "its host could not prove a stop into the reserve")
-	held, reserves := 0, 0
-	for _, h := range hosts {
-		if h.reserve() {
-			reserves++
-		}
-		if !h.reserve() || h.State == FleetPreparing || h.State == FleetStopping {
-			held++
-		}
-	}
 	recent, started, burst, arrived, disks := shapesByMarket(ps.r.recent[a.key()])
 	s := FleetSnapshot{
 		Now: now, Hosts: hosts, Pending: pending, Recent: recent, RecentDisks: disks, Started: started, Burst: burst, Arrived: arrived, Offers: in,
-		HostRoom: max(0, ps.c.fleet.MaxHosts-held), ReserveRoom: max(0, ps.c.fleet.MaxHosts-reserves), BatchWait: ps.r.batchWaits[a.key()],
+		HostRoom: max(0, hostRoom), ReserveRoom: max(0, ps.c.fleet.MaxHosts-reserves), BatchWait: ps.r.batchWaits[a.key()],
 		Holds: holds, AtLossSpent: ps.r.atLossSpent,
 	}
 	plan, cools := planOwner(p, s, ps.c.fleet.CapacityCooldown)

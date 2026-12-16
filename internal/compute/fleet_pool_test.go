@@ -905,7 +905,7 @@ func TestADatabaseIsBoughtNoHostWhileItMustWait(t *testing.T) {
 				failedPoolHost(t, o, typ, compute.LaunchBackoffMax+time.Second)
 			}
 		}, want: compute.WaitProvisioning, requested: 1},
-		{name: "its account holds its limit of pool hosts", fleet: compute.Fleet{MaxDatabaseHosts: 1}, setup: func(t *testing.T, o owners, dev uuid.UUID, _ managedDB) {
+		{name: "its account runs its limit of hosts", fleet: compute.Fleet{MaxHosts: 1}, setup: func(t *testing.T, o owners, dev uuid.UUID, _ managedDB) {
 			other := newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a")
 			host := other.host(t, o, newInstance())
 			room := smallestPoolType(t, size).Usable(0)
@@ -968,6 +968,61 @@ values ('platform', 'us-east-2', $2, $1, 'on_demand', now() + interval '1 day', 
 			t.Fatalf("the database's container waits %q, want %q", got, compute.WaitNoOffer)
 		}
 	})
+}
+
+func TestOneHostLimitCoversDatabasesAndOtherWorkAndDatabasesTakeItsRoomFirst(t *testing.T) {
+	t.Parallel()
+	size := billing.DatabaseSizes()[0]
+	for _, c := range []struct {
+		name         string
+		limit        int
+		setup        func(t *testing.T, o owners, dev uuid.UUID, db managedDB)
+		database     bool
+		wantDatabase compute.CapacityWait
+		wantOther    compute.CapacityWait
+	}{
+		{name: "a running database's host takes the limit's only room", limit: 1, setup: func(t *testing.T, o owners, dev uuid.UUID, db managedDB) {
+			db.running(t, o, dev, db.host(t, o, newInstance()))
+		}, wantOther: compute.WaitLimit},
+		{name: "both wait for the last room", limit: 1, database: true, wantDatabase: compute.WaitProvisioning, wantOther: compute.WaitLimit},
+		{name: "both wait and there is room for both", limit: 2, database: true, wantDatabase: compute.WaitProvisioning, wantOther: compute.WaitProvisioning},
+		{name: "other hosts take the limit", limit: 1, setup: func(t *testing.T, o owners, _ uuid.UUID, _ managedDB) {
+			fleetHost(t, o, compute.PhaseTerminating, "m7i.large", newInstance())
+		}, database: true, wantDatabase: compute.WaitLimit, wantOther: compute.WaitLimit},
+		{name: "the database's lost host is still ending", limit: 1, setup: func(t *testing.T, o owners, _ uuid.UUID, db managedDB) {
+			dbtest.Exec(t, o.pool, "update hosts set phase = 'terminating', state = 'offline' where id = $1", uuid.UUID(db.host(t, o, newInstance())))
+		}, database: true, wantDatabase: compute.WaitProvisioning, wantOther: compute.WaitLimit},
+		{name: "the database retries its failed launch later", limit: 1, setup: func(t *testing.T, o owners, _ uuid.UUID, _ managedDB) {
+			for _, typ := range compute.Catalog(true) {
+				failedPoolHost(t, o, typ, 0)
+			}
+		}, database: true, wantDatabase: compute.WaitCooldown, wantOther: compute.WaitLimit},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			o := newOwners(t, fleetConfig(compute.Fleet{MaxHosts: c.limit}))
+			dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+			other := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"preemptible": false}}`), 500, gib)
+			db := newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a")
+			if c.setup != nil {
+				c.setup(t, o, dev, db)
+			}
+			var waiting uuid.UUID
+			if c.database {
+				waiting = db.pending(t, o, dev)
+			}
+
+			planCapacity(t, o)
+			if c.database {
+				if got := capacityWait(t, o, waiting); got != string(c.wantDatabase) {
+					t.Errorf("the database waits %q, want %q", got, c.wantDatabase)
+				}
+			}
+			if got := capacityWait(t, o, other); got != string(c.wantOther) {
+				t.Errorf("the other work waits %q, want %q", got, c.wantOther)
+			}
+		})
+	}
 }
 
 const launchFailure = "no node image"

@@ -41,9 +41,9 @@ type Fleet struct {
 	// the stock Amazon Linux images, which carry no gVisor.
 	Images *NodeImages
 	// MaxHosts bounds the running and starting cloud hosts of each
-	// account, which may hold as many stopped reserves besides.
+	// account, database pool hosts included, which may hold as many stopped
+	// reserves besides.
 	MaxHosts                   int
-	MaxDatabaseHosts           int
 	DatabasePlaceTimeout       time.Duration
 	DatabaseIOOversubscription int64
 	// BootTimeout is how long a launched instance may take to enroll.
@@ -94,9 +94,6 @@ func (f Fleet) withDefaults() Fleet {
 	}
 	if f.MaxHosts == 0 {
 		f.MaxHosts = 20
-	}
-	if f.MaxDatabaseHosts == 0 {
-		f.MaxDatabaseHosts = 20
 	}
 	if f.DatabasePlaceTimeout == 0 {
 		f.DatabasePlaceTimeout = 5 * time.Minute
