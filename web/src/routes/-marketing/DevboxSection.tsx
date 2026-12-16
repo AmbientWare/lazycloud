@@ -57,7 +57,7 @@ export function DevboxSection() {
         <div className="devbox-art-space" aria-hidden="true" />
         <div className="devbox-copy">
           <h2 id="devboxes-title" className="text-title">
-            <em>A computer</em> for every coding agent.
+            <em>A computer</em> for every agent.
           </h2>
           <p className="devbox-intro">
             Run your coding agents away from your laptop, without buying hardware or managing

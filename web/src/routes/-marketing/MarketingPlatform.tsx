@@ -15,6 +15,7 @@ import {
   MarketingCard,
   MarketingHero,
   shell,
+  sectionPadding,
 } from "./MarketingPrimitives";
 import { RunModePreview } from "./RunModePreview";
 import { runModeExamples } from "./runModeExamples";
@@ -55,7 +56,7 @@ const parityModes = [
 function ParitySection() {
   const [example, setExample] = useState(runModeExamples[0]);
   return (
-    <section className="marketing-parity bg-background py-18 sm:py-22 lg:py-28">
+    <section className={cn("marketing-parity bg-background", sectionPadding)}>
       <div className={shell}>
         <div className="flex flex-col items-center gap-8 sm:gap-10">
           <div className="text-center">

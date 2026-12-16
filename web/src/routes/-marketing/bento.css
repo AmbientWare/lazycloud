@@ -15,9 +15,22 @@
   opacity: 0.45;
 }
 
-.bento-scan,
-.bento-sweep {
+.bento-scan {
   display: none;
+}
+
+@property --bento-sweep {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 100%;
+}
+
+.bento-sweep-chart {
+  clip-path: inset(0 calc(100% - var(--bento-sweep)) 0 0);
+}
+
+.bento-sweep-line {
+  left: var(--bento-sweep);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -27,8 +40,7 @@
   }
 
   .bento-sweep {
-    display: block;
-    animation: bento-sweep 9s linear infinite;
+    animation: bento-sweep 10s linear infinite;
   }
 
   .bento-wipe {
@@ -47,15 +59,16 @@
 
 @keyframes bento-sweep {
   0% {
-    left: 0;
-    opacity: 0;
+    --bento-sweep: 0%;
   }
-  10%,
-  90% {
+  80%,
+  100% {
+    --bento-sweep: 100%;
+  }
+  96% {
     opacity: 1;
   }
   100% {
-    left: 100%;
     opacity: 0;
   }
 }

@@ -62,26 +62,28 @@ const revenue =
 function DashboardVisual() {
   return (
     <>
-      <svg
-        className="absolute inset-0 h-full w-full"
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-      >
-        <defs>
-          <linearGradient id="ask-revenue-fill" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0" stopColor="var(--brand)" stopOpacity="0.45" />
-            <stop offset="1" stopColor="var(--brand)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        <path d={`${revenue}V100H0Z`} fill="url(#ask-revenue-fill)" />
-        <path
-          className="fill-none stroke-brand"
-          d={revenue}
-          strokeWidth="1.5"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
-      <i className="bento-sweep absolute inset-y-0 w-px bg-foreground/40" />
+      <div className="bento-sweep absolute inset-0">
+        <svg
+          className="bento-sweep-chart absolute inset-0 h-full w-full"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+        >
+          <defs>
+            <linearGradient id="ask-revenue-fill" x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0" stopColor="var(--brand)" stopOpacity="0.45" />
+              <stop offset="1" stopColor="var(--brand)" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          <path d={`${revenue}V100H0Z`} fill="url(#ask-revenue-fill)" />
+          <path
+            className="fill-none stroke-brand"
+            d={revenue}
+            strokeWidth="1.5"
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
+        <i className="bento-sweep-line absolute inset-y-0 w-px bg-foreground/40" />
+      </div>
       <div className={cn(floating, "top-2 left-6 px-4 py-3 sm:left-10")}>
         <p className="text-2xs text-muted-foreground">Revenue this week</p>
         <p className="readout text-figure">$48,210</p>
@@ -206,10 +208,9 @@ export function AskBento() {
         <SectionHeading
           title={
             <>
-              What will your <em>team build?</em>
+              What will your <em>agent build?</em>
             </>
           }
-          body="Each example includes the source code and the commands to run it."
         />
         <BentoGrid>
           {(tick) => (
