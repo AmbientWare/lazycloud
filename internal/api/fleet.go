@@ -96,3 +96,44 @@ func (s *server) GetFleetSpend(ctx context.Context, _ GetFleetSpendRequestObject
 		Stopped: apitypes.FleetSpendShare{Hosts: spend.Stopped.Hosts, HourlyMicros: spend.Stopped.HourlyMicros},
 	}, nil
 }
+
+func (s *server) GetFleetGuard(ctx context.Context, _ GetFleetGuardRequestObject) (GetFleetGuardResponseObject, error) {
+	if err := s.admin(ctx); err != nil {
+		return nil, err
+	}
+	g, err := s.owners.Compute.FleetGuard(ctx)
+	return GetFleetGuard200JSONResponse(g), err
+}
+
+func (s *server) SetFleetGuard(ctx context.Context, req SetFleetGuardRequestObject) (SetFleetGuardResponseObject, error) {
+	if err := s.admin(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.owners.Compute.SetFleetGuard(ctx, *req.Body); err != nil {
+		return nil, err
+	}
+	g, err := s.owners.Compute.FleetGuard(ctx)
+	return SetFleetGuard200JSONResponse(g), err
+}
+
+func (s *server) StopFleet(ctx context.Context, _ StopFleetRequestObject) (StopFleetResponseObject, error) {
+	if err := s.admin(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.owners.Compute.StopFleet(ctx); err != nil {
+		return nil, err
+	}
+	g, err := s.owners.Compute.FleetGuard(ctx)
+	return StopFleet200JSONResponse(g), err
+}
+
+func (s *server) ResumeFleet(ctx context.Context, _ ResumeFleetRequestObject) (ResumeFleetResponseObject, error) {
+	if err := s.admin(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.owners.Compute.ResumeFleet(ctx); err != nil {
+		return nil, err
+	}
+	g, err := s.owners.Compute.FleetGuard(ctx)
+	return ResumeFleet200JSONResponse(g), err
+}

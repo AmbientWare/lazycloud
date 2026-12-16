@@ -296,6 +296,8 @@ func (i *Images) buildOrWait(ctx context.Context, workspace identity.WorkspaceID
 	r, err := i.build(ctx, workspace, p, false, kind)
 	if code := apitypes.CodeOf(err); code == apitypes.PaymentRequired || code == apitypes.LimitReached {
 		return Image{}, &ConversionError{Reason: err.Error()}
+	} else if code == apitypes.Unavailable {
+		return Image{}, fmt.Errorf("%w: %w", ErrNotReady, err)
 	}
 	if err != nil {
 		return Image{}, err

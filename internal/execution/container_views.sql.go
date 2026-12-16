@@ -122,6 +122,59 @@ func (q *Queries) DrainContainer(ctx context.Context, arg DrainContainerParams) 
 	return err
 }
 
+const fleetWorkToStop = `-- name: FleetWorkToStop :many
+select c.id
+from containers c
+join workspaces ws on ws.id = c.workspace_id
+left join releases r on r.id = c.release_id
+left join image_builds b on b.id = c.image_build_id
+where (c.state in ('pending', 'starting', 'ready')
+       or c.state = 'draining' and exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running'))
+  and (ws.connection_id is null or b.mirror is true)
+  and coalesce(r.spec -> 'placement' ->> 'machine', '') = ''
+  and database_of(c.workload_id) is null
+  and c.id > $1
+order by c.id
+limit $2
+`
+
+type FleetWorkToStopParams struct {
+	AfterID  uuid.UUID
+	RowLimit int32
+}
+
+func (q *Queries) FleetWorkToStop(ctx context.Context, arg FleetWorkToStopParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, fleetWorkToStop, arg.AfterID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const holdFleetStopped = `-- name: HoldFleetStopped :one
+select stopped_at from fleet_guard where stopped_at is not null for share
+`
+
+// A resume waits for the container being stopped, and none stops after it.
+func (q *Queries) HoldFleetStopped(ctx context.Context) (*time.Time, error) {
+	row := q.db.QueryRow(ctx, holdFleetStopped)
+	var stopped_at *time.Time
+	err := row.Scan(&stopped_at)
+	return stopped_at, err
+}
+
 const liveFunctionContainers = `-- name: LiveFunctionContainers :many
 select id from containers
 where workspace_id = $1 and state <> 'stopped' and state in ('pending', 'starting', 'ready')
@@ -243,7 +296,7 @@ func (q *Queries) LiveWorkspaceContainerIDs(ctx context.Context, arg LiveWorkspa
 }
 
 const lockContainerInWorkspace = `-- name: LockContainerInWorkspace :one
-select id, state, host_id, release_id::uuid as release_id from containers
+select state, host_id, release_id from containers
 where id = $1 and workspace_id = $2 and release_id is not null
 for update
 `
@@ -254,21 +307,15 @@ type LockContainerInWorkspaceParams struct {
 }
 
 type LockContainerInWorkspaceRow struct {
-	ID        uuid.UUID
 	State     string
 	HostID    *uuid.UUID
-	ReleaseID uuid.UUID
+	ReleaseID *uuid.UUID
 }
 
 func (q *Queries) LockContainerInWorkspace(ctx context.Context, arg LockContainerInWorkspaceParams) (LockContainerInWorkspaceRow, error) {
 	row := q.db.QueryRow(ctx, lockContainerInWorkspace, arg.ID, arg.WorkspaceID)
 	var i LockContainerInWorkspaceRow
-	err := row.Scan(
-		&i.ID,
-		&i.State,
-		&i.HostID,
-		&i.ReleaseID,
-	)
+	err := row.Scan(&i.State, &i.HostID, &i.ReleaseID)
 	return i, err
 }
 

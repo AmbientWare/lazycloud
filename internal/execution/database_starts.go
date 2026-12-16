@@ -131,7 +131,7 @@ func (e *Execution) containerLimitHolds(ctx context.Context, workloads []uuid.UU
 		for _, row := range idle {
 			refusal, asked := refusals[row.WorkspaceID]
 			if !asked {
-				_, refusal = billing.Admit(ctx, tx, billing.Request{Workspace: row.WorkspaceID, Cold: true})
+				_, refusal = billing.Admit(ctx, tx, billing.Request{Workspace: row.WorkspaceID, Cold: true, Database: true})
 				refusals[row.WorkspaceID] = refusal
 			}
 			switch code := apitypes.CodeOf(refusal); {

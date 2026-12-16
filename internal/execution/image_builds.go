@@ -55,9 +55,13 @@ func (e *Execution) CreateBuildContainer(ctx context.Context, tx pgx.Tx, workspa
 // CreatePlatformBuildContainer requests a container for build, a mirror
 // build of a public or platform-global image, which converts it for every
 // workspace. It is the platform's work: billing neither admits nor charges
-// it, so no account's standing or limits decide whether it runs. workspace
+// it to an account, so no account's standing or limits decide whether it
+// runs; only a stopped platform refuses it. workspace
 // is the one whose request started it.
 func (e *Execution) CreatePlatformBuildContainer(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, build uuid.UUID, cpuMillis cpu.Millis, memoryBytes int64) (ContainerID, error) {
+	if err := billing.AdmitPlatformWork(ctx, tx); err != nil {
+		return ContainerID{}, err
+	}
 	return e.createBuildContainer(ctx, tx, workspace, build, cpuMillis, memoryBytes, 0)
 }
 

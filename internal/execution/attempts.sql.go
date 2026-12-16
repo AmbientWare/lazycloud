@@ -179,21 +179,27 @@ update tasks t
 set status = 'queued',
     current_attempt_id = null,
     available_at = now() + make_interval(secs => v.delay_seconds),
-    max_attempts = t.max_attempts + v.preempted::int,
+    max_attempts = t.max_attempts + v.uncharged::int,
     preemptions = t.preemptions + v.preempted::int
 from (select unnest($1::uuid[]) as id, unnest($2::float8[]) as delay_seconds,
-             unnest($3::bool[]) as preempted) v
+             unnest($3::bool[]) as uncharged, unnest($4::bool[]) as preempted) v
 where t.id = v.id
 `
 
 type RequeueTasksParams struct {
 	Ids          []uuid.UUID
 	DelaySeconds []float64
+	Uncharged    []bool
 	Preempted    []bool
 }
 
 func (q *Queries) RequeueTasks(ctx context.Context, arg RequeueTasksParams) error {
-	_, err := q.db.Exec(ctx, requeueTasks, arg.Ids, arg.DelaySeconds, arg.Preempted)
+	_, err := q.db.Exec(ctx, requeueTasks,
+		arg.Ids,
+		arg.DelaySeconds,
+		arg.Uncharged,
+		arg.Preempted,
+	)
 	return err
 }
 

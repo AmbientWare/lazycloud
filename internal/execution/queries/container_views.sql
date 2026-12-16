@@ -65,7 +65,7 @@ order by k.id desc
 limit @max_rows;
 
 -- name: LockContainerInWorkspace :one
-select id, state, host_id, release_id::uuid as release_id from containers
+select state, host_id, release_id from containers
 where id = @id and workspace_id = @workspace_id and release_id is not null
 for update;
 
@@ -79,3 +79,22 @@ where workspace_id = @workspace_id and state <> 'stopped' and state in ('pending
   and release_id is not null
 order by id
 limit @row_limit;
+
+-- name: FleetWorkToStop :many
+select c.id
+from containers c
+join workspaces ws on ws.id = c.workspace_id
+left join releases r on r.id = c.release_id
+left join image_builds b on b.id = c.image_build_id
+where (c.state in ('pending', 'starting', 'ready')
+       or c.state = 'draining' and exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running'))
+  and (ws.connection_id is null or b.mirror is true)
+  and coalesce(r.spec -> 'placement' ->> 'machine', '') = ''
+  and database_of(c.workload_id) is null
+  and c.id > @after_id
+order by c.id
+limit @row_limit;
+
+-- name: HoldFleetStopped :one
+-- A resume waits for the container being stopped, and none stops after it.
+select stopped_at from fleet_guard where stopped_at is not null for share;

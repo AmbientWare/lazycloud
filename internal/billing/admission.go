@@ -37,6 +37,9 @@ type Request struct {
 	// connected account's workspace, may run GPU models the platform fleet
 	// does not offer.
 	Machine bool
+	// Database marks a managed database's container, which starts while the
+	// platform is stopped.
+	Database bool
 }
 
 // GPUAny accepts whichever model has capacity.
@@ -133,6 +136,7 @@ const statusPastDue = "past_due"
 // Admit decides, inside the caller's transaction, whether the workspace's
 // billing account may take on req. It refuses GPU work only the platform
 // fleet can serve, naming only models it does not offer, as Unsupported;
+// work for a stopped platform fleet as Unavailable;
 // work the account cannot pay for as PaymentRequired; and cold work at the
 // concurrency limit as LimitReached. Starting containers takes the
 // account's container lock for the rest of tx, so concurrent starts count
@@ -144,6 +148,9 @@ func Admit(ctx context.Context, tx pgx.Tx, req Request) (Grant, error) {
 		return Grant{}, fmt.Errorf("read workspace owner: %w", err)
 	}
 	owner, fleet := ws.UserID, !req.Machine && !ws.Connected
+	if fleet && ws.FleetStopped && !req.Database {
+		return Grant{}, refuseStopped()
+	}
 	if req.GPUs > 0 && fleet {
 		if err := unoffered(req.GPUModels); err != nil {
 			return Grant{}, err
@@ -196,6 +203,23 @@ func Admit(ctx context.Context, tx pgx.Tx, req Request) (Grant, error) {
 	}
 	grant.Start = max(0, min(req.Start, limit-int(live.CpuContainers)))
 	return grant, nil
+}
+
+// AdmitPlatformWork refuses the platform's own work, which no account pays
+// for, while the platform is stopped.
+func AdmitPlatformWork(ctx context.Context, tx pgx.Tx) error {
+	stopped, err := New(tx).FleetStopped(ctx)
+	if err != nil {
+		return fmt.Errorf("read whether the platform is stopped: %w", err)
+	}
+	if stopped {
+		return refuseStopped()
+	}
+	return nil
+}
+
+func refuseStopped() error {
+	return &apitypes.Error{Code: apitypes.Unavailable, Message: "LazyCloud is paused and starts no new work; try again later"}
 }
 
 // unoffered refuses a GPU preference that names models and none the fleet
@@ -399,12 +423,20 @@ type DatabaseRequest struct {
 
 // AdmitDatabase decides, inside the caller's transaction, whether the
 // workspace may take on req. It refuses one the owner cannot pay for as
-// PaymentRequired, and a volume that would take the workspace's disks and
+// PaymentRequired, a new one while the platform is stopped as
+// Unavailable, and a volume that would take the workspace's disks and
 // database volumes past the plan's disk allowance as LimitReached. Its
 // container is held to the account's concurrency when execution starts it.
 func AdmitDatabase(ctx context.Context, tx pgx.Tx, req DatabaseRequest) error {
 	q := New(tx)
-	s, err := workspaceStanding(ctx, q, req.Workspace)
+	ws, err := q.AdmissionWorkspace(ctx, req.Workspace)
+	if err != nil {
+		return fmt.Errorf("read workspace owner: %w", err)
+	}
+	if req.Database == nil && ws.FleetStopped && !ws.Connected {
+		return refuseStopped()
+	}
+	s, err := readStanding(ctx, q, ws.UserID)
 	if err != nil {
 		return err
 	}

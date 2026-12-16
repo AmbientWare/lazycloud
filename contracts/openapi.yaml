@@ -3579,6 +3579,75 @@ paths:
               schema: { $ref: "#/components/schemas/FleetSpend" }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/fleet/guard:
+    get:
+      operationId: getFleetGuard
+      x-lazycloud-scope: account
+      tags: [compute]
+      summary: The fleet's spend limit and whether the platform is stopped
+      description: Platform administrators only.
+      responses:
+        "200":
+          description: The limit and the stop
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FleetGuard" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setFleetGuard
+      x-lazycloud-scope: account
+      tags: [compute]
+      summary: Replace the fleet's spend limit
+      description: >-
+        Platform administrators only. Once the fleet's cost within the daily
+        window reaches the limit, the platform stops until an administrator
+        resumes it. Turning the limit on counts cost from then.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FleetGuardSettings" }
+      responses:
+        "200":
+          description: The saved limit and the stop
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FleetGuard" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/fleet/stop:
+    put:
+      operationId: stopFleet
+      x-lazycloud-scope: account
+      tags: [compute]
+      summary: Stop the platform's work until it is resumed
+      description: >-
+        Platform administrators only. Stops every container on the platform
+        fleet except databases and refuses new work. Connected accounts and
+        joined machines keep running.
+      responses:
+        "200":
+          description: The limit and the stop
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FleetGuard" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: resumeFleet
+      x-lazycloud-scope: account
+      tags: [compute]
+      summary: Let the platform take work again
+      description: >-
+        Platform administrators only. The current window's cost counts from
+        zero again.
+      responses:
+        "200":
+          description: The limit and the stop
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FleetGuard" }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/admin-alerts:
     get:
       operationId: getAdminAlerts
@@ -8693,6 +8762,42 @@ components:
           allOf: [{ $ref: "#/components/schemas/FleetSpendShare" }]
           description: Stopped reserves, which cost their volumes.
         last_day_micros: { type: integer, format: int64, description: The fleet's cost over the last 24 hours, in USD micros. }
+
+    FleetGuardSettings:
+      type: object
+      required: [enabled, start_minute_utc, end_minute_utc]
+      properties:
+        enabled: { type: boolean }
+        limit_micros:
+          type: integer
+          format: int64
+          minimum: 1
+          description: USD micros the window may cost; required while enabled.
+        start_minute_utc:
+          type: integer
+          minimum: 0
+          maximum: 1439
+          description: Minutes after midnight UTC the daily window starts.
+        end_minute_utc:
+          type: integer
+          minimum: 0
+          maximum: 1439
+          description: The next day's minute when it is not after the start.
+
+    FleetGuard:
+      type: object
+      required: [settings]
+      properties:
+        settings: { $ref: "#/components/schemas/FleetGuardSettings" }
+        window_micros:
+          type: integer
+          format: int64
+          description: USD micros the open window has cost; absent outside one.
+        stopped_at: { type: string, format: date-time, description: Set while the platform is stopped. }
+        stopped_micros:
+          type: integer
+          format: int64
+          description: What the window cost at the limit's stop; absent for a manual one.
 
     AdminMetricsRange:
       type: string

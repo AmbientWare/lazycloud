@@ -36,10 +36,10 @@ update tasks t
 set status = 'queued',
     current_attempt_id = null,
     available_at = now() + make_interval(secs => v.delay_seconds),
-    max_attempts = t.max_attempts + v.preempted::int,
+    max_attempts = t.max_attempts + v.uncharged::int,
     preemptions = t.preemptions + v.preempted::int
 from (select unnest(@ids::uuid[]) as id, unnest(@delay_seconds::float8[]) as delay_seconds,
-             unnest(@preempted::bool[]) as preempted) v
+             unnest(@uncharged::bool[]) as uncharged, unnest(@preempted::bool[]) as preempted) v
 where t.id = v.id;
 
 -- name: FailRunningTasks :exec

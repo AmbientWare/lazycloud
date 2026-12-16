@@ -25,7 +25,7 @@ type FleetSpend struct {
 	// Running and Stopped are what hosts in each state cost per hour now;
 	// together they are the fleet's hourly rate.
 	Running, Stopped SpendShare
-	// WindowMicros is what the hosts cost over the spendWindow up to
+	// WindowMicros is what the hosts cost over the window read, up to
 	// ObservedAt.
 	WindowMicros int64
 }
@@ -64,8 +64,12 @@ func billedPhases() []string {
 // FleetSpend prices the platform fleet now and over the spendWindow from
 // each host's phase history.
 func (c *Compute) FleetSpend(ctx context.Context) (FleetSpend, error) {
+	return c.fleetSpendSince(ctx, time.Now().Add(-spendWindow))
+}
+
+func (c *Compute) fleetSpendSince(ctx context.Context, since time.Time) (FleetSpend, error) {
 	now := time.Now()
-	rows, err := c.queries.PlatformHostSpend(ctx, PlatformHostSpendParams{BilledPhases: billedPhases(), Since: now.Add(-spendWindow)})
+	rows, err := c.queries.PlatformHostSpend(ctx, PlatformHostSpendParams{BilledPhases: billedPhases(), Since: since})
 	if err != nil {
 		return FleetSpend{}, fmt.Errorf("read platform host spend: %w", err)
 	}

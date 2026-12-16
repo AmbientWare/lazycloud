@@ -25,6 +25,7 @@ type account struct {
 	pays                      bool
 	hosting, managed, inUse   bool
 	blockVolumes              bool
+	databasesOnly             bool
 }
 
 func (a account) key() string { return hostOwner(a.connection) }
@@ -62,7 +63,7 @@ func (c *Compute) connectionAccount(row ConnectionAccountsRow) account {
 }
 
 func (c *Compute) accounts(ctx context.Context, q *Queries) ([]account, error) {
-	inUse, err := q.PlatformInUse(ctx)
+	platform, err := q.PlatformInUse(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read platform use: %w", err)
 	}
@@ -70,7 +71,8 @@ func (c *Compute) accounts(ctx context.Context, q *Queries) ([]account, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read connected accounts: %w", err)
 	}
-	out := []account{c.platformAccount(inUse)}
+	out := []account{c.platformAccount(platform.InUse && !platform.Stopped)}
+	out[0].databasesOnly = platform.Stopped
 	for _, row := range rows {
 		out = append(out, c.connectionAccount(row))
 	}

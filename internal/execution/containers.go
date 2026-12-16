@@ -43,7 +43,7 @@ func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container Co
 	}
 	q := e.queries.WithTx(tx)
 	if row.buildContainer() {
-		return e.notifyStopped(ctx, tx, row.HostID, database.ChannelImageBuild, row.ImageBuildID.String())
+		return e.notifyStopped(ctx, tx, row.HostID, row.ReleaseID, row.ImageBuildID)
 	}
 	release := *row.ReleaseID
 	if err := e.clearServedDatabaseStartFailures(ctx, q, row); err != nil {
@@ -118,7 +118,7 @@ func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container Co
 		}
 	}
 
-	return e.notifyStopped(ctx, tx, row.HostID, database.ChannelExecution, release.String())
+	return e.notifyStopped(ctx, tx, row.HostID, row.ReleaseID, row.ImageBuildID)
 }
 
 func (e *Execution) lockContainerThenLoseAttempts(ctx context.Context, tx pgx.Tx, container ContainerID, exit ContainerExit) (LockContainerRow, bool, error) {
@@ -183,13 +183,23 @@ func notifyDatabase(ctx context.Context, tx pgx.Tx, q *Queries, container uuid.U
 	return database.Notify(ctx, tx, database.ChannelDatabase, root.String())
 }
 
-func (e *Execution) notifyStopped(ctx context.Context, tx pgx.Tx, host *uuid.UUID, owner database.Channel, id string) error {
+func (e *Execution) notifyStopped(ctx context.Context, tx pgx.Tx, host, release, build *uuid.UUID) error {
 	if host != nil {
 		if err := database.Notify(ctx, tx, database.ChannelHost, host.String()); err != nil {
 			return err
 		}
 	}
-	return database.Notify(ctx, tx, owner, id)
+	return wakeStarter(ctx, tx, release, build)
+}
+
+func wakeStarter(ctx context.Context, tx pgx.Tx, release, build *uuid.UUID) error {
+	switch {
+	case release != nil:
+		return database.Notify(ctx, tx, database.ChannelExecution, release.String())
+	case build != nil:
+		return database.Notify(ctx, tx, database.ChannelImageBuild, build.String())
+	}
+	return database.Notify(ctx, tx, database.ChannelExecution, "")
 }
 
 func int32Of(v *int) *int32 {

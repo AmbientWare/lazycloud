@@ -208,7 +208,8 @@ order by cc.id;
 select id from cloud_connections for share;
 
 -- name: PlatformInUse :one
-select exists (select 1 from workspaces where connection_id is null and state = 'active')::boolean;
+select exists (select 1 from workspaces where connection_id is null and state = 'active')::boolean as in_use,
+       fleet_stopped()::boolean as stopped;
 
 
 -- name: FleetNetworks :many

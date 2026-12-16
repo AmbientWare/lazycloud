@@ -53,18 +53,18 @@ type ticks struct {
 	tick, safety, leaderCheck time.Duration
 	// contendedRetry reruns a pass that found its lock held: the holder's
 	// PostgreSQL snapshot may predate this replica's commit.
-	contendedRetry                                     time.Duration
-	hostLoss, buildRecovery, sweep, layerSweep, purge  time.Duration
-	fleet, connections, networks, quotas, reconcile    time.Duration
-	spendAlerts, rollup, email, housekeeping, deletion time.Duration
-	metering, payments, retention                      time.Duration
+	contendedRetry                                         time.Duration
+	hostLoss, buildRecovery, sweep, layerSweep, purge      time.Duration
+	fleet, guard, connections, networks, quotas, reconcile time.Duration
+	spendAlerts, rollup, email, housekeeping, deletion     time.Duration
+	metering, payments, retention                          time.Duration
 }
 
 func productionTicks() ticks {
 	return ticks{
 		tick: time.Second, safety: 30 * time.Second, leaderCheck: 10 * time.Second, contendedRetry: 100 * time.Millisecond,
 		hostLoss: 5 * time.Second, buildRecovery: 10 * time.Second, sweep: 30 * time.Second, layerSweep: 10 * time.Minute,
-		purge: time.Minute, fleet: 5 * time.Second, connections: time.Second, networks: 15 * time.Second, quotas: 15 * time.Second, reconcile: time.Minute, spendAlerts: time.Minute, rollup: 30 * time.Second,
+		purge: time.Minute, fleet: 5 * time.Second, guard: 10 * time.Second, connections: time.Second, networks: 15 * time.Second, quotas: 15 * time.Second, reconcile: time.Minute, spendAlerts: time.Minute, rollup: 30 * time.Second,
 		email: 5 * time.Second, housekeeping: time.Minute, deletion: 2 * time.Second,
 		metering: 15 * time.Second, payments: 5 * time.Second, retention: time.Minute,
 	}
@@ -77,7 +77,7 @@ func (t ticks) validate() error {
 	}{
 		{"tick", t.tick}, {"safety", t.safety}, {"leader check", t.leaderCheck}, {"contended retry", t.contendedRetry},
 		{"host loss", t.hostLoss}, {"build recovery", t.buildRecovery}, {"sweep", t.sweep}, {"layer sweep", t.layerSweep},
-		{"purge", t.purge}, {"fleet", t.fleet}, {"connections", t.connections}, {"networks", t.networks}, {"quotas", t.quotas}, {"reconcile", t.reconcile}, {"spend alerts", t.spendAlerts}, {"rollup", t.rollup},
+		{"purge", t.purge}, {"fleet", t.fleet}, {"fleet guard", t.guard}, {"connections", t.connections}, {"networks", t.networks}, {"quotas", t.quotas}, {"reconcile", t.reconcile}, {"spend alerts", t.spendAlerts}, {"rollup", t.rollup},
 		{"email", t.email}, {"housekeeping", t.housekeeping}, {"deletion", t.deletion},
 		{"metering", t.metering}, {"payments", t.payments}, {"retention", t.retention},
 	} {
@@ -344,6 +344,18 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 					return err
 				}
 				return accounts.notifications.AlertSpend(ctx, spend.HourlyMicros(), spend.WindowMicros)
+			}})},
+		{name: "fleet_guard", cadence: cadence{every: t.guard}, watch: tracked, pass: steps(logger,
+			step{what: "fleet guard pass", do: func(ctx context.Context, logger *slog.Logger) error {
+				stopped, err := comp.GuardFleet(ctx)
+				if !stopped {
+					return err
+				}
+				containers, stopErr := exec.StopFleetWork(ctx)
+				if containers > 0 {
+					logger.WarnContext(ctx, "stopped containers while the platform is stopped", "count", containers)
+				}
+				return errors.Join(err, stopErr)
 			}})},
 		{name: "storage_sweep", cadence: cadence{every: t.sweep}, watch: tracked,
 			pass: steps(logger, step{what: "storage sweep incomplete", warn: true, do: discard(store.Sweep)},

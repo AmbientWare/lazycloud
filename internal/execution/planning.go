@@ -38,6 +38,7 @@ type PlanResult struct {
 
 type releasePlan struct {
 	release   uuid.UUID
+	database  bool
 	created   []uuid.UUID
 	stopped   []uuid.UUID
 	drained   []drainedContainer
@@ -296,7 +297,7 @@ func (e *Execution) start(ctx context.Context, tx pgx.Tx, plan *releasePlan, sha
 	}
 	grant, err := billing.Admit(ctx, tx, billing.Request{
 		Workspace: create.WorkspaceID, Start: count, GPUs: int(shape.GpuCount),
-		GPUModels: billingModels(shape.GpuModels), Pinned: shape.Pinned, Machine: shape.Machine,
+		GPUModels: billingModels(shape.GpuModels), Pinned: shape.Pinned, Machine: shape.Machine, Database: plan.database,
 	})
 	if refusedToWait(err) {
 		return nil
@@ -350,7 +351,7 @@ func (p *releasePlan) record(ctx context.Context, tx pgx.Tx, n int, row func(int
 
 func refusedToWait(err error) bool {
 	code := apitypes.CodeOf(err)
-	return code == apitypes.PaymentRequired || code == apitypes.Unsupported
+	return code == apitypes.PaymentRequired || code == apitypes.Unsupported || code == apitypes.Unavailable
 }
 
 func desiredContainers(demand, tasksPerContainer, minimum, maximum int) int {

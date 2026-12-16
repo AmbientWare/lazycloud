@@ -10,12 +10,14 @@ left join billing_accounts a on a.user_id = m.user_id
 where m.role = 'owner' and (sqlc.narg(workspace_id)::uuid is null or m.workspace_id = sqlc.narg(workspace_id)::uuid);
 
 -- name: AdmissionWorkspace :one
--- The workspace's owner, and whether it lives in a connected account, whose
--- capacity serves its containers instead of the platform fleet.
-select m.user_id, (w.connection_id is not null)::bool as connected
+select m.user_id, (w.connection_id is not null)::bool as connected,
+       fleet_stopped()::bool as fleet_stopped
 from workspace_members m
 join workspaces w on w.id = m.workspace_id
 where m.workspace_id = @workspace_id and m.role = 'owner';
+
+-- name: FleetStopped :one
+select fleet_stopped()::bool;
 
 -- name: AccountStanding :one
 select a.terms_version, a.scheduled_terms_version, a.status, a.payment_method_attached_at, a.complimentary_since,

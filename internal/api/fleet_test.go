@@ -144,3 +144,39 @@ returning id`).Scan(&machine); err != nil {
 		t.Fatalf("fleet summary with an expired plan: %+v, want no plan", plan)
 	}
 }
+
+func TestOnlyAnAdministratorStopsAndResumesThePlatform(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	admin := e.token("admin@example.com", true)
+	settings := apitypes.FleetGuardSettings{Enabled: true, LimitMicros: new(int64(150_000_000)), StartMinuteUtc: 210, EndMinuteUtc: 720}
+	for _, r := range []struct {
+		method, path string
+		body         any
+		stopped      bool
+	}{
+		{"PUT", "/v1/fleet/guard", settings, false},
+		{"PUT", "/v1/fleet/stop", nil, true},
+		{"GET", "/v1/fleet/guard", nil, true},
+		{"DELETE", "/v1/fleet/stop", nil, false},
+	} {
+		if status := e.do(r.method, r.path, e.owner, r.body, nil); status != 403 {
+			t.Errorf("a customer's %s %s: %d, want 403", r.method, r.path, status)
+		}
+		var got apitypes.FleetGuard
+		if status := e.do(r.method, r.path, admin, r.body, &got); status != 200 || (got.StoppedAt != nil) != r.stopped ||
+			got.Settings.StartMinuteUtc != 210 || got.Settings.LimitMicros == nil || *got.Settings.LimitMicros != 150_000_000 {
+			t.Errorf("%s %s: %d %+v, want the saved limit and stopped %v", r.method, r.path, status, got, r.stopped)
+		}
+	}
+	for name, change := range map[string]func(*apitypes.FleetGuardSettings){
+		"no limit":              func(s *apitypes.FleetGuardSettings) { s.LimitMicros = nil },
+		"a minute past the day": func(s *apitypes.FleetGuardSettings) { s.EndMinuteUtc = 1440 },
+	} {
+		bad := settings
+		change(&bad)
+		if status := e.do("PUT", "/v1/fleet/guard", admin, bad, nil); status != 400 {
+			t.Errorf("a limit with %s: %d, want 400", name, status)
+		}
+	}
+}

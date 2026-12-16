@@ -106,14 +106,7 @@ func (e *Execution) drainHost(ctx context.Context, tx pgx.Tx, host compute.HostI
 		return err
 	}
 	for _, c := range drained {
-		channel, id := database.ChannelExecution, ""
-		switch {
-		case c.ReleaseID != nil:
-			id = c.ReleaseID.String()
-		case c.ImageBuildID != nil:
-			channel, id = database.ChannelImageBuild, c.ImageBuildID.String()
-		}
-		if err := database.Notify(ctx, tx, channel, id); err != nil {
+		if err := wakeStarter(ctx, tx, c.ReleaseID, c.ImageBuildID); err != nil {
 			return err
 		}
 	}

@@ -106,7 +106,7 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &unread):
 		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, unread.Error())
 	case errors.As(err, &refused) && (refused.Code == apitypes.Unsupported || refused.Code == apitypes.PaymentRequired ||
-		refused.Code == apitypes.LimitReached):
+		refused.Code == apitypes.LimitReached || refused.Code == apitypes.Unavailable):
 		apitypes.WriteJSON(w, refused.Code.HTTPStatus(), refused)
 	case errors.Is(err, errNoRoute):
 		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, err.Error())

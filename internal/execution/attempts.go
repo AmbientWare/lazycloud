@@ -37,6 +37,9 @@ type AttemptOutcome struct {
 	// Failure is set when State is AttemptFailed, AttemptTimedOut or
 	// AttemptLost.
 	Failure *Failure
+	// PlatformStopped requeues the task without charging it an attempt or a
+	// preemption.
+	PlatformStopped bool
 }
 
 func (o AttemptOutcome) validate() error {
@@ -191,7 +194,7 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 		preempted := failure.Kind == FailurePreempted
 		policy := policies[task.ReleaseID]
 		switch {
-		case preempted && task.Preemptions+1 < MaxPreemptions:
+		case o.PlatformStopped || preempted && task.Preemptions+1 < MaxPreemptions:
 			requeue.DelaySeconds = append(requeue.DelaySeconds, 0)
 		case mayRetry(task, failure) && policy.Retries(failure.Kind):
 			requeue.DelaySeconds = append(requeue.DelaySeconds, policy.NextAttemptDelay(int(task.AttemptCount)+1).Seconds())
@@ -210,7 +213,8 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 			continue
 		}
 		requeue.Ids = append(requeue.Ids, task.ID)
-		requeue.Preempted = append(requeue.Preempted, preempted)
+		requeue.Uncharged = append(requeue.Uncharged, preempted)
+		requeue.Preempted = append(requeue.Preempted, preempted && !o.PlatformStopped)
 		retryFailures = append(retryFailures, failure)
 		retryReleases = append(retryReleases, task.ReleaseID.String())
 	}

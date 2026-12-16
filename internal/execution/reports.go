@@ -161,7 +161,7 @@ func (e *Execution) drainUnhealthy(ctx context.Context, tx pgx.Tx, row LockConta
 	if _, err := q.CountStartFailure(ctx, CountStartFailureParams{ID: *row.ReleaseID, StartFailureLimit: StartFailureLimit}); err != nil {
 		return fmt.Errorf("count start failure: %w", err)
 	}
-	return e.notifyStopped(ctx, tx, host, database.ChannelExecution, row.ReleaseID.String())
+	return e.notifyStopped(ctx, tx, host, row.ReleaseID, nil)
 }
 
 const claimInFlightGrace = 60 * time.Second

@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -60,7 +59,7 @@ func (e *Execution) cancelTask(ctx context.Context, tx pgx.Tx, workspace *identi
 	if err := e.cancelAttemptsThenDependents(ctx, tx, attempts, []uuid.UUID{task.ID}); err != nil {
 		return false, err
 	}
-	return true, e.notifyStopped(ctx, tx, host, database.ChannelExecution, task.ReleaseID.String())
+	return true, e.notifyStopped(ctx, tx, host, &task.ReleaseID, nil)
 }
 
 func (e *Execution) cancelAttemptsThenDependents(ctx context.Context, tx pgx.Tx, attempts, tasks []uuid.UUID) error {

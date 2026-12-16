@@ -58,23 +58,23 @@ func (q *Queries) AccountStanding(ctx context.Context, userID uuid.UUID) (Accoun
 }
 
 const admissionWorkspace = `-- name: AdmissionWorkspace :one
-select m.user_id, (w.connection_id is not null)::bool as connected
+select m.user_id, (w.connection_id is not null)::bool as connected,
+       fleet_stopped()::bool as fleet_stopped
 from workspace_members m
 join workspaces w on w.id = m.workspace_id
 where m.workspace_id = $1 and m.role = 'owner'
 `
 
 type AdmissionWorkspaceRow struct {
-	UserID    uuid.UUID
-	Connected bool
+	UserID       uuid.UUID
+	Connected    bool
+	FleetStopped bool
 }
 
-// The workspace's owner, and whether it lives in a connected account, whose
-// capacity serves its containers instead of the platform fleet.
 func (q *Queries) AdmissionWorkspace(ctx context.Context, workspaceID uuid.UUID) (AdmissionWorkspaceRow, error) {
 	row := q.db.QueryRow(ctx, admissionWorkspace, workspaceID)
 	var i AdmissionWorkspaceRow
-	err := row.Scan(&i.UserID, &i.Connected)
+	err := row.Scan(&i.UserID, &i.Connected, &i.FleetStopped)
 	return i, err
 }
 
@@ -86,6 +86,17 @@ select count(*)::int from cloud_connections where account_id = $1
 func (q *Queries) ConnectedCloudCount(ctx context.Context, userID uuid.UUID) (int32, error) {
 	row := q.db.QueryRow(ctx, connectedCloudCount, userID)
 	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const fleetStopped = `-- name: FleetStopped :one
+select fleet_stopped()::bool
+`
+
+func (q *Queries) FleetStopped(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, fleetStopped)
+	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
 }

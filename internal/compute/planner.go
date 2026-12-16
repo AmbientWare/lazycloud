@@ -321,7 +321,7 @@ func (ps *fleetPass) account(a account, groups []pendingGroup, databases []datab
 	}
 	var pending []DemandGroup
 	for _, g := range groups {
-		if a.owns(g.connection) {
+		if a.owns(g.connection) && !a.databasesOnly {
 			pending = append(pending, g.group)
 		}
 	}

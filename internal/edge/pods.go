@@ -198,6 +198,9 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 		}
 		if !woken {
 			wokeAt = time.Now().Add(-time.Second)
+			if err := e.execution.AdmitPod(ctx, t.workspace, t.workload); err != nil {
+				return execution.ReadyContainer{}, woken, err
+			}
 			held, err := e.execution.WakePod(ctx, t.workspace, t.workload)
 			if err != nil {
 				return execution.ReadyContainer{}, woken, err

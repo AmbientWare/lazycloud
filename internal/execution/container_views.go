@@ -176,8 +176,9 @@ func (e *Execution) StopContainer(ctx context.Context, caller Caller, workspace 
 }
 
 type stopCause struct {
-	exit    string
-	attempt Failure
+	exit     string
+	attempt  Failure
+	platform bool
 }
 
 func (e *Execution) stopContainer(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, id ContainerID, cause stopCause) error {
@@ -189,32 +190,47 @@ func (e *Execution) stopContainer(ctx context.Context, tx pgx.Tx, workspace iden
 	if err != nil {
 		return fmt.Errorf("lock container: %w", err)
 	}
-	state := ContainerState(row.State)
-	if state != ContainerStopped && state != ContainerDraining {
-		if err := q.EndWakeOfContainer(ctx, row.ID); err != nil {
+	return e.stopLocked(ctx, tx, lockedContainer{
+		id: id, state: ContainerState(row.State), host: row.HostID, release: row.ReleaseID,
+	}, cause)
+}
+
+type lockedContainer struct {
+	id      ContainerID
+	state   ContainerState
+	host    *uuid.UUID
+	release *uuid.UUID
+	build   *uuid.UUID
+}
+
+func (e *Execution) stopLocked(ctx context.Context, tx pgx.Tx, c lockedContainer, cause stopCause) error {
+	q := e.queries.WithTx(tx)
+	id := uuid.UUID(c.id)
+	if c.state != ContainerStopped && c.state != ContainerDraining {
+		if err := q.EndWakeOfContainer(ctx, id); err != nil {
 			return fmt.Errorf("end the pod's wake: %w", err)
 		}
 	}
-	switch state {
+	switch c.state {
 	case ContainerStopped:
 		return nil
 	case ContainerPending:
-		return e.containerExited(ctx, tx, id, ContainerExit{Reason: StopRequested, Message: cause.exit})
+		return e.containerExited(ctx, tx, c.id, ContainerExit{Reason: StopRequested, Message: cause.exit})
 	case ContainerStarting, ContainerReady, ContainerDraining:
 	}
-	if err := q.DrainContainer(ctx, DrainContainerParams{ID: row.ID, ExitMessage: &cause.exit}); err != nil {
+	if err := q.DrainContainer(ctx, DrainContainerParams{ID: id, ExitMessage: &cause.exit}); err != nil {
 		return fmt.Errorf("drain container: %w", err)
 	}
-	attempts, err := q.RunningAttemptsOnContainer(ctx, row.ID)
+	attempts, err := q.RunningAttemptsOnContainer(ctx, id)
 	if err != nil {
 		return fmt.Errorf("list running attempts: %w", err)
 	}
 	outcomes := make([]AttemptOutcome, len(attempts))
 	for n, attempt := range attempts {
-		outcomes[n] = AttemptOutcome{Attempt: AttemptID(attempt), State: AttemptLost, Failure: &cause.attempt}
+		outcomes[n] = AttemptOutcome{Attempt: AttemptID(attempt), State: AttemptLost, Failure: &cause.attempt, PlatformStopped: cause.platform}
 	}
 	if _, err := e.finishAttempts(ctx, tx, outcomes); err != nil {
 		return err
 	}
-	return e.notifyStopped(ctx, tx, row.HostID, database.ChannelExecution, row.ReleaseID.String())
+	return e.notifyStopped(ctx, tx, c.host, c.release, c.build)
 }

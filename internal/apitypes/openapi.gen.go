@@ -4653,6 +4653,34 @@ type FleetCapacity struct {
 	MemoryMib     int64 `json:"memory_mib"`
 }
 
+// FleetGuard defines model for FleetGuard.
+type FleetGuard struct {
+	Settings FleetGuardSettings `json:"settings"`
+
+	// StoppedAt Set while the platform is stopped.
+	StoppedAt *time.Time `json:"stopped_at,omitempty"`
+
+	// StoppedMicros What the window cost at the limit's stop; absent for a manual one.
+	StoppedMicros *int64 `json:"stopped_micros,omitempty"`
+
+	// WindowMicros USD micros the open window has cost; absent outside one.
+	WindowMicros *int64 `json:"window_micros,omitempty"`
+}
+
+// FleetGuardSettings defines model for FleetGuardSettings.
+type FleetGuardSettings struct {
+	Enabled bool `json:"enabled"`
+
+	// EndMinuteUtc The next day's minute when it is not after the start.
+	EndMinuteUtc int `json:"end_minute_utc"`
+
+	// LimitMicros USD micros the window may cost; required while enabled.
+	LimitMicros *int64 `json:"limit_micros,omitempty"`
+
+	// StartMinuteUtc Minutes after midnight UTC the daily window starts.
+	StartMinuteUtc int `json:"start_minute_utc"`
+}
+
 // FleetMarket defines model for FleetMarket.
 type FleetMarket struct {
 	// Allocated Reservations of live containers on the market's hosts.
@@ -7716,6 +7744,9 @@ type SubmitEnterpriseInquiryJSONRequestBody = EnterpriseInquiry
 
 // SubmitFeedbackJSONRequestBody defines body for SubmitFeedback for application/json ContentType.
 type SubmitFeedbackJSONRequestBody = FeedbackRequest
+
+// SetFleetGuardJSONRequestBody defines body for SetFleetGuard for application/json ContentType.
+type SetFleetGuardJSONRequestBody = FleetGuardSettings
 
 // CreateMachineJoinCommandJSONRequestBody defines body for CreateMachineJoinCommand for application/json ContentType.
 type CreateMachineJoinCommandJSONRequestBody = MachineJoinRequest
