@@ -23,8 +23,6 @@ const (
 // CompletedPart is an uploaded part of a multipart upload.
 type CompletedPart = api.CompletedPart
 
-// transfer exchanges bytes with an object store. A presigned URL is the only
-// credential it gets.
 func (c platform) transfer(ctx context.Context, action string, out outgoing, read func(*http.Response) error) error {
 	out.wait = transferWait
 	limit := budget{delay: c.retryDelay, attempts: transferAttempts}
@@ -48,7 +46,6 @@ func (c platform) transfer(ctx context.Context, action string, out outgoing, rea
 	return nil
 }
 
-// upload puts one object, or one part of it, and returns its ETag.
 func (c platform) upload(ctx context.Context, url string, header http.Header, body content) (string, error) {
 	var etag string
 	out := outgoing{method: http.MethodPut, url: url, header: header, content: body}
@@ -59,7 +56,6 @@ func (c platform) upload(ctx context.Context, url string, header http.Header, bo
 	return etag, err
 }
 
-// download writes an object to a new file at path.
 func (c platform) download(ctx context.Context, url, path string) error {
 	return replaceFile(path, func(file *os.File) error {
 		return c.transfer(ctx, "download", outgoing{method: http.MethodGet, url: url}, func(response *http.Response) error {
@@ -75,8 +71,6 @@ func (c platform) download(ctx context.Context, url, path string) error {
 	})
 }
 
-// replaceFile puts what write leaves in a file at path, and its directory
-// when that is missing. What was at path stays until write has succeeded.
 func replaceFile(path string, write func(*os.File) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // G301: an ordinary directory of the user's.
 		return fmt.Errorf("make the directory of %s: %w", path, err)
@@ -100,7 +94,6 @@ func replaceFile(path string, write func(*os.File) error) error {
 	return nil
 }
 
-// localFile is an open file being uploaded, with the size it had.
 type localFile struct {
 	file *os.File
 	path string
@@ -146,7 +139,6 @@ func (r *rangeReader) Read(p []byte) (int, error) {
 	return n, err //nolint:wrapcheck // io.EOF is part of the io.Reader contract.
 }
 
-// uploadParts sends a file's parts and returns them in the order given.
 func (c platform) uploadParts(ctx context.Context, source localFile, parts []api.UploadPart) ([]CompletedPart, error) {
 	completed := make([]CompletedPart, len(parts))
 	err := forEach(ctx, partsAtOnce, parts, func(ctx context.Context, n int, part api.UploadPart) error {
@@ -160,8 +152,6 @@ func (c platform) uploadParts(ctx context.Context, source localFile, parts []api
 	return completed, nil
 }
 
-// forEach does work on every item, a few at a time, and returns when all of
-// it ended. The first failure stops the rest.
 func forEach[T any](ctx context.Context, atOnce int, items []T, do func(ctx context.Context, n int, item T) error) error {
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -186,8 +176,6 @@ func forEach[T any](ctx context.Context, atOnce int, items []T, do func(ctx cont
 	return nil
 }
 
-// storeFiles archives files of a directory where the platform finds them by
-// the digest it returns, unless it has them.
 func (c platform) storeFiles(ctx context.Context, directory string, files []string) (digest string, err error) {
 	packed, err := packFiles(directory, files)
 	if err != nil {

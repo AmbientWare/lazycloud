@@ -127,9 +127,6 @@ cache = lazycloud.Valkey("cache", cache=True)
 def connected() -> None: ...
 
 
-# Contracts
-
-
 @dataclass
 class Address:
     city: str
@@ -169,9 +166,6 @@ def typed(
 def media(photo: Any, notes: Any) -> Any:
     del notes
     return {"photo": photo, "words": 1}
-
-
-# HTTP
 
 
 @app.endpoint(
@@ -220,8 +214,6 @@ pages = app.asgi(
 )(_pages)
 
 
-# Containers
-
 app.pod(name="bare")
 app.pod(
     name="server",
@@ -251,9 +243,6 @@ app.devbox(
     keep_warm=900,
     disks=[lazycloud.Disk("scratch", mount_path="/scratch")],
 )
-
-
-# Images
 
 
 def image_pod(name: str, image: lazycloud.Image) -> None:

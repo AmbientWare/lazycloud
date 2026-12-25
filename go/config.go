@@ -36,8 +36,6 @@ type configFile struct {
 	Profiles      map[string]profile `yaml:"profiles"`
 }
 
-// platform is where API calls go and as whom. It is comparable: equal ones
-// reach the same workspace the same way.
 type platform struct {
 	endpoint   string
 	token      string
@@ -149,8 +147,6 @@ func expandHome(path string) (string, error) {
 	return filepath.Join(home, rest), nil
 }
 
-// readConfig refuses a file another user could have put there, since it holds
-// the token, and keeps it readable by its owner only.
 func readConfig(path string) (configFile, error) {
 	refused := func(problem string) (configFile, error) {
 		return configFile{}, &ConfigurationError{Message: "profile config " + problem + ": " + path}

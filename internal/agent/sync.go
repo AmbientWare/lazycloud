@@ -38,8 +38,6 @@ func (d *dataLink) serveSync(ctx context.Context, stream forwardStream, in *inbo
 	_ = stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}})
 }
 
-// applySync applies the body, then writes the source's files. Files removed
-// in the body are gone by then, so a path can turn from a file into a folder.
 func (a *Agent) applySync(ctx context.Context, dir string, source *hostproto.Source, r io.Reader) (written, removed int, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {

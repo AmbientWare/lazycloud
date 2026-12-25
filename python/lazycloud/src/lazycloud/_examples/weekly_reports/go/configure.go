@@ -13,8 +13,6 @@ import (
 	lazycloud "github.com/AmbientWare/lazycloud-go"
 )
 
-// configure stores the database URL, the API keys and the email addresses as
-// workspace secrets.
 func configure(ctx context.Context) error {
 	typed := map[lazycloud.Secret]string{}
 	for _, ask := range []struct {

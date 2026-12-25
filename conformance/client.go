@@ -14,8 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// UseRepositoryPrograms makes the CLI and Python of the repository at root the
-// ones this process starts.
 func UseRepositoryPrograms(root string) error {
 	programs, err := filepath.Abs(filepath.Join(root, ".venv", "bin"))
 	if err == nil {
@@ -30,17 +28,13 @@ func UseRepositoryPrograms(root string) error {
 	return nil
 }
 
-// Client is a laptop signed in to the workspace "ws" of a platform.
 type Client struct {
 	Endpoint string
 	Token    string
-	// Home is where the CLI keeps its state.
-	Home string
-	// Env is added to the environment of what Command starts.
-	Env []string
+	Home     string
+	Env      []string
 }
 
-// Command is a program to run in directory as the client.
 func (c Client) Command(t *testing.T, directory, program string, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), program, args...) //nolint:gosec // The registered languages name the program.
@@ -50,7 +44,6 @@ func (c Client) Command(t *testing.T, directory, program string, args ...string)
 	return cmd
 }
 
-// Run runs a program to its end and returns its stdout.
 func (c Client) Run(t *testing.T, directory, program string, args ...string) []byte {
 	t.Helper()
 	cmd := c.Command(t, directory, program, args...)
@@ -62,7 +55,6 @@ func (c Client) Run(t *testing.T, directory, program string, args ...string) []b
 	return stdout.Bytes()
 }
 
-// Header signs a request in.
 func (c Client) Header() http.Header {
 	return http.Header{"Authorization": {"Bearer " + c.Token}}
 }
@@ -84,13 +76,11 @@ func (c Client) Get(t *testing.T, path string, into any) bool {
 	return true
 }
 
-// Workload is what the platform keeps of a deployed one.
 type Workload struct {
 	URL  string
 	Spec json.RawMessage
 }
 
-// Workloads are an app's by name.
 func (c Client) Workloads(t *testing.T, app string) map[string]Workload {
 	t.Helper()
 	var page apitypes.WorkloadPage
@@ -113,7 +103,6 @@ func (c Client) Workloads(t *testing.T, app string) map[string]Workload {
 	return workloads
 }
 
-// Contract is the client contract the platform keeps for a function.
 func (w Workload) Contract(t *testing.T) json.RawMessage {
 	t.Helper()
 	var spec struct {

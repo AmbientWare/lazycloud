@@ -83,7 +83,6 @@ func (v Volume) Delete(ctx context.Context) error {
 	return tell(ctx, apiRequest{method: http.MethodDelete, path: v.path()})
 }
 
-// volumePath cleans a path inside a volume and refuses one that leaves it.
 func volumePath(name string) (string, error) {
 	clean := path.Clean(name)
 	if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {

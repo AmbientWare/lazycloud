@@ -35,7 +35,6 @@ var refusalStatus = map[purchase.RefusalKind]int{
 	purchase.NoticeNotQueued: http.StatusBadGateway,
 }
 
-// outcomes are the statuses a decision's address names.
 var outcomes = map[string]purchase.Status{"approve": purchase.Approved, "reject": purchase.Rejected}
 
 type server struct {
@@ -140,7 +139,6 @@ func (s server) decide(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, request)
 }
 
-// decided carries out the decision in the request's address and announces it.
 func (s server) decided(r *http.Request, by string) (purchase.Request, error) {
 	outcome, ok := outcomes[r.PathValue("verdict")]
 	if !ok {
@@ -159,8 +157,6 @@ func (s server) decided(r *http.Request, by string) (purchase.Request, error) {
 	return request, nil
 }
 
-// fail answers with why an action did not go through, as JSON under /api/ and
-// as a page elsewhere.
 func fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, message := http.StatusInternalServerError, "something went wrong; try again"
 	if refusal, ok := errors.AsType[*purchase.Refusal](err); ok {

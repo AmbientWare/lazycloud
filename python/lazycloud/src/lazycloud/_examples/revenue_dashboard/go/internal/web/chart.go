@@ -17,8 +17,6 @@ const (
 	tickCharWidth = 7
 )
 
-// chart is net revenue per day as a line over a zero baseline, so a day of net
-// refunds dips below it.
 type chart struct {
 	Width, Height, Bottom, Gutter int
 
@@ -32,7 +30,6 @@ type tick struct {
 	Class, Y, Label string
 }
 
-// series is one week's line, the area under it and a dot per day.
 type series struct {
 	Class            string
 	Line, Area, Dots string
@@ -115,8 +112,6 @@ func newChart(summary revenue.CurrencySummary) chart {
 	return c
 }
 
-// tickStep is the smallest of 1, 2 or 5 times a power of ten that covers span
-// in five steps.
 func tickStep(span int64) int64 {
 	for magnitude := int64(1); ; magnitude *= 10 {
 		for _, factor := range []int64{1, 2, 5} {

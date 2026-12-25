@@ -17,8 +17,6 @@ class ExampleManifest(BaseModel):
 
 @dataclass(frozen=True)
 class ExampleProject:
-    """An example's files in one language, by path."""
-
     content: dict[str, bytes]
 
     @property
@@ -28,16 +26,12 @@ class ExampleProject:
 
 @dataclass(frozen=True)
 class Example:
-    """One thing to build, with a complete project in each language it comes in."""
-
     manifest: ExampleManifest
     projects: dict[str, ExampleProject]
 
 
 @dataclass(frozen=True)
 class SdkRequirement:
-    """Where a language's project names the SDK, and how it names one version."""
-
     path: str
     unpinned: str
     pinned: str

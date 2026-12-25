@@ -71,7 +71,6 @@ func money(cents int64) string {
 	return fmt.Sprintf("$%s.%02d", grouped(cents/100), cents%100)
 }
 
-// grouped writes 12345 as 12,345.
 func grouped(n int64) string {
 	digits := strconv.FormatInt(n, 10)
 	for i := len(digits) - 3; i > 0; i -= 3 {

@@ -32,7 +32,6 @@ _NO_SOURCE = "0" * 64
 
 
 def describe_program(executable: Path, *, program: BuiltProgram) -> tuple[AppFunctions, ...]:
-    """Run a program built for this machine and read the apps it defines."""
     with TemporaryDirectory(prefix="lazycloud-describe-") as private:
         written = Path(private) / "manifest.json"
         try:
@@ -77,7 +76,6 @@ def describe_program(executable: Path, *, program: BuiltProgram) -> tuple[AppFun
 
 
 def _problems(error: ValidationError) -> str:
-    """What is wrong, without the values: a manifest can hold credentials."""
     return "; ".join(
         f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
         for item in error.errors(include_input=False, include_context=False)
@@ -86,8 +84,6 @@ def _problems(error: ValidationError) -> str:
 
 @dataclass(eq=False, slots=True)
 class DescribedWorkload:
-    """A workload from a program's manifest."""
-
     _app_slug: str
     image: Image
     _spec: WorkloadSpec = field(repr=False)

@@ -68,7 +68,6 @@ func run(ctx context.Context) error {
 	return errors.New("usage: go run . configure | delete-ledger")
 }
 
-// configure stores the Stripe API key as a workspace secret.
 func configure(ctx context.Context) error {
 	fmt.Print("Stripe API key (a test-mode or restricted key works): ")
 	typed, err := term.ReadPassword(int(os.Stdin.Fd()))

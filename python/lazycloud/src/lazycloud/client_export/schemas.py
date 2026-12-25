@@ -46,8 +46,6 @@ class TypeName:
 
 @dataclass(frozen=True, slots=True)
 class Choice:
-    """One of a few strings, integers or booleans."""
-
     name: TypeName
     values: tuple[str | int, ...]
 
@@ -82,7 +80,6 @@ class Model:
     description: str
     members: tuple[Member, ...] = ()
     closed: bool = False
-    # The type of members it does not name, when the schema says it takes some.
     others: SchemaType | None = None
 
 
@@ -94,8 +91,6 @@ NULL = Scalar(ScalarKind.null)
 
 @dataclass(frozen=True, slots=True)
 class Member:
-    """A member of an object, or a parameter of a call."""
-
     name: str
     type: SchemaType
     required: bool
@@ -113,12 +108,10 @@ class Parameter:
 @dataclass(frozen=True, slots=True)
 class Signature:
     parameters: tuple[Parameter, ...]
-    # None when the workload does not say what it returns.
     returns: SchemaType | None
 
 
 def without_null(schema: SchemaType) -> tuple[SchemaType, bool]:
-    """The type of what is not null, and whether null is allowed."""
     if not isinstance(schema, Union) or NULL not in schema.options:
         return schema, schema == NULL
     options = tuple(option for option in schema.options if option != NULL)
@@ -127,8 +120,6 @@ def without_null(schema: SchemaType) -> tuple[SchemaType, bool]:
 
 @dataclass(slots=True)
 class SchemaReader:
-    """Reads schemas into types, giving objects with one definition one Model."""
-
     models: list[Model] = field(default_factory=list)
     _known: dict[str, Model] = field(default_factory=dict)
 
@@ -170,7 +161,6 @@ class SchemaReader:
         reference = schema.get("$ref")
         if isinstance(reference, str):
             if reference in resolving:
-                # A type made of itself, such as any JSON value, has no name to refer to.
                 return ANY
             return self._read(
                 _definition(reference, definitions),
@@ -310,7 +300,6 @@ def _merged(
     parts: list[JsonValue],
     definitions: dict[str, dict[str, JsonValue]],
 ) -> dict[str, JsonValue]:
-    """One schema that says what a schema and its `allOf` parts say together."""
     merged = {key: value for key, value in schema.items() if key != "allOf"}
     for part in parts:
         resolved = validate_json_object(part)
@@ -335,7 +324,6 @@ def _merged(
 def _identity(
     schema: dict[str, JsonValue], definitions: dict[str, dict[str, JsonValue]], name: TypeName
 ) -> str:
-    """The same text for objects with one name, one definition and one of all they refer to."""
     reached: dict[str, JsonValue] = {}
     pending: list[JsonValue] = [schema]
     while pending:

@@ -69,7 +69,6 @@ def _is_installed_module(module: Any) -> bool:
 
 
 def module_source(reference: str, root: Path) -> WorkloadSource:
-    """The source tree at `root`, placed where importing the reference's module finds it."""
     module_name = reference.partition(":")[0]
     source = _handler_module_source(module_name, root)
     try:

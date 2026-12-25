@@ -34,7 +34,6 @@ jobs:
             contracts
             go
             go.mod
-            go
             pyproject.toml
             pyrightconfig.json
             pyrightconfig.oldest.json
@@ -55,7 +54,6 @@ jobs:
         with:
           version: "0.11.29"
           python-version: "3.12"
-      # The CLI's tests build Go programs, some with the Go SDK.
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod

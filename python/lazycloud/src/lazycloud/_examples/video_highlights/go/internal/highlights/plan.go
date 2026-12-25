@@ -75,7 +75,6 @@ func Pick(ctx context.Context, apiKey, model string, transcript Transcript, limi
 	return draft.fitted(transcript, limit), nil
 }
 
-// fitted keeps the picks that fit the video, cut on whole segments, best first.
 func (p Plan) fitted(transcript Transcript, limit int) Plan {
 	fitted := Plan{
 		Summary:  strings.TrimSpace(p.Summary),

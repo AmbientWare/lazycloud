@@ -82,7 +82,6 @@ func (c platform) saveArtifact(ctx context.Context, source localFile, request ap
 	})
 }
 
-// open is the file to upload, its name, and what to call when it is done.
 func (a Artifact) open() (localFile, string, func() error, error) {
 	if a.Path == "" {
 		return a.spool()
@@ -111,7 +110,6 @@ func (a Artifact) open() (localFile, string, func() error, error) {
 	return packed.localFile, cmp.Or(a.Name, name+".zip"), packed.close, nil
 }
 
-// spool keeps what Reader holds in a file, so that a part can be sent again.
 func (a Artifact) spool() (localFile, string, func() error, error) {
 	if a.Reader == nil || a.Name == "" {
 		return localFile{}, "", nil, errors.New("an artifact needs a Path, or a Reader and a Name")

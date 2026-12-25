@@ -22,8 +22,6 @@ import (
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
-// objectStore is what presigned URLs lead to. It fails the test when a
-// request carries the platform's token.
 func objectStore(t *testing.T, serve route) *httptest.Server {
 	t.Helper()
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +166,6 @@ func TestADownloadThatFailsKeepsTheFileThatWasThere(t *testing.T) {
 	}
 }
 
-// partStore keeps the parts of one multipart upload.
 type partStore struct {
 	mu    sync.Mutex
 	parts map[string]int64

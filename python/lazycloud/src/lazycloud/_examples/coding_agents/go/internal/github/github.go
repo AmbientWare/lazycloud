@@ -60,8 +60,6 @@ func (r Repository) OpenPullRequest(ctx context.Context, branch, base, title, bo
 	return pull.HTMLURL, err
 }
 
-// send calls GitHub's REST API and reads the answer into a value unless it is
-// nil.
 func (r Repository) send(ctx context.Context, method, path string, body, into any) error {
 	var encoded bytes.Buffer
 	if body != nil {

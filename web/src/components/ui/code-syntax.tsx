@@ -1,6 +1,5 @@
 import { Fragment, type ReactNode } from "react";
 
-/** How a language's code is colored. */
 export type Syntax = {
   /** One group for each of `classes`, then one for words where `wordClass` is given. */
   token: RegExp;

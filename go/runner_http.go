@@ -28,17 +28,12 @@ import (
 )
 
 const (
-	maxEndpointBody    = 16 << 20
-	maxRealtimeMessage = 16 << 20
-	// Longer than the supervisor keeps an idle connection, so it never reuses
-	// one this server is closing.
+	maxEndpointBody       = 16 << 20
+	maxRealtimeMessage    = 16 << 20
 	idleConnectionTimeout = 10 * time.Minute
 	requestHeaderTimeout  = 30 * time.Second
 )
 
-// serveHTTP answers requests until the supervisor closes the frame socket or
-// terminates the process, and then finishes the ones it has. The supervisor
-// kills a process that takes too long over them.
 func serveHTTP(c *connection, work loadedWork, kind runnerproto.HttpKind, listener net.Listener) (int, error) {
 	handler := work.serve
 	if kind == runnerproto.Endpoint && work.call != nil {
@@ -104,7 +99,6 @@ func (u *upgraded) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.next.ServeHTTP(w, r)
 }
 
-// requestHandler gives each request its output and its caller's address.
 func (c *connection) requestHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if client, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ","); client != "" {
@@ -210,8 +204,6 @@ func responseBody(result any) (contentType string, body []byte, err error) {
 	return "application/json", body, err
 }
 
-// requestArguments reads a call from a request: a JSON object holds args and
-// kwargs or the keyword arguments themselves, and the query adds to them.
 func requestArguments(r *http.Request) (callArguments, error) {
 	arguments := callArguments{Kwargs: map[string]jsontext.Value{}}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxEndpointBody+1))
@@ -276,7 +268,6 @@ func bodyArguments(payload jsontext.Value) (callArguments, error) {
 	return arguments, nil
 }
 
-// queryValue is a JSON number when value is written as one, and text otherwise.
 func queryValue(value string) (jsontext.Value, error) {
 	number := jsontext.Value(strings.TrimSpace(value))
 	if number.Kind() == jsontext.KindNumber && number.IsValid() {
@@ -306,8 +297,6 @@ func realtimeHandler[In, Out any](handler func(context.Context, In) (Out, error)
 		}
 		defer func() { _ = socket.CloseNow() }()
 		socket.SetReadLimit(maxRealtimeMessage)
-		// A message the handler has is answered before the server's stop, which
-		// ends the request's context, closes the socket.
 		var answering sync.Mutex
 		defer context.AfterFunc(r.Context(), func() {
 			answering.Lock()
@@ -323,8 +312,6 @@ func realtimeHandler[In, Out any](handler func(context.Context, In) (Out, error)
 			_, err = recovered(func() (None, error) {
 				answering.Lock()
 				defer answering.Unlock()
-				// Ends when the results are sent or the caller left, so what
-				// feeds a stream can stop.
 				ctx, cancel := context.WithCancel(connected)
 				defer cancel()
 				in, err := readMessage[In](d, data)
@@ -362,8 +349,6 @@ func readMessage[In any](d *decoder, data []byte) (In, error) {
 	return in, nil
 }
 
-// sendMessages sends what a realtime handler returned, or each value of a
-// stream.
 func sendMessages(ctx context.Context, socket *websocket.Conn, out any) error {
 	stream := reflect.ValueOf(out)
 	if out == nil || nillable(stream.Kind()) && stream.IsNil() {
@@ -403,7 +388,6 @@ func nillable(kind reflect.Kind) bool {
 	return kind == reflect.Pointer || kind == reflect.Chan || kind == reflect.Func
 }
 
-// received ranges over a channel until it closes or ctx ends.
 func received(ctx context.Context, channel reflect.Value) iter.Seq[reflect.Value] {
 	cases := []reflect.SelectCase{
 		{Dir: reflect.SelectRecv, Chan: channel},
@@ -437,7 +421,6 @@ func sendMessage(ctx context.Context, socket *websocket.Conn, value any) error {
 	return nil
 }
 
-// streamElement is the type of each value a realtime result streams.
 func streamElement(t reflect.Type) (reflect.Type, bool) {
 	switch {
 	case t.Kind() == reflect.Chan && t.ChanDir() != reflect.SendDir:
@@ -450,7 +433,6 @@ func streamElement(t reflect.Type) (reflect.Type, bool) {
 	return nil, false
 }
 
-// messageTypes refuses a realtime handler whose messages have no JSON form.
 func messageTypes[In, Out any]() error {
 	in, out := reflect.TypeFor[In](), reflect.TypeFor[Out]()
 	if element, streams := streamElement(out); streams {

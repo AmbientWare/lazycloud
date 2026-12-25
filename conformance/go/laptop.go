@@ -9,7 +9,6 @@ import (
 	"github.com/AmbientWare/lazycloud-go"
 )
 
-// laptop is what the program does outside a container, one part per run.
 var laptop = map[string]func(context.Context) any{
 	"calls": func(ctx context.Context) any {
 		return map[string]any{

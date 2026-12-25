@@ -40,7 +40,6 @@ func (d Deployments) Get(ctx context.Context, reference string) (WorkloadInfo, e
 	return found, err
 }
 
-// resolve also returns the version the reference names, or zero.
 func (d Deployments) resolve(ctx context.Context, c platform, reference string) (WorkloadInfo, int, error) {
 	if _, err := uuid.Parse(reference); err == nil {
 		found, err := d.lookup(ctx, c, "id", reference)
@@ -48,7 +47,7 @@ func (d Deployments) resolve(ctx context.Context, c platform, reference string) 
 	}
 	found, err := d.lookup(ctx, c, "name", reference)
 	versioned := versionedName.FindStringSubmatch(reference)
-	if _, missing := err.(*DeploymentNotFoundError); !missing || versioned == nil { //nolint:errorlint // lookup returns it bare.
+	if _, missing := err.(*DeploymentNotFoundError); !missing || versioned == nil {
 		return found, 0, err
 	}
 	version, err := strconv.Atoi(versioned[2])
@@ -84,8 +83,6 @@ func workloadPath(found WorkloadInfo, operation ...string) []string {
 	return append([]string{"apps", found.App, "workloads", string(found.Kind), found.Name}, operation...)
 }
 
-// active refuses a reference to a version that is not the active one, which
-// is all that can be stopped or scaled.
 func (d Deployments) active(ctx context.Context, c platform, reference string) (WorkloadInfo, error) {
 	found, version, err := d.resolve(ctx, c, reference)
 	if err != nil {

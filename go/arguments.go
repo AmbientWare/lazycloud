@@ -15,14 +15,11 @@ import (
 	"sync"
 )
 
-// callArguments is an invocation's input: positional and keyword arguments,
-// as every SDK sends them.
 type callArguments struct {
 	Args   []jsontext.Value          `json:"args"`
 	Kwargs map[string]jsontext.Value `json:"kwargs"`
 }
 
-// invalidInputError is a call whose arguments do not fit the handler.
 type invalidInputError struct{ message string }
 
 func (e invalidInputError) Error() string { return e.message }
@@ -31,7 +28,6 @@ func invalidInput(format string, args ...any) error {
 	return invalidInputError{fmt.Sprintf(format, args...)}
 }
 
-// handlerCall runs a typed handler on arguments that arrived as JSON.
 type handlerCall func(context.Context, callArguments) (any, error)
 
 func callOf[In, Out any](handler func(context.Context, In) (Out, error)) handlerCall {
@@ -124,7 +120,6 @@ func (d *decoder) bind(arguments callArguments, in reflect.Value) error {
 	return nil
 }
 
-// fill gives an absent member its default.
 func (d *decoder) fill(f field, target reflect.Value) error {
 	if f.fallback == nil {
 		return nil
@@ -167,7 +162,6 @@ func (d *decoder) value(dec *jsontext.Decoder, v any) error {
 	return errors.ErrUnsupported
 }
 
-// scalar is raw as the JSON number or boolean it stands for, or raw itself.
 func scalar(kind reflect.Kind, raw jsontext.Value) jsontext.Value {
 	text := strings.Trim(string(raw), `" `)
 	if kind == reflect.Bool {

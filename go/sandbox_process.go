@@ -58,8 +58,6 @@ func (s *SandboxInstance) Start(ctx context.Context, command SandboxCommand) (*S
 	}
 	r := s.request(http.MethodPost, "processes")
 	r.body = request
-	// The answer is awaited after ctx ends too: it names what to kill. A lost
-	// one may have started the command, so it is not asked for again.
 	started, err := fetch[api.Process](context.WithoutCancel(ctx), s.conn, r)
 	if err != nil {
 		return nil, &SandboxProcessError{ContainerID: s.ID, Command: line, Err: err}
@@ -159,7 +157,6 @@ func (p *SandboxProcess) Kill(ctx context.Context) error {
 	return p.failure(err)
 }
 
-// abandon kills the process after ctx ended and waits for it to exit.
 func (p *SandboxProcess) abandon(ctx context.Context) error {
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), killWait)
 	defer stop()

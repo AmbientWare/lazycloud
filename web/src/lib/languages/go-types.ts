@@ -4,10 +4,8 @@ import type { JsonValue } from "@/lib/json";
 
 type JsonSchema = Schemas["ClientParameter"]["json_schema"];
 
-/** A Go type, and how a value of it is written; null when the call leaves it out. */
 type GoType = { text: string; literal: (value: JsonValue) => string | null };
 
-/** A member keeps the schema its `$ref`s resolve in. */
 type Member = { name: string; schema: JsonSchema; required: boolean; root: JsonSchema };
 
 export type GoInput = { type: string; literal: string };
@@ -15,7 +13,6 @@ export type GoInput = { type: string; literal: string };
 const INITIALISMS =
   /^(api|cpu|css|gpu|html|http|https|id|ip|json|ram|sql|tls|ui|uid|uri|url|uuid|xml)$/i;
 
-/** Indents and pads columns as gofmt does. */
 function aligned(rows: string[][]): string {
   const widths = rows[0].map((_, column) => Math.max(...rows.map((row) => row[column].length)));
   return rows
@@ -27,7 +24,6 @@ function words(name: string): string[] {
   return name.split(/[^A-Za-z0-9]+/).filter(Boolean);
 }
 
-/** The exported Go name for a name in JSON or in the platform. */
 export function exportedName(name: string): string {
   const joined = words(name)
     .map((word) =>
@@ -37,7 +33,6 @@ export function exportedName(name: string): string {
   return /^[A-Z]/.test(joined) ? joined : `X${joined}`;
 }
 
-/** The variable a program is likely to keep a workload in. */
 export function variableName(name: string, reserved: Set<string>): string {
   const [first = "x", ...rest] = words(name);
   const start = first.replace(/^[A-Z]+(?![a-z])|^[A-Z]/, (capitals) => capitals.toLowerCase());
@@ -46,13 +41,11 @@ export function variableName(name: string, reserved: Set<string>): string {
   return reserved.has(variable) ? `${variable}Handle` : variable;
 }
 
-/** Go types for a contract's JSON Schemas, as the Go SDK would describe them. */
 export class GoTypes {
   readonly declarations: string[] = [];
   private readonly names = new Set<string>();
   private readonly structs = new Map<string, GoType>();
 
-  /** The struct a call takes, filled with the contract's example arguments. */
   input(name: string, contract: ClientContract | null | undefined): GoInput {
     if (!contract) return { type: "lazycloud.Args", literal: "lazycloud.Args{}" };
     const parameters = namedParameters(contract);
@@ -96,7 +89,6 @@ export class GoTypes {
       case "string":
         return {
           text: "string",
-          // A program's own type for a formatted string, such as time.Time, takes no text.
           literal: (value) =>
             typeof value === "string" && !schema.format ? JSON.stringify(value) : null,
         };
@@ -191,7 +183,6 @@ export class GoTypes {
               .join(" ")
               .replace(/,$/, "")}}`,
     };
-    // Registered before its members are read, since one of them may refer to it.
     if (known !== undefined) this.structs.set(known, struct);
     const declaration = this.declarations.push("") - 1;
     const names = new Set<string>();
@@ -211,7 +202,6 @@ export class GoTypes {
 
 const ANY: GoType = { text: "any", literal: () => null };
 
-/** A field the call may leave out is `omitzero`, so the workload's own default applies. */
 function jsonTag({ name, required }: Member): string {
   return `\`json:${JSON.stringify(required ? name : `${name},omitzero`)}\``;
 }

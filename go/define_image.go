@@ -19,7 +19,6 @@ import (
 
 const googleCredentials = "GOOGLE_APPLICATION_CREDENTIALS" //nolint:gosec // G101: the name of an environment variable.
 
-// describe is the manifest's form of an image; a nil one is the zero Image.
 func (i *Image) describe() (manifest.Image, error) {
 	if i == nil {
 		i = &Image{}
@@ -49,8 +48,6 @@ func (i *Image) describe() (manifest.Image, error) {
 	}, nil
 }
 
-// definition is the public API's form of an image, without the archive of its
-// context.
 func (i *Image) definition() (api.ImageDefinition, error) {
 	definition := api.ImageDefinition{BaseImage: unlessZero(i.Base)}
 	if i.Architecture != "" {
@@ -103,7 +100,6 @@ func (i *Image) definition() (api.ImageDefinition, error) {
 	return definition, nil
 }
 
-// context is the local files the build reads, or nil when it reads none.
 func (i *Image) context() (*manifest.ImageContext, error) {
 	directory := i.ContextDir
 	if directory == "" {
@@ -159,7 +155,6 @@ func registryCredentials(named map[string]string) (map[string]string, error) {
 	return resolved, nil
 }
 
-// serviceAccount is Google's key file as JSON, given its content or its path.
 func serviceAccount(value string) (string, error) {
 	content := []byte(value)
 	if !strings.HasPrefix(strings.TrimSpace(value), "{") {

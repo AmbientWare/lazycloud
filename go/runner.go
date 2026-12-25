@@ -20,7 +20,6 @@ import (
 	"github.com/AmbientWare/lazycloud-go/internal/runnerproto"
 )
 
-// The descriptors and exit codes of contracts/runner.yaml.
 const (
 	runnerEnv = "LAZYCLOUD_RUNNER_FD"
 	httpEnv   = "LAZYCLOUD_HTTP_FD"
@@ -47,8 +46,6 @@ func hookName(handler, event string, position int) string {
 	return fmt.Sprintf("%s.%s.%d", handler, event, position)
 }
 
-// runnable is a workload the runner loads. Functions and endpoints are called
-// with arguments; web apps and realtime handlers serve requests themselves.
 type runnable struct {
 	call    handlerCall
 	serve   http.Handler
@@ -84,8 +81,6 @@ func findRunnable(apps []*App, handler string) (runnable, error) {
 	return runnable{}, fmt.Errorf("this program registers no handler %s", handler)
 }
 
-// connection is the frame socket to the supervisor. Replies and output are
-// written from every attempt's goroutine.
 type connection struct {
 	socket  net.Conn
 	sending sync.Mutex
@@ -160,8 +155,6 @@ func inherited(name string) (*os.File, error) {
 	return os.NewFile(uintptr(descriptor), name), nil
 }
 
-// serve answers the supervisor until it closes the socket and returns the exit
-// code. An error is a broken protocol.
 func serve(c *connection, apps []*App, listener net.Listener, listenErr error) (int, error) {
 	message, _, err := runnerproto.Read(c.socket)
 	if errors.Is(err, io.EOF) {
@@ -193,8 +186,6 @@ func serve(c *connection, apps []*App, listener net.Listener, listenErr error) (
 	return 0, serveAttempts(c, work, valueOr(load.Concurrency, 1))
 }
 
-// loadedWork is a handler that is ready for work, with the hooks to run around
-// each attempt by event.
 type loadedWork struct {
 	runnable
 	startup StartupContext
@@ -263,9 +254,6 @@ func findHooks[H any](handler, event string, named *runnerproto.HookReferences, 
 	return found, nil
 }
 
-// serveAttempts runs invocations until the supervisor closes the socket. With
-// a concurrency above 1 each has a goroutine, which ends with the process: the
-// supervisor closes the socket only to stop all of them.
 func serveAttempts(c *connection, work loadedWork, concurrency int) error {
 	running := make(chan struct{}, concurrency)
 	for {
@@ -303,7 +291,6 @@ func serveAttempts(c *connection, work loadedWork, concurrency int) error {
 	}
 }
 
-// run is one attempt. A nil output is this process's own.
 func (w loadedWork) run(invoke *runnerproto.Invoke, payload []byte, output *routedOutput) (any, []byte) {
 	root := cmp.Or(valueOr(invoke.RootTaskId, ""), invoke.TaskId)
 	ctx, cancel := context.WithCancel(withAttempt(context.Background(), invoke.TaskId, root, output))
@@ -368,8 +355,6 @@ func encodeResult(result any) ([]byte, error) {
 	return encoded, nil
 }
 
-// panicError is a panic in a handler or hook, which fails its work and not the
-// process.
 type panicError struct {
 	value any
 	stack []byte
@@ -391,8 +376,6 @@ func recovered[T any](run func() (T, error)) (result T, err error) {
 	return run()
 }
 
-// errorType names err for the caller. The standard library's own wrappers and
-// plain errors say nothing, so a wrapper counts as what it wraps.
 func errorType(err error) string {
 	if panicked, ok := err.(*panicError); ok { //nolint:errorlint // Only the panic itself, not an error that wraps one.
 		if err = panicked.Unwrap(); err == nil {
@@ -421,7 +404,6 @@ func runnerError(err error) runnerproto.RunnerError {
 	return runnerproto.RunnerError{Type: errorType(err), Message: message, Traceback: new(traceback(err))}
 }
 
-// traceback is err as it is shown: its type, message and, for a panic, stack.
 func traceback(err error) string {
 	text := fmt.Sprintf("%s: %v\n", errorType(err), err)
 	if panicked, ok := errors.AsType[*panicError](err); ok {

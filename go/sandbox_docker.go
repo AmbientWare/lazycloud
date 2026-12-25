@@ -296,7 +296,6 @@ func flag(args []string, name string, set bool) []string {
 	return args
 }
 
-// pairs gives an option once for each value, sorted by name.
 func pairs(args []string, option, separator string, values map[string]string) []string {
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		args = append(args, option, name+separator+values[name])

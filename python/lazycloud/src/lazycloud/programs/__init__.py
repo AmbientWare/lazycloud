@@ -25,8 +25,6 @@ PREVIEWED_KINDS = frozenset({DeploymentKind.Function, DeploymentKind.Endpoint, D
 
 
 class BuiltProgram(Protocol):
-    """A program compiled for the machine it runs on."""
-
     def build(self, architecture: LinuxArchitecture) -> Mapping[str, Path]:
         """Compile the program as it is now; the files go at these workspace paths."""
         ...
@@ -91,7 +89,6 @@ class Selection:
     def only(
         self, command: str, kinds: Collection[DeploymentKind] = tuple(DeploymentKind)
     ) -> WorkloadDefinition:
-        """The one workload `command` acts on."""
         accepted = ", ".join(kind.value for kind in DeploymentKind if kind in kinds)
         if self.workload is not None:
             if self.workload.kind in kinds:

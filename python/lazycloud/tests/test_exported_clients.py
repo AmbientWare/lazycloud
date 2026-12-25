@@ -275,7 +275,6 @@ SUMMARY: dict[str, Any] = {
 
 
 def _write_program(directory: Path, language: str) -> str:
-    """Write the app in `language` and return the reference that deploys it."""
     if language == "python":
         write_files(directory, {"reports.py": PYTHON_APP})
         return "reports"
@@ -285,7 +284,6 @@ def _write_program(directory: Path, language: str) -> str:
 
 
 def _write_go_workspace(directory: Path) -> None:
-    """Build the module in `directory` with this repository's Go SDK."""
     go = _directive(REPOSITORY / "go" / "go.mod", "go")
     toolchain = _directive(REPOSITORY / "go.mod", "toolchain")
     work = f"{go}\n\n{toolchain}\n\nuse (\n\t.\n\t{REPOSITORY / 'go'}\n)\n"
@@ -306,7 +304,6 @@ def _go(directory: Path, *arguments: str) -> str:
 
 
 def _deploy(api: FakeApi, directory: Path, language: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Deploy the app with the CLI and serve it as deployed from then on."""
     project = directory / "program"
     project.mkdir()
     monkeypatch.chdir(project)
@@ -369,8 +366,6 @@ def _answer_calls(api: FakeApi) -> None:
 
 
 def _assert_calls_arrived(api: FakeApi, *, omitted: dict[str, object]) -> None:
-    """Every language sends the same call; `omitted` are the defaults it sends too."""
-
     def by_name(sent: dict[str, Any], *names: str) -> dict[str, Any]:
         return dict(zip(names, sent["args"], strict=False)) | sent["kwargs"]
 
@@ -460,7 +455,6 @@ AWKWARD: tuple[tuple[str, dict[str, Any], Any], ...] = (
     ("value", {"$ref": "#/$defs/Json"}, None),
 )
 DEFINITIONS: dict[str, Any] = {
-    # Any JSON value: a type made of itself that is no object.
     "Json": {"anyOf": [{"type": "array", "items": {"$ref": "#/$defs/Json"}}, {"type": "null"}]},
     "Quoted": {"type": "object", "properties": {"it's, `odd`": {"type": "string"}}},
     "Odd": {
@@ -506,7 +500,6 @@ def _awkward_function(name: str) -> dict[str, Any]:
 def test_names_a_language_reserves_or_that_collide_there_still_give_a_package_that_loads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
-    # A result's type is also called Odd.
     names = ("list", "odd", "get-url", "get_url")
     _serve_deployed(fake_api, [_awkward_function(name) for name in names])
     monkeypatch.chdir(tmp_path)

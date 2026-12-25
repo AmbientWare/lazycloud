@@ -20,7 +20,6 @@ import lazycloud
 REPOSITORY = Path(__file__).resolve().parents[4]
 DOCS = REPOSITORY / "docs" / "examples"
 DOWNLOAD = re.compile(r"lazycloud example download ([a-z][a-z0-9-]*)")
-# A title with a dot is a file's path; the others are a tab's language.
 FENCE = re.compile(r"^```[\w-]+ ([^\s`]*\.[^\s`]*)[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
 COMMAND_TARGET = re.compile(r"lazycloud (?:--json )?(?:deploy|run) ([^\s`]+)")
 
@@ -118,7 +117,6 @@ def test_every_go_example_compiles_and_defines_what_its_readme_runs(
             ["go", *arguments], cwd=tmp_path, env={**os.environ, **variables}, check=True
         )
 
-    # The pinned SDK is not published yet when a change to it is tested.
     go("mod", "edit", f"-replace=github.com/AmbientWare/lazycloud-go={REPOSITORY / 'go'}")
     go("mod", "tidy")
     described = tmp_path / "described.json"

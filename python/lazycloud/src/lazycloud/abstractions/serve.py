@@ -41,7 +41,6 @@ from lazycloud.source_sync import source_archive
 from lazycloud.terminal import Terminal
 
 DEFAULT_PREVIEW_RECORD_TTL_SECONDS = 24 * 60 * 60
-# The API takes a request of 64 MiB, and a larger change as a stored source.
 MAX_SYNC_BYTES = 32 << 20
 REMOVED_RECORD = "LAZYCLOUD.removed"
 
@@ -240,8 +239,6 @@ def _sync_archive(files: Mapping[str, Path], removed: Iterable[str]) -> bytes:
 
 @dataclass
 class WorkspaceSyncer:
-    """Sends each change to a preview's working tree as one request, which reloads it once."""
-
     client: ApiClient
     workspace: str
     preview: UUID
@@ -274,7 +271,6 @@ class WorkspaceSyncer:
             self.terminal.detail(f"Watching {len(self.snapshot)} files")
             wake = threading.Event()
             observer = watch_files(self.root, wake)
-            # What changed since the preview's source was read is a change too.
             wake.set()
             sync_changes(
                 observer,
@@ -312,7 +308,6 @@ class WorkspaceSyncer:
             try:
                 self._send(files, gone)
             except FileNotFoundError:
-                # A file removed while it was read is the next change.
                 return False
         self._built = built
         return True
@@ -422,7 +417,6 @@ def serve_workload(
     workspace: str | None = None,
     terminal: Terminal | None = None,
 ) -> Preview:
-    """Run a preview of the workload that follows the working tree until it is stopped."""
     from lazycloud.session.deployment import prepare_workload
 
     terminal = terminal or Terminal()

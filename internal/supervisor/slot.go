@@ -120,8 +120,6 @@ func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Conf
 	return true, nil
 }
 
-// reloadAsked takes a reload that came while the slot was busy, so no attempt
-// queued behind it runs the old code.
 func (sl *slot) reloadAsked() bool {
 	select {
 	case <-sl.reload:

@@ -24,8 +24,6 @@ import (
 
 const conformanceDir = "../conformance"
 
-// Every case of the conformance suite holds for each language's app, deployed
-// by the CLI.
 func TestEveryLanguageGivesTheSameResultsOnThePlatform(t *testing.T) {
 	t.Parallel()
 	languages, err := conformance.Languages(conformanceDir)
@@ -45,7 +43,6 @@ func TestEveryLanguageGivesTheSameResultsOnThePlatform(t *testing.T) {
 			client := p.conformanceClient()
 			client.Run(t, filepath.Join(conformanceDir, language.Name), "lazycloud", "deploy", language.App)
 			client.Run(t, filepath.Join(conformanceDir, "reference"), "lazycloud", "deploy", "app")
-			// The cases run at once, past what an account without a card may.
 			dbtest.Exec(t, p.pool, "update billing_accounts set terms_version = 'business-v2', payment_method_attached_at = now()")
 			deployed := deployedApp{platform: p, client: client, language: language, workloads: client.Workloads(t, conformance.AppName)}
 			conformance.Check(t, deployed, cases)
@@ -55,8 +52,6 @@ func TestEveryLanguageGivesTheSameResultsOnThePlatform(t *testing.T) {
 	}
 }
 
-// conformanceClient signs a laptop in, with the secrets and the bucket the
-// apps name.
 func (p *platform) conformanceClient() conformance.Client {
 	p.t.Helper()
 	for name, value := range map[string]string{
@@ -72,8 +67,6 @@ func (p *platform) conformanceClient() conformance.Client {
 	}}
 }
 
-// deployedApp is a conformance.Platform: one language's app on a platform of
-// its own.
 type deployedApp struct {
 	platform  *platform
 	client    conformance.Client
@@ -184,7 +177,6 @@ func (d deployedApp) previewFollowsEdits(t *testing.T) {
 	t.Parallel()
 	p := d.platform.in(t)
 	program := d.copyProgram(t)
-	// A laptop of its own: the other cases' requests must not find the preview.
 	client := d.client
 	client.Home = t.TempDir()
 	serve := client.Command(t, program, "lazycloud", "serve", d.language.App+":greet")
@@ -233,8 +225,6 @@ func (d deployedApp) previewFollowsEdits(t *testing.T) {
 	})
 }
 
-// copyProgram copies the language's app to edit it. A program that names a
-// directory of the repository by a relative path finds it beside the copy.
 func (d deployedApp) copyProgram(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()

@@ -22,15 +22,12 @@ import (
 
 const maxRecordBytes = 1 << 20
 
-// preview is a running `lazycloud serve`, from the record it keeps.
 type preview struct {
 	ID        uuid.UUID `json:"preview_id"`
 	URL       string    `json:"url"`
 	ExpiresAt float64   `json:"expires_at"`
 }
 
-// previewRecord is where `lazycloud serve` records a preview: the digest of
-// its key as Python writes JSON.
 func previewRecord(c platform, app string, kind api.PreviewKind, name string) (string, error) {
 	home, err := stateHome()
 	if err != nil {
@@ -43,8 +40,6 @@ func previewRecord(c platform, app string, kind api.PreviewKind, name string) (s
 	return filepath.Join(home, "serve-previews", hex.EncodeToString(digest[:])+".json"), nil
 }
 
-// runningPreview finds a preview this machine serves, or nil. The record of
-// one that ended is removed.
 func (c platform) runningPreview(ctx context.Context, app string, kind api.PreviewKind, name string) (*preview, error) {
 	path, err := previewRecord(c, app, kind, name)
 	if err != nil {
@@ -52,7 +47,7 @@ func (c platform) runningPreview(ctx context.Context, app string, kind api.Previ
 	}
 	file, err := os.Open(path) //nolint:gosec // G304: the path is a digest in the user's own directory.
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil //nolint:nilnil // No record is no preview.
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the preview record: %w", err)
@@ -77,11 +72,9 @@ func (c platform) runningPreview(ctx context.Context, app string, kind api.Previ
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("remove an ended preview's record: %w", err)
 	}
-	return nil, nil //nolint:nilnil // The preview ended.
+	return nil, nil
 }
 
-// preparedReleases keeps the release each reference was prepared as, so that
-// a process prepares what it runs once.
 type preparedReleases struct {
 	mu       sync.Mutex
 	releases map[releaseKey]*preparedRelease
@@ -90,7 +83,6 @@ type preparedReleases struct {
 type releaseKey struct{ endpoint, workspace, reference string }
 
 type preparedRelease struct {
-	// turn holds one value while somebody prepares.
 	turn chan struct{}
 	id   uuid.UUID
 }
@@ -107,7 +99,6 @@ func (p *preparedReleases) entry(key releaseKey) *preparedRelease {
 	return p.releases[key]
 }
 
-// release returns the reference's release, preparing it the first time.
 func (p *preparedReleases) release(ctx context.Context, c platform, reference string, prepare func() (uuid.UUID, error)) (uuid.UUID, error) {
 	entry := p.entry(releaseKey{endpoint: c.endpoint, workspace: c.workspace, reference: reference})
 	select {
@@ -126,8 +117,6 @@ func (p *preparedReleases) release(ctx context.Context, c platform, reference st
 	return entry.id, nil
 }
 
-// reference names the app's workloads to the CLI: the one a selector
-// names, or every one of them.
 func (a *App) reference(selected string) (string, error) {
 	if a.Package == "" {
 		return "", &ConfigurationError{Message: fmt.Sprintf(
@@ -136,7 +125,6 @@ func (a *App) reference(selected string) (string, error) {
 	return a.Package + ":" + a.name + "." + selected, nil
 }
 
-// workingTree is the release of a workload as the app's package defines it now.
 func (a *App) workingTree(ctx context.Context, c platform, selected string) (uuid.UUID, error) {
 	reference, err := a.reference(selected)
 	if err != nil {
@@ -153,15 +141,12 @@ func (a *App) workingTree(ctx context.Context, c platform, selected string) (uui
 	})
 }
 
-// containerWorkload is a pod or sandbox a container starts, prepared without
-// the CLI, which containers do not have.
 type containerWorkload struct {
 	app       *App
 	workload  workload
 	image     *Image
 	databases []DatabaseUse
-	// sync stores the files of this container's working directory for it.
-	sync bool
+	sync      bool
 }
 
 func (w containerWorkload) release(ctx context.Context, c platform) (uuid.UUID, error) {
@@ -208,8 +193,6 @@ func (w containerWorkload) prepare(ctx context.Context, c platform, spec api.Wor
 	return release.ID, err
 }
 
-// machineImage is the workload's image, for the architecture of the machine it
-// is placed on when it names none.
 func (w containerWorkload) machineImage(ctx context.Context, placement *api.Placement) (*Image, error) {
 	image := w.image
 	if image == nil {

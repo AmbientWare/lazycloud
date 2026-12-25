@@ -17,33 +17,26 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// Platform runs one language's deployed app.
 type Platform interface {
-	// Call runs one task to its end.
 	Call(t *testing.T, call Call) Outcome
-	// Contract is the function's client contract as the API answers it.
 	Contract(t *testing.T, workload string) json.RawMessage
 	// URL is where the HTTP workload answers through Client.
 	URL(t *testing.T, workload string) string
 	Client() *http.Client
 	Header() http.Header
-	// RequestOutput is what the workload wrote so far for one request.
 	RequestOutput(t *testing.T, workload, request string) Output
 	// Laptop runs one part of the program outside a container.
 	Laptop(t *testing.T, part string) []byte
 }
 
-// Output is the lines written to each stream.
 type Output struct{ Stdout, Stderr []string }
 
-// Outcome is a finished task.
 type Outcome struct {
 	Result  json.RawMessage
 	Failure *apitypes.TaskFailure
 	Output  Output
 }
 
-// Check runs cases against p, all at once.
 func Check(t *testing.T, p Platform, cases []Case) {
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {

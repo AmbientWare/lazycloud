@@ -81,7 +81,6 @@ func asgiSpec(source, name, handler string, concurrency int) apitypes.WorkloadSp
 	return s
 }
 
-// A web app sees the client's headers, but not the platform token.
 func TestAWebAppSeesItsCallersHeadersWithoutThePlatformToken(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)

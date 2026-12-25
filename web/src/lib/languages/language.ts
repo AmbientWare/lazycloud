@@ -3,11 +3,9 @@ import type { Schemas } from "@/lib/api/client";
 import type { ClientContract } from "@/lib/client-contract";
 import type { JsonValue } from "@/lib/json";
 
-/** A deployed workload, as code that calls it sees it. */
 export type Callee = {
   app: string;
   name: string;
-  /** How it is called: as a task, or as what it answers HTTP with. */
   kind: "function" | Schemas["HttpKind"];
   handler: string;
   contract: ClientContract | null | undefined;
@@ -15,13 +13,11 @@ export type Callee = {
 
 export type HttpRequest = { url: string; method: string; body?: JsonValue };
 
-/** A client library, and a whole app that connects to a database with it. */
 export type DatabaseClient = {
   library: string;
   code: (names: { app: string; database: string }) => string;
 };
 
-/** Everything the dashboard shows about one SDK language. */
 export type Language = {
   name: string;
   syntax: Syntax;

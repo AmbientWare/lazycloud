@@ -13,11 +13,8 @@ import (
 	"github.com/AmbientWare/lazycloud-go/internal/runnerproto"
 )
 
-// maxHeldOutput is how much of an unfinished line waits for its end.
 const maxHeldOutput = 64 << 10
 
-// routedOutput sends what one attempt or request writes to the supervisor by
-// line, where several share a process and so its stdout and stderr.
 type routedOutput struct {
 	connection     *connection
 	header         runnerproto.Output
@@ -35,8 +32,6 @@ type routedWriter struct {
 	stream runnerproto.OutputStream
 }
 
-// Write sends p's complete lines. What a goroutine writes once its attempt
-// ended goes to the process's own stream.
 func (w routedWriter) Write(p []byte) (int, error) {
 	o := w.output
 	o.mu.Lock()
@@ -62,7 +57,6 @@ func (o *routedOutput) close() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.closed = true
-	// A failed send means the supervisor is gone, and the frame loop ends.
 	_ = o.send(runnerproto.Stdout, o.stdout)
 	_ = o.send(runnerproto.Stderr, o.stderr)
 }
@@ -84,7 +78,6 @@ func (o *routedOutput) send(stream runnerproto.OutputStream, text []byte) error 
 	return nil
 }
 
-// wholeRunes is the length of text without a character its end cuts off.
 func wholeRunes(text []byte) int {
 	for start := len(text) - 1; start >= max(0, len(text)-utf8.UTFMax); start-- {
 		if utf8.RuneStart(text[start]) {
@@ -106,16 +99,12 @@ func withAttempt(ctx context.Context, taskID, rootTaskID string, output *routedO
 	return context.WithValue(ctx, attemptKey{}, a)
 }
 
-// logHandler writes each record to the ErrorOutput of the context it was
-// logged with.
 type logHandler struct {
 	with func(slog.Handler) slog.Handler
 }
 
-// standardLogger is slog's default before the program can set its own.
 var standardLogger = slog.Default() //nolint:gochecknoglobals // Never written; only package initialization sees it.
 
-// routeLogs makes logHandler slog's default, unless the program set its own.
 func routeLogs() {
 	if slog.Default() != standardLogger {
 		return

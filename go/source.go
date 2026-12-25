@@ -20,8 +20,6 @@ const (
 	syncsAtOnce      = 8
 )
 
-// baselineIgnores is what no ignore file has to name. A file can take one back
-// with an exclamation mark.
 func baselineIgnores() []string {
 	return []string{
 		".git", sourceIgnoreFile, ".venv", "venv", "**/.venv/", "__pycache__", "**/__pycache__/", "*.pyc",
@@ -36,7 +34,6 @@ func defaultIgnores() []string {
 		"**/test-results/", ".next/", ".circleci", ".agents/", ".claude/", "AGENTS.md")
 }
 
-// writeSourceIgnores gives a directory without an ignore file the default one.
 func writeSourceIgnores(directory string) error {
 	file, err := os.OpenFile(filepath.Join(directory, sourceIgnoreFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) //nolint:gosec // G302: a file the user commits.
 	if errors.Is(err, fs.ErrExist) {
@@ -56,8 +53,6 @@ func writeSourceIgnores(directory string) error {
 	return nil
 }
 
-// sourceFiles lists the files of a directory that are the user's source, as
-// sorted slash paths.
 func sourceFiles(directory string) ([]string, error) {
 	ignores, err := readSourceIgnores(directory)
 	if err != nil {
@@ -76,8 +71,6 @@ func sourceFiles(directory string) ([]string, error) {
 		if isDirectory || len(outputs) == 0 {
 			return false
 		}
-		// What this process prints into is not source: sending it would print
-		// more.
 		info, err := os.Stat(filepath.Join(directory, filepath.FromSlash(name)))
 		return err == nil && slices.ContainsFunc(outputs, func(output os.FileInfo) bool { return os.SameFile(output, info) })
 	})
@@ -128,8 +121,6 @@ func (r ignoreRules) match(name string, isDirectory bool) bool {
 	return false
 }
 
-// ignoreExpression matches the path a gitignore pattern names, and every path
-// under it. A directory's path ends in a slash.
 func ignoreExpression(pattern string) (*regexp.Regexp, error) {
 	segments := strings.Split(pattern, "/")
 	if segments[0] == "" {
@@ -217,12 +208,10 @@ func segmentExpression(segment string) (string, error) {
 	return expression.String(), nil
 }
 
-// directorySync keeps a directory's source files in a container.
 type directorySync struct {
 	files     SandboxFiles
 	directory string
-	// synced is what the container has, as each file was when it was read.
-	synced map[string]fileState
+	synced    map[string]fileState
 }
 
 type fileState struct {
@@ -230,8 +219,6 @@ type fileState struct {
 	mode           fs.FileMode
 }
 
-// run copies the directory and then every change to it until ctx ends, which
-// is no failure.
 func (s *directorySync) run(ctx context.Context) error {
 	root, err := os.OpenRoot(s.directory)
 	if err != nil {
@@ -312,7 +299,6 @@ func (s *directorySync) copyFile(ctx context.Context, root *os.Root, name string
 	source := localFile{file: file, path: name, size: info.Size()}
 	err = s.repeat(ctx, func() error { return s.files.put(ctx, name, source.content(0, source.size), info.Mode()) })
 	if _, changed := errors.AsType[*LocalFileChangedError](err); changed {
-		// The next look at the directory finds the change.
 		return nil
 	}
 	if err != nil {
@@ -321,8 +307,6 @@ func (s *directorySync) copyFile(ctx context.Context, root *os.Root, name string
 	return nil
 }
 
-// repeat makes a call until it has an answer. Writing a whole file, or removing
-// one, twice is the same as once.
 func (s *directorySync) repeat(ctx context.Context, call func() error) error {
 	_, err := retry(ctx, s.files.conn.reads(), func() (struct{}, error) { return struct{}{}, call() })
 	return err

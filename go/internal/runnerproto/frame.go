@@ -9,7 +9,6 @@ import (
 	"net"
 )
 
-// Frame size limits from contracts/runner.yaml.
 const (
 	maxHeaderBytes  = 4 << 20
 	MaxPayloadBytes = 64 << 20
@@ -74,7 +73,6 @@ func decode(header []byte) (any, error) {
 	return nil, fmt.Errorf("unknown type %q", envelope.Type)
 }
 
-// Write sends header as JSON and then payload.
 func Write(w io.Writer, header any, payload []byte) error {
 	encoded, err := json.Marshal(header)
 	if err != nil {

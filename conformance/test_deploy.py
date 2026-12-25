@@ -64,7 +64,6 @@ def image_id(request: ApiRequest) -> str:
 
 
 def deploy(language: str, target: str, home: Path) -> list[ApiRequest]:
-    """Deploy the language's app with the CLI and return what it asked the API for."""
     inherited = {k: v for k, v in os.environ.items() if not k.startswith(("LAZYCLOUD_", "AWS_"))}
     with running_platform() as api:
         done = subprocess.run(
@@ -72,7 +71,6 @@ def deploy(language: str, target: str, home: Path) -> list[ApiRequest]:
             cwd=SUITE / language,
             env={
                 **inherited,
-                # The CLI of this environment, not of another installation.
                 "PATH": os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]]),
                 "LAZYCLOUD_HOME": str(home),
                 "LAZYCLOUD_ENDPOINT": api.url,
@@ -87,7 +85,6 @@ def deploy(language: str, target: str, home: Path) -> list[ApiRequest]:
 
 
 def asked_for(requests: list[ApiRequest]) -> dict[str, Json]:
-    """What a deploy sent, by the name of the thing each part is about."""
     asked: dict[str, Json] = {}
     images: dict[str, Json] = {}
     for request in (request for request in requests if request.method == "POST"):
@@ -111,7 +108,6 @@ def asked_for(requests: list[ApiRequest]) -> dict[str, Json]:
 
 
 def neutral(spec: Json) -> Json:
-    """A workload without what each language says its own way."""
     kept = {k: v for k, v in spec.items() if k not in ("runtime", "handler", "source")}
     if image := kept.get("image"):
         kept["image"] = {
@@ -131,7 +127,6 @@ def neutral(spec: Json) -> Json:
 
 
 def plain(schema: Json, defs: Json) -> Json:
-    """A JSON Schema without titles, references and null alternatives."""
     node = {key: value for key, value in schema.items() if key != "title"}
     defs = node.pop("$defs", defs)
     if "$ref" in node:

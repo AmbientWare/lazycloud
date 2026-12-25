@@ -181,7 +181,6 @@ def _deploy_error(capsys: pytest.CaptureFixture[str], reference: str) -> dict[st
     assert exited.value.code == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    # The error is the last line; progress comes before it.
     return json.loads(captured.err.splitlines()[-1])["error"]
 
 
@@ -333,8 +332,6 @@ def test_a_preview_gets_each_change_in_one_request_and_keeps_the_last_program_th
         arrived.release()
         return json_reply({"written": len(files), "removed": 0})
 
-    # The working tree changes while the output is followed; the preview ends
-    # with the stream.
     @fake_api.route("GET", f"{TEAM}/previews/{record_id(7)}/output")
     def edit(_: ApiRequest) -> Reply:
         main = project / "main.go"

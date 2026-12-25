@@ -50,8 +50,6 @@ func DeleteDatabaseBackup(ctx context.Context, id string) error {
 	return tell(ctx, apiRequest{method: http.MethodDelete, path: []string{"database-backups", id}})
 }
 
-// read is the value of one of the secrets a workload that lists the database
-// gets.
 func (u databaseUse) read(secret databaseSecret) (string, error) {
 	if u.err != nil {
 		return "", u.err
@@ -172,7 +170,6 @@ func (d ManagedDatabase) Restore(ctx context.Context, backupID string) (Database
 	if request.Engine != nil && *request.Engine != backup.Engine {
 		return DatabaseInfo{}, fmt.Errorf("backup %s is a %s backup, not %s", backupID, backup.Engine, *request.Engine)
 	}
-	// The backup has the engine and mode; the platform refuses both with it.
 	request.Engine, request.Mode, request.RestoreFrom = nil, nil, &backup.ID
 	return createDatabase(ctx, c, request)
 }
@@ -212,7 +209,6 @@ func (d ManagedDatabase) find(ctx context.Context, c platform) (DatabaseInfo, er
 	return found, nil
 }
 
-// act makes one operation on the database, which it finds first.
 func act[T any](ctx context.Context, d ManagedDatabase, r apiRequest) (T, error) {
 	var none T
 	c, err := connect(ctx)
@@ -391,8 +387,6 @@ func (d ManagedDatabase) DeleteCredential(ctx context.Context, name string) erro
 	return c.tell(ctx, apiRequest{method: http.MethodDelete, path: []string{"databases", found.ID.String(), "credentials", name}})
 }
 
-// ensureDatabases creates the databases and credentials the workspace lacks,
-// and refuses ones that are not what the workload declares.
 func ensureDatabases(ctx context.Context, uses []DatabaseUse) error {
 	for _, listed := range uses {
 		use := listed.databaseUse()

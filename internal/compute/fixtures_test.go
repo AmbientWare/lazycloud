@@ -179,8 +179,6 @@ func publish(t *testing.T, c *compute.Compute) compute.AgentRelease {
 
 var joinTokenPattern = regexp.MustCompile(`--join-token (\S+)`)
 
-// openSession connects a host that then reports for the whole test, however
-// slowly the test runs.
 func openSession(t *testing.T, o owners, host compute.HostID, open compute.SessionOpen) {
 	t.Helper()
 	if _, err := o.compute.OpenSession(t.Context(), host, open); err != nil {

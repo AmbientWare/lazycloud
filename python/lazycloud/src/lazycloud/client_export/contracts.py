@@ -33,22 +33,17 @@ _METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"
 
 @dataclass(frozen=True, slots=True)
 class Route:
-    """One operation of a web app's OpenAPI document."""
-
     name: str
     method: str
     path: str
     contract: ClientContract
-    # Where each parameter goes: path, query, header or body.
     locations: Mapping[str, str]
-    # Whether it may answer with something other than JSON.
     raw_response: bool
 
 
 @dataclass(frozen=True, slots=True)
 class Resource:
     manifest: ResourceManifest
-    # None for a web app without an OpenAPI document, and for other kinds.
     routes: tuple[Route, ...] | None = None
 
 
@@ -63,8 +58,6 @@ class ExportedApp:
 
 @dataclass(frozen=True, slots=True)
 class OpenApiSources:
-    """Where to read a web app's document when it is not at /openapi.json, by web app name."""
-
     files: Mapping[str, Path] = field(default_factory=dict[str, Path])
     paths: Mapping[str, str] = field(default_factory=dict[str, str])
 
@@ -217,8 +210,6 @@ def _openapi_reference(value: JsonValue, document: dict[str, JsonValue]) -> dict
 
 
 def _openapi_schema(schema: JsonValue, document: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    """An OpenAPI schema as the JSON Schema a contract would hold."""
-
     def rewrite(value: JsonValue) -> JsonValue:
         if isinstance(value, list):
             return [rewrite(item) for item in value]

@@ -64,7 +64,6 @@ func Inspect(ctx context.Context, bucket, key string) (Video, error) {
 	return Video{Key: key, DurationSeconds: seconds, JobID: hex.EncodeToString(version[:8])}, nil
 }
 
-// duration is how long a video with a soundtrack to transcribe lasts.
 func duration(ctx context.Context, file string) (float64, error) {
 	output, err := run(ctx, "ffprobe", "-v", "error", "-of", "json", "-show_format", "-show_streams", file)
 	if err != nil {

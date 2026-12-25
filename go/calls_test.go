@@ -42,12 +42,11 @@ func logLine(id int, text string) map[string]any {
 	return map[string]any{"log": map[string]any{"id": id, "data": text, "stream": "stdout"}}
 }
 
-// events answers with a stream of lines, then ends it as after says.
 func events(after func(http.ResponseWriter, *http.Request), lines ...any) route {
 	return func(w http.ResponseWriter, r *http.Request) {
 		for _, line := range lines {
 			_ = json.NewEncoder(w).Encode(line)
-			_, _ = w.Write([]byte("\n")) // A heartbeat.
+			_, _ = w.Write([]byte("\n"))
 		}
 		_ = http.NewResponseController(w).Flush()
 		if after != nil {
@@ -193,7 +192,6 @@ func TestEndingTheContextCancelsWhatWasAdmitted(t *testing.T) {
 			replyJSON(map[string]any{"tasks": views})(w, r)
 		}
 	}
-	// ending ends the call's context, then answers.
 	ending := func(end func(), next route) route {
 		return func(w http.ResponseWriter, r *http.Request) { end(); next(w, r) }
 	}
@@ -247,7 +245,6 @@ func TestEndingTheContextCancelsWhatWasAdmitted(t *testing.T) {
 			ctx, end := context.WithCancel(t.Context())
 			defer end()
 			routes := test.routes(end)
-			// Cancelling is worth asking twice for.
 			routes["POST /tasks/stop"] = inTurn(drop, stopAnswer)
 			platform := newPlatform(t, routes)
 			if err := test.call(ctx); !errors.Is(err, context.Canceled) {
@@ -336,8 +333,6 @@ func TestInputsAreSubmittedInOrderedBatches(t *testing.T) {
 	}
 }
 
-// finishing answers waits with every task asked about: odd ones failed, task
-// 4's value is left out and task 6 is unknown.
 func finishing(w http.ResponseWriter, r *http.Request) {
 	var request api.WaitTasksRequest
 	_ = json.NewDecoder(r.Body).Decode(&request)

@@ -19,7 +19,6 @@ func container() map[string]any {
 	return map[string]any{"id": taskNumber(1), "release_id": taskNumber(7), "state": "ready"}
 }
 
-// runningSandbox is a sandbox that is ready, and the platform it runs on.
 func runningSandbox(t *testing.T, routes map[string]route) (*SandboxInstance, *fakePlatform) {
 	t.Helper()
 	routes["POST /containers/{id}/connect"] = replyJSON(container())

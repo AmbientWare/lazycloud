@@ -9,8 +9,6 @@ import (
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
-// dockerSandbox is a sandbox whose docker daemon is up when asked a second
-// time, and what was started in it.
 func dockerSandbox(t *testing.T, routes map[string]route) (*SandboxInstance, func() []api.ProcessRequest) {
 	t.Helper()
 	routes["POST /containers/{id}/processes"] = process(true, "")

@@ -34,7 +34,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// supervisorPath is the program the agent mounts into every container.
 var supervisorPath string
 
 func TestMain(m *testing.M) {
@@ -81,8 +80,6 @@ func TestEveryRunnerGivesTheSameResults(t *testing.T) {
 	}
 }
 
-// runners is a conformance.Platform with one supervisor per workload,
-// started by the first case that needs it.
 type runners struct {
 	server   *server
 	language conformance.Language
@@ -146,8 +143,6 @@ func (r *runners) URL(t *testing.T, workload string) string {
 	return "http://" + workload
 }
 
-// Client reaches each workload's supervisor by the host in its URL. Like the
-// edge, it names every request and tells the caller the name.
 func (r *runners) Client() *http.Client {
 	return &http.Client{Transport: named{&http.Transport{
 		DisableKeepAlives: true,
@@ -188,8 +183,6 @@ func (r *runners) Laptop(t *testing.T, part string) []byte {
 	return r.server.Run(t, r.language.Name, command[0], command[1:]...)
 }
 
-// runner is the agent's side of one container's link: it tells the
-// supervisor what to run and keeps what it reports.
 type runner struct {
 	hostproto.UnimplementedContainerLinkServer
 	api      conformance.Client
@@ -224,8 +217,6 @@ func startRunner(t *testing.T, api conformance.Client, spec apitypes.WorkloadSpe
 	if spec.Http != nil {
 		configure.Slots = int32(pick.Or(spec.Http.Workers, 1))
 		configure.HttpSocket = r.http
-		// The edge would hold back what a container has no room for; here every
-		// case's request arrives at once.
 		configure.Http = &hostproto.HttpServing{Kind: httpKinds()[spec.Http.Kind], Concurrency: 100}
 	}
 	r.commands <- &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: configure}}
@@ -242,8 +233,6 @@ func startRunner(t *testing.T, api conformance.Client, spec apitypes.WorkloadSpe
 	t.Cleanup(func() { link.Stop(); serving.Wait() })
 
 	container := exec.CommandContext(context.Background(), supervisorPath)
-	// Nothing of this machine's: a workload that found a login here would call
-	// the platform it is for.
 	container.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + sockets, "HOSTNAME=conformance", "CONTAINER_ID=" + uuid.NewString(), "LAZYCLOUD_WORKSPACE=ws",
 		supervisor.SocketEnv + "=" + socket, supervisor.APISocketEnv + "=" + filepath.Join(sockets, "api.sock"),
@@ -319,8 +308,6 @@ func (r *runner) Connect(stream hostproto.ContainerLink_ConnectServer) error {
 	}
 }
 
-// API answers the workload's own calls as the test's user, since no host
-// holds the container.
 func (r *runner) API(stream hostproto.ContainerLink_APIServer) error {
 	first, err := stream.Recv()
 	if err != nil {
@@ -380,7 +367,6 @@ func (r *runner) written(key string) conformance.Output {
 	return conformance.Output{Stdout: slices.Clone(r.output[key].Stdout), Stderr: slices.Clone(r.output[key].Stderr)}
 }
 
-// call runs a task's attempts as its retry policy allows.
 func (r *runner) call(t *testing.T, input json.RawMessage) conformance.Outcome {
 	t.Helper()
 	r.slots <- struct{}{}

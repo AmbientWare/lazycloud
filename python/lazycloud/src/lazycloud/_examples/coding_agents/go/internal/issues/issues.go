@@ -101,8 +101,6 @@ func Solve(ctx context.Context, instance *lazycloud.SandboxInstance, job Job, sn
 	return outcome, nil
 }
 
-// runTests is the test command's verdict; a run past its time limit counts as
-// failed.
 func runTests(ctx context.Context, instance *lazycloud.SandboxInstance) (suite, error) {
 	limited, cancel := context.WithTimeout(ctx, settings.TestTimeout)
 	defer cancel()

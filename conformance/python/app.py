@@ -28,9 +28,6 @@ ONCE: dict[str, Any] = {**SMALL, "retries": 0}
 VOLUME = lazycloud.Volume("conformance", mount_path="/data")
 
 
-# Calls
-
-
 @app.function(**SMALL)
 def add(a: int, b: int = 2) -> int:
     return a + b
@@ -121,8 +118,6 @@ def meet(name: str) -> str:
     return name
 
 
-# Hooks and retries
-
 started: list[LifecycleStartupContext] = []
 attempts: dict[str, int] = {}
 
@@ -185,9 +180,6 @@ def prepared() -> dict[str, bool]:
         "hostname": bool(context.container_hostname),
         "handler": bool(context.handler),
     }
-
-
-# HTTP
 
 
 GREETING = "hello"
@@ -256,9 +248,6 @@ def chat(message: str) -> Any:
     if message == "object":
         return {"heard": message}
     return f"heard {message}"
-
-
-# Calls between functions
 
 
 @app.function(**SMALL)
@@ -343,9 +332,6 @@ def call_out(target: str, name: str, a: int, b: int) -> object:
 @app.function(**SMALL, cron="@yearly")
 def tick(name: str = "clock") -> str:
     return f"{name} ticked"
-
-
-# Stored values and files
 
 
 @app.function(**SMALL)
@@ -502,8 +488,6 @@ def secrets() -> dict[str, bool]:
     return {"same": lazycloud.Secret("CONFORMANCE_SECRET").get() == value}
 
 
-# Containers and images
-
 worker = app.pod(
     name="worker", image=IMAGE, cpu=0.125, memory="256Mi", command=["sleep", "infinity"]
 )
@@ -560,7 +544,6 @@ def sandboxes() -> dict[str, Any]:
 
 @app.function(**SMALL)
 def images() -> dict[str, Any]:
-    # Its own image: the platforms under test share a registry.
     image = lazycloud.Image(python_version="3.12").add_commands(
         [f"echo {lazycloud.current_task_id()} > /built"]
     )
@@ -586,9 +569,6 @@ def images() -> dict[str, Any]:
 def default_image() -> dict[str, bool]:
     certificates = Path("/etc/ssl/certs/ca-certificates.crt")
     return {"linux": sys.platform == "linux", "certificates": certificates.exists()}
-
-
-# Deployments
 
 
 @app.endpoint(**ONCE, name="spare", route="/spare")

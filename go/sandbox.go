@@ -115,8 +115,6 @@ func (s *Sandbox) start(ctx context.Context, c platform, request api.CreateInsta
 	return instance, nil
 }
 
-// sandboxReady asks until the container is ready, has stopped or has taken
-// longer than limit.
 func (c platform) sandboxReady(ctx context.Context, id string, limit time.Duration) (api.Instance, error) {
 	waiting, stop := context.WithTimeout(ctx, limit)
 	defer stop()

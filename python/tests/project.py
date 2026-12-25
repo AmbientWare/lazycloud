@@ -50,7 +50,6 @@ func main() {
 
 
 def go_program(*workloads: dict[str, Any], app: str = "billing") -> dict[str, str]:
-    """The files of a Go program that defines one app with these manifest workloads."""
     manifest: dict[str, object] = {
         "protocol_version": 1,
         "apps": [{"name": app, "workloads": list(workloads)}],
@@ -63,7 +62,6 @@ def go_program(*workloads: dict[str, Any], app: str = "billing") -> dict[str, st
 
 
 def go_workload(name: str, kind: str = "function", **spec: object) -> dict[str, Any]:
-    """One manifest workload; a pod or sandbox gets no handler."""
     fields: dict[str, object] = {
         "kind": kind,
         "name": name,

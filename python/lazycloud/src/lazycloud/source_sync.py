@@ -86,7 +86,6 @@ def source_files(
     archive_prefix: Sequence[str] = (),
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Path]:
-    """The source tree at `root` by the path each file has in an archive."""
     prefix = _validate_archive_prefix(archive_prefix)
     reporter = _ArchiveProgress(progress)
     reporter.update("collecting files", force=True)
@@ -100,7 +99,6 @@ def source_files(
 def source_archive(
     files: Mapping[str, Path], *, progress: Callable[[str], None] | None = None
 ) -> Iterator[SourceArchive]:
-    """An archive of these files; the same files give the same digest every time."""
     reporter = _ArchiveProgress(progress)
     with TemporaryDirectory(prefix="lazycloud-source-") as temporary:
         path = Path(temporary) / "source.zip"

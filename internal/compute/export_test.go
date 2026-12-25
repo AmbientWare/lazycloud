@@ -36,9 +36,7 @@ type TestHost struct {
 	ZoneID     string
 	InstanceID string
 	Unenrolled bool
-	// SeenAgo is how long the host has been silent. A host with none keeps
-	// reporting for the whole test, however slowly the test runs.
-	SeenAgo time.Duration
+	SeenAgo    time.Duration
 }
 
 func NewTestHost(t *testing.T, pool *pgxpool.Pool, h TestHost) HostID {

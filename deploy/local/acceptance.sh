@@ -16,7 +16,6 @@ previous=$PWD/.lazycloud/previous-agent
 
 case "${1:-}" in
   prepare)
-    # The conformance suite deploys with the repository's own CLI.
     "${UV:-$(command -v uv || echo "$HOME/.local/bin/uv")}" sync --frozen --group dev
     deploy/local/fetch-geesefs.sh
     deploy/local/build-runtime.sh .lazycloud/runtime 3.12

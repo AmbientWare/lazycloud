@@ -166,7 +166,6 @@ class _Names:
     used: set[str] = field(default_factory=set)
 
     def take(self, base: str, *, separator: str = "") -> str:
-        """`base`, or `base` with a number when it is taken."""
         name, index = base, 2
         while name in self.used:
             name = f"{base}{separator}{index}"
@@ -177,11 +176,8 @@ class _Names:
 
 @dataclass(slots=True)
 class _Types:
-    """The classes one call's schemas need, private to the module under `prefix`."""
-
     prefix: str
     models: dict[Model, str]
-    # The same classes as attributes of the workload that uses them.
     aliases: list[tuple[str, str]]
 
     @staticmethod
@@ -265,7 +261,6 @@ class _Types:
 
 
 def _is_plain(schema: SchemaType, default: JsonValue) -> bool:
-    """Whether the default's JSON is already the value of the type its annotation names."""
     if default is None or isinstance(default, bool | int | float):
         return True
     options = schema.options if isinstance(schema, Union) else (schema,)
@@ -280,8 +275,6 @@ def _is_plain(schema: SchemaType, default: JsonValue) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class _Argument:
-    """A parameter as a generated method takes it."""
-
     wire_name: str
     name: str
     kind: ParameterKind
@@ -343,7 +336,6 @@ def _signature(arguments: Sequence[_Argument], *, accepts_calls: bool = False) -
 
 
 def _forwarded(arguments: Iterable[_Argument]) -> str:
-    """The method's own arguments as those of the handle it calls."""
     positional: list[str] = []
     keywords: list[str] = []
     for argument in arguments:
@@ -454,7 +446,6 @@ def _function_lines(arguments: list[_Argument], returns: str) -> list[str]:
 
 
 def _route_lines(route: Route, *, symbol: str, name: str) -> tuple[list[str], list[str], list[str]]:
-    """A route's classes, their names on the web app, and the method that calls it."""
     reader = SchemaReader()
     call = reader.signature(route.contract)
     types = _Types.of(reader, _python_class_name(f"{symbol}_{name}"))
@@ -505,7 +496,6 @@ def _request_lines(
     *,
     raw_response: bool = False,
 ) -> list[str]:
-    """A method that sends one HTTP request, and its async form."""
     annotation = types.annotation(returns) if returns is not None else "_EndpointResponse"
     result = f"{annotation} | _EndpointResponse" if returns and raw_response else annotation
     lines: list[str] = []

@@ -42,7 +42,6 @@ import (
 
 const user = "dev@lazycloud.test"
 
-// server is the platform's API with no hosts.
 type server struct {
 	conformance.Client
 
@@ -121,8 +120,6 @@ func startServer(t *testing.T) *server {
 	}
 }
 
-// serveImages stands in for the hosts that build images: a registry with the
-// base the apps name, where every image is ready once it is resolved.
 func serveImages(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	served := httptest.NewServer(memregistry.New(memregistry.Logger(log.New(io.Discard, "", 0))))
@@ -163,7 +160,6 @@ func listen(t *testing.T, pool *pgxpool.Pool, logger *slog.Logger) *database.Lis
 	return listener
 }
 
-// unpack downloads a stored source archive into directory, as a host does.
 func (s *server) unpack(ctx context.Context, sha256, directory string) error {
 	digest, err := storage.ParseDigest(sha256)
 	if err != nil {

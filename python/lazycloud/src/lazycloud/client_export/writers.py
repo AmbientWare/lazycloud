@@ -11,10 +11,8 @@ from lazycloud.client_export.contracts import ExportedApp
 
 @dataclass(frozen=True, slots=True)
 class WrittenPackage:
-    # What a program imports.
     name: str
     path: Path
-    # Workloads the language has no typed call for, and why.
     skipped: dict[str, str] = field(default_factory=dict[str, str])
 
 

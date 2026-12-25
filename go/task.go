@@ -43,7 +43,6 @@ func finished(task TaskInfo) bool {
 	return task.Status == TaskSucceeded || task.Status == TaskFailed || task.Status == TaskCancelled
 }
 
-// taskRef is a task and where to ask about it.
 type taskRef struct {
 	id   uuid.UUID
 	conn platform
@@ -226,7 +225,6 @@ func readValue[Out any](task taskRef, raw jsontext.Value) (Out, error) {
 	return value, nil
 }
 
-// view reads the task, giving it up to hold to finish.
 func (t taskRef) view(ctx context.Context, hold time.Duration) (TaskInfo, error) {
 	r := holding(apiRequest{method: http.MethodGet, path: []string{"tasks", t.id.String()}}, hold)
 	view, err := retry(ctx, t.conn.reads(), func() (TaskInfo, error) { return fetch[TaskInfo](ctx, t.conn, r) })
@@ -240,7 +238,6 @@ func (t taskRef) refused(err error) error {
 	return err
 }
 
-// wait reads the task until it finished.
 func (t taskRef) wait(ctx context.Context) (TaskInfo, error) {
 	progress := observedProgress(ctx, t.id)
 	hold := maxHold
@@ -288,16 +285,12 @@ func (t taskRef) storedValue(ctx context.Context) (jsontext.Value, error) {
 	return payload.Value, t.refused(err)
 }
 
-// orderedResults reads the values of many tasks in the tasks' order.
 type orderedResults struct {
-	refs []taskRef
-	// done holds what finished before its turn. A task listed twice is in it
-	// until its last turn.
+	refs     []taskRef
 	done     map[taskRef]finishedTask
 	uses     map[taskRef]int
 	buffered int
-	// lost is set once the platform could not be asked, which ends the read.
-	lost bool
+	lost     bool
 }
 
 type finishedTask struct {
@@ -314,7 +307,6 @@ func inOrder(refs []taskRef) *orderedResults {
 	return results
 }
 
-// next waits for the next task and returns its value or its failure.
 func (r *orderedResults) next(ctx context.Context) (jsontext.Value, error) {
 	head := r.refs[0]
 	progress := observedProgress(ctx, head.id)
@@ -356,7 +348,6 @@ func (r *orderedResults) next(ctx context.Context) (jsontext.Value, error) {
 	return result.value, result.err
 }
 
-// round asks once about the head and the unfinished tasks after it.
 func (r *orderedResults) round(ctx context.Context, hold time.Duration) error {
 	conn := r.refs[0].conn
 	request := api.WaitTasksRequest{WaitSeconds: new(int(hold / time.Second))}
@@ -396,7 +387,6 @@ func (r *orderedResults) round(ctx context.Context, hold time.Duration) error {
 	return nil
 }
 
-// cancelTasks stops the tasks that have not finished, also when ctx has ended.
 func (c platform) cancelTasks(ctx context.Context, ids []uuid.UUID) error {
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), cancelWait)
 	defer stop()

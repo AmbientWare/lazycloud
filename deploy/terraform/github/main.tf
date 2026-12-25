@@ -108,9 +108,6 @@ resource "github_actions_environment_secret" "prod_deploy_key" {
   plaintext_value = tls_private_key.prod_deploy.private_key_openssh
 }
 
-# The Go SDK's repository, which `go get` reads. Its code lives here, in go/:
-# Ship pushes each release there with this deploy key, held by the release
-# environment.
 resource "github_repository" "go_sdk" {
   name         = "${local.repository}-go"
   description  = "LazyCloud for Go: define, deploy and call functions, endpoints, web apps, pods and sandboxes."

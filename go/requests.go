@@ -109,8 +109,6 @@ type httpWorkload struct {
 	options   HTTPOptions
 }
 
-// address is where the workload answers and whether it asks for a token. One
-// that does not is given none.
 func (w httpWorkload) address(ctx context.Context, c platform, target Target) (string, bool, error) {
 	if target.Via != ViaDeployed && target.Version == 0 && IsLocal() {
 		running, err := c.runningPreview(ctx, w.app, w.preview, w.name)

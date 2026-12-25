@@ -11,8 +11,6 @@ import (
 	"runtime"
 )
 
-// describeEnv names the file a program writes its manifest to instead of
-// running.
 const describeEnv = "LAZYCLOUD_DESCRIBE"
 
 // Main is the body of a program that defines apps. In a container it serves

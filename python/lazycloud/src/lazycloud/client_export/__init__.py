@@ -58,7 +58,6 @@ def write_client_package(
     output: Path | None = None,
     openapi: OpenApiSources | None = None,
 ) -> ClientPackageExport:
-    """Write the app's package in `language`, and what it was made from to the lock file."""
     slug = validate_app_slug(app)
     writer = _WRITERS[language]
     output = output or writer.default_output
@@ -118,7 +117,6 @@ def _read_lock(output: Path, language: ClientLanguage) -> dict[str, JsonValue]:
         return {}
     lock = parse_json_object(path.read_text(encoding="utf-8"))
     for entry in lock.values():
-        # Locks written before Go packages existed name no language.
         held = entry.get("language", "python") if isinstance(entry, dict) else "python"
         if held != language.value:
             raise ClientGenerationError(

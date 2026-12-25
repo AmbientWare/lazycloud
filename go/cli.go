@@ -21,8 +21,6 @@ const (
 		"install it with `uv tool install lazycloud-client`, or call deployed functions through Lookup"
 )
 
-// askCLI runs a command of the lazycloud CLI and reads what it answers, also
-// when it fails after answering.
 func askCLI[T any](ctx context.Context, arguments ...string) (T, error) {
 	var answer T
 	var printed bytes.Buffer
@@ -41,16 +39,12 @@ func askCLI[T any](ctx context.Context, arguments ...string) (T, error) {
 	return answer, err
 }
 
-// attachCLI runs a command of the lazycloud CLI on this process's terminal,
-// where it also says what went wrong.
 func attachCLI(ctx context.Context, arguments ...string) error {
 	return runCLI(ctx, arguments, func(command *exec.Cmd) {
 		command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, callOutput(ctx)
 	})
 }
 
-// runCLI interrupts the command when ctx ends, and gives it time to stop what
-// it started. A command that succeeded all the same did its work.
 func runCLI(ctx context.Context, arguments []string, connected func(*exec.Cmd)) error {
 	if err := refuseWhileDescribing(); err != nil {
 		return err
@@ -79,8 +73,6 @@ func runCLI(ctx context.Context, arguments []string, connected func(*exec.Cmd)) 
 	return &CLIError{Command: strings.Join(arguments, " "), Err: err}
 }
 
-// cliOutput passes on the progress a command prints. A command that fails
-// under --json ends with its error as one line of JSON, which is kept.
 type cliOutput struct {
 	out  io.Writer
 	line []byte

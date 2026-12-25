@@ -216,8 +216,6 @@ jobs:
           # upload must not fail the deploy that follows.
           skip-existing: true
 
-  # `go get` reads the Go SDK from a repository of its own, whose deploy key
-  # the release environment holds (deploy/terraform/github).
   go-sdk:
     name: Publish the Go SDK
     needs: version

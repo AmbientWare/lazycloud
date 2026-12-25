@@ -39,7 +39,6 @@ func (c platform) stopContainer(ctx context.Context, id string) error {
 	return c.tell(ctx, apiRequest{method: http.MethodPost, path: []string{"containers", id, "stop"}})
 }
 
-// abandonContainer stops a container nobody was given, also when ctx ended.
 func (c platform) abandonContainer(ctx context.Context, id string) error {
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), stopWait)
 	defer stop()
@@ -151,7 +150,6 @@ func (p *Pod) Run(ctx context.Context, command ...string) (*PodInstance, error) 
 
 func (p *Pod) release(ctx context.Context, c platform) (uuid.UUID, error) {
 	if p.devbox != nil {
-		// The platform refuses this too, but only once the image is built.
 		return uuid.Nil, fmt.Errorf("devbox %s.%s runs one container: deploy it, then start and stop it with Resume and Pause", p.app.name, p.name)
 	}
 	if IsLocal() {
@@ -162,8 +160,6 @@ func (p *Pod) release(ctx context.Context, c platform) (uuid.UUID, error) {
 	}.release(ctx, c)
 }
 
-// createInstance starts a container. Its answer is awaited after ctx ends
-// too, because it names what to stop then.
 func (c platform) createInstance(ctx context.Context, request api.CreateInstanceRequest) (api.Instance, error) {
 	if ctx.Err() != nil {
 		return api.Instance{}, cause(ctx)

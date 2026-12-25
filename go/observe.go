@@ -25,8 +25,6 @@ func WithOutput(ctx context.Context, w io.Writer) context.Context {
 	return context.WithValue(ctx, outputKey{}, w)
 }
 
-// callOutput is where a call or an image build prints what the remote side
-// prints.
 func callOutput(ctx context.Context) io.Writer {
 	if !IsLocal() {
 		return chosenOutput(ctx, io.Discard)
@@ -34,7 +32,6 @@ func callOutput(ctx context.Context) io.Writer {
 	return chosenOutput(ctx, os.Stderr)
 }
 
-// chosenOutput is WithOutput's writer, or standard without one.
 func chosenOutput(ctx context.Context, standard io.Writer) io.Writer {
 	if w, ok := ctx.Value(outputKey{}).(io.Writer); ok {
 		return w
@@ -84,8 +81,6 @@ func WithProgress(ctx context.Context, report func(PendingProgress)) context.Con
 	return context.WithValue(ctx, progressKey{}, report)
 }
 
-// progressOf reports one task's pending reason when it changes. A nil one
-// means nobody asked.
 type progressOf struct {
 	report func(PendingProgress)
 	last   PendingProgress
@@ -114,8 +109,6 @@ func (p *progressOf) update(pending *api.TaskPendingProgress) {
 	}
 }
 
-// watchQueued reports a task's pending reason until it starts or the returned
-// function, which waits for the watch to end, is called.
 func (t taskRef) watchQueued(ctx context.Context) func() {
 	progress := observedProgress(ctx, t.id)
 	if progress == nil {
@@ -128,7 +121,6 @@ func (t taskRef) watchQueued(ctx context.Context) func() {
 		for pause(ctx, pendingPoll) == nil {
 			view, err := t.view(ctx, 0)
 			if err != nil {
-				// The call reads the same task and reports what is wrong.
 				return
 			}
 			progress.update(view.Pending)

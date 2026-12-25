@@ -162,7 +162,6 @@ func refuseWhileDescribing() error {
 	return &FunctionOperationError{Message: "a remote call or a deploy was made while the program describes its apps; make it from Main's run function"}
 }
 
-// parentTask is the task whose handler makes a call, or nil outside of one.
 func parentTask(ctx context.Context) *uuid.UUID {
 	id, err := uuid.Parse(TaskID(ctx))
 	if err != nil {
@@ -171,8 +170,6 @@ func parentTask(ctx context.Context) *uuid.UUID {
 	return &id
 }
 
-// workingRelease is what a call from this machine runs: a preview of the
-// function when one is running, or the working tree.
 func (f *Function[In, Out]) workingRelease(ctx context.Context, conn platform) (uuid.UUID, error) {
 	running, err := conn.runningPreview(ctx, f.app.name, api.PreviewKindFunction, f.name)
 	if err != nil {
@@ -184,8 +181,6 @@ func (f *Function[In, Out]) workingRelease(ctx context.Context, conn platform) (
 	return f.app.workingTree(ctx, conn, selector(f.identity()))
 }
 
-// caller calls one function, whatever language it is written in. Its calls
-// run release, or the active one as children of parent.
 type caller struct {
 	conn    platform
 	app     string
@@ -222,8 +217,6 @@ func (c *Call[Out]) MarshalJSON() ([]byte, error) {
 	return nil, errors.New("a Call can only be passed as an argument of SpawnArgs")
 }
 
-// input encodes a call's arguments. A call among them becomes a reference to
-// its task, which the platform replaces with the task's value.
 func (c platform) input(arguments any) (api.TaskInput, error) {
 	var dependsOn []uuid.UUID
 	reference := jsonv2.MarshalToFunc(func(encoder *jsontext.Encoder, d dependency) error {
@@ -273,8 +266,6 @@ func (c caller) submitOne(ctx context.Context, arguments any) (taskRef, error) {
 	return tasks[0], nil
 }
 
-// submit admits the inputs in batches. A batch whose answer was lost may have
-// been admitted, so none is ever sent twice.
 func (c caller) submit(ctx context.Context, inputs []api.TaskInput) ([]taskRef, error) {
 	if ctx.Err() != nil {
 		return nil, cause(ctx)
@@ -282,7 +273,6 @@ func (c caller) submit(ctx context.Context, inputs []api.TaskInput) ([]taskRef, 
 	var tasks []taskRef
 	for batch := range slices.Chunk(inputs, maxTaskBatch) {
 		request := api.SubmitTasksRequest{Inputs: batch, ReleaseID: c.release, ParentTaskID: c.parent}
-		// The answer is awaited after ctx ends too: it names what to cancel.
 		admitted, err := fetch[api.SubmitTasksResponse](context.WithoutCancel(ctx), c.conn, apiRequest{
 			method: http.MethodPost, path: c.path("tasks"), body: request,
 		})
@@ -309,13 +299,10 @@ func (c caller) submit(ctx context.Context, inputs []api.TaskInput) ([]taskRef, 
 	return tasks, nil
 }
 
-// run admits one call and follows it to its value, cancelling it when
-// following fails.
 func (c caller) run(ctx context.Context, input api.TaskInput) (taskRef, jsontext.Value, error) {
 	if ctx.Err() != nil {
 		return taskRef{}, nil, cause(ctx)
 	}
-	// The admission is awaited after ctx ends too: it names what to cancel.
 	streaming, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()
 	events, err := c.conn.stream(streaming, apiRequest{
@@ -351,8 +338,6 @@ func (c caller) run(ctx context.Context, input api.TaskInput) (taskRef, jsontext
 	return task, value, err
 }
 
-// follow prints a running call's output until it finished. A stream that was
-// lost is taken up again from the task's log.
 func (t taskRef) follow(ctx context.Context, events *lines) (TaskInfo, jsontext.Value, error) {
 	defer t.watchQueued(ctx)()
 	var printed int64

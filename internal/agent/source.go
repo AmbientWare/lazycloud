@@ -192,8 +192,6 @@ func extractWorkspace(archive, dir string) error {
 	return err
 }
 
-// unpackSource gives each file of a source archive to write and returns how
-// many it wrote.
 func unpackSource(archive string, root *os.Root, write func(*os.Root, string, fs.FileMode, io.Reader) error) (written int, err error) {
 	reader, err := zip.OpenReader(archive)
 	if err != nil {

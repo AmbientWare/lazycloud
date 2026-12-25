@@ -22,8 +22,6 @@ func localAdd() *Function[addInput, int] {
 	return app.Function("add", func(_ context.Context, in addInput) (int, error) { return in.A + in.B, nil })
 }
 
-// installCLI puts a lazycloud on the PATH that runs a shell script, and
-// returns the file the script may count its runs in.
 func installCLI(t *testing.T, script string) string {
 	t.Helper()
 	folder := t.TempDir()
@@ -93,8 +91,6 @@ func TestAWorkingTreeThatCannotBePreparedSaysWhy(t *testing.T) {
 	}
 }
 
-// recordPreview writes the record `lazycloud serve` keeps, where Python's
-// json.dumps and hashlib put it.
 func recordPreview(t *testing.T, platform *fakePlatform, kind, name, url string, expires float64) string {
 	t.Helper()
 	folder := filepath.Join(os.Getenv("LAZYCLOUD_HOME"), "serve-previews")

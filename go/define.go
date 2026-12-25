@@ -18,7 +18,6 @@ import (
 	"github.com/AmbientWare/lazycloud-go/internal/manifest"
 )
 
-// What a workload gets for the options left unset.
 const (
 	defaultCPU             = 0.125
 	defaultPodCPU          = 1.0
@@ -39,8 +38,6 @@ var (
 	workloadName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,62}$`)
 )
 
-// writeManifest describes apps in a file only this user can read, since a
-// manifest can hold registry credentials.
 func writeManifest(path string, apps []*App) error {
 	described, err := describe(apps)
 	if err != nil {
@@ -85,7 +82,6 @@ func registrationProblems(apps []*App) []error {
 	return problems
 }
 
-// definition is a workload's manifest entry while its options fill it in.
 type definition struct {
 	app, name string
 	spec      api.WorkloadSpec
@@ -109,7 +105,6 @@ func define(app *App, w workload) (*definition, error) {
 
 func describeWorkload(app *App, w workload) (manifest.Workload, error) {
 	d, problems := define(app, w)
-	// The manifest's spec has no source and no image: the CLI adds them.
 	spec, err := encodeAPI(struct {
 		api.WorkloadSpec
 		Source *struct{} `json:"source,omitempty"`
@@ -126,7 +121,6 @@ func (d *definition) failf(format string, args ...any) {
 	d.problems = append(d.problems, fmt.Errorf(format, args...))
 }
 
-// fail records err, when there is one, as a problem with option.
 func (d *definition) fail(option string, err error) {
 	switch {
 	case err == nil:
@@ -137,7 +131,6 @@ func (d *definition) fail(option string, err error) {
 	}
 }
 
-// known refuses a value the public API has no name for.
 func (d *definition) known(option string, value interface{ Valid() bool }) {
 	if !value.Valid() {
 		d.failf("%s: %q is not a value it takes", option, value)
@@ -363,8 +356,6 @@ func (d *definition) environment(e Environment) {
 	d.spec.DockerEnabled = unlessZero(e.Docker)
 }
 
-// handler names what the runner loads: the workload, and each hook by its
-// event and position.
 func (d *definition) handler(missing bool, startHooks int, hooks Hooks) {
 	if missing {
 		d.failf("its handler is nil")
@@ -509,7 +500,6 @@ func (d *definition) disks(mounts []api.DiskMountSpec, disks []Disk) {
 	}
 }
 
-// agents asks for coding agents in the image: all of them when nil.
 func (d *definition) agents(image *Image, agents []AgentHarness) {
 	all := []AgentHarness{Codex, ClaudeCode, OpenCode, Pi}
 	if agents == nil {
@@ -540,7 +530,6 @@ func (d *definition) seconds(option string, value time.Duration) *int {
 
 var sizeText = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)(ki?|m[ib]?|g[ib]?|t[ib]?)?$`)
 
-// mebibytes reads a size such as 512Mi or 4Gi. A bare number is mebibytes.
 func mebibytes(size string) (int, error) {
 	parts := sizeText.FindStringSubmatch(strings.ToLower(strings.TrimSpace(size)))
 	if parts == nil {
@@ -576,7 +565,6 @@ func unlessZero[T comparable](value T) *T {
 	return &value
 }
 
-// onlyFalse drops a true the public API assumes anyway.
 func onlyFalse(value *bool) *bool {
 	if value == nil || *value {
 		return nil

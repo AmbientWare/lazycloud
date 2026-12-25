@@ -35,8 +35,6 @@ func main() {
 	}, app)
 }
 
-// must fails the task, as an error these workloads do not expect should: the
-// runner turns a panic into the task's failure.
 func must[T any](value T, err error) T {
 	check(err)
 	return value
@@ -55,8 +53,6 @@ func all[T any](values iter.Seq2[T, error]) []T {
 	}
 	return found
 }
-
-// Calls
 
 type addition struct {
 	A int `json:"a"`
@@ -159,7 +155,6 @@ var _ = app.Function("identity", func(ctx context.Context, _ lazycloud.None) (ma
 	}, nil
 }, standard)
 
-// gate opens once three calls stand at it.
 var gate = func() *sync.WaitGroup {
 	var waiting sync.WaitGroup
 	waiting.Add(3)
@@ -181,8 +176,6 @@ var _ = app.Function("meet", func(ctx context.Context, in person) (string, error
 	Resources: small, KeepWarm: warm, Concurrency: 3, InProcess: true,
 	Autoscaler: &lazycloud.Autoscaler{MaxContainers: 1, TasksPerContainer: 3},
 })
-
-// Hooks and retries
 
 var (
 	started  []lazycloud.StartupContext
@@ -251,8 +244,6 @@ var _ = app.Function("prepared", func(context.Context, lazycloud.None) (map[stri
 		"hostname": started[0].ContainerHostname != "", "handler": started[0].Handler != "",
 	}, nil
 }, lazycloud.FunctionOptions{Resources: small, KeepWarm: warm, OnStart: []lazycloud.StartHook{onStart}})
-
-// Calls between functions
 
 var _ = app.Function("lineage", func(ctx context.Context, _ lazycloud.None) (map[string]bool, error) {
 	child := must(parentage.Spawn(ctx, lazycloud.None{}))
@@ -344,8 +335,6 @@ var _ = app.Function("tick", func(_ context.Context, in clock) (string, error) {
 	return in.Name + " ticked", nil
 }, lazycloud.FunctionOptions{Resources: small, KeepWarm: warm, Cron: "@yearly"})
 
-// Containers and images
-
 var (
 	worker = app.Pod("worker", lazycloud.PodOptions{Resources: small, Command: []string{"sleep", "infinity"}})
 	held   = app.Pod("held", lazycloud.PodOptions{Resources: small, Command: []string{"sleep", "infinity"}})
@@ -354,7 +343,6 @@ var (
 )
 
 var _ = app.Function("images", func(ctx context.Context, _ lazycloud.None) (map[string]any, error) {
-	// Its own image: the platforms under test share a registry.
 	image := &lazycloud.Image{Commands: []string{"echo " + lazycloud.TaskID(ctx) + " > /built"}}
 	before := must(image.Verify(ctx))
 	built := must(image.Build(ctx))
@@ -376,8 +364,6 @@ var _ = app.Function("default_image", func(context.Context, lazycloud.None) (map
 	_, err := os.Stat("/etc/ssl/certs/ca-certificates.crt")
 	return map[string]bool{"linux": runtime.GOOS == "linux", "certificates": err == nil}, nil
 }, standard)
-
-// Deployments
 
 var _ = app.Endpoint("spare", func(context.Context, lazycloud.None) (string, error) {
 	return "spare", nil

@@ -149,8 +149,6 @@ func dailyTotals(transactions []Transaction, first, last Day) []DayTotals {
 	return days
 }
 
-// mergeDays keeps the stored days before the first fresh one, adds the fresh
-// ones and trims them to the history.
 func mergeDays(stored, fresh []DayTotals) []DayTotals {
 	merged := slices.DeleteFunc(slices.Clone(stored), func(d DayTotals) bool { return d.Day >= fresh[0].Day })
 	merged = append(merged, fresh...)

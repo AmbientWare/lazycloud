@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// describeProgram runs a program the way the CLI does.
 func describeProgram(t *testing.T, name string) (manifest, stderr string, err error) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "manifest.json")
@@ -35,7 +34,6 @@ func describeProgram(t *testing.T, name string) (manifest, stderr string, err er
 	return string(content), written.String(), nil
 }
 
-// workloadsOf reads the manifest's workloads by name.
 func workloadsOf(t *testing.T, program string) map[string]map[string]any {
 	t.Helper()
 	content, stderr, err := describeProgram(t, program)
@@ -59,7 +57,6 @@ func workloadsOf(t *testing.T, program string) map[string]map[string]any {
 
 const noneContract = `"client_contract":{"parameters":[],"return_schema":{"type":"null"}}`
 
-// The specs are what the Python SDK sends for the same options.
 func TestOptionsReachTheSpecThePythonSDKSends(t *testing.T) {
 	t.Parallel()
 	directory, err := os.Getwd()
@@ -147,7 +144,6 @@ func indented(t *testing.T, value any) string {
 	return string(text)
 }
 
-// The schemas are what the Python SDK builds for the same signatures.
 func TestClientContractsDescribeGoTypesAsJSONSchema(t *testing.T) {
 	t.Parallel()
 	const pointSchema = `{"type":"object","title":"point","required":["x"],"properties":{
@@ -180,7 +176,7 @@ func TestClientContractsDescribeGoTypesAsJSONSchema(t *testing.T) {
 			{"name":"tree","kind":"either","required":false,"default":{"name":"root"},"json_schema":` + nodeSchema + `}]}`,
 	} {
 		contract := workloads[name]["spec"].(map[string]any)["client_contract"].(map[string]any)
-		if name == "every_type" { // Its result is the same type again.
+		if name == "every_type" {
 			delete(contract, "return_schema")
 		}
 		if !reflect.DeepEqual(any(contract), parsed(t, want)) {

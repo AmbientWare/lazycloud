@@ -140,8 +140,6 @@ func (r *WebRequest) place(field reflect.StructField, value reflect.Value) error
 	return errors.New("no tag says where it goes")
 }
 
-// parameterTexts is value as a URL or header carries it: one text for each
-// item of a list, and none for null.
 func parameterTexts(value any) ([]string, error) {
 	encoded, err := jsonv2.Marshal(value)
 	if err != nil {

@@ -62,7 +62,6 @@ func New(signups waitlist.Signups, queueConfirmation func(ctx context.Context, i
 	return mux
 }
 
-// pages serves site/, with 404.html for an address that has no page.
 func pages() http.Handler {
 	// Both names are embedded above, so neither can be missing.
 	site, _ := fs.Sub(embedded, "site")

@@ -16,8 +16,6 @@ import (
 // owns the Resend account.
 const testSender = "Fernhill <onboarding@resend.dev>"
 
-// configure stores the Resend API key and the sender's address as workspace
-// secrets.
 func configure(ctx context.Context) error {
 	fmt.Print("Resend API key: ")
 	key, err := term.ReadPassword(int(os.Stdin.Fd()))

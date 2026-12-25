@@ -100,19 +100,15 @@ def _formatted(source: str) -> str:
 
 @dataclass(slots=True)
 class _Package:
-    """One package for the app. Workloads that share a schema share its type."""
-
     app: ExportedApp
     name: str
     skipped: dict[str, str] = field(default_factory=dict)
     _used: set[str] = field(default_factory=set)
     _reader: SchemaReader = field(default_factory=SchemaReader)
-    # By type, and by owner when the schema gives the type no name.
     _types: dict[tuple[Model | Choice, str], str] = field(default_factory=dict)
     _declared: list[str] = field(default_factory=list)
 
     def source(self) -> str:
-        # The workloads take their names first; types make way for them.
         symbols = [self._take(_go_name(item.manifest.name)) for item in self.app.resources]
         body: list[str] = []
         for symbol, resource in zip(symbols, self.app.resources, strict=True):
@@ -197,7 +193,6 @@ class _Package:
     def _route(self, route: Route, *, client: str, name: str, owner: str) -> list[str]:
         call = self._reader.signature(route.contract)
         takes = self._input(call, owner, locations=route.locations)
-        # What may not be JSON is the caller's to read.
         returns = None if route.raw_response else call.returns
         gives = self._answer(returns, owner)
         given, passed = ("", "lazycloud.None{}") if not call.parameters else (f", in {takes}", "in")
@@ -211,7 +206,6 @@ class _Package:
         ]
 
     def _answer(self, returns: SchemaType | None, owner: str) -> str:
-        """What an HTTP call returns: the whole response when its type is not known."""
         if returns is None:
             return "*lazycloud.Response"
         return "[]byte" if returns == Scalar(ScalarKind.binary) else self._result(returns, owner)
@@ -248,7 +242,6 @@ class _Package:
         locations: Mapping[str, str] | None = None,
         others: SchemaType | None = None,
     ) -> list[str]:
-        """A struct's fields. `others` is the type of the members it does not name."""
         used: set[str] = set()
         lines: list[str] = []
         for member in members:
@@ -269,7 +262,6 @@ class _Package:
         return lines
 
     def _member_type(self, member: Member, owner: str) -> tuple[str, bool]:
-        """A member's Go type, and whether its zero value is left out of the JSON."""
         schema, nullable = without_null(member.type)
         declared = self._type(schema, owner)
         if declared == _RAW or declared.startswith(("[]", "map[")):
@@ -280,7 +272,6 @@ class _Package:
         return declared if plain else f"*{declared}", True
 
     def _alternatives(self, schema: SchemaType, owner: str) -> str | None:
-        """What a member of raw JSON holds, when its schema names several types."""
         value, _ = without_null(schema)
         if not isinstance(value, Union) or self._type(value, owner) != _RAW:
             return None
@@ -288,7 +279,6 @@ class _Package:
         return f"It is the JSON of one of: {', '.join(dict.fromkeys(names))}."
 
     def _type(self, schema: SchemaType, owner: str) -> str:
-        """The Go type of a value; a slice or map stands for null with nil."""
         match schema:
             case Model():
                 return self._model(schema, owner)
@@ -414,7 +404,6 @@ def _is_zero(schema: SchemaType, default: JsonValue) -> bool:
 
 
 def _go_name(value: str) -> str:
-    """`value` as an exported Go name, with initialisms such as ID in capitals."""
     words: list[str] = []
     for word in _WORDS.findall(value):
         upper = word.upper()
@@ -429,7 +418,6 @@ def _go_name(value: str) -> str:
 
 
 def _taggable(name: str) -> bool:
-    """Whether a `json` struct tag can give a field this name."""
     return name not in ("", "-") and not re.search(r"[,\\'\"`]", name)
 
 
@@ -449,7 +437,6 @@ def _line(text: str) -> str:
 
 
 def _quoted(text: str) -> str:
-    """`text` as a Go string; JSON's escapes are among Go's."""
     return json.dumps(text, ensure_ascii=False)
 
 

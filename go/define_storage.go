@@ -23,7 +23,6 @@ const (
 	defaultDatabaseSize = "small"
 )
 
-// resourceName is what disks and databases are named with.
 var resourceName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func (v Volume) volumeSpec() (api.VolumeMountSpec, error) {
@@ -134,7 +133,6 @@ func managedDatabase(request api.CreateDatabaseRequest, disk string) databaseUse
 	return use
 }
 
-// databaseSecret is the ending of a secret that holds part of a connection.
 type databaseSecret string
 
 const (
@@ -151,7 +149,6 @@ func (u databaseUse) secretName(secret databaseSecret) string {
 	return "LAZYCLOUD_DB_" + strings.ToUpper(stem) + string(secret)
 }
 
-// secrets names what a workload that lists the database receives.
 func (u databaseUse) secrets() []string {
 	names := []string{u.secretName(urlSecret)}
 	if u.credential == nil {
@@ -193,8 +190,6 @@ func (c DatabaseCredential) databaseUse() databaseUse {
 	return use
 }
 
-// describeDatabases lists each database once, with every credential of it a
-// workload uses, and the secrets the workload reads them from.
 func describeDatabases(uses []DatabaseUse) ([]manifest.Database, []string, error) {
 	var databases []manifest.Database
 	var secrets []string

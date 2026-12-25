@@ -21,8 +21,6 @@ INSTALL_GO = "Install Go from https://go.dev/dl and make sure go is on your PATH
 
 
 class GoPackage:
-    """A Go main package on this machine, compiled for whatever runs it."""
-
     def __init__(self, directory: Path) -> None:
         go = shutil.which("go")
         if go is None:

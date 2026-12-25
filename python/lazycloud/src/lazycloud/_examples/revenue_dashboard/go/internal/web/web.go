@@ -48,7 +48,6 @@ func newChange(percent *float64) change {
 	return change{Text: "No change", Note: "on the 7 days before"}
 }
 
-// week is one of the two tables, the latest day first.
 type week struct {
 	Title    string
 	Currency string

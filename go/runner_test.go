@@ -22,8 +22,6 @@ import (
 	"github.com/coder/websocket"
 )
 
-// supervised is a program running as a runner, seen from the supervisor's end
-// of its frame socket.
 type supervised struct {
 	t              *testing.T
 	socket         net.Conn
@@ -136,7 +134,6 @@ func (s *supervised) invoke(payload, more string) frame {
 	return s.receive()
 }
 
-// finish closes the socket and returns how the program ended.
 func (s *supervised) finish() (code int, stdout, stderr string) {
 	s.t.Helper()
 	if err := s.socket.Close(); err != nil {
@@ -358,7 +355,7 @@ func TestABrokenProtocolExitsWithTwoAndAClosedSocketWithZero(t *testing.T) {
 		framed(`{"type":"invoke","task_id":"t","attempt_id":"a"}`, ""),
 		framed(`{"type":"shutdown"}`, ""),
 		framed(`{"type":"load","protocol_version":2,"handler":"demo.function.add"}`, ""),
-		binary.BigEndian.AppendUint32(nil, 4<<20+1), // A header over its limit.
+		binary.BigEndian.AppendUint32(nil, 4<<20+1),
 	} {
 		s := startRunner(t, "")
 		if _, err := s.socket.Write(data); err != nil {

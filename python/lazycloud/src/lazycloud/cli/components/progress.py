@@ -13,7 +13,6 @@ CONNECTING_POLL_SECONDS = 1.0
 
 
 def command_terminal() -> Terminal:
-    """Where a command shows its progress."""
     return Terminal(verbose=debug_errors_enabled())
 
 

@@ -20,8 +20,6 @@ import (
 	lazycloud "github.com/AmbientWare/lazycloud-go"
 )
 
-// programEnv makes the test binary the program whose main package a user
-// would write, so the CLI's and the supervisor's side of it can be tested.
 const programEnv = "LAZYCLOUD_TEST_PROGRAM"
 
 func TestMain(m *testing.M) {
@@ -73,8 +71,6 @@ type everyType struct {
 	hidden int
 }
 
-// flood is a line over an output frame's limit that no limit divides evenly
-// into characters.
 var flood = strings.Repeat("é", 200_000)
 
 type boom struct{ reason string }
@@ -161,7 +157,6 @@ func demoApp() *lazycloud.App {
 		<-ctx.Done()
 		return lazycloud.None{}, ctx.Err()
 	})
-	// Two attempts meet before either answers, so both must run at once.
 	meet := make(chan string)
 	app.Function("together", func(ctx context.Context, in modeInput) (string, error) {
 		_, _ = fmt.Fprint(lazycloud.Output(ctx), "from "+in.Mode)
@@ -257,7 +252,6 @@ func demoApp() *lazycloud.App {
 	return app
 }
 
-// terminateSelf is the supervisor's signal, sent while a handler runs.
 func terminateSelf() error { return syscall.Kill(os.Getpid(), syscall.SIGTERM) }
 
 func optionsApp() *lazycloud.App {

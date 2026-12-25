@@ -24,8 +24,6 @@ import (
 
 const testToken = "test-token"
 
-// fakePlatform is an API server that answers from the routes a test gives it
-// and remembers what it was asked.
 type fakePlatform struct {
 	*httptest.Server
 
@@ -34,7 +32,7 @@ type fakePlatform struct {
 }
 
 type recordedRequest struct {
-	call string // "POST /tasks/stop", inside the workspace
+	call string
 	path string
 	auth string
 	task string
@@ -46,7 +44,6 @@ type route = func(w http.ResponseWriter, r *http.Request)
 func (p *fakePlatform) record(r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		// A client that went away is what some tests are about.
 		return
 	}
 	r.Body = io.NopCloser(strings.NewReader(string(body)))
@@ -58,7 +55,6 @@ func (p *fakePlatform) record(r *http.Request) {
 	})
 }
 
-// calls is every request made to one operation.
 func (p *fakePlatform) calls(call string) []recordedRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -87,8 +83,6 @@ func (p *fakePlatform) handler(t *testing.T, routes map[string]route) http.Handl
 	})
 }
 
-// newPlatform serves routes and points this process at them, as a program on
-// a laptop unless the test says otherwise.
 func newPlatform(t *testing.T, routes map[string]route) *fakePlatform {
 	t.Helper()
 	platform := &fakePlatform{}
@@ -100,7 +94,6 @@ func newPlatform(t *testing.T, routes map[string]route) *fakePlatform {
 	return platform
 }
 
-// configure gives the process these settings and no others of the SDK's.
 func configure(t *testing.T, settings map[string]string) {
 	t.Helper()
 	for _, setting := range os.Environ() {
@@ -131,11 +124,8 @@ func refuse(status int, code, message string) route {
 
 func done(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 
-// drop closes the connection without an answer.
 func drop(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 
-// inTurn answers each request with the next route, and the last one from
-// then on.
 func inTurn(routes ...route) route {
 	var mu sync.Mutex
 	return func(w http.ResponseWriter, r *http.Request) {

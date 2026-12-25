@@ -92,15 +92,11 @@ var (
 	}})
 )
 
-// Contracts
-
-// Address is a type another one holds.
 type Address struct {
 	City string  `json:"city"`
 	Zip  *string `json:"zip"`
 }
 
-// Person has a field of every JSON type.
 type Person struct {
 	Name     string         `json:"name"`
 	Age      int            `json:"age"`
@@ -131,8 +127,6 @@ var (
 	})
 )
 
-// HTTP
-
 var (
 	_ = app.Endpoint("quote", func(_ context.Context, in struct {
 		Text string `json:"text"`
@@ -160,8 +154,6 @@ var (
 	})
 )
 
-// Containers
-
 var (
 	_ = app.Pod("bare", lazycloud.PodOptions{})
 
@@ -187,8 +179,6 @@ var (
 		Disks: []lazycloud.Disk{{Name: "scratch", MountPath: "/scratch"}},
 	})
 )
-
-// Images
 
 func imagePod(name string, image lazycloud.Image) *lazycloud.Pod {
 	return app.Pod(name, lazycloud.PodOptions{Environment: lazycloud.Environment{Image: &image}, Command: []string{"true"}})

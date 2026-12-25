@@ -51,7 +51,6 @@ func readFolder(ctx context.Context, folder string) error {
 	return nil
 }
 
-// upload stores a PDF in the volume and returns the input of its call.
 func upload(ctx context.Context, path string) (readInput, error) {
 	pdf, err := os.ReadFile(path)
 	if err != nil {

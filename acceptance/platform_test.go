@@ -81,7 +81,6 @@ var objectStore storage.Config
 
 var tlsStore storagetest.HTTPS
 
-// storeInReach is where serveStoreInReach serves objectStore.
 var storeInReach string
 
 const apiPrefix = "/api-at/"
@@ -181,14 +180,11 @@ type platform struct {
 }
 
 type serverOptions struct {
-	dist     string
-	hostLoss bool
-	// storeInReach serves the object store and download links where a
-	// container's own requests reach them.
+	dist         string
+	hostLoss     bool
 	storeInReach bool
 }
 
-// in is the platform for a subtest, which fails instead of the whole test.
 func (p *platform) in(t *testing.T) *platform {
 	scoped := *p
 	scoped.t = t
@@ -292,12 +288,6 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	return serve(t, pool, ws, token, opts)
 }
 
-// serveStoreInReach serves the object store at an address of this machine a
-// container reaches, unlike loopback, and returns its URL. A host carries a
-// container's connections to its stores and to nothing else here, so an API's
-// download links are served there too, under apiPrefix and the API's address.
-// It serves until the tests end, because the machine's snapshotter keeps
-// reading a layer from the store that first gave it.
 func serveStoreInReach(ctx context.Context) (url string, stop func(), err error) {
 	route, err := (&net.Dialer{}).DialContext(ctx, "udp4", "192.0.2.1:9")
 	if err != nil {

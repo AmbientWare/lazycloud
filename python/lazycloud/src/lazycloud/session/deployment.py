@@ -407,8 +407,6 @@ def prepare_release(
 
 @dataclass(frozen=True, slots=True)
 class PreparedWorkload:
-    """A workload whose image and source the platform holds."""
-
     spec: WorkloadSpec
     source: WorkloadSource
     architecture: LinuxArchitecture

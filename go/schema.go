@@ -20,26 +20,20 @@ import (
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
-// field is one JSON member of a struct a handler takes or returns.
 type field struct {
 	name     string
 	index    []int
 	goType   reflect.Type
 	required bool
-	// fallback is the JSON of a `default` tag, which an absent member takes.
 	fallback jsontext.Value
 	hints    schemaHints
 }
 
-// schemaHints are what a `schema` tag says about a value or, on a slice, about
-// each element.
 type schemaHints struct {
 	enum   []string
 	format string
 }
 
-// structFields lists t's JSON members in order, with those of embedded structs
-// in place.
 func structFields(t reflect.Type) ([]field, error) {
 	var fields []field
 	var problems []error
@@ -112,7 +106,6 @@ func memberFields(f reflect.StructField) ([]field, error) {
 	return []field{result}, nil
 }
 
-// omitted is the JSON an absent optional member stands for.
 func (f field) omitted() (jsonv1.RawMessage, error) {
 	if f.fallback != nil {
 		return f.fallback, newDecoder().checkDefault(f)
@@ -124,7 +117,6 @@ func (f field) omitted() (jsonv1.RawMessage, error) {
 	return zero, nil
 }
 
-// ownsJSON tells whether t writes its own JSON or text form.
 func ownsJSON(t reflect.Type) bool { return marshalsJSON(t) || marshalsText(t) }
 
 func marshalsJSON(t reflect.Type) bool {
@@ -136,7 +128,6 @@ func marshalsText(t reflect.Type) bool {
 	return reflect.PointerTo(t).Implements(reflect.TypeFor[encoding.TextMarshaler]())
 }
 
-// timeFormat is the JSON Schema format of a type that holds a time, or empty.
 func timeFormat(t reflect.Type) string {
 	switch t {
 	case reflect.TypeFor[time.Time](), reflect.TypeFor[DateTime]():
@@ -147,7 +138,6 @@ func timeFormat(t reflect.Type) string {
 	return ""
 }
 
-// isText tells whether t, or what it points to, is a string in JSON.
 func isText(t reflect.Type) bool {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -165,14 +155,12 @@ func isFloat(kind reflect.Kind) bool { return kind == reflect.Float32 || kind ==
 
 type jsonSchema = map[string]any
 
-// schemaBuilder collects the struct types one schema refers to.
 type schemaBuilder struct {
 	names      map[reflect.Type]string
 	defs       jsonSchema
 	references map[string]int
 }
 
-// schemaOf is the JSON Schema (2020-12) of the values t holds.
 func schemaOf(t reflect.Type) (jsonv1.RawMessage, error) {
 	schema, err := schemaWith(t, schemaHints{})
 	if err != nil {
@@ -197,7 +185,6 @@ func schemaWith(t reflect.Type, hints schemaHints) (jsonSchema, error) {
 	return schema, nil
 }
 
-// encodeSchema sorts object keys, so a schema is the same text on every run.
 func encodeSchema(schema jsonSchema) (jsonv1.RawMessage, error) {
 	encoded, err := jsonv1.Marshal(schema)
 	if err != nil {
@@ -350,8 +337,6 @@ func (b *schemaBuilder) members(t reflect.Type) (jsonSchema, error) {
 	return schema, errors.Join(problems...)
 }
 
-// clientContract is what callers in every language read about a handler: In's
-// fields as its parameters and, through describeResult, Out as its result.
 func clientContract(in, out reflect.Type, describeResult func(reflect.Type) (jsonv1.RawMessage, error)) (*api.ClientContract, error) {
 	contract := &api.ClientContract{Parameters: []api.ClientParameter{}}
 	var problems []error
@@ -403,8 +388,6 @@ func resultSchema(out reflect.Type) (jsonv1.RawMessage, error) {
 	return schemaOf(out)
 }
 
-// responseSchema is an endpoint's result: bytes are its response body, and a
-// Reply is described by its body.
 func responseSchema(out reflect.Type) (jsonv1.RawMessage, error) {
 	if out.Kind() == reflect.Struct && out.Implements(reflect.TypeFor[replier]()) {
 		body, _ := out.FieldByName("Body")

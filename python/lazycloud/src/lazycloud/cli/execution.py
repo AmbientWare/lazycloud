@@ -341,10 +341,6 @@ def _call_function(
     workspace: str | None,
     terminal: Terminal,
 ) -> JsonValue:
-    """Call the function's running preview, or else a release of the working tree.
-
-    Inside a container it calls the active release.
-    """
     values = _call_arguments(workload, arguments)
     client, selected = api_session(workspace=workspace, timeout_seconds=60)
     release: UUID | None = None
@@ -375,11 +371,6 @@ def _call_function(
 
 
 def _call_arguments(workload: WorkloadDefinition, arguments: Sequence[str]) -> list[object]:
-    """The command line's arguments in the order the client contract declares them.
-
-    Each is read as JSON, and as text where the parameter takes text or it is
-    not JSON.
-    """
     contract = workload.client_contract()
     if contract is None:
         return [parse_json_argument(raw) for raw in arguments]
@@ -410,7 +401,6 @@ def _call_arguments(workload: WorkloadDefinition, arguments: Sequence[str]) -> l
 
 
 def _positional_schemas(contract: ClientContract, count: int) -> list[dict[str, Any]]:
-    """The schema of each positional parameter, a repeating one up to `count` arguments."""
     schemas: list[dict[str, Any]] = []
     for parameter in contract.parameters:
         if parameter.kind in {ParameterKind.either, ParameterKind.positional}:
@@ -467,7 +457,6 @@ def open_workload_shell(
     workspace: str | None,
     terminal: Terminal,
 ) -> None:
-    """Open a shell in a new container of the workload's working-tree release."""
     _require_interactive_output(ctx)
     client = workloads(workspace=workspace, timeout_seconds=60)
     release = prepare_release(

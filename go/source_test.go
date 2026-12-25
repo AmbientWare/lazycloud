@@ -13,7 +13,6 @@ import (
 	"testing"
 )
 
-// writeFiles makes files by slash path, each holding its own name.
 func writeFiles(t *testing.T, directory string, names ...string) {
 	t.Helper()
 	for _, name := range names {
@@ -57,7 +56,6 @@ func TestSourceIsWhatTheIgnoreFileLeaves(t *testing.T) {
 	}
 }
 
-// containerFiles is what a container was sent, and wakes who waits for it.
 type containerFiles struct {
 	mu      sync.Mutex
 	files   map[string]string
@@ -125,8 +123,6 @@ func TestAttachSyncKeepsADirectoryInTheContainer(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(directory, sourceIgnoreFile)); err != nil {
 		t.Fatalf("the ignore file to edit: %v", err)
 	}
-	// The file nobody edited arrived with its mode, once: it holds its name
-	// for every time it was written.
 	if container.files["app.go"] != "app.go" {
 		t.Fatalf("app.go was written as %q", container.files["app.go"])
 	}

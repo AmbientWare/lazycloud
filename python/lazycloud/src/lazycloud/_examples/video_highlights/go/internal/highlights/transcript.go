@@ -21,8 +21,6 @@ type Transcript struct {
 	Segments        []Segment `json:"segments"`
 }
 
-// timedText is one line per segment, prefixed with its start and end in
-// seconds.
 func (t Transcript) timedText() string {
 	lines := make([]string, len(t.Segments))
 	for i, s := range t.Segments {

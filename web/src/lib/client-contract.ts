@@ -5,12 +5,10 @@ export type ClientContract = Schemas["ClientContract"];
 
 const REST: Schemas["ParameterKind"][] = ["rest_positional", "rest_keyword"];
 
-/** The parameters a call names, without those that collect the rest. */
 export function namedParameters(contract: ClientContract): Schemas["ClientParameter"][] {
   return contract.parameters.filter((parameter) => !REST.includes(parameter.kind));
 }
 
-/** Arguments a caller can start from: each default, or an empty value of its type. */
 export function exampleBody(
   contract: ClientContract | null | undefined,
 ): Record<string, JsonValue> {

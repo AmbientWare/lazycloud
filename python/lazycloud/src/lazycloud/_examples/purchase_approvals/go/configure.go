@@ -10,7 +10,6 @@ import (
 	"golang.org/x/term"
 )
 
-// configure stores the Slack webhook URL as a workspace secret.
 func configure(ctx context.Context) error {
 	fmt.Print("Slack incoming webhook URL: ")
 	typed, err := term.ReadPassword(int(os.Stdin.Fd()))

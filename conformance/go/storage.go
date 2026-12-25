@@ -16,7 +16,6 @@ import (
 	"github.com/AmbientWare/lazycloud-go"
 )
 
-// orNull is a value that may be absent, as JSON says it.
 func orNull(value any, ok bool, err error) any {
 	if check(err); !ok {
 		return nil

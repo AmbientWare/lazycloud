@@ -15,7 +15,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// AppName is the name every language's app has.
 const AppName = "conformance"
 
 // Language is one language's app, in the directory of its name.
@@ -32,7 +31,6 @@ type Language struct {
 	Program string `json:"program"`
 }
 
-// Languages reads the registered apps from the package's directory.
 func Languages(dir string) ([]Language, error) {
 	var registered map[string]Language
 	if err := read(filepath.Join(dir, "languages.json"), &registered); err != nil {
@@ -64,7 +62,6 @@ type Case struct {
 	Laptop     *Laptop   `json:"laptop"`
 }
 
-// Cases reads the table from the package's directory.
 func Cases(dir string) ([]Case, error) {
 	var cases []Case
 	return cases, read(filepath.Join(dir, "cases.json"), &cases)
@@ -140,7 +137,6 @@ type WantResponse struct {
 	Stderr  []string          `json:"stderr"`
 }
 
-// Socket is one WebSocket connection's messages.
 type Socket struct {
 	Workload string `json:"workload"`
 	Path     string `json:"path"`
@@ -150,7 +146,6 @@ type Socket struct {
 	} `json:"exchange"`
 }
 
-// Laptop is one part of the app's program run outside a container.
 type Laptop struct {
 	Part string          `json:"part"`
 	Want json.RawMessage `json:"want"`

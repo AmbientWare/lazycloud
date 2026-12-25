@@ -263,7 +263,6 @@ function CredentialRow({
   );
 }
 
-/** The database's name as an app's, which starts with a letter and has no hyphen. */
 function appName(database: string): string {
   const name = database.replaceAll("-", "_");
   return /^[a-z]/.test(name) ? name : `db_${name}`;

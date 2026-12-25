@@ -66,7 +66,6 @@ type Deployable struct {
 
 func (d *Deployable) identity() (api.WorkloadKind, string) { return d.kind, d.name }
 
-// selector names one workload of an app.
 func selector(kind api.WorkloadKind, name string) string { return string(kind) + "." + name }
 
 // Previewable is a Deployable that Serve can preview.

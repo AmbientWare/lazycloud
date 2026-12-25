@@ -19,7 +19,6 @@ import (
 	"unicode/utf8"
 )
 
-// archive is a zip file on disk that lasts until it is closed.
 type archive struct {
 	localFile
 
@@ -34,8 +33,6 @@ func (a *archive) close() error {
 	return nil
 }
 
-// packFiles zips files of a directory, given by slash paths. The same files
-// give the same bytes on every machine.
 func packFiles(directory string, files []string) (*archive, error) {
 	file, err := os.CreateTemp("", "lazycloud-*.zip")
 	if err != nil {
@@ -94,10 +91,6 @@ func zipFile(writer *zip.Writer, root *os.Root, name string) error {
 	return err //nolint:wrapcheck // The caller names the file.
 }
 
-// filesUnder lists a directory's files as sorted slash paths. ignored is asked
-// about every entry; an ignored directory is left out whole. A symlink is
-// refused, because its target may lie outside, unless followLinks: then one to
-// a file counts as that file and any other is left out.
 func filesUnder(directory string, followLinks bool, ignored func(path string, isDirectory bool) bool) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
@@ -105,7 +98,6 @@ func filesUnder(directory string, followLinks bool, ignored func(path string, is
 			return err
 		}
 		if errors.Is(err, fs.ErrNotExist) {
-			// It was removed since its directory was read.
 			return nil
 		}
 		if err != nil {
@@ -151,8 +143,6 @@ func ignoredInContext(name string) bool {
 	return slices.Contains([]string{".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"}, name)
 }
 
-// contextFiles lists the files of an image's build context that patterns
-// select, all of them without one.
 func contextFiles(directory string, patterns []string) ([]string, error) {
 	var selected []*regexp.Regexp
 	for _, pattern := range patterns {
@@ -168,8 +158,6 @@ func contextFiles(directory string, patterns []string) ([]string, error) {
 	})
 }
 
-// patternExpression reads a pattern as the Python SDK does: a star crosses
-// directories, and a pattern that names a directory selects what it holds.
 func patternExpression(pattern string) (*regexp.Regexp, error) {
 	if pattern == "**/*" {
 		pattern = "*"
@@ -202,9 +190,6 @@ func patternExpression(pattern string) (*regexp.Regexp, error) {
 	return expression, nil
 }
 
-// characterClass reads what follows the [ of a pattern as a class of a
-// regular expression, with what comes after it. closed is false when no ]
-// ends it.
 func characterClass(text string) (class, after string, closed bool) {
 	negation := ""
 	if text != "" && strings.Contains("!^", text[:1]) {

@@ -28,13 +28,9 @@ const (
 	socketURL  = "http://container"
 
 	answerWait = 30 * time.Second
-	// The platform writes a blank line into a followed stream every 15 seconds.
 	streamWait = 45 * time.Second
-	// maxHold is how long the platform is asked to hold a request that waits.
-	maxHold = 30 * time.Second
+	maxHold    = 30 * time.Second
 
-	// The platform refuses a value over 16 MiB, which a line or an answer
-	// carries with the task it belongs to.
 	maxLineBytes  = 32 << 20
 	maxBodyBytes  = 64 << 20
 	maxErrorBytes = 1 << 20
@@ -46,25 +42,19 @@ const (
 
 var errNoProgress = errors.New("the other side stopped answering")
 
-// encodeAPI writes a value of the public API, which refuses null where a list
-// or an object belongs.
 func encodeAPI(value any) ([]byte, error) {
 	return jsonv2.Marshal(value, json.DefaultOptionsV1(), jsonv2.FormatNilSliceAsNull(false), jsonv2.FormatNilMapAsNull(false)) //nolint:wrapcheck // Callers say what they encode.
 }
 
-// apiRequest is one operation in a workspace.
 type apiRequest struct {
 	method string
 	path   []string
 	query  url.Values
 	header http.Header
-	// body is sent as JSON, or as it is when it is an outgoing content.
-	body any
-	// hold is how long the platform may take before it answers.
-	hold time.Duration
+	body   any
+	hold   time.Duration
 }
 
-// content is a body that can be read again when a request is sent again.
 type content struct {
 	size int64
 	open func() io.Reader
@@ -84,7 +74,6 @@ func query(pairs ...string) url.Values {
 	return values
 }
 
-// ask answers one operation in the workspace ctx selects.
 func ask[T any](ctx context.Context, r apiRequest) (T, error) {
 	c, err := connect(ctx)
 	if err != nil {
@@ -94,7 +83,6 @@ func ask[T any](ctx context.Context, r apiRequest) (T, error) {
 	return fetch[T](ctx, c, r)
 }
 
-// tell is ask for an operation whose answer says nothing more.
 func tell(ctx context.Context, r apiRequest) error {
 	c, err := connect(ctx)
 	if err != nil {
@@ -128,7 +116,6 @@ func (c platform) tell(ctx context.Context, r apiRequest) error {
 	return response.Body.Close()
 }
 
-// list yields every item of a paged operation.
 func list[P, T any](ctx context.Context, r apiRequest, read func(P) ([]T, *string)) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		var none T
@@ -172,7 +159,6 @@ func (c platform) open(ctx context.Context, r apiRequest, wait time.Duration) (*
 	} else {
 		base = socketURL
 		out.client.Transport = &http.Transport{
-			// One request per connection leaves none open when it ends.
 			DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, "unix", c.socket)
@@ -214,7 +200,6 @@ func (c platform) open(ctx context.Context, r apiRequest, wait time.Duration) (*
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-// refusal reads and closes an answer that is not a success.
 func refusal(response *http.Response) error {
 	defer func() { _ = response.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxErrorBytes))
@@ -235,19 +220,15 @@ func refusal(response *http.Response) error {
 	return refused
 }
 
-// outgoing is one HTTP request, to the platform or anywhere else.
 type outgoing struct {
 	client  http.Client
 	method  string
 	url     string
 	header  http.Header
 	content content
-	// wait bounds each pause of the exchange, never its whole length.
-	wait time.Duration
+	wait    time.Duration
 }
 
-// send makes one exchange. The answer's body fails with a ConnectionError,
-// like send itself, and ends the exchange when it is closed.
 func send(ctx context.Context, out outgoing) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	pause := time.AfterFunc(out.wait, func() { cancel(errNoProgress) })
@@ -349,8 +330,6 @@ func isTransient(err error) bool {
 	return lost
 }
 
-// budget is when retrying gives up: after so many attempts, or once attempts
-// have failed for so long.
 type budget struct {
 	delay    time.Duration
 	attempts int
@@ -359,8 +338,6 @@ type budget struct {
 
 func (c platform) reads() budget { return budget{delay: c.retryDelay, within: readPatience} }
 
-// retry repeats a call that is safe to make twice until it succeeds, fails
-// for a reason that will not pass, or spends its budget.
 func retry[T any](ctx context.Context, limit budget, call func() (T, error)) (T, error) {
 	var failing time.Time
 	for attempt := 1; ; attempt++ {
@@ -380,7 +357,6 @@ func retry[T any](ctx context.Context, limit budget, call func() (T, error)) (T,
 	}
 }
 
-// cause is why ctx ended: the caller's own reason when it gave one.
 func cause(ctx context.Context) error {
 	return context.Cause(ctx) //nolint:wrapcheck // It is the caller's error.
 }
@@ -396,7 +372,6 @@ func pause(ctx context.Context, wait time.Duration) error {
 	}
 }
 
-// lines reads a stream of JSON values, one per line.
 type lines struct {
 	body    io.Closer
 	scanner *bufio.Scanner
@@ -413,7 +388,6 @@ func (c platform) stream(ctx context.Context, r apiRequest) (*lines, error) {
 	return &lines{body: response.Body, scanner: scanner, source: strings.Join(r.path, "/")}, nil
 }
 
-// next reads the next value, or io.EOF once the stream ended as it should.
 func (l *lines) next(into any) error {
 	for {
 		found := l.scanner.Scan()
@@ -424,7 +398,6 @@ func (l *lines) next(into any) error {
 		if !found {
 			return io.EOF
 		}
-		// Blank lines only keep the connection open.
 		if line := l.scanner.Bytes(); len(line) > 0 {
 			if err := json.Unmarshal(line, into); err != nil {
 				return fmt.Errorf("%s has a line this SDK cannot read: %w", l.source, err)
@@ -450,8 +423,6 @@ type LogQuery struct {
 	Follow bool
 }
 
-// logs yields a log's entries, opening the stream again after the last one
-// when the connection is lost.
 func (c platform) logs(ctx context.Context, q LogQuery, path ...string) iter.Seq2[LogEntry, error] {
 	return func(yield func(LogEntry, error) bool) {
 		var stream *lines

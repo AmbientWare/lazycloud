@@ -94,7 +94,6 @@ const RETURN_ERROR = `if err != nil {
 	return err
 }`;
 
-/** Finds the function by its app and name, so the program runs as it is. */
 function functionCall({ app, name, contract }: Callee): string {
   const types = new GoTypes();
   const input = types.input(`${exportedName(name)}Input`, contract);
@@ -123,10 +122,6 @@ ${indented(run, 2)}
   );
 }
 
-/**
- * Lines for the function `lazycloud.Main` runs. The release does not say what
- * its program calls the handle and the input type, so a comment does.
- */
 function handleCall(
   { kind, name, contract }: Callee,
   answer: string,
