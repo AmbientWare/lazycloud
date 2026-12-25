@@ -149,7 +149,7 @@ Everything under `/` is on the disk, except:
 
 | Setting | Default | Python | Go |
 | --- | --- | --- | --- |
-| Idle time before it stops | 30 minutes | `keep_warm=` seconds, or `-1` to keep it running | `KeepWarm: new(time.Hour)`, or `new(-1 * time.Second)` |
+| Idle time before it stops | 30 minutes | `keep_warm=` seconds, or `-1` to keep it running | `KeepWarm: new(time.Hour)`, or `new(lazycloud.KeepWarmAlways)` |
 | Capacity | Not reclaimable, so a session is never cut off by a reclaim | `preemptible=True` | `Preemptible: new(true)` |
 | Command | Keeps the container running | `command=[...]` | `Command` |
 | Containers | One, since one container writes a disk at a time | none | none |

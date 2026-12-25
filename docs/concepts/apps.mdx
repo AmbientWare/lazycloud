@@ -138,8 +138,21 @@ lazycloud deploy .:analyze    # just the endpoint
 
 </CodeGroup>
 
-From Python, `app.deploy()` and `analyze.deploy()` do the same. A Go app deploys
-through the CLI.
+From Python, `app.deploy()` and `analyze.deploy()` do the same. In Go they are
+`app.Deploy` and `analyze.Deploy`. Call them from the function you pass to
+`lazycloud.Main`, such as this one:
+
+```go
+func deploy(ctx context.Context) error {
+	deployed, err := app.Deploy(ctx, lazycloud.DeployOptions{})
+	if err != nil {
+		return err
+	}
+	fmt.Println("deployed", len(deployed.Releases), "workloads")
+	return nil
+}
+```
+
 [Handler references](/cli/overview#handler-references) covers the syntax.
 
 ## Split an app across files
@@ -253,7 +266,9 @@ lazycloud deploy . --prune
 Pruning stops every deployed workload the app no longer declares and removes
 its schedules and routes. It needs the whole app, so a single-workload reference
 can't prune. Volumes, secrets, and stored data stay, even when you delete the
-whole app. From Python, `app.deploy(prune=True)`.
+whole app. From Python, `app.plan(prune=True)` previews and `app.deploy(prune=True)`
+deploys. In Go, `app.Plan` and `app.Deploy` take
+`lazycloud.DeployOptions{Prune: true}`.
 
 ## Call deployed workloads from other projects
 

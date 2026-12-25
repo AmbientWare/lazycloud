@@ -111,16 +111,47 @@ Runs a function, endpoint, or web app as a
 [live preview](/concepts#develop-test-deploy) until Ctrl+C or `--timeout`
 seconds. Each edit syncs only changed files, and a Go program is compiled again.
 When it does not compile, the error is shown and the last one that did keeps
-running. `--sync-dir` syncs a directory other than the current one. Python can
-also start a preview from code:
+running. `--sync-dir` syncs a directory other than the current one. Code can
+start a preview too:
 
-```python
+<CodeGroup>
+
+```python Python
 from page_stats import analyze
 
 analyze.serve(sync_dir=".")
 ```
 
-Functions, endpoints, web apps, and apps all have `.serve()` in Python.
+```go Go
+package main
+
+import (
+	"context"
+	"strings"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+type AnalyzeInput struct {
+	Text string `json:"text"`
+}
+
+var app = lazycloud.NewApp("page_stats")
+
+var analyze = app.Endpoint("analyze", func(ctx context.Context, in AnalyzeInput) (int, error) {
+	return len(strings.Fields(in.Text)), nil
+})
+
+func main() {
+	lazycloud.Main(func(ctx context.Context) error {
+		return analyze.Serve(ctx, lazycloud.ServeOptions{SyncDir: "."})
+	}, app)
+}
+```
+
+</CodeGroup>
+
+Functions, endpoints, web apps, and apps all have `.serve()`, `Serve` in Go.
 
 ## lazycloud shell
 
@@ -130,7 +161,8 @@ uv run lazycloud shell --container-id <id>
 ```
 
 Opens a shell in a new container of the handler's image, which stops when
-its last shell closes, or attaches one to a running container.
+its last shell closes, or attaches one to a running container. In Go, `Shell` on a
+workload or a `lazycloud.Container` opens the same shell from code.
 
 ## lazycloud ssh
 

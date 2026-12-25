@@ -32,7 +32,7 @@ workloads without one. Name the object: `reports:summarize_sales`. See
 The directory you named has Go code but no `package main`. Name the directory of the
 program whose `main` calls `lazycloud.Main`, such as `./cmd/billing`.
 
-## the lazycloud CLI is not installed, and Remote needs it to run this machine's code
+## the lazycloud CLI is not installed, and it builds and sends this machine's code
 
 A Go program calls `lazycloud` to compile and upload your working tree. Install it
 with `uv tool install lazycloud-client` and check that `lazycloud` is on your path.

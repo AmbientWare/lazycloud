@@ -131,10 +131,10 @@ the network flaky. In Go, `RetryOn` splits Python's `"failed"` into
 `FailureUserError` and `FailureLost`, beside `FailureTimeout`, and every kind
 retries without it.
 
-A policy is used as written. In Python, `retries` or `retry_delay_seconds` given
-next to one replace its `max_attempts` or `delay_seconds`. In Go, a deploy
-refuses the two together. The default of three retries applies when neither a
-policy nor `retries` is set.
+A policy is used as written, except that `retries` or `retry_delay_seconds` next to
+one replaces its `max_attempts` or `delay_seconds`. `Retries` and `RetryDelay` do the
+same in Go. The default of three retries applies when neither a policy nor `retries`
+is set.
 
 ## Do not repeat long work
 
