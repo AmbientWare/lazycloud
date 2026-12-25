@@ -1,0 +1,7 @@
+package: api
+output: ../../go/internal/api/openapi.gen.go
+generate:
+  models: true
+output-options:
+  nullable-type: true
+  skip-prune: true

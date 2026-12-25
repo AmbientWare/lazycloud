@@ -3,3 +3,4 @@
 package runnerproto
 
 //go:generate go tool oapi-codegen -config oapi-codegen.yaml ../../contracts/runner.yaml
+//go:generate go tool oapi-codegen -config ../../go/internal/runnerproto/oapi-codegen.yaml ../../contracts/runner.yaml

@@ -1,0 +1,108 @@
+openapi: 3.0.3
+info:
+  title: LazyCloud app manifest
+  version: "1"
+  description: |
+    What a program tells the CLI about the apps it defines. A compiled program
+    started with LAZYCLOUD_DESCRIBE writes one Manifest to the file that
+    variable names, and exits 0, or 1 with its definition errors on stderr. It
+    runs no handler and calls no API.
+
+    The CLI builds the images, stores the sources and fills in what depends on
+    them, so every language shares one deploy. A manifest can hold registry
+    credentials and is never printed.
+paths: {}
+components:
+  schemas:
+    Manifest:
+      type: object
+      additionalProperties: false
+      required: [protocol_version, apps]
+      properties:
+        protocol_version: { type: integer, enum: [1] }
+        apps:
+          type: array
+          items: { $ref: "#/components/schemas/App" }
+
+    App:
+      type: object
+      additionalProperties: false
+      required: [name, workloads]
+      properties:
+        name: { type: string }
+        workloads:
+          type: array
+          items: { $ref: "#/components/schemas/Workload" }
+
+    Workload:
+      type: object
+      additionalProperties: false
+      required: [spec, image]
+      properties:
+        spec:
+          description: The public API's WorkloadSpec without `source` and `image`.
+          type: object
+          x-go-type: json.RawMessage
+        image: { $ref: "#/components/schemas/Image" }
+        databases:
+          description: Databases that must exist, with the credentials listed, before the workload deploys.
+          type: array
+          items: { $ref: "#/components/schemas/Database" }
+        sync_source:
+          description: >-
+            Whether the container's workspace holds the source tree. A workload
+            with a handler always has its program there.
+          type: boolean
+          default: true
+
+    Image:
+      description: Exactly one of `image_id` and `definition`.
+      type: object
+      additionalProperties: false
+      properties:
+        image_id: { type: string }
+        definition:
+          description: The public API's ImageDefinition without `context`.
+          type: object
+          x-go-type: json.RawMessage
+        follows_machine:
+          description: >-
+            No architecture was chosen, so the image is built for the joined
+            machine the workload is pinned to, and for amd64 without one.
+          type: boolean
+          default: false
+        agent_harnesses:
+          description: Coding agents to install, for the architecture the image ends up with.
+          type: array
+          items: { type: string }
+        context: { $ref: "#/components/schemas/ImageContext" }
+
+    ImageContext:
+      description: Local files the build reads.
+      type: object
+      additionalProperties: false
+      required: [directory]
+      properties:
+        directory:
+          description: An absolute path on the machine the program ran on.
+          type: string
+        include:
+          description: Patterns under the directory; absent takes all of it.
+          type: array
+          items: { type: string }
+
+    Database:
+      type: object
+      additionalProperties: false
+      required: [request]
+      properties:
+        request:
+          description: The public API's CreateDatabaseRequest.
+          type: object
+          x-go-type: json.RawMessage
+        credentials:
+          description: The public API's CreateDatabaseCredentialRequest for each credential.
+          type: array
+          items:
+            type: object
+            x-go-type: json.RawMessage
