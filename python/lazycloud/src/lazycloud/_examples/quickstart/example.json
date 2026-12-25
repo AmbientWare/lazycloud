@@ -1,4 +1,4 @@
 {
   "name": "quickstart",
-  "description": "Run a Python function on remote compute."
+  "description": "Run a function on remote compute and serve it over HTTP."
 }

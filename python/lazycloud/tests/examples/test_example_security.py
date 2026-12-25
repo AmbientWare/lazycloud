@@ -21,27 +21,21 @@ from fastapi.testclient import TestClient
 
 import lazycloud
 
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "coding_agents" / "project"))
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "company_site" / "project"))
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "image_studio" / "project"))
+sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "coding_agents" / "python"))
+sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "company_site" / "python"))
+sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "image_studio" / "python"))
+sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "invoice_reader" / "python"))
+sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "lora_fine_tune" / "python"))
 sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "invoice_reader" / "project")
+    0, str(Path(lazycloud.__file__).parent / "_examples" / "purchase_approvals" / "python")
 )
 sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "lora_fine_tune" / "project")
+    0, str(Path(lazycloud.__file__).parent / "_examples" / "revenue_dashboard" / "python")
 )
 sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "purchase_approvals" / "project")
+    0, str(Path(lazycloud.__file__).parent / "_examples" / "video_highlights" / "python")
 )
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "revenue_dashboard" / "project")
-)
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "video_highlights" / "project")
-)
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "weekly_reports" / "project")
-)
+sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "weekly_reports" / "python"))
 
 from coding_agents.github_events import signature_matches
 from company_site.waitlist import JoinRequest, signup_id
