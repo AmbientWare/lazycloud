@@ -125,21 +125,21 @@ func fetch(ctx context.Context, url string) []byte {
 var _ = app.Function("presigned", func(ctx context.Context, _ lazycloud.None) (map[string]any, error) {
 	volume := lazycloud.Volume{Name: "conformance-links"}
 	must(volume.Create(ctx))
-	send(ctx, must(volume.PresignedURL(ctx, "put.txt", lazycloud.PresignOptions{Method: lazycloud.PresignPut})).Url, []byte("sent"))
+	send(ctx, must(volume.PresignedURL(ctx, "put.txt", lazycloud.PresignOptions{Method: lazycloud.PresignPut})).URL, []byte("sent"))
 	body := append(bytes.Repeat([]byte("p"), 5<<20), "tail"...)
 	plan := must(volume.CreateMultipartUpload(ctx, "parts.bin", int64(len(body)), 5<<20))
 	var parts []lazycloud.CompletedPart
 	for _, part := range plan.Parts {
 		content := body[part.Offset : part.Offset+part.SizeBytes]
-		parts = append(parts, lazycloud.CompletedPart{Number: part.Number, Etag: send(ctx, part.Url, content)})
+		parts = append(parts, lazycloud.CompletedPart{Number: part.Number, Etag: send(ctx, part.URL, content)})
 	}
-	must(volume.CompleteMultipartUpload(ctx, plan.UploadId, "parts.bin", parts))
+	must(volume.CompleteMultipartUpload(ctx, plan.UploadID, "parts.bin", parts))
 	dropped := must(volume.CreateMultipartUpload(ctx, "dropped.bin", 1, 0))
-	check(volume.AbortMultipartUpload(ctx, dropped.UploadId, "dropped.bin"))
+	check(volume.AbortMultipartUpload(ctx, dropped.UploadID, "dropped.bin"))
 	seen := map[string]any{
 		"read":  must(volume.ReadText(ctx, "put.txt")),
 		"parts": len(parts),
-		"whole": bytes.Equal(fetch(ctx, must(volume.PresignedURL(ctx, "parts.bin", lazycloud.PresignOptions{})).Url), body),
+		"whole": bytes.Equal(fetch(ctx, must(volume.PresignedURL(ctx, "parts.bin", lazycloud.PresignOptions{})).URL), body),
 		"files": names(ctx, volume),
 	}
 	return seen, volume.Delete(ctx)
@@ -182,9 +182,9 @@ var _ = app.Function("artifacts", func(ctx context.Context, _ lazycloud.None) (m
 	saved := must(artifact.Info(ctx))
 	zipped := must(must(lazycloud.Artifact{Path: folder}.Save(ctx)).Info(ctx))
 	seen := map[string]any{
-		"saved":  []any{saved.Filename, saved.TaskId.String() == lazycloud.TaskID(ctx)},
+		"saved":  []any{saved.Filename, saved.TaskID.String() == lazycloud.TaskID(ctx)},
 		"size":   saved.SizeBytes,
-		"public": string(fetch(ctx, must(artifact.PublicURL(ctx, time.Minute)).Url)),
+		"public": string(fetch(ctx, must(artifact.PublicURL(ctx, time.Minute)).URL)),
 		"folder": zipped.Filename,
 		"exists": must(artifact.Exists(ctx)),
 	}

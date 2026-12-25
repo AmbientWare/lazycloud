@@ -57,7 +57,7 @@ func (a Artifact) Save(ctx context.Context) (SavedArtifact, error) {
 		return SavedArtifact{}, err
 	}
 	saved, err := c.saveArtifact(ctx, source, api.CreateArtifactRequest{
-		TaskId: task, Filename: name, SizeBytes: source.size,
+		TaskID: task, Filename: name, SizeBytes: source.size,
 		ContentType: new(cmp.Or(a.ContentType, mime.TypeByExtension(filepath.Ext(name)), "application/octet-stream")),
 	})
 	return saved, errors.Join(err, remove())
@@ -73,10 +73,10 @@ func (c platform) saveArtifact(ctx context.Context, source localFile, request ap
 		return SavedArtifact{}, err
 	}
 	var complete api.CompleteArtifactRequest
-	if created.Upload.UploadId != nil {
+	if created.Upload.UploadID != nil {
 		complete.Parts = &parts
 	}
-	id := created.Artifact.Id.String()
+	id := created.Artifact.ID.String()
 	return SavedArtifact{ID: id}, c.tell(ctx, apiRequest{
 		method: http.MethodPost, path: []string{"artifacts", id, "complete"}, body: complete,
 	})

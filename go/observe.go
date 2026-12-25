@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -17,22 +18,33 @@ const pendingPoll = time.Second
 type outputKey struct{}
 
 // WithOutput makes calls given the returned context print what the remote
-// side prints to w, instead of to this process's standard error. Several calls
-// may write to w at once, and an error from it ends the call.
+// side prints to w. Without it that goes to standard error, and inside a
+// container nowhere unless Attach asks for it. Several calls may write to w at
+// once, and an error from it ends the call.
 func WithOutput(ctx context.Context, w io.Writer) context.Context {
 	return context.WithValue(ctx, outputKey{}, w)
 }
 
-func remoteOutput(ctx context.Context) io.Writer {
+// callOutput is where a call or an image build prints what the remote side
+// prints.
+func callOutput(ctx context.Context) io.Writer {
+	if !IsLocal() {
+		return chosenOutput(ctx, io.Discard)
+	}
+	return chosenOutput(ctx, os.Stderr)
+}
+
+// chosenOutput is WithOutput's writer, or standard without one.
+func chosenOutput(ctx context.Context, standard io.Writer) io.Writer {
 	if w, ok := ctx.Value(outputKey{}).(io.Writer); ok {
 		return w
 	}
-	return ErrorOutput(ctx)
+	return standard
 }
 
-func printEntry(ctx context.Context, entry LogEntry) error {
+func printEntry(w io.Writer, entry LogEntry) error {
 	text := strings.TrimSuffix(entry.Data, "\n") + "\n"
-	if _, err := io.WriteString(remoteOutput(ctx), text); err != nil {
+	if _, err := io.WriteString(w, text); err != nil {
 		return fmt.Errorf("print remote output: %w", err)
 	}
 	return nil

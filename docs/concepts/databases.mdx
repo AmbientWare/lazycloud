@@ -203,7 +203,7 @@ it, and `LAZYCLOUD_DB_SHOP_PASSWORD`. A hyphen in the name becomes an
 underscore. Inside the workload `db.url` and `db.password` read them, and
 `db.url_secret` and `db.password_secret` return the two names. In Go, `db.URL()`
 and `db.Password()` read them and return an error in a workload that doesn't
-list the database.
+list the database, and `db.URLSecret()` and `db.PasswordSecret()` return the names.
 
 That URL reaches the database inside the platform and works only from the
 workspace's containers. Without a [public address](#public-address), your own
@@ -635,7 +635,7 @@ for backup, err := range db.Manage().Backups(ctx) { // newest first
 	if err != nil {
 		return err
 	}
-	restored, err := lazycloud.Postgres{Name: "shop-restored"}.Manage().Restore(ctx, backup.Id.String())
+	restored, err := lazycloud.Postgres{Name: "shop-restored"}.Manage().Restore(ctx, backup.ID.String())
 	if err != nil {
 		return err
 	}
@@ -785,8 +785,6 @@ db = app.pod(
 package main
 
 import (
-	"time"
-
 	lazycloud "github.com/AmbientWare/lazycloud-go"
 )
 
@@ -802,7 +800,7 @@ var db = app.Pod("db", lazycloud.PodOptions{
 	Secrets:     []string{password.Name},
 	Disks:       []lazycloud.Disk{{Name: "shop-db", Size: "20Gi", MountPath: "/var/lib/postgresql/data"}},
 	Memory:      "1Gi",
-	KeepWarm:    new(-1 * time.Second), // never stops
+	KeepWarm:    new(lazycloud.KeepWarmAlways),
 	Preemptible: new(false),
 	Authorized:  new(true),
 })

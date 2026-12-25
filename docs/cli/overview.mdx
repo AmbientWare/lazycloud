@@ -56,6 +56,8 @@ it with:
 - `.` selects every app of the main package in the current directory.
 - `./cmd/billing` selects every app of the one in `cmd/billing`.
 - `.:hello` selects the workload named `hello`.
+- `.:billing.endpoint.hello` selects one when several apps or kinds use the name.
+- `.:billing.*` selects every workload of the app `billing`.
 
 The CLI compiles the package with the Go toolchain on your machine, so `go` needs
 to be on your `PATH`, and starts it to read the apps it passes to `lazycloud.Main`.

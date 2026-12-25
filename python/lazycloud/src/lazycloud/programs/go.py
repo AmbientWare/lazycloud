@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from lazycloud.exceptions import ProgramError
-from lazycloud.programs import AppFunctions, Selection
+from lazycloud.programs import AppFunctions, Selection, WorkloadDefinition
 from lazycloud.programs.manifest import describe_program
 
 if TYPE_CHECKING:
@@ -82,21 +82,35 @@ class GoPackage:
 
 
 def load_package(directory: Path, name: str, *, reference: str, terminal: Terminal) -> Selection:
-    """Build the Go package in `directory` and take its apps, or the workload `name` names."""
+    """Build the Go package in `directory` and take what `name` names of it.
+
+    That is every app without a name, one app as `app.*`, and one workload by
+    its name or, where several share it, as `app.kind.name`.
+    """
     package = GoPackage(directory.resolve())
     with terminal.step("Program", f"building {directory}") as step:
         apps = package.describe()
         step.done(str(directory))
     if not name:
         return Selection(reference, apps=apps)
+    if name.endswith(".*"):
+        chosen = tuple(app for app in apps if name == f"{app.app}.*")
+        if not chosen:
+            raise ProgramError(
+                f"{directory} defines no app named {name.removesuffix('.*')!r}",
+                hint=f"It defines {', '.join(app.app for app in apps) or 'none'}.",
+            )
+        return Selection(reference, apps=chosen)
     workloads = [workload for app in apps for workload in app.functions]
-    named = [workload for workload in workloads if workload.resource_name == name]
+    named = [item for item in workloads if name in (item.resource_name, _full_name(item))]
     if len(named) == 1:
         return Selection(reference, workload=named[0])
     if named:
         raise ProgramError(
-            f"{reference} names several workloads: "
-            + ", ".join(f"{item.kind.value} {name} of app {item._app_slug}" for item in named)
+            f"{reference} names several workloads",
+            hint="Name one of: "
+            + ", ".join(f"{directory}:{_full_name(item)}" for item in named)
+            + ".",
         )
     raise ProgramError(
         f"{directory} defines no workload named {name!r}",
@@ -104,6 +118,10 @@ def load_package(directory: Path, name: str, *, reference: str, terminal: Termin
         + (", ".join(f"{directory}:{item.resource_name}" for item in workloads) or "none")
         + ".",
     )
+
+
+def _full_name(workload: WorkloadDefinition) -> str:
+    return f"{workload._app_slug}.{workload.kind.value}.{workload.resource_name}"
 
 
 __all__ = ["GoPackage", "load_package"]

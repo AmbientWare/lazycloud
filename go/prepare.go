@@ -1,18 +1,14 @@
 package lazycloud
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,12 +20,7 @@ import (
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
-const (
-	cliName        = "lazycloud"
-	cliOutputBytes = 64 << 10
-	cliStopWait    = 10 * time.Second
-	maxRecordBytes = 1 << 20
-)
+const maxRecordBytes = 1 << 20
 
 // preview is a running `lazycloud serve`, from the record it keeps.
 type preview struct {
@@ -135,56 +126,32 @@ func (p *preparedReleases) release(ctx context.Context, c platform, reference st
 	return entry.id, nil
 }
 
-// workingTree is the release of what the app's package holds now.
-func (a *App) workingTree(ctx context.Context, c platform, name string) (uuid.UUID, error) {
+// reference names the app's workloads to the CLI: the one a selector
+// names, or every one of them.
+func (a *App) reference(selected string) (string, error) {
 	if a.Package == "" {
-		return uuid.Nil, &ConfigurationError{Message: fmt.Sprintf(
+		return "", &ConfigurationError{Message: fmt.Sprintf(
 			"app %s does not know its package: start the program with lazycloud.Main, or set App.Package to the main package that defines it", a.name)}
 	}
-	reference := a.Package + ":" + name
-	return a.prepared.release(ctx, c, reference, func() (uuid.UUID, error) { return prepareWithCLI(ctx, c, reference) })
+	return a.Package + ":" + a.name + "." + selected, nil
 }
 
-func prepareWithCLI(ctx context.Context, c platform, reference string) (uuid.UUID, error) {
-	command := exec.CommandContext(ctx, cliName, "prepare", reference, "--json") //nolint:gosec // G204: the reference is one argument, read by no shell.
-	command.Env = append(os.Environ(), "LAZYCLOUD_WORKSPACE="+c.workspace)
-	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
-	command.WaitDelay = cliStopWait
-	answer, problems := &tail{}, &tail{}
-	command.Stdout, command.Stderr = answer, io.MultiWriter(remoteOutput(ctx), problems)
-	err := command.Run()
-	if errors.Is(err, exec.ErrNotFound) {
-		return uuid.Nil, &ConfigurationError{Message: "the lazycloud CLI is not installed, and Remote needs it to run this machine's code: " +
-			"install it with `uv tool install lazycloud-client`, or call deployed functions through Lookup"}
-	}
-	if ctx.Err() != nil {
-		return uuid.Nil, cause(ctx)
-	}
+// workingTree is the release of a workload as the app's package defines it now.
+func (a *App) workingTree(ctx context.Context, c platform, selected string) (uuid.UUID, error) {
+	reference, err := a.reference(selected)
 	if err != nil {
-		detail := strings.TrimSpace(problems.String())
-		return uuid.Nil, &FunctionOperationError{Message: "lazycloud prepare " + reference + " failed: " + cmp.Or(detail, "it said nothing"), Err: err}
+		return uuid.Nil, err
 	}
-	var release struct {
-		ID uuid.UUID `json:"release_id"`
-	}
-	if err := json.Unmarshal(answer.data, &release); err != nil || release.ID == uuid.Nil {
-		return uuid.Nil, &FunctionOperationError{Message: "lazycloud prepare " + reference + " gave no release id; update the CLI", Err: err}
-	}
-	return release.ID, nil
+	return a.prepared.release(ctx, c, reference, func() (uuid.UUID, error) {
+		release, err := askCLI[struct {
+			ID uuid.UUID `json:"release_id"`
+		}](ctx, "prepare", reference)
+		if err == nil && release.ID == uuid.Nil {
+			err = &CLIError{Command: "prepare " + reference, Message: "it gave no release id; update the CLI"}
+		}
+		return release.ID, err
+	})
 }
-
-// tail keeps the end of what is written to it.
-type tail struct{ data []byte }
-
-func (t *tail) Write(p []byte) (int, error) {
-	t.data = append(t.data, p...)
-	if over := len(t.data) - cliOutputBytes; over > 0 {
-		t.data = bytes.Clone(t.data[over:])
-	}
-	return len(p), nil
-}
-
-func (t *tail) String() string { return string(t.data) }
 
 // containerWorkload is a pod or sandbox a container starts, prepared without
 // the CLI, which containers do not have.
@@ -218,7 +185,7 @@ func (w containerWorkload) prepare(ctx context.Context, c platform, spec api.Wor
 	if err != nil {
 		return uuid.Nil, err
 	}
-	spec.Image.ImageId = &built.Id
+	spec.Image.ImageID = &built.ID
 	if built.PythonVersion != nil {
 		major, rest, _ := strings.Cut(*built.PythonVersion, ".")
 		minor, _, _ := strings.Cut(rest, ".")
@@ -238,7 +205,7 @@ func (w containerWorkload) prepare(ctx context.Context, c platform, spec api.Wor
 		return uuid.Nil, err
 	}
 	release, err := fetch[api.Release](ctx, c, apiRequest{method: http.MethodPost, path: []string{"apps", w.app.name, "releases"}, body: spec})
-	return release.Id, err
+	return release.ID, err
 }
 
 // machineImage is the workload's image, for the architecture of the machine it

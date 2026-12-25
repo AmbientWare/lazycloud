@@ -167,30 +167,30 @@ func (e *Endpoint[In, Out]) define(d *definition) {
 	d.handler(e.handler == nil, len(o.OnStart), Hooks{})
 	d.contract(clientContract(reflect.TypeFor[In](), reflect.TypeFor[Out](), responseSchema))
 	d.retries(o.Retries, o.RetryDelay, o.RetryPolicy, 0)
-	d.http(api.HttpKindEndpoint, o.HTTPOptions)
-	d.spec.Http.Route = new("/" + strings.TrimLeft(o.Route, "/"))
-	methods := []api.HttpMethod{api.HttpMethodGET, api.HttpMethodPOST}
+	d.http(api.HTTPKindEndpoint, o.HTTPOptions)
+	d.spec.HTTP.Route = new("/" + strings.TrimLeft(o.Route, "/"))
+	methods := []api.HTTPMethod{api.HTTPMethodGET, api.HTTPMethodPOST}
 	if len(o.Methods) > 0 {
 		methods = nil
 	}
 	for _, name := range o.Methods {
-		method := api.HttpMethod(strings.ToUpper(strings.TrimSpace(name)))
+		method := api.HTTPMethod(strings.ToUpper(strings.TrimSpace(name)))
 		d.known("Methods", method)
 		methods = append(methods, method)
 	}
-	d.spec.Http.Methods = &methods
+	d.spec.HTTP.Methods = &methods
 }
 
 func (w *Web) define(d *definition) {
-	d.web(api.HttpKindWeb, w.handler == nil, w.options)
+	d.web(api.HTTPKindWeb, w.handler == nil, w.options)
 }
 
 func (r *Realtime[In, Out]) define(d *definition) {
-	d.web(api.HttpKindRealtime, r.handler == nil, r.options)
+	d.web(api.HTTPKindRealtime, r.handler == nil, r.options)
 	d.fail("its messages", messageTypes[In, Out]())
 }
 
-func (d *definition) web(kind api.HttpKind, unhandled bool, o WebOptions) {
+func (d *definition) web(kind api.HTTPKind, unhandled bool, o WebOptions) {
 	d.container(o.Resources, defaultCPU, o.Placement, true, o.Environment)
 	d.handler(unhandled, len(o.OnStart), Hooks{})
 	d.http(kind, o.HTTPOptions)
@@ -206,8 +206,8 @@ func (p *Pod) define(d *definition) {
 	d.spec.KeepWarmSeconds = d.seconds("KeepWarm", valueOr(o.KeepWarm, defaultPodKeepWarm))
 	d.spec.Authorized = new(valueOr(o.Authorized, false))
 	d.pod(api.PodKindPod, o.Command, o.Ports, o.Network)
-	d.spec.Pod.Tcp = unlessZero(o.TCP)
-	d.spec.Pod.Ssh = unlessZero(o.SSH)
+	d.spec.Pod.TCP = unlessZero(o.TCP)
+	d.spec.Pod.SSH = unlessZero(o.SSH)
 	d.disks(nil, o.Disks)
 	if check := o.HealthCheck; check != nil {
 		if !strings.HasPrefix(check.Path, "/") {
@@ -276,9 +276,9 @@ func (d *definition) container(r Resources, cpu float64, p Placement, preemptibl
 
 func (d *definition) resources(r Resources, cpu float64) {
 	resources := &d.spec.Resources
-	resources.CpuMillis = *millis(cmp.Or(r.CPU, cpu))
+	resources.CPUMillis = *millis(cmp.Or(r.CPU, cpu))
 	if r.CPULimit != 0 {
-		resources.CpuLimitMillis = millis(r.CPULimit)
+		resources.CPULimitMillis = millis(r.CPULimit)
 	}
 	resources.MemoryMib = *d.mebibytes("Memory", cmp.Or(r.Memory, defaultMemory))
 	if r.MemoryLimit != "" {
@@ -287,9 +287,9 @@ func (d *definition) resources(r Resources, cpu float64) {
 	if r.Disk != "" {
 		resources.DiskMib = d.mebibytes("Disk", r.Disk)
 	}
-	var models []api.GpuType
+	var models []api.GPUType
 	for _, model := range r.GPU {
-		gpu := api.GpuType(model)
+		gpu := api.GPUType(model)
 		d.known("GPU", gpu)
 		if !slices.Contains(models, gpu) {
 			models = append(models, gpu)
@@ -299,12 +299,12 @@ func (d *definition) resources(r Resources, cpu float64) {
 		d.failf("GPU: AnyGPU takes whatever has capacity, so nothing after it is reached; put it last")
 	}
 	if models != nil {
-		resources.Gpu = &models
+		resources.GPU = &models
 	}
 	if r.GPUCount < 0 {
 		d.failf("GPUCount cannot be negative")
 	}
-	resources.GpuCount = unlessZero(r.GPUCount)
+	resources.GPUCount = unlessZero(r.GPUCount)
 }
 
 func millis(cores float64) *int { return new(int(math.RoundToEven(cores * 1000))) }
@@ -401,9 +401,9 @@ func (d *definition) contract(contract *api.ClientContract, err error) {
 	d.spec.ClientContract = contract
 }
 
-func (d *definition) http(kind api.HttpKind, o HTTPOptions) {
+func (d *definition) http(kind api.HTTPKind, o HTTPOptions) {
 	domain := strings.ToLower(strings.TrimRight(strings.TrimSpace(o.Domain), "."))
-	d.spec.Http = &api.HttpSpec{Kind: kind, Workers: new(cmp.Or(o.Workers, 1)), Domain: unlessZero(domain)}
+	d.spec.HTTP = &api.HTTPSpec{Kind: kind, Workers: new(cmp.Or(o.Workers, 1)), Domain: unlessZero(domain)}
 	d.queue(cmp.Or(o.MaxPendingTasks, defaultHTTPPending), o.Autoscaler, o.CallbackURL)
 	d.spec.TimeoutSeconds = d.seconds("Timeout", cmp.Or(o.Timeout, defaultHTTPTimeout))
 	d.spec.Concurrency = new(cmp.Or(o.Concurrency, 1))
@@ -429,7 +429,7 @@ func (d *definition) queue(maxPending int, autoscaler *Autoscaler, callbackURL s
 	}
 	if callbackURL = strings.TrimSpace(callbackURL); callbackURL != "" {
 		d.fail("CallbackURL", checkCallbackURL(callbackURL))
-		d.spec.CallbackUrl = &callbackURL
+		d.spec.CallbackURL = &callbackURL
 	}
 }
 
@@ -451,25 +451,30 @@ func checkCallbackURL(text string) error {
 }
 
 func (d *definition) retries(retries *int, delay time.Duration, policy *RetryPolicy, standard int) {
-	if policy == nil {
-		policy = &RetryPolicy{MaxAttempts: max(valueOr(retries, standard), 0) + 1, Delay: delay}
-	} else if retries != nil || delay != 0 {
-		d.failf("set RetryPolicy, or Retries and RetryDelay, not both")
+	chosen := RetryPolicy{MaxAttempts: standard + 1}
+	if policy != nil {
+		chosen = *policy
+	}
+	if retries != nil {
+		chosen.MaxAttempts = max(*retries, 0) + 1
+	}
+	if delay != 0 {
+		chosen.Delay = max(delay, 0)
 	}
 	spec := &api.RetryPolicy{
-		MaxAttempts:  cmp.Or(policy.MaxAttempts, 1),
-		DelaySeconds: new(float32(policy.Delay.Seconds())),
-		Backoff:      new(api.RetryPolicyBackoff(cmp.Or(policy.Backoff, BackoffFixed))),
+		MaxAttempts:  cmp.Or(chosen.MaxAttempts, 1),
+		DelaySeconds: new(float32(chosen.Delay.Seconds())),
+		Backoff:      new(api.RetryPolicyBackoff(cmp.Or(chosen.Backoff, BackoffFixed))),
 	}
 	d.known("RetryPolicy.Backoff", *spec.Backoff)
-	if policy.MaxDelay != 0 {
-		if policy.MaxDelay < policy.Delay {
+	if chosen.MaxDelay != 0 {
+		if chosen.MaxDelay < chosen.Delay {
 			d.failf("RetryPolicy: MaxDelay cannot be lower than Delay")
 		}
-		spec.MaxDelaySeconds = new(float32(policy.MaxDelay.Seconds()))
+		spec.MaxDelaySeconds = new(float32(chosen.MaxDelay.Seconds()))
 	}
 	var kinds []api.RetryPolicyRetryOn
-	for _, kind := range unique(policy.RetryOn) {
+	for _, kind := range unique(chosen.RetryOn) {
 		d.known("RetryPolicy.RetryOn", api.RetryPolicyRetryOn(kind))
 		kinds = append(kinds, api.RetryPolicyRetryOn(kind))
 	}

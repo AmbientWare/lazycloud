@@ -58,7 +58,7 @@ func (k Container) Attach(ctx context.Context) (ContainerInfo, error) {
 		if err != nil {
 			return ContainerInfo{}, err
 		}
-		if err := printEntry(ctx, entry); err != nil {
+		if err := printEntry(chosenOutput(ctx, ErrorOutput(ctx)), entry); err != nil {
 			return ContainerInfo{}, err
 		}
 	}
@@ -124,7 +124,7 @@ func (p *Pod) Create(ctx context.Context, run PodRun) (*PodInstance, error) {
 	if err != nil {
 		return nil, err
 	}
-	request := api.CreateInstanceRequest{ReleaseId: &release}
+	request := api.CreateInstanceRequest{ReleaseID: &release}
 	if len(run.Command) > 0 {
 		request.Command = &run.Command
 	}
@@ -140,7 +140,7 @@ func (p *Pod) Create(ctx context.Context, run PodRun) (*PodInstance, error) {
 		return nil, err
 	}
 	return &PodInstance{
-		Container: Container{ID: started.Id.String()}, ReleaseID: started.ReleaseId.String(), URL: text(started.Url), ExpiresAt: started.ExpiresAt,
+		Container: Container{ID: started.ID.String()}, ReleaseID: started.ReleaseID.String(), URL: text(started.URL), ExpiresAt: started.ExpiresAt,
 	}, nil
 }
 
@@ -155,7 +155,7 @@ func (p *Pod) release(ctx context.Context, c platform) (uuid.UUID, error) {
 		return uuid.Nil, fmt.Errorf("devbox %s.%s runs one container: deploy it, then start and stop it with Resume and Pause", p.app.name, p.name)
 	}
 	if IsLocal() {
-		return p.app.workingTree(ctx, c, p.name)
+		return p.app.workingTree(ctx, c, selector(p.identity()))
 	}
 	return containerWorkload{
 		app: p.app, workload: p, image: p.options.Image, databases: p.options.Databases, sync: true,
@@ -170,7 +170,7 @@ func (c platform) createInstance(ctx context.Context, request api.CreateInstance
 	}
 	started, err := fetch[api.Instance](context.WithoutCancel(ctx), c, apiRequest{method: http.MethodPost, path: []string{"instances"}, body: request})
 	if err == nil && ctx.Err() != nil {
-		err = errors.Join(cause(ctx), c.abandonContainer(ctx, started.Id.String()))
+		err = errors.Join(cause(ctx), c.abandonContainer(ctx, started.ID.String()))
 	}
 	return started, err
 }

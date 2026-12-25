@@ -74,7 +74,7 @@ func TestQueueAndMapValuesAreJSONInEveryLanguage(t *testing.T) {
 	if err := settings.SetTTL(t.Context(), "k", addInput{}, 1); err != nil {
 		t.Fatal(err)
 	}
-	if sent := read[api.SetMapEntryRequest](t, platform.calls("PUT /maps/m/entries/k")[0].body); sent.TtlSeconds == nil || *sent.TtlSeconds != 1 {
+	if sent := read[api.SetMapEntryRequest](t, platform.calls("PUT /maps/m/entries/k")[0].body); sent.TTLSeconds == nil || *sent.TTLSeconds != 1 {
 		t.Fatal("a ttl under a second must not mean forever")
 	}
 }
@@ -300,7 +300,7 @@ func TestAnArtifactBelongsToItsTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	created := read[api.CreateArtifactRequest](t, platform.calls("POST /artifacts")[0].body)
-	if created.TaskId != taskNumber(1) || created.Filename != filepath.Base(folder)+".zip" {
+	if created.TaskID != taskNumber(1) || created.Filename != filepath.Base(folder)+".zip" {
 		t.Fatalf("created %+v", created)
 	}
 	packed, err := zip.NewReader(bytes.NewReader(saved), int64(len(saved)))

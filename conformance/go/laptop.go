@@ -60,7 +60,7 @@ var laptop = map[string]func(context.Context) any{
 		opened := must(box.SetNetwork(ctx, lazycloud.Network{}))
 		check(box.SetTTL(ctx, 10*time.Minute))
 		listed := slices.ContainsFunc(all(lazycloud.Sandboxes(ctx, "conformance")),
-			func(info lazycloud.SandboxInfo) bool { return info.Id.String() == box.ID })
+			func(info lazycloud.SandboxInfo) bool { return info.ID.String() == box.ID })
 		return map[string]any{
 			"blocked": []bool{blocked.BlockNetwork, opened.BlockNetwork, must(box.Network(ctx)).BlockNetwork},
 			"listed":  listed,

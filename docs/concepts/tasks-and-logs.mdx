@@ -40,10 +40,9 @@ fmt.Println(summary)
 
 </CodeGroup>
 
-Python calls made inside LazyCloud containers are quiet unless wrapped in `with
-output():`. In Go, such a `Remote` call adds what the other function prints to
-the caller's own log, unless you pass it the quiet context above. Silencing
-output leaves exceptions and stored logs intact.
+Calls made inside LazyCloud containers are quiet unless wrapped in `with
+output():` in Python or given a `WithOutput` context in Go. Silencing output leaves
+exceptions and stored logs intact.
 
 ## Lifecycle
 

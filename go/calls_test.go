@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +110,27 @@ func TestRemotePrintsTheCallsOutputAndReturnsItsValue(t *testing.T) {
 				t.Fatalf("a finished call was cancelled: %v", ids)
 			}
 		})
+	}
+}
+
+func TestWhatACallPrintsGoesToStandardErrorOnlyOutsideAContainer(t *testing.T) {
+	standard := os.Stderr
+	t.Cleanup(func() { os.Stderr = standard })
+	for container, want := range map[string]string{"": "printed\n", "c": ""} {
+		newPlatform(t, map[string]route{addRun: events(nil, map[string]any{"task": task(1, TaskQueued)}, logLine(1, "printed"), finishedRun(1, 3))})
+		t.Setenv("CONTAINER_ID", container)
+		path := filepath.Join(t.TempDir(), "stderr")
+		file, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = file
+		_, err = add().Remote(t.Context(), addInput{})
+		os.Stderr = standard
+		printed, unread := os.ReadFile(path)
+		if err := errors.Join(err, unread, file.Close()); err != nil || string(printed) != want {
+			t.Errorf("in container %q it printed %q, %v", container, printed, err)
+		}
 	}
 }
 
@@ -416,7 +439,7 @@ func TestAHandlersCallsAreItsTasksChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := read[api.SubmitTasksRequest](t, platform.calls(addSubmit)[0].body)
-	if request.ParentTaskId == nil || *request.ParentTaskId != taskNumber(1) || request.ReleaseId != nil {
+	if request.ParentTaskID == nil || *request.ParentTaskID != taskNumber(1) || request.ReleaseID != nil {
 		t.Fatalf("sent %s", platform.calls(addSubmit)[0].body)
 	}
 }

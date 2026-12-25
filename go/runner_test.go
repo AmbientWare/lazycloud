@@ -465,19 +465,71 @@ func TestWebAppsStreamAndSeeTheirCaller(t *testing.T) {
 	}
 }
 
+func (s *supervised) connect(path string) *websocket.Conn {
+	s.t.Helper()
+	//nolint:bodyclose // websocket.Dial leaves no response body to close.
+	conn, _, err := websocket.Dial(s.t.Context(), "ws://worker"+path, &websocket.DialOptions{HTTPClient: s.client, HTTPHeader: http.Header{"Origin": {"https://elsewhere.test"}}})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { _ = conn.CloseNow() })
+	return conn
+}
+
+func TestHTTPHandlersFinishWhenTheProcessIsTerminated(t *testing.T) {
+	t.Parallel()
+	socketAnswers := func(path, message string) func(*supervised) string {
+		return func(s *supervised) string {
+			conn := s.connect(path)
+			if err := conn.Write(s.t.Context(), websocket.MessageText, []byte(message)); err != nil {
+				s.t.Fatal(err)
+			}
+			_, data, err := conn.Read(s.t.Context())
+			if err != nil {
+				s.t.Fatal(err)
+			}
+			if _, _, err := conn.Read(s.t.Context()); websocket.CloseStatus(err) != websocket.StatusServiceRestart {
+				s.t.Errorf("the socket ended with %v", err)
+			}
+			return string(data)
+		}
+	}
+	for name, test := range map[string]struct {
+		load   string
+		answer func(*supervised) string
+	}{
+		"an endpoint": {
+			load: `"handler":"demo.endpoint.shapes","http":{"kind":"endpoint","concurrency":1}`,
+			answer: func(s *supervised) string {
+				got, _ := s.request("GET", "/?mode=stop", "")
+				return got.body
+			},
+		},
+		"a realtime handler": {
+			load: `"handler":"demo.web.talk","http":{"kind":"realtime","concurrency":1}`, answer: socketAnswers("/", "stop"),
+		},
+		"a web app's socket": {
+			load: `"handler":"demo.web.site","http":{"kind":"web","concurrency":1}`, answer: socketAnswers("/socket", ""),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := loadedRunner(t, test.load)
+			if got := test.answer(s); got != "finished" {
+				t.Errorf("answered %q", got)
+			}
+			_ = s.program.Wait()
+			if code := s.program.ProcessState.ExitCode(); code != 0 {
+				t.Errorf("exit %d: %s", code, s.stderr.String())
+			}
+		})
+	}
+}
+
 func TestRealtimeSendsEachResult(t *testing.T) {
 	t.Parallel()
 	talk := loadedRunner(t, `"handler":"demo.web.talk","http":{"kind":"realtime","concurrency":2}`)
 	sum := loadedRunner(t, `"handler":"demo.web.sum","http":{"kind":"realtime","concurrency":2}`)
-	connect := func(s *supervised) *websocket.Conn {
-		//nolint:bodyclose // websocket.Dial leaves no response body to close.
-		conn, _, err := websocket.Dial(t.Context(), "ws://worker/", &websocket.DialOptions{HTTPClient: s.client, HTTPHeader: http.Header{"Origin": {"https://elsewhere.test"}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.CloseNow() })
-		return conn
-	}
 	exchange := func(conn *websocket.Conn, message string, replies int) []string {
 		if err := conn.Write(t.Context(), websocket.MessageText, []byte(message)); err != nil {
 			t.Fatal(err)
@@ -492,7 +544,7 @@ func TestRealtimeSendsEachResult(t *testing.T) {
 		}
 		return got
 	}
-	conn := connect(talk)
+	conn := talk.connect("/")
 	const text = "MessageText "
 	exchange(conn, "none", 0)
 	for message, want := range map[string][]string{
@@ -511,7 +563,7 @@ func TestRealtimeSendsEachResult(t *testing.T) {
 	if _, _, err := conn.Read(t.Context()); websocket.CloseStatus(err) != websocket.StatusInternalError {
 		t.Errorf("a failed stream ended with %v", err)
 	}
-	if got := exchange(connect(sum), `{"a":1,"b":2}`, 1); !slices.Equal(got, []string{text + "3"}) {
+	if got := exchange(sum.connect("/"), `{"a":1,"b":2}`, 1); !slices.Equal(got, []string{text + "3"}) {
 		t.Errorf("a JSON message was answered with %q", got)
 	}
 	if got, _ := talk.request("GET", "/", ""); got != (response{404, "text/plain; charset=utf-8", "not found"}) {

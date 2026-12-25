@@ -68,9 +68,9 @@ you want to call as a function or serve over HTTP, an
 ## Keep a container up
 
 A deployed pod runs one container while it has connections and stops it after
-`keep_warm` seconds idle, 600 by default. `keep_warm=-1`, or `KeepWarm: new(-1 *
-time.Second)` in Go, keeps one up at all times, which suits a model server that
-can't wait for a cold start.
+`keep_warm` seconds idle, 600 by default. `keep_warm=-1`, or
+`KeepWarm: new(lazycloud.KeepWarmAlways)` in Go, keeps one up at all times, which
+suits a model server that can't wait for a cold start.
 
 ## Run more than one container
 
@@ -149,7 +149,8 @@ unless `timeout_seconds`, or `PodRun.Lifetime` in Go, says otherwise.
 | `disks` | `Disks` | Durable [disks](/concepts/disks); a pod with one runs one container. |
 
 `env`, `secrets`, `volumes`, and `machine` work as on every workload, and
-`lazycloud shell`, or `web.shell()` in Python, opens a shell in a pod container.
+`lazycloud shell`, `web.shell()` in Python, or `web.Shell` in Go opens a shell in a
+pod container.
 
 ## Expose a raw TCP port
 
@@ -218,10 +219,10 @@ func main() {
 		if err != nil {
 			return err
 		}
-		if deployed.Url == nil {
+		if deployed.URL == nil {
 			return errors.New("tcp-web has no address")
 		}
-		address, err := url.Parse(*deployed.Url)
+		address, err := url.Parse(*deployed.URL)
 		if err != nil {
 			return err
 		}

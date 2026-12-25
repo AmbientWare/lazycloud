@@ -131,6 +131,10 @@ type Hooks struct {
 	OnFinish  []AttemptHook
 }
 
+// KeepWarmAlways, as in KeepWarm: new(lazycloud.KeepWarmAlways), never stops a
+// container for being idle.
+const KeepWarmAlways = -1 * time.Second
+
 // FunctionOptions configures a function.
 type FunctionOptions struct {
 	Resources
@@ -154,7 +158,8 @@ type FunctionOptions struct {
 	MaxPendingTasks int
 	Autoscaler      *Autoscaler
 	// Retries is how many attempts may follow a failed one; 3 when nil.
-	// RetryPolicy, for more control, replaces it and RetryDelay.
+	// RetryPolicy gives more control; Retries and RetryDelay, when set, replace
+	// its MaxAttempts and Delay.
 	Retries     *int
 	RetryDelay  time.Duration
 	RetryPolicy *RetryPolicy
@@ -197,7 +202,8 @@ type EndpointOptions struct {
 	// Methods it answers; GET and POST when empty.
 	Methods []string
 	// Retries is how many attempts may follow a failed one; none when nil.
-	// RetryPolicy, for more control, replaces it and RetryDelay.
+	// RetryPolicy gives more control; Retries and RetryDelay, when set, replace
+	// its MaxAttempts and Delay.
 	Retries     *int
 	RetryDelay  time.Duration
 	RetryPolicy *RetryPolicy

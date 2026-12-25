@@ -16,9 +16,9 @@ import (
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
-func localAdd(application string) *Function[addInput, int] {
-	app := NewApp(application)
-	app.Package = "./cmd/" + application
+func localAdd() *Function[addInput, int] {
+	app := NewApp("math")
+	app.Package = "./cmd/math"
 	return app.Function("add", func(_ context.Context, in addInput) (int, error) { return in.A + in.B, nil })
 }
 
@@ -41,7 +41,7 @@ func TestRemoteRunsTheWorkingTreePreparedOnce(t *testing.T) {
 	runs := installCLI(t, `echo '{"release_id": "`+taskNumber(7).String()+`"}'; echo preparing >&2`)
 	var output strings.Builder
 	ctx := WithOutput(t.Context(), &output)
-	function := localAdd("math")
+	function := localAdd()
 	var callers sync.WaitGroup
 	for range 4 {
 		callers.Go(func() {
@@ -52,11 +52,11 @@ func TestRemoteRunsTheWorkingTreePreparedOnce(t *testing.T) {
 	}
 	callers.Wait()
 	ran, err := os.ReadFile(runs)
-	if err != nil || string(ran) != "prepare ./cmd/math:add --json|main\n" || output.String() != "preparing\n" {
+	if err != nil || string(ran) != "prepare ./cmd/math:math.function.add --json|main\n" || output.String() != "preparing\n" {
 		t.Fatalf("ran %q, printed %q, %v", ran, output.String(), err)
 	}
 	for _, asked := range platform.calls(addSubmit) {
-		if request := read[api.SubmitTasksRequest](t, asked.body); request.ReleaseId == nil || *request.ReleaseId != taskNumber(7) {
+		if request := read[api.SubmitTasksRequest](t, asked.body); request.ReleaseID == nil || *request.ReleaseID != taskNumber(7) {
 			t.Fatalf("submitted %s", asked.body)
 		}
 	}
@@ -76,7 +76,7 @@ func TestAWorkingTreeThatCannotBePreparedSaysWhy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			platform := newPlatform(t, nil)
 			test.install(t)
-			function := localAdd("math")
+			function := localAdd()
 			if test.forget {
 				function.app.Package = ""
 			}
@@ -149,12 +149,12 @@ func TestRemoteRunsAPreviewWhileItIsUp(t *testing.T) {
 			})
 			installCLI(t, `echo '{"release_id": "`+taskNumber(7).String()+`"}'`)
 			path := recordPreview(t, platform, "function", "add", "", test.expires)
-			if _, err := localAdd("math").Spawn(t.Context(), addInput{}); err != nil {
+			if _, err := localAdd().Spawn(t.Context(), addInput{}); err != nil {
 				t.Fatal(err)
 			}
 			sent := read[api.SubmitTasksRequest](t, platform.calls(addSubmit)[0].body)
-			if sent.ReleaseId == nil || *sent.ReleaseId != taskNumber(test.release) {
-				t.Fatalf("ran release %v", sent.ReleaseId)
+			if sent.ReleaseID == nil || *sent.ReleaseID != taskNumber(test.release) {
+				t.Fatalf("ran release %v", sent.ReleaseID)
 			}
 			if _, err := os.Stat(path); (err == nil) != (test.release == 8) {
 				t.Fatalf("the record is kept: %v", err)

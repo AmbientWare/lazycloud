@@ -49,8 +49,9 @@ def resourced() -> None: ...
     keep_warm=0,
     max_pending_tasks=50,
     autoscaler=lazycloud.Autoscaler(min_containers=1, max_containers=5, tasks_per_container=2),
+    retries=4,
     retry_policy=lazycloud.RetryPolicy(
-        max_attempts=5,
+        max_attempts=2,
         delay_seconds=1.5,
         backoff=lazycloud.RetryBackoff.Exponential,
         max_delay_seconds=30,

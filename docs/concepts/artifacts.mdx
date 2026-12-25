@@ -61,7 +61,7 @@ var createReport = app.Function("create_report", func(ctx context.Context, in Sa
 		return "", err
 	}
 	link, err := saved.PublicURL(ctx, time.Hour)
-	return link.Url, err
+	return link.URL, err
 })
 
 func main() { lazycloud.Main(nil, app) }

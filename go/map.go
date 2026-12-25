@@ -36,7 +36,7 @@ func (m Map[V]) SetTTL(ctx context.Context, key string, value V, ttl time.Durati
 	seconds := int((ttl + time.Second - 1) / time.Second)
 	return tell(ctx, apiRequest{
 		method: http.MethodPut, path: m.path("entries", key),
-		body: api.SetMapEntryRequest{Value: stored, TtlSeconds: &seconds},
+		body: api.SetMapEntryRequest{Value: stored, TTLSeconds: &seconds},
 	})
 }
 

@@ -41,8 +41,8 @@ var (
 	_ = app.Function("queued", nothing, lazycloud.FunctionOptions{
 		Timeout: 90 * time.Second, Concurrency: 4, InProcess: true, KeepWarm: new(time.Duration(0)), MaxPendingTasks: 50,
 		Autoscaler: &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: 5, TasksPerContainer: 2},
-		RetryPolicy: &lazycloud.RetryPolicy{
-			MaxAttempts: 5, Delay: 1500 * time.Millisecond, Backoff: lazycloud.BackoffExponential, MaxDelay: 30 * time.Second,
+		Retries:    new(4), RetryPolicy: &lazycloud.RetryPolicy{
+			MaxAttempts: 2, Delay: 1500 * time.Millisecond, Backoff: lazycloud.BackoffExponential, MaxDelay: 30 * time.Second,
 			RetryOn: []lazycloud.FailureKind{lazycloud.FailureTimeout},
 		},
 		CallbackURL: "https://example.com/done", Authorized: new(false),
