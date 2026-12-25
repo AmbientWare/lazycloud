@@ -118,7 +118,7 @@ func (f fixture) workspaceImageRepository(t *testing.T, workspace identity.Works
 }
 
 func numpy() apitypes.ImageDefinition {
-	return apitypes.ImageDefinition{PythonVersion: "3.12", PythonPackages: &[]string{"numpy"}}
+	return apitypes.ImageDefinition{PythonVersion: new("3.12"), PythonPackages: &[]string{"numpy"}}
 }
 
 func TestEqualDefinitionsShareOneImageAuthorizedPerWorkspace(t *testing.T) {
@@ -126,7 +126,7 @@ func TestEqualDefinitionsShareOneImageAuthorizedPerWorkspace(t *testing.T) {
 	f := newFixture(t)
 	a, b, c := f.workspace(t, "a"), f.workspace(t, "b"), f.workspace(t, "c")
 
-	plain, err := f.images.Resolve(t.Context(), a, apitypes.ImageDefinition{PythonVersion: "3.12"})
+	plain, err := f.images.Resolve(t.Context(), a, apitypes.ImageDefinition{PythonVersion: new("3.12")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +379,7 @@ func TestDeployableNeedsAReadyImageForTheRuntime(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ws := f.workspace(t, "a")
-	plain, err := f.images.Build(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: "3.12"}, false)
+	plain, err := f.images.Build(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: new("3.12")}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,17 +387,28 @@ func TestDeployableNeedsAReadyImageForTheRuntime(t *testing.T) {
 	digest := pushRandom(t, repository+":plain")
 	host := f.host(t)
 	f.publish(t, host, placeAndStart(t, f, host), repository, digest)
-	if ref, err := f.images.Deployable(t.Context(), ws, plain.Image.ID, "3.12"); err != nil || ref != repository+"@"+digest {
+	if ref, err := f.images.Deployable(t.Context(), ws, plain.Image.ID, new(apitypes.N312)); err != nil || ref != repository+"@"+digest {
 		t.Fatal(ref, err)
 	}
-	if _, err := f.images.Deployable(t.Context(), ws, plain.Image.ID, "3.11"); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+	if _, err := f.images.Deployable(t.Context(), ws, plain.Image.ID, new(apitypes.N311)); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("a runtime of another Python version is rejected: %v", err)
+	}
+	if _, err := f.images.Deployable(t.Context(), ws, plain.Image.ID, nil); err != nil {
+		t.Fatalf("a workload that needs no Python runs on an image that has it: %v", err)
+	}
+	published := f.images.FilesystemRepository(ws)
+	bare, err := f.images.RegisterFilesystem(t.Context(), ws, published+"@"+pushRandom(t, published+":bare"), "amd64", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.images.Deployable(t.Context(), ws, bare, new(apitypes.N312)); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("an image without Python is rejected for a workload with it: %v", err)
 	}
 	built, err := f.images.Resolve(t.Context(), ws, numpy())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.images.Deployable(t.Context(), ws, built.Image.ID, "3.12"); !errors.Is(err, images.ErrNotReady) {
+	if _, err := f.images.Deployable(t.Context(), ws, built.Image.ID, new(apitypes.N312)); !errors.Is(err, images.ErrNotReady) {
 		t.Fatalf("an unbuilt image cannot deploy: %v", err)
 	}
 }
@@ -406,21 +417,21 @@ func TestDefinitionsNeedReadableInputs(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ws := f.workspace(t, "a")
-	missingBase := apitypes.ImageDefinition{PythonVersion: "3.11"}
+	missingBase := apitypes.ImageDefinition{PythonVersion: new("3.11")}
 	if _, err := f.images.Resolve(t.Context(), ws, missingBase); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("a base that does not exist is rejected: %v", err)
 	}
-	context := apitypes.ImageDefinition{PythonVersion: "3.12", Context: &apitypes.SourceRef{Sha256: strings.Repeat("0", 64)}}
+	context := apitypes.ImageDefinition{PythonVersion: new("3.12"), Context: &apitypes.SourceRef{Sha256: strings.Repeat("0", 64)}}
 	if _, err := f.images.Resolve(t.Context(), ws, context); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("a context the workspace did not upload is rejected: %v", err)
 	}
 	for _, model := range []string{"A100", "any"} {
-		gpu := apitypes.ImageDefinition{PythonVersion: "3.12", Gpu: new(model)}
+		gpu := apitypes.ImageDefinition{PythonVersion: new("3.12"), Gpu: new(model)}
 		if _, err := f.images.Resolve(t.Context(), ws, gpu); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 			t.Fatalf("a GPU build names one model, not %q: %v", model, err)
 		}
 	}
-	secret := apitypes.ImageDefinition{PythonVersion: "3.12", Secrets: &[]string{"TOKEN"}}
+	secret := apitypes.ImageDefinition{PythonVersion: new("3.12"), Secrets: &[]string{"TOKEN"}}
 	if _, err := f.images.Resolve(t.Context(), ws, secret); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("a secret the workspace does not have is rejected: %v", err)
 	}
@@ -428,13 +439,13 @@ func TestDefinitionsNeedReadableInputs(t *testing.T) {
 		PlatformTransferBackoff: images.PlatformTransferBackoff,
 		Registry:                "127.0.0.1:1", Repository: "lazycloud", Insecure: true, ManagedBase: "127.0.0.1:1/library/python:{version}-slim",
 	})
-	if _, err := unreachable.Resolve(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: "3.12"}); !errors.Is(err, images.ErrRegistryUnavailable) {
+	if _, err := unreachable.Resolve(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: new("3.12")}); !errors.Is(err, images.ErrRegistryUnavailable) {
 		t.Fatalf("an unreachable registry is unavailable, not invalid: %v", err)
 	}
 }
 
 func withSecret() apitypes.ImageDefinition {
-	return apitypes.ImageDefinition{PythonVersion: "3.12", Commands: &[]string{`test -n "$TOKEN"`}, Secrets: &[]string{"TOKEN", "TOKEN"}}
+	return apitypes.ImageDefinition{PythonVersion: new("3.12"), Commands: &[]string{`test -n "$TOKEN"`}, Secrets: &[]string{"TOKEN", "TOKEN"}}
 }
 
 func TestBuildSecretsAreMountedAndKeyTheImage(t *testing.T) {

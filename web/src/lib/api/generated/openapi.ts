@@ -2293,7 +2293,7 @@ export interface paths {
         put?: never;
         /**
          * Run the function's active release with JSON arguments
-         * @description The body's `args` and `kwargs`, or else the whole body, become the arguments, and query parameters are added as keyword arguments.
+         * @description The body's `args` and `kwargs`, or else the whole body, become the arguments, and query parameters are added as keyword arguments: a JSON number as that number, anything else as a string, and a repeated parameter as a list.
          */
         post: operations["invokeFunction"];
         delete?: never;
@@ -4224,7 +4224,8 @@ export interface components {
         WorkloadSpec: {
             kind: components["schemas"]["WorkloadKind"];
             name: components["schemas"]["WorkloadName"];
-            /** @description module:qualname within the source archive; pods have none */
+            runtime?: components["schemas"]["Runtime"];
+            /** @description The handler the runtime loads; pods have none. */
             handler?: string;
             source: components["schemas"]["SourceRef"];
             image: components["schemas"]["ImageSpec"];
@@ -4280,6 +4281,11 @@ export interface components {
             docker_enabled?: boolean;
             checkpoint?: components["schemas"]["CheckpointSpec"];
         };
+        /**
+         * @description The SDK a workload's handler is written with.
+         * @enum {string}
+         */
+        Runtime: "python" | "go";
         SourceRef: {
             sha256: components["schemas"]["Sha256"];
         };
@@ -4288,7 +4294,7 @@ export interface components {
              * @description The Python minor version the runtime is mounted for.
              * @enum {string}
              */
-            python_version: "3.11" | "3.12" | "3.13" | "3.14";
+            python_version?: "3.11" | "3.12" | "3.13" | "3.14";
             image_id?: components["schemas"]["ImageId"];
             /** @description The image by digest the release runs, set by the server. */
             readonly reference?: string;
@@ -4378,7 +4384,7 @@ export interface components {
              */
             parent_task_id?: string;
         };
-        /** @description A task's arguments. A cloudpickle input refers to each pending FunctionCall it contains by the persistent id `("function_call", task_id)` and lists those ids in `depends_on`; the task waits until they succeed and the runner resolves each id to that task's result. */
+        /** @description A task's arguments. A cloudpickle input refers to each pending FunctionCall it contains by the persistent id `("function_call", task_id)` and lists those ids in `depends_on`; the task waits until they succeed and the runner resolves each id to that task's result. JSON has no such reference, so a JSON input takes no `depends_on`. */
         TaskInput: components["schemas"]["Payload"] & {
             depends_on?: string[];
         };
@@ -4522,7 +4528,7 @@ export interface components {
             /** Format: date-time */
             time: string;
         };
-        /** @description Callables the runner invokes with a context object, each a `module:qualname` reference into the source. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome. */
+        /** @description Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome. */
         LifecycleHooks: {
             on_start?: components["schemas"]["HookReferences"];
             on_running?: components["schemas"]["HookReferences"];
@@ -5544,7 +5550,7 @@ export interface components {
         /** @description What an image contains. Steps run in order after python_packages and before commands. */
         ImageDefinition: {
             /** @description A supported minor release or an exact patch release. */
-            python_version: string;
+            python_version?: string;
             /**
              * @description Micromamba provides Python and the base environment.
              * @default false
@@ -5592,7 +5598,8 @@ export interface components {
         Image: {
             id: components["schemas"]["ImageId"];
             kind: components["schemas"]["ImageKind"];
-            python_version: string;
+            /** @description Missing for an image defined without Python. */
+            python_version?: string;
             architecture: components["schemas"]["ImageArchitecture"];
             /** @description The image is published and can be deployed. */
             ready: boolean;
@@ -5683,6 +5690,8 @@ export interface components {
             task: components["schemas"]["Task"];
             /** @description The JSON value the function returned, once it succeeded. */
             result?: unknown;
+            /** @description The function succeeded with a value that has no JSON form. */
+            result_omitted?: boolean;
         };
         DomainRequest: {
             hostname: string;

@@ -39,16 +39,18 @@ const (
 )
 
 type containerRuntime struct {
-	InProcess bool                      `json:"in_process,omitempty"`
-	Hooks     *hostproto.LifecycleHooks `json:"hooks,omitempty"`
-	SecretEnv []string                  `json:"secret_env,omitempty"`
+	RunnerCommand []string                  `json:"runner_command,omitempty"`
+	InProcess     bool                      `json:"in_process,omitempty"`
+	Hooks         *hostproto.LifecycleHooks `json:"hooks,omitempty"`
+	SecretEnv     []string                  `json:"secret_env,omitempty"`
 }
 
 func runtimeOf(spec *hostproto.StartContainer) containerRuntime {
 	return containerRuntime{
-		InProcess: spec.GetFunction().GetInProcess(),
-		Hooks:     spec.GetFunction().GetHooks(),
-		SecretEnv: slices.Sorted(maps.Keys(spec.GetSecrets())),
+		RunnerCommand: spec.GetFunction().GetRunnerCommand(),
+		InProcess:     spec.GetFunction().GetInProcess(),
+		Hooks:         spec.GetFunction().GetHooks(),
+		SecretEnv:     slices.Sorted(maps.Keys(spec.GetSecrets())),
 	}
 }
 
@@ -190,7 +192,7 @@ func (c *container) configure() *hostproto.Configure {
 	}
 	configure.Handler = c.handler
 	configure.Slots = arith.ClampInt32(c.attempts.slots)
-	configure.RunnerCommand = []string{"python3", "-m", "runner"}
+	configure.RunnerCommand = c.runtime.RunnerCommand
 	configure.WorkingDirectory = containerWorkspace
 	configure.InProcess = c.runtime.InProcess
 	configure.Hooks = c.runtime.Hooks
@@ -368,9 +370,9 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		defer func() { holder.settle(err) }()
 	}
 	var runtime string
-	if version := spec.GetPythonVersion(); pod == nil || version != "" {
+	if spec.PythonVersion != nil {
 		var err error
-		if runtime, err = c.a.pythonRuntime(version); err != nil {
+		if runtime, err = c.a.pythonRuntime(spec.GetPythonVersion()); err != nil {
 			return err
 		}
 	}
@@ -532,7 +534,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 }
 
 func (a *Agent) pythonRuntime(version string) (string, error) {
-	if version == "" || !filepath.IsLocal(version) || filepath.Base(version) != version {
+	if !filepath.IsLocal(version) || filepath.Base(version) != version {
 		return "", fmt.Errorf("python version %q is not a runtime name", version)
 	}
 	runtime := filepath.Join(a.cfg.RuntimeDir, version)

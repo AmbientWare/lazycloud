@@ -96,7 +96,7 @@ _DOCKER_INSTALL_COMMANDS = (
 class ImageBuildResult:
     success: bool
     image_id: str = ""
-    python_version: str = ""
+    python_version: str | None = None
     build_id: str = ""
     error: str = ""
 
@@ -110,7 +110,7 @@ class ImageVerification:
     exists: bool
     build_id: str = ""
     reason: str = ""
-    python_version: str = ""
+    python_version: str | None = None
 
 
 @dataclass(frozen=True)

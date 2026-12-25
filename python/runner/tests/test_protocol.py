@@ -15,10 +15,11 @@ from lazycloud._shared.function_payloads import cloudpickle_bytes
 
 HANDLERS = """
 import asyncio
+import threading
 import dataclasses
 import sys
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 from lazycloud._shared.task_context import current_root_task_id, current_task_id
 
 
@@ -49,6 +50,22 @@ def echo(value):
 
 def make_set():
     return {1, 2}
+
+
+class Picture(BaseModel):
+    png: bytes
+
+
+def make_image():
+    return Picture(png=bytes([0x89, 0xFF]))
+
+
+def make_lock():
+    return threading.Lock()
+
+
+def make_secret():
+    return {"token": SecretStr("hunter2")}
 
 
 class Table:
@@ -207,12 +224,28 @@ def test_failures_report_the_error_and_keep_serving(
 
     assert runner.close()[0] == 0
 
-    unencodable = start_runner(workdir)
-    unencodable.load("handlers:make_set")
-    header, payload = unencodable.invoke(_json([]))
-    assert header["type"] == "failed"
-    assert header["error"]["type"] == "ValueError"
-    assert isinstance(cloudpickle.loads(payload), ValueError)
+    for handler in ("make_lock", "make_secret"):
+        unencodable = start_runner(workdir)
+        unencodable.load(f"handlers:{handler}")
+        header, payload = unencodable.invoke(_json([]))
+        assert header["type"] == "failed"
+        assert header["error"]["type"] == "ValueError"
+        assert isinstance(cloudpickle.loads(payload), ValueError)
+
+
+@pytest.mark.parametrize("handler", ["make_set", "make_image"])
+def test_a_json_call_keeps_a_result_json_cannot_hold(
+    workdir: Path, start_runner: StartRunner, handler: str
+) -> None:
+    runner = start_runner(workdir)
+    runner.load(f"handlers:{handler}")
+
+    header, payload = runner.invoke(b"{}")
+
+    assert header["type"] == "succeeded", header
+    assert header["result_encoding"] == "cloudpickle"
+    assert header["display"]["text"]
+    assert payload
 
 
 def test_a_handler_sees_its_task_and_root_task(workdir: Path, start_runner: StartRunner) -> None:

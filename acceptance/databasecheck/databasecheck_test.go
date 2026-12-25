@@ -248,8 +248,8 @@ func (c *check) release(functions ...function) (app string) {
 	var specs []apitypes.WorkloadSpec
 	for _, f := range functions {
 		spec := apitypes.WorkloadSpec{
-			Kind: apitypes.WorkloadKindFunction, Name: f.name, Handler: new("client:" + f.handler),
-			Source: apitypes.SourceRef{Sha256: digest}, Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
+			Kind: apitypes.WorkloadKindFunction, Name: f.name, Runtime: new(apitypes.Python), Handler: new("client:" + f.handler),
+			Source: apitypes.SourceRef{Sha256: digest}, Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 			Resources: apitypes.Resources{CpuMillis: 250, MemoryMib: 256}, TimeoutSeconds: new(int(f.timeout.Seconds())),
 		}
 		if f.secrets != nil {

@@ -1,11 +1,13 @@
 package images
 
 import (
+	"bytes"
 	"encoding/hex"
 	"strings"
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
 const (
@@ -68,36 +70,36 @@ func TestEveryBaseInstallsPackagesWithUV(t *testing.T) {
 		install string
 	}{
 		"managed base": {
-			def:  apitypes.ImageDefinition{PythonVersion: "3.12", PythonPackages: &[]string{"numpy"}},
+			def:  apitypes.ImageDefinition{PythonVersion: new("3.12"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM registry.example.com/lazycloud/release/python:3.12-1.0.0", python: pathPython,
 		},
 		"managed base, patch release": {
-			def:  apitypes.ImageDefinition{PythonVersion: "3.12.4", PythonPackages: &[]string{"numpy"}},
+			def:  apitypes.ImageDefinition{PythonVersion: new("3.12.4"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM registry.example.com/lazycloud/release/python:3.12-1.0.0", python: pathPython, install: "3.12.4",
 		},
 		"user base with Python": {
-			def:  apitypes.ImageDefinition{PythonVersion: "3.11", BaseImage: new("docker.io/library/python:3.11-slim"), PythonPackages: &[]string{"numpy"}},
+			def:  apitypes.ImageDefinition{PythonVersion: new("3.11"), BaseImage: new("docker.io/library/python:3.11-slim"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM docker.io/library/python:3.11-slim", python: pathPython,
 		},
 		"user base with another Python": {
-			def:  apitypes.ImageDefinition{PythonVersion: "3.12", BaseImage: new("docker.io/library/python:3.11-slim"), PythonPackages: &[]string{"numpy"}},
+			def:  apitypes.ImageDefinition{PythonVersion: new("3.12"), BaseImage: new("docker.io/library/python:3.11-slim"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM docker.io/library/python:3.11-slim", python: "/usr/local/bin/python3.12", install: "3.12",
 		},
 		"user base without Python": {
-			def:  apitypes.ImageDefinition{PythonVersion: "3.13", BaseImage: new("docker.io/library/ubuntu:24.04"), PythonPackages: &[]string{"numpy"}},
+			def:  apitypes.ImageDefinition{PythonVersion: new("3.13"), BaseImage: new("docker.io/library/ubuntu:24.04"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM docker.io/library/ubuntu:24.04", python: "/usr/local/bin/python3.13", install: "3.13",
 		},
 		"Dockerfile without Python": {
-			def:  apitypes.ImageDefinition{PythonVersion: "3.11", Dockerfile: new("FROM docker.io/library/debian:trixie-slim\nRUN true\n"), PythonPackages: &[]string{"numpy"}},
+			def:  apitypes.ImageDefinition{PythonVersion: new("3.11"), Dockerfile: new("FROM docker.io/library/debian:trixie-slim\nRUN true\n"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM docker.io/library/debian:trixie-slim", python: "/usr/local/bin/python3.11", install: "3.11",
 		},
 		"Dockerfile with Python": {
-			def:  apitypes.ImageDefinition{PythonVersion: "3.14", Dockerfile: new("FROM docker.io/library/python:3.14-slim\n"), PythonPackages: &[]string{"numpy"}},
+			def:  apitypes.ImageDefinition{PythonVersion: new("3.14"), Dockerfile: new("FROM docker.io/library/python:3.14-slim\n"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM docker.io/library/python:3.14-slim", python: pathPython,
 		},
 		"micromamba": {
 			def: apitypes.ImageDefinition{
-				PythonVersion: "3.12", Micromamba: new(true), PythonPackages: &[]string{"numpy"},
+				PythonVersion: new("3.12"), Micromamba: new(true), PythonPackages: &[]string{"numpy"},
 				Steps: &[]apitypes.ImageStep{{Kind: apitypes.Micromamba, Args: &[]string{"ffmpeg"}}},
 			},
 			from: "FROM registry.example.com/lazycloud/release/python:3.12-1.0.0", python: pathPython,
@@ -125,5 +127,33 @@ func TestImageIdentityStaysAcrossReleases(t *testing.T) {
 	got := hex.EncodeToString(imageDigest("FROM scratch\n", "amd64", []byte{1}, buildInputs{Workspace: "w", Secrets: map[string]string{"A": "1"}, GPU: "L4"}))
 	if want := "3e81eb3e00e0a6e45ae286b05979ae5f6eba9646cc91de78d79bbd22849c2d13"; got != want {
 		t.Errorf("an unchanged definition's identity is %s, was %s; every image would build again", got, want)
+	}
+}
+
+func TestAnImageWithoutPythonGetsNone(t *testing.T) {
+	t.Parallel()
+	base := "docker.io/library/python:3.12-slim"
+	def := apitypes.ImageDefinition{BaseImage: &base, Commands: &[]string{"true"}}
+	if lines := renderLines(t, def); len(installs(t, lines)) != 0 || strings.Contains(strings.Join(lines, "\n"), "/uv ") {
+		t.Errorf("Python is set up:\n%s", strings.Join(lines, "\n"))
+	}
+	digest := func(python *string) []byte {
+		s, err := validate(apitypes.ImageDefinition{BaseImage: &base, PythonVersion: python})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return imageDigest("FROM "+base+"\n", s.architecture, s.context, s.inputs(identity.WorkspaceID{}, nil))
+	}
+	if bytes.Equal(digest(nil), digest(new("3.12"))) {
+		t.Error("one base with and without Python is one image")
+	}
+	for name, def := range map[string]apitypes.ImageDefinition{
+		"no base":         {},
+		"Python packages": {BaseImage: &base, PythonPackages: &[]string{"numpy"}},
+		"micromamba":      {BaseImage: &base, Micromamba: new(true)},
+	} {
+		if _, err := validate(def); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+			t.Errorf("%s without python_version: %v, want an invalid request", name, err)
+		}
 	}
 }

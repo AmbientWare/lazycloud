@@ -13,6 +13,10 @@ sql:
         output_db_file_name: queries_db.go
         output_models_file_name: queries_models.go
         overrides:
+          # sqlc types a view's column from the table as it was when the
+          # view was created, before the column could be null.
+          - column: workspace_image_views.python_version
+            go_type: { type: string, pointer: true }
           - db_type: uuid
             go_type: github.com/google/uuid.UUID
           - db_type: uuid

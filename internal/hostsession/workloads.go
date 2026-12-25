@@ -277,7 +277,7 @@ func (s *Server) CompleteFilesystemImage(ctx context.Context, req *hostproto.Com
 	if err != nil {
 		return nil, s.grpcError(ctx, err)
 	}
-	python := string(route.Spec.Image.PythonVersion)
+	python := route.Spec.Image.PythonVersion
 	architecture := req.GetArchitecture()
 	if architecture == "" {
 		architecture = "amd64"

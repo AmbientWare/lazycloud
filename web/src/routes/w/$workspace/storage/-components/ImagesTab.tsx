@@ -56,7 +56,7 @@ export function ImagesTab({ workspace }: { workspace: string }) {
               </span>
             </TableCell>
             <TableCell>{KIND_LABELS[image.kind]}</TableCell>
-            <TableCell className="font-mono">{image.python_version}</TableCell>
+            <TableCell className="font-mono">{image.python_version ?? "—"}</TableCell>
             <TableCell className="font-mono">{image.architecture}</TableCell>
             <TableCell className="text-muted-foreground">
               {image.ready ? "Ready" : "Not ready"}

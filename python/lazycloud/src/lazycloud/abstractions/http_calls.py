@@ -89,6 +89,7 @@ def http_workload_spec(
         source_sha256=source_sha256,
         image=image,
     )
+    spec["runtime"] = "python"
     spec["handler"] = handler
     spec["concurrency"] = concurrency
     spec["http"] = http

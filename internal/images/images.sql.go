@@ -427,7 +427,7 @@ type ImageOfParams struct {
 
 type ImageOfRow struct {
 	Digest        []byte
-	PythonVersion string
+	PythonVersion *string
 	Architecture  string
 	Converted     bool
 	Filesystem    bool
@@ -529,7 +529,7 @@ type InsertImageParams struct {
 	Digest        []byte
 	ID            string
 	Dockerfile    string
-	PythonVersion string
+	PythonVersion *string
 	Architecture  string
 	BuildSecrets  []byte
 	BuildGpu      string
@@ -686,7 +686,7 @@ from images where digest = $1 for update
 type LockImageRow struct {
 	Digest        []byte
 	ID            string
-	PythonVersion string
+	PythonVersion *string
 	Architecture  string
 	Reference     *string
 	CreatedAt     time.Time

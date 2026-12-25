@@ -84,7 +84,7 @@ class ImageBuildOperation:
             verification = verify_definition(self.client, self.workspace, self._definition)
         if verification.exists:
             self._result = verification_result(image, verification)
-            self.step.done(f"python {verification.python_version} · cached")
+            self.step.done(f"{_runtime_label(verification.python_version)}cached")
         elif not verification.valid:
             self._result = verification_result(image, verification)
             self.step.fail(self._result.error)
@@ -109,13 +109,13 @@ class ImageBuildOperation:
         if resolution.build is None:
             if not image.ready:
                 return self._failed(f"the API started no build for image {image.id}")
-            self.step.done(f"python {image.python_version} · cached")
+            self.step.done(f"{_runtime_label(image.python_version)}cached")
             return ImageBuildResult(
                 success=True, image_id=image.id, python_version=image.python_version
             )
         build = self._follow(resolution.build)
         if build.status is ImageBuildStatus.succeeded:
-            self.step.done(f"python {image.python_version} · built")
+            self.step.done(f"{_runtime_label(image.python_version)}built")
             return ImageBuildResult(
                 success=True,
                 image_id=image.id,
@@ -130,7 +130,12 @@ class ImageBuildOperation:
         )
 
     def _failed(
-        self, error: str, *, image_id: str = "", python_version: str = "", build_id: str = ""
+        self,
+        error: str,
+        *,
+        image_id: str = "",
+        python_version: str | None = None,
+        build_id: str = "",
     ) -> ImageBuildResult:
         self.step.fail(error)
         return ImageBuildResult(
@@ -240,6 +245,10 @@ def verification_result(image: Image, verification: ImageVerification) -> ImageB
         build_id=verification.build_id,
         error=verification.reason if failed else "",
     )
+
+
+def _runtime_label(python_version: str | None) -> str:
+    return f"python {python_version} · " if python_version else ""
 
 
 def _attempt_summary(summary: str, attempt: int) -> str:

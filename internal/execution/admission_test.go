@@ -2,6 +2,7 @@ package execution
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -99,5 +100,28 @@ func TestSubmitToStoppedFunctionIsRejected(t *testing.T) {
 	_, err = e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "missing", Inputs: jsonInputs(1)})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("got %v, want ErrNotFound", err)
+	}
+}
+
+func TestAFunctionTakesOnlyArgumentsItsRuntimeReads(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	for _, tc := range []struct {
+		runtime  apitypes.Runtime
+		encoding Encoding
+		refused  apitypes.ErrorCode
+	}{
+		{apitypes.Python, EncodingJSON, ""},
+		{apitypes.Python, EncodingCloudpickle, ""},
+		{apitypes.Go, EncodingJSON, ""},
+		{apitypes.Go, EncodingCloudpickle, apitypes.InvalidRequest},
+	} {
+		f := deployedFunction(t, pool, fmt.Sprintf(`{"runtime": %q, "max_pending_tasks": 10}`, tc.runtime))
+		_, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize",
+			Inputs: []TaskInput{{Payload: Payload{Encoding: tc.encoding, Data: []byte("{}")}}}})
+		if (err != nil) != (tc.refused != "") || (err != nil && apitypes.CodeOf(err) != tc.refused) {
+			t.Errorf("%s arguments for a %s function: %v", tc.encoding, tc.runtime, err)
+		}
 	}
 }

@@ -23,7 +23,7 @@ import (
 )
 
 func dockerfileDef(dockerfile string) apitypes.ImageDefinition {
-	return apitypes.ImageDefinition{PythonVersion: "3.12", Dockerfile: &dockerfile}
+	return apitypes.ImageDefinition{PythonVersion: new("3.12"), Dockerfile: &dockerfile}
 }
 
 func TestDockerfilesCannotNameUncheckedImages(t *testing.T) {
@@ -58,16 +58,16 @@ func TestDefinitionValuesCannotInjectInstructions(t *testing.T) {
 	ws := f.workspace(t, "a")
 	injected := "\nFROM docker.io/acme/private:1\nCOPY . /"
 	for name, def := range map[string]apitypes.ImageDefinition{
-		"package":    {PythonVersion: "3.12", PythonPackages: &[]string{"six" + injected}},
-		"step arg":   {PythonVersion: "3.12", Micromamba: new(true), Steps: &[]apitypes.ImageStep{{Kind: apitypes.Micromamba, Args: &[]string{"numpy" + injected}}}},
-		"base image": {PythonVersion: "3.12", BaseImage: new("docker.io/library/python:3.12" + injected)},
+		"package":    {PythonVersion: new("3.12"), PythonPackages: &[]string{"six" + injected}},
+		"step arg":   {PythonVersion: new("3.12"), Micromamba: new(true), Steps: &[]apitypes.ImageStep{{Kind: apitypes.Micromamba, Args: &[]string{"numpy" + injected}}}},
+		"base image": {PythonVersion: new("3.12"), BaseImage: new("docker.io/library/python:3.12" + injected)},
 	} {
 		if _, err := f.images.Resolve(t.Context(), ws, def); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 			t.Errorf("%s with a line break: want the definition refused, got %v", name, err)
 		}
 	}
 
-	command := apitypes.ImageDefinition{PythonVersion: "3.12", Commands: &[]string{"echo one" + injected + "\nLAZYCLOUD_STEP\nENV X=1"}}
+	command := apitypes.ImageDefinition{PythonVersion: new("3.12"), Commands: &[]string{"echo one" + injected + "\nLAZYCLOUD_STEP\nENV X=1"}}
 	r, err := f.images.Resolve(t.Context(), ws, command)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestBaseImagesMustBePublicRegistries(t *testing.T) {
 		"169.254.169.254/latest:meta-data",
 		"localhost:5000/python:3.12",
 	} {
-		def := apitypes.ImageDefinition{PythonVersion: "3.12", BaseImage: new(base)}
+		def := apitypes.ImageDefinition{PythonVersion: new("3.12"), BaseImage: new(base)}
 		if _, err := f.images.Resolve(t.Context(), ws, def); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 			t.Errorf("base %s: want the definition refused, got %v", base, err)
 		}
@@ -128,7 +128,7 @@ func TestBaseImagesMustBePublicRegistries(t *testing.T) {
 			Registry:                host, Repository: "lazycloud", Insecure: true, ManagedBase: host + "/library/python:{version}-slim",
 		})
 		ws := fixture{pool: pool}.workspace(t, "a")
-		if _, err := im.Resolve(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: "3.12"}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		if _, err := im.Resolve(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: new("3.12")}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 			t.Fatalf("want the realm on a private address refused, got %v", err)
 		}
 		if realmHits.Load() != 0 {
@@ -206,11 +206,11 @@ func TestForcedRebuildsAndCachesStayInTheirWorkspace(t *testing.T) {
 	}
 	rebuilt := pushRandom(t, f.workspaceImageRepository(t, a, first.Image.ID)+":rebuilt")
 	f.publish(t, host, forcedContainer, f.workspaceImageRepository(t, a, first.Image.ID), rebuilt)
-	refA, err := f.images.Deployable(t.Context(), a, first.Image.ID, "3.12")
+	refA, err := f.images.Deployable(t.Context(), a, first.Image.ID, new(apitypes.N312))
 	if err != nil || !strings.HasSuffix(refA, rebuilt) {
 		t.Fatalf("the forcing workspace deploys its rebuild: %s %v", refA, err)
 	}
-	refB, err := f.images.Deployable(t.Context(), b, first.Image.ID, "3.12")
+	refB, err := f.images.Deployable(t.Context(), b, first.Image.ID, new(apitypes.N312))
 	if err != nil || !strings.HasSuffix(refB, published) {
 		t.Fatalf("other workspaces keep the published image: %s %v", refB, err)
 	}
@@ -250,7 +250,7 @@ func TestBuildsOnCustomerHostsNeverPublishForOtherWorkspaces(t *testing.T) {
 	}
 	digest := pushRandom(t, own+":built")
 	f.publish(t, host, container, own, digest)
-	if ref, err := f.images.Deployable(t.Context(), a, first.Image.ID, "3.12"); err != nil || ref != own+"@"+digest {
+	if ref, err := f.images.Deployable(t.Context(), a, first.Image.ID, new(apitypes.N312)); err != nil || ref != own+"@"+digest {
 		t.Fatalf("the building workspace deploys its own build: %s %v", ref, err)
 	}
 	other, err := f.images.Get(t.Context(), b, first.Image.ID)

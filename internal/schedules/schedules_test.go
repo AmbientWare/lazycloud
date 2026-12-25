@@ -48,8 +48,8 @@ select id from ws`, source).Scan(&ws)
 func (f fixture) deploy(t *testing.T, cron *string, maxPending int) {
 	t.Helper()
 	spec := apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindFunction, Name: "nightly", Handler: new("app:nightly"), Source: apitypes.SourceRef{Sha256: source},
-		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312},
+		Kind: apitypes.WorkloadKindFunction, Name: "nightly", Runtime: new(apitypes.Python), Handler: new("app:nightly"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 		Cron:      cron, MaxPendingTasks: &maxPending,
 	}
@@ -126,8 +126,8 @@ func TestDeployNormalizesAndReplacesTheSchedule(t *testing.T) {
 	}
 
 	_, err = f.control.Deploy(t.Context(), f.workspace, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{{
-		Kind: apitypes.WorkloadKindFunction, Name: "bad", Handler: new("app:bad"), Source: apitypes.SourceRef{Sha256: source},
-		Image: apitypes.ImageSpec{PythonVersion: apitypes.N312}, Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
+		Kind: apitypes.WorkloadKindFunction, Name: "bad", Runtime: new(apitypes.Python), Handler: new("app:bad"), Source: apitypes.SourceRef{Sha256: source},
+		Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)}, Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 		Cron: new("every 60m"),
 	}}})
 	if apitypes.CodeOf(err) != apitypes.InvalidRequest {

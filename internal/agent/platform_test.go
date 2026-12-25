@@ -197,7 +197,7 @@ func TestAPlatformFailureLastsOnlyItsSession(t *testing.T) {
 	session = e.session()
 	hopeless := e.startCommand("app:handle", 1)
 	hopeless.GetStart().Checkpointable = true
-	hopeless.GetStart().PythonVersion = "2.7"
+	hopeless.GetStart().PythonVersion = new("2.7")
 	session.send(t, hopeless)
 	exit = session.phase(t, hopeless.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
 	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED {

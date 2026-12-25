@@ -3596,7 +3596,7 @@ type StartContainer struct {
 	ContainerId string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	// An OCI image reference the host can pull.
 	Image         string            `protobuf:"bytes,2,opt,name=image,proto3" json:"image,omitempty"`
-	PythonVersion string            `protobuf:"bytes,3,opt,name=python_version,json=pythonVersion,proto3" json:"python_version,omitempty"`
+	PythonVersion *string           `protobuf:"bytes,3,opt,name=python_version,json=pythonVersion,proto3,oneof" json:"python_version,omitempty"`
 	Source        *Source           `protobuf:"bytes,4,opt,name=source,proto3" json:"source,omitempty"`
 	Resources     *Resources        `protobuf:"bytes,5,opt,name=resources,proto3" json:"resources,omitempty"`
 	Function      *FunctionWorkload `protobuf:"bytes,6,opt,name=function,proto3" json:"function,omitempty"`
@@ -3706,8 +3706,8 @@ func (x *StartContainer) GetImage() string {
 }
 
 func (x *StartContainer) GetPythonVersion() string {
-	if x != nil {
-		return x.PythonVersion
+	if x != nil && x.PythonVersion != nil {
+		return *x.PythonVersion
 	}
 	return ""
 }
@@ -5858,6 +5858,7 @@ type FunctionWorkload struct {
 	// Run every slot as a thread of one runner process.
 	InProcess     bool            `protobuf:"varint,10,opt,name=in_process,json=inProcess,proto3" json:"in_process,omitempty"`
 	Hooks         *LifecycleHooks `protobuf:"bytes,11,opt,name=hooks,proto3" json:"hooks,omitempty"`
+	RunnerCommand []string        `protobuf:"bytes,12,rep,name=runner_command,json=runnerCommand,proto3" json:"runner_command,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5920,8 +5921,13 @@ func (x *FunctionWorkload) GetHooks() *LifecycleHooks {
 	return nil
 }
 
-// LifecycleHooks are `module:qualname` references the runner calls, in
-// order, around each attempt; on_start runs once per runner process.
+func (x *FunctionWorkload) GetRunnerCommand() []string {
+	if x != nil {
+		return x.RunnerCommand
+	}
+	return nil
+}
+
 type LifecycleHooks struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	OnStart       []string               `protobuf:"bytes,1,rep,name=on_start,json=onStart,proto3" json:"on_start,omitempty"`
@@ -9218,11 +9224,11 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\ragent_version\x18\x04 \x01(\tR\fagentVersion\x12\x12\n" +
 	"\x04gpus\x18\x05 \x01(\x05R\x04gpus\x12\x18\n" +
 	"\arefused\x18\x06 \x01(\tR\arefused\x12\x1a\n" +
-	"\bupdating\x18\a \x01(\bR\bupdating\"\xe9\v\n" +
+	"\bupdating\x18\a \x01(\bR\bupdating\"\x81\f\n" +
 	"\x0eStartContainer\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x14\n" +
-	"\x05image\x18\x02 \x01(\tR\x05image\x12%\n" +
-	"\x0epython_version\x18\x03 \x01(\tR\rpythonVersion\x121\n" +
+	"\x05image\x18\x02 \x01(\tR\x05image\x12*\n" +
+	"\x0epython_version\x18\x03 \x01(\tH\x00R\rpythonVersion\x88\x01\x01\x121\n" +
 	"\x06source\x18\x04 \x01(\v2\x19.lazycloud.host.v1.SourceR\x06source\x12:\n" +
 	"\tresources\x18\x05 \x01(\v2\x1c.lazycloud.host.v1.ResourcesR\tresources\x12?\n" +
 	"\bfunction\x18\x06 \x01(\v2#.lazycloud.host.v1.FunctionWorkloadR\bfunction\x12T\n" +
@@ -9254,7 +9260,8 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a:\n" +
 	"\fSecretsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b{\x10|\"G\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x11\n" +
+	"\x0f_python_versionJ\x04\b{\x10|\"G\n" +
 	"\vLayerGrants\x128\n" +
 	"\x06layers\x18\x01 \x03(\v2 .lazycloud.imagefs.v1.LayerGrantR\x06layers\"J\n" +
 	"\x0ePlatformImages\x128\n" +
@@ -9412,14 +9419,15 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\x10cpu_limit_millis\x18\x03 \x01(\x03R\x0ecpuLimitMillis\x12,\n" +
 	"\x12memory_limit_bytes\x18\x04 \x01(\x03R\x10memoryLimitBytes\x12(\n" +
 	"\x10disk_limit_bytes\x18( \x01(\x03R\x0ediskLimitBytes\x12\x1b\n" +
-	"\tgpu_count\x18F \x01(\x05R\bgpuCount\"\x9a\x01\n" +
+	"\tgpu_count\x18F \x01(\x05R\bgpuCount\"\xc1\x01\n" +
 	"\x10FunctionWorkload\x12\x18\n" +
 	"\ahandler\x18\x01 \x01(\tR\ahandler\x12\x14\n" +
 	"\x05slots\x18\x02 \x01(\x05R\x05slots\x12\x1d\n" +
 	"\n" +
 	"in_process\x18\n" +
 	" \x01(\bR\tinProcess\x127\n" +
-	"\x05hooks\x18\v \x01(\v2!.lazycloud.host.v1.LifecycleHooksR\x05hooks\"\xdb\x01\n" +
+	"\x05hooks\x18\v \x01(\v2!.lazycloud.host.v1.LifecycleHooksR\x05hooks\x12%\n" +
+	"\x0erunner_command\x18\f \x03(\tR\rrunnerCommand\"\xdb\x01\n" +
 	"\x0eLifecycleHooks\x12\x19\n" +
 	"\bon_start\x18\x01 \x03(\tR\aonStart\x12\x1d\n" +
 	"\n" +
@@ -10089,6 +10097,7 @@ func file_host_v1_host_proto_init() {
 		(*ServerMessage_LayerGrants)(nil),
 		(*ServerMessage_PlatformImages)(nil),
 	}
+	file_host_v1_host_proto_msgTypes[36].OneofWrappers = []any{}
 	file_host_v1_host_proto_msgTypes[50].OneofWrappers = []any{
 		(*VolumeMount_Volume)(nil),
 		(*VolumeMount_CloudBucket)(nil),

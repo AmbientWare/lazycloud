@@ -119,8 +119,10 @@ secret the other uses; see [Secrets](/concepts/secrets).
 
 HTTP calls, `lazycloud run --json`, and
 [exported clients](/concepts/apps#call-deployed-workloads-from-other-projects)
-need JSON, which Pydantic models and dataclasses convert to. Arguments and
-results cap at 16 MiB each, so larger output goes in a
+need JSON, which Pydantic models and dataclasses convert to. When a result has
+no JSON form, an HTTP call answers `"result_omitted": true` and Python can read
+the value from the task. Arguments and results cap at 16 MiB each, so larger
+output goes in a
 [volume](/concepts/volumes) or an [artifact](/concepts/artifacts). A result
 fetched from outside LazyCloud bills as
 [egress](/platform/plans#what-you-pay-for); one function reading another's

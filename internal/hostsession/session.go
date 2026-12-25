@@ -25,6 +25,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/runtimes"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
@@ -540,10 +541,8 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 	}
 	var source *hostproto.Source
 	var blockVolume *hostproto.BlockVolumeMount
-	version := string(start.Spec.Image.PythonVersion)
 	podOfPublishedFilesystem := start.Spec.Pod != nil && image.Filesystem
 	if isDatabase(start.Spec) {
-		version = ""
 		if d := start.Spec.Pod.Database; d != nil && d.Durable {
 			blockVolume = &hostproto.BlockVolumeMount{MountPath: databases.VolumeMount}
 			if on := start.Database; on != nil {
@@ -600,12 +599,17 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 			return nil, layerGrant{}, err
 		}
 	} else {
+		runtime, err := runtimes.Of(pick.Value(start.Spec.Runtime))
+		if err != nil {
+			return nil, layerGrant{}, err
+		}
 		http = httpServing(start.Spec)
 		function = &hostproto.FunctionWorkload{
-			Handler:   pick.Value(start.Spec.Handler),
-			Slots:     arith.ClampInt32(start.Slots),
-			InProcess: start.Spec.InProcess != nil && *start.Spec.InProcess,
-			Hooks:     hooksOut(start.Spec.LifecycleHooks),
+			Handler:       pick.Value(start.Spec.Handler),
+			RunnerCommand: runtime.Command(),
+			Slots:         arith.ClampInt32(start.Slots),
+			InProcess:     start.Spec.InProcess != nil && *start.Spec.InProcess,
+			Hooks:         hooksOut(start.Spec.LifecycleHooks),
 		}
 	}
 	return &hostproto.ServerMessage{CommandId: id, Body: &hostproto.ServerMessage_Start{Start: &hostproto.StartContainer{
@@ -613,7 +617,7 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		Image:         image.Reference,
 		ImageAuth:     registryAuthOut(image.Auth),
 		ImagePlatform: image.Platform,
-		PythonVersion: version,
+		PythonVersion: (*string)(start.Spec.Image.PythonVersion),
 		Source:        source,
 		Resources: &hostproto.Resources{
 			CpuMillis: int64(start.CPUMillis), MemoryBytes: start.MemoryBytes, MountReserveBytes: start.MountReserveBytes,
@@ -786,6 +790,8 @@ func startFailure(err error) (string, bool) {
 		return "secret " + unreadable.Name + " cannot be read", true
 	case errors.Is(err, errImageUnpinned):
 		return "the release's image has no pinned reference; deploy it again", true
+	case errors.Is(err, runtimes.ErrUnknown):
+		return "the release names no runtime this platform runs; deploy it again", true
 	case errors.As(err, &unconvertible):
 		return unconvertible.Error(), true
 	case errors.As(err, &foreign):

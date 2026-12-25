@@ -20,6 +20,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/runtimes"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -122,6 +123,9 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		if len(input.DependsOn) > MaxDependencies {
 			return nil, fmt.Errorf("%w: an input names more than %d upstream tasks", ErrInvalidSubmit, MaxDependencies)
 		}
+		if len(input.DependsOn) > 0 && input.Encoding == EncodingJSON {
+			return nil, fmt.Errorf("%w: input %d names upstream tasks, whose results JSON arguments cannot refer to", ErrInvalidSubmit, n)
+		}
 		encodings[n] = string(input.Encoding)
 		data[n] = input.Data
 		for _, dep := range input.DependsOn {
@@ -147,6 +151,9 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			return err
 		}
 		spec := fn.Spec
+		if err := checkReadable(spec, req.Inputs); err != nil {
+			return err
+		}
 		if req.GrantPickled != nil && slices.ContainsFunc(req.Inputs, func(i TaskInput) bool { return i.Encoding == EncodingCloudpickle }) {
 			if err := req.GrantPickled(spec, fn.BuildSecrets); err != nil {
 				return err
@@ -307,6 +314,16 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		return nil, err
 	}
 	return tasks, nil
+}
+
+func checkReadable(spec apitypes.WorkloadSpec, inputs []TaskInput) error {
+	kind := pick.Value(spec.Runtime)
+	for n, input := range inputs {
+		if !runtimes.Reads(kind, apitypes.PayloadEncoding(input.Encoding)) {
+			return apitypes.Invalid("input %d is %s, which its runtime %q cannot read; send the arguments as JSON", n, input.Encoding, kind)
+		}
+	}
+	return nil
 }
 
 func submitRefusal(fn LockFunctionForSubmitRow, named bool) error {

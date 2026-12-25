@@ -86,7 +86,7 @@ func (i *Images) Delete(ctx context.Context, workspace identity.WorkspaceID, id 
 		var mirrors [][]byte
 		for _, reference := range []*string{held.Reference, held.SharedReference} {
 			if reference != nil {
-				mirrors = append(mirrors, mirrorOf(*reference, "", held.Architecture).digest)
+				mirrors = append(mirrors, mirrorOf(*reference, nil, held.Architecture).digest)
 			}
 		}
 		published, err := q.DropWorkspaceImages(ctx, DropWorkspaceImagesParams{WorkspaceID: uuid.UUID(workspace), ImageDigest: held.Digest, Mirrors: mirrors})

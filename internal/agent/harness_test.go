@@ -332,10 +332,10 @@ func (e *env) startCommand(handler string, slots int32) *hostproto.ServerMessage
 		ContainerId:   uuid.NewString(),
 		Image:         copyOf(e.t, testImage),
 		Layers:        grantsOf(e.t, testImage),
-		PythonVersion: "3.12",
+		PythonVersion: new("3.12"),
 		Source:        e.source,
 		Resources:     &hostproto.Resources{CpuMillis: 1000, MemoryBytes: 256 << 20},
-		Function:      &hostproto.FunctionWorkload{Handler: handler, Slots: slots},
+		Function:      &hostproto.FunctionWorkload{Handler: handler, Slots: slots, RunnerCommand: []string{"python3", "-m", "runner"}},
 	}}}
 }
 

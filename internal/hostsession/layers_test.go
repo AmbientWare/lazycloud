@@ -124,7 +124,7 @@ func (h *harness) startingImage(host compute.HostID, reference string) uuid.UUID
 		values ($1, $2, 'FROM scratch', '3.12', 'amd64', $3, now()) on conflict do nothing`, sum[:], id, reference); err != nil {
 		h.t.Fatal(err)
 	}
-	_, container := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12", "image_id": "`+id+`", "reference": "`+reference+`"}}`)
+	_, container := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12", "image_id": "`+id+`", "reference": "`+reference+`"}}`)
 	return container
 }
 
@@ -191,7 +191,7 @@ func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
 	h.startingImage(other, refB)
 	old := reference("old")
 	unconverted := h.startingImage(host, old)
-	_, managed := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+	_, managed := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
 
 	in := commands(t, open(t, ctx, h.client))
 	starts := map[string]*hostproto.StartContainer{}
@@ -249,7 +249,7 @@ func TestAPodFromAPublishedFilesystemRunsInTheWorkspaceItHolds(t *testing.T) {
 	started := map[uuid.UUID]row{}
 	for _, c := range []row{
 		{"a sandbox from a published filesystem", "filesystem", `{"name": "box", ` + image + `, "pod": {"kind": "sandbox", "command": ["sleep", "infinity"]}}`, false},
-		{"a function from a published filesystem", "filesystem", `{"handler": "reports:summarize", ` + image + `}`, true},
+		{"a function from a published filesystem", "filesystem", `{"runtime": "python", "handler": "reports:summarize", ` + image + `}`, true},
 		{"a sandbox from a built image", "built", `{"name": "box", ` + image + `, "pod": {"kind": "sandbox", "command": ["sleep", "infinity"]}}`, true},
 	} {
 		ws, container := h.startingWith(host, c.spec)
@@ -324,7 +324,7 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStop().GetContainerId() == container.String() })
 	// The refresh of an image started after the stop comes later than the
 	// stopped image's next refresh would have.
-	_, later := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+	_, later := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
 	var laterLayer string
 	next(t, in, func(m *hostproto.ServerMessage) bool {
 		if m.GetStart().GetContainerId() == later.String() {
@@ -342,7 +342,7 @@ func TestReconnectedSessionGrantsRunningImages(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	_, managed := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+	_, managed := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
 	layer := h.storeLayer("stopped image")
 	ref := reference("stopped")
 	h.publish(ref, layer)

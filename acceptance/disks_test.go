@@ -178,7 +178,7 @@ func (p *platform) deployDevbox() (start, stop func()) {
 		t.Fatal(err)
 	}
 	box := spec("box", "", p.upload(map[string]string{"app.py": ""}), nil)
-	box.Kind, box.Handler = apitypes.WorkloadKindPod, nil
+	box.Kind, box.Runtime, box.Handler = apitypes.WorkloadKindPod, nil, nil
 	box.Pod = &apitypes.PodSpec{Kind: apitypes.PodKindDevbox}
 	box.Disks = &[]apitypes.DiskMountSpec{{Name: "box", SizeBytes: 10 << 30, MountPath: "/"}}
 	p.deploy("dev", box)

@@ -24,7 +24,7 @@ func TestStartSendsAWorkspaceGrantFirst(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	ws, container := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
+	ws, container := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"},
 		"resources": {"cpu_millis": 1000, "memory_mib": 256, "disk_mib": 2048},
 		"volumes": [{"name": "data", "mount_path": "models", "read_only": true}]}`)
 	stream := open(t, ctx, h.client)
@@ -58,7 +58,7 @@ func TestUnacknowledgedGrantsAreSentAgain(t *testing.T) {
 	t.Parallel()
 	h := start(t, func(c *hostsession.Config) { c.GrantAckWait = time.Millisecond })
 	host, ctx := h.enroll()
-	_, container := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
+	_, container := h.startingWith(host, `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"},
 		"volumes": [{"name": "data", "mount_path": "data"}]}`)
 	stream := open(t, ctx, h.client)
 	first := receive(t, stream)
@@ -144,7 +144,7 @@ func TestDiskLeaseOverTheHostConnection(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	_, container := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
+	_, container := h.startingWith(host, `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"},
 		"disks": [{"name": "root", "size_bytes": 1073741824, "mount_path": "/data"}]}`)
 
 	lease, err := h.client.AcquireDisk(ctx, &hostproto.AcquireDiskRequest{ContainerId: container.String(), Name: "root"})
@@ -187,7 +187,7 @@ returning id`, container)
 		t.Fatalf("a release that lost writes recorded %q", got)
 	}
 
-	pastPlan, limited := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
+	pastPlan, limited := h.startingWith(host, `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"},
 		"disks": [{"name": "root", "size_bytes": 1073741824, "mount_path": "/data"}]}`)
 	dbtest.Exec(t, h.pool, `
 with owner as (select user_id from workspace_members where workspace_id = $1 and role = 'owner'),

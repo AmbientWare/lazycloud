@@ -6,6 +6,7 @@ import contextvars
 import inspect
 import json
 import os
+import re
 import socket
 import sys
 import traceback
@@ -42,6 +43,7 @@ Send = Callable[[Message], Awaitable[None]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+_JSON_NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?")
 
 
 class _FrameConnection(Protocol):
@@ -265,8 +267,10 @@ def _json_object(body: bytes) -> dict[str, Any]:
 
 
 def _query_value(value: str) -> float | str:
+    if not _JSON_NUMBER.fullmatch(value.strip()):
+        return value
     try:
-        return float(value)
+        return json.loads(value)
     except ValueError:
         return value
 

@@ -123,7 +123,7 @@ func (s *server) admitSpec(ctx context.Context, workspace identity.WorkspaceID, 
 	if image.ImageId == nil {
 		return nil
 	}
-	reference, err := s.owners.Images.Deployable(ctx, workspace, *image.ImageId, string(image.PythonVersion))
+	reference, err := s.owners.Images.Deployable(ctx, workspace, *image.ImageId, image.PythonVersion)
 	if err != nil {
 		return fmt.Errorf("function %s: %w", spec.Name, err)
 	}

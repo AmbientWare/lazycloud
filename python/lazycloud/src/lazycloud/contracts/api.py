@@ -333,6 +333,11 @@ class AppUpdate(APIModel):
     paused: bool
 
 
+class Runtime(StrEnum):
+    python = "python"
+    go = "go"
+
+
 class SourceRef(APIModel):
     sha256: Annotated[
         str, Field(description="Lowercase hex SHA-256 digest", pattern="^[0-9a-f]{64}$")
@@ -463,7 +468,7 @@ class LogEntry(APIModel):
 
 
 class HookReference(RootModel[str]):
-    root: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$")]
+    root: Annotated[str, Field(max_length=1024, min_length=1)]
 
 
 class SecretName(RootModel[str]):
@@ -1471,7 +1476,9 @@ class ImageKind(StrEnum):
 class Image(APIModel):
     id: Annotated[str, Field(pattern="^img_[0-9a-f]{24}$")]
     kind: ImageKind
-    python_version: str
+    python_version: Annotated[
+        str | None, Field(description="Missing for an image defined without Python.")
+    ] = None
     architecture: ImageArchitecture
     ready: Annotated[bool, Field(description="The image is published and can be deployed.")]
     created_at: AwareDatetime
@@ -3399,8 +3406,9 @@ class App(APIModel):
 
 class ImageSpec(APIModel):
     python_version: Annotated[
-        PythonVersion, Field(description="The Python minor version the runtime is mounted for.")
-    ]
+        PythonVersion | None,
+        Field(description="The Python minor version the runtime is mounted for."),
+    ] = None
     image_id: Annotated[str | None, Field(pattern="^img_[0-9a-f]{24}$")] = None
     reference: Annotated[
         str | None, Field(description="The image by digest the release runs, set by the server.")
@@ -3663,12 +3671,12 @@ class ContainerPage(APIModel):
 
 class ImageDefinition(APIModel):
     python_version: Annotated[
-        str,
+        str | None,
         Field(
             description="A supported minor release or an exact patch release.",
             pattern="^3\\.(10|11|12|13|14)(\\.[0-9]{1,3})?$",
         ),
-    ]
+    ] = None
     micromamba: Annotated[
         bool, Field(description="Micromamba provides Python and the base environment.")
     ] = False
@@ -4027,11 +4035,13 @@ class Me(APIModel):
 class WorkloadSpec(APIModel):
     kind: WorkloadKind
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
+    runtime: Runtime | None = None
     handler: Annotated[
         str | None,
         Field(
-            description="module:qualname within the source archive; pods have none",
-            pattern="^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$",
+            description="The handler the runtime loads; pods have none.",
+            max_length=1024,
+            min_length=1,
         ),
     ] = None
     source: SourceRef
@@ -4285,6 +4295,9 @@ class Invocation(APIModel):
     task: Task
     result: Annotated[
         Any | None, Field(description="The JSON value the function returned, once it succeeded.")
+    ] = None
+    result_omitted: Annotated[
+        bool | None, Field(description="The function succeeded with a value that has no JSON form.")
     ] = None
 
 

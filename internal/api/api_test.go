@@ -335,8 +335,8 @@ func (e *env) deployApp(app string) apitypes.Deployment {
 		e.t.Fatalf("source registration: %d %+v", status, upload)
 	}
 	spec := apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"),
-		Source: apitypes.SourceRef{Sha256: digest}, Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Runtime: new(apitypes.Python), Handler: new("reports:summarize_sales"),
+		Source: apitypes.SourceRef{Sha256: digest}, Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 	}
 	var d apitypes.Deployment

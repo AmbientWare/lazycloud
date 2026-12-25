@@ -18,7 +18,7 @@ from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.function_display import build_function_result_display
 from lazycloud._shared.function_payloads import cloudpickle_bytes
 from lazycloud._shared.lifecycle import LifecycleHookName, LifecycleTaskContext
-from lazycloud._shared.serialization import to_json_value
+from lazycloud._shared.serialization import NoJsonFormError, to_json_value
 from lazycloud._shared.task_context import task_context
 from lazycloud._shared.tasks import TaskStatus
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
@@ -230,7 +230,7 @@ class _Attempts:
             try:
                 args, kwargs = _decode_arguments(encoding, payload, dependencies)
                 result = invoke_handler(self._handler, args, kwargs, encoding=encoding)
-                encoded = _encode_result(result, encoding)
+                encoded, result_encoding = _encode_result(result, encoding)
             except (KeyboardInterrupt, ProtocolError):
                 raise
             except BaseException as exc:
@@ -251,8 +251,8 @@ class _Attempts:
         succeeded = Succeeded(
             type="succeeded",
             attempt_id=invoke.attempt_id,
-            result_encoding=encoding,
-            display=_display(result) if encoding is Encoding.cloudpickle else None,
+            result_encoding=result_encoding,
+            display=_display(result) if result_encoding is Encoding.cloudpickle else None,
         )
         return succeeded, encoded
 
@@ -333,24 +333,35 @@ def _display(result: Any) -> ResultDisplay:
     return ResultDisplay(text=shown.text, rich=rich)
 
 
-def _encode_result(result: Any, encoding: Encoding) -> bytes:
-    try:
-        if encoding is Encoding.json:
-            encoded = json.dumps(
-                to_json_value(result), ensure_ascii=False, allow_nan=False, separators=(",", ":")
-            ).encode()
-        else:
+def _encode_result(result: Any, input_encoding: Encoding) -> tuple[bytes, Encoding]:
+    encoded = _json_result(result) if input_encoding is Encoding.json else None
+    encoding = Encoding.json
+    if encoded is None:
+        encoding = Encoding.cloudpickle
+        try:
             encoded = cloudpickle_bytes(result)
-    except Exception as exc:
-        raise ValueError(
-            f"return value of type {type(result).__name__} cannot be encoded as "
-            f"{encoding.value}: {exc}"
-        ) from exc
+        except Exception as exc:
+            raise ValueError(
+                f"return value of type {type(result).__name__} cannot be serialized: {exc}"
+            ) from exc
     if len(encoded) > MAX_PAYLOAD_BYTES:
         raise ValueError(
             f"encoded return value is {len(encoded)} bytes; the limit is {MAX_PAYLOAD_BYTES}"
         )
-    return encoded
+    return encoded, encoding
+
+
+def _json_result(result: Any) -> bytes | None:
+    try:
+        value = to_json_value(result)
+    except (NoJsonFormError, RecursionError):
+        return None
+    try:
+        return json.dumps(
+            value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        ).encode()
+    except (ValueError, RecursionError):
+        return None
 
 
 def _runner_error(exc: BaseException) -> RunnerError:

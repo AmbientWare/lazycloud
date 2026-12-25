@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -112,7 +113,7 @@ func TestOnlySharedCopiesNobodyHoldsAreCollected(t *testing.T) {
 		t.Fatalf("a collected image resolves as %+v %v, want it unbuilt", again, err)
 	}
 	id, reference := f.built(t, live, host, withEnv("orphan"))
-	if got, err := f.images.Deployable(ctx, live, id, "3.12"); err != nil || got != reference || !f.stored(t, reference) {
+	if got, err := f.images.Deployable(ctx, live, id, new(apitypes.N312)); err != nil || got != reference || !f.stored(t, reference) {
 		t.Fatalf("the image built again deploys: %s %v", got, err)
 	}
 	f.sweep(t)
@@ -143,7 +144,7 @@ func TestAnImageResolvedAsItIsCollectedKeepsItsCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.sweepWhileCommitting(t, tx)
-	if got, err := f.images.Deployable(ctx, back, id, "3.12"); err != nil || got != reference || !f.stored(t, reference) {
+	if got, err := f.images.Deployable(ctx, back, id, new(apitypes.N312)); err != nil || got != reference || !f.stored(t, reference) {
 		t.Fatalf("the sweep collected an image a workspace resolved meanwhile: %s %v", got, err)
 	}
 	if got := f.unheld(t); len(got) != 0 {

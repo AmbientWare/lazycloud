@@ -2326,6 +2326,24 @@ func (e RichDisplayKind) Valid() bool {
 	}
 }
 
+// Defines values for Runtime.
+const (
+	Go     Runtime = "go"
+	Python Runtime = "python"
+)
+
+// Valid indicates whether the value is a known member of the Runtime enum.
+func (e Runtime) Valid() bool {
+	switch e {
+	case Go:
+		return true
+	case Python:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SandboxStatus.
 const (
 	SandboxStatusFailed   SandboxStatus = "failed"
@@ -4914,8 +4932,10 @@ type Image struct {
 	Id           ImageId           `json:"id"`
 
 	// Kind built comes from a definition and filesystem from a sandbox's published filesystem. mirror is a copy the platform made to convert another image; lists leave it out.
-	Kind          ImageKind `json:"kind"`
-	PythonVersion string    `json:"python_version"`
+	Kind ImageKind `json:"kind"`
+
+	// PythonVersion Missing for an image defined without Python.
+	PythonVersion *string `json:"python_version,omitempty"`
 
 	// Ready The image is published and can be deployed.
 	Ready   bool       `json:"ready"`
@@ -4980,7 +5000,7 @@ type ImageDefinition struct {
 	PythonPackages *[]string `json:"python_packages,omitempty"`
 
 	// PythonVersion A supported minor release or an exact patch release.
-	PythonVersion string `json:"python_version"`
+	PythonVersion *string `json:"python_version,omitempty"`
 
 	// Secrets Workspace secrets the build steps read as environment variables.
 	Secrets *[]string    `json:"secrets,omitempty"`
@@ -5013,7 +5033,7 @@ type ImageSpec struct {
 	ImageId *ImageId `json:"image_id,omitempty"`
 
 	// PythonVersion The Python minor version the runtime is mounted for.
-	PythonVersion ImageSpecPythonVersion `json:"python_version"`
+	PythonVersion *ImageSpecPythonVersion `json:"python_version,omitempty"`
 
 	// Reference The image by digest the release runs, set by the server.
 	Reference *string `json:"reference,omitempty"`
@@ -5117,7 +5137,10 @@ type InvitationRole string
 type Invocation struct {
 	// Result The JSON value the function returned, once it succeeded.
 	Result *json.RawMessage `json:"result,omitempty"`
-	Task   Task             `json:"task"`
+
+	// ResultOmitted The function succeeded with a value that has no JSON form.
+	ResultOmitted *bool `json:"result_omitted,omitempty"`
+	Task          Task  `json:"task"`
 }
 
 // InvocationBody defines model for InvocationBody.
@@ -5131,7 +5154,7 @@ type KillRequest struct {
 // KillRequestSignal defines model for KillRequest.Signal.
 type KillRequestSignal string
 
-// LifecycleHooks Callables the runner invokes with a context object, each a `module:qualname` reference into the source. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome.
+// LifecycleHooks Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome.
 type LifecycleHooks struct {
 	OnError   *HookReferences `json:"on_error,omitempty"`
 	OnFailure *HookReferences `json:"on_failure,omitempty"`
@@ -5865,7 +5888,7 @@ type RichDisplayKind string
 
 // RunTaskRequest defines model for RunTaskRequest.
 type RunTaskRequest struct {
-	// Input A task's arguments. A cloudpickle input refers to each pending FunctionCall it contains by the persistent id `("function_call", task_id)` and lists those ids in `depends_on`; the task waits until they succeed and the runner resolves each id to that task's result.
+	// Input A task's arguments. A cloudpickle input refers to each pending FunctionCall it contains by the persistent id `("function_call", task_id)` and lists those ids in `depends_on`; the task waits until they succeed and the runner resolves each id to that task's result. JSON has no such reference, so a JSON input takes no `depends_on`.
 	Input TaskInput `json:"input"`
 
 	// ParentTaskId The task that submits this one, which becomes its parent.
@@ -5874,6 +5897,9 @@ type RunTaskRequest struct {
 	// ReleaseId Run on this release, such as a prepared one, instead of the active one.
 	ReleaseId *openapi_types.UUID `json:"release_id,omitempty"`
 }
+
+// Runtime The SDK a workload's handler is written with.
+type Runtime string
 
 // Sandbox defines model for Sandbox.
 type Sandbox struct {
@@ -6208,7 +6234,7 @@ type TaskFailure struct {
 	Type *string `json:"type,omitempty"`
 }
 
-// TaskInput A task's arguments. A cloudpickle input refers to each pending FunctionCall it contains by the persistent id `("function_call", task_id)` and lists those ids in `depends_on`; the task waits until they succeed and the runner resolves each id to that task's result.
+// TaskInput A task's arguments. A cloudpickle input refers to each pending FunctionCall it contains by the persistent id `("function_call", task_id)` and lists those ids in `depends_on`; the task waits until they succeed and the runner resolves each id to that task's result. JSON has no such reference, so a JSON input takes no `depends_on`.
 type TaskInput struct {
 	Data      *[]byte               `json:"data,omitempty"`
 	DependsOn *[]openapi_types.UUID `json:"depends_on,omitempty"`
@@ -6844,7 +6870,7 @@ type WorkloadSpec struct {
 	DockerEnabled *bool              `json:"docker_enabled,omitempty"`
 	Environment   *map[string]string `json:"environment,omitempty"`
 
-	// Handler module:qualname within the source archive; pods have none
+	// Handler The handler the runtime loads; pods have none.
 	Handler *string `json:"handler,omitempty"`
 
 	// Http Makes the workload answer HTTP. Its slots are `workers` processes, each handling `concurrency` requests at once.
@@ -6860,7 +6886,7 @@ type WorkloadSpec struct {
 	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 
-	// LifecycleHooks Callables the runner invokes with a context object, each a `module:qualname` reference into the source. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome.
+	// LifecycleHooks Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome.
 	LifecycleHooks  *LifecycleHooks `json:"lifecycle_hooks,omitempty"`
 	MaxPendingTasks *int            `json:"max_pending_tasks,omitempty"`
 
@@ -6877,6 +6903,9 @@ type WorkloadSpec struct {
 	// Resources Reservations the container always keeps. CPU counts physical cores, two hardware threads (vCPUs) each on LazyCloud hosts. CPU above the reservation is shared up to `cpu_limit_millis`, by default the reservation plus 8 CPUs. Memory above the reservation is allowed up to `memory_limit_mib`, by default four times the reservation, at least 1 GiB and at most 8 GiB above it; the container is killed beyond it.
 	Resources   Resources    `json:"resources"`
 	RetryPolicy *RetryPolicy `json:"retry_policy,omitempty"`
+
+	// Runtime The SDK a workload's handler is written with.
+	Runtime *Runtime `json:"runtime,omitempty"`
 
 	// Secrets Secrets the container receives as environment variables of the same name.
 	Secrets        *[]SecretName      `json:"secrets,omitempty"`

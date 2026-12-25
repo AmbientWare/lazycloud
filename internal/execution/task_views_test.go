@@ -116,7 +116,7 @@ func TestRerunSubmitsTheSameInputToTheSameRelease(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	f := deployedFunction(t, pool, `{"runtime": "python", "max_pending_tasks": 10}`)
 	upstream := submit(t, e, f, 1)[0]
 	original := submitInputs(t, e, f, dependentInput(upstream.ID))[0]
 	by := identity.UserID(dbtest.One[uuid.UUID](t, pool, "insert into users (email) values ('rerun@example.com') returning id"))

@@ -9,12 +9,17 @@ from pathlib import Path
 from typing import ClassVar, Protocol, TypeGuard
 
 from pydantic import BaseModel, JsonValue, Secret, SecretBytes, SecretStr
+from pydantic_core import PydanticSerializationError
 
 _SECRET_TYPES = (Secret, SecretBytes, SecretStr)
 
 
 class _DataclassInstance(Protocol):
     __dataclass_fields__: ClassVar[dict[str, dataclasses.Field[object]]]
+
+
+class NoJsonFormError(ValueError):
+    pass
 
 
 def to_json_value(value: object) -> JsonValue:
@@ -28,17 +33,24 @@ def _to_json_value(value: object, *, active: set[int]) -> JsonValue:
         return value
     if isinstance(value, float):
         if not math.isfinite(value):
-            raise ValueError("non-finite numbers are not JSON serializable")
+            raise NoJsonFormError("non-finite numbers are not JSON serializable")
         return value
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, AbstractSet):
-        raise ValueError("set values are not JSON serializable")
+        raise NoJsonFormError("set values are not JSON serializable")
     if isinstance(value, BaseModel):
         _validate_pydantic_source(value, active=set())
-        serialized: object = value.model_dump(mode="json", round_trip=True)
+        try:
+            serialized: object = value.model_dump(mode="json", round_trip=True)
+        except PydanticSerializationError as exc:
+            if exc.__cause__ is not None:
+                raise
+            raise NoJsonFormError(str(exc)) from exc
+        except UnicodeDecodeError as exc:
+            raise NoJsonFormError(f"bytes that are not UTF-8 have no JSON form: {exc}") from exc
         return _to_json_value(serialized, active=active)
     if _is_dataclass_instance(value):
         return _convert_dataclass(value, active=active)
@@ -48,16 +60,16 @@ def _to_json_value(value: object, *, active: set[int]) -> JsonValue:
         return _convert_sequence(value, active=active)
     if _is_mapping(value):
         return _convert_mapping(value, active=active)
-    raise TypeError(f"unsupported JSON value type: {type(value).__name__}")
+    raise NoJsonFormError(f"unsupported JSON value type: {type(value).__name__}")
 
 
 def _validate_source_structure(value: object, *, active: set[int]) -> None:
     if isinstance(value, _SECRET_TYPES):
         raise ValueError("secret-bearing values are not JSON serializable")
     if isinstance(value, float) and not math.isfinite(value):
-        raise ValueError("non-finite numbers are not JSON serializable")
+        raise NoJsonFormError("non-finite numbers are not JSON serializable")
     if isinstance(value, AbstractSet):
-        raise ValueError("set values are not JSON serializable")
+        raise NoJsonFormError("set values are not JSON serializable")
     if isinstance(value, BaseModel):
         _validate_pydantic_source(value, active=active)
         return
@@ -83,7 +95,7 @@ def _validate_source_structure(value: object, *, active: set[int]) -> None:
         try:
             for key, item in value.items():
                 if not isinstance(key, str):
-                    raise ValueError("JSON object keys must be strings")
+                    raise NoJsonFormError("JSON object keys must be strings")
                 _validate_source_structure(item, active=active)
         finally:
             active.remove(identity)
@@ -145,7 +157,7 @@ def _convert_mapping(
         converted: dict[str, JsonValue] = {}
         for key, item in value.items():
             if not isinstance(key, str):
-                raise ValueError("JSON object keys must be strings")
+                raise NoJsonFormError("JSON object keys must be strings")
             converted[key] = _to_json_value(item, active=active)
         return converted
     finally:
@@ -155,7 +167,7 @@ def _convert_mapping(
 def _enter_container(value: object, active: set[int]) -> int:
     identity = id(value)
     if identity in active:
-        raise ValueError("recursive values are not JSON serializable")
+        raise NoJsonFormError("recursive values are not JSON serializable")
     active.add(identity)
     return identity
 
@@ -176,4 +188,4 @@ def _is_dataclass_instance(value: object) -> TypeGuard[_DataclassInstance]:
     return dataclasses.is_dataclass(value) and not isinstance(value, type)
 
 
-__all__ = ["is_list", "is_tuple", "to_json_value"]
+__all__ = ["NoJsonFormError", "is_list", "is_tuple", "to_json_value"]

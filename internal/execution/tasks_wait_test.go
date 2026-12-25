@@ -195,7 +195,7 @@ func finishedIDs(t *testing.T, pool *pgxpool.Pool) func() map[uuid.UUID]bool {
 
 func TestOnlyTerminalTransitionsNotifyFinishedTasks(t *testing.T) {
 	t.Parallel()
-	const spec = `{"max_pending_tasks": 10}`
+	const spec = `{"runtime": "python", "max_pending_tasks": 10}`
 	t.Run("logs then success or failure", func(t *testing.T) {
 		t.Parallel()
 		pool := dbtest.New(t)

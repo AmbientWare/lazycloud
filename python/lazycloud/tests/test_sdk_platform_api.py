@@ -139,6 +139,7 @@ def test_deploy_sends_the_spec_the_contract_defines_and_uploads_the_source_once_
             {
                 "kind": "function",
                 "name": "summarize_sales",
+                "runtime": "python",
                 "handler": "reports:summarize_sales",
                 "source": {"sha256": sha},
                 "image": {"python_version": "3.11", "image_id": IMAGE_ID},

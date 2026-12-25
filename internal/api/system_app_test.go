@@ -26,7 +26,7 @@ func TestASystemAppIsUnreachableThroughUserPaths(t *testing.T) {
 	}
 	workspace := identity.WorkspaceID(dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'"))
 	spec := apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindPod, Name: "orders", Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
+		Kind: apitypes.WorkloadKindPod, Name: "orders", Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 		Resources:       apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 		KeepWarmSeconds: new(-1), Secrets: &[]string{"ORDERS_PASSWORD"},
 		Pod: &apitypes.PodSpec{
@@ -139,7 +139,7 @@ func TestADatabaseIsNotDeployedIntoAUserApp(t *testing.T) {
 	workspace := identity.WorkspaceID(dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'"))
 	err := pgx.BeginFunc(t.Context(), e.pool, func(tx pgx.Tx) error {
 		_, err := control.DeployDatabase(t.Context(), tx, workspace, apitypes.WorkloadSpec{
-			Kind: apitypes.WorkloadKindPod, Name: "orders", Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
+			Kind: apitypes.WorkloadKindPod, Name: "orders", Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 			Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 			Pod: &apitypes.PodSpec{
 				Kind: apitypes.PodKindDatabase, Command: &[]string{"postgres"},
@@ -172,7 +172,7 @@ func TestAUserDeployCannotDescribeADatabaseEngine(t *testing.T) {
 		{"a pod carrying a database's engine", apitypes.PodSpec{Kind: apitypes.PodKindPod, Command: &[]string{"postgres"}, Database: engine}},
 	} {
 		spec := apitypes.WorkloadSpec{
-			Kind: apitypes.WorkloadKindPod, Name: "orders", Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
+			Kind: apitypes.WorkloadKindPod, Name: "orders", Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 			Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512}, Source: deployed.Releases[0].Spec.Source, Pod: &c.pod,
 		}
 		for _, path := range []string{
@@ -211,7 +211,7 @@ func TestADatabaseMountsNoVolumesOrDisks(t *testing.T) {
 	} {
 		err := pgx.BeginFunc(t.Context(), e.pool, func(tx pgx.Tx) error {
 			_, err := control.DeployDatabase(t.Context(), tx, workspace, apitypes.WorkloadSpec{
-				Kind: apitypes.WorkloadKindPod, Name: "orders", Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
+				Kind: apitypes.WorkloadKindPod, Name: "orders", Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 				Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512}, Volumes: c.volumes, Disks: c.disks,
 				Pod: &apitypes.PodSpec{
 					Kind: apitypes.PodKindDatabase, Command: &[]string{"postgres"},

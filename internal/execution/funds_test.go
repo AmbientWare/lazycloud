@@ -102,7 +102,7 @@ func TestSubmitNeedsCreditAndRoomForColdWork(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"handler": "reports:summarize", "max_pending_tasks": 100,
+	f := deployedFunction(t, pool, `{"runtime": "python", "handler": "reports:summarize", "max_pending_tasks": 100,
 		"resources": {"cpu_millis": 1000, "memory_mib": 512}}`)
 	submit := func() error {
 		_, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize",

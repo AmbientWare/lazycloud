@@ -51,8 +51,8 @@ insert into image_reference_layers (reference, position, layer_id) select $1, 0,
 	imageID := "img_000000000000000000000001"
 	forged := "docker.io/attacker/image@sha256:" + strings.Repeat("f", 64)
 	spec := apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
-		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: &imageID, Reference: &forged},
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Runtime: new(apitypes.Python), Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: new(apitypes.N312), ImageId: &imageID, Reference: &forged},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 	}
 	var apiErr apitypes.Error
@@ -143,8 +143,8 @@ insert into image_reference_layers (reference, position, layer_id) select $2, 0,
 	}
 	id := imageID
 	spec := apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
-		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: &id},
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Runtime: new(apitypes.Python), Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: new(apitypes.N312), ImageId: &id},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 	}
 	var d apitypes.Deployment
@@ -204,8 +204,8 @@ returning id`, workspace, host, release)
 	id := imageID
 	spec := func(name string, image *string, volumes ...apitypes.VolumeMountSpec) apitypes.WorkloadSpec {
 		return apitypes.WorkloadSpec{
-			Kind: apitypes.WorkloadKindFunction, Name: name, Handler: new("reports:" + name), Source: source,
-			Image: apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: image}, Volumes: new(append([]apitypes.VolumeMountSpec{}, volumes...)),
+			Kind: apitypes.WorkloadKindFunction, Name: name, Runtime: new(apitypes.Python), Handler: new("reports:" + name), Source: source,
+			Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312), ImageId: image}, Volumes: new(append([]apitypes.VolumeMountSpec{}, volumes...)),
 			Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 		}
 	}
@@ -213,7 +213,7 @@ returning id`, workspace, host, release)
 		Bucket: "my-data", Region: new("us-east-2"), AccessKeySecret: "STORE_KEY", SecretKeySecret: "STORE_SECRET",
 	}}
 	secret := spec("box", nil)
-	secret.Kind, secret.Handler, secret.Secrets = apitypes.WorkloadKindPod, nil, &[]string{"HF_TOKEN"}
+	secret.Kind, secret.Runtime, secret.Handler, secret.Secrets = apitypes.WorkloadKindPod, nil, nil, &[]string{"HF_TOKEN"}
 	secret.Pod = &apitypes.PodSpec{Kind: apitypes.PodKindPod, Command: &[]string{"sleep", "infinity"}}
 	keyed := spec("keyed", nil)
 	keyed.Secrets = &[]string{"HF_TOKEN"}

@@ -25,8 +25,7 @@ import (
 
 const fireBatch = 100
 
-// noArgumentsPickle is pickle protocol 4 of `{"args": [], "kwargs": {}}`.
-const noArgumentsPickle = "\x80\x04\x95\x19\x00\x00\x00\x00\x00\x00\x00}\x94(\x8c\x04args\x94]\x94\x8c\x06kwargs\x94}\x94u."
+const noArguments = `{"args": [], "kwargs": {}}`
 
 // Apply makes workload's schedule match expression, the normalized cron of
 // its active release, inside the deploy transaction tx. An unchanged
@@ -142,7 +141,7 @@ func (s *Schedules) admit(ctx context.Context, tx pgx.Tx, row LockDueSchedulesRo
 			Workspace:    identity.WorkspaceID(row.WorkspaceID),
 			App:          row.AppName,
 			Function:     row.FunctionName,
-			Inputs:       []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingCloudpickle, Data: []byte(noArgumentsPickle)}}},
+			Inputs:       []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(noArguments)}}},
 			ScheduledFor: &scheduledFor,
 		})
 		if err != nil {

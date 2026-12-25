@@ -56,6 +56,9 @@ func Resolve(spec apitypes.WorkloadSpec) (apitypes.WorkloadSpec, error) {
 	if err := checkKind(spec); err != nil {
 		return out, err
 	}
+	if database := spec.Pod != nil && spec.Pod.Database != nil; !database && spec.Image.PythonVersion == nil && spec.Image.ImageId == nil {
+		return out, invalidSpec(spec.Name, "image.image_id is required without image.python_version")
+	}
 	out.TimeoutSeconds = new(pick.Or(spec.TimeoutSeconds, 3600))
 	out.Concurrency = new(pick.Or(spec.Concurrency, 1))
 	out.MaxPendingTasks = new(pick.Or(spec.MaxPendingTasks, 100))
@@ -99,7 +102,7 @@ func Resolve(spec apitypes.WorkloadSpec) (apitypes.WorkloadSpec, error) {
 			return out, invalidSpec(spec.Name, err.Error())
 		}
 	}
-	if err := resolveRuntime(spec, &out); err != nil {
+	if err := resolveLifecycle(spec, &out); err != nil {
 		return out, err
 	}
 	if err := resolveHTTP(spec, &out); err != nil {

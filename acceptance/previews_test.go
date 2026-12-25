@@ -144,13 +144,7 @@ func TestFunctionPreviewTakesTasksAndLapsesWithoutAFollower(t *testing.T) {
 	if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/demo/workloads/function/add/tasks", request, &submitted); status != http.StatusCreated {
 		t.Fatalf("submit to the preview: %d", status)
 	}
-	var task apitypes.Task
-	testkit.Eventually(t, "the preview's task to end", func() bool {
-		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/tasks/"+submitted.Tasks[0].Id.String()+"?wait_seconds=60", nil, &task); status != http.StatusOK {
-			t.Fatalf("preview task: %d", status)
-		}
-		return task.Status != apitypes.TaskStatusQueued && task.Status != apitypes.TaskStatusRunning
-	})
+	task := p.finished(submitted.Tasks[0].Id.String())
 	if task.Status != apitypes.TaskStatusSucceeded || task.ReleaseId != preview.Id {
 		t.Fatalf("preview task: %+v", task)
 	}

@@ -232,7 +232,7 @@ func (h *harness) enroll() (compute.HostID, context.Context) {
 
 func (h *harness) startingContainer(host compute.HostID) (identity.WorkspaceID, execution.ContainerID) {
 	h.t.Helper()
-	ws, container := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "environment": {"MODE": "test"},
+	ws, container := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}, "environment": {"MODE": "test"},
 		  "concurrency": 2, "timeout_seconds": 60, "max_pending_tasks": 10}`)
 	return ws, execution.ContainerID(container)
 }
@@ -379,7 +379,7 @@ func TestSessionReconcilesAndResendsAfterReconnect(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	ws, container := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "environment": {"MODE": "test"},
+	ws, container := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}, "environment": {"MODE": "test"},
 		"concurrency": 2, "timeout_seconds": 60, "max_pending_tasks": 10, "secrets": ["TOKEN"],
 		"volumes": [{"name": "models", "mount_path": "/models", "read_only": true,
 		  "cloud_bucket": {"bucket": "user-models", "prefix": "v1/", "region": "us-east-2",
@@ -691,23 +691,25 @@ func TestUnstartableContainersFailAlone(t *testing.T) {
 		h := start(t)
 		host, ctx := h.enroll()
 		failing := map[uuid.UUID]string{}
-		_, unpinned := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12", "image_id": "img_0123456789abcdef01234567"}}`)
+		_, unpinned := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12", "image_id": "img_0123456789abcdef01234567"}}`)
 		failing[unpinned] = "image"
-		_, missing := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"]}`)
+		_, runtimeless := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+		failing[runtimeless] = "runtime"
+		_, missing := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"]}`)
 		failing[missing] = "TOKEN"
-		_, engineless := h.startingWith(host, `{"name": "orders", "image": {"python_version": "3.12"},
+		_, engineless := h.startingWith(host, `{"name": "orders", "image": {},
 			"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432}}}`)
 		failing[engineless] = "engine"
-		_, bucket := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
+		_, bucket := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"},
 			"volumes": [{"name": "models", "mount_path": "/models", "cloud_bucket": {"bucket": "user-models", "region": "us-east-2",
 			  "access_key_secret": "AWS_KEY", "secret_key_secret": "AWS_SECRET"}}]}`)
 		failing[bucket] = "AWS_KEY"
-		sealedWS, sealed := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["SEALED_ELSEWHERE"]}`)
+		sealedWS, sealed := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["SEALED_ELSEWHERE"]}`)
 		failing[sealed] = "SEALED_ELSEWHERE"
 		if _, err := secretstest.New(t, h.pool).Set(t.Context(), sealedWS, "SEALED_ELSEWHERE", "value"); err != nil {
 			t.Fatal(err)
 		}
-		_, good := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+		_, good := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
 		failAlone(t, h, open(t, ctx, h.client), good, failing)
 	})
 	t.Run("storage", func(t *testing.T) {
@@ -716,11 +718,11 @@ func TestUnstartableContainersFailAlone(t *testing.T) {
 		cfg.Workspaces = storage.WorkspaceBuckets{}
 		h := serveWith(t, dbtest.New(t), cfg)
 		host, ctx := h.enroll()
-		_, volume := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
+		_, volume := h.startingWith(host, `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"},
 			"volumes": [{"name": "data", "mount_path": "data"}]}`)
-		_, disk := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
+		_, disk := h.startingWith(host, `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"},
 			"disks": [{"name": "root", "size_bytes": 1073741824, "mount_path": "/data"}]}`)
-		_, plain := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"}}`)
+		_, plain := h.startingWith(host, `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"}}`)
 		failAlone(t, h, open(t, ctx, h.client), plain, map[uuid.UUID]string{volume: "storage grant", disk: "storage grant"})
 	})
 }

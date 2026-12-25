@@ -52,7 +52,7 @@ func (f fixture) filesystem(t *testing.T, ws identity.WorkspaceID, host compute.
 	t.Helper()
 	repo := f.registry + "/lazycloud/filesystems/" + uuid.UUID(ws).String()
 	source = repo + "@" + pushRandom(t, repo+":snap")
-	id, err := f.images.RegisterFilesystem(t.Context(), ws, source, "amd64", "3.12")
+	id, err := f.images.RegisterFilesystem(t.Context(), ws, source, "amd64", new(apitypes.N312))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,14 +92,14 @@ func TestADeletedImageLeavesItsWorkspaceAndStaysForOthers(t *testing.T) {
 	if _, err := f.images.Get(ctx, a, id); !errors.Is(err, images.ErrNotFound) {
 		t.Fatalf("the workspace still reads the image it deleted: %v", err)
 	}
-	if _, err := f.images.Deployable(ctx, a, id, "3.12"); !errors.Is(err, images.ErrNotFound) {
+	if _, err := f.images.Deployable(ctx, a, id, new(apitypes.N312)); !errors.Is(err, images.ErrNotFound) {
 		t.Fatalf("the workspace still deploys the image it deleted: %v", err)
 	}
 	if err := f.images.Delete(ctx, a, id); !errors.Is(err, images.ErrNotFound) {
 		t.Fatalf("an image is deleted twice: %v", err)
 	}
 	f.sweep(t)
-	if got, err := f.images.Deployable(ctx, b, id, "3.12"); err != nil || got != reference || !f.stored(t, reference) {
+	if got, err := f.images.Deployable(ctx, b, id, new(apitypes.N312)); err != nil || got != reference || !f.stored(t, reference) {
 		t.Fatalf("another workspace lost the image one workspace deleted: %s %v", got, err)
 	}
 	again, err := f.images.Resolve(ctx, a, numpy())
@@ -187,7 +187,7 @@ func TestADeletedImagesOwnCopiesLeaveTheRegistry(t *testing.T) {
 	id, source, reference := f.filesystem(t, ws, host)
 
 	dbtest.Exec(t, f.pool, "delete from image_reference_layers where reference = $1", reference)
-	_, err := f.images.Deployable(ctx, ws, id, "3.12")
+	_, err := f.images.Deployable(ctx, ws, id, new(apitypes.N312))
 	var waiting *images.BuildWaitError
 	if !errors.As(err, &waiting) {
 		t.Fatalf("want a wait on the mirror, got %v", err)
@@ -199,7 +199,7 @@ func TestADeletedImagesOwnCopiesLeaveTheRegistry(t *testing.T) {
 	mirrorRepository := f.workspaceImageRepository(t, ws, build.ImageID)
 	mirror := mirrorRepository + "@" + pushImage(t, mirrorRepository+":mirror", pullImage(t, reference))
 	f.publish(t, host, placeAndStart(t, f, host), mirrorRepository, digestOf(mirror))
-	if got, err := f.images.Deployable(ctx, ws, id, "3.12"); err != nil || got != reference {
+	if got, err := f.images.Deployable(ctx, ws, id, new(apitypes.N312)); err != nil || got != reference {
 		t.Fatalf("the mirrored image deploys: %s %v", got, err)
 	}
 
@@ -238,7 +238,7 @@ func TestAFilesystemPublishedAgainIsKept(t *testing.T) {
 	if err := f.images.Delete(ctx, ws, id); err != nil {
 		t.Fatal(err)
 	}
-	again, err := f.images.RegisterFilesystem(ctx, ws, source, "amd64", "3.12")
+	again, err := f.images.RegisterFilesystem(ctx, ws, source, "amd64", new(apitypes.N312))
 	if err != nil || again != id {
 		t.Fatalf("publishing the same filesystem again: %s %v", again, err)
 	}
@@ -248,7 +248,7 @@ func TestAFilesystemPublishedAgainIsKept(t *testing.T) {
 	if !f.stored(t, source) || !f.stored(t, reference) {
 		t.Fatal("the sweep deleted a filesystem image that was published again after its deletion")
 	}
-	if got, err := f.images.Deployable(ctx, ws, id, "3.12"); err != nil || got != reference {
+	if got, err := f.images.Deployable(ctx, ws, id, new(apitypes.N312)); err != nil || got != reference {
 		t.Fatalf("the image published again deploys: %s %v", got, err)
 	}
 }

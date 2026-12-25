@@ -2603,7 +2603,9 @@ paths:
       summary: Run the function's active release with JSON arguments
       description: >-
         The body's `args` and `kwargs`, or else the whole body, become the
-        arguments, and query parameters are added as keyword arguments.
+        arguments, and query parameters are added as keyword arguments: a
+        JSON number as that number, anything else as a string, and a repeated
+        parameter as a list.
       parameters:
         - $ref: "#/components/parameters/InvokeWait"
       requestBody:
@@ -5209,10 +5211,15 @@ components:
       properties:
         kind: { $ref: "#/components/schemas/WorkloadKind" }
         name: { $ref: "#/components/schemas/WorkloadName" }
+        # Every workload with a handler names one; pods have neither.
+        runtime: { $ref: "#/components/schemas/Runtime" }
+        # python names it module:qualname within the source archive, go by the
+        # name the program registers.
         handler:
-          description: "module:qualname within the source archive; pods have none"
+          description: The handler the runtime loads; pods have none.
           type: string
-          pattern: "^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$"
+          minLength: 1
+          maxLength: 1024
         source:
           $ref: "#/components/schemas/SourceRef"
         image:
@@ -5310,6 +5317,11 @@ components:
         checkpoint:
           $ref: "#/components/schemas/CheckpointSpec"
 
+    Runtime:
+      description: The SDK a workload's handler is written with.
+      type: string
+      enum: [python, go]
+
     SourceRef:
       type: object
       required: [sha256]
@@ -5318,8 +5330,8 @@ components:
 
     ImageSpec:
       type: object
-      required: [python_version]
       properties:
+        # A workload without one gets no Python and names an image_id.
         python_version:
           description: The Python minor version the runtime is mounted for.
           type: string
@@ -5514,6 +5526,7 @@ components:
         FunctionCall it contains by the persistent id `("function_call",
         task_id)` and lists those ids in `depends_on`; the task waits until
         they succeed and the runner resolves each id to that task's result.
+        JSON has no such reference, so a JSON input takes no `depends_on`.
       allOf:
         - $ref: "#/components/schemas/Payload"
         - type: object
@@ -5728,8 +5741,8 @@ components:
 
     LifecycleHooks:
       description: >-
-        Callables the runner invokes with a context object, each a
-        `module:qualname` reference into the source. on_start runs once per
+        Callables the runner invokes with a context object, each named the
+        way the runtime names a handler. on_start runs once per
         runner process after the handler loads, and its failure is a load
         error. The others run in the container around each attempt, in
         order; their failures are logged and do not change the outcome.
@@ -5748,7 +5761,8 @@ components:
       maxItems: 16
       items:
         type: string
-        pattern: "^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$"
+        minLength: 1
+        maxLength: 1024
 
     SecretName:
       description: An environment variable name; the LAZYCLOUD_ prefix is reserved.
@@ -7365,8 +7379,9 @@ components:
         What an image contains. Steps run in order after python_packages and
         before commands.
       type: object
-      required: [python_version]
       properties:
+        # Without one the image gets no Python: it names a base image or a
+        # Dockerfile and installs no Python packages.
         python_version:
           description: A supported minor release or an exact patch release.
           type: string
@@ -7459,11 +7474,13 @@ components:
 
     Image:
       type: object
-      required: [id, kind, python_version, architecture, ready, created_at]
+      required: [id, kind, architecture, ready, created_at]
       properties:
         id: { $ref: "#/components/schemas/ImageId" }
         kind: { $ref: "#/components/schemas/ImageKind" }
-        python_version: { type: string }
+        python_version:
+          description: Missing for an image defined without Python.
+          type: string
         architecture: { $ref: "#/components/schemas/ImageArchitecture" }
         ready:
           description: The image is published and can be deployed.
@@ -7604,6 +7621,9 @@ components:
         result:
           description: The JSON value the function returned, once it succeeded.
           x-go-type: json.RawMessage
+        result_omitted:
+          description: The function succeeded with a value that has no JSON form.
+          type: boolean
 
     DomainRequest:
       type: object

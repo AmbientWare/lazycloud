@@ -66,10 +66,12 @@ components:
       required: [type, message]
       properties:
         type:
-          description: "The exception class: `qualname` for builtins, otherwise `module.qualname`."
+          description: The error's type; `module.qualname` in Python, or a builtin's `qualname`.
           type: string
         message: { type: string }
-        traceback: { type: string }
+        traceback:
+          description: The whole error as it is shown, with its type, message and stack.
+          type: string
 
     Load:
       type: object
@@ -78,7 +80,7 @@ components:
         type: { type: string, enum: [load] }
         protocol_version: { type: integer, enum: [1] }
         handler:
-          description: "module:qualname importable from the working directory"
+          description: The handler's name; `module:qualname` for the Python runner.
           type: string
         concurrency:
           description: Attempts the runner may run at once, each on its own thread.
@@ -92,7 +94,7 @@ components:
 
     LifecycleHooks:
       description: >-
-        `module:qualname` references called with one context argument.
+        References in the handler's naming, called with one context argument.
         on_start runs once after the handler loads; a failure is a load
         failure. on_running runs before the handler. A success runs
         on_success then on_finish. A failure runs on_error, then on_retry
@@ -116,7 +118,8 @@ components:
     HttpKind:
       description: >-
         `endpoint` maps a JSON body and the query to the function's arguments
-        and maps its return value to a response. `asgi` and `realtime` serve
+        and maps its return value to a response; query values arrive as they
+        do for a function invoked over HTTP. `asgi` and `realtime` serve
         the loaded ASGI application.
       type: string
       enum: [endpoint, asgi, realtime]
@@ -158,7 +161,9 @@ components:
         encoding: { $ref: "#/components/schemas/Encoding" }
 
     Invoke:
-      description: The payload is the encoded Arguments.
+      description: >-
+        The payload is the encoded Arguments. A runner answers `failed` to an
+        encoding it cannot read.
       type: object
       required: [type, task_id, attempt_id, input_encoding]
       properties:
@@ -180,7 +185,11 @@ components:
           default: 1
 
     Succeeded:
-      description: The payload is the encoded return value.
+      description: >-
+        The payload is the encoded return value. A `json` input is answered
+        in `json` when the value has a JSON form. The Python runner answers
+        with `cloudpickle` when it has none; a runner without another
+        encoding answers `failed`.
       type: object
       required: [type, attempt_id, result_encoding]
       properties:

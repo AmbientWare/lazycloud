@@ -137,7 +137,7 @@ func TestClaimCapsTotalInputBytes(t *testing.T) {
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	f := deployedFunction(t, pool, `{"runtime": "python", "max_pending_tasks": 10}`)
 	input := TaskInput{Payload: Payload{Encoding: EncodingCloudpickle, Data: make([]byte, MaxPayloadBytes)}}
 	if _, err := e.Submit(t.Context(), SubmitRequest{
 		Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: []TaskInput{input, input, input, input, input},

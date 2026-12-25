@@ -52,7 +52,7 @@ def _recursive() -> list[object]:
             ValueError,
             id="serialized-secret",
         ),
-        pytest.param(_UnsupportedValue(), TypeError, id="unsupported"),
+        pytest.param(_UnsupportedValue(), ValueError, id="unsupported"),
         pytest.param(_recursive(), ValueError, id="recursive"),
     ],
 )

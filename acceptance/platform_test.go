@@ -72,6 +72,8 @@ var suite *agenttest.Suite
 
 var registry string
 
+func pythonBase() string { return registry + "/release/python:" + pythonVersion + "-acceptance" }
+
 var objectStore storage.Config
 
 var tlsStore storagetest.HTTPS
@@ -193,8 +195,20 @@ func pushPythonBase() error {
 	}
 	// A Docker Engine builder also keeps the image; the tests read the
 	// registry's.
-	_ = exec.CommandContext(context.Background(), "docker", "image", "rm", "-f", registry+"/release/python:"+pythonVersion+"-acceptance").Run()
+	_ = exec.CommandContext(context.Background(), "docker", "image", "rm", "-f", pythonBase()).Run()
 	return nil
+}
+
+func (p *platform) finished(id string) apitypes.Task {
+	p.t.Helper()
+	var task apitypes.Task
+	testkit.Eventually(p.t, "task "+id+" to end", func() bool {
+		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/tasks/"+id+"?wait_seconds=60", nil, &task); status != http.StatusOK {
+			p.t.Fatalf("read the task: %d", status)
+		}
+		return task.Status != apitypes.TaskStatusQueued && task.Status != apitypes.TaskStatusRunning
+	})
+	return task
 }
 
 func imagesConfig() images.Config {
@@ -493,7 +507,9 @@ func (p *platform) upload(files map[string]string) string {
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
 	for name, body := range files {
-		f, err := w.Create(name)
+		header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		header.SetMode(0o755)
+		f, err := w.CreateHeader(header)
 		if err != nil {
 			p.t.Fatal(err)
 		}
@@ -605,8 +621,8 @@ func spec(name, handler, source string, http *apitypes.HttpSpec) apitypes.Worklo
 		kind = apitypes.WorkloadKindAsgi
 	}
 	return apitypes.WorkloadSpec{
-		Kind: kind, Name: name, Handler: new(handler), Source: apitypes.SourceRef{Sha256: source},
-		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312},
+		Kind: kind, Name: name, Runtime: new(apitypes.Python), Handler: new(handler), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 		Resources: apitypes.Resources{CpuMillis: 250, MemoryMib: 256},
 		Http:      http,
 	}

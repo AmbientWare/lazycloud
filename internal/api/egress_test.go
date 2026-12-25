@@ -184,7 +184,7 @@ func newResultFunction(t *testing.T) resultFunction {
 	return f
 }
 
-func (f resultFunction) finish() {
+func (f resultFunction) finish(result execution.Payload) {
 	f.t.Helper()
 	container := execution.ContainerID(f.container)
 	claimed := testkit.Await(f.t, "the function's container claims the queued task", func() ([]execution.ClaimedTask, bool) {
@@ -196,7 +196,7 @@ func (f resultFunction) finish() {
 	})
 	if err := f.execution.CompleteAttempts(f.t.Context(), f.host, []execution.Completion{{Container: container, Outcome: execution.AttemptOutcome{
 		Attempt: claimed[0].Attempt, State: execution.AttemptSucceeded,
-		Result: &execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(returned)},
+		Result: &result,
 	}}})[0]; err != nil {
 		f.t.Fatal(err)
 	}
@@ -208,8 +208,12 @@ func (f resultFunction) finished() uuid.UUID {
 	if status := f.do("POST", functionPath+"/tasks", f.owner, apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{functionInput()}}, &submitted); status != http.StatusCreated {
 		f.t.Fatalf("submit answered %d", status)
 	}
-	f.finish()
+	f.finish(jsonResult())
 	return submitted.Tasks[0].Id
+}
+
+func jsonResult() execution.Payload {
+	return execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(returned)}
 }
 
 func functionInput() apitypes.TaskInput {
@@ -231,11 +235,11 @@ func (f resultFunction) answered(method, path string, body any) []byte {
 	return data
 }
 
-func (f resultFunction) answeredOnceRun(path string, body any) []byte {
+func (f resultFunction) answeredOnceRun(path string, body any, result execution.Payload) []byte {
 	f.t.Helper()
 	answer := make(chan []byte, 1)
 	go func() { answer <- f.answered("POST", path, body) }()
-	f.finish()
+	f.finish(result)
 	return <-answer
 }
 
@@ -261,10 +265,10 @@ func TestAFunctionsResultSentToACallerIsBilledAsItsEgress(t *testing.T) {
 			return waited.Tasks[0]
 		}},
 		{"an invocation", func() []byte {
-			return f.answeredOnceRun(functionPath+"/invoke", json.RawMessage(`{}`))
+			return f.answeredOnceRun(functionPath+"/invoke", json.RawMessage(`{}`), jsonResult())
 		}},
 		{"a run's stream", func() []byte {
-			lines := bytes.SplitAfter(f.answeredOnceRun(functionPath+"/run", apitypes.RunTaskRequest{Input: functionInput()}), []byte("\n"))
+			lines := bytes.SplitAfter(f.answeredOnceRun(functionPath+"/run", apitypes.RunTaskRequest{Input: functionInput()}, jsonResult()), []byte("\n"))
 			if len(lines) < 2 {
 				t.Fatalf("the run streamed %q", lines)
 			}
@@ -280,6 +284,19 @@ func TestAFunctionsResultSentToACallerIsBilledAsItsEgress(t *testing.T) {
 			t.Fatalf("after %s the function is billed %d bytes of egress; want %d, the %d bytes that carried its result added",
 				door.name, billed, want, len(carried))
 		}
+	}
+}
+
+func TestAnInvocationSaysWhenItsResultHasNoJSONForm(t *testing.T) {
+	t.Parallel()
+	f := newResultFunction(t)
+	pickled := execution.Payload{Encoding: execution.EncodingCloudpickle, Data: []byte{0x80, 0x05, 0x4e, 0x2e}}
+	var answer apitypes.Invocation
+	if err := json.Unmarshal(f.answeredOnceRun(functionPath+"/invoke", json.RawMessage(`{}`), pickled), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if answer.Task.Status != apitypes.TaskStatusSucceeded || answer.Result != nil || answer.ResultOmitted == nil || !*answer.ResultOmitted {
+		t.Fatalf("the invocation answered %+v; want a succeeded task whose result is omitted", answer)
 	}
 }
 

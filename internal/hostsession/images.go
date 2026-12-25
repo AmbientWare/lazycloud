@@ -46,7 +46,7 @@ type pulled struct {
 func (sess *session) imagePull(ctx context.Context, cache *syncCache, start execution.StartCommand) (images.Pull, error) {
 	workspace, workload := start.Workspace, start.Spec
 	spec := workload.Image
-	key := managedPullKey(string(spec.PythonVersion))
+	key := managedPullKey(string(pick.Value(spec.PythonVersion)))
 	switch {
 	case isDatabase(workload):
 		engine, err := databaseRuntimeOf(start)

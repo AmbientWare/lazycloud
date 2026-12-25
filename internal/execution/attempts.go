@@ -201,7 +201,7 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 		default:
 			if preempted {
 				failure = Failure{Kind: FailurePreempted, Message: fmt.Sprintf(
-					"Lost to preemption %d times. Set preemptible=False to run without preemption.", MaxPreemptions)}
+					"Lost to preemption %d times. Turn preemptible off to run without preemption.", MaxPreemptions)}
 			}
 			encoded, err := json.Marshal(failure)
 			if err != nil {

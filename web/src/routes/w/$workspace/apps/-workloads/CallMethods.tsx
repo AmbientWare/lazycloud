@@ -30,15 +30,15 @@ export function CallMethods({
   const asgi = kind === "asgi";
   const body = asgi ? undefined : exampleBody(contract);
   const method = asgi && methods.includes("GET") ? "GET" : "POST";
-  const source = release.spec.handler ? sourceImport(release.spec.handler) : null;
+  const pythonHandler = release.spec.runtime === "python" ? release.spec.handler : undefined;
+  const source = pythonHandler ? sourceImport(pythonHandler) : null;
   const pythonRequired = pythonOnlyReason(contract);
   const url = invokeUrl(workspace, detail);
 
   return (
     <div className="content-transition min-w-0 divide-y divide-border/70 px-4 py-1">
-      {pythonRequired ? (
-        <p className="py-3 text-sm text-muted-foreground">{pythonRequired}</p>
-      ) : (
+      {pythonRequired && <p className="py-3 text-sm text-muted-foreground">{pythonRequired}</p>}
+      {!pythonRequired && (contract || asgi) && (
         <CallSection title="Typed Python package">
           <Code
             text={`lazycloud app export ${shellSingleQuote(workload.app)} --workspace ${shellSingleQuote(workspace)}`}

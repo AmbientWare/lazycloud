@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -28,7 +26,7 @@ var ErrInvalidArguments = errors.New("invalid request payload")
 // InvocationArguments turns an HTTP body and query into a function's JSON
 // arguments: the body's `args` and `kwargs` when present, else the whole body
 // as keyword arguments, plus each query parameter as a keyword argument, a
-// float when it parses as one and a list when it repeats.
+// number when it is written as a JSON one and a list when it repeats.
 func InvocationArguments(body []byte, query url.Values) ([]byte, error) {
 	args := []json.RawMessage{}
 	kwargs := map[string]json.RawMessage{}
@@ -88,12 +86,9 @@ func InvocationArguments(body []byte, query url.Values) ([]byte, error) {
 }
 
 func queryValue(value string) json.RawMessage {
-	if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && !math.IsInf(f, 0) && !math.IsNaN(f) {
-		text := strconv.FormatFloat(f, 'g', -1, 64)
-		if !strings.ContainsAny(text, ".e") {
-			text += ".0"
-		}
-		return json.RawMessage(text)
+	number := []byte(strings.TrimSpace(value))
+	if json.Valid(number) && (number[0] == '-' || '0' <= number[0] && number[0] <= '9') {
+		return number
 	}
 	encoded, _ := json.Marshal(value) // a string always encodes
 	return encoded
@@ -122,6 +117,7 @@ func Invoke(ctx context.Context, exec *execution.Execution, listener *database.L
 		return apitypes.Invocation{}, nil, err
 	}
 	if result.Encoding != execution.EncodingJSON {
+		out.ResultOmitted = new(true)
 		return out, nil, nil
 	}
 	value := json.RawMessage(result.Data)

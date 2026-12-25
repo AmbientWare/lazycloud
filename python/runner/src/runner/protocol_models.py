@@ -24,11 +24,14 @@ class RunnerError(BaseModel):
     type: Annotated[
         str,
         Field(
-            description="The exception class: `qualname` for builtins, otherwise `module.qualname`."
+            description="The error's type; `module.qualname` in Python, or a builtin's `qualname`."
         ),
     ]
     message: str
-    traceback: str | None = None
+    traceback: Annotated[
+        str | None,
+        Field(description="The whole error as it is shown, with its type, message and stack."),
+    ] = None
 
 
 class HttpKind(StrEnum):
@@ -127,7 +130,7 @@ class Load(BaseModel):
     type: Literal["load"]
     protocol_version: Literal[1]
     handler: Annotated[
-        str, Field(description="module:qualname importable from the working directory")
+        str, Field(description="The handler's name; `module:qualname` for the Python runner.")
     ]
     concurrency: Annotated[
         int,

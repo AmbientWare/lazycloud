@@ -22,7 +22,7 @@ func TestDependentWaitsForUpstreamThenReceivesItsResult(t *testing.T) {
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	f := deployedFunction(t, pool, `{"runtime": "python", "max_pending_tasks": 10}`)
 	host, container := placedContainer(t, pool, f, ContainerReady, 2)
 
 	upstream := submit(t, e, f, 1)[0]
@@ -60,7 +60,7 @@ func TestUnsuccessfulUpstreamFailsDependentsTransitively(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	f := deployedFunction(t, pool, `{"runtime": "python", "max_pending_tasks": 10}`)
 
 	a := submit(t, e, f, 1)[0]
 	b := submitInputs(t, e, f, dependentInput(a.ID))[0]
@@ -89,8 +89,8 @@ func TestSubmitRejectsUpstreamOutsideTheWorkspace(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	theirs := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	f := deployedFunction(t, pool, `{"runtime": "python", "max_pending_tasks": 10}`)
+	theirs := deployedFunction(t, pool, `{"runtime": "python", "max_pending_tasks": 10}`)
 	foreign := submit(t, e, theirs, 1)[0].ID
 	for name, request := range map[string]SubmitRequest{
 		"upstream": {Inputs: []TaskInput{dependentInput(foreign)}},
@@ -112,7 +112,7 @@ func TestOversizedDependencyResultsFailTheDependent(t *testing.T) {
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	f := deployedFunction(t, pool, `{"runtime": "python", "max_pending_tasks": 10}`)
 	host, container := placedContainer(t, pool, f, ContainerReady, 4)
 
 	ups := submit(t, e, f, 4)

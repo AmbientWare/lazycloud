@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -169,10 +168,8 @@ func buildHead() (release, error) {
 	if err := os.MkdirAll(r.dir, 0o755); err != nil {
 		return r, err
 	}
-	build := exec.CommandContext(context.Background(), "go", "build", "-trimpath", "-o", filepath.Join(r.dir, "lazycloud-agent"), "../cmd/agent")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		return r, fmt.Errorf("build the agent: %w\n%s", err, out)
+	if err := testkit.GoBuild(context.Background(), filepath.Join(r.dir, "lazycloud-agent"), "../cmd/agent"); err != nil {
+		return r, err
 	}
 	supervisor, err := os.ReadFile(suite.Supervisor)
 	if err != nil {

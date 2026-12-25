@@ -245,7 +245,7 @@ type FailedType string
 // HookReferences defines model for HookReferences.
 type HookReferences = []string
 
-// HttpKind `endpoint` maps a JSON body and the query to the function's arguments and maps its return value to a response. `asgi` and `realtime` serve the loaded ASGI application.
+// HttpKind `endpoint` maps a JSON body and the query to the function's arguments and maps its return value to a response; query values arrive as they do for a function invoked over HTTP. `asgi` and `realtime` serve the loaded ASGI application.
 type HttpKind string
 
 // HttpServing defines model for HttpServing.
@@ -253,11 +253,11 @@ type HttpServing struct {
 	// Concurrency Requests the supervisor sends this runner at once.
 	Concurrency int `json:"concurrency"`
 
-	// Kind `endpoint` maps a JSON body and the query to the function's arguments and maps its return value to a response. `asgi` and `realtime` serve the loaded ASGI application.
+	// Kind `endpoint` maps a JSON body and the query to the function's arguments and maps its return value to a response; query values arrive as they do for a function invoked over HTTP. `asgi` and `realtime` serve the loaded ASGI application.
 	Kind HttpKind `json:"kind"`
 }
 
-// Invoke The payload is the encoded Arguments.
+// Invoke The payload is the encoded Arguments. A runner answers `failed` to an encoding it cannot read.
 type Invoke struct {
 	AttemptId     string   `json:"attempt_id"`
 	AttemptNumber *int     `json:"attempt_number,omitempty"`
@@ -278,7 +278,7 @@ type Invoke struct {
 // InvokeType defines model for Invoke.Type.
 type InvokeType string
 
-// LifecycleHooks `module:qualname` references called with one context argument. on_start runs once after the handler loads; a failure is a load failure. on_running runs before the handler. A success runs on_success then on_finish. A failure runs on_error, then on_retry when another attempt follows or on_failure when none does, then on_finish. Failures of these hooks are written to the attempt's stderr and do not change the outcome.
+// LifecycleHooks References in the handler's naming, called with one context argument. on_start runs once after the handler loads; a failure is a load failure. on_running runs before the handler. A success runs on_success then on_finish. A failure runs on_error, then on_retry when another attempt follows or on_failure when none does, then on_finish. Failures of these hooks are written to the attempt's stderr and do not change the outcome.
 type LifecycleHooks struct {
 	OnError   *HookReferences `json:"on_error,omitempty"`
 	OnFailure *HookReferences `json:"on_failure,omitempty"`
@@ -294,10 +294,10 @@ type Load struct {
 	// Concurrency Attempts the runner may run at once, each on its own thread.
 	Concurrency *int `json:"concurrency,omitempty"`
 
-	// Handler module:qualname importable from the working directory
+	// Handler The handler's name; `module:qualname` for the Python runner.
 	Handler string `json:"handler"`
 
-	// Hooks `module:qualname` references called with one context argument. on_start runs once after the handler loads; a failure is a load failure. on_running runs before the handler. A success runs on_success then on_finish. A failure runs on_error, then on_retry when another attempt follows or on_failure when none does, then on_finish. Failures of these hooks are written to the attempt's stderr and do not change the outcome.
+	// Hooks References in the handler's naming, called with one context argument. on_start runs once after the handler loads; a failure is a load failure. on_running runs before the handler. A success runs on_success then on_finish. A failure runs on_error, then on_retry when another attempt follows or on_failure when none does, then on_finish. Failures of these hooks are written to the attempt's stderr and do not change the outcome.
 	Hooks           *LifecycleHooks     `json:"hooks,omitempty"`
 	Http            *HttpServing        `json:"http,omitempty"`
 	ProtocolVersion LoadProtocolVersion `json:"protocol_version"`
@@ -363,14 +363,16 @@ type RichDisplayKind string
 
 // RunnerError defines model for RunnerError.
 type RunnerError struct {
-	Message   string  `json:"message"`
+	Message string `json:"message"`
+
+	// Traceback The whole error as it is shown, with its type, message and stack.
 	Traceback *string `json:"traceback,omitempty"`
 
-	// Type The exception class: `qualname` for builtins, otherwise `module.qualname`.
+	// Type The error's type; `module.qualname` in Python, or a builtin's `qualname`.
 	Type string `json:"type"`
 }
 
-// Succeeded The payload is the encoded return value.
+// Succeeded The payload is the encoded return value. A `json` input is answered in `json` when the value has a JSON form. The Python runner answers with `cloudpickle` when it has none; a runner without another encoding answers `failed`.
 type Succeeded struct {
 	AttemptId string `json:"attempt_id"`
 

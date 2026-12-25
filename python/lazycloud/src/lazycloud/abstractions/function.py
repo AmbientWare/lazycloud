@@ -200,6 +200,7 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         self, *, handler: str, source_sha256: str, image: ImageBuildResult
     ) -> WorkloadSpec:
         spec = base_workload_spec(self, kind="function", source_sha256=source_sha256, image=image)
+        spec["runtime"] = "python"
         spec["handler"] = handler
         spec["retry_policy"] = retry_policy_spec(self._retry_policy())
         spec["concurrency"] = self.concurrency
@@ -718,12 +719,11 @@ def base_workload_spec(
         "kind": kind,
         "name": owner.resource_name,
         "source": {"sha256": source_sha256},
-        "image": {
-            "python_version": python_minor_version(image.python_version),
-            "image_id": image.image_id,
-        },
+        "image": {"image_id": image.image_id},
         "resources": _resources(owner.cpu, owner.memory, owner.disk),
     }
+    if image.python_version is not None:
+        spec["image"]["python_version"] = python_minor_version(image.python_version)
     gpu = gpu_preference(owner.gpu)
     if gpu:
         spec["resources"]["gpu"] = list(gpu)

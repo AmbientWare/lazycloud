@@ -40,7 +40,7 @@ const engineMirror = "127.0.0.1:1/lazycloud/platform/engine@sha256:eeeeeeeeeeeee
 
 func (h *harness) database(host compute.HostID) managedDatabase {
 	h.t.Helper()
-	db := h.databaseWith(host, `{"name": "orders", "image": {"python_version": "3.12"},
+	db := h.databaseWith(host, `{"name": "orders", "image": {},
 		"secrets": ["LAZYCLOUD_DB_ORDERS_PASSWORD"],
 		"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432},
 		        "database": {"engine": "postgres", "size": "small", "durable": true}}}`)
@@ -124,7 +124,7 @@ func TestADatabaseStartCarriesItsEngineItsVolumeAndItsStop(t *testing.T) {
 			t.Parallel()
 			h := start(t)
 			host, ctx := h.enroll()
-			db := h.databaseWith(host, fmt.Sprintf(`{"name": "orders", "image": {"python_version": "3.12"},
+			db := h.databaseWith(host, fmt.Sprintf(`{"name": "orders", "image": {},
 				"secrets": ["LAZYCLOUD_DB_ORDERS_PASSWORD"],
 				"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432},
 				        "database": {"engine": %q, "size": "small", "durable": %t}}}`, c.engine, c.durable))
@@ -135,7 +135,7 @@ func TestADatabaseStartCarriesItsEngineItsVolumeAndItsStop(t *testing.T) {
 				return m.GetStart().GetContainerId() == db.container.String()
 			}).GetStart()
 			pod := start.GetPod()
-			if start.GetImage() != engineMirror || start.GetSource() != nil || start.GetPythonVersion() != "" || !pod.GetDatabase() {
+			if start.GetImage() != engineMirror || start.GetSource() != nil || start.PythonVersion != nil || !pod.GetDatabase() {
 				t.Fatalf("start %v, want the engine image %s with no source and no Python runtime", start, engineMirror)
 			}
 			mount := ""
@@ -182,7 +182,7 @@ func TestADatabaseStartWhoseReleaseDisagreesWithItsRowIsRefused(t *testing.T) {
 			t.Parallel()
 			h := start(t)
 			host, ctx := h.enroll()
-			db := h.databaseAs(host, fmt.Sprintf(`{"name": "orders", "image": {"python_version": "3.12"},
+			db := h.databaseAs(host, fmt.Sprintf(`{"name": "orders", "image": {},
 				"secrets": ["LAZYCLOUD_DB_ORDERS_PASSWORD"],
 				"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432},
 				        "database": {"engine": %q, "size": "small", "durable": %t}}}`, c.specEngine, c.specDurable), c.rowEngine, c.rowDurable)
@@ -213,7 +213,7 @@ func TestADatabaseHostIsSentNoWorkspaceStorageGrant(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	db := h.databaseWith(host, `{"name": "orders", "image": {"python_version": "3.12"},
+	db := h.databaseWith(host, `{"name": "orders", "image": {},
 		"volumes": [{"name": "data", "mount_path": "data"}], "secrets": ["LAZYCLOUD_DB_ORDERS_PASSWORD"],
 		"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432},
 		        "database": {"engine": "postgres", "size": "small", "durable": true}}}`)
@@ -296,7 +296,7 @@ func TestAnAgentHoldsABlockVolumeOnlyForADatabaseContainerOnItsHost(t *testing.T
 	general, generalCtx := h.enroll()
 	other, otherCtx := h.enroll()
 	otherDB := h.database(other)
-	_, function := h.startingWith(general, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+	_, function := h.startingWith(general, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
 	for _, c := range []struct {
 		name      string
 		ctx       context.Context
@@ -370,7 +370,7 @@ func TestADatabaseHostIsNeverAVolumePeer(t *testing.T) {
 	reader, readerCtx := h.enroll()
 	dbtest.Exec(t, h.pool, "update hosts set region = 'us-east-2'")
 	db := h.database(bound)
-	spec := `{"handler": "a:b", "image": {"python_version": "3.12"}, "volumes": [{"name": "data", "mount_path": "data"}]}`
+	spec := `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"}, "volumes": [{"name": "data", "mount_path": "data"}]}`
 	release := dbtest.One[uuid.UUID](t, h.pool, `
 with wl as (insert into workloads (app_id, kind, name, desired_state)
             select w.app_id, 'function', 'reader', 'active' from workloads w join containers c on c.workload_id = w.id where c.id = $1 returning id),
@@ -479,7 +479,7 @@ func TestADatabaseNodeIsDirectedOnlyThroughItsOwnHost(t *testing.T) {
 
 	general, generalCtx := h.enroll()
 	_, otherCtx := h.enroll()
-	_, function := h.startingWith(general, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+	_, function := h.startingWith(general, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
 	for _, c := range []struct {
 		name      string
 		ctx       context.Context

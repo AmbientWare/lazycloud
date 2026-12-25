@@ -13,8 +13,14 @@ every AGENTS.md.
   and one elected leader runs the timers. `cmd/agent` runs on each host and
   supervises its containers. `cmd/snapshotter` runs beside it and serves
   lazily read image layers, disks and volume mounts. `cmd/supervisor` is
-  PID 1 in every workload container and runs the language runner
-  (`python/runner`) over the local runner protocol. `web/` is the dashboard.
+  PID 1 in every workload container and runs the workload's runner over the
+  local runner protocol. `web/` is the dashboard.
+- A workload with a handler names its runtime, the SDK it is written with.
+  `internal/runtimes` defines each one: how its runner starts, how handlers
+  are named and what the image must hold. The Python runner is
+  `python/runner`. Supporting a language adds a runtime there; no other
+  owner decides by language. `python_version` is a fact of an image: the agent
+  mounts Python for whatever runs on one, pods included.
 - Owners are packages under `internal/`: control (apps, releases), execution
   (admission, attempts, container lifecycle, replica counts), scheduling
   (placement), compute (hosts, fleet, agent releases), identity, billing,

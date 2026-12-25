@@ -560,7 +560,7 @@ message StartContainer {
   string container_id = 1;
   // An OCI image reference the host can pull.
   string image = 2;
-  string python_version = 3;
+  optional string python_version = 3;
   Source source = 4;
   Resources resources = 5;
   FunctionWorkload function = 6;
@@ -973,10 +973,9 @@ message FunctionWorkload {
   // Run every slot as a thread of one runner process.
   bool in_process = 10;
   LifecycleHooks hooks = 11;
+  repeated string runner_command = 12;
 }
 
-// LifecycleHooks are `module:qualname` references the runner calls, in
-// order, around each attempt; on_start runs once per runner process.
 message LifecycleHooks {
   repeated string on_start = 1;
   repeated string on_running = 2;

@@ -96,10 +96,9 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		env = append(env, key+"="+spec.GetSecrets()[key])
 	}
 	if runtime != "" {
-		env = append(env, "PYTHONPATH="+containerRuntimeDir)
+		env = append(env, "PYTHONPATH="+containerRuntimeDir, "PYTHONUNBUFFERED=1")
 	}
 	env = append(env,
-		"PYTHONUNBUFFERED=1",
 		supervisor.SocketEnv+"="+containerLinkDir+"/"+linkSocketName,
 		supervisor.APISocketEnv+"="+containerAPISocket,
 		"LAZYCLOUD_WORKSPACE="+spec.GetWorkspace(),
