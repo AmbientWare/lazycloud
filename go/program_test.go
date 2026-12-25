@@ -11,8 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	lazycloud "github.com/AmbientWare/lazycloud-go"
 )
@@ -190,6 +193,8 @@ func demoApp() *lazycloud.App {
 			return nil, &boom{"exploded"}
 		case "panic":
 			panic("out of cheese")
+		case "stop":
+			return "finished", terminateSelf()
 		}
 		return nil, nil
 	})
@@ -212,6 +217,18 @@ func demoApp() *lazycloud.App {
 		_, _ = fmt.Fprintln(lazycloud.Output(r.Context()), "served", r.RemoteAddr)
 	})
 	site.HandleFunc("GET /panic", func(http.ResponseWriter, *http.Request) { panic("out of cheese") })
+	site.HandleFunc("GET /socket", func(w http.ResponseWriter, r *http.Request) {
+		socket, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		if err := terminateSelf(); err != nil {
+			panic(err)
+		}
+		<-r.Context().Done()
+		_ = socket.Write(context.WithoutCancel(r.Context()), websocket.MessageText, []byte("finished"))
+		_ = socket.Close(websocket.StatusServiceRestart, "")
+	})
 	app.Web("site", site)
 
 	app.Realtime("talk", func(_ context.Context, message string) (any, error) {
@@ -228,6 +245,8 @@ func demoApp() *lazycloud.App {
 			return words, nil
 		case "sequence":
 			return iter.Seq[int](func(yield func(int) bool) { _ = yield(1) && yield(2) }), nil
+		case "stop":
+			return "finished", terminateSelf()
 		case "fails":
 			return iter.Seq2[int, error](func(yield func(int, error) bool) { _ = yield(1, nil) && yield(0, &boom{"exploded"}) }), nil
 		}
@@ -236,6 +255,9 @@ func demoApp() *lazycloud.App {
 	app.Realtime("sum", func(_ context.Context, in addInput) (int, error) { return in.A + in.B, nil })
 	return app
 }
+
+// terminateSelf is the supervisor's signal, sent while a handler runs.
+func terminateSelf() error { return syscall.Kill(os.Getpid(), syscall.SIGTERM) }
 
 func optionsApp() *lazycloud.App {
 	app := lazycloud.NewApp("demo")
@@ -267,7 +289,7 @@ func optionsApp() *lazycloud.App {
 		Preemptible: new(false), Region: "us-east", AvailabilityZone: "use1-az1", Docker: true,
 		Timeout: time.Minute, Concurrency: 4, InProcess: true, Cron: "@hourly", KeepWarm: new(time.Duration(0)),
 		MaxPendingTasks: 5, Autoscaler: &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: 3},
-		RetryPolicy: &lazycloud.RetryPolicy{
+		Retries: new(1), RetryPolicy: &lazycloud.RetryPolicy{
 			MaxAttempts: 3, Delay: 1500 * time.Millisecond, Backoff: lazycloud.BackoffExponential,
 			MaxDelay: 9 * time.Second, RetryOn: []lazycloud.FailureKind{lazycloud.FailureTimeout},
 		},
@@ -277,7 +299,7 @@ func optionsApp() *lazycloud.App {
 	})
 	app.Endpoint("en2", nothing, lazycloud.EndpointOptions{
 		Route: "x", Domain: "API.x.test.", Methods: []string{"get"}, Workers: 2, Concurrency: 3,
-		Checkpoint: true, Retries: new(2), RetryDelay: time.Second, Machine: "gpu-1", OnStart: start,
+		Checkpoint: true, RetryPolicy: &lazycloud.RetryPolicy{MaxAttempts: 3, Delay: time.Minute}, RetryDelay: time.Second, Machine: "gpu-1", OnStart: start,
 		Image: &lazycloud.Image{
 			Base: "debian:trixie", Commands: []string{"true"}, Env: map[string]string{"B": "2"},
 			Credentials: map[string]string{"REGISTRY_USERNAME": "me", "REGISTRY_PASSWORD": ""},
@@ -290,7 +312,7 @@ func optionsApp() *lazycloud.App {
 		HealthCheck: &lazycloud.HealthCheck{Path: "/h", Port: 81},
 		Checkpoint:  &lazycloud.Checkpoint{ReadinessPath: "/r", ReadinessPort: 80},
 	})
-	app.Sandbox("sb2", lazycloud.SandboxOptions{Command: []string{"sh"}, AllowList: []string{"10.0.0.0/8"}, SyncLocalDir: true})
+	app.Sandbox("sb2", lazycloud.SandboxOptions{Command: []string{"sh"}, AllowList: []string{"10.0.0.0/8"}, SyncLocalDir: true, KeepWarm: new(lazycloud.KeepWarmAlways)})
 	return app
 }
 
@@ -310,7 +332,7 @@ func brokenApps() []*lazycloud.App {
 	})
 	app.Endpoint("bad options", nothing, lazycloud.EndpointOptions{
 		Memory: "lots", Region: "us-east", Machine: "gpu-1", GPU: []lazycloud.GPUType{lazycloud.AnyGPU, lazycloud.T4},
-		CallbackURL: "ftp://x", Timeout: time.Millisecond, Retries: new(1), RetryPolicy: &lazycloud.RetryPolicy{},
+		CallbackURL: "ftp://x", Timeout: time.Millisecond,
 		Autoscaler: &lazycloud.Autoscaler{MinContainers: 2}, Methods: []string{"FETCH"},
 		Image:     &lazycloud.Image{Base: "debian", Dockerfile: "Dockerfile"},
 		Databases: []lazycloud.DatabaseUse{lazycloud.Postgres{Name: "main-ro"}, lazycloud.Valkey{Name: "v", Cache: true, Disk: "1Gi"}},

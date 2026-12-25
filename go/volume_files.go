@@ -36,7 +36,7 @@ type VolumeFile = api.VolumeFile
 type MultipartUpload = api.MultipartUpload
 
 // PresignedURL is an address anyone can use until it expires.
-type PresignedURL = api.PresignedUrl
+type PresignedURL = api.PresignedURL
 
 // PresignMethod is what a presigned URL allows.
 type PresignMethod = api.PresignVolumeFileRequestMethod
@@ -159,7 +159,7 @@ func (v Volume) presign(ctx context.Context, c platform, name string, options Pr
 		ExpiresSeconds: new(int(cmp.Or(options.Expires, defaultExpiry) / time.Second)),
 	}
 	if options.UploadID != "" {
-		request.UploadId, request.PartNumber = &options.UploadID, &options.PartNumber
+		request.UploadID, request.PartNumber = &options.UploadID, &options.PartNumber
 	}
 	return fetch[PresignedURL](ctx, c, apiRequest{method: http.MethodPost, path: v.path("files", "url"), body: request})
 }
@@ -183,7 +183,7 @@ func (v Volume) write(ctx context.Context, c platform, name string, body content
 	if err != nil {
 		return err
 	}
-	_, err = c.upload(ctx, target.Url, nil, body)
+	_, err = c.upload(ctx, target.URL, nil, body)
 	return err
 }
 
@@ -199,7 +199,7 @@ func (v Volume) ReadBytes(ctx context.Context, name string) ([]byte, error) {
 		return nil, err
 	}
 	var data []byte
-	err = c.transfer(ctx, "download", outgoing{method: http.MethodGet, url: source.Url}, func(response *http.Response) error {
+	err = c.transfer(ctx, "download", outgoing{method: http.MethodGet, url: source.URL}, func(response *http.Response) error {
 		data, err = readBounded(response.Body, maxReadBytes)
 		return err
 	})
@@ -223,7 +223,7 @@ func (v Volume) Get(ctx context.Context, name, localPath string) error {
 	if err != nil {
 		return err
 	}
-	return c.download(ctx, source.Url, localPath)
+	return c.download(ctx, source.URL, localPath)
 }
 
 // Put uploads a file, or a directory with all in it, under name or under its
@@ -286,13 +286,13 @@ func (v Volume) putFile(ctx context.Context, c platform, localPath, target strin
 	}
 	parts, err := c.uploadParts(ctx, source, upload.Parts)
 	if err == nil {
-		_, err = v.completeUpload(ctx, c, upload.UploadId, target, parts)
+		_, err = v.completeUpload(ctx, c, upload.UploadID, target, parts)
 	}
 	if err != nil {
 		// Parts of an upload nobody ends are kept, and charged for.
 		aborting, stop := context.WithTimeout(context.WithoutCancel(ctx), abortWait)
 		defer stop()
-		return errors.Join(err, v.abortUpload(aborting, c, upload.UploadId, target))
+		return errors.Join(err, v.abortUpload(aborting, c, upload.UploadID, target))
 	}
 	return nil
 }
@@ -344,7 +344,7 @@ func (v Volume) completeUpload(ctx context.Context, c platform, uploadID, name s
 	}
 	return fetch[VolumeFile](ctx, c, apiRequest{
 		method: http.MethodPost, path: v.path("uploads", "complete"),
-		body: api.CompleteVolumeUploadRequest{Path: clean, UploadId: uploadID, Parts: parts},
+		body: api.CompleteVolumeUploadRequest{Path: clean, UploadID: uploadID, Parts: parts},
 	})
 }
 
@@ -354,6 +354,6 @@ func (v Volume) abortUpload(ctx context.Context, c platform, uploadID, name stri
 		return err
 	}
 	return c.tell(ctx, apiRequest{
-		method: http.MethodPost, path: v.path("uploads", "abort"), body: api.AbortVolumeUploadRequest{Path: clean, UploadId: uploadID},
+		method: http.MethodPost, path: v.path("uploads", "abort"), body: api.AbortVolumeUploadRequest{Path: clean, UploadID: uploadID},
 	})
 }

@@ -13,9 +13,9 @@ import (
 
 // Defines values for ActivityMeasure.
 const (
+	ActivityMeasureCPU        ActivityMeasure = "cpu"
 	ActivityMeasureContainers ActivityMeasure = "containers"
-	ActivityMeasureCpu        ActivityMeasure = "cpu"
-	ActivityMeasureGpu        ActivityMeasure = "gpu"
+	ActivityMeasureGPU        ActivityMeasure = "gpu"
 	ActivityMeasureMemory     ActivityMeasure = "memory"
 	ActivityMeasureTasks      ActivityMeasure = "tasks"
 )
@@ -23,11 +23,11 @@ const (
 // Valid indicates whether the value is a known member of the ActivityMeasure enum.
 func (e ActivityMeasure) Valid() bool {
 	switch e {
+	case ActivityMeasureCPU:
+		return true
 	case ActivityMeasureContainers:
 		return true
-	case ActivityMeasureCpu:
-		return true
-	case ActivityMeasureGpu:
+	case ActivityMeasureGPU:
 		return true
 	case ActivityMeasureMemory:
 		return true
@@ -85,19 +85,19 @@ func (e ActivityUnit) Valid() bool {
 
 // Defines values for AdminMetricsRange.
 const (
-	N24h AdminMetricsRange = "24h"
-	N30d AdminMetricsRange = "30d"
-	N7d  AdminMetricsRange = "7d"
+	N24H AdminMetricsRange = "24h"
+	N30D AdminMetricsRange = "30d"
+	N7D  AdminMetricsRange = "7d"
 )
 
 // Valid indicates whether the value is a known member of the AdminMetricsRange enum.
 func (e AdminMetricsRange) Valid() bool {
 	switch e {
-	case N24h:
+	case N24H:
 		return true
-	case N30d:
+	case N30D:
 		return true
-	case N7d:
+	case N7D:
 		return true
 	default:
 		return false
@@ -147,7 +147,7 @@ func (e ArtifactState) Valid() bool {
 const (
 	AwsAuthorizationErrorAccountMismatch       AwsAuthorizationError = "account_mismatch"
 	AwsAuthorizationErrorAssumeRoleDenied      AwsAuthorizationError = "assume_role_denied"
-	AwsAuthorizationErrorExternalIdNotEnforced AwsAuthorizationError = "external_id_not_enforced"
+	AwsAuthorizationErrorExternalIDNotEnforced AwsAuthorizationError = "external_id_not_enforced"
 	AwsAuthorizationErrorPermissionDrift       AwsAuthorizationError = "permission_drift"
 	AwsAuthorizationErrorStackDrift            AwsAuthorizationError = "stack_drift"
 	AwsAuthorizationErrorUpstreamUnavailable   AwsAuthorizationError = "upstream_unavailable"
@@ -160,7 +160,7 @@ func (e AwsAuthorizationError) Valid() bool {
 		return true
 	case AwsAuthorizationErrorAssumeRoleDenied:
 		return true
-	case AwsAuthorizationErrorExternalIdNotEnforced:
+	case AwsAuthorizationErrorExternalIDNotEnforced:
 		return true
 	case AwsAuthorizationErrorPermissionDrift:
 		return true
@@ -794,10 +794,10 @@ func (e DatabaseCredentialAccess) Valid() bool {
 // Defines values for DatabaseCredentialSecretHolds.
 const (
 	Password      DatabaseCredentialSecretHolds = "password"
-	PublicReadUrl DatabaseCredentialSecretHolds = "public_read_url"
-	PublicUrl     DatabaseCredentialSecretHolds = "public_url"
-	ReadUrl       DatabaseCredentialSecretHolds = "read_url"
-	Url           DatabaseCredentialSecretHolds = "url"
+	PublicReadURL DatabaseCredentialSecretHolds = "public_read_url"
+	PublicURL     DatabaseCredentialSecretHolds = "public_url"
+	ReadURL       DatabaseCredentialSecretHolds = "read_url"
+	URL           DatabaseCredentialSecretHolds = "url"
 )
 
 // Valid indicates whether the value is a known member of the DatabaseCredentialSecretHolds enum.
@@ -805,13 +805,13 @@ func (e DatabaseCredentialSecretHolds) Valid() bool {
 	switch e {
 	case Password:
 		return true
-	case PublicReadUrl:
+	case PublicReadURL:
 		return true
-	case PublicUrl:
+	case PublicURL:
 		return true
-	case ReadUrl:
+	case ReadURL:
 		return true
-	case Url:
+	case URL:
 		return true
 	default:
 		return false
@@ -1048,9 +1048,9 @@ const (
 	DiskAllowance   DeploymentGate = "disk_allowance"
 	DiskImage       DeploymentGate = "disk_image"
 	DiskMinimum     DeploymentGate = "disk_minimum"
-	GpuCount        DeploymentGate = "gpu_count"
-	GpuModel        DeploymentGate = "gpu_model"
-	GpuUnavailable  DeploymentGate = "gpu_unavailable"
+	GPUCount        DeploymentGate = "gpu_count"
+	GPUModel        DeploymentGate = "gpu_model"
+	GPUUnavailable  DeploymentGate = "gpu_unavailable"
 	MissingSecrets  DeploymentGate = "missing_secrets"
 	RegionSelection DeploymentGate = "region_selection"
 	WarmFloor       DeploymentGate = "warm_floor"
@@ -1065,11 +1065,11 @@ func (e DeploymentGate) Valid() bool {
 		return true
 	case DiskMinimum:
 		return true
-	case GpuCount:
+	case GPUCount:
 		return true
-	case GpuModel:
+	case GPUModel:
 		return true
-	case GpuUnavailable:
+	case GPUUnavailable:
 		return true
 	case MissingSecrets:
 		return true
@@ -1475,20 +1475,20 @@ func (e FleetState) Valid() bool {
 	}
 }
 
-// Defines values for GpuType.
+// Defines values for GPUType.
 const (
-	A10040     GpuType = "A100-40"
-	A10G       GpuType = "A10G"
-	Any        GpuType = "any"
-	H100       GpuType = "H100"
-	L4         GpuType = "L4"
-	L40S       GpuType = "L40S"
-	RTXPro6000 GpuType = "RTXPro6000"
-	T4         GpuType = "T4"
+	A10040     GPUType = "A100-40"
+	A10G       GPUType = "A10G"
+	Any        GPUType = "any"
+	H100       GPUType = "H100"
+	L4         GPUType = "L4"
+	L40S       GPUType = "L40S"
+	RTXPro6000 GPUType = "RTXPro6000"
+	T4         GPUType = "T4"
 )
 
-// Valid indicates whether the value is a known member of the GpuType enum.
-func (e GpuType) Valid() bool {
+// Valid indicates whether the value is a known member of the GPUType enum.
+func (e GPUType) Valid() bool {
 	switch e {
 	case A10040:
 		return true
@@ -1511,57 +1511,57 @@ func (e GpuType) Valid() bool {
 	}
 }
 
-// Defines values for HttpKind.
+// Defines values for HTTPKind.
 const (
-	HttpKindEndpoint HttpKind = "endpoint"
-	HttpKindRealtime HttpKind = "realtime"
-	HttpKindWeb      HttpKind = "web"
+	HTTPKindEndpoint HTTPKind = "endpoint"
+	HTTPKindRealtime HTTPKind = "realtime"
+	HTTPKindWeb      HTTPKind = "web"
 )
 
-// Valid indicates whether the value is a known member of the HttpKind enum.
-func (e HttpKind) Valid() bool {
+// Valid indicates whether the value is a known member of the HTTPKind enum.
+func (e HTTPKind) Valid() bool {
 	switch e {
-	case HttpKindEndpoint:
+	case HTTPKindEndpoint:
 		return true
-	case HttpKindRealtime:
+	case HTTPKindRealtime:
 		return true
-	case HttpKindWeb:
+	case HTTPKindWeb:
 		return true
 	default:
 		return false
 	}
 }
 
-// Defines values for HttpMethod.
+// Defines values for HTTPMethod.
 const (
-	HttpMethodDELETE  HttpMethod = "DELETE"
-	HttpMethodGET     HttpMethod = "GET"
-	HttpMethodHEAD    HttpMethod = "HEAD"
-	HttpMethodOPTIONS HttpMethod = "OPTIONS"
-	HttpMethodPATCH   HttpMethod = "PATCH"
-	HttpMethodPOST    HttpMethod = "POST"
-	HttpMethodPUT     HttpMethod = "PUT"
-	HttpMethodTRACE   HttpMethod = "TRACE"
+	HTTPMethodDELETE  HTTPMethod = "DELETE"
+	HTTPMethodGET     HTTPMethod = "GET"
+	HTTPMethodHEAD    HTTPMethod = "HEAD"
+	HTTPMethodOPTIONS HTTPMethod = "OPTIONS"
+	HTTPMethodPATCH   HTTPMethod = "PATCH"
+	HTTPMethodPOST    HTTPMethod = "POST"
+	HTTPMethodPUT     HTTPMethod = "PUT"
+	HTTPMethodTRACE   HTTPMethod = "TRACE"
 )
 
-// Valid indicates whether the value is a known member of the HttpMethod enum.
-func (e HttpMethod) Valid() bool {
+// Valid indicates whether the value is a known member of the HTTPMethod enum.
+func (e HTTPMethod) Valid() bool {
 	switch e {
-	case HttpMethodDELETE:
+	case HTTPMethodDELETE:
 		return true
-	case HttpMethodGET:
+	case HTTPMethodGET:
 		return true
-	case HttpMethodHEAD:
+	case HTTPMethodHEAD:
 		return true
-	case HttpMethodOPTIONS:
+	case HTTPMethodOPTIONS:
 		return true
-	case HttpMethodPATCH:
+	case HTTPMethodPATCH:
 		return true
-	case HttpMethodPOST:
+	case HTTPMethodPOST:
 		return true
-	case HttpMethodPUT:
+	case HTTPMethodPUT:
 		return true
-	case HttpMethodTRACE:
+	case HTTPMethodTRACE:
 		return true
 	default:
 		return false
@@ -2033,15 +2033,15 @@ func (e ParameterKind) Valid() bool {
 	}
 }
 
-// Defines values for PlanId.
+// Defines values for PlanID.
 const (
-	Business PlanId = "business"
-	Free     PlanId = "free"
-	Team     PlanId = "team"
+	Business PlanID = "business"
+	Free     PlanID = "free"
+	Team     PlanID = "team"
 )
 
-// Valid indicates whether the value is a known member of the PlanId enum.
-func (e PlanId) Valid() bool {
+// Valid indicates whether the value is a known member of the PlanID enum.
+func (e PlanID) Valid() bool {
 	switch e {
 	case Business:
 		return true
@@ -2608,11 +2608,11 @@ func (e UsageCostCategory) Valid() bool {
 
 // Defines values for UsageCostComponentKind.
 const (
+	UsageCostComponentKindCPU           UsageCostComponentKind = "cpu"
 	UsageCostComponentKindContainerTime UsageCostComponentKind = "container_time"
-	UsageCostComponentKindCpu           UsageCostComponentKind = "cpu"
 	UsageCostComponentKindDisk          UsageCostComponentKind = "disk"
 	UsageCostComponentKindEgress        UsageCostComponentKind = "egress"
-	UsageCostComponentKindGpu           UsageCostComponentKind = "gpu"
+	UsageCostComponentKindGPU           UsageCostComponentKind = "gpu"
 	UsageCostComponentKindMemory        UsageCostComponentKind = "memory"
 	UsageCostComponentKindSeats         UsageCostComponentKind = "seats"
 	UsageCostComponentKindVolumeStorage UsageCostComponentKind = "volume_storage"
@@ -2621,15 +2621,15 @@ const (
 // Valid indicates whether the value is a known member of the UsageCostComponentKind enum.
 func (e UsageCostComponentKind) Valid() bool {
 	switch e {
-	case UsageCostComponentKindContainerTime:
+	case UsageCostComponentKindCPU:
 		return true
-	case UsageCostComponentKindCpu:
+	case UsageCostComponentKindContainerTime:
 		return true
 	case UsageCostComponentKindDisk:
 		return true
 	case UsageCostComponentKindEgress:
 		return true
-	case UsageCostComponentKindGpu:
+	case UsageCostComponentKindGPU:
 		return true
 	case UsageCostComponentKindMemory:
 		return true
@@ -2871,7 +2871,7 @@ func (e SetSecretParamsIfMatch) Valid() bool {
 type AbortVolumeUploadRequest struct {
 	// Path A file or directory below the volume root.
 	Path     VolumeFilePath `json:"path"`
-	UploadId string         `json:"upload_id"`
+	UploadID string         `json:"upload_id"`
 }
 
 // AcceptedInvitation defines model for AcceptedInvitation.
@@ -2894,7 +2894,7 @@ type AccountActivity struct {
 // AccountActivitySeries defines model for AccountActivitySeries.
 type AccountActivitySeries struct {
 	App     *AppName            `json:"app,omitempty"`
-	AppId   *openapi_types.UUID `json:"app_id,omitempty"`
+	AppID   *openapi_types.UUID `json:"app_id,omitempty"`
 	Buckets []ActivityPoint     `json:"buckets"`
 
 	// Kind other folds the series past the limit; unassigned holds containers of no app, such as image builds.
@@ -2929,7 +2929,7 @@ type ActivityPoint struct {
 // ActivitySeries defines model for ActivitySeries.
 type ActivitySeries struct {
 	App     AppName             `json:"app"`
-	AppId   *openapi_types.UUID `json:"app_id,omitempty"`
+	AppID   *openapi_types.UUID `json:"app_id,omitempty"`
 	Buckets []ActivityBucket    `json:"buckets"`
 
 	// Function Set when the activity was asked for one app.
@@ -3026,7 +3026,7 @@ type AdminMetricsRange string
 // App defines model for App.
 type App struct {
 	CreatedAt time.Time          `json:"created_at"`
-	Id        openapi_types.UUID `json:"id"`
+	ID        openapi_types.UUID `json:"id"`
 	Name      AppName            `json:"name"`
 
 	// RunningContainers Containers of the app that are ready or draining.
@@ -3066,11 +3066,11 @@ type Artifact struct {
 	CreatedAt   time.Time           `json:"created_at"`
 	ExpiresAt   *time.Time          `json:"expires_at,omitempty"`
 	Filename    string              `json:"filename"`
-	Id          openapi_types.UUID  `json:"id"`
+	ID          openapi_types.UUID  `json:"id"`
 	SizeBytes   int64               `json:"size_bytes"`
 	State       ArtifactState       `json:"state"`
 	StoredAt    *time.Time          `json:"stored_at,omitempty"`
-	TaskId      *openapi_types.UUID `json:"task_id,omitempty"`
+	TaskID      *openapi_types.UUID `json:"task_id,omitempty"`
 }
 
 // ArtifactState defines model for Artifact.State.
@@ -3113,8 +3113,8 @@ type AutomaticReload struct {
 	MonthStartedAt               time.Time           `json:"month_started_at"`
 	MonthlyPaymentCommittedCents int64               `json:"monthly_payment_committed_cents"`
 	PauseReason                  *ReloadPauseReason  `json:"pause_reason,omitempty"`
-	PausedPurchaseId             *openapi_types.UUID `json:"paused_purchase_id,omitempty"`
-	PendingPurchaseId            *openapi_types.UUID `json:"pending_purchase_id,omitempty"`
+	PausedPurchaseID             *openapi_types.UUID `json:"paused_purchase_id,omitempty"`
+	PendingPurchaseID            *openapi_types.UUID `json:"pending_purchase_id,omitempty"`
 }
 
 // Autoscaler defines model for Autoscaler.
@@ -3161,8 +3161,8 @@ type AwsBlockedQuota struct {
 	QuotaClass AwsBlockedQuotaQuotaClass `json:"quota_class"`
 	Region     string                    `json:"region"`
 
-	// RequestUrl The AWS Service Quotas page where the customer requests more.
-	RequestUrl string `json:"request_url"`
+	// RequestURL The AWS Service Quotas page where the customer requests more.
+	RequestURL string `json:"request_url"`
 
 	// Vcpus The quota in vCPUs.
 	Vcpus int64 `json:"vcpus"`
@@ -3176,8 +3176,8 @@ type AwsBlockedQuotaQuotaClass string
 
 // AwsConnection defines model for AwsConnection.
 type AwsConnection struct {
-	// AccountId The 12-digit AWS account id.
-	AccountId           string                      `json:"account_id"`
+	// AccountID The 12-digit AWS account id.
+	AccountID           string                      `json:"account_id"`
 	ActiveAuthorization *AwsAuthorizationGeneration `json:"active_authorization,omitempty"`
 	AvailableActions    []AwsConnectionAction       `json:"available_actions"`
 
@@ -3185,8 +3185,8 @@ type AwsConnection struct {
 	BlockedQuotas             *[]AwsBlockedQuota `json:"blocked_quotas,omitempty"`
 	CanManageExistingCapacity bool               `json:"can_manage_existing_capacity"`
 
-	// ConsoleUrl The AWS Console link that creates the pending stack.
-	ConsoleUrl *string   `json:"console_url,omitempty"`
+	// ConsoleURL The AWS Console link that creates the pending stack.
+	ConsoleURL *string   `json:"console_url,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 
 	// CustomerAction A step the customer takes in the AWS Console.
@@ -3195,7 +3195,7 @@ type AwsConnection struct {
 
 	// HostsWorkloads New workloads can be placed in the account.
 	HostsWorkloads        bool                        `json:"hosts_workloads"`
-	Id                    openapi_types.UUID          `json:"id"`
+	ID                    openapi_types.UUID          `json:"id"`
 	NextRetryAt           *time.Time                  `json:"next_retry_at,omitempty"`
 	PendingAuthorization  *AwsAuthorizationGeneration `json:"pending_authorization,omitempty"`
 	Phase                 AwsConnectionPhase          `json:"phase"`
@@ -3210,11 +3210,11 @@ type AwsConnectionAction string
 // AwsConnectionAuthorization defines model for AwsConnectionAuthorization.
 type AwsConnectionAuthorization struct {
 	Authorization struct {
-		// ConsoleUrl Opens the connection stack, ready to create, in the AWS Console.
-		ConsoleUrl *string `json:"console_url,omitempty"`
+		// ConsoleURL Opens the connection stack, ready to create, in the AWS Console.
+		ConsoleURL *string `json:"console_url,omitempty"`
 
-		// ExternalId The external ID an existing role must require.
-		ExternalId *string `json:"external_id,omitempty"`
+		// ExternalID The external ID an existing role must require.
+		ExternalID *string `json:"external_id,omitempty"`
 	} `json:"authorization"`
 	Connection AwsConnection `json:"connection"`
 }
@@ -3229,10 +3229,10 @@ type AwsConnectionPhase string
 
 // AwsConnectionRequest defines model for AwsConnectionRequest.
 type AwsConnectionRequest struct {
-	AccountId string `json:"account_id"`
+	AccountID string `json:"account_id"`
 
-	// ExternalId The external ID an existing role already requires.
-	ExternalId *string `json:"external_id,omitempty"`
+	// ExternalID The external ID an existing role already requires.
+	ExternalID *string `json:"external_id,omitempty"`
 
 	// RoleArn An existing role to assume; it must require the external ID.
 	RoleArn *string `json:"role_arn,omitempty"`
@@ -3241,7 +3241,7 @@ type AwsConnectionRequest struct {
 // AwsCustomerAction A step the customer takes in the AWS Console.
 type AwsCustomerAction struct {
 	Label string `json:"label"`
-	Url   string `json:"url"`
+	URL   string `json:"url"`
 }
 
 // AwsForgetResult defines model for AwsForgetResult.
@@ -3251,8 +3251,8 @@ type AwsForgetResult struct {
 
 // AwsLeftover A resource in the customer's AWS account the platform could not delete.
 type AwsLeftover struct {
-	ConsoleUrl string          `json:"console_url"`
-	Id         string          `json:"id"`
+	ConsoleURL string          `json:"console_url"`
+	ID         string          `json:"id"`
 	Kind       AwsLeftoverKind `json:"kind"`
 	Region     string          `json:"region"`
 }
@@ -3264,7 +3264,7 @@ type AwsLeftoverKind string
 type AwsManagedAuthorization struct {
 	Generation      int     `json:"generation"`
 	Region          string  `json:"region"`
-	StackId         *string `json:"stack_id,omitempty"`
+	StackID         *string `json:"stack_id,omitempty"`
 	StackName       string  `json:"stack_name"`
 	TemplateSha256  string  `json:"template_sha256"`
 	TemplateVersion string  `json:"template_version"`
@@ -3315,7 +3315,7 @@ type BillingAccount struct {
 type BillingAccountAdmin struct {
 	ComplimentarySince  *time.Time `json:"complimentary_since,omitempty"`
 	PaymentMethodOnFile bool       `json:"payment_method_on_file"`
-	Plan                *PlanId    `json:"plan,omitempty"`
+	Plan                *PlanID    `json:"plan,omitempty"`
 
 	// RecentCostNanos Usage cost since recent_cost_since, waived or not.
 	RecentCostNanos int64     `json:"recent_cost_nanos"`
@@ -3354,7 +3354,7 @@ type BillingOwner string
 
 // BillingPlan defines model for BillingPlan.
 type BillingPlan struct {
-	Id            PlanId     `json:"id"`
+	ID            PlanID     `json:"id"`
 	IncludedNanos int64      `json:"included_nanos"`
 	MonthlyNanos  int64      `json:"monthly_nanos"`
 	Name          string     `json:"name"`
@@ -3387,18 +3387,18 @@ type BillingStatus string
 type CallGraphNode struct {
 	App AppName `json:"app"`
 
-	// ContainerId The container of the latest attempt.
-	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
+	// ContainerID The container of the latest attempt.
+	ContainerID *openapi_types.UUID `json:"container_id,omitempty"`
 	CreatedAt   time.Time           `json:"created_at"`
 
 	// DependsOn Upstream tasks whose results this task's input uses.
 	DependsOn    []openapi_types.UUID `json:"depends_on"`
 	FinishedAt   *time.Time           `json:"finished_at,omitempty"`
 	Function     WorkloadName         `json:"function"`
-	ParentTaskId *openapi_types.UUID  `json:"parent_task_id,omitempty"`
+	ParentTaskID *openapi_types.UUID  `json:"parent_task_id,omitempty"`
 	StartedAt    *time.Time           `json:"started_at,omitempty"`
 	Status       TaskStatus           `json:"status"`
-	TaskId       openapi_types.UUID   `json:"task_id"`
+	TaskID       openapi_types.UUID   `json:"task_id"`
 }
 
 // CapacityState defines model for CapacityState.
@@ -3416,7 +3416,7 @@ type ChangeEvent struct {
 	Changes     []ResourceChange   `json:"changes"`
 	OccurredAt  time.Time          `json:"occurred_at"`
 	Seq         int64              `json:"seq"`
-	WorkspaceId openapi_types.UUID `json:"workspace_id"`
+	WorkspaceID openapi_types.UUID `json:"workspace_id"`
 }
 
 // ChangeKind defines model for ChangeKind.
@@ -3455,8 +3455,8 @@ type ClientParameter struct {
 	// Default An omitted parameter's value, which can be null; required ones have none.
 	Default nullable.Nullable[json.RawMessage] `json:"default,omitempty"`
 
-	// JsonSchema A JSON Schema (2020-12); an empty object allows any value.
-	JsonSchema json.RawMessage `json:"json_schema"`
+	// JSONSchema A JSON Schema (2020-12); an empty object allows any value.
+	JSONSchema json.RawMessage `json:"json_schema"`
 
 	// Kind Where an invocation carries the parameter. `positional` is only in `args` and `keyword` only in `kwargs`; `either` is in one of them. `rest_positional` takes the remaining `args` and `rest_keyword` the remaining `kwargs`.
 	Kind     ParameterKind `json:"kind"`
@@ -3497,7 +3497,7 @@ type CompleteVolumeUploadRequest struct {
 
 	// Path A file or directory below the volume root.
 	Path     VolumeFilePath `json:"path"`
-	UploadId string         `json:"upload_id"`
+	UploadID string         `json:"upload_id"`
 }
 
 // CompletedPart defines model for CompletedPart.
@@ -3513,7 +3513,7 @@ type ComplimentaryRequest struct {
 
 // ComputeConnection defines model for ComputeConnection.
 type ComputeConnection struct {
-	AccountId string             `json:"account_id"`
+	AccountID string             `json:"account_id"`
 	Phase     AwsConnectionPhase `json:"phase"`
 }
 
@@ -3526,12 +3526,12 @@ type ComputeInstance struct {
 	CapacityReason        string             `json:"capacity_reason"`
 	CapacityState         CapacityState      `json:"capacity_state"`
 	Connected             bool               `json:"connected"`
-	CpuMillicores         int64              `json:"cpu_millicores"`
+	CPUMillicores         int64              `json:"cpu_millicores"`
 	CreatedAt             time.Time          `json:"created_at"`
-	Gpu                   *string            `json:"gpu,omitempty"`
-	GpuCount              int                `json:"gpu_count"`
-	Id                    openapi_types.UUID `json:"id"`
-	InstanceId            string             `json:"instance_id"`
+	GPU                   *string            `json:"gpu,omitempty"`
+	GPUCount              int                `json:"gpu_count"`
+	ID                    openapi_types.UUID `json:"id"`
+	InstanceID            string             `json:"instance_id"`
 	InstanceType          string             `json:"instance_type"`
 	LaunchAttempt         int                `json:"launch_attempt"`
 	LaunchedAt            *time.Time         `json:"launched_at,omitempty"`
@@ -3567,11 +3567,11 @@ type ComputeRate struct {
 	// BillingOwner Who pays for the machine a container ran on: the platform's fleet bills catalog rates, a connected cloud account a management fee, and self-hosted machines nothing.
 	BillingOwner BillingOwner `json:"billing_owner"`
 
-	// GpuType Absent for containers without a GPU.
-	GpuType               *string `json:"gpu_type,omitempty"`
+	// GPUType Absent for containers without a GPU.
+	GPUType               *string `json:"gpu_type,omitempty"`
 	NanosPerContainerHour int64   `json:"nanos_per_container_hour"`
-	NanosPerCpuHour       int64   `json:"nanos_per_cpu_hour"`
-	NanosPerGpuCardHour   int64   `json:"nanos_per_gpu_card_hour"`
+	NanosPerCPUHour       int64   `json:"nanos_per_cpu_hour"`
+	NanosPerGPUCardHour   int64   `json:"nanos_per_gpu_card_hour"`
 	NanosPerMemoryGibHour int64   `json:"nanos_per_memory_gib_hour"`
 }
 
@@ -3607,12 +3607,12 @@ type ComputeSummaryCostCurrency string
 // ComputeWorkload defines model for ComputeWorkload.
 type ComputeWorkload struct {
 	App           string `json:"app"`
-	CpuMillicores int64  `json:"cpu_millicores"`
+	CPUMillicores int64  `json:"cpu_millicores"`
 
-	// DeploymentId The workload id.
-	DeploymentId openapi_types.UUID `json:"deployment_id"`
-	Gpu          []GpuType          `json:"gpu"`
-	GpuCount     int                `json:"gpu_count"`
+	// DeploymentID The workload id.
+	DeploymentID openapi_types.UUID `json:"deployment_id"`
+	GPU          []GPUType          `json:"gpu"`
+	GPUCount     int                `json:"gpu_count"`
 
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
@@ -3632,7 +3632,7 @@ type ComputeWorkloadPage struct {
 // Container defines model for Container.
 type Container struct {
 	App       AppName   `json:"app"`
-	CpuMillis int64     `json:"cpu_millis"`
+	CPUMillis int64     `json:"cpu_millis"`
 	CreatedAt time.Time `json:"created_at"`
 
 	// ExitCode How the container's command exited, once it has.
@@ -3642,11 +3642,11 @@ type Container struct {
 	// ExpiresAt When an instance with a timeout stops unless it is used again.
 	ExpiresAt *time.Time   `json:"expires_at,omitempty"`
 	Function  WorkloadName `json:"function"`
-	GpuCount  *int         `json:"gpu_count,omitempty"`
+	GPUCount  *int         `json:"gpu_count,omitempty"`
 
 	// Host The name of the host the container was placed on.
 	Host *string            `json:"host,omitempty"`
-	Id   openapi_types.UUID `json:"id"`
+	ID   openapi_types.UUID `json:"id"`
 
 	// Image The image reference the release runs.
 	Image *string `json:"image,omitempty"`
@@ -3658,7 +3658,7 @@ type Container struct {
 	// Purpose serve containers are the ones a deployment's count asks for; an instance or shell was started on request and has its own lifetime.
 	Purpose   *ContainerPurpose  `json:"purpose,omitempty"`
 	ReadyAt   *time.Time         `json:"ready_at,omitempty"`
-	ReleaseId openapi_types.UUID `json:"release_id"`
+	ReleaseID openapi_types.UUID `json:"release_id"`
 
 	// RunningTasks Attempts running now.
 	RunningTasks int            `json:"running_tasks"`
@@ -3713,7 +3713,7 @@ type ContainerFileList struct {
 type ContainerLifecycle struct {
 	App         *AppName           `json:"app,omitempty"`
 	AssignedAt  *time.Time         `json:"assigned_at,omitempty"`
-	ContainerId openapi_types.UUID `json:"container_id"`
+	ContainerID openapi_types.UUID `json:"container_id"`
 	CreatedAt   time.Time          `json:"created_at"`
 	ExitMessage *string            `json:"exit_message,omitempty"`
 	Function    *WorkloadName      `json:"function,omitempty"`
@@ -3745,7 +3745,7 @@ type ContainerLifecyclesRequest struct {
 type ContainerLogEntry struct {
 	// Data One line of output without its trailing newline.
 	Data   string                  `json:"data"`
-	Id     int64                   `json:"id"`
+	ID     int64                   `json:"id"`
 	Stream ContainerLogEntryStream `json:"stream"`
 	Time   time.Time               `json:"time"`
 }
@@ -3760,16 +3760,16 @@ type ContainerLogList struct {
 
 // ContainerMetricPoint Use over the step that starts at timestamp. Counters are the bytes moved in interval_ms, the sampled time the point covers; memory and GPU memory are the peak.
 type ContainerMetricPoint struct {
-	// CpuMillicores Average CPU use over the interval.
-	CpuMillicores       float64 `json:"cpu_millicores"`
+	// CPUMillicores Average CPU use over the interval.
+	CPUMillicores       float64 `json:"cpu_millicores"`
 	DiskReadBytes       int64   `json:"disk_read_bytes"`
 	DiskWriteBytes      int64   `json:"disk_write_bytes"`
-	GpuMemoryTotalBytes *int64  `json:"gpu_memory_total_bytes,omitempty"`
-	GpuMemoryUsedBytes  *int64  `json:"gpu_memory_used_bytes,omitempty"`
-	GpuType             *string `json:"gpu_type,omitempty"`
+	GPUMemoryTotalBytes *int64  `json:"gpu_memory_total_bytes,omitempty"`
+	GPUMemoryUsedBytes  *int64  `json:"gpu_memory_used_bytes,omitempty"`
+	GPUType             *string `json:"gpu_type,omitempty"`
 
-	// GpuUtilizationPct Average over the container's GPUs; absent without one.
-	GpuUtilizationPct *float64  `json:"gpu_utilization_pct,omitempty"`
+	// GPUUtilizationPct Average over the container's GPUs; absent without one.
+	GPUUtilizationPct *float64  `json:"gpu_utilization_pct,omitempty"`
 	IntervalMs        int64     `json:"interval_ms"`
 	MemoryRssBytes    int64     `json:"memory_rss_bytes"`
 	MemorySwapBytes   int64     `json:"memory_swap_bytes"`
@@ -3780,10 +3780,10 @@ type ContainerMetricPoint struct {
 
 // ContainerMetrics defines model for ContainerMetrics.
 type ContainerMetrics struct {
-	ContainerId openapi_types.UUID `json:"container_id"`
+	ContainerID openapi_types.UUID `json:"container_id"`
 
-	// CpuTotalMillicores The container's CPU reservation.
-	CpuTotalMillicores int64 `json:"cpu_total_millicores"`
+	// CPUTotalMillicores The container's CPU reservation.
+	CPUTotalMillicores int64 `json:"cpu_total_millicores"`
 
 	// MemoryTotalBytes The container's memory reservation.
 	MemoryTotalBytes int64                  `json:"memory_total_bytes"`
@@ -3800,7 +3800,7 @@ type ContainerPage struct {
 // ContainerPort defines model for ContainerPort.
 type ContainerPort struct {
 	Port int    `json:"port"`
-	Url  string `json:"url"`
+	URL  string `json:"url"`
 }
 
 // ContainerPortList defines model for ContainerPortList.
@@ -3821,7 +3821,7 @@ type CreateArtifactRequest struct {
 	// Filename A base name without `/`.
 	Filename  string             `json:"filename"`
 	SizeBytes int64              `json:"size_bytes"`
-	TaskId    openapi_types.UUID `json:"task_id"`
+	TaskID    openapi_types.UUID `json:"task_id"`
 }
 
 // CreateDatabaseCredentialRequest defines model for CreateDatabaseCredentialRequest.
@@ -3858,11 +3858,11 @@ type CreateDatabaseRequest struct {
 type CreateInstanceRequest struct {
 	// Command Run this instead of the pod's command.
 	Command   *[]string           `json:"command,omitempty"`
-	ReleaseId *openapi_types.UUID `json:"release_id,omitempty"`
+	ReleaseID *openapi_types.UUID `json:"release_id,omitempty"`
 
 	// Shell Start an idle container of the release for shells.
 	Shell      *bool               `json:"shell,omitempty"`
-	SnapshotId *openapi_types.UUID `json:"snapshot_id,omitempty"`
+	SnapshotID *openapi_types.UUID `json:"snapshot_id,omitempty"`
 
 	// TimeoutSeconds Seconds the instance stays up without connections or calls.
 	TimeoutSeconds *int `json:"timeout_seconds,omitempty"`
@@ -3900,11 +3900,11 @@ type CreditPaymentStatus string
 type CreditPurchase struct {
 	AmountNanos int64 `json:"amount_nanos"`
 
-	// CheckoutUrl Stripe Checkout, while the purchase is pending.
-	CheckoutUrl *string            `json:"checkout_url,omitempty"`
+	// CheckoutURL Stripe Checkout, while the purchase is pending.
+	CheckoutURL *string            `json:"checkout_url,omitempty"`
 	CreatedAt   time.Time          `json:"created_at"`
 	FundedAt    *time.Time         `json:"funded_at,omitempty"`
-	Id          openapi_types.UUID `json:"id"`
+	ID          openapi_types.UUID `json:"id"`
 	Kind        CreditPurchaseKind `json:"kind"`
 
 	// ReversedNanos Refunded or disputed credit taken back.
@@ -3918,9 +3918,9 @@ type CreditPurchaseKind string
 // CreditPurchaseRequest defines model for CreditPurchaseRequest.
 type CreditPurchaseRequest struct {
 	AmountCents int                `json:"amount_cents"`
-	CancelUrl   *string            `json:"cancel_url,omitempty"`
+	CancelURL   *string            `json:"cancel_url,omitempty"`
 	RequestKey  openapi_types.UUID `json:"request_key"`
-	ReturnUrl   string             `json:"return_url"`
+	ReturnURL   string             `json:"return_url"`
 }
 
 // CreditPurchaseTerms defines model for CreditPurchaseTerms.
@@ -3931,15 +3931,15 @@ type CreditPurchaseTerms struct {
 
 // Database defines model for Database.
 type Database struct {
-	// ContainerId The container that runs the engine now, for getContainerMetrics.
-	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
-	CpuMillis   int                 `json:"cpu_millis"`
+	// ContainerID The container that runs the engine now, for getContainerMetrics.
+	ContainerID *openapi_types.UUID `json:"container_id,omitempty"`
+	CPUMillis   int                 `json:"cpu_millis"`
 	CreatedAt   time.Time           `json:"created_at"`
 	Engine      DatabaseEngine      `json:"engine"`
 
 	// HighAvailability Whether a standby in another zone takes over on failure and serves reads.
 	HighAvailability bool               `json:"high_availability"`
-	Id               openapi_types.UUID `json:"id"`
+	ID               openapi_types.UUID `json:"id"`
 	MajorVersion     int                `json:"major_version"`
 	MemoryBytes      int64              `json:"memory_bytes"`
 
@@ -3975,8 +3975,8 @@ type Database struct {
 	// Volume Absent for a cache.
 	Volume *DatabaseVolume `json:"volume,omitempty"`
 
-	// WorkloadId The workload that runs the engine.
-	WorkloadId openapi_types.UUID `json:"workload_id"`
+	// WorkloadID The workload that runs the engine.
+	WorkloadID openapi_types.UUID `json:"workload_id"`
 }
 
 // DatabaseBackup A backup outlives its database until it expires or is deleted.
@@ -3986,11 +3986,11 @@ type DatabaseBackup struct {
 
 	// DataBytes The bytes the backup holds, which count toward backup storage, once ready.
 	DataBytes    *int64             `json:"data_bytes,omitempty"`
-	DatabaseId   openapi_types.UUID `json:"database_id"`
+	DatabaseID   openapi_types.UUID `json:"database_id"`
 	DatabaseName DatabaseName       `json:"database_name"`
 	Engine       DatabaseEngine     `json:"engine"`
 	ExpiresAt    *time.Time         `json:"expires_at,omitempty"`
-	Id           openapi_types.UUID `json:"id"`
+	ID           openapi_types.UUID `json:"id"`
 
 	// Kind final: taken when its database was deleted.
 	Kind         DatabaseBackupKind  `json:"kind"`
@@ -4024,8 +4024,8 @@ type DatabaseCredential struct {
 	Message *string                `json:"message,omitempty"`
 	Name    DatabaseCredentialName `json:"name"`
 
-	// ReadUrlSecret The secret of the read URL on the internet; also needs high availability.
-	ReadUrlSecret *string   `json:"read_url_secret,omitempty"`
+	// ReadURLSecret The secret of the read URL on the internet; also needs high availability.
+	ReadURLSecret *string   `json:"read_url_secret,omitempty"`
 	RotatedAt     time.Time `json:"rotated_at"`
 
 	// Secrets Every secret the credential has now, in the order to show them.
@@ -4034,8 +4034,8 @@ type DatabaseCredential struct {
 	// State applying: the engine does not take the latest change yet; a stopped database takes it when it starts. failed: the engine refused it, and the message says why.
 	State DatabaseCredentialState `json:"state"`
 
-	// UrlSecret The secret of the URL on the internet; present while public.
-	UrlSecret *string `json:"url_secret,omitempty"`
+	// URLSecret The secret of the URL on the internet; present while public.
+	URLSecret *string `json:"url_secret,omitempty"`
 
 	// Username The user the engine knows the credential by.
 	Username string `json:"username"`
@@ -4079,11 +4079,11 @@ type DatabaseCredentialState string
 
 // DatabaseDeletion defines model for DatabaseDeletion.
 type DatabaseDeletion struct {
-	// FinalBackupId The backup being taken of the deleted database.
-	FinalBackupId *openapi_types.UUID `json:"final_backup_id,omitempty"`
+	// FinalBackupID The backup being taken of the deleted database.
+	FinalBackupID *openapi_types.UUID `json:"final_backup_id,omitempty"`
 
-	// KeptBackupId The earlier backup kept because no final backup could be taken.
-	KeptBackupId *openapi_types.UUID `json:"kept_backup_id,omitempty"`
+	// KeptBackupID The earlier backup kept because no final backup could be taken.
+	KeptBackupID *openapi_types.UUID `json:"kept_backup_id,omitempty"`
 }
 
 // DatabaseEngine defines model for DatabaseEngine.
@@ -4161,8 +4161,8 @@ type DatabaseRate struct {
 
 // DatabaseSize defines model for DatabaseSize.
 type DatabaseSize struct {
-	// CpuMillis Thousandths of a CPU; a CPU is one vCPU on the hosts databases run on.
-	CpuMillis int `json:"cpu_millis"`
+	// CPUMillis Thousandths of a CPU; a CPU is one vCPU on the hosts databases run on.
+	CPUMillis int `json:"cpu_millis"`
 
 	// HighAvailabilityMonthlyNanos The same with high availability, which adds a standby.
 	HighAvailabilityMonthlyNanos int64 `json:"high_availability_monthly_nanos"`
@@ -4348,12 +4348,12 @@ type DeploymentRequest struct {
 // Devbox defines model for Devbox.
 type Devbox struct {
 	App          AppName             `json:"app"`
-	ContainerId  *openapi_types.UUID `json:"container_id,omitempty"`
-	DeploymentId openapi_types.UUID  `json:"deployment_id"`
+	ContainerID  *openapi_types.UUID `json:"container_id,omitempty"`
+	DeploymentID openapi_types.UUID  `json:"deployment_id"`
 	Disk         *DevboxDisk         `json:"disk,omitempty"`
 
-	// FailedContainerId The container whose start failed; its logs say why.
-	FailedContainerId *openapi_types.UUID `json:"failed_container_id,omitempty"`
+	// FailedContainerID The container whose start failed; its logs say why.
+	FailedContainerID *openapi_types.UUID `json:"failed_container_id,omitempty"`
 
 	// IdleDeadline When it stops if nothing connects; absent while connected or always on.
 	IdleDeadline    *time.Time   `json:"idle_deadline,omitempty"`
@@ -4367,11 +4367,11 @@ type Devbox struct {
 	// Resources Reservations the container always keeps. CPU counts physical cores, two hardware threads (vCPUs) each on LazyCloud hosts. CPU above the reservation is shared up to `cpu_limit_millis`, by default the reservation plus 8 CPUs. Memory above the reservation is allowed up to `memory_limit_mib`, by default four times the reservation, at least 1 GiB and at most 8 GiB above it; the container is killed beyond it.
 	Resources *Resources `json:"resources,omitempty"`
 
-	// SshCommand The CLI command that connects, with --app when the name is shared.
-	SshCommand string `json:"ssh_command"`
+	// SSHCommand The CLI command that connects, with --app when the name is shared.
+	SSHCommand string `json:"ssh_command"`
 
-	// SshHost The host `lazycloud ssh-config` writes for it.
-	SshHost string      `json:"ssh_host"`
+	// SSHHost The host `lazycloud ssh-config` writes for it.
+	SSHHost string      `json:"ssh_host"`
 	State   DevboxState `json:"state"`
 }
 
@@ -4413,10 +4413,10 @@ type DeviceLogin struct {
 
 	// UserCode What the person confirms at the verification page.
 	UserCode        string `json:"user_code"`
-	VerificationUri string `json:"verification_uri"`
+	VerificationURI string `json:"verification_uri"`
 
-	// VerificationUriComplete The verification page with the code filled in.
-	VerificationUriComplete string `json:"verification_uri_complete"`
+	// VerificationURIComplete The verification page with the code filled in.
+	VerificationURIComplete string `json:"verification_uri_complete"`
 }
 
 // DeviceLoginRequest defines model for DeviceLoginRequest.
@@ -4456,9 +4456,9 @@ type Disk struct {
 	// Holder The workload whose container holds the disk.
 	Holder *WorkloadRef `json:"holder,omitempty"`
 
-	// HolderContainerId The container holding the disk while attached or saving.
-	HolderContainerId *openapi_types.UUID `json:"holder_container_id,omitempty"`
-	Id                openapi_types.UUID  `json:"id"`
+	// HolderContainerID The container holding the disk while attached or saving.
+	HolderContainerID *openapi_types.UUID `json:"holder_container_id,omitempty"`
+	ID                openapi_types.UUID  `json:"id"`
 	Name              DiskName            `json:"name"`
 	SizeBytes         int64               `json:"size_bytes"`
 	Status            DiskStatus          `json:"status"`
@@ -4508,8 +4508,8 @@ type DiskRate struct {
 // DiskStatus defines model for DiskStatus.
 type DiskStatus string
 
-// DnsRecord defines model for DnsRecord.
-type DnsRecord struct {
+// DNSRecord defines model for DnsRecord.
+type DNSRecord struct {
 	Name  string `json:"name"`
 	Type  string `json:"type"`
 	Value string `json:"value"`
@@ -4523,12 +4523,12 @@ type Domain struct {
 	ErrorCode     *DomainErrorCode   `json:"error_code,omitempty"`
 	ErrorMessage  *string            `json:"error_message,omitempty"`
 	Hostname      Hostname           `json:"hostname"`
-	Id            openapi_types.UUID `json:"id"`
+	ID            openapi_types.UUID `json:"id"`
 	LastCheckedAt *time.Time         `json:"last_checked_at,omitempty"`
 	Phase         DomainPhase        `json:"phase"`
 
 	// RequiredRecords Records the provider still waits for beyond the CNAME.
-	RequiredRecords []DnsRecord `json:"required_records"`
+	RequiredRecords []DNSRecord `json:"required_records"`
 	UpdatedAt       time.Time   `json:"updated_at"`
 	VerifiedAt      *time.Time  `json:"verified_at,omitempty"`
 }
@@ -4564,7 +4564,7 @@ type EnterpriseInquiry struct {
 
 // EntitlementUsage defines model for EntitlementUsage.
 type EntitlementUsage struct {
-	ConcurrentCpuContainers int `json:"concurrent_cpu_containers"`
+	ConcurrentCPUContainers int `json:"concurrent_cpu_containers"`
 	ConcurrentGpus          int `json:"concurrent_gpus"`
 	ConnectedClouds         int `json:"connected_clouds"`
 	CustomDomains           int `json:"custom_domains"`
@@ -4596,7 +4596,7 @@ type FailureKind string
 type Feedback struct {
 	Author    User               `json:"author"`
 	CreatedAt time.Time          `json:"created_at"`
-	Id        openapi_types.UUID `json:"id"`
+	ID        openapi_types.UUID `json:"id"`
 	Kind      FeedbackKind       `json:"kind"`
 	Message   string             `json:"message"`
 }
@@ -4641,7 +4641,7 @@ type FileMatches struct {
 
 // FilesystemImage defines model for FilesystemImage.
 type FilesystemImage struct {
-	ImageId ImageId `json:"image_id"`
+	ImageID ImageID `json:"image_id"`
 }
 
 // FindInFilesRequest defines model for FindInFilesRequest.
@@ -4662,8 +4662,8 @@ type FinishedTask struct {
 
 // FleetCapacity defines model for FleetCapacity.
 type FleetCapacity struct {
-	CpuMillicores int64 `json:"cpu_millicores"`
-	GpuCount      int   `json:"gpu_count"`
+	CPUMillicores int64 `json:"cpu_millicores"`
+	GPUCount      int   `json:"gpu_count"`
 	MemoryMib     int64 `json:"memory_mib"`
 }
 
@@ -4700,8 +4700,8 @@ type FleetMarket struct {
 	// Allocated Reservations of live containers on the market's hosts.
 	Allocated FleetCapacity `json:"allocated"`
 
-	// GpuType Empty for CPU hosts.
-	GpuType     string `json:"gpu_type"`
+	// GPUType Empty for CPU hosts.
+	GPUType     string `json:"gpu_type"`
 	Preemptible bool   `json:"preemptible"`
 
 	// Reason Why the market cannot grow, when it cannot.
@@ -4726,13 +4726,13 @@ type FleetNode struct {
 	Allocated    FleetCapacity      `json:"allocated"`
 	Capacity     FleetCapacity      `json:"capacity"`
 	Containers   int                `json:"containers"`
-	GpuType      string             `json:"gpu_type"`
-	Id           openapi_types.UUID `json:"id"`
-	InstanceId   *string            `json:"instance_id,omitempty"`
+	GPUType      string             `json:"gpu_type"`
+	ID           openapi_types.UUID `json:"id"`
+	InstanceID   *string            `json:"instance_id,omitempty"`
 	InstanceType string             `json:"instance_type"`
 
-	// MachineId Set once the host enrolled.
-	MachineId   *string           `json:"machine_id,omitempty"`
+	// MachineID Set once the host enrolled.
+	MachineID   *string           `json:"machine_id,omitempty"`
 	Preemptible bool              `json:"preemptible"`
 	Provider    FleetNodeProvider `json:"provider"`
 
@@ -4815,18 +4815,18 @@ type FleetSummary struct {
 	Release *FleetRelease `json:"release,omitempty"`
 }
 
-// GpuRate defines model for GpuRate.
-type GpuRate struct {
+// GPURate defines model for GpuRate.
+type GPURate struct {
 	// Enabled Whether the platform fleet runs the model; if not, it is coming soon.
 	Enabled bool   `json:"enabled"`
-	GpuType string `json:"gpu_type"`
+	GPUType string `json:"gpu_type"`
 
 	// NanosPerCardHour What one card costs an hour on each kind of capacity.
 	NanosPerCardHour CardRates `json:"nanos_per_card_hour"`
 }
 
-// GpuType A GPU model, or any for whatever model has capacity. The platform fleet runs only the models the pricing catalog marks enabled; work only it can serve that names only other models is refused with unsupported.
-type GpuType string
+// GPUType A GPU model, or any for whatever model has capacity. The platform fleet runs only the models the pricing catalog marks enabled; work only it can serve that names only other models is refused with unsupported.
+type GPUType string
 
 // HealthCheck An HTTP GET that must answer 2xx or 3xx before the container takes traffic.
 type HealthCheck struct {
@@ -4841,40 +4841,40 @@ type HookReferences = []string
 
 // HostedSession defines model for HostedSession.
 type HostedSession struct {
-	Url string `json:"url"`
+	URL string `json:"url"`
 }
 
 // HostedSessionRequest defines model for HostedSessionRequest.
 type HostedSessionRequest struct {
-	// CancelUrl Where to return on abandoning the page; defaults to return_url.
-	CancelUrl *string `json:"cancel_url,omitempty"`
+	// CancelURL Where to return on abandoning the page; defaults to return_url.
+	CancelURL *string `json:"cancel_url,omitempty"`
 
-	// ReturnUrl A dashboard page; other origins are refused.
-	ReturnUrl string `json:"return_url"`
+	// ReturnURL A dashboard page; other origins are refused.
+	ReturnURL string `json:"return_url"`
 }
 
 // Hostname defines model for Hostname.
 type Hostname = string
 
-// HttpKind defines model for HttpKind.
-type HttpKind string
+// HTTPKind defines model for HttpKind.
+type HTTPKind string
 
-// HttpMethod defines model for HttpMethod.
-type HttpMethod string
+// HTTPMethod defines model for HttpMethod.
+type HTTPMethod string
 
-// HttpRequest One request to an endpoint or web app. `status` is what the caller received, 101 for a WebSocket whose `duration_ms` is the session.
-type HttpRequest struct {
+// HTTPRequest One request to an endpoint or web app. `status` is what the caller received, 101 for a WebSocket whose `duration_ms` is the session.
+type HTTPRequest struct {
 	App         AppName             `json:"app"`
-	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
+	ContainerID *openapi_types.UUID `json:"container_id,omitempty"`
 	DurationMs  int64               `json:"duration_ms"`
-	Id          openapi_types.UUID  `json:"id"`
+	ID          openapi_types.UUID  `json:"id"`
 
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind          WorkloadKind       `json:"kind"`
 	Method        string             `json:"method"`
 	Name          WorkloadName       `json:"name"`
 	Path          string             `json:"path"`
-	ReleaseId     openapi_types.UUID `json:"release_id"`
+	ReleaseID     openapi_types.UUID `json:"release_id"`
 	RequestBytes  int64              `json:"request_bytes"`
 	ResponseBytes int64              `json:"response_bytes"`
 	StartedAt     time.Time          `json:"started_at"`
@@ -4884,48 +4884,48 @@ type HttpRequest struct {
 	Version *int `json:"version,omitempty"`
 }
 
-// HttpRequestList defines model for HttpRequestList.
-type HttpRequestList struct {
-	Data []HttpRequest `json:"data"`
+// HTTPRequestList defines model for HttpRequestList.
+type HTTPRequestList struct {
+	Data []HTTPRequest `json:"data"`
 
 	// Next Pass as `before` for the next page; absent on the last.
 	Next *openapi_types.UUID `json:"next,omitempty"`
 }
 
-// HttpSpec Makes the workload answer HTTP. Its slots are `workers` processes, each handling `concurrency` requests at once.
-type HttpSpec struct {
+// HTTPSpec Makes the workload answer HTTP. Its slots are `workers` processes, each handling `concurrency` requests at once.
+type HTTPSpec struct {
 	Domain  *Hostname     `json:"domain,omitempty"`
-	Kind    HttpKind      `json:"kind"`
-	Methods *[]HttpMethod `json:"methods,omitempty"`
+	Kind    HTTPKind      `json:"kind"`
+	Methods *[]HTTPMethod `json:"methods,omitempty"`
 
 	// Route The path an endpoint answers on.
 	Route   *string `json:"route,omitempty"`
 	Workers *int    `json:"workers,omitempty"`
 }
 
-// HttpUrls Where an endpoint or web app answers, for the release a describe names.
-type HttpUrls struct {
-	// DomainUrl The custom hostname, once its registration is ready.
-	DomainUrl *string `json:"domain_url,omitempty"`
+// HTTPUrls Where an endpoint or web app answers, for the release a describe names.
+type HTTPUrls struct {
+	// DomainURL The custom hostname, once its registration is ready.
+	DomainURL *string `json:"domain_url,omitempty"`
 
 	// InvokePath The workload on the API host; append the request's path.
 	InvokePath string `json:"invoke_path"`
 
-	// ReleaseUrl Addresses the release by id.
-	ReleaseUrl string `json:"release_url"`
+	// ReleaseURL Addresses the release by id.
+	ReleaseURL string `json:"release_url"`
 
-	// Url Follows the active release across deploys.
-	Url string `json:"url"`
+	// URL Follows the active release across deploys.
+	URL string `json:"url"`
 
-	// VersionUrl Pinned to the release's version.
-	VersionUrl string `json:"version_url"`
+	// VersionURL Pinned to the release's version.
+	VersionURL string `json:"version_url"`
 }
 
 // Image defines model for Image.
 type Image struct {
 	Architecture ImageArchitecture `json:"architecture"`
 	CreatedAt    time.Time         `json:"created_at"`
-	Id           ImageId           `json:"id"`
+	ID           ImageID           `json:"id"`
 
 	// Kind built comes from a definition and filesystem from a sandbox's published filesystem. mirror is a copy the platform made to convert another image; lists leave it out.
 	Kind ImageKind `json:"kind"`
@@ -4948,8 +4948,8 @@ type ImageBuild struct {
 	CreatedAt  time.Time          `json:"created_at"`
 	Failure    *string            `json:"failure,omitempty"`
 	FinishedAt *time.Time         `json:"finished_at,omitempty"`
-	Id         openapi_types.UUID `json:"id"`
-	ImageId    ImageId            `json:"image_id"`
+	ID         openapi_types.UUID `json:"id"`
+	ImageID    ImageID            `json:"image_id"`
 
 	// Phase queued waits for a host with room, starting prepares the build container, building runs the build and finished means the status is final.
 	Phase  ImageBuildPhase  `json:"phase"`
@@ -4962,7 +4962,7 @@ type ImageBuildLogEntry struct {
 
 	// Data One line of build output without its trailing newline.
 	Data string    `json:"data"`
-	Id   int64     `json:"id"`
+	ID   int64     `json:"id"`
 	Time time.Time `json:"time"`
 }
 
@@ -4988,8 +4988,8 @@ type ImageDefinition struct {
 	Dockerfile *string            `json:"dockerfile,omitempty"`
 	Env        *map[string]string `json:"env,omitempty"`
 
-	// Gpu The GPU model the build runs on and its steps use; one model, not any.
-	Gpu *string `json:"gpu,omitempty"`
+	// GPU The GPU model the build runs on and its steps use; one model, not any.
+	GPU *string `json:"gpu,omitempty"`
 
 	// Micromamba Micromamba provides Python and the base environment.
 	Micromamba     *bool     `json:"micromamba,omitempty"`
@@ -5006,8 +5006,8 @@ type ImageDefinition struct {
 // ImageDefinitionArchitecture defines model for ImageDefinition.Architecture.
 type ImageDefinitionArchitecture string
 
-// ImageId defines model for ImageId.
-type ImageId = string
+// ImageID defines model for ImageId.
+type ImageID = string
 
 // ImageKind built comes from a definition and filesystem from a sandbox's published filesystem. mirror is a copy the platform made to convert another image; lists leave it out.
 type ImageKind string
@@ -5026,7 +5026,7 @@ type ImageResolution struct {
 
 // ImageSpec defines model for ImageSpec.
 type ImageSpec struct {
-	ImageId *ImageId `json:"image_id,omitempty"`
+	ImageID *ImageID `json:"image_id,omitempty"`
 
 	// PythonVersion The Python minor version the runtime is mounted for.
 	PythonVersion *ImageSpecPythonVersion `json:"python_version,omitempty"`
@@ -5058,13 +5058,13 @@ type Instance struct {
 
 	// ExpiresAt When the instance stops unless something keeps it up.
 	ExpiresAt *time.Time         `json:"expires_at,omitempty"`
-	Id        openapi_types.UUID `json:"id"`
+	ID        openapi_types.UUID `json:"id"`
 
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind      WorkloadKind       `json:"kind"`
 	Name      WorkloadName       `json:"name"`
 	ReadyAt   *time.Time         `json:"ready_at,omitempty"`
-	ReleaseId openapi_types.UUID `json:"release_id"`
+	ReleaseID openapi_types.UUID `json:"release_id"`
 	State     ContainerState     `json:"state"`
 
 	// StopReason exited means a pod's command ended on its own; exit_code says how.
@@ -5073,8 +5073,8 @@ type Instance struct {
 	// TimeoutSeconds The idle lifetime; -1 is none.
 	TimeoutSeconds *int `json:"timeout_seconds,omitempty"`
 
-	// Url The first port's URL, when the instance has ports.
-	Url *string `json:"url,omitempty"`
+	// URL The first port's URL, when the instance has ports.
+	URL *string `json:"url,omitempty"`
 }
 
 // Invitation defines model for Invitation.
@@ -5090,14 +5090,14 @@ type Invitation struct {
 	// Expired Decided by the server's clock.
 	Expired         bool                `json:"expired"`
 	ExpiresAt       time.Time           `json:"expires_at"`
-	Id              openapi_types.UUID  `json:"id"`
+	ID              openapi_types.UUID  `json:"id"`
 	InvitedByName   string              `json:"invited_by_name"`
-	InvitedByUserId *openapi_types.UUID `json:"invited_by_user_id,omitempty"`
+	InvitedByUserID *openapi_types.UUID `json:"invited_by_user_id,omitempty"`
 
 	// Role The roles an invitation or role change grants; ownership is never offered.
 	Role        InvitationRole     `json:"role"`
 	UpdatedAt   time.Time          `json:"updated_at"`
-	WorkspaceId openapi_types.UUID `json:"workspace_id"`
+	WorkspaceID openapi_types.UUID `json:"workspace_id"`
 }
 
 // InvitationList defines model for InvitationList.
@@ -5114,7 +5114,7 @@ type InvitationPreview struct {
 
 	// Role The roles an invitation or role change grants; ownership is never offered.
 	Role          InvitationRole     `json:"role"`
-	WorkspaceId   openapi_types.UUID `json:"workspace_id"`
+	WorkspaceID   openapi_types.UUID `json:"workspace_id"`
 	WorkspaceName Name               `json:"workspace_name"`
 }
 
@@ -5186,9 +5186,9 @@ type LogEntry struct {
 
 	// Data One line of output without its trailing newline.
 	Data   string             `json:"data"`
-	Id     int64              `json:"id"`
+	ID     int64              `json:"id"`
 	Stream LogEntryStream     `json:"stream"`
-	TaskId openapi_types.UUID `json:"task_id"`
+	TaskID openapi_types.UUID `json:"task_id"`
 	Time   time.Time          `json:"time"`
 }
 
@@ -5207,12 +5207,12 @@ type Machine struct {
 	// Connected The agent's session is open and reported within the liveness timeout.
 	Connected bool `json:"connected"`
 
-	// Cpu Offered CPU in millicores.
-	Cpu        int64              `json:"cpu"`
+	// CPU Offered CPU in millicores.
+	CPU        int64              `json:"cpu"`
 	CreatedAt  time.Time          `json:"created_at"`
-	Gpu        string             `json:"gpu"`
-	GpuCount   int                `json:"gpu_count"`
-	Id         openapi_types.UUID `json:"id"`
+	GPU        string             `json:"gpu"`
+	GPUCount   int                `json:"gpu_count"`
+	ID         openapi_types.UUID `json:"id"`
 	LastSeenAt *time.Time         `json:"last_seen_at,omitempty"`
 
 	// Lifecycle `offline` is a machine that became ready and is not reporting; it takes no work until its agent reconnects. `preparing` is a machine about to stop into the reserve.
@@ -5253,12 +5253,12 @@ type MachineJoinCommand struct {
 
 // MachineJoinRequest defines model for MachineJoinRequest.
 type MachineJoinRequest struct {
-	// Gpu GPU models the machine contributes; the agent reports what it finds.
-	Gpu *[]string `json:"gpu,omitempty"`
+	// GPU GPU models the machine contributes; the agent reports what it finds.
+	GPU *[]string `json:"gpu,omitempty"`
 
 	// Name The name workloads pin to with machine=; unique in the account.
 	Name       string `json:"name"`
-	TtlSeconds *int   `json:"ttl_seconds,omitempty"`
+	TTLSeconds *int   `json:"ttl_seconds,omitempty"`
 	Workspaces []Name `json:"workspaces"`
 }
 
@@ -5341,7 +5341,7 @@ type Member struct {
 
 	// Role `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them, read and cancel the tasks they themselves start, and change nothing else.
 	Role   WorkspaceRole      `json:"role"`
-	UserId openapi_types.UUID `json:"user_id"`
+	UserID openapi_types.UUID `json:"user_id"`
 }
 
 // MemberList defines model for MemberList.
@@ -5357,11 +5357,11 @@ type MemberRoleRequest struct {
 
 // MemorySnapshot defines model for MemorySnapshot.
 type MemorySnapshot struct {
-	ContainerId openapi_types.UUID  `json:"container_id"`
+	ContainerID openapi_types.UUID  `json:"container_id"`
 	CreatedAt   time.Time           `json:"created_at"`
 	Failure     *string             `json:"failure,omitempty"`
-	Id          openapi_types.UUID  `json:"id"`
-	ReleaseId   openapi_types.UUID  `json:"release_id"`
+	ID          openapi_types.UUID  `json:"id"`
+	ReleaseID   openapi_types.UUID  `json:"release_id"`
 	SizeBytes   *int64              `json:"size_bytes,omitempty"`
 	State       MemorySnapshotState `json:"state"`
 }
@@ -5384,7 +5384,7 @@ type MultipartUpload struct {
 	PartSizeBytes int64        `json:"part_size_bytes"`
 	Parts         []UploadPart `json:"parts"`
 	Path          string       `json:"path"`
-	UploadId      string       `json:"upload_id"`
+	UploadID      string       `json:"upload_id"`
 }
 
 // Name defines model for Name.
@@ -5399,8 +5399,8 @@ type NetworkPolicy struct {
 
 // NoPaymentMethodTerms The limits of an account without a saved card.
 type NoPaymentMethodTerms struct {
-	GpuTypes                   []string `json:"gpu_types"`
-	MaxConcurrentCpuContainers int      `json:"max_concurrent_cpu_containers"`
+	GPUTypes                   []string `json:"gpu_types"`
+	MaxConcurrentCPUContainers int      `json:"max_concurrent_cpu_containers"`
 	MaxConcurrentGpus          int      `json:"max_concurrent_gpus"`
 }
 
@@ -5442,9 +5442,9 @@ type Placement struct {
 // PlacementRate defines model for PlacementRate.
 type PlacementRate struct {
 	ComputeRates        []ComputeRate `json:"compute_rates"`
-	CpuMemoryMultiplier float32       `json:"cpu_memory_multiplier"`
+	CPUMemoryMultiplier float32       `json:"cpu_memory_multiplier"`
 	EffectiveAt         time.Time     `json:"effective_at"`
-	GpuMultiplier       float32       `json:"gpu_multiplier"`
+	GPUMultiplier       float32       `json:"gpu_multiplier"`
 	Name                string        `json:"name"`
 	Pinned              bool          `json:"pinned"`
 	Preemptible         bool          `json:"preemptible"`
@@ -5453,7 +5453,7 @@ type PlacementRate struct {
 
 // PlanChangeRequest defines model for PlanChangeRequest.
 type PlanChangeRequest struct {
-	Plan PlanId `json:"plan"`
+	Plan PlanID `json:"plan"`
 
 	// TermsVersion The published terms of a plan; a change names the exact terms chosen.
 	TermsVersion TermsVersion `json:"terms_version"`
@@ -5470,9 +5470,9 @@ type PlanEntitlements struct {
 	// ExtraMembers Whether more people can join, each a seat billed at nanos_per_seat_month.
 	ExtraMembers bool `json:"extra_members"`
 
-	// GpuTypes The GPU models the account may ask for.
-	GpuTypes                   []string `json:"gpu_types"`
-	MaxConcurrentCpuContainers int      `json:"max_concurrent_cpu_containers"`
+	// GPUTypes The GPU models the account may ask for.
+	GPUTypes                   []string `json:"gpu_types"`
+	MaxConcurrentCPUContainers int      `json:"max_concurrent_cpu_containers"`
 	MaxConcurrentGpus          int      `json:"max_concurrent_gpus"`
 
 	// MaxMembers People the plan includes across the account's workspaces, owner included.
@@ -5490,8 +5490,8 @@ type PlanEntitlements struct {
 	SelfHosted    bool `json:"self_hosted"`
 }
 
-// PlanId defines model for PlanId.
-type PlanId string
+// PlanID defines model for PlanId.
+type PlanID string
 
 // PlatformRate defines model for PlatformRate.
 type PlatformRate struct {
@@ -5545,11 +5545,11 @@ type PodSpec struct {
 	// Ports Ports the command listens on, by name. A sandbox exposes them at start.
 	Ports *map[string]int `json:"ports,omitempty"`
 
-	// Ssh Serve SSH through `lazycloud ssh`; always on for a devbox.
-	Ssh *bool `json:"ssh,omitempty"`
+	// SSH Serve SSH through `lazycloud ssh`; always on for a devbox.
+	SSH *bool `json:"ssh,omitempty"`
 
-	// Tcp Serve the first port as raw TCP behind TLS with SNI.
-	Tcp *bool `json:"tcp,omitempty"`
+	// TCP Serve the first port as raw TCP behind TLS with SNI.
+	TCP *bool `json:"tcp,omitempty"`
 }
 
 // PreflightCheck defines model for PreflightCheck.
@@ -5586,29 +5586,29 @@ type PresignVolumeFileRequest struct {
 	// Path A file or directory below the volume root.
 	Path VolumeFilePath `json:"path"`
 
-	// UploadId Required for `upload_part`.
-	UploadId *string `json:"upload_id,omitempty"`
+	// UploadID Required for `upload_part`.
+	UploadID *string `json:"upload_id,omitempty"`
 }
 
 // PresignVolumeFileRequestMethod defines model for PresignVolumeFileRequest.Method.
 type PresignVolumeFileRequestMethod string
 
-// PresignedUrl defines model for PresignedUrl.
-type PresignedUrl struct {
+// PresignedURL defines model for PresignedUrl.
+type PresignedURL struct {
 	ExpiresAt time.Time `json:"expires_at"`
 
-	// Url Absolute URL; the request carries no bearer token.
-	Url string `json:"url"`
+	// URL Absolute URL; the request carries no bearer token.
+	URL string `json:"url"`
 }
 
 // Preview defines model for Preview.
 type Preview struct {
 	App         AppName             `json:"app"`
-	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
+	ContainerID *openapi_types.UUID `json:"container_id,omitempty"`
 	CreatedAt   time.Time           `json:"created_at"`
 	Error       *string             `json:"error,omitempty"`
 	ExpiresAt   *time.Time          `json:"expires_at,omitempty"`
-	Id          openapi_types.UUID  `json:"id"`
+	ID          openapi_types.UUID  `json:"id"`
 	Kind        PreviewKind         `json:"kind"`
 	Name        WorkloadName        `json:"name"`
 	State       PreviewState        `json:"state"`
@@ -5616,8 +5616,8 @@ type Preview struct {
 	// StopReason Why the preview stopped on its own, such as load_error.
 	StopReason *StopReason `json:"stop_reason,omitempty"`
 
-	// Url Where the preview answers; a function preview takes tasks through the API.
-	Url string `json:"url"`
+	// URL Where the preview answers; a function preview takes tasks through the API.
+	URL string `json:"url"`
 }
 
 // PreviewKind defines model for PreviewKind.
@@ -5653,7 +5653,7 @@ type PricingCatalog struct {
 	// DatabaseSizes Smallest first, on the platform's fleet; empty when database_rates is.
 	DatabaseSizes           []DatabaseSize `json:"database_sizes"`
 	DiskRate                *DiskRate      `json:"disk_rate,omitempty"`
-	GpuRates                []GpuRate      `json:"gpu_rates"`
+	GPURates                []GPURate      `json:"gpu_rates"`
 	MeteredRatesEffectiveAt time.Time      `json:"metered_rates_effective_at"`
 
 	// NoPaymentMethod The limits of an account without a saved card.
@@ -5677,7 +5677,7 @@ type Process struct {
 	// ExpiresAt When an exited process's result is forgotten.
 	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
 	Pid             int        `json:"pid"`
-	ProcessId       string     `json:"process_id"`
+	ProcessID       string     `json:"process_id"`
 	Running         bool       `json:"running"`
 	Stderr          string     `json:"stderr"`
 	StderrTruncated bool       `json:"stderr_truncated"`
@@ -5703,14 +5703,14 @@ type ProcessSummary struct {
 	Cwd       *string `json:"cwd,omitempty"`
 	ExitCode  *int    `json:"exit_code,omitempty"`
 	Pid       int     `json:"pid"`
-	ProcessId string  `json:"process_id"`
+	ProcessID string  `json:"process_id"`
 	Running   bool    `json:"running"`
 }
 
 // PublishedPlan defines model for PublishedPlan.
 type PublishedPlan struct {
 	Entitlements PlanEntitlements `json:"entitlements"`
-	Id           PlanId           `json:"id"`
+	ID           PlanID           `json:"id"`
 
 	// IncludedNanos Usage credit each month.
 	IncludedNanos int64    `json:"included_nanos"`
@@ -5757,7 +5757,7 @@ type Region string
 // Release defines model for Release.
 type Release struct {
 	CreatedAt time.Time          `json:"created_at"`
-	Id        openapi_types.UUID `json:"id"`
+	ID        openapi_types.UUID `json:"id"`
 
 	// InvokePath The workload on the API host, following the active release.
 	InvokePath *string      `json:"invoke_path,omitempty"`
@@ -5766,8 +5766,8 @@ type Release struct {
 	// Spec One workload's definition. `kind` names what it deploys as and which section it carries: `http` for an endpoint or web app, `pod` for a pod or sandbox, neither for a function.
 	Spec WorkloadSpec `json:"spec"`
 
-	// Url Where the workload answers, following the active release.
-	Url *string `json:"url,omitempty"`
+	// URL Where the workload answers, following the active release.
+	URL *string `json:"url,omitempty"`
 
 	// Version The deployed version; absent for a working-tree or preview release.
 	Version *int `json:"version,omitempty"`
@@ -5798,21 +5798,21 @@ type ReplacedFiles struct {
 
 // ResourceChange defines model for ResourceChange.
 type ResourceChange struct {
-	AppId       *openapi_types.UUID `json:"app_id,omitempty"`
+	AppID       *openapi_types.UUID `json:"app_id,omitempty"`
 	Change      ChangeKind          `json:"change"`
-	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
+	ContainerID *openapi_types.UUID `json:"container_id,omitempty"`
 
 	// Count How many resources a grouped change covers.
 	Count        *int                `json:"count,omitempty"`
-	DeploymentId *openapi_types.UUID `json:"deployment_id,omitempty"`
+	DeploymentID *openapi_types.UUID `json:"deployment_id,omitempty"`
 
-	// ResourceId The resource's id, or a secret's name.
-	ResourceId *string             `json:"resource_id,omitempty"`
-	RootTaskId *openapi_types.UUID `json:"root_task_id,omitempty"`
+	// ResourceID The resource's id, or a secret's name.
+	ResourceID *string             `json:"resource_id,omitempty"`
+	RootTaskID *openapi_types.UUID `json:"root_task_id,omitempty"`
 
 	// Status The resource's state after the change.
 	Status *string             `json:"status,omitempty"`
-	TaskId *openapi_types.UUID `json:"task_id,omitempty"`
+	TaskID *openapi_types.UUID `json:"task_id,omitempty"`
 
 	// Topic requests: endpoint or web requests were recorded. A requests change counts one deployment's requests and names no resource.
 	Topic ChangeTopic `json:"topic"`
@@ -5820,20 +5820,20 @@ type ResourceChange struct {
 
 // Resources Reservations the container always keeps. CPU counts physical cores, two hardware threads (vCPUs) each on LazyCloud hosts. CPU above the reservation is shared up to `cpu_limit_millis`, by default the reservation plus 8 CPUs. Memory above the reservation is allowed up to `memory_limit_mib`, by default four times the reservation, at least 1 GiB and at most 8 GiB above it; the container is killed beyond it.
 type Resources struct {
-	// CpuLimitMillis Thousandths of a CPU.
-	CpuLimitMillis *int `json:"cpu_limit_millis,omitempty"`
+	// CPULimitMillis Thousandths of a CPU.
+	CPULimitMillis *int `json:"cpu_limit_millis,omitempty"`
 
-	// CpuMillis Thousandths of a CPU.
-	CpuMillis int `json:"cpu_millis"`
+	// CPUMillis Thousandths of a CPU.
+	CPUMillis int `json:"cpu_millis"`
 
 	// DiskMib Writable layer limit; enforced where Docker has project quotas.
 	DiskMib *int `json:"disk_mib,omitempty"`
 
-	// Gpu GPU models by preference; any, last, takes whatever has capacity.
-	Gpu *[]GpuType `json:"gpu,omitempty"`
+	// GPU GPU models by preference; any, last, takes whatever has capacity.
+	GPU *[]GPUType `json:"gpu,omitempty"`
 
-	// GpuCount GPUs per container; a gpu list without it reserves one.
-	GpuCount       *int `json:"gpu_count,omitempty"`
+	// GPUCount GPUs per container; a gpu list without it reserves one.
+	GPUCount       *int `json:"gpu_count,omitempty"`
 	MemoryLimitMib *int `json:"memory_limit_mib,omitempty"`
 	MemoryMib      int  `json:"memory_mib"`
 }
@@ -5862,11 +5862,11 @@ type RunTaskRequest struct {
 	// Input A task's arguments. The object `{"$task": "<task_id>"}` anywhere in them stands for the result of a task listed in `depends_on`. The task waits until every listed task succeeds, and its handler receives their results in place of the objects.
 	Input TaskInput `json:"input"`
 
-	// ParentTaskId The task that submits this one, which becomes its parent.
-	ParentTaskId *openapi_types.UUID `json:"parent_task_id,omitempty"`
+	// ParentTaskID The task that submits this one, which becomes its parent.
+	ParentTaskID *openapi_types.UUID `json:"parent_task_id,omitempty"`
 
-	// ReleaseId Run on this release, such as a prepared one, instead of the active one.
-	ReleaseId *openapi_types.UUID `json:"release_id,omitempty"`
+	// ReleaseID Run on this release, such as a prepared one, instead of the active one.
+	ReleaseID *openapi_types.UUID `json:"release_id,omitempty"`
 }
 
 // Runtime The SDK a workload's handler is written with.
@@ -5876,14 +5876,14 @@ type Runtime string
 type Sandbox struct {
 	App       AppName   `json:"app"`
 	CreatedAt time.Time `json:"created_at"`
-	Gpu       []GpuType `json:"gpu"`
+	GPU       []GPUType `json:"gpu"`
 
-	// Id The sandbox's container id, which `Sandbox.connect` takes.
-	Id              openapi_types.UUID `json:"id"`
+	// ID The sandbox's container id, which `Sandbox.connect` takes.
+	ID              openapi_types.UUID `json:"id"`
 	LifetimeMs      *int64             `json:"lifetime_ms,omitempty"`
 	Name            WorkloadName       `json:"name"`
 	ReadyAt         *time.Time         `json:"ready_at,omitempty"`
-	ReleaseId       openapi_types.UUID `json:"release_id"`
+	ReleaseID       openapi_types.UUID `json:"release_id"`
 	Status          SandboxStatus      `json:"status"`
 	StoppedAt       *time.Time         `json:"stopped_at,omitempty"`
 	TimeToStartedMs *int64             `json:"time_to_started_ms,omitempty"`
@@ -5940,8 +5940,8 @@ type Schedule struct {
 	// LastRunAt When the last handled occurrence was due.
 	LastRunAt *time.Time `json:"last_run_at,omitempty"`
 
-	// LastTaskId The task the last occurrence admitted.
-	LastTaskId *openapi_types.UUID `json:"last_task_id,omitempty"`
+	// LastTaskID The task the last occurrence admitted.
+	LastTaskID *openapi_types.UUID `json:"last_task_id,omitempty"`
 	NextRunAt  time.Time           `json:"next_run_at"`
 	Timezone   ScheduleTimezone    `json:"timezone"`
 }
@@ -5994,8 +5994,8 @@ type SetMapEntryRequest struct {
 	IfAbsent   *bool   `json:"if_absent,omitempty"`
 	IfRevision *string `json:"if_revision,omitempty"`
 
-	// TtlSeconds Seconds to expiry, 0 for never; absent keeps an existing expiry.
-	TtlSeconds *int `json:"ttl_seconds,omitempty"`
+	// TTLSeconds Seconds to expiry, 0 for never; absent keeps an existing expiry.
+	TTLSeconds *int `json:"ttl_seconds,omitempty"`
 
 	// Value At most 1 MiB, base64.
 	Value []byte `json:"value"`
@@ -6009,7 +6009,7 @@ type ShapeRate struct {
 	// BillingOwner Who pays for the machine a container ran on: the platform's fleet bills catalog rates, a connected cloud account a management fee, and self-hosted machines nothing.
 	BillingOwner          BillingOwner `json:"billing_owner"`
 	NanosPerContainerHour int64        `json:"nanos_per_container_hour"`
-	NanosPerCpuHour       int64        `json:"nanos_per_cpu_hour"`
+	NanosPerCPUHour       int64        `json:"nanos_per_cpu_hour"`
 	NanosPerMemoryGibHour int64        `json:"nanos_per_memory_gib_hour"`
 }
 
@@ -6023,14 +6023,14 @@ type SignInProviders struct {
 
 // SignedOut defines model for SignedOut.
 type SignedOut struct {
-	// ContinueUrl Where the browser goes to end the sign-in provider's session.
-	ContinueUrl *string `json:"continue_url,omitempty"`
+	// ContinueURL Where the browser goes to end the sign-in provider's session.
+	ContinueURL *string `json:"continue_url,omitempty"`
 }
 
 // SnapshotRequest defines model for SnapshotRequest.
 type SnapshotRequest struct {
-	// SnapshotId The id the snapshot takes; a new one by default.
-	SnapshotId *openapi_types.UUID `json:"snapshot_id,omitempty"`
+	// SnapshotID The id the snapshot takes; a new one by default.
+	SnapshotID *openapi_types.UUID `json:"snapshot_id,omitempty"`
 }
 
 // SourceRef defines model for SourceRef.
@@ -6058,26 +6058,26 @@ type SourceUploadRequest struct {
 	SizeBytes int64  `json:"size_bytes"`
 }
 
-// SshCertificate defines model for SshCertificate.
-type SshCertificate struct {
+// SSHCertificate defines model for SshCertificate.
+type SSHCertificate struct {
 	// Certificate The OpenSSH certificate line.
 	Certificate string    `json:"certificate"`
 	ExpiresAt   time.Time `json:"expires_at"`
 	Principal   string    `json:"principal"`
 }
 
-// SshCertificateRequest defines model for SshCertificateRequest.
-type SshCertificateRequest struct {
+// SSHCertificateRequest defines model for SshCertificateRequest.
+type SSHCertificateRequest struct {
 	// PublicKey An ssh-ed25519 public key line.
 	PublicKey string `json:"public_key"`
 }
 
-// SshHost defines model for SshHost.
-type SshHost struct {
+// SSHHost defines model for SshHost.
+type SSHHost struct {
 	// Alias lazycloud-<workspace>-<app>-<pod>, lowercased with other characters as -.
 	Alias        string             `json:"alias"`
 	App          AppName            `json:"app"`
-	DeploymentId openapi_types.UUID `json:"deployment_id"`
+	DeploymentID openapi_types.UUID `json:"deployment_id"`
 
 	// HostPublicKey The pod's ssh-ed25519 host key, for known_hosts.
 	HostPublicKey string       `json:"host_public_key"`
@@ -6085,9 +6085,9 @@ type SshHost struct {
 	Role          PodRole      `json:"role"`
 }
 
-// SshHostPage defines model for SshHostPage.
-type SshHostPage struct {
-	Hosts      []SshHost `json:"hosts"`
+// SSHHostPage defines model for SshHostPage.
+type SSHHostPage struct {
+	Hosts      []SSHHost `json:"hosts"`
 	NextCursor *string   `json:"next_cursor,omitempty"`
 }
 
@@ -6118,11 +6118,11 @@ type StopTasksResponse struct {
 type SubmitTasksRequest struct {
 	Inputs []TaskInput `json:"inputs"`
 
-	// ParentTaskId The task that submits these, which becomes their parent.
-	ParentTaskId *openapi_types.UUID `json:"parent_task_id,omitempty"`
+	// ParentTaskID The task that submits these, which becomes their parent.
+	ParentTaskID *openapi_types.UUID `json:"parent_task_id,omitempty"`
 
-	// ReleaseId Run on this release, such as a prepared one, instead of the active one.
-	ReleaseId *openapi_types.UUID `json:"release_id,omitempty"`
+	// ReleaseID Run on this release, such as a prepared one, instead of the active one.
+	ReleaseID *openapi_types.UUID `json:"release_id,omitempty"`
 }
 
 // SubmitTasksResponse defines model for SubmitTasksResponse.
@@ -6137,13 +6137,13 @@ type Task struct {
 	// Attempts Attempts started so far.
 	Attempts int `json:"attempts"`
 
-	// ContainerId The container of the latest attempt.
-	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
+	// ContainerID The container of the latest attempt.
+	ContainerID *openapi_types.UUID `json:"container_id,omitempty"`
 	CreatedAt   time.Time           `json:"created_at"`
 	Failure     *TaskFailure        `json:"failure,omitempty"`
 	FinishedAt  *time.Time          `json:"finished_at,omitempty"`
 	Function    WorkloadName        `json:"function"`
-	Id          openapi_types.UUID  `json:"id"`
+	ID          openapi_types.UUID  `json:"id"`
 
 	// MaxAttempts Attempts the task may start; each attempt lost to preemption adds one.
 	MaxAttempts int `json:"max_attempts"`
@@ -6151,18 +6151,18 @@ type Task struct {
 	// NextAttemptAt When a queued task that already ran becomes due again.
 	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
 
-	// ParentTaskId The running task that spawned this one.
-	ParentTaskId *openapi_types.UUID `json:"parent_task_id,omitempty"`
+	// ParentTaskID The running task that spawned this one.
+	ParentTaskID *openapi_types.UUID `json:"parent_task_id,omitempty"`
 
 	// Pending Why a queued task has not started, derived from current state on every read.
 	Pending *TaskPendingProgress `json:"pending,omitempty"`
 
 	// Preemptions Attempts lost to preemption.
 	Preemptions int                `json:"preemptions"`
-	ReleaseId   openapi_types.UUID `json:"release_id"`
+	ReleaseID   openapi_types.UUID `json:"release_id"`
 
-	// RootTaskId The root of the call graph; the task itself when nothing spawned it.
-	RootTaskId openapi_types.UUID `json:"root_task_id"`
+	// RootTaskID The root of the call graph; the task itself when nothing spawned it.
+	RootTaskID openapi_types.UUID `json:"root_task_id"`
 
 	// ScheduledFor The cron occurrence that admitted the task.
 	ScheduledFor *time.Time `json:"scheduled_for,omitempty"`
@@ -6187,7 +6187,7 @@ type TaskActivity struct {
 type TaskCallGraph struct {
 	// Nodes Every task of the graph, oldest first; parents precede their children.
 	Nodes      []CallGraphNode    `json:"nodes"`
-	RootTaskId openapi_types.UUID `json:"root_task_id"`
+	RootTaskID openapi_types.UUID `json:"root_task_id"`
 
 	// Truncated The graph holds more than the 2,000 tasks returned.
 	Truncated bool `json:"truncated"`
@@ -6283,7 +6283,7 @@ type Token struct {
 
 	// ExpiresAt Absent when the token never expires.
 	ExpiresAt *time.Time         `json:"expires_at,omitempty"`
-	Id        openapi_types.UUID `json:"id"`
+	ID        openapi_types.UUID `json:"id"`
 
 	// LastUsedAt Recorded within 30 seconds of use; absent if never used.
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
@@ -6293,8 +6293,8 @@ type Token struct {
 	Prefix string      `json:"prefix"`
 	Status TokenStatus `json:"status"`
 
-	// WorkspaceId Set when the token reaches only this workspace.
-	WorkspaceId *openapi_types.UUID `json:"workspace_id,omitempty"`
+	// WorkspaceID Set when the token reaches only this workspace.
+	WorkspaceID *openapi_types.UUID `json:"workspace_id,omitempty"`
 }
 
 // TokenCreateRequest defines model for TokenCreateRequest.
@@ -6321,15 +6321,15 @@ type TrialTerms struct {
 	OneTime      bool  `json:"one_time"`
 }
 
-// Ttl defines model for Ttl.
-type Ttl struct {
+// TTL defines model for Ttl.
+type TTL struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	Ttl       int        `json:"ttl"`
+	TTL       int        `json:"ttl"`
 }
 
-// TtlRequest defines model for TtlRequest.
-type TtlRequest struct {
-	Ttl int `json:"ttl"`
+// TTLRequest defines model for TtlRequest.
+type TTLRequest struct {
+	TTL int `json:"ttl"`
 }
 
 // UpdateDatabaseRequest defines model for UpdateDatabaseRequest.
@@ -6358,7 +6358,7 @@ type Upload struct {
 	ExpiresAt     time.Time    `json:"expires_at"`
 	PartSizeBytes *int64       `json:"part_size_bytes,omitempty"`
 	Parts         []UploadPart `json:"parts"`
-	UploadId      *string      `json:"upload_id,omitempty"`
+	UploadID      *string      `json:"upload_id,omitempty"`
 }
 
 // UploadPart defines model for UploadPart.
@@ -6367,8 +6367,8 @@ type UploadPart struct {
 	Offset    int64 `json:"offset"`
 	SizeBytes int64 `json:"size_bytes"`
 
-	// Url A presigned PUT of these bytes; its ETag completes a multipart upload.
-	Url string `json:"url"`
+	// URL A presigned PUT of these bytes; its ETag completes a multipart upload.
+	URL string `json:"url"`
 }
 
 // UploadTarget Send the archive bytes with this request, then register the digest again.
@@ -6377,8 +6377,8 @@ type UploadTarget struct {
 	Headers   map[string]string  `json:"headers"`
 	Method    UploadTargetMethod `json:"method"`
 
-	// Url Absolute URL; the request carries no bearer token.
-	Url string `json:"url"`
+	// URL Absolute URL; the request carries no bearer token.
+	URL string `json:"url"`
 }
 
 // UploadTargetMethod defines model for UploadTarget.Method.
@@ -6454,7 +6454,7 @@ type UsageCostPage struct {
 type UsageCostRow struct {
 	// AppDeleted Present with app_id.
 	AppDeleted *bool               `json:"app_deleted,omitempty"`
-	AppId      *openapi_types.UUID `json:"app_id,omitempty"`
+	AppID      *openapi_types.UUID `json:"app_id,omitempty"`
 	AppName    *string             `json:"app_name,omitempty"`
 
 	// Category Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats. Split by task, network marks a workload's egress, which no run owns.
@@ -6465,38 +6465,38 @@ type UsageCostRow struct {
 	// DatabaseDeleted Present with database_id.
 	DatabaseDeleted *bool `json:"database_deleted,omitempty"`
 
-	// DatabaseId On database rows, which hold all a database bills.
-	DatabaseId   *openapi_types.UUID `json:"database_id,omitempty"`
+	// DatabaseID On database rows, which hold all a database bills.
+	DatabaseID   *openapi_types.UUID `json:"database_id,omitempty"`
 	DatabaseName *string             `json:"database_name,omitempty"`
 
 	// DiskDeleted Present with disk_id.
 	DiskDeleted *bool               `json:"disk_deleted,omitempty"`
-	DiskId      *openapi_types.UUID `json:"disk_id,omitempty"`
+	DiskID      *openapi_types.UUID `json:"disk_id,omitempty"`
 	DiskName    *string             `json:"disk_name,omitempty"`
 
-	// ImageBuildId Present on image-build rows grouped by task.
-	ImageBuildId *openapi_types.UUID `json:"image_build_id,omitempty"`
+	// ImageBuildID Present on image-build rows grouped by task.
+	ImageBuildID *openapi_types.UUID `json:"image_build_id,omitempty"`
 
-	// ImageId The image image_build_id built.
-	ImageId *string             `json:"image_id,omitempty"`
-	TaskId  *openapi_types.UUID `json:"task_id,omitempty"`
+	// ImageID The image image_build_id built.
+	ImageID *string             `json:"image_id,omitempty"`
+	TaskID  *openapi_types.UUID `json:"task_id,omitempty"`
 
 	// VolumeDeleted Present with volume_id.
 	VolumeDeleted *bool               `json:"volume_deleted,omitempty"`
-	VolumeId      *openapi_types.UUID `json:"volume_id,omitempty"`
+	VolumeID      *openapi_types.UUID `json:"volume_id,omitempty"`
 	VolumeName    *string             `json:"volume_name,omitempty"`
 
 	// WorkloadDeleted Present with workload_id.
 	WorkloadDeleted *bool               `json:"workload_deleted,omitempty"`
-	WorkloadId      *openapi_types.UUID `json:"workload_id,omitempty"`
+	WorkloadID      *openapi_types.UUID `json:"workload_id,omitempty"`
 	WorkloadKind    *string             `json:"workload_kind,omitempty"`
 	WorkloadName    *string             `json:"workload_name,omitempty"`
 
 	// WorkspaceDeleted Present with workspace_id.
 	WorkspaceDeleted *bool `json:"workspace_deleted,omitempty"`
 
-	// WorkspaceId Absent for seats, which belong to the account.
-	WorkspaceId   *openapi_types.UUID `json:"workspace_id,omitempty"`
+	// WorkspaceID Absent for seats, which belong to the account.
+	WorkspaceID   *openapi_types.UUID `json:"workspace_id,omitempty"`
 	WorkspaceName *string             `json:"workspace_name,omitempty"`
 }
 
@@ -6515,13 +6515,13 @@ type UsageCostSeries struct {
 
 // User defines model for User.
 type User struct {
-	AvatarUrl   string    `json:"avatar_url"`
+	AvatarURL   string    `json:"avatar_url"`
 	CreatedAt   time.Time `json:"created_at"`
 	DisplayName string    `json:"display_name"`
 
 	// Email Empty when sign-in reported no verified address.
 	Email string             `json:"email"`
-	Id    openapi_types.UUID `json:"id"`
+	ID    openapi_types.UUID `json:"id"`
 
 	// IsAdmin Platform administrators reach every workspace.
 	IsAdmin bool `json:"is_admin"`
@@ -6546,7 +6546,7 @@ type UserUpdate struct {
 type Version struct {
 	Active    bool               `json:"active"`
 	CreatedAt time.Time          `json:"created_at"`
-	ReleaseId openapi_types.UUID `json:"release_id"`
+	ReleaseID openapi_types.UUID `json:"release_id"`
 	Version   int                `json:"version"`
 }
 
@@ -6568,7 +6568,7 @@ type ViewerAppsRequest struct {
 // Volume defines model for Volume.
 type Volume struct {
 	CreatedAt time.Time          `json:"created_at"`
-	Id        openapi_types.UUID `json:"id"`
+	ID        openapi_types.UUID `json:"id"`
 	Name      VolumeName         `json:"name"`
 
 	// SizeBytes Bytes stored at the last measurement.
@@ -6645,10 +6645,10 @@ type Webhook struct {
 	Description WebhookDescription `json:"description"`
 	Enabled     bool               `json:"enabled"`
 	Events      []WebhookEvent     `json:"events"`
-	Id          openapi_types.UUID `json:"id"`
+	ID          openapi_types.UUID `json:"id"`
 
-	// Url An http or https URL whose host resolves to public addresses.
-	Url WebhookUrl `json:"url"`
+	// URL An http or https URL whose host resolves to public addresses.
+	URL WebhookURL `json:"url"`
 }
 
 // WebhookCreate defines model for WebhookCreate.
@@ -6659,8 +6659,8 @@ type WebhookCreate struct {
 	Enabled     *bool               `json:"enabled,omitempty"`
 	Events      []WebhookEvent      `json:"events"`
 
-	// Url An http or https URL whose host resolves to public addresses.
-	Url WebhookUrl `json:"url"`
+	// URL An http or https URL whose host resolves to public addresses.
+	URL WebhookURL `json:"url"`
 }
 
 // WebhookDelivery defines model for WebhookDelivery.
@@ -6672,10 +6672,10 @@ type WebhookDelivery struct {
 	// Event A WebhookEvent, or webhook.test.
 	Event string `json:"event"`
 
-	// EventId The X-Webhook-ID header; every webhook an event reaches shares it.
-	EventId    openapi_types.UUID `json:"event_id"`
+	// EventID The X-Webhook-ID header; every webhook an event reaches shares it.
+	EventID    openapi_types.UUID `json:"event_id"`
 	FinishedAt *time.Time         `json:"finished_at,omitempty"`
-	Id         string             `json:"id"`
+	ID         string             `json:"id"`
 
 	// LastError Why the last attempt failed.
 	LastError *string `json:"last_error,omitempty"`
@@ -6717,12 +6717,12 @@ type WebhookUpdate struct {
 	Enabled     *bool               `json:"enabled,omitempty"`
 	Events      *[]WebhookEvent     `json:"events,omitempty"`
 
-	// Url An http or https URL whose host resolves to public addresses.
-	Url *WebhookUrl `json:"url,omitempty"`
+	// URL An http or https URL whose host resolves to public addresses.
+	URL *WebhookURL `json:"url,omitempty"`
 }
 
-// WebhookUrl An http or https URL whose host resolves to public addresses.
-type WebhookUrl = string
+// WebhookURL An http or https URL whose host resolves to public addresses.
+type WebhookURL = string
 
 // Workload A deployed workload, addressed as /apps/{app}/workloads/{kind}/{name}.
 type Workload struct {
@@ -6732,14 +6732,14 @@ type Workload struct {
 
 	// DeployedAt When the active version was deployed.
 	DeployedAt *time.Time         `json:"deployed_at,omitempty"`
-	Id         openapi_types.UUID `json:"id"`
+	ID         openapi_types.UUID `json:"id"`
 
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 	Name WorkloadName `json:"name"`
 
-	// ReleaseId The active release.
-	ReleaseId *openapi_types.UUID `json:"release_id,omitempty"`
+	// ReleaseID The active release.
+	ReleaseID *openapi_types.UUID `json:"release_id,omitempty"`
 	Role      *PodRole            `json:"role,omitempty"`
 
 	// RunningContainers Containers of the workload's releases that are ready or draining.
@@ -6751,8 +6751,8 @@ type Workload struct {
 	// State `paused` is an active workload whose app is paused; it is active again when the app resumes. Every workload of a deleted app is `deleted`.
 	State WorkloadState `json:"state"`
 
-	// Url Where a pod or HTTP workload answers.
-	Url *string `json:"url,omitempty"`
+	// URL Where a pod or HTTP workload answers.
+	URL *string `json:"url,omitempty"`
 
 	// Version The active version.
 	Version *int `json:"version,omitempty"`
@@ -6760,8 +6760,8 @@ type Workload struct {
 
 // WorkloadDetail defines model for WorkloadDetail.
 type WorkloadDetail struct {
-	// Http Where an endpoint or web app answers, for the release a describe names.
-	Http *HttpUrls `json:"http,omitempty"`
+	// HTTP Where an endpoint or web app answers, for the release a describe names.
+	HTTP *HTTPUrls `json:"http,omitempty"`
 
 	// Release The definition the active version runs, or the version the request names.
 	Release Release `json:"release"`
@@ -6791,7 +6791,7 @@ type WorkloadPerformance struct {
 	End           time.Time           `json:"end"`
 	Start         time.Time           `json:"start"`
 	WindowSeconds int                 `json:"window_seconds"`
-	WorkloadId    openapi_types.UUID  `json:"workload_id"`
+	WorkloadID    openapi_types.UUID  `json:"workload_id"`
 }
 
 // WorkloadRef defines model for WorkloadRef.
@@ -6809,8 +6809,8 @@ type WorkloadSpec struct {
 	Authorized *bool       `json:"authorized,omitempty"`
 	Autoscaler *Autoscaler `json:"autoscaler,omitempty"`
 
-	// CallbackUrl Receives a signed POST when a task is retried or finishes.
-	CallbackUrl *string `json:"callback_url,omitempty"`
+	// CallbackURL Receives a signed POST when a task is retried or finishes.
+	CallbackURL *string `json:"callback_url,omitempty"`
 
 	// Checkpoint Snapshot the first ready container's memory and start later ones from it. A pod is snapshotted once readiness_path on readiness_port answers.
 	Checkpoint *CheckpointSpec `json:"checkpoint,omitempty"`
@@ -6834,8 +6834,8 @@ type WorkloadSpec struct {
 	// Handler The handler the runtime loads; pods have none.
 	Handler *string `json:"handler,omitempty"`
 
-	// Http Makes the workload answer HTTP. Its slots are `workers` processes, each handling `concurrency` requests at once.
-	Http  *HttpSpec `json:"http,omitempty"`
+	// HTTP Makes the workload answer HTTP. Its slots are `workers` processes, each handling `concurrency` requests at once.
+	HTTP  *HTTPSpec `json:"http,omitempty"`
 	Image ImageSpec `json:"image"`
 
 	// InProcess Run the concurrency slots as threads of one runner process.
@@ -6884,7 +6884,7 @@ type Workspace struct {
 
 	// Deletable Whether the caller may delete the workspace, or resume its deletion.
 	Deletable bool               `json:"deletable"`
-	Id        openapi_types.UUID `json:"id"`
+	ID        openapi_types.UUID `json:"id"`
 	Name      Name               `json:"name"`
 
 	// Role The caller's role; absent for an administrator who is not a member.
@@ -6951,7 +6951,7 @@ type DiskPath = DiskName
 type ImageBuildPath = openapi_types.UUID
 
 // ImagePath defines model for ImagePath.
-type ImagePath = ImageId
+type ImagePath = ImageID
 
 // InvitationPath defines model for InvitationPath.
 type InvitationPath = openapi_types.UUID
@@ -7066,13 +7066,13 @@ type ListCostsParams struct {
 	// End After start, and at most 400 days later.
 	End         CostEnd             `form:"end" json:"end"`
 	GroupBy     *UsageCostGroup     `form:"group_by,omitempty" json:"group_by,omitempty"`
-	WorkspaceId *openapi_types.UUID `form:"workspace_id,omitempty" json:"workspace_id,omitempty"`
+	WorkspaceID *openapi_types.UUID `form:"workspace_id,omitempty" json:"workspace_id,omitempty"`
 
-	// AppId Only this app's usage.
-	AppId *openapi_types.UUID `form:"app_id,omitempty" json:"app_id,omitempty"`
+	// AppID Only this app's usage.
+	AppID *openapi_types.UUID `form:"app_id,omitempty" json:"app_id,omitempty"`
 
-	// WorkloadId Only this workload's usage, such as its runs by task.
-	WorkloadId *openapi_types.UUID `form:"workload_id,omitempty" json:"workload_id,omitempty"`
+	// WorkloadID Only this workload's usage, such as its runs by task.
+	WorkloadID *openapi_types.UUID `form:"workload_id,omitempty" json:"workload_id,omitempty"`
 	Category   *UsageCostCategory  `form:"category,omitempty" json:"category,omitempty"`
 
 	// Cursor The next_cursor of the previous page.
@@ -7164,8 +7164,8 @@ type ListAppsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
-// ListHttpRequestsParams defines parameters for ListHttpRequests.
-type ListHttpRequestsParams struct {
+// ListHTTPRequestsParams defines parameters for ListHTTPRequests.
+type ListHTTPRequestsParams struct {
 	// Name Only the requests of this endpoint or web app.
 	Name *WorkloadName `form:"name,omitempty" json:"name,omitempty"`
 
@@ -7234,7 +7234,7 @@ type ListWorkloadVersionsParams struct {
 
 // ListArtifactsParams defines parameters for ListArtifacts.
 type ListArtifactsParams struct {
-	TaskId *openapi_types.UUID `form:"task_id,omitempty" json:"task_id,omitempty"`
+	TaskID *openapi_types.UUID `form:"task_id,omitempty" json:"task_id,omitempty"`
 	App    *AppName            `form:"app,omitempty" json:"app,omitempty"`
 
 	// Search Case-insensitive substring of the filename.
@@ -7275,8 +7275,8 @@ type ListContainersParams struct {
 	// App Only the containers of this app's workloads.
 	App *AppName `form:"app,omitempty" json:"app,omitempty"`
 
-	// WorkloadId Only the containers of this workload's releases.
-	WorkloadId *openapi_types.UUID `form:"workload_id,omitempty" json:"workload_id,omitempty"`
+	// WorkloadID Only the containers of this workload's releases.
+	WorkloadID *openapi_types.UUID `form:"workload_id,omitempty" json:"workload_id,omitempty"`
 	Limit      *PageLimit          `form:"limit,omitempty" json:"limit,omitempty"`
 
 	// Cursor The next_cursor of the previous page.
@@ -7387,8 +7387,8 @@ type OpenContainerShellParams struct {
 
 // ListDatabaseBackupsParams defines parameters for ListDatabaseBackups.
 type ListDatabaseBackupsParams struct {
-	// DatabaseId Only the backups of this database.
-	DatabaseId *openapi_types.UUID `form:"database_id,omitempty" json:"database_id,omitempty"`
+	// DatabaseID Only the backups of this database.
+	DatabaseID *openapi_types.UUID `form:"database_id,omitempty" json:"database_id,omitempty"`
 
 	// Cursor The next_cursor of the previous page.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -7548,8 +7548,8 @@ type PopQueueMessageParams struct {
 	WaitSeconds *int `form:"wait_seconds,omitempty" json:"wait_seconds,omitempty"`
 }
 
-// ListHttpRequestLogsParams defines parameters for ListHttpRequestLogs.
-type ListHttpRequestLogsParams struct {
+// ListHTTPRequestLogsParams defines parameters for ListHTTPRequestLogs.
+type ListHTTPRequestLogsParams struct {
 	After *int64 `form:"after,omitempty" json:"after,omitempty"`
 	Limit *int   `form:"limit,omitempty" json:"limit,omitempty"`
 }
@@ -7590,8 +7590,8 @@ type SetSecretParamsIfNoneMatch string
 // SetSecretParamsIfMatch defines parameters for SetSecret.
 type SetSecretParamsIfMatch string
 
-// ListSshHostsParams defines parameters for ListSshHosts.
-type ListSshHostsParams struct {
+// ListSSHHostsParams defines parameters for ListSSHHosts.
+type ListSSHHostsParams struct {
 	App   *AppName      `form:"app,omitempty" json:"app,omitempty"`
 	Pod   *WorkloadName `form:"pod,omitempty" json:"pod,omitempty"`
 	Role  *PodRole      `form:"role,omitempty" json:"role,omitempty"`
@@ -7688,8 +7688,8 @@ type ListWorkloadsParams struct {
 	Kind *WorkloadKind `form:"kind,omitempty" json:"kind,omitempty"`
 	Name *WorkloadName `form:"name,omitempty" json:"name,omitempty"`
 
-	// Id Only the workload with this id.
-	Id *openapi_types.UUID `form:"id,omitempty" json:"id,omitempty"`
+	// ID Only the workload with this id.
+	ID *openapi_types.UUID `form:"id,omitempty" json:"id,omitempty"`
 
 	// Search Part of the app or workload name.
 	Search *string    `form:"search,omitempty" json:"search,omitempty"`
@@ -7828,8 +7828,8 @@ type KillProcessJSONRequestBody = KillRequest
 // SnapshotContainerJSONRequestBody defines body for SnapshotContainer for application/json ContentType.
 type SnapshotContainerJSONRequestBody = SnapshotRequest
 
-// SetContainerTtlJSONRequestBody defines body for SetContainerTtl for application/json ContentType.
-type SetContainerTtlJSONRequestBody = TtlRequest
+// SetContainerTTLJSONRequestBody defines body for SetContainerTTL for application/json ContentType.
+type SetContainerTTLJSONRequestBody = TTLRequest
 
 // CreateDatabaseJSONRequestBody defines body for CreateDatabase for application/json ContentType.
 type CreateDatabaseJSONRequestBody = CreateDatabaseRequest
@@ -7870,8 +7870,8 @@ type SetSecretJSONRequestBody = SecretValueUpdate
 // CreateSourceUploadJSONRequestBody defines body for CreateSourceUpload for application/json ContentType.
 type CreateSourceUploadJSONRequestBody = SourceUploadRequest
 
-// CreateSshCertificateJSONRequestBody defines body for CreateSshCertificate for application/json ContentType.
-type CreateSshCertificateJSONRequestBody = SshCertificateRequest
+// CreateSSHCertificateJSONRequestBody defines body for CreateSSHCertificate for application/json ContentType.
+type CreateSSHCertificateJSONRequestBody = SSHCertificateRequest
 
 // StopTasksJSONRequestBody defines body for StopTasks for application/json ContentType.
 type StopTasksJSONRequestBody = StopTasksRequest

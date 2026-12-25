@@ -150,7 +150,7 @@ func (r *rangeReader) Read(p []byte) (int, error) {
 func (c platform) uploadParts(ctx context.Context, source localFile, parts []api.UploadPart) ([]CompletedPart, error) {
 	completed := make([]CompletedPart, len(parts))
 	err := forEach(ctx, partsAtOnce, parts, func(ctx context.Context, n int, part api.UploadPart) error {
-		etag, err := c.upload(ctx, part.Url, nil, source.content(part.Offset, part.SizeBytes))
+		etag, err := c.upload(ctx, part.URL, nil, source.content(part.Offset, part.SizeBytes))
 		completed[n] = CompletedPart{Number: part.Number, Etag: etag}
 		return err
 	})
@@ -208,7 +208,7 @@ func (c platform) storeFiles(ctx context.Context, directory string, files []stri
 	for name, value := range stored.Upload.Headers {
 		header.Set(name, value)
 	}
-	if _, err := c.upload(ctx, stored.Upload.Url, header, packed.content(0, packed.size)); err != nil {
+	if _, err := c.upload(ctx, stored.Upload.URL, header, packed.content(0, packed.size)); err != nil {
 		return "", err
 	}
 	stored, err = fetch[api.SourceUpload](ctx, c, request)

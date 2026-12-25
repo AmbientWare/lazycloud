@@ -38,9 +38,6 @@ const (
 	FailureUnfunded    FailureKind = FailureKind(api.FailureKindUnfunded)
 )
 
-// Refusal is a workload the platform will not deploy, and what fixes it.
-type Refusal = api.DeploymentRefusal
-
 // ConfigurationError means the SDK cannot tell where to send a call, or the
 // CLI it needs is missing.
 type ConfigurationError struct{ Message string }
@@ -53,24 +50,60 @@ type APIError struct {
 	StatusCode int
 	Code       ErrorCode
 	Message    string
-	Refusals   []Refusal
 }
 
 func (e *APIError) Error() string {
-	text := fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Message)
 	if e.Code != "" {
-		text = fmt.Sprintf("%s: %s", e.Code, e.Message)
+		return fmt.Sprintf("%s: %s", e.Code, e.Message)
 	}
-	for _, refusal := range e.Refusals {
-		text += fmt.Sprintf("\n%s %s: %s; %s", refusal.Kind, refusal.Name, refusal.Message, refusal.Remedy)
-	}
-	return text
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Message)
 }
 
 func hasCode(err error, code ErrorCode) bool {
 	refused, ok := errors.AsType[*APIError](err)
 	return ok && refused.Code == code
 }
+
+// Refusal is why the platform will not deploy a workload, and what fixes it.
+type Refusal = api.DeploymentRefusal
+
+// DeploymentRefusedError means the platform refused a deploy before it changed
+// anything.
+type DeploymentRefusedError struct{ Refusals []Refusal }
+
+func (e *DeploymentRefusedError) Error() string {
+	lines := make([]string, len(e.Refusals))
+	for i, refusal := range e.Refusals {
+		lines[i] = fmt.Sprintf("%s %s: %s; %s", refusal.Kind, refusal.Name, refusal.Message, refusal.Remedy)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// CLIError means a command of the lazycloud CLI, which builds and sends this
+// machine's code, failed. Type is the CLI's name for the reason. One that ran
+// on this process's terminal gave its reason there and has only Err.
+type CLIError struct {
+	Command string
+	Type    string
+	Message string
+	Hint    string
+	Err     error
+}
+
+func (e *CLIError) Error() string {
+	text := "lazycloud " + e.Command + " failed"
+	switch {
+	case e.Message != "":
+		text += ": " + e.Message
+	case e.Err != nil:
+		text += ": " + e.Err.Error()
+	}
+	if e.Hint != "" {
+		text += "\n" + e.Hint
+	}
+	return text
+}
+func (e *CLIError) Unwrap() error { return e.Err }
 
 // ConnectionError means a request got no complete answer. The platform may
 // have acted on it.

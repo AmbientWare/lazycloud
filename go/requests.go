@@ -137,13 +137,13 @@ func (w httpWorkload) address(ctx context.Context, c platform, target Target) (s
 	if err != nil {
 		return "", false, err
 	}
-	if deployed.Http == nil {
+	if deployed.HTTP == nil {
 		return "", false, fmt.Errorf("%s %s.%s has no HTTP address", w.kind, w.app, name)
 	}
 	authorized := deployed.Release.Spec.Authorized
-	address := deployed.Http.Url
+	address := deployed.HTTP.URL
 	if target.Version != 0 {
-		address = deployed.Http.VersionUrl
+		address = deployed.HTTP.VersionURL
 	}
 	return address, authorized == nil || *authorized, nil
 }

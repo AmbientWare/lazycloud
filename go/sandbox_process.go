@@ -64,7 +64,7 @@ func (s *SandboxInstance) Start(ctx context.Context, command SandboxCommand) (*S
 	if err != nil {
 		return nil, &SandboxProcessError{ContainerID: s.ID, Command: line, Err: err}
 	}
-	process := &SandboxProcess{PID: started.Pid, Command: line, id: started.ProcessId, sandbox: s}
+	process := &SandboxProcess{PID: started.Pid, Command: line, id: started.ProcessID, sandbox: s}
 	if ctx.Err() != nil {
 		return nil, errors.Join(cause(ctx), process.abandon(ctx))
 	}
@@ -118,7 +118,7 @@ func (s *SandboxInstance) Processes(ctx context.Context) ([]*SandboxProcess, err
 	}
 	processes := make([]*SandboxProcess, len(listed.Processes))
 	for n, found := range listed.Processes {
-		processes[n] = &SandboxProcess{PID: found.Pid, Command: found.Command, id: found.ProcessId, sandbox: s}
+		processes[n] = &SandboxProcess{PID: found.Pid, Command: found.Command, id: found.ProcessID, sandbox: s}
 	}
 	return processes, nil
 }

@@ -3,5 +3,7 @@ output: ../../go/internal/api/openapi.gen.go
 generate:
   models: true
 output-options:
+  name-normalizer: ToCamelCaseWithInitialisms
+  additional-initialisms: [GPU]
   nullable-type: true
   skip-prune: true

@@ -14,9 +14,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"reflect"
 	"runtime/debug"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -33,8 +36,9 @@ const (
 	requestHeaderTimeout  = 30 * time.Second
 )
 
-// serveHTTP answers requests until the supervisor closes the frame socket, and
-// then finishes the ones it has.
+// serveHTTP answers requests until the supervisor closes the frame socket or
+// terminates the process, and then finishes the ones it has. The supervisor
+// kills a process that takes too long over them.
 func serveHTTP(c *connection, work loadedWork, kind runnerproto.HttpKind, listener net.Listener) (int, error) {
 	handler := work.serve
 	if kind == runnerproto.Endpoint && work.call != nil {
@@ -43,8 +47,13 @@ func serveHTTP(c *connection, work loadedWork, kind runnerproto.HttpKind, listen
 	if handler == nil {
 		return c.loadFailed(fmt.Errorf("%s cannot serve as %s", work.startup.Handler, kind))
 	}
+	terminated, ignore := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer ignore()
+	sockets := &upgraded{next: c.requestHandler(handler)}
+	sockets.stopping, sockets.stop = context.WithCancel(context.Background())
+	defer sockets.stop()
 	server := &http.Server{
-		Handler:           c.requestHandler(handler),
+		Handler:           sockets,
 		IdleTimeout:       idleConnectionTimeout,
 		ReadHeaderTimeout: requestHeaderTimeout,
 		ErrorLog:          log.New(os.Stderr, "", log.LstdFlags),
@@ -63,11 +72,36 @@ func serveHTTP(c *connection, work loadedWork, kind runnerproto.HttpKind, listen
 	case err := <-served:
 		return 0, fmt.Errorf("serve requests: %w", err)
 	case <-closed:
+	case <-terminated.Done():
 	}
+	sockets.stop()
 	if err := server.Shutdown(context.Background()); err != nil {
 		return 0, fmt.Errorf("finish requests: %w", err)
 	}
+	sockets.open.Wait()
 	return 0, nil
+}
+
+// upgraded ends the contexts of WebSocket requests when the server stops, and
+// counts the open ones. An http.Server does neither for a connection it handed
+// over.
+type upgraded struct {
+	next     http.Handler
+	stopping context.Context
+	stop     context.CancelFunc
+	open     sync.WaitGroup
+}
+
+func (u *upgraded) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Upgrade") != "" {
+		u.open.Add(1)
+		defer u.open.Done()
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(u.stopping, cancel)() //nolint:contextcheck // The server stops, not the caller.
+		r = r.WithContext(ctx)
+	}
+	u.next.ServeHTTP(w, r)
 }
 
 // requestHandler gives each request its output and its caller's address.
@@ -272,13 +306,23 @@ func realtimeHandler[In, Out any](handler func(context.Context, In) (Out, error)
 		}
 		defer func() { _ = socket.CloseNow() }()
 		socket.SetReadLimit(maxRealtimeMessage)
-		connected := r.Context()
+		// A message the handler has is answered before the server's stop, which
+		// ends the request's context, closes the socket.
+		var answering sync.Mutex
+		defer context.AfterFunc(r.Context(), func() {
+			answering.Lock()
+			defer answering.Unlock()
+			_ = socket.Close(websocket.StatusServiceRestart, "")
+		})()
+		connected := context.WithoutCancel(r.Context())
 		for {
 			_, data, err := socket.Read(connected)
 			if err != nil {
 				return
 			}
 			_, err = recovered(func() (None, error) {
+				answering.Lock()
+				defer answering.Unlock()
 				// Ends when the results are sent or the caller left, so what
 				// feeds a stream can stop.
 				ctx, cancel := context.WithCancel(connected)

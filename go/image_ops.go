@@ -50,9 +50,9 @@ func (i *Image) Verify(ctx context.Context) (ImageVerification, error) {
 	if err != nil {
 		return ImageVerification{}, err
 	}
-	verified := ImageVerification{ImageID: found.Image.Id, Valid: true, Ready: found.Image.Ready}
+	verified := ImageVerification{ImageID: found.Image.ID, Valid: true, Ready: found.Image.Ready}
 	if found.Build != nil {
-		verified.BuildID = found.Build.Id.String()
+		verified.BuildID = found.Build.ID.String()
 	}
 	return verified, nil
 }
@@ -129,7 +129,7 @@ func (i *Image) build(ctx context.Context, c platform) (ImageInfo, error) {
 	image := started.Image
 	if started.Build == nil {
 		if !image.Ready {
-			return image, &ImageBuildError{ImageID: image.Id, Reason: "the platform started no build for it"}
+			return image, &ImageBuildError{ImageID: image.ID, Reason: "the platform started no build for it"}
 		}
 		return image, nil
 	}
@@ -138,7 +138,7 @@ func (i *Image) build(ctx context.Context, c platform) (ImageInfo, error) {
 		return image, err
 	}
 	if build.Status == api.ImageBuildStatusFailed {
-		failed := &ImageBuildError{ImageID: image.Id, BuildID: build.Id.String(), Reason: "the platform gave no reason"}
+		failed := &ImageBuildError{ImageID: image.ID, BuildID: build.ID.String(), Reason: "the platform gave no reason"}
 		if build.Failure != nil {
 			failed.Reason = *build.Failure
 		}
@@ -149,15 +149,15 @@ func (i *Image) build(ctx context.Context, c platform) (ImageInfo, error) {
 }
 
 func (c platform) followBuild(ctx context.Context, build api.ImageBuild) (api.ImageBuild, error) {
-	id := build.Id.String()
+	id := build.ID.String()
 	var printed int64
 	for build.Status == api.ImageBuildStatusBuilding {
 		for entry, err := range c.logs(ctx, LogQuery{After: printed, Follow: true}, "image-builds", id, "logs") {
 			if err != nil {
 				return build, err
 			}
-			printed = entry.Id
-			if err := printEntry(ctx, entry); err != nil {
+			printed = entry.ID
+			if err := printEntry(callOutput(ctx), entry); err != nil {
 				return build, err
 			}
 		}

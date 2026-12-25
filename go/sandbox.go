@@ -71,7 +71,7 @@ func (s *Sandbox) Create(ctx context.Context) (*SandboxInstance, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.start(ctx, c, api.CreateInstanceRequest{ReleaseId: &release})
+	return s.start(ctx, c, api.CreateInstanceRequest{ReleaseID: &release})
 }
 
 // CreateFromSnapshot starts a sandbox from a memory snapshot. It runs what
@@ -85,12 +85,12 @@ func (s *Sandbox) CreateFromSnapshot(ctx context.Context, snapshotID string) (*S
 	if err != nil {
 		return nil, fmt.Errorf("memory snapshot %q: %w", snapshotID, err)
 	}
-	return s.start(ctx, c, api.CreateInstanceRequest{SnapshotId: &snapshot})
+	return s.start(ctx, c, api.CreateInstanceRequest{SnapshotID: &snapshot})
 }
 
 func (s *Sandbox) release(ctx context.Context, c platform) (uuid.UUID, error) {
 	if IsLocal() {
-		return s.app.workingTree(ctx, c, s.name)
+		return s.app.workingTree(ctx, c, selector(s.identity()))
 	}
 	return containerWorkload{
 		app: s.app, workload: s, image: s.options.Image, databases: s.options.Databases, sync: s.options.SyncLocalDir,
@@ -102,7 +102,7 @@ func (s *Sandbox) start(ctx context.Context, c platform, request api.CreateInsta
 	if err != nil {
 		return nil, err
 	}
-	id := started.Id.String()
+	id := started.ID.String()
 	ready, err := c.sandboxReady(ctx, id, cmp.Or(s.options.ReadyTimeout, sandboxReadyTime))
 	instance := newSandboxInstance(c, ready)
 	for _, port := range s.options.Ports {
@@ -153,8 +153,8 @@ type SandboxInstance struct {
 }
 
 func newSandboxInstance(c platform, ready api.Instance) *SandboxInstance {
-	id := ready.Id.String()
-	s := &SandboxInstance{Container: Container{ID: id}, ReleaseID: ready.ReleaseId.String(), conn: c, Files: SandboxFiles{conn: c, id: id}}
+	id := ready.ID.String()
+	s := &SandboxInstance{Container: Container{ID: id}, ReleaseID: ready.ReleaseID.String(), conn: c, Files: SandboxFiles{conn: c, id: id}}
 	s.Docker = &SandboxDocker{sandbox: s}
 	return s
 }
@@ -173,7 +173,7 @@ func (s *SandboxInstance) ExposePort(ctx context.Context, port int) (string, err
 	r := s.request(http.MethodPost, "ports")
 	r.body = api.ExposePortRequest{Port: port}
 	exposed, err := fetch[api.ContainerPort](ctx, s.conn, r)
-	return exposed.Url, err
+	return exposed.URL, err
 }
 
 // URLs is the URL of each exposed port.
@@ -184,7 +184,7 @@ func (s *SandboxInstance) URLs(ctx context.Context) (map[int]string, error) {
 	}
 	urls := make(map[int]string, len(listed.Ports))
 	for _, port := range listed.Ports {
-		urls[port.Port] = port.Url
+		urls[port.Port] = port.URL
 	}
 	return urls, nil
 }
@@ -211,7 +211,7 @@ func networkOf(policy api.NetworkPolicy, err error) (Network, error) {
 // SetTTL changes how long the sandbox lives from now, in whole seconds.
 func (s *SandboxInstance) SetTTL(ctx context.Context, ttl time.Duration) error {
 	r := s.request(http.MethodPut, "ttl")
-	r.body = api.TtlRequest{Ttl: int(ttl / time.Second)}
+	r.body = api.TTLRequest{TTL: int(ttl / time.Second)}
 	return s.conn.tell(ctx, r)
 }
 
@@ -227,7 +227,7 @@ func (s *SandboxInstance) SnapshotMemory(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return taken.Id.String(), nil
+	return taken.ID.String(), nil
 }
 
 // CreateImage saves the sandbox's files as an image and returns its id.
@@ -235,5 +235,5 @@ func (s *SandboxInstance) CreateImage(ctx context.Context) (string, error) {
 	r := s.request(http.MethodPost, "filesystem-images")
 	r.hold = publishTime
 	image, err := fetch[api.FilesystemImage](ctx, s.conn, r)
-	return image.ImageId, err
+	return image.ImageID, err
 }

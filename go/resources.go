@@ -111,7 +111,6 @@ type DatabaseUse interface {
 type databaseUse struct {
 	request    api.CreateDatabaseRequest
 	credential *api.CreateDatabaseCredentialRequest
-	secrets    []string
 	err        error
 }
 

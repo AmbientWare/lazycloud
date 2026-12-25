@@ -202,7 +202,7 @@ func TestAContainerPreparesASandboxItself(t *testing.T) {
 	releases := platform.calls("POST /apps/math/releases")
 	spec := read[api.WorkloadSpec](t, releases[0].body)
 	stored := read[api.SourceUploadRequest](t, platform.calls("POST /sources")[0].body)
-	if len(releases) != 1 || *spec.Image.ImageId != "img" || *spec.Image.PythonVersion != "3.12" || spec.Source.Sha256 != stored.Sha256 || int64(len(source)) != stored.SizeBytes {
+	if len(releases) != 1 || *spec.Image.ImageID != "img" || *spec.Image.PythonVersion != "3.12" || spec.Source.Sha256 != stored.Sha256 || int64(len(source)) != stored.SizeBytes {
 		t.Fatalf("prepared %d times: %s", len(releases), releases[0].body)
 	}
 	if len(platform.calls("POST /databases")) != 1 || output.String() != "step 1\n" {
@@ -298,9 +298,19 @@ func TestAWorkloadReadsTheDatabasesItLists(t *testing.T) {
 	t.Setenv("LAZYCLOUD_DB_MAIN__REPORTS_URL", "postgres://reports")
 	t.Setenv("LAZYCLOUD_DB_MAIN__REPORTS_RO_URL", "postgres://reports-ro")
 	pair := Postgres{Name: "main", HighAvailability: true}
+	reports := pair.Credential("reports", ReadOnly)
+	for want, got := range map[string]string{
+		"LAZYCLOUD_DB_MAIN_URL": pair.URLSecret(), "LAZYCLOUD_DB_MAIN_PASSWORD": pair.PasswordSecret(), "LAZYCLOUD_DB_MAIN_RO_URL": pair.ReadURLSecret(),
+		"LAZYCLOUD_DB_MAIN__REPORTS_URL": reports.URLSecret(), "LAZYCLOUD_DB_MAIN__REPORTS_RO_URL": reports.ReadURLSecret(),
+		"LAZYCLOUD_DB_MY_CACHE_URL": Valkey{Name: "my-cache"}.URLSecret(),
+	} {
+		if got != want {
+			t.Errorf("a secret is named %s, want %s", got, want)
+		}
+	}
 	for want, get := range map[string]func() (string, error){
 		"postgres://main": pair.URL, "p": pair.Password, "postgres://main-ro": pair.ReadURL,
-		"postgres://reports": pair.Credential("reports", ReadOnly).URL, "postgres://reports-ro": pair.Credential("reports", ReadOnly).ReadURL,
+		"postgres://reports": reports.URL, "postgres://reports-ro": reports.ReadURL,
 	} {
 		if value, err := get(); err != nil || value != want {
 			t.Errorf("got %q, %v, want %q", value, err, want)

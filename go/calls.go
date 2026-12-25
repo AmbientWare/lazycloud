@@ -25,7 +25,7 @@ type Args map[string]any
 // Lookup is a function another program deployed, in any language. Its calls
 // run the active release.
 func Lookup[In, Out any](app, name string) *Function[In, Out] {
-	return &Function[In, Out]{app: NewApp(app), name: name}
+	return &Function[In, Out]{app: NewApp(app), kind: api.WorkloadKindFunction, name: name}
 }
 
 // Local runs the handler in this process.
@@ -141,8 +141,8 @@ func (f *Function[In, Out]) caller(ctx context.Context) (caller, error) {
 	if err != nil {
 		return caller{}, err
 	}
-	if environment("LAZYCLOUD_DESCRIBE") != "" {
-		return caller{}, &FunctionOperationError{Message: "a remote call was made while the program describes its apps; call it from Main's run function"}
+	if err := refuseWhileDescribing(); err != nil {
+		return caller{}, err
 	}
 	c := caller{conn: conn, app: f.app.name, name: f.name}
 	if f.handler != nil && IsLocal() {
@@ -157,6 +157,13 @@ func (f *Function[In, Out]) caller(ctx context.Context) (caller, error) {
 	return c, nil
 }
 
+func refuseWhileDescribing() error {
+	if environment(describeEnv) == "" {
+		return nil
+	}
+	return &FunctionOperationError{Message: "a remote call or a deploy was made while the program describes its apps; make it from Main's run function"}
+}
+
 // workingRelease is what a call from this machine runs: a preview of the
 // function when one is running, or the working tree.
 func (f *Function[In, Out]) workingRelease(ctx context.Context, conn platform) (uuid.UUID, error) {
@@ -167,7 +174,7 @@ func (f *Function[In, Out]) workingRelease(ctx context.Context, conn platform) (
 	if running != nil {
 		return running.ID, nil
 	}
-	return f.app.workingTree(ctx, conn, f.name)
+	return f.app.workingTree(ctx, conn, selector(f.identity()))
 }
 
 // caller calls one function, whatever language it is written in. Its calls
@@ -267,13 +274,13 @@ func (c caller) submit(ctx context.Context, inputs []api.TaskInput) ([]taskRef, 
 	}
 	var tasks []taskRef
 	for batch := range slices.Chunk(inputs, maxTaskBatch) {
-		request := api.SubmitTasksRequest{Inputs: batch, ReleaseId: c.release, ParentTaskId: c.parent}
+		request := api.SubmitTasksRequest{Inputs: batch, ReleaseID: c.release, ParentTaskID: c.parent}
 		// The answer is awaited after ctx ends too: it names what to cancel.
 		admitted, err := fetch[api.SubmitTasksResponse](context.WithoutCancel(ctx), c.conn, apiRequest{
 			method: http.MethodPost, path: c.path("tasks"), body: request,
 		})
 		for _, task := range admitted.Tasks {
-			tasks = append(tasks, taskRef{id: task.Id, conn: c.conn})
+			tasks = append(tasks, taskRef{id: task.ID, conn: c.conn})
 		}
 		if ctx.Err() != nil {
 			return nil, errors.Join(cause(ctx), err, c.cancel(ctx, tasks))
@@ -306,7 +313,7 @@ func (c caller) run(ctx context.Context, input api.TaskInput) (taskRef, jsontext
 	defer stop()
 	events, err := c.conn.stream(streaming, apiRequest{
 		method: http.MethodPost, path: c.path("run"),
-		body: api.RunTaskRequest{Input: input, ReleaseId: c.release, ParentTaskId: c.parent},
+		body: api.RunTaskRequest{Input: input, ReleaseID: c.release, ParentTaskID: c.parent},
 	})
 	if err != nil {
 		return taskRef{}, nil, c.refused(err)
@@ -319,7 +326,7 @@ func (c caller) run(ctx context.Context, input api.TaskInput) (taskRef, jsontext
 	if admitted.Task == nil {
 		return taskRef{}, nil, &FunctionOperationError{Message: "the run ended before it named the admitted task"}
 	}
-	task := taskRef{id: admitted.Task.Id, conn: c.conn}
+	task := taskRef{id: admitted.Task.ID, conn: c.conn}
 	defer context.AfterFunc(ctx, stop)()
 	view, value, err := task.follow(ctx, events)
 	if err != nil {
@@ -352,8 +359,8 @@ func (t taskRef) follow(ctx context.Context, events *lines) (TaskInfo, jsontext.
 			return TaskInfo{}, nil, err
 		}
 		if event.Log != nil {
-			printed = event.Log.Id
-			if err := printEntry(ctx, *event.Log); err != nil {
+			printed = event.Log.ID
+			if err := printEntry(callOutput(ctx), *event.Log); err != nil {
 				return TaskInfo{}, nil, err
 			}
 		}
@@ -368,7 +375,7 @@ func (t taskRef) follow(ctx context.Context, events *lines) (TaskInfo, jsontext.
 		if err != nil {
 			return TaskInfo{}, nil, err
 		}
-		if err := printEntry(ctx, entry); err != nil {
+		if err := printEntry(callOutput(ctx), entry); err != nil {
 			return TaskInfo{}, nil, err
 		}
 	}

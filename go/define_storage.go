@@ -117,7 +117,7 @@ func (v Valkey) databaseUse() databaseUse {
 }
 
 func managedDatabase(request api.CreateDatabaseRequest, disk string) databaseUse {
-	use := databaseUse{request: request, secrets: databaseSecrets(request, "", "_URL", "_PASSWORD")}
+	use := databaseUse{request: request}
 	switch {
 	case !resourceName.MatchString(request.Name):
 		use.err = fmt.Errorf("database %q: a name is lowercase letters, digits and hyphens, and starts and ends with a letter or digit", request.Name)
@@ -134,16 +134,31 @@ func managedDatabase(request api.CreateDatabaseRequest, disk string) databaseUse
 	return use
 }
 
-// databaseSecrets names the secrets a workload reads a database's connection
-// from: one for each ending, and the read address when there is a standby.
-func databaseSecrets(request api.CreateDatabaseRequest, credential string, endings ...string) []string {
-	stem := "LAZYCLOUD_DB_" + strings.ToUpper(strings.ReplaceAll(request.Name, "-", "_")+credential)
-	if request.HighAvailability != nil {
-		endings = append(endings, "_RO_URL")
+// databaseSecret is the ending of a secret that holds part of a connection.
+type databaseSecret string
+
+const (
+	urlSecret      databaseSecret = "_URL"
+	passwordSecret databaseSecret = "_PASSWORD"
+	readURLSecret  databaseSecret = "_RO_URL"
+)
+
+func (u databaseUse) secretName(secret databaseSecret) string {
+	stem := strings.ReplaceAll(u.request.Name, "-", "_")
+	if u.credential != nil {
+		stem += "__" + u.credential.Name
 	}
-	names := make([]string, len(endings))
-	for i, ending := range endings {
-		names[i] = stem + ending
+	return "LAZYCLOUD_DB_" + strings.ToUpper(stem) + string(secret)
+}
+
+// secrets names what a workload that lists the database receives.
+func (u databaseUse) secrets() []string {
+	names := []string{u.secretName(urlSecret)}
+	if u.credential == nil {
+		names = append(names, u.secretName(passwordSecret))
+	}
+	if u.request.HighAvailability != nil {
+		names = append(names, u.secretName(readURLSecret))
 	}
 	return names
 }
@@ -175,7 +190,6 @@ func (c DatabaseCredential) databaseUse() databaseUse {
 		use.err = fmt.Errorf("database %s, credential %s: %q is not an access", use.request.Name, c.name, access)
 	}
 	use.credential = &api.CreateDatabaseCredentialRequest{Name: c.name, Access: &access}
-	use.secrets = databaseSecrets(use.request, "__"+c.name, "_URL")
 	return use
 }
 
@@ -191,7 +205,7 @@ func describeDatabases(uses []DatabaseUse) ([]manifest.Database, []string, error
 			problems = append(problems, use.err)
 			continue
 		}
-		secrets = append(secrets, use.secrets...)
+		secrets = append(secrets, use.secrets()...)
 		request, err := json.Marshal(use.request)
 		problems = append(problems, err)
 		i := slices.IndexFunc(databases, func(d manifest.Database) bool { return string(d.Request) == string(request) })

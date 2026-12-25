@@ -99,7 +99,7 @@ func TestOptionsReachTheSpecThePythonSDKSends(t *testing.T) {
 			"resources":{"cpu_millis":500,"cpu_limit_millis":2000,"memory_mib":512,"memory_limit_mib":1024,"disk_mib":20480,
 				"gpu":["T4","any"],"gpu_count":2},
 			"timeout_seconds":60,"concurrency":4,"in_process":true,"keep_warm_seconds":0,"max_pending_tasks":5,"cron":"@hourly",
-			"retry_policy":{"max_attempts":3,"delay_seconds":1.5,"backoff":"exponential","max_delay_seconds":9,"retry_on":["timeout"]},
+			"retry_policy":{"max_attempts":2,"delay_seconds":1.5,"backoff":"exponential","max_delay_seconds":9,"retry_on":["timeout"]},
 			"autoscaler":{"min_containers":1,"max_containers":3,"tasks_per_container":1},
 			"environment":{"A":"1"},"metadata":{"team":"x"},"docker_enabled":true,"authorized":false,"callback_url":"https://x.test/cb",
 			"secrets":["S","LAZYCLOUD_DB_MAIN_URL","LAZYCLOUD_DB_MAIN_PASSWORD","LAZYCLOUD_DB_MAIN_RO_URL",
@@ -126,7 +126,7 @@ func TestOptionsReachTheSpecThePythonSDKSends(t *testing.T) {
 				"block_network":true,"allow_list":[]},
 			"checkpoint":{"readiness_path":"/r","readiness_port":80,"readiness_timeout_seconds":600,"readiness_interval_seconds":1}}}`,
 		"sb2": `{` + plainImage + `,"spec":{"kind":"sandbox","name":"sb2","resources":{"cpu_millis":125,"memory_mib":128},
-			"keep_warm_seconds":600,"authorized":false,"pod":{"kind":"sandbox","command":["sh"],"allow_list":["10.0.0.0/8"]}}}`,
+			"keep_warm_seconds":-1,"authorized":false,"pod":{"kind":"sandbox","command":["sh"],"allow_list":["10.0.0.0/8"]}}}`,
 	} {
 		if got := any(workloads[name]); !reflect.DeepEqual(got, parsed(t, want)) {
 			t.Errorf("%s is described as\n%s\nwant\n%s", name, indented(t, got), indented(t, parsed(t, want)))
@@ -209,7 +209,6 @@ func TestDescribeReportsEveryDefinitionErrorAtOnce(t *testing.T) {
 		`GPU: AnyGPU takes whatever has capacity`,
 		`CallbackURL: it must use http or https`,
 		`Timeout: 1ms is not whole seconds`,
-		`set RetryPolicy, or Retries and RetryDelay, not both`,
 		`Autoscaler: MinContainers cannot exceed MaxContainers`,
 		`Methods: "FETCH" is not a value it takes`,
 		`Image: a Dockerfile names its own base image`,

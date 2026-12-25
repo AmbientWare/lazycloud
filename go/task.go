@@ -72,9 +72,9 @@ func outcomeError(task TaskInfo) error {
 	case TaskSucceeded:
 		return nil
 	case TaskCancelled:
-		return &TaskCancelledError{TaskID: task.Id.String()}
+		return &TaskCancelledError{TaskID: task.ID.String()}
 	case TaskFailed:
-		failure := &RemoteTaskError{TaskID: task.Id.String(), Kind: FailureSystem, Message: "no failure was recorded"}
+		failure := &RemoteTaskError{TaskID: task.ID.String(), Kind: FailureSystem, Message: "no failure was recorded"}
 		if recorded := task.Failure; recorded != nil {
 			failure.Kind, failure.Message = FailureKind(recorded.Kind), recorded.Message
 			failure.Type, failure.Traceback = text(recorded.Type), text(recorded.Traceback)
@@ -82,7 +82,7 @@ func outcomeError(task TaskInfo) error {
 		return failure
 	case TaskQueued, TaskRunning:
 	}
-	return &FunctionOperationError{Message: fmt.Sprintf("task %s has not finished: it is %s", task.Id, task.Status)}
+	return &FunctionOperationError{Message: fmt.Sprintf("task %s has not finished: it is %s", task.ID, task.Status)}
 }
 
 func text(value *string) string {
@@ -185,7 +185,7 @@ func (c *Call[Out]) Rerun(ctx context.Context) (*Call[Out], error) {
 	if err != nil {
 		return nil, c.ref.refused(err)
 	}
-	return &Call[Out]{ref: taskRef{id: view.Id, conn: c.ref.conn}}, nil
+	return &Call[Out]{ref: taskRef{id: view.ID, conn: c.ref.conn}}, nil
 }
 
 // Gather waits for every call and returns their values in order. The value of
@@ -391,7 +391,7 @@ func (r *orderedResults) round(ctx context.Context, hold time.Duration) error {
 			result.value = task.Result.Value
 			r.buffered += len(result.value)
 		}
-		r.done[taskRef{id: task.Task.Id, conn: conn}] = result
+		r.done[taskRef{id: task.Task.ID, conn: conn}] = result
 	}
 	return nil
 }

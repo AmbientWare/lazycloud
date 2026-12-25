@@ -357,7 +357,7 @@ func clientParameter(f field) (api.ClientParameter, error) {
 	if err != nil {
 		return parameter, err
 	}
-	if parameter.JsonSchema, err = encodeSchema(schema); err != nil {
+	if parameter.JSONSchema, err = encodeSchema(schema); err != nil {
 		return parameter, err
 	}
 	if f.required {

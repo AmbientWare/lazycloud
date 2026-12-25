@@ -11,12 +11,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
 const testToken = "test-token"
@@ -306,6 +309,8 @@ func inTask(ctx context.Context, task uuid.UUID) context.Context {
 	return context.WithValue(ctx, attemptKey{}, attempt{taskID: task.String(), rootTaskID: task.String()})
 }
 
+const noSecret = `{"kind": "function", "name": "add", "gate": "missing_secrets", "message": "no secret KEY", "remedy": "create it"}`
+
 func TestRefusalsAreTypedErrors(t *testing.T) {
 	for name, test := range map[string]struct {
 		answer route
@@ -315,6 +320,13 @@ func TestRefusalsAreTypedErrors(t *testing.T) {
 		"a proxy's": {
 			answer: func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "bad gateway", http.StatusBadGateway) },
 			want:   &APIError{StatusCode: 502, Message: "bad gateway"},
+		},
+		"a workload it will not deploy": {
+			answer: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code": "invalid_request", "message": "refused", "refusals": [` + noSecret + `]}`))
+			},
+			want: &DeploymentRefusedError{Refusals: []Refusal{{Kind: KindFunction, Name: "add", Gate: api.MissingSecrets, Message: "no secret KEY", Remedy: "create it"}}},
 		},
 		"a redirect": {
 			answer: func(w http.ResponseWriter, r *http.Request) {
@@ -326,8 +338,7 @@ func TestRefusalsAreTypedErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			newPlatform(t, map[string]route{"DELETE /queues/jobs": test.answer})
 			err := Queue[int]{Name: "jobs"}.Delete(t.Context())
-			var refused *APIError
-			if !errors.As(err, &refused) || refused.Error() != test.want.Error() {
+			if !reflect.DeepEqual(err, test.want) {
 				t.Fatalf("got %v, want %v", err, test.want)
 			}
 		})

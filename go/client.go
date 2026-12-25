@@ -217,10 +217,10 @@ func refusal(response *http.Response) error {
 	refused := &APIError{StatusCode: response.StatusCode}
 	var body api.Error
 	if json.Unmarshal(data, &body) == nil && body.Code != "" {
-		refused.Code, refused.Message = body.Code, body.Message
 		if body.Refusals != nil {
-			refused.Refusals = *body.Refusals
+			return &DeploymentRefusedError{Refusals: *body.Refusals}
 		}
+		refused.Code, refused.Message = body.Code, body.Message
 		return refused
 	}
 	text := strings.TrimSpace(string(data))
@@ -486,7 +486,7 @@ func (c platform) logs(ctx context.Context, q LogQuery, path ...string) iter.Seq
 				yield(LogEntry{}, err)
 				return
 			}
-			q.After, q.Tail = entry.Id, 0
+			q.After, q.Tail = entry.ID, 0
 			if !yield(entry, nil) {
 				return
 			}

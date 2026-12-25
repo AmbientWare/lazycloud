@@ -50,8 +50,9 @@ func DeleteDatabaseBackup(ctx context.Context, id string) error {
 	return tell(ctx, apiRequest{method: http.MethodDelete, path: []string{"database-backups", id}})
 }
 
-// secret reads one of the secrets a workload that lists the database gets.
-func (u databaseUse) secret(position int) (string, error) {
+// read is the value of one of the secrets a workload that lists the database
+// gets.
+func (u databaseUse) read(secret databaseSecret) (string, error) {
 	if u.err != nil {
 		return "", u.err
 	}
@@ -59,48 +60,83 @@ func (u databaseUse) secret(position int) (string, error) {
 	if u.credential != nil {
 		listing = fmt.Sprintf("credential %s of database %s", u.credential.Name, u.request.Name)
 	}
-	if position >= len(u.secrets) {
+	if secret == readURLSecret && u.request.HighAvailability == nil {
 		return "", fmt.Errorf("%s has a read address only with HighAvailability", listing)
 	}
-	value, listed := os.LookupEnv(u.secrets[position])
+	name := u.secretName(secret)
+	value, listed := os.LookupEnv(name)
 	if !listed {
-		return "", &DatabaseNotListedError{Secret: u.secrets[position], Listing: listing}
+		return "", &DatabaseNotListedError{Secret: name, Listing: listing}
 	}
 	return value, nil
 }
 
 // URL is the connection URL, in a workload that lists the database.
-func (p Postgres) URL() (string, error) { return p.databaseUse().secret(0) }
+func (p Postgres) URL() (string, error) { return p.databaseUse().read(urlSecret) }
 
 // Password is the password, in a workload that lists the database.
-func (p Postgres) Password() (string, error) { return p.databaseUse().secret(1) }
+func (p Postgres) Password() (string, error) { return p.databaseUse().read(passwordSecret) }
 
 // ReadURL is the URL of the standby that serves reads, in a workload that
 // lists the database with HighAvailability.
-func (p Postgres) ReadURL() (string, error) { return p.databaseUse().secret(2) }
+func (p Postgres) ReadURL() (string, error) { return p.databaseUse().read(readURLSecret) }
+
+// URLSecret names the secret, and environment variable, that holds the
+// connection URL.
+func (p Postgres) URLSecret() string { return p.databaseUse().secretName(urlSecret) }
+
+// PasswordSecret names the secret, and environment variable, that holds the
+// password.
+func (p Postgres) PasswordSecret() string { return p.databaseUse().secretName(passwordSecret) }
+
+// ReadURLSecret names the secret that holds the URL of the standby that serves
+// reads. It exists with HighAvailability.
+func (p Postgres) ReadURLSecret() string { return p.databaseUse().secretName(readURLSecret) }
 
 // Manage is the database to create, change and look after.
 func (p Postgres) Manage() ManagedDatabase { return ManagedDatabase{use: p.databaseUse()} }
 
 // URL is the connection URL, in a workload that lists the database.
-func (v Valkey) URL() (string, error) { return v.databaseUse().secret(0) }
+func (v Valkey) URL() (string, error) { return v.databaseUse().read(urlSecret) }
 
 // Password is the password, in a workload that lists the database.
-func (v Valkey) Password() (string, error) { return v.databaseUse().secret(1) }
+func (v Valkey) Password() (string, error) { return v.databaseUse().read(passwordSecret) }
 
 // ReadURL is the URL of the standby that serves reads, in a workload that
 // lists the database with HighAvailability.
-func (v Valkey) ReadURL() (string, error) { return v.databaseUse().secret(2) }
+func (v Valkey) ReadURL() (string, error) { return v.databaseUse().read(readURLSecret) }
+
+// URLSecret names the secret, and environment variable, that holds the
+// connection URL.
+func (v Valkey) URLSecret() string { return v.databaseUse().secretName(urlSecret) }
+
+// PasswordSecret names the secret, and environment variable, that holds the
+// password.
+func (v Valkey) PasswordSecret() string { return v.databaseUse().secretName(passwordSecret) }
+
+// ReadURLSecret names the secret that holds the URL of the standby that serves
+// reads. It exists with HighAvailability.
+func (v Valkey) ReadURLSecret() string { return v.databaseUse().secretName(readURLSecret) }
 
 // Manage is the database to create, change and look after.
 func (v Valkey) Manage() ManagedDatabase { return ManagedDatabase{use: v.databaseUse()} }
 
 // URL is this credential's URL, in a workload that lists it.
-func (c DatabaseCredential) URL() (string, error) { return c.databaseUse().secret(0) }
+func (c DatabaseCredential) URL() (string, error) { return c.databaseUse().read(urlSecret) }
 
 // ReadURL is this credential's URL of the standby that serves reads, in a
 // workload that lists it on a database with HighAvailability.
-func (c DatabaseCredential) ReadURL() (string, error) { return c.databaseUse().secret(1) }
+func (c DatabaseCredential) ReadURL() (string, error) { return c.databaseUse().read(readURLSecret) }
+
+// URLSecret names the secret, and environment variable, that holds this
+// credential's URL.
+func (c DatabaseCredential) URLSecret() string { return c.databaseUse().secretName(urlSecret) }
+
+// ReadURLSecret names the secret that holds this credential's URL of the
+// standby that serves reads. It exists with HighAvailability.
+func (c DatabaseCredential) ReadURLSecret() string {
+	return c.databaseUse().secretName(readURLSecret)
+}
 
 // ManagedDatabase operates a Postgres or a Valkey of the workspace, found by
 // its name.
@@ -137,7 +173,7 @@ func (d ManagedDatabase) Restore(ctx context.Context, backupID string) (Database
 		return DatabaseInfo{}, fmt.Errorf("backup %s is a %s backup, not %s", backupID, backup.Engine, *request.Engine)
 	}
 	// The backup has the engine and mode; the platform refuses both with it.
-	request.Engine, request.Mode, request.RestoreFrom = nil, nil, &backup.Id
+	request.Engine, request.Mode, request.RestoreFrom = nil, nil, &backup.ID
 	return createDatabase(ctx, c, request)
 }
 
@@ -187,7 +223,7 @@ func act[T any](ctx context.Context, d ManagedDatabase, r apiRequest) (T, error)
 	if err != nil {
 		return none, err
 	}
-	r.path = append([]string{"databases", found.Id.String()}, r.path...)
+	r.path = append([]string{"databases", found.ID.String()}, r.path...)
 	return fetch[T](ctx, c, r)
 }
 
@@ -220,7 +256,7 @@ func (d ManagedDatabase) Wait(ctx context.Context) (DatabaseInfo, error) {
 			break
 		}
 		found, err = retry(ctx, c.reads(), func() (DatabaseInfo, error) {
-			return fetch[DatabaseInfo](ctx, c, apiRequest{method: http.MethodGet, path: []string{"databases", found.Id.String()}})
+			return fetch[DatabaseInfo](ctx, c, apiRequest{method: http.MethodGet, path: []string{"databases", found.ID.String()}})
 		})
 	}
 	return found, err
@@ -285,7 +321,7 @@ func (d ManagedDatabase) Backups(ctx context.Context) iter.Seq2[DatabaseBackup, 
 			return
 		}
 		list(ctx, apiRequest{
-			method: http.MethodGet, path: []string{"database-backups"}, query: query("database_id", found.Id.String()),
+			method: http.MethodGet, path: []string{"database-backups"}, query: query("database_id", found.ID.String()),
 		}, func(page api.DatabaseBackupPage) ([]DatabaseBackup, *string) { return page.Backups, page.NextCursor })(yield)
 	}
 }
@@ -303,7 +339,7 @@ func (d ManagedDatabase) Logs(ctx context.Context, q LogQuery) iter.Seq2[LogEntr
 			yield(LogEntry{}, err)
 			return
 		}
-		c.logs(ctx, q, "databases", found.Id.String(), "logs")(yield)
+		c.logs(ctx, q, "databases", found.ID.String(), "logs")(yield)
 	}
 }
 
@@ -315,7 +351,7 @@ func (d ManagedDatabase) Credentials(ctx context.Context) iter.Seq2[DatabaseCred
 			yield(DatabaseCredentialInfo{}, err)
 			return
 		}
-		credentialsOf(ctx, found.Id)(yield)
+		credentialsOf(ctx, found.ID)(yield)
 	}
 }
 
@@ -352,7 +388,7 @@ func (d ManagedDatabase) DeleteCredential(ctx context.Context, name string) erro
 	if err != nil {
 		return err
 	}
-	return c.tell(ctx, apiRequest{method: http.MethodDelete, path: []string{"databases", found.Id.String(), "credentials", name}})
+	return c.tell(ctx, apiRequest{method: http.MethodDelete, path: []string{"databases", found.ID.String(), "credentials", name}})
 }
 
 // ensureDatabases creates the databases and credentials the workspace lacks,
@@ -383,7 +419,7 @@ func ensureCredential(ctx context.Context, database ManagedDatabase, found Datab
 	if wanted.Access != nil {
 		access = Access(*wanted.Access)
 	}
-	for credential, err := range credentialsOf(ctx, found.Id) {
+	for credential, err := range credentialsOf(ctx, found.ID) {
 		if err != nil {
 			return err
 		}
