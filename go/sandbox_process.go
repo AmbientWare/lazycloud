@@ -7,7 +7,6 @@ import (
 	"iter"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
@@ -17,8 +16,6 @@ const (
 	defaultSandboxDir = "/workspace"
 	processHold       = 5 * time.Second
 	killWait          = 30 * time.Second
-	dockerReadyTime   = 30 * time.Second
-	dockerAskTime     = 5 * time.Second
 )
 
 // SandboxCommand is a command to run in a sandbox.
@@ -86,6 +83,29 @@ func (s *SandboxInstance) Run(ctx context.Context, command SandboxCommand) (Proc
 		err = errors.Join(err, process.abandon(ctx))
 	}
 	return ended, err
+}
+
+// SandboxCode is Python code to run in a sandbox.
+type SandboxCode struct {
+	Code string
+	// Dir is where it runs; /workspace when empty.
+	Dir string
+	Env map[string]string
+}
+
+func (c SandboxCode) command() SandboxCommand {
+	return SandboxCommand{Args: []string{"python3", "-c", c.Code}, Dir: c.Dir, Env: c.Env}
+}
+
+// RunCode is Run of `python3 -c` with the code. The sandbox's image must have
+// python3.
+func (s *SandboxInstance) RunCode(ctx context.Context, code SandboxCode) (ProcessInfo, error) {
+	return s.Run(ctx, code.command())
+}
+
+// StartCode is RunCode without waiting for the code to end.
+func (s *SandboxInstance) StartCode(ctx context.Context, code SandboxCode) (*SandboxProcess, error) {
+	return s.Start(ctx, code.command())
 }
 
 // Processes lists the commands started in the sandbox.
@@ -190,76 +210,4 @@ func (p *SandboxProcess) lines(ctx context.Context, output func(ProcessInfo) str
 			}
 		}
 	}
-}
-
-// SandboxDocker runs docker in a sandbox that has it. Its commands wait for
-// the daemon to be up.
-type SandboxDocker struct {
-	sandbox *SandboxInstance
-	ready   atomic.Bool
-}
-
-// Run runs one docker command, such as Args: {"compose", "up", "--detach"},
-// and returns it once it exited.
-func (d *SandboxDocker) Run(ctx context.Context, command SandboxCommand) (ProcessInfo, error) {
-	if err := d.wait(ctx); err != nil {
-		return ProcessInfo{}, err
-	}
-	return d.sandbox.Run(ctx, dockerCommand(command))
-}
-
-// Start runs one docker command and returns without waiting for it.
-func (d *SandboxDocker) Start(ctx context.Context, command SandboxCommand) (*SandboxProcess, error) {
-	if err := d.wait(ctx); err != nil {
-		return nil, err
-	}
-	return d.sandbox.Start(ctx, dockerCommand(command))
-}
-
-// Login signs in to a registry, Docker Hub when it is empty.
-func (d *SandboxDocker) Login(ctx context.Context, registry, username, password string) (ProcessInfo, error) {
-	if err := d.wait(ctx); err != nil {
-		return ProcessInfo{}, err
-	}
-	// The password travels in the environment: arguments show in the
-	// sandbox's process list.
-	args := []string{"sh", "-c", `printf %s "$DOCKER_PASSWORD" | docker login --username "$1" --password-stdin ${2:+"$2"}`, "sh", username, registry}
-	return d.sandbox.Run(ctx, SandboxCommand{Args: args, Env: map[string]string{"DOCKER_PASSWORD": password}})
-}
-
-func dockerCommand(command SandboxCommand) SandboxCommand {
-	command.Args = append([]string{"docker"}, command.Args...)
-	return command
-}
-
-func (d *SandboxDocker) wait(ctx context.Context) error {
-	if d.ready.Load() {
-		return nil
-	}
-	waiting, stop := context.WithTimeout(ctx, dockerReadyTime)
-	defer stop()
-	for {
-		last := d.ask(waiting)
-		if last == nil {
-			d.ready.Store(true)
-			return nil
-		}
-		if pause(waiting, sandboxPoll) == nil {
-			continue
-		}
-		if ctx.Err() != nil {
-			return cause(ctx)
-		}
-		return &SandboxProcessError{ContainerID: d.sandbox.ID, Command: "docker", Err: fmt.Errorf("its daemon is not up after %s: %w", dockerReadyTime, last)}
-	}
-}
-
-func (d *SandboxDocker) ask(ctx context.Context) error {
-	ctx, stop := context.WithTimeout(ctx, dockerAskTime)
-	defer stop()
-	answer, err := d.sandbox.Run(ctx, dockerCommand(SandboxCommand{Args: []string{"info"}}))
-	if err == nil && (answer.ExitCode == nil || *answer.ExitCode != 0) {
-		err = errors.New(strings.TrimSpace(answer.Stderr + answer.Stdout))
-	}
-	return err
 }

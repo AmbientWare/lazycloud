@@ -108,9 +108,13 @@ func (f SandboxFiles) Upload(ctx context.Context, localPath, path string) error 
 }
 
 func (f SandboxFiles) write(ctx context.Context, path string, body content, mode fs.FileMode) error {
+	return f.failure("write", path, f.put(ctx, path, body, mode))
+}
+
+func (f SandboxFiles) put(ctx context.Context, path string, body content, mode fs.FileMode) error {
 	r := withMode(f.request(http.MethodPut, path, "files", "content"), mode, defaultFileMode)
 	r.body, r.hold = body, transferWait
-	return f.failure("write", path, f.conn.tell(ctx, r))
+	return f.conn.tell(ctx, r)
 }
 
 func withMode(r apiRequest, mode, standard fs.FileMode) apiRequest {
@@ -123,7 +127,11 @@ func withMode(r apiRequest, mode, standard fs.FileMode) apiRequest {
 
 // Remove deletes a file. A missing one is no error; a directory is.
 func (f SandboxFiles) Remove(ctx context.Context, path string) error {
-	return f.failure("remove", path, f.conn.tell(ctx, f.request(http.MethodDelete, path, "files")))
+	return f.failure("remove", path, f.remove(ctx, path))
+}
+
+func (f SandboxFiles) remove(ctx context.Context, path string) error {
+	return f.conn.tell(ctx, f.request(http.MethodDelete, path, "files"))
 }
 
 // MakeDir makes a directory; mode is 0755 when zero.

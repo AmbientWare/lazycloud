@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -93,12 +94,20 @@ func zipFile(writer *zip.Writer, root *os.Root, name string) error {
 	return err //nolint:wrapcheck // The caller names the file.
 }
 
-// filesUnder lists a directory's files as sorted slash paths. Directories skip
-// names are left out whole. keep is asked about every other entry; a symlink
-// it keeps is refused, because its target may lie outside.
-func filesUnder(directory string, skip func(name string) bool, keep func(path string) bool) ([]string, error) {
+// filesUnder lists a directory's files as sorted slash paths. ignored is asked
+// about every entry; an ignored directory is left out whole. A symlink is
+// refused, because its target may lie outside, unless followLinks: then one to
+// a file counts as that file and any other is left out.
+func filesUnder(directory string, followLinks bool, ignored func(path string, isDirectory bool) bool) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if path == directory {
+			return err
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			// It was removed since its directory was read.
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -106,15 +115,27 @@ func filesUnder(directory string, skip func(name string) bool, keep func(path st
 		if err != nil {
 			return err //nolint:wrapcheck // The path is under the directory being walked.
 		}
-		name := filepath.ToSlash(relative)
-		switch {
-		case name == ".":
-		case entry.IsDir() && skip(entry.Name()):
-			return filepath.SkipDir
-		case entry.IsDir() || skip(entry.Name()) || !keep(name):
-		case entry.Type()&fs.ModeSymlink != 0:
-			return fmt.Errorf("%s is a symlink; replace it with the file it names", name)
-		case entry.Type().IsRegular():
+		name, kind := filepath.ToSlash(relative), entry.Type()
+		if ignored(name, entry.IsDir()) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if kind&fs.ModeSymlink != 0 {
+			if !followLinks {
+				return fmt.Errorf("%s is a symlink; replace it with the file it names", name)
+			}
+			target, err := os.Stat(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err //nolint:wrapcheck // It names the path.
+			}
+			kind = target.Mode().Type()
+		}
+		if kind.IsRegular() {
 			files = append(files, name)
 		}
 		return nil
@@ -141,8 +162,9 @@ func contextFiles(directory string, patterns []string) ([]string, error) {
 		}
 		selected = append(selected, expression)
 	}
-	return filesUnder(directory, ignoredInContext, func(path string) bool {
-		return len(selected) == 0 || slices.ContainsFunc(selected, func(e *regexp.Regexp) bool { return e.MatchString(path) })
+	return filesUnder(directory, false, func(name string, isDirectory bool) bool {
+		return ignoredInContext(path.Base(name)) || !isDirectory && len(selected) > 0 &&
+			!slices.ContainsFunc(selected, func(e *regexp.Regexp) bool { return e.MatchString(name) })
 	})
 }
 
@@ -162,15 +184,12 @@ func patternExpression(pattern string) (*regexp.Regexp, error) {
 		case '?':
 			glob.WriteString(".")
 		case '[':
-			class, after, closed := strings.Cut(rest, "]")
-			if !closed || class == "" {
+			class, after, closed := characterClass(rest)
+			if !closed {
 				glob.WriteString(`\[`)
 				continue
 			}
-			if negated, ok := strings.CutPrefix(class, "!"); ok {
-				class = "^" + negated
-			}
-			glob.WriteString("[" + strings.ReplaceAll(class, `\`, `\\`) + "]")
+			glob.WriteString(class)
 			rest = after
 		default:
 			glob.WriteString(regexp.QuoteMeta(string(character)))
@@ -181,4 +200,20 @@ func patternExpression(pattern string) (*regexp.Regexp, error) {
 		return nil, fmt.Errorf("include pattern %q: %w", pattern, err)
 	}
 	return expression, nil
+}
+
+// characterClass reads what follows the [ of a pattern as a class of a
+// regular expression, with what comes after it. closed is false when no ]
+// ends it.
+func characterClass(text string) (class, after string, closed bool) {
+	negation := ""
+	if text != "" && strings.Contains("!^", text[:1]) {
+		text, negation = text[1:], "^"
+	}
+	// A ] that comes first is a member of the class.
+	end := strings.IndexByte(text[min(1, len(text)):], ']') + 1
+	if end == 0 {
+		return "", "", false
+	}
+	return "[" + negation + strings.ReplaceAll(text[:end], `\`, `\\`) + "]", text[end+1:], true
 }

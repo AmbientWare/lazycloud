@@ -69,6 +69,32 @@ func (k Container) Attach(ctx context.Context) (ContainerInfo, error) {
 	return ended, err
 }
 
+// AttachSync is Attach that also copies a local directory into the container's
+// working directory and keeps it up to date until the container stops. It
+// skips what .lazycloudignore lists and writes that file when it is missing. A
+// copy that fails is a DirectorySyncError.
+func (k Container) AttachSync(ctx context.Context, directory string) (ContainerInfo, error) {
+	c, err := connect(ctx)
+	if err != nil {
+		return ContainerInfo{}, err
+	}
+	syncing, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	copied := directorySync{files: SandboxFiles{conn: c, id: k.ID}, directory: directory}
+	finished := make(chan error, 1)
+	go func() {
+		err := copied.run(syncing)
+		stop(err)
+		finished <- err
+	}()
+	ended, err := k.Attach(syncing)
+	stop(nil)
+	if failed := <-finished; failed != nil {
+		return ended, &DirectorySyncError{ContainerID: k.ID, Directory: directory, Err: failed}
+	}
+	return ended, err
+}
+
 // PodInstance is a container of a pod started apart from its deployment.
 type PodInstance struct {
 	Container
@@ -124,11 +150,12 @@ func (p *Pod) Run(ctx context.Context, command ...string) (*PodInstance, error) 
 }
 
 func (p *Pod) release(ctx context.Context, c platform) (uuid.UUID, error) {
+	if p.devbox != nil {
+		// The platform refuses this too, but only once the image is built.
+		return uuid.Nil, fmt.Errorf("devbox %s.%s runs one container: deploy it, then start and stop it with Resume and Pause", p.app.name, p.name)
+	}
 	if IsLocal() {
 		return p.app.workingTree(ctx, c, p.name)
-	}
-	if p.devbox != nil {
-		return uuid.Nil, fmt.Errorf("devbox %s.%s can only be started from outside a container", p.app.name, p.name)
 	}
 	return containerWorkload{
 		app: p.app, workload: p, image: p.options.Image, databases: p.options.Databases, sync: true,
