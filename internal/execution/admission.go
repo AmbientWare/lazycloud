@@ -213,6 +213,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 				case TaskFailed, TaskCancelled:
 					failed = true
 				case TaskSucceeded:
+					failed = failed || !upstream.hasResult
 					size += upstream.resultBytes
 				}
 			}
@@ -276,7 +277,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 				return err
 			}
 		} else {
-			if err := failNew(doomed, Failure{Kind: FailureDependencyFailed, Message: "an upstream task failed or was cancelled"}); err != nil {
+			if err := failNew(doomed, Failure{Kind: FailureDependencyFailed, Message: "an upstream task failed, was cancelled or has no result"}); err != nil {
 				return err
 			}
 			if err := failNew(tooLarge, dependenciesTooLarge()); err != nil {
@@ -371,7 +372,7 @@ func (e *Execution) lockUpstreamInIDOrder(ctx context.Context, q *Queries, works
 	}
 	statuses := make(map[uuid.UUID]upstreamState, len(rows))
 	for _, row := range rows {
-		statuses[row.ID] = upstreamState{status: TaskStatus(row.Status), resultBytes: row.ResultBytes}
+		statuses[row.ID] = upstreamState{status: TaskStatus(row.Status), hasResult: row.HasResult, resultBytes: row.ResultBytes}
 	}
 	for _, id := range upstream {
 		if _, ok := statuses[id]; !ok {
@@ -383,6 +384,7 @@ func (e *Execution) lockUpstreamInIDOrder(ctx context.Context, q *Queries, works
 
 type upstreamState struct {
 	status      TaskStatus
+	hasResult   bool
 	resultBytes int64
 }
 

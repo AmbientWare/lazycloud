@@ -12,6 +12,11 @@ update task_inputs set data = 'null' where encoding <> 'json';
 alter table task_results drop column encoding, drop column display;
 alter table task_inputs drop column encoding;
 
+-- Queue and map values are JSON too. Pickled ones start with 0x80, which no
+-- JSON text does, and nothing can read them any more.
+delete from map_entries where substring(data from 1 for 1) = '\x80'::bytea;
+delete from queue_messages where substring(data from 1 for 1) = '\x80'::bytea;
+
 -- Any language can serve a web app, so the kind is no longer named for
 -- Python's interface. A workload's hostname carries a digest of its kind and
 -- changes with it.

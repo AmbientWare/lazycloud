@@ -15,6 +15,7 @@ from lazycloud.clients.api import ApiError
 from lazycloud.config import get_profile
 from lazycloud.exceptions import (
     FunctionNotDeployedError,
+    FunctionOperationError,
     RemoteTaskError,
 )
 from lazycloud.session.deployment import DeploymentOperationError
@@ -688,7 +689,9 @@ USER_ERROR: dict[str, object] = {
 }
 
 
-@pytest.mark.parametrize("ending", ["completes", "dropped", "ends early", "fails", "times out"])
+@pytest.mark.parametrize(
+    "ending", ["completes", "dropped", "ends early", "fails", "times out", "answers another type"]
+)
 def test_remote_returns_the_value_or_raises_the_failure_however_the_run_stream_ends(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -708,6 +711,10 @@ def test_remote_returns_the_value_or_raises_the_failure_however_the_run_stream_e
     last: dict[str, dict[str, object]] = {
         "completes": {"task": task_record(task_id, "succeeded"), "result": result},
         "ends early": {"task": task_record(task_id, "running")},
+        "answers another type": {
+            "task": task_record(task_id, "succeeded"),
+            "result": {"value": "many"},
+        },
         "fails": {
             "task": task_record(
                 task_id,
@@ -741,6 +748,10 @@ def test_remote_returns_the_value_or_raises_the_failure_however_the_run_stream_e
             reports.summarize_sales.remote([1])
         assert (failed.value.kind, failed.value.type) == ("timeout", None)
         assert failed.value.message == "attempt exceeded 120 seconds"
+        return
+    if ending == "answers another type":
+        with pytest.raises(FunctionOperationError, match=task_id):
+            reports.summarize_sales.remote([1])
         return
 
     assert reports.summarize_sales.remote([1200, 3500, 800]) == 5500

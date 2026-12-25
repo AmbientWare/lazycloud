@@ -34,9 +34,8 @@ import (
 )
 
 const (
-	base64InputBytes        = (execution.MaxPayloadBytes + 2) / 3 * 4
-	largestInputsPerRequest = 3
-	maxRequestBytes         = largestInputsPerRequest * base64InputBytes
+	largestInputsPerRequest = 4
+	maxRequestBytes         = largestInputsPerRequest * execution.MaxPayloadBytes
 	maxPublicRequestBytes   = 1 << 20
 )
 

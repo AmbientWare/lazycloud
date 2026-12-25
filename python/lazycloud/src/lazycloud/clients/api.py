@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol, TypeVar, overload
 from urllib.parse import quote
@@ -143,13 +142,19 @@ def pages(fetch: Callable[[str | None], PageT]) -> Iterator[PageT]:
         cursor = page.next_cursor
 
 
-@dataclass
 class ApiClient:
-    endpoint: str
-    token: str | None = field(default=None, repr=False)
-    timeout_seconds: float = 30.0
-    container_api: str | None = None
-    _http: httpx.Client | None = field(default=None, init=False, repr=False)
+    def __init__(
+        self,
+        endpoint: str,
+        token: str | None = None,
+        timeout_seconds: float = 30.0,
+        container_api: str | None = None,
+    ) -> None:
+        self.endpoint = endpoint
+        self.token = token
+        self.timeout_seconds = timeout_seconds
+        self.container_api = container_api
+        self._http: httpx.Client | None = None
 
     def close(self) -> None:
         if self._http is not None:

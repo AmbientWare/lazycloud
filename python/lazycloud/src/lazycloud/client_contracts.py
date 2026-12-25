@@ -11,6 +11,8 @@ from pydantic import (
     PydanticSchemaGenerationError,
     TypeAdapter,
 )
+from pydantic.json_schema import GenerateJsonSchema
+from pydantic_core import core_schema
 from typing_inspection.typing_objects import is_newtype, is_typealiastype, is_typevar
 
 from lazycloud._shared.deployments import DeploymentKind
@@ -47,7 +49,12 @@ def build_client_contract(
             if name not in {"self", "cls"}
         ]
     )
-    return_schema = _return_schema(func, hints=hints, outputs=outputs)
+    return_schema = _return_schema(
+        func,
+        hints=hints,
+        outputs=outputs,
+        contract=_ResponseSchema if kind is DeploymentKind.Endpoint else _ValueSchema,
+    )
     return ClientContract(parameters=parameters, return_schema=return_schema)
 
 
@@ -186,14 +193,15 @@ def _return_schema(
     *,
     hints: Mapping[str, Any],
     outputs: SchemaInput,
+    contract: type[_ValueSchema],
 ) -> dict[str, JsonValue]:
     if "return" in hints:
-        return _annotation_schema(hints["return"])
+        return _annotation_schema(hints["return"], contract)
     if outputs is not None:
         return _return_schema_from_explicit_schema(schema_metadata(outputs))
     signature = inspect.signature(func)
     if signature.return_annotation is not inspect.Signature.empty:
-        return _annotation_schema(signature.return_annotation)
+        return _annotation_schema(signature.return_annotation, contract)
     return {}
 
 
@@ -225,7 +233,44 @@ def _client_parameter(
     )
 
 
-def _annotation_schema(annotation: Any) -> dict[str, JsonValue]:
+class _ValueSchema(GenerateJsonSchema):
+    """JSON Schema for values that travel as JSON, whose fields have one name both ways."""
+
+    def bytes_schema(self, schema: core_schema.BytesSchema) -> dict[str, Any]:
+        described = super().bytes_schema(schema)
+        if described.get("format") == "binary":
+            raise ClientContractError(
+                "bytes cannot be sent as JSON; put a file in a volume and pass its path"
+            )
+        return described
+
+    def model_field_schema(self, schema: core_schema.ModelField) -> dict[str, Any]:
+        sent = schema.get("serialization_alias")
+        if sent != _accepted_name(schema.get("validation_alias")):
+            raise ClientContractError(
+                f"a model field sent as {sent or 'its own name'!r} is read under another name; "
+                "give it one alias for both"
+            )
+        return super().model_field_schema(schema)
+
+
+class _ResponseSchema(_ValueSchema):
+    """An endpoint may answer with bytes, which are its response body."""
+
+    def bytes_schema(self, schema: core_schema.BytesSchema) -> dict[str, Any]:
+        return GenerateJsonSchema.bytes_schema(self, schema)
+
+
+def _accepted_name(alias: str | list[str | int] | list[list[str | int]] | None) -> str | None:
+    if alias is None or isinstance(alias, str):
+        return alias
+    paths = [path if isinstance(path, list) else [path] for path in alias]
+    return next((str(path[0]) for path in paths if len(path) == 1), None)
+
+
+def _annotation_schema(
+    annotation: Any, contract: type[_ValueSchema] = _ValueSchema
+) -> dict[str, JsonValue]:
     if (
         annotation is inspect.Parameter.empty
         or annotation is inspect.Signature.empty
@@ -237,7 +282,9 @@ def _annotation_schema(annotation: Any) -> dict[str, JsonValue]:
             f"invalid type annotation {annotation!r}; use a type, not a constructor or value"
         )
     try:
-        schema = TypeAdapter(annotation).json_schema(ref_template="#/$defs/{model}")
+        schema = TypeAdapter(annotation).json_schema(
+            ref_template="#/$defs/{model}", schema_generator=contract
+        )
     except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema) as exc:
         if not (
             isinstance(annotation, type)

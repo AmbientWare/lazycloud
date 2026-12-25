@@ -411,7 +411,7 @@ class App:
     ) -> Callable[[Callable[..., Any]], RealtimeASGI]:
         """Register a realtime WebSocket-style handler owned by this app.
 
-        The decorated handler is wrapped as an web app and can be served
+        The decorated handler is wrapped as a web app and can be served
         or deployed alongside the rest of the app.
 
         Args:

@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"regexp"
 
@@ -25,19 +26,26 @@ func resolveReferences(input []byte, deps []*hostproto.DependencyResult) ([]byte
 		results[dep.GetTaskId()] = dep
 	}
 	var out bytes.Buffer
+	add := func(part []byte) error {
+		if out.Len()+len(part) > runnerproto.MaxPayloadBytes {
+			return fmt.Errorf("the arguments with their upstream results exceed %d MiB", runnerproto.MaxPayloadBytes>>20)
+		}
+		out.Write(part)
+		return nil
+	}
 	end := 0
 	for _, at := range taskReference.FindAllSubmatchIndex(input, -1) {
 		dep, ok := results[string(input[at[2]:at[3]])]
 		if !ok {
 			continue
 		}
-		if out.Len()+at[0]-end+len(dep.GetData()) > runnerproto.MaxPayloadBytes {
-			return nil, fmt.Errorf("the arguments with their upstream results exceed %d MiB", runnerproto.MaxPayloadBytes>>20)
+		if err := errors.Join(add(input[end:at[0]]), add(dep.GetData())); err != nil {
+			return nil, err
 		}
-		out.Write(input[end:at[0]])
-		out.Write(dep.GetData())
 		end = at[1]
 	}
-	out.Write(input[end:])
+	if err := add(input[end:]); err != nil {
+		return nil, err
+	}
 	return out.Bytes(), nil
 }

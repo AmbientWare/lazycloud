@@ -30,7 +30,8 @@ select count(*)::int from containers where release_id = @release_id::uuid and st
 -- FOR SHARE holds each upstream's status until the submit commits, so an
 -- upstream either finished before and is read here, or finishes after and
 -- sees the new dependency rows.
-select t.id, t.status, coalesce(octet_length(r.data), 0)::bigint as result_bytes
+select t.id, t.status, (r.task_id is not null)::bool as has_result,
+       coalesce(octet_length(r.data), 0)::bigint as result_bytes
 from tasks t
 left join task_results r on r.task_id = t.id
 where t.id = any(@ids::uuid[]) and t.workspace_id = @workspace_id

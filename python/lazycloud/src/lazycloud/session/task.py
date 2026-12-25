@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar, cast
 from uuid import UUID
 
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from lazycloud._shared.serialization import to_json_value
 from lazycloud._shared.task_context import current_task_id
@@ -24,6 +24,7 @@ from lazycloud.contracts.api import (
 from lazycloud.contracts.api import Task as TaskView
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.exceptions import (
+    FunctionOperationError,
     RemoteTaskError,
     TaskCancelledError,
     TaskNotFoundError,
@@ -223,6 +224,17 @@ def _unread(value: Any) -> Any:
     return value
 
 
+def read_value(task_id: str, read: Callable[[Any], R], value: Any) -> R:
+    """A finished task's JSON value as the type its caller expects."""
+    try:
+        return read(value)
+    except ValidationError as exc:
+        detail = "; ".join(error["msg"] for error in exc.errors(include_input=False))
+        raise FunctionOperationError(
+            f"task {task_id} succeeded, but its result is not the declared return type: {detail}"
+        ) from exc
+
+
 @dataclass(slots=True)
 class FunctionCall(Generic[R]):
     """A spawned function task whose value can be collected later.
@@ -245,12 +257,12 @@ class FunctionCall(Generic[R]):
         result = self.task.result(wait=wait, timeout_seconds=timeout_seconds)
         if not result.ok or result.value is None:
             return TaskResult(result.task, None)
-        return TaskResult(result.task, self.read(result.value.value))
+        return TaskResult(result.task, read_value(self.task_id, self.read, result.value.value))
 
     def get(self, *, timeout_seconds: float | None = None) -> R:
-        """The call's value; a failure raises the remote exception."""
+        """The call's value; a failure raises RemoteTaskError."""
         view = self.task.wait_view(timeout_seconds=timeout_seconds)
-        return self.read(self.task.outcome(view))
+        return read_value(self.task_id, self.read, self.task.outcome(view))
 
     def logs(self, *, limit: int = 100, cursor: str | int | None = None) -> list[LogEntry]:
         return self.task.logs(limit=limit, cursor=cursor)
@@ -291,7 +303,7 @@ class FunctionCall(Generic[R]):
             try:
                 if isinstance(result, Exception):
                     raise result
-                results.append(call.read(finished_value(result)))
+                results.append(read_value(call.task_id, call.read, finished_value(result)))
             except Exception as exc:
                 if not return_exceptions:
                     raise

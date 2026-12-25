@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Callable
 from functools import partial
 from typing import Any, Protocol, get_type_hints, runtime_checkable
@@ -44,16 +45,11 @@ def prepare_callable_arguments(
         parameter = bound.signature.parameters[name]
         try:
             if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
-                bound.arguments[name] = tuple(
-                    adapter.validate_python(item, by_alias=True, by_name=True) for item in value
-                )
+                bound.arguments[name] = tuple(_read(adapter, item) for item in value)
             elif parameter.kind is inspect.Parameter.VAR_KEYWORD:
-                bound.arguments[name] = {
-                    key: adapter.validate_python(item, by_alias=True, by_name=True)
-                    for key, item in value.items()
-                }
+                bound.arguments[name] = {key: _read(adapter, item) for key, item in value.items()}
             else:
-                bound.arguments[name] = adapter.validate_python(value, by_alias=True, by_name=True)
+                bound.arguments[name] = _read(adapter, value)
         except ValidationError as exc:
             detail = "; ".join(error["msg"] for error in exc.errors(include_input=False))
             raise InvalidInputError(f"invalid argument {name}: {detail}") from None
@@ -69,7 +65,12 @@ def result_reader(target: Callable[..., Any]) -> Callable[[Any], Any]:
         adapter = TypeAdapter(annotation)
     except PydanticSchemaGenerationError:
         return _unchanged
-    return partial(adapter.validate_python, by_alias=True, by_name=True)
+    return partial(_read, adapter)
+
+
+def _read(adapter: TypeAdapter[Any], value: Any) -> Any:
+    """A strict type takes a date or a UUID as text only from JSON itself."""
+    return adapter.validate_json(json.dumps(value), by_alias=True, by_name=True)
 
 
 def _unchanged(value: Any) -> Any:

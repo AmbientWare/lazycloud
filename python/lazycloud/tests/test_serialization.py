@@ -1,14 +1,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from enum import Enum
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from lazycloud._shared.callables import result_reader
+from lazycloud._shared.callables import prepare_callable_arguments, result_reader
+from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.serialization import to_json_value
-from pydantic import BaseModel, Field, SecretBytes, SecretStr, field_serializer
+from lazycloud.client_contracts import ClientContractError, build_client_contract
+from lazycloud.clients.api import ApiClient
+from lazycloud.session.task import Task
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    SecretBytes,
+    SecretStr,
+    field_serializer,
+)
 
 
 class _SecretSerializerPayload(BaseModel):
@@ -45,6 +58,11 @@ def _recursive() -> list[object]:
             ValueError,
             id="serialized-secret",
         ),
+        pytest.param(
+            Task("task", "workspace", ApiClient("https://example.com", token=uuid4().hex)),
+            TypeError,
+            id="task-with-its-token",
+        ),
         pytest.param(_UnsupportedValue(), TypeError, id="unsupported"),
         pytest.param(_recursive(), ValueError, id="recursive"),
     ],
@@ -61,7 +79,10 @@ class _Region(Enum):
 
 
 class _Line(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     unit_price: int = Field(alias="unitPrice")
+    shipped: date
 
 
 @dataclass
@@ -72,11 +93,20 @@ class _Order:
     tags: set[str]
     stock: dict[int, tuple[str, int]]
     lines: list[_Line]
+    page: HttpUrl
+    wait: timedelta
 
 
 def test_a_value_keeps_its_type_through_json() -> None:
     order = _Order(
-        UUID(int=7), date(2027, 1, 1), _Region.East, {"new"}, {3: ("box", 4)}, [_Line(unitPrice=5)]
+        UUID(int=7),
+        date(2027, 1, 1),
+        _Region.East,
+        {"new"},
+        {3: ("box", 4)},
+        [_Line(unitPrice=5, shipped=date(2027, 1, 2))],
+        HttpUrl("https://example.com/order"),
+        timedelta(hours=2),
     )
 
     def place(value: _Order) -> _Order:
@@ -90,6 +120,23 @@ def test_a_value_keeps_its_type_through_json() -> None:
         "region": "east",
         "tags": ["new"],
         "stock": {"3": ["box", 4]},
-        "lines": [{"unitPrice": 5}],
+        "lines": [{"unitPrice": 5, "shipped": "2027-01-02"}],
+        "page": "https://example.com/order",
+        "wait": "PT2H",
     }
     assert result_reader(place)(sent) == order
+    assert prepare_callable_arguments(place, (sent,), {}) == ((order,), {})
+
+
+class _Renamed(BaseModel):
+    total: int = Field(serialization_alias="sum")
+
+
+@pytest.mark.parametrize("annotation", [bytes, bytes | None, list[_Renamed]])
+def test_a_type_that_would_not_survive_json_is_refused_before_deploy(annotation: Any) -> None:
+    def work(value: Any) -> None: ...
+
+    work.__annotations__ = {"value": annotation}
+
+    with pytest.raises(ClientContractError):
+        build_client_contract(work, kind=DeploymentKind.Function)

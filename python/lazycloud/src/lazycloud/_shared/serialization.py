@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import math
 from collections.abc import Callable, Mapping
@@ -7,11 +8,21 @@ from collections.abc import Set as AbstractSet
 from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar, Protocol, TypeGuard
 from uuid import UUID
 
-from pydantic import BaseModel, JsonValue, Secret, SecretBytes, SecretStr
+from pydantic import (
+    BaseModel,
+    JsonValue,
+    PydanticSchemaGenerationError,
+    Secret,
+    SecretBytes,
+    SecretStr,
+    TypeAdapter,
+)
+from pydantic_core import PydanticSerializationError
 
 _SECRET_TYPES = (Secret, SecretBytes, SecretStr)
 
@@ -63,10 +74,24 @@ def _to_json_value(value: object, *, active: set[int], reference: Reference) -> 
         return _convert_sequence(value, active=active, reference=reference)
     if _is_mapping(value):
         return _convert_mapping(value, active=active, reference=reference)
+    return _to_json_value(_pydantic_form(value), active=active, reference=reference)
+
+
+def _pydantic_form(value: object) -> JsonValue:
+    """The JSON a contract's schema promises for a type only Pydantic knows, such as a URL."""
+    name = type(value).__name__
+    if not isinstance(value, bytes | bytearray | memoryview):
+        with contextlib.suppress(PydanticSchemaGenerationError, PydanticSerializationError):
+            return _type_adapter(type(value)).dump_python(value, mode="json", by_alias=True)
     raise TypeError(
-        f"{type(value).__name__} values have no JSON form; "
+        f"{name} values have no JSON form; "
         "put a file in a volume and pass its path, or use JSON types"
     )
+
+
+@lru_cache(maxsize=256)
+def _type_adapter(value_type: type[object]) -> TypeAdapter[object]:
+    return TypeAdapter(value_type)
 
 
 def _validate_source_structure(value: object, *, active: set[int]) -> None:

@@ -182,7 +182,8 @@ func (q *Queries) LockFunctionForSubmit(ctx context.Context, arg LockFunctionFor
 }
 
 const lockUpstreamTasks = `-- name: LockUpstreamTasks :many
-select t.id, t.status, coalesce(octet_length(r.data), 0)::bigint as result_bytes
+select t.id, t.status, (r.task_id is not null)::bool as has_result,
+       coalesce(octet_length(r.data), 0)::bigint as result_bytes
 from tasks t
 left join task_results r on r.task_id = t.id
 where t.id = any($1::uuid[]) and t.workspace_id = $2
@@ -198,6 +199,7 @@ type LockUpstreamTasksParams struct {
 type LockUpstreamTasksRow struct {
 	ID          uuid.UUID
 	Status      string
+	HasResult   bool
 	ResultBytes int64
 }
 
@@ -213,7 +215,12 @@ func (q *Queries) LockUpstreamTasks(ctx context.Context, arg LockUpstreamTasksPa
 	var items []LockUpstreamTasksRow
 	for rows.Next() {
 		var i LockUpstreamTasksRow
-		if err := rows.Scan(&i.ID, &i.Status, &i.ResultBytes); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.HasResult,
+			&i.ResultBytes,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

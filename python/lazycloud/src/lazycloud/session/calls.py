@@ -36,6 +36,7 @@ from lazycloud.session.task import (
     FunctionCall,
     Task,
     parent_task_id,
+    read_value,
     task_input,
     wait_in_order,
 )
@@ -93,7 +94,7 @@ class FunctionCaller(Generic[R]):
                 cancel_tasks([task])
                 raise interrupted
             step.update(f"{short_id(task.task_id)} {admitted.task.status.value}")
-            return self.read(self._follow(task, step, events))
+            return read_value(task.task_id, self.read, self._follow(task, step, events))
 
     def spawn(self, calls: Sequence[TaskInput]) -> list[FunctionCall[R]]:
         """Submit calls in batches and return them in order without waiting."""
@@ -142,7 +143,10 @@ class FunctionCaller(Generic[R]):
                 terminal.error(f"Task failed during map: {result.error or result.status.value}")
                 yield None
                 continue
-            yield None if result.value is None else self.read(result.value.value)
+            if result.value is None:
+                yield None
+            else:
+                yield read_value(result.id, self.read, result.value.value)
 
     def _target(self) -> dict[str, UUID]:
         if self.release_id is not None:
