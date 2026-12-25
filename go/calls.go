@@ -144,17 +144,24 @@ func (f *Function[In, Out]) caller(ctx context.Context) (caller, error) {
 	if environment("LAZYCLOUD_DESCRIBE") != "" {
 		return caller{}, &FunctionOperationError{Message: "a remote call was made while the program describes its apps; call it from Main's run function"}
 	}
-	c := caller{conn: conn, app: f.app.name, name: f.name}
+	c := caller{conn: conn, app: f.app.name, name: f.name, parent: parentTask(ctx)}
 	if f.handler != nil && IsLocal() {
 		release, err := f.workingRelease(ctx, conn)
 		if err != nil {
 			return caller{}, err
 		}
 		c.release = &release
-	} else if parent, err := uuid.Parse(TaskID(ctx)); err == nil {
-		c.parent = &parent
 	}
 	return c, nil
+}
+
+// parentTask is the task whose handler makes a call, or nil outside of one.
+func parentTask(ctx context.Context) *uuid.UUID {
+	id, err := uuid.Parse(TaskID(ctx))
+	if err != nil {
+		return nil
+	}
+	return &id
 }
 
 // workingRelease is what a call from this machine runs: a preview of the

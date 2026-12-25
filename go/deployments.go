@@ -169,7 +169,7 @@ func (d Deployments) Submit(ctx context.Context, reference string, args Args) (*
 	if err != nil {
 		return nil, err
 	}
-	task, err := caller{conn: c, app: found.App, name: found.Name}.submitOne(ctx, args)
+	task, err := caller{conn: c, app: found.App, name: found.Name, parent: parentTask(ctx)}.submitOne(ctx, args)
 	if err != nil {
 		return nil, err
 	}
