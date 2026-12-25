@@ -24,6 +24,7 @@ from lazycloud._terminal.streams import error_console
 from lazycloud.cli.components.output import print_json_line
 from lazycloud.clients.api import ApiConnectionError, ApiError
 from lazycloud.clients.storage import LocalFileChangedError, StorageTransferError
+from lazycloud.contracts.api import DeploymentRefusal
 from lazycloud.exceptions import (
     AmbiguousDeploymentError,
     ConfigurationError,
@@ -56,6 +57,7 @@ class ClientErrorDetails:
     message: str
     hint: str = ""
     exit_code: int = 1
+    refusals: tuple[DeploymentRefusal, ...] = ()
 
     def model_dump(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -64,6 +66,8 @@ class ClientErrorDetails:
         }
         if self.hint:
             payload["hint"] = self.hint
+        if self.refusals:
+            payload["refusals"] = [item.model_dump(mode="json") for item in self.refusals]
         return {"error": payload}
 
 
@@ -154,6 +158,7 @@ def normalize_exception(
             title="Deploy refused",
             message=str(refused),
             hint="Nothing was deployed. Lift each limit above, then deploy again.",
+            refusals=tuple(refused.refusals),
         )
 
     if _is_forbidden_error(exc):

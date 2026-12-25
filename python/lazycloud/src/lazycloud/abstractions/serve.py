@@ -36,6 +36,7 @@ from lazycloud.contracts.api import HttpKind, HttpSpec, Preview, PreviewRequest,
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.exceptions import ProgramError, SdkError
 from lazycloud.programs import WorkloadDefinition, WorkloadSource
+from lazycloud.session.interrupts import uninterrupted
 from lazycloud.source_sync import source_archive
 from lazycloud.terminal import Terminal
 
@@ -375,7 +376,8 @@ class ServePreviewSession:
 
     def _stop(self) -> None:
         try:
-            stop_preview(self.client, self.workspace, self.preview.id)
+            # Ctrl-C can arrive twice: from the terminal and from a program that runs this.
+            uninterrupted(lambda: stop_preview(self.client, self.workspace, self.preview.id))
         except SdkError as exc:
             self.terminal.warn(f"failed to stop serve container: {exc}")
 
@@ -444,7 +446,7 @@ def serve_workload(
                     client, selected, preview.id, wait_seconds=PREVIEW_WAIT_SECONDS
                 )
         except BaseException:
-            stop_preview(client, selected, preview.id)
+            uninterrupted(lambda: stop_preview(client, selected, preview.id))
             raise
         if preview.state is PreviewState.stopped:
             reason = preview.stop_reason.value if preview.stop_reason else "stopped"

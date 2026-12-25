@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from lazycloud.abstractions.serve import serve_workload
 from lazycloud.cli.main import start
+from lazycloud.exceptions import ProgramError
 from lazycloud.programs import load_program
 from lazycloud.terminal import Terminal
 
@@ -242,6 +243,50 @@ def test_prepare_prints_the_release_of_the_working_tree(
 
     (release,) = fake_api.calls("POST", f"{TEAM}/apps/billing/releases")
     assert release.json()["handler"] == "add"
+
+
+ADDS = ["billing.function.add", "billing.endpoint.add", "reports.function.add"]
+
+
+@pytest.mark.parametrize(
+    ("name", "selected"),
+    [
+        ("sub", ["billing.function.sub"]),
+        ("billing.endpoint.add", ["billing.endpoint.add"]),
+        ("reports.*", ["reports.function.add"]),
+        ("add", ", ".join(f".:{name}" for name in ADDS)),
+        ("shop.*", "It defines billing, reports."),
+    ],
+)
+def test_a_reference_names_a_workload_or_an_app_and_an_ambiguous_one_says_what_would(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, selected: list[str] | str
+) -> None:
+    apps = {
+        "billing": [
+            go_workload("add"),
+            go_workload("add", "endpoint", http={"kind": "endpoint"}),
+            go_workload("sub"),
+        ],
+        "reports": [go_workload("add")],
+    }
+    described: dict[str, object] = {
+        "protocol_version": 1,
+        "apps": [{"name": app, "workloads": workloads} for app, workloads in apps.items()],
+    }
+    write_files(tmp_path, go_program() | {"manifest.json": json.dumps(described)})
+    monkeypatch.chdir(tmp_path)
+
+    if isinstance(selected, str):
+        with pytest.raises(ProgramError) as refused:
+            load_program(f".:{name}", terminal=Terminal(quiet=True))
+        assert selected in refused.value.hint
+        return
+    found = load_program(f".:{name}", terminal=Terminal(quiet=True))
+    assert [
+        f"{app.app}.{item.kind.value}.{item.resource_name}"
+        for app in found.definitions()
+        for item in app.functions
+    ] == selected
 
 
 class _ErrorsSeen(Terminal):
