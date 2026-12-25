@@ -15,6 +15,8 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/oapi-codegen/nullable"
+
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
@@ -365,7 +367,7 @@ func clientParameter(f field) (api.ClientParameter, error) {
 	if err != nil {
 		return parameter, err
 	}
-	parameter.Default = &omitted
+	parameter.Default = nullable.NewNullableWithValue(omitted)
 	return parameter, nil
 }
 
