@@ -404,7 +404,7 @@ func errorType(err error) string {
 		return name
 	}
 	wrapped := errors.Unwrap(err)
-	if several, ok := err.(interface{ Unwrap() []error }); ok { //nolint:errorlint // Only err's own list, not one it wraps.
+	if several, ok := err.(interface{ Unwrap() []error }); ok {
 		if all := several.Unwrap(); len(all) > 0 {
 			wrapped = all[0]
 		}
