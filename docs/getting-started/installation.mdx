@@ -1,10 +1,13 @@
 ---
 title: "Installation"
-description: "The global CLI, the SDK in a project, upgrades, and where sign-in state lives."
+description: "The global CLI, the Python or Go SDK in a project, upgrades, and where sign-in state lives."
 ---
 
-LazyCloud installs with [uv](https://docs.astral.sh/uv/getting-started/installation/).
-The client supports Python 3.11 or newer.
+import GoCommand from '/snippets/go-command.mdx';
+
+The `lazycloud` CLI is one program for Python and Go projects, and it installs
+with [uv](https://docs.astral.sh/uv/getting-started/installation/). uv brings the
+Python it runs on, so a Go project needs none of its own.
 
 ## Install the CLI
 
@@ -18,23 +21,62 @@ account.
 
 ## Add the SDK to a project
 
+<Tabs>
+<Tab title="Python">
+
 ```bash
 uv add lazycloud-client
 ```
 
-`uv run lazycloud` and `uv run python` use the project's pinned SDK. A new
-project starts with `uv init my-project`. `pyproject.toml` and `uv.lock` belong
-in version control, and `uv sync --locked` reproduces them in CI.
+The client supports Python 3.11 or newer. `uv run lazycloud` and `uv run python`
+use the project's pinned SDK. A new project starts with `uv init my-project`.
+`pyproject.toml` and `uv.lock` belong in version control, and `uv sync --locked`
+reproduces them in CI.
 
 Packages your code needs remotely go in the workload's
 [image](/concepts/images), not in your local environment.
 
-## Upgrade
+</Tab>
+<Tab title="Go">
 
 ```bash
+go get github.com/AmbientWare/lazycloud-go
+```
+
+The SDK needs Go 1.27 or newer. A new project starts with
+`go mod init my-project`. `go.mod` and `go.sum` belong in version control.
+
+The CLI compiles your program with the `go` command on your path, so the machine
+or CI job that deploys needs Go too. It builds with `CGO_ENABLED=0`, so packages
+that need cgo don't compile.
+
+Your Go dependencies are inside the compiled program. The workload's
+[image](/concepts/images) only needs the tools your code runs, such as ffmpeg.
+
+</Tab>
+</Tabs>
+
+<GoCommand />
+
+## Upgrade
+
+<CodeGroup>
+
+```bash Python
 uv tool upgrade lazycloud-client     # the global CLI
 uv run lazycloud update              # a project, within its pyproject.toml constraints
 ```
+
+```bash Go
+uv tool upgrade lazycloud-client                 # the CLI
+go get -u github.com/AmbientWare/lazycloud-go    # the SDK in a project
+```
+
+</CodeGroup>
+
+The CLI and the Go SDK share version numbers. If a deploy says the CLI can't
+read how the program described its apps, the two versions differ, and upgrading
+both fixes it.
 
 A downloaded example pins an exact SDK version.
 `uv add "lazycloud-client==<version>"` moves it to another release.

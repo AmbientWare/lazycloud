@@ -3,7 +3,9 @@ title: "Timeouts and retries"
 description: "How long one attempt may run, when a failed call runs again, and what a preemption does to the count."
 ---
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App
 
 app = App("ingest")
@@ -14,14 +16,47 @@ def fetch_page(url: str) -> int:
     ...
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+	"time"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("ingest")
+
+type PageInput struct {
+	URL string `json:"url"`
+}
+
+var fetchPage = app.Function("fetch_page", func(ctx context.Context, in PageInput) (int, error) {
+	// ...
+	return 0, nil
+}, lazycloud.FunctionOptions{
+	CPU:        1,
+	Memory:     "1Gi",
+	Timeout:    10 * time.Minute,
+	Retries:    new(2),
+	RetryDelay: 30 * time.Second,
+})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 One attempt may run ten minutes. A failure gets two more attempts, thirty
-seconds apart, so the call runs at most three times before `.remote()` raises
-or `.map()` yields `None` for that input.
+seconds apart, so the call runs at most three times before `.remote()` raises or
+`.map()` yields `None` for that input. In Go, `Remote` returns the error and
+`Map` yields it.
 
 ## Cap one attempt
 
 `timeout_seconds` is the limit for one attempt. Functions default to 3600 and
-endpoints, ASGI apps, and realtime handlers to 180, per request. An attempt
+endpoints, web apps, and realtime handlers to 180, per request. An attempt
 past its limit ends as a `timeout` failure and the retry policy decides what
 happens next.
 
@@ -32,21 +67,23 @@ an endpoint request waits up to its limit for a free slot before `503`.
 
 `retries` is the number of extra attempts after a failure, 3 by default for
 functions and 0 for endpoints. A call made with the default can therefore run
-four times, so writes should be safe to repeat, for example keyed on the
-input, or the function takes `retries=0`. `retry_delay_seconds` is the wait
-between attempts.
+four times, so writes should be safe to repeat, for example keyed on the input,
+or the function takes `retries=0`, `Retries: new(0)` in Go.
+`retry_delay_seconds` is the wait between attempts.
 
-An attempt retries when your code raised, when it timed out, or when its
-container was lost. An import error or a failing `on_start` is a load error,
-which fails the task without retrying, since the next attempt would fail the
-same way.
+An attempt retries when your code raised or returned an error, when it timed
+out, or when its container was lost. An import error in Python or a failing
+`on_start` is a load error, which fails the task without retrying, since the
+next attempt would fail the same way.
 
 ## Add backoff
 
 `RetryPolicy` sets the same thing with backoff and a choice of which failures
 retry:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import RetryBackoff, RetryPolicy
 
 
@@ -64,23 +101,69 @@ def fetch_text(url: str) -> str:
     ...
 ```
 
+```go Go
+type FetchInput struct {
+	URL string `json:"url"`
+}
+
+var fetchText = app.Function("fetch_text", func(ctx context.Context, in FetchInput) (string, error) {
+	// ...
+	return "", nil
+}, lazycloud.FunctionOptions{
+	Timeout: 2 * time.Minute,
+	RetryPolicy: &lazycloud.RetryPolicy{
+		MaxAttempts: 4,
+		Delay:       2 * time.Second,
+		Backoff:     lazycloud.BackoffExponential,
+		MaxDelay:    30 * time.Second,
+		RetryOn:     []lazycloud.FailureKind{lazycloud.FailureUserError, lazycloud.FailureLost},
+	},
+})
+```
+
+</CodeGroup>
+
 `max_attempts` counts the first attempt, so this is `retries=3`. The delay
 doubles from two seconds and stops growing at thirty. `retry_on_statuses`
 defaults to `["failed", "timeout"]`; this policy leaves a timed-out attempt
-alone, which suits work where a timeout means the input is too large rather
-than the network flaky.
+alone, which suits work where a timeout means the input is too large rather than
+the network flaky. In Go, `RetryOn` splits Python's `"failed"` into
+`FailureUserError` and `FailureLost`, beside `FailureTimeout`, and every kind
+retries without it.
 
-A policy is used as written. `retries` or `retry_delay_seconds` given next to
-one replace its `max_attempts` or `delay_seconds`. The default of three
-retries applies when neither a policy nor `retries` is set.
+A policy is used as written. In Python, `retries` or `retry_delay_seconds` given
+next to one replace its `max_attempts` or `delay_seconds`. In Go, a deploy
+refuses the two together. The default of three retries applies when neither a
+policy nor `retries` is set.
 
 ## Do not repeat long work
 
-```python
+<CodeGroup>
+
+```python Python
 @app.function(cpu=4, memory="16Gi", timeout_seconds=6 * 3600, retries=0, preemptible=False)
 def train(config: dict[str, float]) -> str:
     ...
 ```
+
+```go Go
+type TrainInput struct {
+	Config map[string]float64 `json:"config"`
+}
+
+var train = app.Function("train", func(ctx context.Context, in TrainInput) (string, error) {
+	// ...
+	return "", nil
+}, lazycloud.FunctionOptions{
+	CPU:         4,
+	Memory:      "16Gi",
+	Timeout:     6 * time.Hour,
+	Retries:     new(0),
+	Preemptible: new(false),
+})
+```
+
+</CodeGroup>
 
 `retries=0` avoids repeating six hours of work, and `preemptible=False` keeps
 the machine from being reclaimed mid-run. Checkpoints in a

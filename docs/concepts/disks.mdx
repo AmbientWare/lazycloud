@@ -12,7 +12,9 @@ shared between workloads.
 
 ## Declare a disk
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Disk, Image
 
 app = App("dev")
@@ -25,17 +27,34 @@ box = app.pod(
 )
 ```
 
+```go Go
+package main
+
+import lazycloud "github.com/AmbientWare/lazycloud-go"
+
+var app = lazycloud.NewApp("dev")
+
+var box = app.Pod("box", lazycloud.PodOptions{
+	Command: []string{"sleep", "infinity"},
+	Disks:   []lazycloud.Disk{{Name: "box-root", Size: "100Gi"}},
+})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 The pod's first container creates the disk, so `disk list` shows it once the
 pod has started, and every later deploy that names it gets the same files. A
 disk name means the same disk anywhere in the workspace. `size` takes the units memory does, from `1Gi` to `1Ti`. Deploying a larger
 size restarts the pod with the disk grown to it. A deploy with a smaller size
 leaves the disk as it is, because a disk never shrinks.
 
-`mount_path` defaults to `/`, which makes the disk hold the container's whole
+The mount path defaults to `/`, which makes the disk hold the container's whole
 writable filesystem: packages installed with `apt-get`, files in `/root`, and
 anything else written outside a volume. The image still comes from the
 deployment, so a redeploy with a new image keeps what was written on top of
-it. `Disk("cache", size="20Gi", mount_path="/cache")` mounts at one directory
+it. `mount_path="/cache"`, or `MountPath: "/cache"` in Go, mounts at one directory
 instead. A [devbox](/concepts/dev-machines) gets a root disk named after it
 without declaring one; it needs at least `10Gi` and room for the image.
 

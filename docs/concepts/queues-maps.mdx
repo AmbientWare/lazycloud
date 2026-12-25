@@ -9,9 +9,12 @@ same data.
 
 ## Queue
 
-`Queue` is a FIFO queue of JSON-serializable values:
+`Queue` is a FIFO queue of JSON-serializable values. In Go it has the type of its
+values:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import Queue
 
 q = Queue("work-items")
@@ -23,16 +26,47 @@ item = q.pop()
 print(item)
 ```
 
-`pop()` hands each item to exactly one caller, or returns `None` when empty.
-Work that needs results and retries fits a
-[function call](/concepts/functions#submit-work-in-the-background) better.
+```go Go
+type Item struct {
+	Path string `json:"path"`
+}
+
+func work(ctx context.Context) error {
+	q := lazycloud.Queue[Item]{Name: "work-items"}
+	if err := q.Put(ctx, Item{Path: "a.wav"}); err != nil {
+		return err
+	}
+	size, err := q.Len(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Println(size)
+	item, found, err := q.Pop(ctx)
+	if err != nil {
+		return err
+	}
+	if found {
+		fmt.Println(item.Path)
+	}
+	return nil
+}
+```
+
+</CodeGroup>
+
+`pop()` hands each item to exactly one caller. When the queue is empty it
+returns `None`, and in Go its second value is false. `peek()` reads the next
+item and leaves it. Work that needs results and retries fits a [function
+call](/concepts/functions#submit-work-in-the-background) better.
 
 ## Coordinate containers
 
 `.map()` fits inputs known up front. A queue fits work discovered along the way,
 drained by a few long-lived workers, with a map to share progress:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Autoscaler, Map, Queue
 
 app = App("crawler")
@@ -65,7 +99,87 @@ if __name__ == "__main__":
     print(sum(call.get() for call in calls))
 ```
 
-Eight workers drain one queue in parallel. The `in` check and `set` are two
+```go Go
+package main
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var (
+	app      = lazycloud.NewApp("crawler")
+	frontier = lazycloud.Queue[string]{Name: "crawl-frontier"}
+	seen     = lazycloud.Map[bool]{Name: "crawl-seen"}
+)
+
+var crawlWorker = app.Function("crawl_worker", crawl, lazycloud.FunctionOptions{
+	CPU:        1,
+	Memory:     "512Mi",
+	Timeout:    time.Hour,
+	Retries:    new(0),
+	Autoscaler: &lazycloud.Autoscaler{MaxContainers: 8},
+})
+
+func crawl(ctx context.Context, _ lazycloud.None) (int, error) {
+	handled := 0
+	for {
+		url, found, err := frontier.Pop(ctx)
+		if err != nil || !found {
+			return handled, err
+		}
+		visited, err := seen.Has(ctx, url)
+		if err != nil {
+			return handled, err
+		}
+		if visited {
+			continue
+		}
+		if err := seen.SetTTL(ctx, url, true, 24*time.Hour); err != nil {
+			return handled, err
+		}
+		links, err := fetchLinks(ctx, url) // your fetch code
+		if err != nil {
+			return handled, err
+		}
+		for _, link := range links {
+			if err := frontier.Put(ctx, link); err != nil {
+				return handled, err
+			}
+		}
+		handled++
+	}
+}
+
+func main() {
+	lazycloud.Main(func(ctx context.Context) error {
+		if err := frontier.Put(ctx, "https://example.com/"); err != nil {
+			return err
+		}
+		calls, err := crawlWorker.SpawnMap(ctx, make([]lazycloud.None, 8))
+		if err != nil {
+			return err
+		}
+		counts, err := lazycloud.Gather(ctx, calls...)
+		if err != nil {
+			return err
+		}
+		total := 0
+		for _, count := range counts {
+			total += count
+		}
+		fmt.Println(total)
+		return nil
+	}, app)
+}
+```
+
+</CodeGroup>
+
+Eight workers drain one queue in parallel. The check of `seen` and the write are two
 calls, so two workers can occasionally fetch the same URL. A crawler shrugs
 that off, and a payment can't, so exactly-once work belongs in an idempotent
 handler or a function call. A worker that crashes after `pop()` loses the item,
@@ -73,9 +187,12 @@ since the queue has no acknowledgement.
 
 ## Map
 
-`Map` is a key/value store with the `MutableMapping` interface:
+`Map` is a key/value store. In Python it has the `MutableMapping` interface, and in
+Go it has the type of its values:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import Map
 
 state = Map("pipeline-state")
@@ -89,8 +206,34 @@ len(state)
 del state["cursor"]
 ```
 
-Keys expire after seven days, the longest timed expiry, and `ttl=0` keeps a key
-until deleted.
+```go Go
+state := lazycloud.Map[int]{Name: "pipeline-state"}
+if err := state.Set(ctx, "cursor", 42); err != nil {
+	return err
+}
+cursor, found, err := state.Get(ctx, "cursor")
+if err != nil {
+	return err
+}
+fmt.Println(cursor, found)
+if err := state.SetTTL(ctx, "cursor", 43, time.Hour); err != nil {
+	return err
+}
+for key, err := range state.Keys(ctx) {
+	if err != nil {
+		return err
+	}
+	fmt.Println(key)
+}
+if err := state.DeleteKey(ctx, "cursor"); err != nil {
+	return err
+}
+```
+
+</CodeGroup>
+
+Keys expire after seven days, the longest timed expiry, and a `ttl` of 0 keeps a key
+until deleted. Go also has `Has` and `Len`.
 
 ## Edit from the dashboard
 
@@ -100,4 +243,4 @@ both by hand.
 ## Delete a queue or map
 
 `q.delete()` removes the queue and its remaining items. `state.delete()`
-removes the map and all its keys.
+removes the map and all its keys. In Go both are `Delete(ctx)`.
