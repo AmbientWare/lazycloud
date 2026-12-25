@@ -197,7 +197,7 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
             self.func, kind=DeploymentKind.Function, inputs=self.inputs, outputs=self.outputs
         )
         if contract is not None:
-            spec["client_contract"] = contract.model_dump(mode="json")
+            spec["client_contract"] = contract.model_dump(mode="json", exclude_unset=True)
         return validated_workload_spec(
             spec, label=f"function {self.resource_name}", error=FunctionOperationError
         )

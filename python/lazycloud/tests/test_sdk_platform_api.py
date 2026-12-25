@@ -122,7 +122,17 @@ def test_deploy_sends_the_spec_the_contract_defines_and_uploads_the_source_once_
     assert request.headers["authorization"] == f"Bearer {TOKEN}"
     body = request.json()
     contract = body["workloads"][0].pop("client_contract")
-    assert contract["parameters"][0]["name"] == "values"
+    assert contract == {
+        "parameters": [
+            {
+                "name": "values",
+                "json_schema": {"type": "array", "items": {"type": "integer"}},
+                "required": True,
+                "kind": "either",
+            }
+        ],
+        "return_schema": {"type": "integer"},
+    }
     assert body == {
         "workloads": [
             {
