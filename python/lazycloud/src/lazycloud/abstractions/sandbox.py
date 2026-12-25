@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Never, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Never, Self, TypeVar
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -57,6 +57,7 @@ from lazycloud.exceptions import (
     SdkError,
 )
 from lazycloud.json_contracts import validate_json_object
+from lazycloud.programs import WorkloadSource
 from lazycloud.session.interrupts import stop_interrupted_container, uninterrupted
 from lazycloud.session.task import retry_transient
 from lazycloud.terminal import Terminal
@@ -1242,7 +1243,6 @@ class AsyncSandboxInstance:
 
 @dataclass(init=False, slots=True)
 class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
-    kind: ClassVar[DeploymentKind] = DeploymentKind.Sandbox
     name: str = "sandbox"
     _app_slug: str = field(init=False, repr=False)
     command: list[str] = field(default_factory=lambda: ["tail", "-f", "/dev/null"])
@@ -1264,6 +1264,10 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
     timeout_seconds: float = SANDBOX_CONTROL_TIMEOUT_SECONDS
     ready_timeout_seconds: float = SANDBOX_READY_TIMEOUT_SECONDS
     terminal: Terminal | None = None
+
+    @property
+    def kind(self) -> DeploymentKind:
+        return DeploymentKind.Sandbox
 
     def __init__(
         self,
@@ -1342,17 +1346,17 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
     def resource_name(self) -> str:
         return self.name
 
-    def handler_reference(self) -> None:
-        """A sandbox runs its command, not a handler."""
+    def client_contract(self) -> None:
         return None
 
-    def workload_spec(
-        self, *, handler: object = None, source_sha256: str, image: ImageBuildResult
-    ) -> WorkloadSpec:
+    def source(self, root: Path) -> WorkloadSource:
+        del root
+        return WorkloadSource(tree=self.sync_local_dir)
+
+    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
         """The API definition of this sandbox for an uploaded source and a ready image."""
         from lazycloud.abstractions.pod import container_workload_spec
 
-        del handler
         pod = PodSpec(kind=PodKind.sandbox, command=[CommandItem(item) for item in self.command])
         if self.ports:
             pod.ports = _sandbox_port_mapping(self.ports)

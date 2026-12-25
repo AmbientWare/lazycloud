@@ -30,6 +30,7 @@ from lazycloud.exceptions import (
     DeploymentNotFoundError,
     FunctionNotDeployedError,
     FunctionOperationError,
+    ProgramError,
     RemoteTaskError,
     TaskCancelledError,
     UnsupportedFeatureError,
@@ -118,6 +119,16 @@ def normalize_exception(
         return exc.details
 
     selected_policy = policy or CLIENT_ERROR_POLICY
+    unloaded = next((item for item in exception_chain(exc) if isinstance(item, ProgramError)), None)
+    if unloaded is not None:
+        return ClientErrorDetails(
+            type="invalid_handler",
+            title="Program not loaded",
+            message=str(unloaded),
+            hint=unloaded.hint,
+            exit_code=2,
+        )
+
     messages = [_message_from_exception(item) for item in exception_chain(exc)]
     combined = " ".join(item.lower() for item in messages if item)
     message = _first_message(messages) or _class_title(exc)

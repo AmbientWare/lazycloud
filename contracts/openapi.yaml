@@ -2745,7 +2745,7 @@ paths:
         the workspace, at most 64 MiB. A path to remove is a regular entry of size zero carrying
         the PAX record `LAZYCLOUD.removed=1`. Files too large for one request
         go in a source archive that `source` names; its files are written
-        first. The container's runners restart once per request, after their
+        last. The container's runners restart once per request, after their
         current work finishes.
       parameters:
         - name: source

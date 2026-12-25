@@ -7,7 +7,6 @@ from urllib.parse import urlencode
 
 from pydantic import JsonValue
 
-from lazycloud._shared.deployments import DeploymentKind
 from lazycloud.abstractions.metadata import lifecycle_hook_references, retry_policy_spec
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.env import is_local
@@ -55,7 +54,6 @@ def http_workload_spec(
     owner: Any,
     *,
     kind: str,
-    handler: str,
     source_sha256: str,
     image: ImageBuildResult,
     concurrency: int,
@@ -70,7 +68,6 @@ def http_workload_spec(
         base_workload_spec,
         validated_workload_spec,
     )
-    from lazycloud.client_contracts import build_client_contract
     from lazycloud.exceptions import FunctionOperationError
 
     http: dict[str, Any] = {
@@ -90,7 +87,7 @@ def http_workload_spec(
         image=image,
     )
     spec["runtime"] = "python"
-    spec["handler"] = handler
+    spec["handler"] = owner.handler_reference()
     spec["concurrency"] = concurrency
     spec["http"] = http
     if owner.effective_timeout_seconds() is not None:
@@ -107,12 +104,9 @@ def http_workload_spec(
         spec["authorized"] = False
     if owner.checkpoint_enabled:
         spec["checkpoint"] = {}
-    if kind == "endpoint":
-        contract = build_client_contract(
-            owner.func, kind=DeploymentKind.Endpoint, inputs=owner.inputs, outputs=owner.outputs
-        )
-        if contract is not None:
-            spec["client_contract"] = contract.model_dump(mode="json")
+    contract = owner.client_contract()
+    if contract is not None:
+        spec["client_contract"] = contract.model_dump(mode="json")
     on_start = lifecycle_hook_references(owner.on_start)
     if on_start:
         spec["lifecycle_hooks"] = {"on_start": list(on_start)}

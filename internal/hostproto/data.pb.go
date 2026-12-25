@@ -981,7 +981,7 @@ func (x *Header) GetValue() string {
 // LAZYCLOUD.removed=1. The agent restarts the container's runners afterwards.
 type WorkspaceSync struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// An archive whose files the agent writes before the body's, for a change
+	// An archive whose files the agent writes after the body's, for a change
 	// too large for one request.
 	Source        *Source `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`
 	unknownFields protoimpl.UnknownFields

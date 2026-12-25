@@ -96,7 +96,7 @@ class ContainerWorkspaceSyncer:
         except Exception as exc:
             self._failure = exc
 
-    def _apply(self, changed: list[str], removed: list[str]) -> None:
+    def _apply(self, changed: list[str], removed: list[str]) -> bool:
         container = UUID(self.container_id)
         root = self.root
 
@@ -126,6 +126,7 @@ class ContainerWorkspaceSyncer:
                 *(pool.submit(write, relative) for relative in changed),
             ]:
                 result.result()
+        return True
 
     def _detail(self, message: str) -> None:
         if self.terminal is not None:
@@ -156,9 +157,13 @@ def sync_changes(
     wake: threading.Event,
     stop: threading.Event,
     debounce_seconds: float,
-    apply: Callable[[list[str], list[str]], None],
+    apply: Callable[[list[str], list[str]], bool],
     detail: Callable[[str], None],
 ) -> None:
+    """Hand each change since `snapshot` to `apply`, changed files and removed ones.
+
+    A change `apply` returns False for comes back with the next one.
+    """
     try:
         while not stop.is_set():
             if not wake.wait(0.5):
@@ -171,7 +176,8 @@ def sync_changes(
             changed = sorted(p for p, state in current.items() if snapshot.get(p) != state)
             if not removed and not changed:
                 continue
-            apply(changed, removed)
+            if not apply(changed, removed):
+                continue
             snapshot = current
             detail(f"Synced {len(changed)} changed, {len(removed)} removed")
     finally:

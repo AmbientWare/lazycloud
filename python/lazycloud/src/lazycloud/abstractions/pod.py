@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -38,6 +38,7 @@ from lazycloud.contracts.api import (
 from lazycloud.contracts.api import Container as ApiContainer
 from lazycloud.control import resolve_control_client_config, workloads_client
 from lazycloud.exceptions import SdkError
+from lazycloud.programs import AppFunctions, WorkloadSource
 from lazycloud.session.task import follow_log_stream
 from lazycloud.terminal import Terminal
 
@@ -179,7 +180,6 @@ def _container_lines(client: WorkloadsClient, container: ApiContainer) -> Iterat
 
 @dataclass(slots=True)
 class Pod(WorkloadOptions):
-    kind: ClassVar[DeploymentKind] = DeploymentKind.Pod
     _app_slug: str = field(repr=False)
     name: str = "pod"
     command: list[str] = field(default_factory=list)
@@ -208,12 +208,15 @@ class Pod(WorkloadOptions):
     workspace: str | None = field(default=None, init=False)
     terminal: Terminal | None = field(default=None, init=False, repr=False)
 
+    @property
+    def kind(self) -> DeploymentKind:
+        return DeploymentKind.Pod
+
     def __post_init__(self) -> None:
         self.command = [str(item) for item in self.command or ()]
         self.ports = dict(self.ports or {})
         self.disks = disk_mounts(self.disks or ())
         WorkloadOptions.__post_init__(self)
-        self.image.ignore_python = True
         if self.checkpoint_enabled and (
             not (self.checkpoint_readiness_path or "").startswith("/")
             or not self.checkpoint_readiness_port
@@ -231,13 +234,14 @@ class Pod(WorkloadOptions):
     def resource_name(self) -> str:
         return self.name
 
-    def handler_reference(self) -> None:
+    def client_contract(self) -> None:
         return None
 
-    def workload_spec(
-        self, *, handler: object = None, source_sha256: str, image: ImageBuildResult
-    ) -> WorkloadSpec:
-        del handler
+    def source(self, root: Path) -> WorkloadSource:
+        del root
+        return WorkloadSource()
+
+    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
         pod = PodSpec(kind=PodKind.devbox if self.devbox else PodKind.pod)
         if self.command:
             pod.command = [CommandItem(item) for item in self.command]
@@ -319,24 +323,11 @@ class Pod(WorkloadOptions):
     ) -> PodInstance:
         """Start a container of this pod outside its deployment's count."""
         selected_stub_id = stub_id or self.stub_id or self.prepare(workspace=workspace)
-        client = self._client(workspace)
-        fields: dict[str, Any] = {"release_id": selected_stub_id}
-        if command:
-            fields["command"] = list(command)
-        lifetime = self.keep_warm if timeout_seconds is None else timeout_seconds
-        if lifetime is not None:
-            fields["timeout_seconds"] = lifetime
-        try:
-            instance = client.create_instance(CreateInstanceRequest.model_validate(fields))
-        except (SdkError, ValidationError) as exc:
-            raise PodOperationError(str(exc)) from exc
-        return PodInstance(
-            container_id=str(instance.id),
-            stub_id=str(instance.release_id),
-            url=instance.url or "",
-            timeout_seconds=instance.timeout_seconds or 0,
-            expires_at=instance.expires_at,
-            _client=client,
+        return start_instance(
+            self._client(workspace),
+            selected_stub_id,
+            command=command,
+            timeout_seconds=self.keep_warm if timeout_seconds is None else timeout_seconds,
         )
 
     def run(
@@ -374,7 +365,7 @@ class Pod(WorkloadOptions):
         source_root: str | Path | None = None,
     ) -> Deployment:
         """Deploy this pod into its app without touching the app's other workloads."""
-        from lazycloud.session.deployment import AppFunctions, deploy_functions
+        from lazycloud.session.deployment import deploy_functions
 
         client = self._client(workspace)
         try:
@@ -430,6 +421,33 @@ class Pod(WorkloadOptions):
         return self.client
 
 
+def start_instance(
+    client: WorkloadsClient,
+    release_id: str,
+    *,
+    command: Sequence[str] | None = None,
+    timeout_seconds: int | None = None,
+) -> PodInstance:
+    """Start one container of a pod's release; unset options are the release's own."""
+    fields: dict[str, Any] = {"release_id": release_id}
+    if command:
+        fields["command"] = list(command)
+    if timeout_seconds is not None:
+        fields["timeout_seconds"] = timeout_seconds
+    try:
+        instance = client.create_instance(CreateInstanceRequest.model_validate(fields))
+    except (SdkError, ValidationError) as exc:
+        raise PodOperationError(str(exc)) from exc
+    return PodInstance(
+        container_id=str(instance.id),
+        stub_id=str(instance.release_id),
+        url=instance.url or "",
+        timeout_seconds=instance.timeout_seconds or 0,
+        expires_at=instance.expires_at,
+        _client=client,
+    )
+
+
 def container_workload_spec(
     owner: Any,
     *,
@@ -477,4 +495,5 @@ __all__ = [
     "PodInstance",
     "PodOperationError",
     "attach_container",
+    "start_instance",
 ]

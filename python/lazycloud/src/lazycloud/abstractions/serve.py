@@ -6,17 +6,19 @@ import json
 import tarfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import httpx
 
+from lazycloud._shared.deployments import DeploymentKind
+from lazycloud._shared.image_building.authoring import LinuxArchitecture
 from lazycloud._shared.paths import state_home
 from lazycloud.abstractions.workspace_sync import (
     DEFAULT_SYNC_DEBOUNCE_SECONDS,
+    FileState,
     snapshot_files,
     sync_changes,
     watch_files,
@@ -32,18 +34,14 @@ from lazycloud.clients.endpoints import (
 )
 from lazycloud.contracts.api import HttpKind, HttpSpec, Preview, PreviewRequest, PreviewState
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
-from lazycloud.exceptions import SdkError
-from lazycloud.source_sync import (
-    SOURCE_IGNORE_FILE_WRITTEN_NOTICE,
-    ensure_source_ignore_file,
-)
+from lazycloud.exceptions import ProgramError, SdkError
+from lazycloud.programs import WorkloadDefinition, WorkloadSource
+from lazycloud.source_sync import source_archive
 from lazycloud.terminal import Terminal
 
-if TYPE_CHECKING:
-    from lazycloud.abstractions.function import Function
-
 DEFAULT_PREVIEW_RECORD_TTL_SECONDS = 24 * 60 * 60
-MAX_SYNC_BATCH_BYTES = 32 << 20
+# The API takes a request of 64 MiB, and a larger change as a stored source.
+MAX_SYNC_BYTES = 32 << 20
 REMOVED_RECORD = "LAZYCLOUD.removed"
 
 
@@ -224,60 +222,40 @@ def _curl_method(http: HttpSpec | None) -> str:
     return request_method([method.value for method in http.methods])
 
 
-def _sync_archives(
-    root: Path, prefix: tuple[str, ...], changed: list[str], removed: list[str]
-) -> list[bytes]:
-    def name(relative: str) -> str:
-        return "/".join((*prefix, relative))
-
-    batches: list[list[tuple[str, bytes | None, int]]] = [
-        [(name(relative), None, 0) for relative in removed]
-    ]
-    size = 0
-    for relative in changed:
-        path = root / relative
-        try:
+def _sync_archive(files: Mapping[str, Path], removed: Iterable[str]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        for name in removed:
+            gone = tarfile.TarInfo(name)
+            gone.pax_headers = {REMOVED_RECORD: "1"}
+            archive.addfile(gone)
+        for name, path in files.items():
             data = path.read_bytes()
-            mode = path.stat().st_mode & 0o777
-        except FileNotFoundError:
-            continue
-        if size and size + len(data) > MAX_SYNC_BATCH_BYTES:
-            batches.append([])
-            size = 0
-        batches[-1].append((name(relative), data, mode))
-        size += len(data)
-    archives: list[bytes] = []
-    for batch in batches:
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
-            for entry, data, mode in batch:
-                info = tarfile.TarInfo(entry)
-                if data is None:
-                    info.pax_headers = {REMOVED_RECORD: "1"}
-                    archive.addfile(info)
-                    continue
-                info.size, info.mode = len(data), mode
-                archive.addfile(info, io.BytesIO(data))
-        archives.append(buffer.getvalue())
-    return archives
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode = len(data), path.stat().st_mode & 0o777
+            archive.addfile(entry, io.BytesIO(data))
+    return buffer.getvalue()
 
 
 @dataclass
 class WorkspaceSyncer:
+    """Sends each change to a preview's working tree as one request, which reloads it once."""
+
     client: ApiClient
     workspace: str
     preview: UUID
     root: Path
-    prefix: tuple[str, ...]
+    source: WorkloadSource
+    architecture: LinuxArchitecture
+    snapshot: dict[str, FileState]
     terminal: Terminal
     debounce_seconds: float = DEFAULT_SYNC_DEBOUNCE_SECONDS
     _stop: threading.Event = field(default_factory=threading.Event, init=False)
     _thread: threading.Thread | None = field(default=None, init=False)
     _failure: Exception | None = field(default=None, init=False)
+    _built: dict[str, str] = field(default_factory=dict, init=False)
 
     def start(self) -> None:
-        if ensure_source_ignore_file(self.root):
-            self.terminal.detail(SOURCE_IGNORE_FILE_WRITTEN_NOTICE)
         self._thread = threading.Thread(target=self._run, name="serve-sync", daemon=True)
         self._thread.start()
 
@@ -292,13 +270,15 @@ class WorkspaceSyncer:
 
     def _run(self) -> None:
         try:
-            snapshot = snapshot_files(self.root)
-            self.terminal.detail(f"Watching {len(snapshot)} files")
+            self.terminal.detail(f"Watching {len(self.snapshot)} files")
             wake = threading.Event()
+            observer = watch_files(self.root, wake)
+            # What changed since the preview's source was read is a change too.
+            wake.set()
             sync_changes(
-                watch_files(self.root, wake),
+                observer,
                 self.root,
-                snapshot,
+                self.snapshot,
                 wake=wake,
                 stop=self._stop,
                 debounce_seconds=self.debounce_seconds,
@@ -308,9 +288,51 @@ class WorkspaceSyncer:
         except Exception as exc:
             self._failure = exc
 
-    def _apply(self, changed: list[str], removed: list[str]) -> None:
-        for archive in _sync_archives(self.root, self.prefix, changed, removed):
-            sync_preview_files(self.client, self.workspace, self.preview, archive)
+    def _apply(self, changed: list[str], removed: list[str]) -> bool:
+        files: dict[str, Path] = {}
+        gone: list[str] = []
+        built: dict[str, str] = {}
+        if self.source.tree:
+            files = {self._path(relative): self.root / relative for relative in changed}
+            gone = [self._path(relative) for relative in removed]
+        if self.source.program is not None:
+            try:
+                program = self.source.program.build(self.architecture)
+            except ProgramError as exc:
+                self.terminal.error(str(exc))
+                self.terminal.warn("the last program that built keeps running")
+                return False
+            for name, path in program.items():
+                with path.open("rb") as content:
+                    built[name] = hashlib.file_digest(content, "sha256").hexdigest()
+                if built[name] != self._built.get(name):
+                    files[name] = path
+        if files or gone:
+            try:
+                self._send(files, gone)
+            except FileNotFoundError:
+                # A file removed while it was read is the next change.
+                return False
+        self._built = built
+        return True
+
+    def _send(self, files: Mapping[str, Path], removed: Iterable[str]) -> None:
+        if sum(path.stat().st_size for path in files.values()) <= MAX_SYNC_BYTES:
+            body = _sync_archive(files, removed)
+            sync_preview_files(self.client, self.workspace, self.preview, body)
+            return
+        with source_archive(files) as archive:
+            self.client.store_source(self.workspace, archive.sha256, archive.path)
+            sync_preview_files(
+                self.client,
+                self.workspace,
+                self.preview,
+                _sync_archive({}, removed),
+                source=archive.sha256,
+            )
+
+    def _path(self, relative: str) -> str:
+        return "/".join((*self.source.prefix, relative))
 
 
 @dataclass
@@ -391,25 +413,26 @@ class ServePreviewSession:
 
 
 def serve_workload(
-    workload: Function[..., Any] | Any,
+    workload: WorkloadDefinition,
     *,
-    kind: str,
-    authorized: bool,
     timeout: int = 0,
     sync_dir: str | None = None,
     workspace: str | None = None,
+    terminal: Terminal | None = None,
 ) -> Preview:
-    from lazycloud.session.deployment import prepare_spec
+    """Run a preview of the workload that follows the working tree until it is stopped."""
+    from lazycloud.session.deployment import prepare_workload
 
-    terminal = workload.terminal or Terminal()
-    workload.terminal = terminal
+    terminal = terminal or Terminal()
     config = resolve_control_client_config(workspace=workspace, timeout_seconds=60)
     client = api_client(config)
     selected = require_workspace(config)
     root = Path(sync_dir or ".").expanduser().resolve()
-    spec, prefix = prepare_spec(
+    snapshot = snapshot_files(root)
+    prepared = prepare_workload(
         workload, client=client, workspace=selected, source_root=root, terminal=terminal
     )
+    spec = prepared.spec
     app = workload._app_slug
     with terminal.step("Preview", "starting") as step:
         preview = create_preview(
@@ -432,7 +455,7 @@ def serve_workload(
             )
         step.done("ready")
     record = write_serve_preview(
-        kind=kind,
+        kind=spec.http.kind.value if spec.http is not None else spec.kind.value,
         name=spec.name,
         app=app,
         workspace=selected,
@@ -447,14 +470,16 @@ def serve_workload(
         preview=preview,
         terminal=terminal,
         http=spec.http,
-        authorized=authorized,
+        authorized=workload.kind is DeploymentKind.Function or spec.authorized is not False,
         token_configured=bool(config.token),
         syncer=WorkspaceSyncer(
             client=client,
             workspace=selected,
             preview=preview.id,
             root=root,
-            prefix=prefix,
+            source=prepared.source,
+            architecture=prepared.architecture,
+            snapshot=snapshot,
             terminal=terminal,
         ),
         record=record,

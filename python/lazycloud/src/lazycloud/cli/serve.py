@@ -4,12 +4,10 @@ from typing import Annotated
 
 import typer
 
-from lazycloud.abstractions.app import App
-from lazycloud.abstractions.endpoint import ASGI, Endpoint
-from lazycloud.abstractions.function import Function
+from lazycloud.abstractions.serve import serve_workload
 from lazycloud.cli.components.output import json_output_enabled
-from lazycloud.cli.components.progress import attach_terminal
-from lazycloud.cli.handler_workflows import apply_handler_reference, load_handler_object
+from lazycloud.cli.components.progress import command_terminal
+from lazycloud.programs import PREVIEWED_KINDS, load_program
 
 
 def serve(
@@ -20,8 +18,6 @@ def serve(
 ) -> None:
     if json_output_enabled(ctx):
         raise typer.BadParameter("--json cannot be used with the live serve stream")
-    user_object = apply_handler_reference(load_handler_object(handler), handler)
-    attach_terminal(user_object)
-    if not isinstance(user_object, (App, Function, Endpoint, ASGI)):
-        raise typer.BadParameter("serve requires an App, Function, Endpoint, or ASGI handler")
-    user_object.serve(timeout=timeout, sync_dir=sync_dir)
+    terminal = command_terminal()
+    workload = load_program(handler, terminal=terminal).only("serve", PREVIEWED_KINDS)
+    serve_workload(workload, timeout=timeout, sync_dir=sync_dir, terminal=terminal)

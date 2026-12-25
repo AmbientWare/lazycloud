@@ -2,18 +2,18 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated, Any, Protocol, cast, runtime_checkable
+from typing import Annotated, Any
+from uuid import UUID
 
 import typer
 from pydantic import JsonValue
 
-from lazycloud._invocation import prepare_arguments
+from lazycloud._shared.deployments import DeploymentKind
+from lazycloud._shared.errors import InvalidInputError
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import short_id
-from lazycloud.abstractions.app import App
-from lazycloud.abstractions.endpoint import ASGI, Endpoint
-from lazycloud.abstractions.function import Function
-from lazycloud.abstractions.pod import Pod
+from lazycloud.abstractions.pod import start_instance
+from lazycloud.abstractions.serve import read_serve_preview
 from lazycloud.abstractions.shell import Shell, ShellSession
 from lazycloud.cli.apps import app_name
 from lazycloud.cli.components.context import current_workspace
@@ -22,54 +22,45 @@ from lazycloud.cli.components.output import (
     emit,
     json_output_enabled,
     parse_json_argument,
-    print_payload,
     table,
 )
-from lazycloud.cli.components.progress import ConnectingIndicator, attach_terminal
-from lazycloud.cli.components.results import emit_python_result
-from lazycloud.cli.control import api_session
-from lazycloud.cli.handler_workflows import (
-    apply_handler_reference,
-    call_handler,
-    invoke_handler_method,
-    load_deployment_object,
-    load_handler_object,
-)
+from lazycloud.cli.components.progress import ConnectingIndicator, command_terminal
+from lazycloud.cli.components.results import emit_result
+from lazycloud.cli.control import api_session, workloads
 from lazycloud.clients.api import ApiClient
 from lazycloud.contracts.api import (
+    ClientContract,
     Deployment,
     DeploymentPlan,
+    ParameterKind,
     PodKind,
     Release,
 )
 from lazycloud.control import control_workspace_scope
+from lazycloud.env import is_local
+from lazycloud.exceptions import ProgramError
+from lazycloud.programs import AppFunctions, WorkloadDefinition, deployed_apps, load_program
+from lazycloud.session.calls import FunctionCaller
 from lazycloud.session.deployment import (
-    AppFunctions,
     DeploymentClient,
     DeploymentRefusedError,
-    WorkloadDefinition,
     deploy_functions,
     plan_request,
+    prepare_release,
 )
+from lazycloud.terminal import Terminal
 from lazycloud.terminal_shell import InteractiveShell
 
+RUN_KINDS = frozenset({DeploymentKind.Function, DeploymentKind.Pod})
+
 deployment_app = typer.Typer(help="Manage deployments.")
-
-
-@runtime_checkable
-class RunWorkflow(Protocol):
-    def run(self, *args: Any) -> Any: ...
-
-
-@runtime_checkable
-class RemoteWorkflow(Protocol):
-    def remote(self, *args: Any) -> Any: ...
 
 
 def deploy(
     ctx: typer.Context,
     handler: Annotated[
-        list[str], typer.Argument(help="Python files, modules, or module:object references.")
+        list[str],
+        typer.Argument(help="Python modules or files, or directories of Go main packages."),
     ],
     prune: Annotated[
         bool,
@@ -83,53 +74,37 @@ def deploy(
     workspace: WorkspaceOption = None,
     source_root: Annotated[str | None, typer.Option("--source-root")] = None,
 ) -> None:
+    terminal = command_terminal()
     with control_workspace_scope(workspace or ""):
-        loaded = [load_deployment_object(reference) for reference in handler]
-        apps = [item for item in loaded if isinstance(item, App)]
-        if len(loaded) > 1 and len(apps) != len(loaded):
+        selected = [load_program(reference, terminal=terminal) for reference in handler]
+        single = next((item.workload for item in selected if item.workload is not None), None)
+        if len(selected) > 1 and single is not None:
             raise typer.BadParameter("multiple references must select complete apps")
-        if prune and len(apps) != len(loaded):
+        if prune and single is not None:
             raise typer.BadParameter("--prune requires complete apps")
+        targets = deployed_apps(
+            (app for item in selected for app in item.definitions()), prune=prune
+        )
+        if not targets:
+            raise ProgramError(f"{', '.join(handler)} defines no app")
         client, selected_workspace = api_session(workspace=workspace, timeout_seconds=60)
-        if apps:
-            combined = App.combine(apps)
-            targets = [app.deployment_target(prune=prune) for app in combined]
-            if diff:
-                _emit_deployment_plans(
-                    ctx, [_plan(client, selected_workspace, target) for target in targets]
-                )
-                return
-            terminal = attach_terminal(combined[0])
-            for app in combined[1:]:
-                attach_terminal(app, terminal)
-            deployments = deploy_functions(
-                targets,
-                client=client,
-                workspace=selected_workspace,
-                source_root=source_root,
-                terminal=terminal,
-            )
-            _emit_app_deployments(ctx, targets, deployments)
-            return
-        target = loaded[0]
-        attach_terminal(target)
         if diff:
-            if not isinstance(target, Function | Endpoint | ASGI | Pod):
-                raise typer.BadParameter("--diff requires an app or a decorated workload")
-            workload = cast("WorkloadDefinition", target)
-            plan = _plan(client, selected_workspace, AppFunctions(workload._app_slug, (workload,)))
-            _emit_deployment_plans(ctx, [plan])
-            return
-        if not isinstance(target, Function | Endpoint | ASGI | Pod):
-            response = invoke_handler_method(
-                target,
-                "deploy",
-                kwargs={"workspace": selected_workspace, "source_root": source_root},
+            _emit_deployment_plans(
+                ctx, [_plan(client, selected_workspace, target) for target in targets]
             )
-            print_payload(ctx, response)
             return
-        deployment = target.deploy(workspace=selected_workspace, source_root=source_root)
-    release = next(item for item in deployment.releases if item.name == target.resource_name)
+        deployments = deploy_functions(
+            targets,
+            client=client,
+            workspace=selected_workspace,
+            source_root=source_root,
+            terminal=terminal,
+        )
+    if single is None:
+        _emit_app_deployments(ctx, targets, deployments)
+        return
+    (deployment,) = deployments
+    release = next(item for item in deployment.releases if item.name == single.resource_name)
     emit(
         ctx,
         payload=deployment.model_dump(mode="json"),
@@ -328,31 +303,134 @@ def run(
         ),
     ] = None,
 ) -> None:
-    args = command or []
-    if not args:
+    if not command:
         raise typer.BadParameter("handler is required")
+    reference, *arguments = command
+    terminal = command_terminal()
     with control_workspace_scope(workspace or ""):
-        user_object = _load_run_target(args[0])
-        if user_object is None:
-            msg = "public client run requires an SDK handler reference"
-            raise typer.BadParameter(msg)
-        payload_args = [parse_json_argument(item) for item in args[1:]]
-        target = apply_handler_reference(user_object, args[0])
-        attach_terminal(target)
-        if isinstance(target, Pod):
-            response = target.run(*args[1:], workspace=workspace)
-        elif isinstance(target, Function):
-            prepared_args, prepared_kwargs = prepare_arguments(
-                target.func, tuple(payload_args), {}, target.inputs
-            )
-            response = call_handler(target.remote, args=list(prepared_args), kwargs=prepared_kwargs)
-        elif isinstance(target, RunWorkflow):
-            response = call_handler(target.run, args=payload_args)
-        elif isinstance(target, RemoteWorkflow):
-            response = call_handler(target.remote, args=payload_args)
-        else:
-            response = call_handler(target, args=payload_args)
-    emit_python_result(ctx, response, output=output)
+        workload = load_program(reference, terminal=terminal).only("run", RUN_KINDS)
+        result = (
+            _start_pod(workload, arguments, workspace=workspace, terminal=terminal)
+            if workload.kind is DeploymentKind.Pod
+            else _call_function(workload, arguments, workspace=workspace, terminal=terminal)
+        )
+    emit_result(ctx, result, output=output)
+
+
+def _start_pod(
+    workload: WorkloadDefinition, command: list[str], *, workspace: str | None, terminal: Terminal
+) -> JsonValue:
+    client = workloads(workspace=workspace, timeout_seconds=60)
+    release = prepare_release(
+        workload, client=client.api, workspace=client.workspace, terminal=terminal
+    )
+    instance = start_instance(client, str(release.id), command=command)
+    return {
+        "container_id": instance.container_id,
+        "release_id": instance.stub_id,
+        "url": instance.url,
+        "timeout_seconds": instance.timeout_seconds,
+        "expires_at": instance.expires_at.isoformat() if instance.expires_at else None,
+    }
+
+
+def _call_function(
+    workload: WorkloadDefinition,
+    arguments: list[str],
+    *,
+    workspace: str | None,
+    terminal: Terminal,
+) -> JsonValue:
+    """Call the function's running preview, or else a release of the working tree.
+
+    Inside a container it calls the active release.
+    """
+    values = _call_arguments(workload, arguments)
+    client, selected = api_session(workspace=workspace, timeout_seconds=60)
+    release: UUID | None = None
+    if is_local():
+        preview = read_serve_preview(
+            kind=workload.kind.value,
+            name=workload.resource_name,
+            app=workload._app_slug,
+            workspace=selected,
+            endpoint=client.endpoint,
+            client=client,
+        )
+        release = (
+            UUID(preview.preview_id)
+            if preview is not None
+            else prepare_release(workload, client=client, workspace=selected, terminal=terminal).id
+        )
+    caller = FunctionCaller[JsonValue](
+        client,
+        selected,
+        workload._app_slug,
+        workload.resource_name,
+        read=lambda value: value,
+        release_id=release,
+        terminal=terminal,
+    )
+    return caller.run(caller.input(tuple(values), {}))
+
+
+def _call_arguments(workload: WorkloadDefinition, arguments: Sequence[str]) -> list[object]:
+    """The command line's arguments in the order the client contract declares them.
+
+    Each is read as JSON, and as text where the parameter takes text or it is
+    not JSON.
+    """
+    contract = workload.client_contract()
+    if contract is None:
+        return [parse_json_argument(raw) for raw in arguments]
+    schemas = _positional_schemas(contract, len(arguments))
+    name = workload.resource_name
+    if len(arguments) > len(schemas):
+        raise InvalidInputError(f"{name} takes {len(schemas)} arguments, not {len(arguments)}")
+    positional = {ParameterKind.either, ParameterKind.positional}
+    accepted = [item for item in contract.parameters if item.kind in positional]
+    missing = [item.name for item in accepted[len(arguments) :] if item.required]
+    if missing:
+        raise InvalidInputError(f"{name} needs an argument for {', '.join(missing)}")
+    keywords = [
+        item.name
+        for item in contract.parameters
+        if item.kind is ParameterKind.keyword and item.required
+    ]
+    if keywords:
+        raise InvalidInputError(
+            f"{name} takes {', '.join(keywords)} by name only, which `lazycloud run` cannot give"
+        )
+    values: list[object] = []
+    for raw, schema in zip(arguments, schemas, strict=False):
+        value = parse_json_argument(raw)
+        takes_text = schema.get("type") == "string"
+        values.append(raw if takes_text and not isinstance(value, str) else value)
+    return values
+
+
+def _positional_schemas(contract: ClientContract, count: int) -> list[dict[str, Any]]:
+    """The schema of each positional parameter, a repeating one up to `count` arguments."""
+    schemas: list[dict[str, Any]] = []
+    for parameter in contract.parameters:
+        if parameter.kind in {ParameterKind.either, ParameterKind.positional}:
+            schemas.append(parameter.json_schema)
+        elif parameter.kind is ParameterKind.rest_positional:
+            schemas += [parameter.json_schema] * (count - len(schemas))
+    return schemas
+
+
+def prepare(
+    ctx: typer.Context,
+    handler: Annotated[str, typer.Argument(help="One workload, such as module:object or .:name.")],
+    workspace: WorkspaceOption = None,
+) -> None:
+    terminal = command_terminal()
+    with control_workspace_scope(workspace or ""):
+        workload = load_program(handler, terminal=terminal).only("prepare")
+        client, selected = api_session(workspace=workspace, timeout_seconds=60)
+        release = prepare_release(workload, client=client, workspace=selected, terminal=terminal)
+    emit(ctx, payload={"release_id": str(release.id)}, view=str(release.id))
 
 
 def shell(
@@ -373,22 +451,30 @@ def shell(
             workspace=workspace,
         )
         return
-    user_object = load_handler_object(handler)
-    attach_terminal(user_object)
-    target = apply_handler_reference(user_object, handler)
-    indicator = ConnectingIndicator(str(getattr(target, "name", handler))).start()
-    try:
-        response = invoke_handler_method(
-            target,
-            "shell",
-            kwargs={"workspace": workspace, "sync_dir": sync_dir},
+    terminal = command_terminal()
+    with control_workspace_scope(workspace or ""):
+        workload = load_program(handler, terminal=terminal).only("shell")
+        open_workload_shell(
+            ctx, workload, sync_dir=sync_dir, workspace=workspace, terminal=terminal
         )
-        if isinstance(response, ShellSession):
-            open_shell_session(ctx, response, workspace=workspace, indicator=indicator)
-            return
-    finally:
-        indicator.connected()
-    print_payload(ctx, response)
+
+
+def open_workload_shell(
+    ctx: typer.Context,
+    workload: WorkloadDefinition,
+    *,
+    sync_dir: str | None,
+    workspace: str | None,
+    terminal: Terminal,
+) -> None:
+    """Open a shell in a new container of the workload's working-tree release."""
+    _require_interactive_output(ctx)
+    client = workloads(workspace=workspace, timeout_seconds=60)
+    release = prepare_release(
+        workload, client=client.api, workspace=client.workspace, terminal=terminal
+    )
+    session = Shell(client=client).create_standalone(str(release.id), sync_dir=sync_dir)
+    _connect_shell(session, workload.resource_name, workspace=workspace)
 
 
 def open_existing_shell(
@@ -412,23 +498,16 @@ def open_existing_shell(
     _exit_with_shell_status(status)
 
 
-def open_shell_session(
-    ctx: typer.Context,
-    session: ShellSession,
-    *,
-    workspace: str | None = None,
-    indicator: ConnectingIndicator | None = None,
-) -> None:
-    _require_interactive_output(ctx)
-    waiting = indicator or ConnectingIndicator(short_id(session.container_id, 12)).start()
+def _connect_shell(session: ShellSession, label: str, *, workspace: str | None) -> None:
+    indicator = ConnectingIndicator(label).start()
     try:
         shell_client = Shell(
             workspace=current_workspace(workspace),
-            interactive_shell=InteractiveShell(on_attached=waiting.connected),
+            interactive_shell=InteractiveShell(on_attached=indicator.connected),
         )
         status = shell_client.connect(session)
     finally:
-        waiting.connected()
+        indicator.connected()
     _exit_with_shell_status(status)
 
 
@@ -440,13 +519,3 @@ def _require_interactive_output(ctx: typer.Context) -> None:
 def _exit_with_shell_status(exit_code: int) -> None:
     if exit_code:
         raise typer.Exit(exit_code)
-
-
-def _load_run_target(reference: str) -> object | None:
-    if ":" not in reference:
-        return None
-    try:
-        return load_handler_object(reference)
-    except (ImportError, AttributeError, ValueError) as exc:
-        msg = f"could not load handler {reference!r}: {exc}"
-        raise typer.BadParameter(msg) from exc

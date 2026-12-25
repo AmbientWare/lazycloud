@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
-    ClassVar,
     Concatenate,
     ParamSpec,
     Protocol,
@@ -45,6 +44,7 @@ from lazycloud.abstractions.volume import VolumeExport, VolumeMount, volume_moun
 from lazycloud.agent_harness import AgentHarness
 from lazycloud.control import resolve_control_client_config
 from lazycloud.exceptions import SdkError
+from lazycloud.programs import AppFunctions, deployed_apps
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.endpoint import (
@@ -62,7 +62,8 @@ if TYPE_CHECKING:
         DeploymentPlanRequest,
         DiskMountSpec,
     )
-    from lazycloud.session.deployment import AppFunctions
+    from lazycloud.programs import WorkloadDefinition
+    from lazycloud.terminal import Terminal
 
 
 class AppOperationError(SdkError):
@@ -70,7 +71,11 @@ class AppOperationError(SdkError):
 
 
 class AppResource(Protocol):
-    kind: ClassVar[DeploymentKind]
+    @property
+    def kind(self) -> DeploymentKind: ...
+
+    @property
+    def terminal(self) -> Terminal | None: ...
 
     @property
     def resource_name(self) -> str: ...
@@ -113,15 +118,6 @@ class App:
     @property
     def resources(self) -> tuple[AppResource, ...]:
         return tuple(self._resources.values())
-
-    @classmethod
-    def combine(cls, apps: Iterable[App]) -> tuple[App, ...]:
-        combined: dict[str, App] = {}
-        for app in apps:
-            target = combined.setdefault(app.slug, cls(app.slug))
-            for item in app.resources:
-                target._register(item)
-        return tuple(combined.values())
 
     def function(  # pyright: ignore[reportRedeclaration]
         self,
@@ -698,7 +694,7 @@ class App:
             client=api_client(config),
             workspace=require_workspace(config),
             source_root=source_root,
-            terminal=target.functions[0].terminal if target.functions else None,
+            terminal=self.resources[0].terminal if self.resources else None,
         )[0]
 
     def deployment_manifest(
@@ -731,19 +727,17 @@ class App:
 
         Sandboxes are never deployed; each `create()` prepares its own release.
         """
-        from lazycloud.session.deployment import AppFunctions, WorkloadDefinition
-
-        if prune and resource is not None:
+        if resource is None:
+            return deployed_apps([self.definition()], prune=prune)[0]
+        if prune:
             raise AppOperationError("pruning requires the complete app without a resource selector")
-        selected = (
-            self._select_many(resource=resource, method="deploy")
-            if resource
-            else tuple(item for item in self.resources if callable(getattr(item, "deploy", None)))
+        return AppFunctions(self.slug, (self._select_one(resource=resource, method="deploy"),))
+
+    def definition(self) -> AppFunctions:
+        """Every workload registered on this app, as deploy and the CLI read them."""
+        return AppFunctions(
+            self.slug, tuple(cast("WorkloadDefinition", item) for item in self.resources)
         )
-        if not selected and not prune:
-            raise AppOperationError(f"app {self.slug} has no functions to deploy")
-        workloads = tuple(cast("WorkloadDefinition", item) for item in selected)
-        return AppFunctions(app=self.slug, functions=workloads, prune=prune)
 
     def serve(
         self,
@@ -774,15 +768,6 @@ class App:
             raise AppOperationError(msg)
         self._resources[key] = resource
         return resource
-
-    def _select_many(self, *, resource: str | None, method: str) -> tuple[Any, ...]:
-        if resource:
-            return (self._select_one(resource=resource, method=method),)
-        selected = tuple(item for item in self.resources if callable(getattr(item, method, None)))
-        if not selected:
-            msg = f"app {self.slug} has no resources that support {method}"
-            raise AppOperationError(msg)
-        return selected
 
     def _select_one(
         self,

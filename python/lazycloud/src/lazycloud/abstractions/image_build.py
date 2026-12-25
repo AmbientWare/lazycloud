@@ -6,6 +6,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Self
 from uuid import UUID
 
+from lazycloud._shared.image_building.authoring import LinuxArchitecture
 from lazycloud.abstractions.image import Image, ImageBuildResult, ImageVerification
 from lazycloud.clients.api import ApiClient, ApiError
 from lazycloud.contracts.api import (
@@ -16,6 +17,7 @@ from lazycloud.contracts.api import (
     ImageBuildStatus,
     ImageDefinition,
 )
+from lazycloud.contracts.api import Image as ApiImage
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.exceptions import UnsupportedFeatureError
 from lazycloud.session.task import follow_log_stream, retry_transient
@@ -110,18 +112,11 @@ class ImageBuildOperation:
             if not image.ready:
                 return self._failed(f"the API started no build for image {image.id}")
             self.step.done(f"{_runtime_label(image.python_version)}cached")
-            return ImageBuildResult(
-                success=True, image_id=image.id, python_version=image.python_version
-            )
+            return _ready(image)
         build = self._follow(resolution.build)
         if build.status is ImageBuildStatus.succeeded:
             self.step.done(f"{_runtime_label(image.python_version)}built")
-            return ImageBuildResult(
-                success=True,
-                image_id=image.id,
-                python_version=image.python_version,
-                build_id=str(build.id),
-            )
+            return _ready(image, build_id=str(build.id))
         return self._failed(
             build.failure or "image build failed",
             image_id=image.id,
@@ -140,6 +135,7 @@ class ImageBuildOperation:
         self.step.fail(error)
         return ImageBuildResult(
             success=False,
+            architecture=self.image.architecture,
             image_id=image_id,
             python_version=python_version,
             build_id=build_id,
@@ -196,6 +192,16 @@ def session(client: ApiClient | None, workspace: str | None) -> tuple[ApiClient,
     return client or api_client(config), require_workspace(config)
 
 
+def _ready(image: ApiImage, *, build_id: str = "") -> ImageBuildResult:
+    return ImageBuildResult(
+        success=True,
+        architecture=LinuxArchitecture(image.architecture.value),
+        image_id=image.id,
+        python_version=image.python_version,
+        build_id=build_id,
+    )
+
+
 def verify_id(client: ApiClient, workspace: str, image_id: str) -> ImageVerification:
     try:
         image = client.get_image(workspace, image_id)
@@ -209,6 +215,7 @@ def verify_id(client: ApiClient, workspace: str, image_id: str) -> ImageVerifica
         exists=image.ready,
         reason="" if image.ready else f"image {image.id} is not ready",
         python_version=image.python_version,
+        architecture=LinuxArchitecture(image.architecture.value),
     )
 
 
@@ -231,6 +238,7 @@ def verify_definition(
         exists=resolution.image.ready and not force_rebuild,
         build_id=str(resolution.build.id) if resolution.build is not None else "",
         python_version=resolution.image.python_version,
+        architecture=LinuxArchitecture(resolution.image.architecture.value),
     )
 
 
@@ -240,6 +248,7 @@ def verification_result(image: Image, verification: ImageVerification) -> ImageB
     )
     return ImageBuildResult(
         success=verification.exists,
+        architecture=verification.architecture or image.architecture,
         image_id=verification.image_id,
         python_version=verification.python_version,
         build_id=verification.build_id,

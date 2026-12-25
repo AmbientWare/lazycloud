@@ -242,7 +242,7 @@ func TestSupervisorSocketsAreNeverReachedThroughALink(t *testing.T) {
 	}
 }
 
-func TestAPreviewSyncWritesItsSourceThenItsBodyAndKeepsProgramsRunnable(t *testing.T) {
+func TestAPreviewSyncAppliesItsBodyThenItsSourceAndKeepsProgramsRunnable(t *testing.T) {
 	t.Parallel()
 	data, c := forwardingAgent(t, nil, os.Stderr)
 	write := func(path, body string, perm os.FileMode) {
@@ -256,7 +256,7 @@ func TestAPreviewSyncWritesItsSourceThenItsBodyAndKeepsProgramsRunnable(t *testi
 	write(filepath.Join(c.workspaceDir(), "gone"), "old", 0o600)
 	stored := t.TempDir()
 	write(filepath.Join(stored, "program"), "new", 0o700)
-	write(filepath.Join(stored, "config"), "stored", 0o600)
+	write(filepath.Join(stored, "gone", "now", "a", "folder"), "new", 0o600)
 
 	var body bytes.Buffer
 	archive := tar.NewWriter(&body)
@@ -280,16 +280,13 @@ func TestAPreviewSyncWritesItsSourceThenItsBodyAndKeepsProgramsRunnable(t *testi
 	if synced := call.next(t).GetSynced(); synced.GetWritten() != 3 || synced.GetRemoved() != 1 {
 		t.Fatalf("the sync wrote %d and removed %d files, want 3 and 1", synced.GetWritten(), synced.GetRemoved())
 	}
-	for name, want := range map[string]string{"program": "new", "config": "sent"} {
+	for name, want := range map[string]string{"program": "new", "config": "sent", "gone/now/a/folder": "new"} {
 		if got, err := os.ReadFile(filepath.Join(c.workspaceDir(), name)); err != nil || string(got) != want {
 			t.Errorf("%s holds %q (%v), want %q", name, got, err, want)
 		}
 	}
 	if info, err := os.Stat(filepath.Join(c.workspaceDir(), "program")); err != nil || info.Mode()&0o111 == 0 {
 		t.Errorf("the synced program cannot run: %v %v", info, err)
-	}
-	if _, err := os.Stat(filepath.Join(c.workspaceDir(), "gone")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the removed file is still there: %v", err)
 	}
 }
 

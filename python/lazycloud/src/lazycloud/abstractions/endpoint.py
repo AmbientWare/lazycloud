@@ -51,13 +51,13 @@ from lazycloud.abstractions.metadata import (
 )
 from lazycloud.env import is_local
 from lazycloud.exceptions import FunctionOperationError
-from lazycloud.references import dotted_reference
+from lazycloud.programs import WorkloadDefinition, WorkloadSource
+from lazycloud.references import dotted_reference, module_source
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.image import ImageBuildResult
     from lazycloud.abstractions.shell import ShellSession
-    from lazycloud.contracts.api import Deployment, Preview, WorkloadSpec
-    from lazycloud.session.deployment import WorkloadDefinition
+    from lazycloud.contracts.api import ClientContract, Deployment, Preview, WorkloadSpec
     from lazycloud.terminal import Terminal
 
 P = ParamSpec("P")
@@ -88,17 +88,22 @@ class EndpointOperationError(FunctionOperationError):
     pass
 
 
+class _HttpDefinition(WorkloadDefinition, Protocol):
+    terminal: Terminal | None
+
+
 class HttpWorkload:
     http_kind: ClassVar[str]
     timeout_seconds: int | None
     task_policy: TaskPolicy | Mapping[str, Any] | None
     authorized: bool | None
+    terminal: Terminal | None
     _handler_reference_override: str | None
 
     def local(self, *args: Any, **kwargs: Any) -> Any:
         raise NotImplementedError
 
-    def _handler_reference(self) -> str:
+    def handler_reference(self) -> str:
         raise NotImplementedError
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -109,14 +114,14 @@ class HttpWorkload:
     def effective_timeout_seconds(self) -> int | None:
         return _effective_timeout_seconds(self.task_policy, self.timeout_seconds)
 
-    def handler_reference(self) -> str:
-        return self._handler_reference()
+    def source(self, root: Path) -> WorkloadSource:
+        return module_source(self.handler_reference(), root)
 
     def set_handler(self, handler: str) -> None:
         self._handler_reference_override = handler
 
     def deploy(
-        self: WorkloadDefinition,
+        self: _HttpDefinition,
         *,
         workspace: str | None = None,
         source_root: str | Path | None = None,
@@ -124,20 +129,14 @@ class HttpWorkload:
         """Deploy this workload into its app without touching the app's other workloads."""
         return _deploy_http(self, workspace=workspace, source_root=source_root)
 
-    def serve(self, timeout: int = 0, *, sync_dir: str | None = None) -> Preview:
+    def serve(self: _HttpDefinition, timeout: int = 0, *, sync_dir: str | None = None) -> Preview:
         """Run a preview container that follows the working tree until Ctrl+C."""
         from lazycloud.abstractions.serve import serve_workload
 
-        return serve_workload(
-            self,
-            kind=self.http_kind,
-            authorized=self.authorized is not False,
-            timeout=timeout,
-            sync_dir=sync_dir or ".",
-        )
+        return serve_workload(self, timeout=timeout, sync_dir=sync_dir, terminal=self.terminal)
 
     def shell(
-        self: WorkloadDefinition,
+        self: _HttpDefinition,
         *,
         workspace: str | None = None,
         container_id: str | None = None,
@@ -149,7 +148,6 @@ class HttpWorkload:
 
 @dataclass
 class Endpoint(HandlerCallable[P, R], HttpWorkload, WorkloadOptions):
-    kind: ClassVar[DeploymentKind] = DeploymentKind.Endpoint
     http_kind: ClassVar[str] = "endpoint"
     func: Callable[P, R]
     _app_slug: str
@@ -179,21 +177,22 @@ class Endpoint(HandlerCallable[P, R], HttpWorkload, WorkloadOptions):
     terminal: Terminal | None = field(default=None, init=False, repr=False)
     _handler_reference_override: str | None = field(default=None, init=False, repr=False)
 
+    @property
+    def kind(self) -> DeploymentKind:
+        return DeploymentKind.Endpoint
+
     def __post_init__(self) -> None:
         update_wrapper(self, self.func)
         self.methods = list(self.methods or DEFAULT_ENDPOINT_METHODS)
         WorkloadOptions.__post_init__(self)
 
-    def workload_spec(
-        self, *, handler: str, source_sha256: str, image: ImageBuildResult
-    ) -> WorkloadSpec:
+    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
         policy = retry_policy_config(
             self.retry_policy, retries=self.retries, retry_delay_seconds=self.retry_delay_seconds
         )
         return http_workload_spec(
             self,
             kind=self.http_kind,
-            handler=handler,
             source_sha256=source_sha256,
             image=image,
             concurrency=self.concurrency,
@@ -225,8 +224,15 @@ class Endpoint(HandlerCallable[P, R], HttpWorkload, WorkloadOptions):
             ),
         )
 
-    def _handler_reference(self) -> str:
+    def handler_reference(self) -> str:
         return self._handler_reference_override or dotted_reference(self.func)
+
+    def client_contract(self) -> ClientContract | None:
+        from lazycloud.client_contracts import build_client_contract
+
+        return build_client_contract(
+            self.func, kind=self.kind, inputs=self.inputs, outputs=self.outputs
+        )
 
 
 @dataclass(frozen=True)
@@ -259,10 +265,11 @@ def request_method(methods: list[str]) -> str:
 
 
 def _deploy_http(
-    owner: WorkloadDefinition, *, workspace: str | None, source_root: str | Path | None
+    owner: _HttpDefinition, *, workspace: str | None, source_root: str | Path | None
 ) -> Deployment:
     from lazycloud.control import api_client, require_workspace, resolve_control_client_config
-    from lazycloud.session.deployment import AppFunctions, deploy_functions
+    from lazycloud.programs import AppFunctions
+    from lazycloud.session.deployment import deploy_functions
 
     config = resolve_control_client_config(workspace=workspace, timeout_seconds=60)
     return deploy_functions(
@@ -275,7 +282,7 @@ def _deploy_http(
 
 
 def _shell_http(
-    owner: WorkloadDefinition,
+    owner: _HttpDefinition,
     *,
     workspace: str | None,
     container_id: str | None,
@@ -300,7 +307,6 @@ def _shell_http(
 
 @dataclass
 class ASGI(HttpWorkload, WorkloadOptions):
-    kind: ClassVar[DeploymentKind] = DeploymentKind.Web
     http_kind: ClassVar[str] = "web"
     app: Callable[..., Awaitable[Any]] | Callable[..., Any]
     _app_slug: str
@@ -322,12 +328,12 @@ class ASGI(HttpWorkload, WorkloadOptions):
     checkpoint_enabled: bool = False
     preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE
     terminal: Terminal | None = field(default=None, init=False, repr=False)
-    _handler_reference_target: Callable[..., Any] | None = field(
-        default=None,
-        init=False,
-        repr=False,
-    )
+    _handler_reference_target: Callable[..., Any] = field(init=False, repr=False)
     _handler_reference_override: str | None = field(default=None, init=False, repr=False)
+
+    @property
+    def kind(self) -> DeploymentKind:
+        return DeploymentKind.Web
 
     def __post_init__(self) -> None:
         self._handler_reference_target = self.app
@@ -343,13 +349,10 @@ class ASGI(HttpWorkload, WorkloadOptions):
     def resource_name(self) -> str:
         return self.name
 
-    def workload_spec(
-        self, *, handler: str, source_sha256: str, image: ImageBuildResult
-    ) -> WorkloadSpec:
+    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
         return http_workload_spec(
             self,
             kind=self.http_kind,
-            handler=handler,
             source_sha256=source_sha256,
             image=image,
             concurrency=self.concurrent_requests,
@@ -392,11 +395,12 @@ class ASGI(HttpWorkload, WorkloadOptions):
             timeout_seconds=timeout,
         )
 
-    def _handler_reference(self) -> str:
-        if self._handler_reference_override:
-            return self._handler_reference_override
-        target = self._handler_reference_target or self.app
-        return dotted_reference(target)
+    def handler_reference(self) -> str:
+        return self._handler_reference_override or dotted_reference(self._handler_reference_target)
+
+    def client_contract(self) -> None:
+        """A web app reads its own requests, so calls to it have no declared arguments."""
+        return None
 
 
 @dataclass

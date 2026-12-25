@@ -38,21 +38,29 @@ func (d *dataLink) serveSync(ctx context.Context, stream forwardStream, in *inbo
 	_ = stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}})
 }
 
+// applySync applies the body, then writes the source's files. Files removed
+// in the body are gone by then, so a path can turn from a file into a folder.
 func (a *Agent) applySync(ctx context.Context, dir string, source *hostproto.Source, r io.Reader) (written, removed int, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return 0, 0, fmt.Errorf("open workspace: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	stored := ""
 	if source != nil {
-		stored, err := a.sources.fetch(ctx, source)
-		if err != nil {
+		if stored, err = a.sources.fetch(ctx, source); err != nil {
 			return 0, 0, err
 		}
-		if written, err = unpackSource(stored, root, writeSynced); err != nil {
-			return written, 0, err
-		}
 	}
+	written, removed, err = applySyncBody(root, r)
+	if err != nil || stored == "" {
+		return written, removed, err
+	}
+	unpacked, err := unpackSource(stored, root, writeSynced)
+	return written + unpacked, removed, err
+}
+
+func applySyncBody(root *os.Root, r io.Reader) (written, removed int, err error) {
 	archive := tar.NewReader(r)
 	for {
 		header, err := archive.Next()

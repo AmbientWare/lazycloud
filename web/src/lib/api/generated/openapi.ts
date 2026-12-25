@@ -2395,7 +2395,7 @@ export interface paths {
         put?: never;
         /**
          * Write and remove files in the preview container's workspace
-         * @description The body is a tar archive of the files to write, paths relative to the workspace, at most 64 MiB. A path to remove is a regular entry of size zero carrying the PAX record `LAZYCLOUD.removed=1`. The container's runners restart once their current work finishes.
+         * @description The body is a tar archive of the files to write, paths relative to the workspace, at most 64 MiB. A path to remove is a regular entry of size zero carrying the PAX record `LAZYCLOUD.removed=1`. Files too large for one request go in a source archive that `source` names; its files are written last. The container's runners restart once per request, after their current work finishes.
          */
         post: operations["syncPreviewFiles"];
         delete?: never;
@@ -11322,7 +11322,10 @@ export interface operations {
     };
     syncPreviewFiles: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description A source archive the workspace uploaded, by digest. */
+                source?: components["schemas"]["Sha256"];
+            };
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];

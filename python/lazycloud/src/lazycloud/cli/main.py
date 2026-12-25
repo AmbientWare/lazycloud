@@ -22,7 +22,7 @@ from lazycloud.cli.development import dev
 from lazycloud.cli.disks import disk_app
 from lazycloud.cli.domains import domain_app
 from lazycloud.cli.examples import example_app
-from lazycloud.cli.execution import deploy, deployment_app, run, shell
+from lazycloud.cli.execution import deploy, deployment_app, prepare, run, shell
 from lazycloud.cli.identity import login, profile_app, token_app
 from lazycloud.cli.images import image_app
 from lazycloud.cli.logs import logs
@@ -49,8 +49,13 @@ _GLOBAL_FLAGS = ("--json", "--debug")
 
 _PASSTHROUGH = {"ignore_unknown_options": True, "allow_extra_args": True}
 _COMMANDS: tuple[tuple[str, Callable[..., Any], dict[str, Any]], ...] = (
-    ("deploy", deploy, {"help": "Deploy a handler or apps from Python files and modules."}),
-    ("run", run, {"help": "Run a handler locally or remotely.", "context_settings": _PASSTHROUGH}),
+    (
+        "deploy",
+        deploy,
+        {"help": "Deploy a workload, or the apps a Python module or Go program defines."},
+    ),
+    ("run", run, {"help": "Run a function or pod once.", "context_settings": _PASSTHROUGH}),
+    ("prepare", prepare, {"help": "Upload the working tree and print the release that runs it."}),
     (
         "shell",
         shell,

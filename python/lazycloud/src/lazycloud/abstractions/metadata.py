@@ -11,7 +11,7 @@ from lazycloud._shared.callbacks import normalize_callback_url
 from lazycloud._shared.gpu import GpuInput, gpu_preference
 from lazycloud._shared.lifecycle import LifecycleHookName
 from lazycloud._shared.tasks import DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE, RetryPolicy, TaskStatus
-from lazycloud.abstractions.database import DatabaseUse, workload_secrets
+from lazycloud.abstractions.database import DatabaseDeclaration, DatabaseUse, workload_secrets
 from lazycloud.abstractions.image import Image
 from lazycloud.abstractions.volume import VolumeMount, volume_mounts
 from lazycloud.references import dotted_reference
@@ -100,6 +100,9 @@ class WorkloadOptions:
         self.volumes = volume_mounts(self.volumes or ())
         self.metadata = dict(self.metadata or {})
         check_workload_options(self)
+
+    def declared_databases(self) -> list[DatabaseDeclaration]:
+        return [use.declaration() for use in self.databases]
 
 
 def check_workload_options(owner: WorkloadOptions) -> None:

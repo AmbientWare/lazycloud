@@ -47,12 +47,14 @@ def stop_preview(client: ApiClient, workspace: str, preview: UUID) -> Preview:
 
 
 def sync_preview_files(
-    client: ApiClient, workspace: str, preview: UUID, archive: bytes
+    client: ApiClient, workspace: str, preview: UUID, archive: bytes, *, source: str | None = None
 ) -> PreviewSync:
+    """Apply a tar of changes, then the files of the stored source `source` names."""
     path = workspace_path(workspace, "previews", str(preview), "files")
     try:
         response = client._client().post(
             path,
+            params={"source": source} if source is not None else None,
             content=archive,
             headers={"Content-Type": "application/octet-stream"},
             timeout=httpx.Timeout(client.timeout_seconds, write=_SYNC_TIMEOUT_SECONDS),

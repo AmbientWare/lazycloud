@@ -149,7 +149,7 @@ message Header {
 // a path to remove is a regular entry of size zero carrying the PAX record
 // LAZYCLOUD.removed=1. The agent restarts the container's runners afterwards.
 message WorkspaceSync {
-  // An archive whose files the agent writes before the body's, for a change
+  // An archive whose files the agent writes after the body's, for a change
   // too large for one request.
   Source source = 1;
 }
