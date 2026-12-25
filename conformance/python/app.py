@@ -560,7 +560,10 @@ def sandboxes() -> dict[str, Any]:
 
 @app.function(**SMALL)
 def images() -> dict[str, Any]:
-    image = lazycloud.Image(python_version="3.12").add_commands(["echo built > /built"])
+    # Its own image: the platforms under test share a registry.
+    image = lazycloud.Image(python_version="3.12").add_commands(
+        [f"echo {lazycloud.current_task_id()} > /built"]
+    )
     before = image.verify()
     built = image.build()
     after = image.verify()

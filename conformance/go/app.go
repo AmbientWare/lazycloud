@@ -354,7 +354,8 @@ var (
 )
 
 var _ = app.Function("images", func(ctx context.Context, _ lazycloud.None) (map[string]any, error) {
-	image := &lazycloud.Image{Commands: []string{"echo built > /built"}}
+	// Its own image: the platforms under test share a registry.
+	image := &lazycloud.Image{Commands: []string{"echo " + lazycloud.TaskID(ctx) + " > /built"}}
 	before := must(image.Verify(ctx))
 	built := must(image.Build(ctx))
 	after := must(image.Verify(ctx))
