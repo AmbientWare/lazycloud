@@ -70,13 +70,13 @@ if __name__ == "__main__":
 This needs Go 1.27 or newer.
 
 ```bash
-mkdir quickstart && cd quickstart
-go mod init quickstart
-go get github.com/AmbientWare/lazycloud-go
+lazycloud example download quickstart --language go
+cd quickstart
+go mod tidy
 lazycloud stack init
 ```
 
-Save this as `main.go`:
+The project contains `main.go`:
 
 ```go
 package main
@@ -91,7 +91,7 @@ import (
 var app = lazycloud.NewApp("quickstart")
 
 type HelloInput struct {
-	Name string `json:"name,omitzero" default:"\"world\""`
+	Name string `json:"name,omitzero" default:"world"`
 }
 
 var hello = app.Function("hello", func(ctx context.Context, in HelloInput) (string, error) {

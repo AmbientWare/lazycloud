@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 )
 
 // callArguments is an invocation's input: positional and keyword arguments,
@@ -148,7 +147,7 @@ func (d *decoder) value(dec *jsontext.Decoder, v any) error {
 	target := reflect.ValueOf(v).Elem()
 	t, kind := target.Type(), target.Kind()
 	if dec.PeekKind() == jsontext.KindNull && kind != reflect.Pointer && kind != reflect.Interface &&
-		(!marshalsJSON(t) || t == reflect.TypeFor[time.Time]()) {
+		(!marshalsJSON(t) || timeFormat(t) != "") {
 		return invalidInput("Input should be a valid %s, not null", typeName(t))
 	}
 	switch {
@@ -288,7 +287,9 @@ func argumentError(name string, err error) error {
 func typeName(t reflect.Type) string {
 	kind := t.Kind()
 	switch {
-	case t == reflect.TypeFor[time.Time]():
+	case timeFormat(t) == "date":
+		return "date"
+	case timeFormat(t) != "":
 		return "datetime"
 	case ownsJSON(t):
 		return t.String()

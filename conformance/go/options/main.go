@@ -49,7 +49,7 @@ var (
 	})
 
 	_ = app.Function("scheduled", func(_ context.Context, in struct {
-		Day string `json:"day" default:"\"today\""`
+		Day string `json:"day" default:"today"`
 	}) (string, error) {
 		return in.Day, nil
 	}, lazycloud.FunctionOptions{Cron: "every 5m", Retries: new(2), RetryDelay: 3 * time.Second})

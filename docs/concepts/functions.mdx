@@ -303,15 +303,16 @@ for no input or no result.
 type ResizeInput struct {
 	Path    string  `json:"path"`
 	Width   int     `json:"width,omitzero" default:"1024"`
-	Format  string  `json:"format,omitzero" default:"\"webp\"" schema:"enum=webp|png|jpeg"`
+	Format  string  `json:"format,omitzero" default:"webp" schema:"enum=webp|png|jpeg"`
 	Caption *string `json:"caption"`
 }
 ```
 
 A call must give each field, unless the field is a pointer, has `omitempty` or
-`omitzero`, or has a `default` tag. The default is written as JSON and fills an
-argument the caller left out. `schema` limits a value to a list with `enum=a|b`, or
-names its JSON Schema format with `format=uuid`.
+`omitzero`, or has a `default` tag, which fills an argument the caller left out.
+A default is the text itself for a text field and JSON for any other. `schema`
+limits a value to a list with `enum=a|b`, or names its JSON Schema format with
+`format=uuid`. `lazycloud.Date` is a day without a time.
 
 A Go caller sends every field of the struct, zeros included, so a default applies
 to it only when the field also has `omitzero`. `Local` passes the struct as you

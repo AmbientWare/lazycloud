@@ -10,7 +10,7 @@ import (
 var app = lazycloud.NewApp("quickstart")
 
 type HelloInput struct {
-	Name string `json:"name,omitzero" default:"\"world\""`
+	Name string `json:"name,omitzero" default:"world"`
 }
 
 var hello = app.Function("hello", func(ctx context.Context, in HelloInput) (string, error) {

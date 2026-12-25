@@ -62,12 +62,13 @@ type everyType struct {
 	Counts map[string]int    `json:"counts"`
 	When   time.Time         `json:"when"`
 	Point  point             `json:"point"`
-	Level  string            `json:"level" default:"\"low\"" schema:"enum=low|high"`
+	Level  string            `json:"level" default:"low" schema:"enum=low|high"`
 	Limit  *int              `json:"limit"`
 	Tags   []string          `json:"tags,omitempty" schema:"enum=a|b"`
 	Raw    any               `json:"raw,omitempty"`
 	Exact  bool              `json:"exact,omitzero"`
 	Labels map[string]string `json:"labels" default:"{\"k\":\"v\"}"`
+	Day    lazycloud.Date    `json:"day" default:"2026-12-25"`
 	Tree   node              `json:"tree" default:"{\"name\":\"root\"}"`
 	hidden int
 }

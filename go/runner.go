@@ -391,13 +391,28 @@ func recovered[T any](run func() (T, error)) (result T, err error) {
 	return run()
 }
 
+// errorType names err for the caller. The standard library's own wrappers and
+// plain errors say nothing, so a wrapper counts as what it wraps.
 func errorType(err error) string {
 	if panicked, ok := err.(*panicError); ok { //nolint:errorlint // Only the panic itself, not an error that wraps one.
 		if err = panicked.Unwrap(); err == nil {
 			return "panic"
 		}
 	}
-	return strings.TrimPrefix(fmt.Sprintf("%T", err), "*")
+	name := strings.TrimPrefix(fmt.Sprintf("%T", err), "*")
+	if !strings.HasPrefix(name, "fmt.") && !strings.HasPrefix(name, "errors.") {
+		return name
+	}
+	wrapped := errors.Unwrap(err)
+	if several, ok := err.(interface{ Unwrap() []error }); ok { //nolint:errorlint // Only err's own list, not one it wraps.
+		if all := several.Unwrap(); len(all) > 0 {
+			wrapped = all[0]
+		}
+	}
+	if wrapped == nil {
+		return "error"
+	}
+	return errorType(wrapped)
 }
 
 func runnerError(err error) runnerproto.RunnerError {

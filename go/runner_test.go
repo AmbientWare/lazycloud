@@ -159,7 +159,7 @@ func TestArgumentsFitTheHandlersParametersOrFailTheCall(t *testing.T) {
 		"every_type": loadedRunner(t, `"handler":"demo.function.every_type"`),
 	}
 	const complete = `{"points":[],"loose":{},"counts":{},"when":"2026-01-02T03:04:05Z","point":{"x":1,"y":2,"note":null},
-		"level":"low","limit":null,"labels":{"k":"v"},"tree":{"name":"root"}`
+		"level":"low","limit":null,"labels":{"k":"v"},"day":"2026-12-25","tree":{"name":"root"}`
 	for _, test := range []struct{ handler, payload, result, failure string }{
 		{"add", `{"args":[1,2],"kwargs":{}}`, `3`, ""},
 		{"add", `{"args":[1],"kwargs":{"b":2,"scale":10}}`, `30`, ""},
@@ -213,7 +213,7 @@ func TestAttemptsAnswerWithTheirResultOrErrorAndTheRunnerKeepsServing(t *testing
 	for _, test := range []struct{ mode, kind, message, traceback string }{
 		{"error", "lazycloud_test.boom", "exploded", "lazycloud_test.boom: exploded"},
 		{"panic", "panic", "out of cheese", "program_test.go"},
-		{"unencodable", "fmt.wrapError", "a func() return value cannot be sent as JSON", "cannot be sent"},
+		{"unencodable", "json.SemanticError", "a func() return value cannot be sent as JSON", "cannot be sent"},
 	} {
 		got := s.invoke(`{"kwargs":{"mode":"`+test.mode+`"}}`, "")
 		failure, _ := got.header["error"].(map[string]any)
@@ -302,7 +302,7 @@ func TestProcessesAHandlerStartsHoldNeitherSocket(t *testing.T) {
 func TestARunnerThatCannotLoadSaysWhyAndExits(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ load, kind, message string }{
-		{`"handler":"demo.function.missing"`, "errors.errorString", "registers no handler demo.function.missing"},
+		{`"handler":"demo.function.missing"`, "error", "registers no handler demo.function.missing"},
 		{`"handler":"demo.function.add","hooks":{"on_finish":["demo.function.add.on_finish.0"]}`, "", "registers no hook demo.function.add.on_finish.0"},
 		{`"handler":"demo.function.never_starts","hooks":{"on_start":["demo.function.never_starts.on_start.0"]}`, "lazycloud_test.boom", "no model"},
 		{`"handler":"demo.web.site"`, "", "runs no tasks"},

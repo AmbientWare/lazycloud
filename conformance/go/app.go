@@ -337,7 +337,7 @@ var _ = app.Function("call_out", func(ctx context.Context, in outgoing) (any, er
 }, standard)
 
 type clock struct {
-	Name string `json:"name" default:"\"clock\""`
+	Name string `json:"name" default:"clock"`
 }
 
 var _ = app.Function("tick", func(_ context.Context, in clock) (string, error) {

@@ -44,7 +44,7 @@ something similar and match it.
 
 ## Design rules
 
-- **Start from the subject.** LazyCloud is for Python developers and their
+- **Start from the subject.** LazyCloud is for Python and Go developers and their
   coding agents running apps, workloads, tasks, devboxes and sandboxes. Use
   their real content: app and workload names, `@app.function` code, CLI
   commands, task logs, durations, costs from the server. No lorem ipsum, no

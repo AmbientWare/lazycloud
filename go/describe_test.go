@@ -176,6 +176,7 @@ func TestClientContractsDescribeGoTypesAsJSONSchema(t *testing.T) {
 			{"name":"raw","kind":"either","required":false,"default":null,"json_schema":{}},
 			{"name":"exact","kind":"either","required":false,"default":false,"json_schema":{"type":"boolean"}},
 			{"name":"labels","kind":"either","required":false,"default":{"k":"v"},"json_schema":{"type":"object","additionalProperties":{"type":"string"}}},
+			{"name":"day","kind":"either","required":false,"default":"2026-12-25","json_schema":{"type":"string","format":"date"}},
 			{"name":"tree","kind":"either","required":false,"default":{"name":"root"},"json_schema":` + nodeSchema + `}]}`,
 	} {
 		contract := workloads[name]["spec"].(map[string]any)["client_contract"].(map[string]any)

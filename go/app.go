@@ -73,7 +73,8 @@ type Function[In, Out any] struct {
 // or both. In is a struct whose fields are the call's parameters: a field's
 // JSON name is the keyword other languages use, its order the position. A
 // field must be given unless it is a pointer, is tagged omitempty or omitzero,
-// or has its default as JSON in a tag, such as `default:"10"`. The tag
+// or has a default in a tag: text as it is, such as `default:"small"`, and
+// anything else as JSON, such as `default:"10"`. The tag
 // `schema:"enum=small|large"` limits text or a number to the values listed,
 // and `schema:"format=uuid"` names its JSON Schema format.
 //

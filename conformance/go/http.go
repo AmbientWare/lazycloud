@@ -17,7 +17,7 @@ import (
 const greeting = "hello"
 
 type greeted struct {
-	Name  string `json:"name" default:"\"you\""`
+	Name  string `json:"name" default:"you"`
 	Times int    `json:"times" default:"1"`
 }
 

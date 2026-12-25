@@ -26,7 +26,7 @@ type field struct {
 	index    []int
 	goType   reflect.Type
 	required bool
-	// fallback is the JSON a `default` tag gives an absent member.
+	// fallback is the JSON of a `default` tag, which an absent member takes.
 	fallback jsontext.Value
 	hints    schemaHints
 }
@@ -90,6 +90,12 @@ func memberFields(f reflect.StructField) ([]field, error) {
 	if fallback, ok := f.Tag.Lookup("default"); ok {
 		result.required = false
 		result.fallback = jsontext.Value(fallback)
+		if isText(f.Type) {
+			var err error
+			if result.fallback, err = jsontext.AppendQuote(nil, fallback); err != nil {
+				return nil, fmt.Errorf("default %q: %w", fallback, err)
+			}
+		}
 	}
 	for hint := range strings.SplitSeq(f.Tag.Get("schema"), ",") {
 		key, value, _ := strings.Cut(hint, "=")
@@ -128,6 +134,25 @@ func marshalsJSON(t reflect.Type) bool {
 
 func marshalsText(t reflect.Type) bool {
 	return reflect.PointerTo(t).Implements(reflect.TypeFor[encoding.TextMarshaler]())
+}
+
+// timeFormat is the JSON Schema format of a type that holds a time, or empty.
+func timeFormat(t reflect.Type) string {
+	switch t {
+	case reflect.TypeFor[time.Time](), reflect.TypeFor[DateTime]():
+		return "date-time"
+	case reflect.TypeFor[Date]():
+		return "date"
+	}
+	return ""
+}
+
+// isText tells whether t, or what it points to, is a string in JSON.
+func isText(t reflect.Type) bool {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return timeFormat(t) != "" || !marshalsJSON(t) && (marshalsText(t) || t.Kind() == reflect.String)
 }
 
 func isBytes(t reflect.Type) bool {
@@ -234,8 +259,8 @@ func (h schemaHints) apply(schema jsonSchema) error {
 func (b *schemaBuilder) plain(t reflect.Type) (jsonSchema, error) {
 	kind := t.Kind()
 	switch {
-	case t == reflect.TypeFor[time.Time]():
-		return jsonSchema{"type": "string", "format": "date-time"}, nil
+	case timeFormat(t) != "":
+		return jsonSchema{"type": "string", "format": timeFormat(t)}, nil
 	case t == reflect.TypeFor[uuid.UUID]():
 		return jsonSchema{"type": "string", "format": "uuid"}, nil
 	case t == reflect.TypeFor[time.Duration]():
