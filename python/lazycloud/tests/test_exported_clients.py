@@ -286,10 +286,15 @@ def _write_program(directory: Path, language: str) -> str:
 
 def _write_go_workspace(directory: Path) -> None:
     """Build the module in `directory` with this repository's Go SDK."""
-    lines = (REPOSITORY / "go.mod").read_text(encoding="utf-8").splitlines()
-    toolchain = next(line for line in lines if line.startswith("toolchain "))
-    work = f"go 1.27\n\n{toolchain}\n\nuse (\n\t.\n\t{REPOSITORY / 'go'}\n)\n"
+    go = _directive(REPOSITORY / "go" / "go.mod", "go")
+    toolchain = _directive(REPOSITORY / "go.mod", "toolchain")
+    work = f"{go}\n\n{toolchain}\n\nuse (\n\t.\n\t{REPOSITORY / 'go'}\n)\n"
     (directory / "go.work").write_text(work, encoding="utf-8")
+
+
+def _directive(module: Path, name: str) -> str:
+    lines = module.read_text(encoding="utf-8").splitlines()
+    return next(line for line in lines if line.startswith(f"{name} "))
 
 
 def _go(directory: Path, *arguments: str) -> str:
