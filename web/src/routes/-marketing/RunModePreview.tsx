@@ -1,4 +1,5 @@
 import { highlight } from "@/components/ui/code-syntax";
+import { LANGUAGES } from "@/lib/languages";
 
 import { MarketingCard } from "./MarketingPrimitives";
 import type { RunModeExample } from "./runModeExamples";
@@ -25,7 +26,7 @@ export function RunModePreview({ mode, example }: { mode: RunMode; example: RunM
                 className={index + 1 === example.local.focusLine ? "run-editor-line" : undefined}
               >
                 <span aria-hidden="true">{index + 1}</span>
-                <code>{highlight(line)}</code>
+                <code>{highlight(line, LANGUAGES.python.syntax)}</code>
               </div>
             ))}
           </MarketingCard>

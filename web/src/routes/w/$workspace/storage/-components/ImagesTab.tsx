@@ -32,13 +32,13 @@ export function ImagesTab({ workspace }: { workspace: string }) {
         empty={{
           message: "No images",
           detail:
-            "Deploying a workload builds its image, and a sandbox's create_image_from_filesystem() saves one.",
+            "Deploying a workload builds its image, and a sandbox can save its filesystem as one.",
         }}
         columns={
           <>
             <TableHead>Image</TableHead>
             <TableHead className="w-40">Kind</TableHead>
-            <TableHead className="w-20">Python</TableHead>
+            <TableHead className="w-28">Includes</TableHead>
             <TableHead className="w-20">Arch</TableHead>
             <TableHead className="w-24">Status</TableHead>
             <TableHead className="w-24" />
@@ -56,7 +56,9 @@ export function ImagesTab({ workspace }: { workspace: string }) {
               </span>
             </TableCell>
             <TableCell>{KIND_LABELS[image.kind]}</TableCell>
-            <TableCell className="font-mono">{image.python_version ?? "—"}</TableCell>
+            <TableCell className="font-mono">
+              {image.python_version ? `Python ${image.python_version}` : "—"}
+            </TableCell>
             <TableCell className="font-mono">{image.architecture}</TableCell>
             <TableCell className="text-muted-foreground">
               {image.ready ? "Ready" : "Not ready"}

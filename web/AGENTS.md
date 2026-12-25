@@ -33,6 +33,10 @@
 - A helper, formatter or component has one copy. Durations, sizes and times
   format through `src/lib/format.ts`. A file listing is `FileList` and the
   logo is `Wordmark`. Test helpers live in `src/test`.
+- `src/lib/languages` holds everything the dashboard shows about an SDK
+  language, one entry each: names, highlighting, call and database code,
+  commands. Components loop over the entries or look one up by a release's
+  `runtime`, and never test for a language by name.
 - Use sentence case and concrete labels. No decorative badges, redundant
   cards or filler subtitles. Keep implementation detail out of user flows.
 - Keep keyboard navigation, Radix accessibility, predictable mobile layouts
