@@ -16,7 +16,7 @@ var ErrSyncRefused = errors.New("the container could not apply the sync")
 
 // Sync streams a tar of source changes to a container's workspace over its
 // host's data connection, and returns what the agent applied. The agent
-// writes source's files first when there is one.
+// writes source's files, when there is one, after the archive's.
 func (e *Edge) Sync(ctx context.Context, host, container uuid.UUID, source *hostproto.Source, archive io.Reader) (written, removed int, err error) {
 	p, err := e.stream(ctx, host)
 	if err != nil {
