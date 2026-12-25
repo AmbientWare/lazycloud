@@ -18,6 +18,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/conformance"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -44,6 +45,8 @@ func TestEveryLanguageGivesTheSameResultsOnThePlatform(t *testing.T) {
 			client := p.conformanceClient()
 			client.Run(t, filepath.Join(conformanceDir, language.Name), "lazycloud", "deploy", language.App)
 			client.Run(t, filepath.Join(conformanceDir, "reference"), "lazycloud", "deploy", "app")
+			// The cases run at once, past what an account without a card may.
+			dbtest.Exec(t, p.pool, "update billing_accounts set terms_version = 'business-v2', payment_method_attached_at = now()")
 			deployed := deployedApp{platform: p, client: client, language: language, workloads: client.Workloads(t, conformance.AppName)}
 			conformance.Check(t, deployed, cases)
 			t.Run("a cron function runs with its defaults when it is due", deployed.cronRuns)

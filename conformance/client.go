@@ -101,11 +101,12 @@ func (c Client) Workloads(t *testing.T, app string) map[string]Workload {
 			Release struct {
 				Spec json.RawMessage `json:"spec"`
 			} `json:"release"`
+			HTTP *apitypes.HttpUrls `json:"http"`
 		}
 		c.Get(t, "apps/"+app+"/workloads/"+string(listed.Kind)+"/"+listed.Name, &detail)
 		workload := Workload{Spec: detail.Release.Spec}
-		if listed.Url != nil {
-			workload.URL = *listed.Url
+		if detail.HTTP != nil {
+			workload.URL = detail.HTTP.Url
 		}
 		workloads[listed.Name] = workload
 	}

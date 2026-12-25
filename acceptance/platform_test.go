@@ -81,6 +81,11 @@ var objectStore storage.Config
 
 var tlsStore storagetest.HTTPS
 
+// storeInReach is where serveStoreInReach serves objectStore.
+var storeInReach string
+
+const apiPrefix = "/api-at/"
+
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
@@ -129,6 +134,13 @@ func runTests(m *testing.M) (code int) {
 		fmt.Fprintln(os.Stderr, "acceptance tests:", err)
 		return 1
 	}
+	url, stopStore, err := serveStoreInReach(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "acceptance tests:", err)
+		return 1
+	}
+	defer stopStore()
+	storeInReach = url
 	code = m.Run()
 	if err := imagefstest.RemovePulled(ctx, registry); err != nil {
 		fmt.Fprintln(os.Stderr, "acceptance tests left images behind:", err)
@@ -280,48 +292,43 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	return serve(t, pool, ws, token, opts)
 }
 
-// storeInReach is the object store at an address of this machine a container
-// reaches, unlike loopback. A host carries a container's connections to its
-// stores and to nothing else here, so the API's download links are served at
-// the same address.
-func storeInReach(t *testing.T, apiURL string) storage.Config {
-	t.Helper()
-	route, err := (&net.Dialer{}).DialContext(t.Context(), "udp4", "192.0.2.1:9")
+// serveStoreInReach serves the object store at an address of this machine a
+// container reaches, unlike loopback, and returns its URL. A host carries a
+// container's connections to its stores and to nothing else here, so an API's
+// download links are served there too, under apiPrefix and the API's address.
+// It serves until the tests end, because the machine's snapshotter keeps
+// reading a layer from the store that first gave it.
+func serveStoreInReach(ctx context.Context) (url string, stop func(), err error) {
+	route, err := (&net.Dialer{}).DialContext(ctx, "udp4", "192.0.2.1:9")
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, fmt.Errorf("find this machine's address: %w", err)
 	}
 	address, _, err := net.SplitHostPort(route.LocalAddr().String())
+	if err = errors.Join(err, route.Close()); err != nil {
+		return "", nil, fmt.Errorf("find this machine's address: %w", err)
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", net.JoinHostPort(address, "0"))
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, fmt.Errorf("serve the object store: %w", err)
 	}
-	if err := route.Close(); err != nil {
-		t.Fatal(err)
-	}
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", net.JoinHostPort(address, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := strings.TrimPrefix(objectStore.Endpoint, "http://")
 	server := httptest.NewUnstartedServer(&httputil.ReverseProxy{
 		// A signature covers the host and headers the caller sent.
 		Transport: &http.Transport{DisableCompression: true},
 		Rewrite: func(r *httputil.ProxyRequest) {
-			to := objectStore.Endpoint
-			if strings.HasPrefix(r.In.URL.Path, api.LinksPath) {
-				to = apiURL
+			r.Out.URL.Scheme, r.Out.URL.Host = "http", store
+			if link, ok := strings.CutPrefix(r.In.URL.Path, apiPrefix); ok {
+				host, path, _ := strings.Cut(link, "/")
+				r.Out.URL.Host, r.Out.URL.Path, r.Out.URL.RawPath = host, "/"+path, ""
 			}
-			r.Out.URL.Scheme, r.Out.URL.Host = "http", strings.TrimPrefix(to, "http://")
 		},
 	})
 	if err := server.Listener.Close(); err != nil {
-		t.Fatal(err)
+		return "", nil, fmt.Errorf("serve the object store: %w", err)
 	}
 	server.Listener = listener
 	server.Start()
-	t.Cleanup(server.Close)
-	store := objectStore
-	store.Endpoint = server.URL
-	store.Links = storage.Links{URL: server.URL + api.LinksPath, Key: []byte("acceptance")}
-	return store
+	return server.URL, server.Close, nil
 }
 
 func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string, opts serverOptions) *platform {
@@ -337,7 +344,8 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 	apiListener := testkit.Listen(t)
 	store := objectStore
 	if opts.storeInReach {
-		store = storeInReach(t, "http://"+apiListener.Addr().String())
+		store.Endpoint = storeInReach
+		store.Links = storage.Links{URL: storeInReach + apiPrefix + apiListener.Addr().String() + api.LinksPath, Key: []byte("acceptance")}
 	}
 	p := &platform{
 		t: t, pool: pool, control: control.NewControl(pool), storage: storage.NewStorage(pool, store, compute.NewCompute(pool, nil, compute.Config{})),

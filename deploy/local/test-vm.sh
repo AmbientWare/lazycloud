@@ -143,7 +143,9 @@ mountType: virtiofs"
     shift
     ready
     shell touch "$host_test_marker"
-    deploy/local/acceptance.sh prepare
+    # The VM starts the CLI from this tree's virtual environment, so the
+    # Python it links to has to be on the mount too.
+    UV_PYTHON_INSTALL_DIR="$state/python" UV_PYTHON_PREFERENCE=only-managed deploy/local/acceptance.sh prepare
     run deploy/local/acceptance.sh run "$@"
     ;;
   role)
