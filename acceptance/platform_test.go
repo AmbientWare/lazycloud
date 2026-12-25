@@ -25,6 +25,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +42,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/acceptance/convert"
+	"github.com/AmbientWare/lazycloud/conformance"
 	"github.com/AmbientWare/lazycloud/internal/agent"
 	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
 	"github.com/AmbientWare/lazycloud/internal/api"
@@ -84,6 +87,10 @@ func TestMain(m *testing.M) {
 
 func runTests(m *testing.M) (code int) {
 	ctx := context.Background()
+	if err := conformance.UseRepositoryPrograms(".."); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	var err error
 	if suite, err = agenttest.StartSuite(ctx, ".."); err != nil {
 		fmt.Fprintln(os.Stderr, "acceptance tests cannot run on this machine:", err)
@@ -164,6 +171,16 @@ type platform struct {
 type serverOptions struct {
 	dist     string
 	hostLoss bool
+	// storeInReach serves the object store and download links where a
+	// container's own requests reach them.
+	storeInReach bool
+}
+
+// in is the platform for a subtest, which fails instead of the whole test.
+func (p *platform) in(t *testing.T) *platform {
+	scoped := *p
+	scoped.t = t
+	return &scoped
 }
 
 func (p *platform) port() string {
@@ -263,6 +280,50 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	return serve(t, pool, ws, token, opts)
 }
 
+// storeInReach is the object store at an address of this machine a container
+// reaches, unlike loopback. A host carries a container's connections to its
+// stores and to nothing else here, so the API's download links are served at
+// the same address.
+func storeInReach(t *testing.T, apiURL string) storage.Config {
+	t.Helper()
+	route, err := (&net.Dialer{}).DialContext(t.Context(), "udp4", "192.0.2.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address, _, err := net.SplitHostPort(route.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := route.Close(); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", net.JoinHostPort(address, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(&httputil.ReverseProxy{
+		// A signature covers the host and headers the caller sent.
+		Transport: &http.Transport{DisableCompression: true},
+		Rewrite: func(r *httputil.ProxyRequest) {
+			to := objectStore.Endpoint
+			if strings.HasPrefix(r.In.URL.Path, api.LinksPath) {
+				to = apiURL
+			}
+			r.Out.URL.Scheme, r.Out.URL.Host = "http", strings.TrimPrefix(to, "http://")
+		},
+	})
+	if err := server.Listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	store := objectStore
+	store.Endpoint = server.URL
+	store.Links = storage.Links{URL: server.URL + api.LinksPath, Key: []byte("acceptance")}
+	return store
+}
+
 func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string, opts serverOptions) *platform {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -273,8 +334,13 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tel.Shutdown(context.Background()) })
+	apiListener := testkit.Listen(t)
+	store := objectStore
+	if opts.storeInReach {
+		store = storeInReach(t, "http://"+apiListener.Addr().String())
+	}
 	p := &platform{
-		t: t, pool: pool, control: control.NewControl(pool), storage: storage.NewStorage(pool, objectStore, compute.NewCompute(pool, nil, compute.Config{})),
+		t: t, pool: pool, control: control.NewControl(pool), storage: storage.NewStorage(pool, store, compute.NewCompute(pool, nil, compute.Config{})),
 		execution: execution.NewExecution(pool), ctx: ctx, cancel: cancel, wg: &wg, logger: logger, tel: tel, workspace: ws, token: token,
 	}
 	p.schedules = schedules.NewSchedules(pool, p.execution)
@@ -302,7 +368,6 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 		},
 		MaxIdleConnsPerHost: 1024,
 	}}
-	apiListener := testkit.Listen(t)
 	p.api = "http://" + apiListener.Addr().String()
 	p.compute = compute.NewCompute(pool, p.execution, compute.Config{InstallURL: p.api})
 	vault := secretstest.New(t, pool)
