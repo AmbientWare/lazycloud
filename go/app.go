@@ -23,6 +23,7 @@ type App struct {
 	name      string
 	workloads []workload
 	problems  []error
+	prepared  preparedReleases
 }
 
 // NewApp names an app. The name is its stable identity in the workspace: a

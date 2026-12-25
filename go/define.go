@@ -69,7 +69,7 @@ func describe(apps []*App) (manifest.Manifest, error) {
 		}
 		workloads := []manifest.Workload{}
 		for _, w := range app.workloads {
-			workload, err := defineWorkload(app, w)
+			workload, err := describeWorkload(app, w)
 			workloads = append(workloads, workload)
 			problems = append(problems, err)
 		}
@@ -94,26 +94,33 @@ type definition struct {
 	problems  []error
 }
 
-func defineWorkload(app *App, w workload) (manifest.Workload, error) {
+func define(app *App, w workload) (*definition, error) {
 	kind, name := w.identity()
 	d := &definition{app: app.name, name: name, spec: api.WorkloadSpec{Kind: kind, Name: name}}
 	if !workloadName.MatchString(name) {
 		d.failf("a name is letters, digits, underscores and hyphens, starts with a letter or underscore and has at most 63 characters")
 	}
 	w.define(d)
+	problems := make([]error, len(d.problems))
+	for i, problem := range d.problems {
+		problems[i] = fmt.Errorf("app %s, %s %q: %w", app.name, kind, name, problem)
+	}
+	return d, errors.Join(problems...)
+}
+
+func describeWorkload(app *App, w workload) (manifest.Workload, error) {
+	d, problems := define(app, w)
 	// The manifest's spec has no source and no image: the CLI adds them.
 	spec, err := json.Marshal(struct {
 		api.WorkloadSpec
 		Source *struct{} `json:"source,omitempty"`
 		Image  *struct{} `json:"image,omitempty"`
 	}{WorkloadSpec: d.spec})
-	d.fail("", err)
-	d.workload.Spec = spec
-	problems := make([]error, len(d.problems))
-	for i, problem := range d.problems {
-		problems[i] = fmt.Errorf("app %s, %s %q: %w", app.name, kind, name, problem)
+	if err != nil {
+		problems = errors.Join(problems, fmt.Errorf("encode %s.%s: %w", app.name, d.name, err))
 	}
-	return d.workload, errors.Join(problems...)
+	d.workload.Spec = spec
+	return d.workload, problems
 }
 
 func (d *definition) failf(format string, args ...any) {

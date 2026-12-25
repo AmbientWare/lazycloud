@@ -112,7 +112,7 @@ func endpointHandler(call handlerCall) http.Handler {
 		}
 		w.WriteHeader(status)
 		// A failed write means the caller left.
-		_, _ = w.Write(body) //nolint:gosec // G705: the handler chose its content type.
+		_, _ = w.Write(body)
 	})
 }
 
