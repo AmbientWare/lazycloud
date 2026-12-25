@@ -134,14 +134,11 @@ def retry_policy_config(
     retry_delay_seconds: float | None = None,
     default_retries: int = 0,
 ) -> RetryPolicy | None:
-    if value is None and retries is None and retry_delay_seconds is None:
-        retries = default_retries
-    if (
-        value is None
-        and (retries is None or retries <= 0)
-        and (retry_delay_seconds is None or retry_delay_seconds <= 0)
-    ):
-        return None
+    if value is None:
+        if retries is None:
+            retries = default_retries
+        if retries <= 0 and (retry_delay_seconds is None or retry_delay_seconds <= 0):
+            return None
     fields = RetryPolicy.model_validate(value or {}).model_dump()
     if retries is not None:
         fields["max_attempts"] = max(int(retries), 0) + 1

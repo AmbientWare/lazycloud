@@ -71,8 +71,8 @@ alone, which suits work where a timeout means the input is too large rather
 than the network flaky.
 
 A policy is used as written. `retries` or `retry_delay_seconds` given next to
-one replace its `max_attempts` or `delay_seconds`, and the default of three
-retries applies only when none of the three options is set.
+one replace its `max_attempts` or `delay_seconds`. The default of three
+retries applies when neither a policy nor `retries` is set.
 
 ## Do not repeat long work
 

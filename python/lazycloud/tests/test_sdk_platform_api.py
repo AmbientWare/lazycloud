@@ -208,6 +208,11 @@ def never() -> None:
     pass
 
 
+@app.function(retry_delay_seconds=5)
+def spaced() -> None:
+    pass
+
+
 @app.endpoint(retry_policy=RetryPolicy(max_attempts=2, retry_on_statuses=(TaskStatus.Timeout,)))
 def slow() -> None:
     pass
@@ -366,6 +371,7 @@ SPEC_FIELDS: list[tuple[str, str, dict[str, Any]]] = [
                 }
             },
             "never": {"retry_policy": {"max_attempts": 1, "retry_on": ABSENT}},
+            "spaced": {"retry_policy": {"max_attempts": 4, "delay_seconds": 5}},
             "slow": {"retry_policy": {"max_attempts": 2, "retry_on": ["timeout"]}},
         },
     ),

@@ -114,9 +114,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	}
 	says := func(abilities *compute.Abilities) {
 		t.Helper()
-		if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity, Abilities: abilities}); err != nil {
-			t.Fatal(err)
-		}
+		openSession(t, o, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity, Abilities: abilities})
 	}
 	says(&compute.Abilities{Docker: false})
 	if err := deploys(docker); apitypes.CodeOf(err) != apitypes.InvalidRequest {
@@ -171,9 +169,7 @@ func TestADiskWorkloadIsRefusedOnAMachineThatSaidItHasNoRoomForItsDisks(t *testi
 	for slots, refused := range map[int]bool{0: true, 1: true, 2: false} {
 		capacity := machineCapacity
 		capacity.DiskSlots = slots
-		if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{BootID: "boot", Capacity: capacity}); err != nil {
-			t.Fatal(err)
-		}
+		openSession(t, o, host, compute.SessionOpen{BootID: "boot", Capacity: capacity})
 		err := deploys()
 		if got := apitypes.CodeOf(err) == apitypes.InvalidRequest; got != refused {
 			t.Fatalf("two disks pinned to a machine with room for %d: %v, want refused %t", slots, err, refused)
@@ -212,7 +208,6 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		return status, failure
 	}
 
-	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - make_interval(secs => $2) where id = $1", uuid.UUID(host), (compute.LivenessTimeout / 2).Seconds())
 	run, err := submit(&runRelease)
 	if err != nil {
 		t.Fatalf("run sent while the machine still counts as online: %v", err)
