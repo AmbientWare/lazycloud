@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from lazycloud.terminal import Terminal
 
 PROGRAM_PATH = ".lazycloud/app"
+INSTALL_GO = "Install Go from https://go.dev/dl and make sure go is on your PATH."
 
 
 class GoPackage:
@@ -27,7 +28,7 @@ class GoPackage:
         if go is None:
             raise ProgramError(
                 f"{directory} is a Go package and the go command is not installed",
-                hint="Install Go from https://go.dev/dl and make sure go is on your PATH.",
+                hint=INSTALL_GO,
             )
         self._go = go
         self._directory = directory
@@ -106,4 +107,4 @@ def load_package(directory: Path, name: str, *, reference: str, terminal: Termin
     )
 
 
-__all__ = ["GoPackage", "load_package"]
+__all__ = ["INSTALL_GO", "GoPackage", "load_package"]
