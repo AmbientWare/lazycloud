@@ -4,6 +4,7 @@ description: "A Monday schedule that queries Postgres, has an LLM write the comm
 ---
 
 import ExampleSetup from '/snippets/example-setup.mdx';
+import GoCommand from '/snippets/go-command.mdx';
 
 Every Monday at 09:00 UTC a function runs two SQL queries against your
 Postgres database and builds a table of last week's orders, revenue,
@@ -39,7 +40,11 @@ store named `weekly-reports-runs`, remembers what each run has sent.
   <Step title="Download">
     <ExampleSetup />
 
-    ```bash
+    <GoCommand />
+
+    <CodeGroup>
+
+    ```bash Python
     lazycloud example download weekly-reports
     cd weekly-reports
     uv sync
@@ -47,8 +52,15 @@ store named `weekly-reports-runs`, remembers what each run has sent.
     uv run lazycloud login
     ```
 
-    The Postgres driver, the OpenAI client and httpx sit in the `report`
-    dependency group, which only the remote image installs.
+    ```bash Go
+    lazycloud example download weekly-reports --language go
+    cd weekly-reports
+    go mod tidy
+    lazycloud stack init
+    lazycloud login
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Prepare the database">
     The queries read one table named `orders`. To try the app on an empty
@@ -67,9 +79,10 @@ store named `weekly-reports-runs`, remembers what each run has sent.
     ```
 
     To report on tables you already have, edit the two files in
-    `weekly_reports/queries` and keep the column names they return. The
-    report only reads, so a database user that can only read is the safe
-    choice for the connection URL.
+    `weekly_reports/queries`, or `internal/database/queries` in the Go
+    project, and keep the column names they return. The report only reads, so
+    a database user that can only read is the safe choice for the connection
+    URL.
   </Step>
   <Step title="Configure">
     The script asks for the Postgres connection URL, an OpenAI API key, a
@@ -79,31 +92,63 @@ store named `weekly-reports-runs`, remembers what each run has sent.
     stores all six as secrets. Resend sends only from a domain you have
     verified with it.
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run python -m weekly_reports.configure
     ```
+
+    ```bash Go
+    go run . configure
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Preview">
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run lazycloud run weekly_reports.app:preview
     ```
 
-    This runs the queries and the model in the cloud and prints the report
-    for the last full week, Monday to Sunday. Nothing is sent. A Monday's
-    date after the command previews the week that starts on that day, for
-    example `uv run lazycloud run weekly_reports.app:preview 2026-11-23`.
+    ```bash Go
+    lazycloud run .:preview-report
+    ```
+
+    </CodeGroup>
+
+    This runs the queries and the model in the cloud and prints the report for
+    the last full week, Monday to Sunday. Nothing is sent. A Monday's date
+    after the command, such as `2026-11-23`, previews the week that starts on
+    that day.
   </Step>
   <Step title="Deploy">
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run lazycloud deploy weekly_reports.app:app
     ```
+
+    ```bash Go
+    lazycloud deploy .
+    ```
+
+    </CodeGroup>
 
     The deploy builds the image and registers the schedule. To send the
     report now instead of waiting for Monday:
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run lazycloud run weekly_reports.app:send_report
     ```
+
+    ```bash Go
+    lazycloud run .:send-report
+    ```
+
+    </CodeGroup>
 
     The result names the week and the channels that received the report.
     `uv run lazycloud task list --app weekly_reports` shows each run's logs
@@ -117,6 +162,8 @@ A [schedule](/concepts/schedules) is a function with `cron`, a short code for
 when to run. `"0 9 * * 1"` means minute 0 of hour 9 on day 1 of the week,
 which is Monday. Schedules use UTC. The scheduled run passes no `week_start`,
 so the function reports on the last full week.
+
+<CodeGroup>
 
 ```python weekly_reports/app.py
 @app.function(
@@ -140,11 +187,50 @@ so the function reports on the last full week.
 def send_report(week_start: str | None = None) -> SendResult:
 ```
 
+```go main.go
+var _ = app.Function("send-report", func(ctx context.Context, in weekInput) (sendResult, error) {
+	// Retries keep the task ID, so a retried run sends only what the first
+	// attempt did not.
+	id := lazycloud.TaskID(ctx)
+	email := delivery.Email{
+		APIKey: os.Getenv(resendAPIKey.Name),
+		From:   os.Getenv(emailFrom.Name),
+		To:     strings.Split(os.Getenv(emailTo.Name), ","),
+		RunID:  id,
+	}
+	slack := delivery.Slack{WebhookURL: os.Getenv(slackWebhookURL.Name)}
+	run, err := delivery.SendOnce(ctx, runs, id,
+		func(ctx context.Context) (report.Report, error) { return buildReport(ctx, in.WeekStart) },
+		delivery.Channel{Name: "email", Send: email.Send},
+		delivery.Channel{Name: "slack", Send: slack.Send},
+	)
+	return sendResult{Week: run.Report.Figures.Week.Label(), Delivered: run.Delivered}, err
+}, lazycloud.FunctionOptions{
+	Cron:       "0 9 * * 1",
+	CPU:        0.5,
+	Memory:     "512Mi",
+	Timeout:    5 * time.Minute,
+	Retries:    new(2),
+	RetryDelay: time.Minute,
+	Secrets: []string{
+		databaseURL.Name,
+		openAIKey.Name,
+		resendAPIKey.Name,
+		slackWebhookURL.Name,
+		emailFrom.Name,
+		emailTo.Name,
+	},
+})
+```
+
+</CodeGroup>
+
 ## Queries kept as SQL files
 
-Each query is a plain `.sql` file, so you can paste it into any database
-tool and see what the report will show. `%(start)s` and `%(end)s` are the
-first moment of the week and the first moment of the next one.
+Each query is a plain `.sql` file, so you can paste it into any database tool
+and see what the report will show. `%(start)s` and `%(end)s`, `@start` and
+`@end` in Go, are the first moment of the week and the first moment of the
+next one.
 
 ```sql weekly_reports/queries/totals.sql
 SELECT
@@ -162,6 +248,8 @@ statement that writes, and it gives up on a query after 30 seconds. Each row
 is checked against a typed model, so a query that returns the wrong columns
 fails with a clear error and no report goes out.
 
+<CodeGroup>
+
 ```python weekly_reports/database.py
 def load_figures(database_url: str, week: Week) -> Figures:
     with psycopg.connect(database_url, connect_timeout=10, row_factory=dict_row) as connection:
@@ -178,10 +266,38 @@ def load_figures(database_url: str, week: Week) -> Figures:
         )
 ```
 
+```go internal/database/database.go
+	tx, err := connection.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return figures, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '30s'"); err != nil {
+		return figures, err
+	}
+
+	if figures.Totals, err = totals(ctx, tx, week); err != nil {
+		return figures, err
+	}
+	if figures.Previous, err = totals(ctx, tx, week.Previous()); err != nil {
+		return figures, err
+	}
+	rows, _ := tx.Query(ctx, topProductsSQL, bounds(week)) // CollectRows returns its error.
+	figures.TopProducts, err = pgx.CollectRows(rows, pgx.RowToStructByName[report.ProductSales])
+	if err != nil {
+		return figures, fmt.Errorf("run top_products.sql: %w", err)
+	}
+	return figures, nil
+```
+
+</CodeGroup>
+
 ## Numbers from the queries, words from the model
 
 Code builds the table and works out each change from the week before. The
 model receives that table as text and writes only the commentary above it.
+
+<CodeGroup>
 
 ```python weekly_reports/render.py
 def change(current: int, previous: int) -> str:
@@ -190,11 +306,24 @@ def change(current: int, previous: int) -> str:
     return f"{(current - previous) / previous:+.1%}"
 ```
 
+```go internal/report/report.go
+func change(current, previous int64) string {
+	if previous == 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%+.1f%%", float64(current-previous)*100/float64(previous))
+}
+```
+
+</CodeGroup>
+
 A model can still write a number of its own into a sentence. The function
 compares every number in the commentary with the table. When one is missing
 from the table the commentary is left out and the report goes with its tables
 alone, so a made-up figure never reaches the email and the figures still
 arrive.
+
+<CodeGroup>
 
 ```python weekly_reports/commentary.py
 def unsupported_numbers(commentary: str, figures: str) -> list[str]:
@@ -202,6 +331,19 @@ def unsupported_numbers(commentary: str, figures: str) -> list[str]:
     known = set(NUMBER.findall(figures))
     return [number for number in NUMBER.findall(commentary) if number not in known]
 ```
+
+```go internal/report/commentary.go
+// unsupportedNumbers are the numbers the commentary states that appear nowhere
+// in the figures.
+func unsupportedNumbers(commentary, figures string) []string {
+	known := number.FindAllString(figures, -1)
+	return slices.DeleteFunc(number.FindAllString(commentary, -1), func(stated string) bool {
+		return slices.Contains(known, stated)
+	})
+}
+```
+
+</CodeGroup>
 
 ## One report per run across retries
 
@@ -211,6 +353,8 @@ the finished report in the map under that ID before it sends anything, and
 records each channel once it accepts the report. A retry finds the saved
 report, sends it to the channel that failed and skips the one that already
 has it.
+
+<CodeGroup>
 
 ```python weekly_reports/delivery.py
     stored = runs.get(run_id)
@@ -235,6 +379,38 @@ has it.
     return record
 ```
 
+```go internal/delivery/delivery.go
+	run, started, err := runs.Get(ctx, id)
+	if err != nil {
+		return run, err
+	}
+	if !started {
+		if run.Report, err = build(ctx); err != nil {
+			return run, err
+		}
+		if err := runs.Set(ctx, id, run); err != nil {
+			return run, err
+		}
+	}
+	var failures []error
+	for _, channel := range channels {
+		if slices.Contains(run.Delivered, channel.Name) {
+			continue
+		}
+		if err := channel.Send(ctx, run.Report); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", channel.Name, err))
+			continue
+		}
+		run.Delivered = append(run.Delivered, channel.Name)
+		if err := runs.Set(ctx, id, run); err != nil {
+			return run, err
+		}
+	}
+	return run, errors.Join(failures...)
+```
+
+</CodeGroup>
+
 One gap remains: a run can stop after a channel accepts the report and before
 the map records it. The email carries the task ID as an idempotency key, a
 label Resend uses to drop a repeat of the same request, so the retry sends no
@@ -246,7 +422,9 @@ A run you start by hand has a new task ID, so it always sends.
 ## A preview that cannot send
 
 The preview function builds the report with the same code and returns the
-text. Its `secrets` list leaves out the Resend key and the Slack webhook.
+text. Its list of secrets leaves out the Resend key and the Slack webhook.
+
+<CodeGroup>
 
 ```python weekly_reports/app.py
 @app.function(
@@ -262,19 +440,39 @@ def preview(week_start: str | None = None) -> str:
     return report_text(build_report(week_start))
 ```
 
+```go main.go
+var _ = app.Function("preview-report", func(ctx context.Context, in weekInput) (string, error) {
+	built, err := buildReport(ctx, in.WeekStart)
+	if err != nil {
+		return "", err
+	}
+	return built.Text(), nil
+}, lazycloud.FunctionOptions{
+	CPU:     0.5,
+	Memory:  "512Mi",
+	Timeout: 5 * time.Minute,
+	Retries: new(0),
+	Secrets: []string{databaseURL.Name, openAIKey.Name},
+})
+```
+
+</CodeGroup>
+
 ## Adapt it
 
 - `cron` sets the time in UTC; `"0 14 * * 1"` sends at 14:00 UTC on Mondays.
-- A new figure needs a column in `totals.sql`, a field in `Totals` in
-  `models.py` and a row in `metric_rows` in `render.py`.
-- `MODEL` and `INSTRUCTIONS` in `commentary.py` pick the OpenAI model and
-  set the tone of the commentary.
-- `money` in `render.py` formats amounts in dollars; change it for another
-  currency.
+- A new figure needs a column in `totals.sql`, a field in `Totals` and a row
+  in the table, which `render.py` or `report.go` builds.
+- The model and the instructions at the top of `commentary.py` or
+  `commentary.go` pick the OpenAI model and set the tone of the commentary.
+- `money` in `render.py` or `report.go` formats amounts in dollars; change it
+  for another currency.
 
 ## Clean up
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud app delete weekly_reports
 uv run lazycloud secret delete DATABASE_URL
 uv run lazycloud secret delete OPENAI_API_KEY
@@ -284,6 +482,19 @@ uv run lazycloud secret delete REPORT_EMAIL_FROM
 uv run lazycloud secret delete REPORT_EMAIL_TO
 uv run python -c "from weekly_reports.app import RUNS; RUNS.delete()"
 ```
+
+```bash Go
+lazycloud app delete weekly_reports
+lazycloud secret delete DATABASE_URL
+lazycloud secret delete OPENAI_API_KEY
+lazycloud secret delete RESEND_API_KEY
+lazycloud secret delete SLACK_WEBHOOK_URL
+lazycloud secret delete REPORT_EMAIL_FROM
+lazycloud secret delete REPORT_EMAIL_TO
+go run . delete-runs
+```
+
+</CodeGroup>
 
 `deployment stop send-report` pauses only the schedule and keeps the secrets
 and the map.

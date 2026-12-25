@@ -1,0 +1,13 @@
+Closes #{{.Job.Number}}.
+
+{{.Session.Result}}
+
+Tests (`{{.TestCommand}}`) {{if .Tests.Passed}}pass{{else}}fail{{end}}. The agent took {{.Session.Turns}} turns and ${{printf "%.2f" .Session.TotalCostUSD}}.
+{{- if ne .Session.Subtype "success"}} It stopped early: `{{.Session.Subtype}}`.{{end}}
+
+<details><summary>Test output</summary>
+
+```
+{{.Tests.Output}}
+```
+</details>

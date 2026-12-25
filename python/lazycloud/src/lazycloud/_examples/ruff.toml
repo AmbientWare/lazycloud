@@ -1,7 +1,7 @@
 # Lint each example as the standalone project users download, where the SDK
 # is a third-party dependency and the example's package is first-party.
 extend = "../../../../../pyproject.toml"
-src = ["*/project"]
+src = ["*/python"]
 cache-dir = "../../../../../.ruff_cache"
 
 [lint.isort]
