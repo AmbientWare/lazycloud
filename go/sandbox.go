@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"iter"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -200,7 +199,7 @@ func (s *SandboxInstance) SetNetwork(ctx context.Context, network Network) (Netw
 		return Network{}, errors.New("set BlockNetwork or an AllowList, not both")
 	}
 	r := s.request(http.MethodPut, "network")
-	r.body = api.NetworkPolicy{BlockNetwork: network.BlockNetwork, AllowList: slices.Concat([]string{}, network.AllowList)}
+	r.body = api.NetworkPolicy{BlockNetwork: network.BlockNetwork, AllowList: network.AllowList}
 	return networkOf(fetch[api.NetworkPolicy](ctx, s.conn, r))
 }
 

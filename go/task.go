@@ -161,14 +161,14 @@ func (c *Call[Out]) Logs(ctx context.Context, q LogQuery) iter.Seq2[LogEntry, er
 
 // Output is the end of what the task printed.
 func (c *Call[Out]) Output(ctx context.Context) (string, error) {
-	var output strings.Builder
+	var lines []string
 	for entry, err := range c.Logs(ctx, LogQuery{Tail: outputTail}) {
 		if err != nil {
 			return "", err
 		}
-		output.WriteString(strings.TrimSuffix(entry.Data, "\n") + "\n")
+		lines = append(lines, strings.TrimSuffix(entry.Data, "\n"))
 	}
-	return output.String(), nil
+	return strings.Join(lines, "\n"), nil
 }
 
 // Cancel stops the task if it has not finished.

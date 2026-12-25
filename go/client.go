@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,12 @@ const (
 )
 
 var errNoProgress = errors.New("the other side stopped answering")
+
+// encodeAPI writes a value of the public API, which refuses null where a list
+// or an object belongs.
+func encodeAPI(value any) ([]byte, error) {
+	return jsonv2.Marshal(value, json.DefaultOptionsV1(), jsonv2.FormatNilSliceAsNull(false), jsonv2.FormatNilMapAsNull(false)) //nolint:wrapcheck // Callers say what they encode.
+}
 
 // apiRequest is one operation in a workspace.
 type apiRequest struct {
@@ -188,7 +195,7 @@ func (c platform) open(ctx context.Context, r apiRequest, wait time.Duration) (*
 		out.content = body
 		out.header.Set("Content-Type", "application/octet-stream")
 	default:
-		data, err := json.Marshal(body)
+		data, err := encodeAPI(body)
 		if err != nil {
 			return nil, fmt.Errorf("encode the request: %w", err)
 		}
