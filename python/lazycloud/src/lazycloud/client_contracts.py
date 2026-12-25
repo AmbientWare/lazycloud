@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 import inspect
 from collections.abc import Callable, Mapping
 from typing import Any, get_origin, get_type_hints
@@ -20,8 +19,6 @@ from lazycloud._shared.serialization import to_json_value
 from lazycloud.abstractions.metadata import SchemaInput, schema_metadata
 from lazycloud.contracts.api import ClientContract, ClientParameter, ParameterKind
 from lazycloud.json_contracts import validate_json_object
-
-_MISSING = object()
 
 
 class ClientContractError(ValueError):
@@ -61,27 +58,21 @@ def build_client_contract(
 def web_client_contract() -> ClientContract:
     return ClientContract(
         parameters=[
-            _client_parameter(
+            _optional_keyword(
                 "method",
                 {"type": "string"},
-                required=False,
                 default="POST",
-                kind=ParameterKind.keyword,
             ),
-            _client_parameter(
+            _optional_keyword(
                 "path",
                 {"type": "string"},
-                required=False,
                 default="",
-                kind=ParameterKind.keyword,
             ),
-            _client_parameter(
+            _optional_keyword(
                 "json",
                 {"anyOf": [{}, {"type": "null"}]},
-                required=False,
-                kind=ParameterKind.keyword,
             ),
-            _client_parameter(
+            _optional_keyword(
                 "data",
                 {
                     "anyOf": [
@@ -90,10 +81,8 @@ def web_client_contract() -> ClientContract:
                         {"type": "null"},
                     ]
                 },
-                required=False,
-                kind=ParameterKind.keyword,
             ),
-            _client_parameter(
+            _optional_keyword(
                 "headers",
                 {
                     "anyOf": [
@@ -104,10 +93,8 @@ def web_client_contract() -> ClientContract:
                         {"type": "null"},
                     ]
                 },
-                required=False,
-                kind=ParameterKind.keyword,
             ),
-            _client_parameter(
+            _optional_keyword(
                 "params",
                 {
                     "anyOf": [
@@ -124,8 +111,6 @@ def web_client_contract() -> ClientContract:
                         {"type": "null"},
                     ]
                 },
-                required=False,
-                kind=ParameterKind.keyword,
             ),
         ],
         return_schema={},
@@ -160,13 +145,16 @@ def _parameter_from_signature(
     parameter: inspect.Parameter,
     hints: Mapping[str, Any],
 ) -> ClientParameter:
-    default = parameter.default
+    json_schema = _annotation_schema(hints.get(name, Any))
+    kind = _PARAMETER_KINDS[parameter.kind]
+    if parameter.default is inspect.Parameter.empty:
+        return ClientParameter(name=name, json_schema=json_schema, required=True, kind=kind)
     return ClientParameter(
         name=name,
-        json_schema=_annotation_schema(hints.get(name, Any)),
-        required=default is inspect.Parameter.empty,
-        default=_default_payload(default),
-        kind=_PARAMETER_KINDS[parameter.kind],
+        json_schema=json_schema,
+        required=False,
+        default=_default_payload(parameter.default),
+        kind=kind,
     )
 
 
@@ -179,10 +167,11 @@ def _parameters_from_schema(schema: dict[str, JsonValue]) -> list[ClientParamete
         if not isinstance(name, str):
             continue
         parameters.append(
-            _client_parameter(
-                name,
-                _json_schema_from_metadata(field),
+            ClientParameter(
+                name=name,
+                json_schema=_json_schema_from_metadata(field),
                 required=True,
+                kind=ParameterKind.either,
             )
         )
     return parameters
@@ -216,20 +205,15 @@ def _return_schema_from_explicit_schema(
     return _json_schema_from_metadata({"type": "object", "fields": fields})
 
 
-def _client_parameter(
-    name: str,
-    json_schema: dict[str, JsonValue],
-    *,
-    required: bool,
-    default: JsonValue = None,
-    kind: ParameterKind = ParameterKind.either,
+def _optional_keyword(
+    name: str, json_schema: dict[str, JsonValue], *, default: JsonValue = None
 ) -> ClientParameter:
     return ClientParameter(
         name=name,
         json_schema=json_schema,
-        required=required,
+        required=False,
         default=default,
-        kind=kind,
+        kind=ParameterKind.keyword,
     )
 
 
@@ -331,8 +315,6 @@ def _json_schema_from_metadata(value: JsonValue) -> dict[str, JsonValue]:
 
 
 def _default_payload(value: object) -> JsonValue:
-    if value is inspect.Parameter.empty or value is _MISSING or value is dataclasses.MISSING:
-        return None
     try:
         return to_json_value(value)
     except (TypeError, ValueError) as exc:
