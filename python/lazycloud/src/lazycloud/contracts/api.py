@@ -3762,7 +3762,12 @@ class ClientParameter(APIModel):
         Field(description="A JSON Schema (2020-12); an empty object allows any value."),
     ]
     required: bool
-    default: Annotated[Any | None, Field(description="The value of an omitted parameter.")] = None
+    default: Annotated[
+        Any | None,
+        Field(
+            description="An omitted parameter's value, which can be null; required ones have none."
+        ),
+    ] = None
     kind: ParameterKind
 
 
