@@ -1,16 +1,18 @@
 import type { ReactNode } from "react";
 
-import { highlight } from "@/components/ui/code-syntax";
+import { highlight, type Syntax } from "@/components/ui/code-syntax";
 import { cn } from "@/lib/utils";
 
 export function CodeBlock({
   children,
+  syntax,
   header,
   footer,
   className,
   bodyClassName,
 }: {
   children: string;
+  syntax: Syntax;
   header?: ReactNode;
   footer?: ReactNode;
   className?: string;
@@ -33,7 +35,7 @@ export function CodeBlock({
         role="region"
         aria-label="Code example"
       >
-        <code>{highlight(children)}</code>
+        <code>{highlight(children, syntax)}</code>
       </pre>
       {footer ? (
         <div className="min-h-11 border-t border-border px-3.5 font-mono text-2xs text-muted-foreground">

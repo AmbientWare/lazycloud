@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { CodeBlock } from "@/components/ui/code-block";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { LANGUAGES } from "@/lib/languages";
 import { cn } from "@/lib/utils";
 
 import { ComputePlacement } from "./ComputePlacement";
@@ -120,8 +121,8 @@ export function MarketingPlatform() {
               Local to cloud, <em>one code definition.</em>
             </h1>
             <p className="mt-5 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">
-              The compute, schedule and retries an app needs sit in the same Python file as the code
-              that runs, from your laptop to production.
+              The compute, schedule and retries an app needs sit in the same file as the code that
+              runs, from your laptop to production.
             </p>
             <div className="mt-7 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
               <GetStartedButton />
@@ -133,7 +134,10 @@ export function MarketingPlatform() {
               <span>Python</span>
             </div>
             <MarketingCard surface="inset" asChild>
-              <CodeBlock bodyClassName="p-3 text-2xs leading-loose sm:p-4 sm:text-xs">
+              <CodeBlock
+                syntax={LANGUAGES.python.syntax}
+                bodyClassName="p-3 text-2xs leading-loose sm:p-4 sm:text-xs"
+              >
                 {heroExample}
               </CodeBlock>
             </MarketingCard>

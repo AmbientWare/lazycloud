@@ -2,12 +2,14 @@ import type { ReactNode } from "react";
 
 import { DisclosureChevron } from "@/components/shared/DisclosureChevron";
 import { CopyButton } from "@/components/shared/CopyButton";
-import { highlight, type CodeLanguage } from "@/components/ui/code-syntax";
+import { highlight, shellSyntax, type Syntax } from "@/components/ui/code-syntax";
 import type { Schemas } from "@/lib/api/client";
+import { exampleBody } from "@/lib/client-contract";
+import { LANGUAGES, languages } from "@/lib/languages";
+import type { Callee } from "@/lib/languages/language";
 import { invokeUrl } from "@/lib/queries/deployments";
 
-import { curlSnippet, exampleBody, pythonSnippet, shellSingleQuote } from "./playground-form";
-import { pythonCall, sourceImport, sourceSnippet } from "./call-snippets";
+import { curlSnippet, shellSingleQuote } from "./playground-form";
 
 export function CallMethods({
   workspace,
@@ -17,51 +19,65 @@ export function CallMethods({
   detail: Schemas["WorkloadDetail"];
 }) {
   const { workload, release } = detail;
-  const kind = workload.kind;
-  const contract = release.spec.client_contract;
-  const methods = release.spec.http?.methods ?? [];
-  const webApp = kind === "web";
-  const body = webApp ? undefined : exampleBody(contract);
-  const method = webApp && methods.includes("GET") ? "GET" : "POST";
-  const pythonHandler = release.spec.runtime === "python" ? release.spec.handler : undefined;
-  const source = pythonHandler ? sourceImport(pythonHandler) : null;
-  const url = invokeUrl(workspace, detail);
+  const { runtime, handler, client_contract: contract, http } = release.spec;
+  const webApp = workload.kind === "web";
+  const request = {
+    url: invokeUrl(workspace, detail),
+    method: webApp && http?.methods?.includes("GET") ? "GET" : "POST",
+    body: webApp ? undefined : exampleBody(contract),
+  };
+  const written = runtime && LANGUAGES[runtime];
+  const callers = [...languages].sort(
+    (left, right) => Number(right === written) - Number(left === written),
+  );
+  const callee: Callee = {
+    app: workload.app,
+    name: workload.name,
+    kind: http?.kind ?? "function",
+    handler: handler ?? "",
+    contract,
+  };
+  const sdkCall = written?.sdkCall(callee);
+  const localCall = written?.localCall(callee);
 
   return (
     <div className="content-transition min-w-0 divide-y divide-border/70 px-4 py-1">
-      {(contract || webApp) && (
-        <CallSection title="Typed Python package">
-          <Code
-            text={`lazycloud app export ${shellSingleQuote(workload.app)} --workspace ${shellSingleQuote(workspace)}`}
-            language="shell"
-            label="Export typed package"
-          />
+      {(contract || webApp) &&
+        callers.map(({ name, exportOptions }) => (
+          <CallSection key={name} title={`Typed ${name} package`}>
+            <Code
+              text={[
+                `lazycloud app export ${shellSingleQuote(workload.app)}`,
+                ...exportOptions,
+                `--workspace ${shellSingleQuote(workspace)}`,
+              ].join(" ")}
+              syntax={shellSyntax}
+              label={`Export typed ${name} package`}
+            />
+          </CallSection>
+        ))}
+      {written && sdkCall && (
+        <CallSection title={`${written.name} SDK`}>
+          <Code text={sdkCall} syntax={written.syntax} label="SDK calls" />
         </CallSection>
       )}
-      {source && (
-        <CallSection title="Python SDK">
-          <Code text={sourceSnippet(kind, contract, source)} language="python" label="SDK calls" />
-        </CallSection>
-      )}
-      {source && !webApp && (
-        <CallSection title="Local Python">
-          <Code
-            text={`${source.importLine}\n\n${pythonCall("result", `${source.reference}.local`, contract)}\nprint(result)`}
-            language="python"
-            label="Local Python call"
-          />
+      {written && localCall && (
+        <CallSection title={`Local ${written.name}`}>
+          <Code text={localCall} syntax={written.syntax} label={`Local ${written.name} call`} />
         </CallSection>
       )}
       <CallSection title="curl">
-        <Code text={curlSnippet(url, body, method)} language="shell" label="curl command" />
-      </CallSection>
-      <CallSection title="Python requests">
         <Code
-          text={pythonSnippet(url, body, method)}
-          language="python"
-          label="Python HTTP request"
+          text={curlSnippet(request.url, request.body, request.method)}
+          syntax={shellSyntax}
+          label="curl command"
         />
       </CallSection>
+      {callers.map(({ name, syntax, http: { library, code } }) => (
+        <CallSection key={name} title={`${name} ${library}`}>
+          <Code text={code(request)} syntax={syntax} label={`${name} HTTP request`} />
+        </CallSection>
+      ))}
     </div>
   );
 }
@@ -78,15 +94,7 @@ function CallSection({ title, children }: { title: string; children: ReactNode }
   );
 }
 
-function Code({
-  text,
-  label,
-  language,
-}: {
-  text: string;
-  label: string;
-  language: Exclude<CodeLanguage, "auto">;
-}) {
+function Code({ text, label, syntax }: { text: string; label: string; syntax: Syntax }) {
   return (
     <div className="relative min-w-0 rounded-md border bg-muted/20">
       <CopyButton
@@ -100,7 +108,7 @@ function Code({
         aria-label={label}
         tabIndex={0}
       >
-        <code>{highlight(text, language)}</code>
+        <code>{highlight(text, syntax)}</code>
       </pre>
     </div>
   );
