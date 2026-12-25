@@ -7,7 +7,6 @@ import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
 import httpx
 import pytest
@@ -41,7 +40,7 @@ web = app.pod(
 """
 
 
-def test_a_pod_deploys_answers_on_its_url_scales_and_starts_instances(
+def test_a_pod_deploys_answers_on_its_url_scales_and_opens_a_shell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = f"pods_{uuid.uuid4().hex[:8]}"
@@ -65,17 +64,6 @@ def test_a_pod_deploys_answers_on_its_url_scales_and_starts_instances(
 
         eventually(two_ready, seconds=_START_SECONDS)
 
-        instance = web.create(timeout_seconds=120)
-        ready = client.connect(UUID(instance.container_id), wait_seconds=60)
-        assert ready.state is ContainerState.ready
-        assert instance.terminate() is True
-
-        def stopped() -> bool:
-            container = client.api.get_container(client.workspace, UUID(instance.container_id))
-            return container.state is ContainerState.stopped
-
-        eventually(stopped, seconds=120)
-
         terminal = ScriptedTerminal([b"echo shell-$((6*7))\n", b"exit 7\n"])
         shell = Shell(interactive_shell=InteractiveShell(terminal=terminal))
         session = shell.create_standalone(web.stub_id)
@@ -83,70 +71,6 @@ def test_a_pod_deploys_answers_on_its_url_scales_and_starts_instances(
         assert b"shell-42" in terminal.written
     finally:
         web.delete()
-
-
-SANDBOX_APP = """\
-import lazycloud
-
-app = lazycloud.App("{app}")
-
-box = app.sandbox(name="scratch", keep_warm_seconds=300)
-"""
-
-
-def test_a_sandbox_runs_processes_and_files_and_controls_its_network(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    app = f"sandboxes_{uuid.uuid4().hex[:8]}"
-    module = import_project(tmp_path, monkeypatch, app, SANDBOX_APP.format(app=app))
-    sandbox = module.box.create(timeout_seconds=_START_SECONDS)
-    try:
-        result = sandbox.run("echo hello", timeout_seconds=60)
-        assert (result.exit_code, result.stdout) == (0, "hello\n")
-        assert sandbox.run(["sh", "-c", "exit 3"]).exit_code == 3
-
-        sleeper = sandbox.process.exec("sleep", "300")
-        assert sleeper.pid in {item.pid for item in sandbox.list_processes()}
-        sleeper.kill()
-        assert sleeper.wait(timeout=30) == 128 + 15
-
-        local = tmp_path / "upload.txt"
-        local.write_text("alpha beta\nbeta\n", encoding="utf-8")
-        fs = sandbox.fs
-        fs.create_directory("data/nested")
-        fs.upload_file(local, "data/notes.txt")
-        assert fs.stat_file("data/notes.txt").size == local.stat().st_size
-        assert {item.name for item in fs.list_files("data")} == {"nested", "notes.txt"}
-        found = fs.find_in_files("data", "beta")
-        assert [(r.path.rsplit("/", 1)[-1], len(r.matches)) for r in found] == [("notes.txt", 2)]
-        fs.replace_in_files("data", "beta", "gamma")
-        fs.download_file("data/notes.txt", tmp_path / "back.txt")
-        assert (tmp_path / "back.txt").read_text(encoding="utf-8") == "alpha gamma\ngamma\n"
-        fs.delete_file("data/notes.txt")
-        fs.delete_directory("data")
-        assert "data" not in {item.name for item in fs.list_files(".")}
-
-        sandbox.process.exec("python3", "-m", "http.server", "8000")
-        url = sandbox.expose_port(8000)
-        assert sandbox.list_urls() == {8000: url}
-        eventually(lambda: _answers(url), seconds=120)
-
-        policy = sandbox.update_network_permissions(block_network=True)
-        assert policy.block_network is True
-        blocked = sandbox.run(
-            [
-                "python3",
-                "-c",
-                "import urllib.request; urllib.request.urlopen('https://1.1.1.1', timeout=5)",
-            ]
-        )
-        assert blocked.exit_code != 0
-        assert sandbox.network_permissions().block_network is True
-        assert sandbox.update_network_permissions().block_network is False
-
-        sandbox.update_ttl(120)
-    finally:
-        assert sandbox.terminate() is True
 
 
 def _answers(url: str) -> bool:

@@ -1,4 +1,5 @@
 import { CodeBlock } from "@/components/ui/code-block";
+import { LANGUAGES } from "@/lib/languages";
 
 import { MarketingCard, SectionHeading, StatusDot, shell } from "./MarketingPrimitives";
 import { MarketingReveal } from "./MarketingReveal";
@@ -66,6 +67,7 @@ function TypedExportStory({ active }: { active: boolean }) {
             </div>
             <MarketingCard surface="inset" asChild>
               <CodeBlock
+                syntax={LANGUAGES.python.syntax}
                 className="flex flex-1 flex-col"
                 bodyClassName="flex-1 p-3 text-2xs leading-loose sm:p-4 sm:text-xs"
                 footer={

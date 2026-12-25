@@ -311,7 +311,6 @@ class ASGI(HttpWorkload, WorkloadOptions):
     app: Callable[..., Awaitable[Any]] | Callable[..., Any]
     _app_slug: str
     name: str = "asgi"
-    route: str = "/"
     domain: str | None = None
     cpu: CpuRequest | None = DEFAULT_CPU
     memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY

@@ -113,7 +113,7 @@ func TestOptionsReachTheSpecThePythonSDKSends(t *testing.T) {
 				{"name":"bkt","mount_path":"/b","read_only":true,"cloud_bucket":{"bucket":"bkt","prefix":"p/",
 					"force_path_style":false,"access_key_secret":"AK","secret_key_secret":"SK"}}],` + noneContract + `}}`,
 		"en2": `{"image":{"definition":{"base_image":"debian:trixie","base_image_credentials":{"REGISTRY_USERNAME":"me","REGISTRY_PASSWORD":"hunter2"},
-				"commands":["true"],"env":{"B":"2"},"secrets":["T"],"gpu":"T4","architecture":"arm64"},
+				"steps":[{"kind":"shell","command":"true"}],"env":{"B":"2"},"secrets":["T"],"gpu":"T4","architecture":"arm64"},
 				"context":{"directory":"` + directory + `","include":["doc.go","*"]}},
 			"spec":{"kind":"endpoint","name":"en2","runtime":"go","handler":"demo.endpoint.en2",
 			"resources":{"cpu_millis":125,"memory_mib":128},"timeout_seconds":180,"concurrency":3,"keep_warm_seconds":180,

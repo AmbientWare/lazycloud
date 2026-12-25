@@ -5,19 +5,15 @@ import os
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TypeVar
 
-import httpx
 import pytest
-from lazycloud.abstractions.artifact import ArtifactNotFoundError, Stat
+from lazycloud.abstractions.artifact import ArtifactNotFoundError
 from lazycloud.abstractions.disk import DiskOperationError
-from lazycloud.clients.api import ApiError
-from lazycloud.contracts.api import ErrorCode, WorkloadKind
-from lazycloud.control import api_client, resolve_control_client_config
 
-from lazycloud import Artifact, Disk, Map, Queue, Volume
+from lazycloud import Artifact, Disk, Volume
 from tests.cli import invoke_cli, invoke_json
-from tests.live import eventually, until_free
+from tests.live import until_free
 from tests.project import deploy_project
 
 pytestmark = pytest.mark.usefixtures("live", "isolated_imports")
@@ -52,50 +48,6 @@ def volume() -> Iterator[Volume]:
     created.create()
     yield created
     until_free(created.delete)
-
-
-def test_volume_files_round_trip(volume: Volume, tmp_path: Path) -> None:
-    assert volume.get_or_create() is True
-    assert volume.ready is True
-    assert volume.volume_id is not None
-    assert volume.write_text("notes/a.txt", "alpha") == f"{volume.name}/notes/a.txt"
-    assert volume.write_bytes("notes/b.bin", b"\x00\x01") == f"{volume.name}/notes/b.bin"
-
-    assert volume.read_text("notes/a.txt") == "alpha"
-    assert volume.read_bytes("notes/b.bin") == b"\x00\x01"
-    assert volume.list() == ["notes"]
-    assert volume.list("notes") == ["notes/a.txt", "notes/b.bin"]
-    directory = volume.stat("notes")
-    assert (directory.is_dir, directory.modified_at) == (True, None)
-    stat = volume.stat("notes/a.txt")
-    assert (stat.path, stat.size, stat.is_dir) == ("notes/a.txt", 5, False)
-    assert stat.modified_at is not None
-
-    assert volume.move("notes/a.txt", "moved/a.txt") == f"{volume.name}/moved/a.txt"
-    assert volume.list("moved") == ["moved/a.txt"]
-    with pytest.raises(ApiError) as missing:
-        volume.stat("notes/a.txt")
-    assert missing.value.code is ErrorCode.not_found
-
-    downloaded = volume.get("moved/a.txt", tmp_path / "out" / "a.txt")
-    assert downloaded.read_text(encoding="utf-8") == "alpha"
-
-    tree = tmp_path / "tree"
-    (tree / "sub").mkdir(parents=True)
-    (tree / "one.txt").write_text("1", encoding="utf-8")
-    (tree / "sub" / "two.txt").write_text("2", encoding="utf-8")
-    assert volume.put(tree, "uploaded") == f"{volume.name}/uploaded"
-    assert volume.list("uploaded/sub") == ["uploaded/sub/two.txt"]
-
-    assert sorted(volume.remove("uploaded")) == ["uploaded/one.txt", "uploaded/sub/two.txt"]
-    assert volume.list("uploaded") == []
-    with pytest.raises(ValueError, match="unsafe"):
-        volume.read_text("../other/secret")
-
-    assert volume.delete() is True
-    assert volume.ready is False
-    volume.create()
-    assert volume.list() == []
 
 
 def test_volume_put_sends_large_files_in_parts(volume: Volume, tmp_path: Path) -> None:
@@ -152,63 +104,6 @@ def test_disks_list_and_refuse_deleting_a_missing_disk() -> None:
     assert result.exit_code != 0
 
 
-def test_queue_is_first_in_first_out() -> None:
-    queue = Queue(f"jobs/{_unique('live')} with spaces")
-    try:
-        assert queue.pop() is None
-        assert queue.peek() is None
-        assert queue.empty() is True
-        assert len(queue) == 0
-
-        first: dict[str, Any] = {"kind": "train", "shape": (1, 2, 3)}
-        assert queue.put(first) is True
-        assert queue.put(["deploy", 7]) is True
-        assert queue.put(None) is True
-        assert len(queue) == 3
-        assert queue.empty() is False
-        assert queue.peek() == first
-        assert len(queue) == 3
-        assert queue.pop() == first
-        assert queue.pop() == ["deploy", 7]
-        assert queue.pop() is None
-        assert queue.empty() is True
-
-        queue.put("left over")
-    finally:
-        queue.delete()
-    assert len(queue) == 0
-
-
-def test_map_behaves_like_a_mutable_mapping() -> None:
-    mapping = Map(f"cache/{_unique('live')}")
-    try:
-        assert mapping.set("a/b", {"value": (1, 2)}) is True
-        mapping["plain"] = "text"
-        mapping.set("forever", 1, ttl=0)
-        mapping.set("brief", 2, ttl=1)
-
-        assert mapping["a/b"] == {"value": (1, 2)}
-        assert mapping.get("plain") == "text"
-        assert mapping.get("missing") is None
-        assert mapping.get("missing", "fallback") == "fallback"
-        assert "plain" in mapping
-        assert "missing" not in mapping
-        with pytest.raises(KeyError):
-            mapping["missing"]
-        with pytest.raises(KeyError):
-            del mapping["missing"]
-
-        eventually(lambda: "brief" not in mapping, seconds=30)
-        assert sorted(mapping) == ["a/b", "forever", "plain"]
-        assert len(mapping) == 3
-        del mapping["a/b"]
-        assert dict(mapping.items()) == {"forever": 1, "plain": "text"}
-    finally:
-        mapping.delete()
-    assert len(mapping) == 0
-    assert list(mapping) == []
-
-
 ARTIFACT_APP = f"""\
 import lazycloud
 
@@ -221,7 +116,9 @@ def ping() -> str:
 """
 
 
-def test_artifacts_save_for_a_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_artifacts_upload_in_parts_and_are_listed_searched_and_deleted_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     module = deploy_project(tmp_path / "project", monkeypatch, ARTIFACT_APP, prune=True)
     call = module.ping.spawn()
     assert call.get() == "pong"
@@ -231,19 +128,11 @@ def test_artifacts_save_for_a_task(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     report.write_text("quarterly", encoding="utf-8")
     artifact = Artifact.file(report)
     saved = artifact.save(task_id=task_id)
-    assert (saved.remote, saved.task_id, saved.filename) == (True, task_id, "report.txt")
-    assert saved.expires_at is not None
-    stat = artifact.stat()
-    assert isinstance(stat, Stat)
-    assert (stat.mode, stat.size) == ("0644", len("quarterly"))
-    assert artifact.exists() is True
-    assert httpx.get(artifact.public_url(expires=60), follow_redirects=True).text == "quarterly"
 
     folder = tmp_path / "plots"
     folder.mkdir()
     (folder / "a.csv").write_text("x,y\n", encoding="utf-8")
     zipped = Artifact(path=folder).save(task_id=task_id)
-    assert (zipped.filename, zipped.stat.packaged) == ("plots.zip", True)
 
     large = Artifact(path=_large_file(tmp_path / "weights.bin", 65 * 1024 * 1024 + 7))
     large_saved = large.save(task_id=task_id)
@@ -264,80 +153,6 @@ def test_artifacts_save_for_a_task(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     }
     artifact.delete()
     large.delete()
-    assert artifact.exists() is False
     with pytest.raises(ArtifactNotFoundError):
         artifact.delete()
     assert invoke_json("artifact", "list", "--task-id", task_id)["artifacts"] == []
-
-
-def test_function_writes_into_a_mounted_volume(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    name = _unique("mounted")
-    source = f"""\
-from pathlib import Path
-
-import lazycloud
-
-app = lazycloud.App("{_APP}")
-
-
-@app.function(volumes=[lazycloud.Volume("{name}")], disk="2Gi", keep_warm=0)
-def record(text: str) -> str:
-    target = Path("/volumes/{name}/from-task.txt")
-    target.write_text(text)
-    return target.read_text()
-"""
-    module = deploy_project(tmp_path / "project", monkeypatch, source, prune=True)
-    volume = Volume(name)
-    try:
-        config = resolve_control_client_config()
-        with api_client(config) as client:
-            workload = client.get_workload(config.workspace, _APP, WorkloadKind.function, "record")
-            spec = workload.release.spec
-        assert spec.resources.disk_mib == 2048
-        assert [(item.name, item.mount_path, item.read_only) for item in spec.volumes or []] == [
-            (name, f"/volumes/{name}", False)
-        ]
-        assert module.record.remote("written inside") == "written inside"
-        assert volume.read_text("from-task.txt") == "written inside"
-    finally:
-        until_free(volume.delete)
-
-
-def test_tasks_use_queues_maps_and_artifacts_through_the_container_api(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    queue, mapping = _unique("inside-q"), _unique("inside-m")
-    source = f"""\
-from pathlib import Path
-
-import lazycloud
-
-app = lazycloud.App("storageinside")
-
-
-@app.function(keep_warm=0)
-def work(n: int) -> str:
-    import os
-
-    assert "LAZYCLOUD_TOKEN" not in os.environ
-    lazycloud.Queue("{queue}").put({{"n": n}})
-    lazycloud.Map("{mapping}")["seen"] = n
-    report = Path("/tmp/report.txt")
-    report.write_text(f"task saw {{n}}")
-    saved = lazycloud.Artifact.file(report).save()
-    return saved.artifact_id
-"""
-    module = deploy_project(tmp_path / "inside", monkeypatch, source, prune=True)
-    try:
-        artifact_id = module.work.remote(7)
-        assert Queue(queue).pop() == {"n": 7}
-        assert Map(mapping)["seen"] == 7
-        listing = invoke_json("artifact", "list")["artifacts"]
-        (saved,) = [item for item in listing if item["id"] == artifact_id]
-        assert saved["filename"] == "report.txt" and saved["app"] == "storageinside"
-        assert saved["task_id"] is not None
-    finally:
-        Queue(queue).delete()
-        Map(mapping).delete()

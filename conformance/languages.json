@@ -1,0 +1,4 @@
+{
+  "python": {"app": "app", "options": "options", "laptop": ["python3", "laptop.py"]},
+  "go": {"app": ".", "options": "./options", "laptop": ["go", "run", "."], "program": ".lazycloud/app"}
+}

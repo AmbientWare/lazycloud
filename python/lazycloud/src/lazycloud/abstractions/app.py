@@ -311,7 +311,6 @@ class App:
         *,
         name: str = "asgi",
         image: Image | None = None,
-        route: str = "/",
         domain: str | None = None,
         cpu: CpuRequest | None = DEFAULT_CPU,
         memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY,
@@ -347,7 +346,6 @@ class App:
         Args:
             name: Deployment resource name for the ASGI app.
             image: Image definition used to build or select the runtime image.
-            route: Route prefix mounted for the ASGI app.
             cpu, memory, gpu, gpu_count: Compute resources requested per worker.
                 `cpu` counts CPUs, one physical core each.
             timeout_seconds: Maximum request runtime.
@@ -378,7 +376,6 @@ class App:
         *,
         name: str = "realtime",
         image: Image | None = None,
-        route: str = "/",
         domain: str | None = None,
         cpu: CpuRequest | None = DEFAULT_CPU,
         memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY,
@@ -413,7 +410,6 @@ class App:
         Args:
             name: Deployment resource name for the realtime endpoint.
             image: Image definition used to build or select the runtime image.
-            route: Route prefix mounted for realtime traffic.
             cpu, memory, gpu, gpu_count: Compute resources requested per worker.
                 `cpu` counts CPUs, one physical core each.
             timeout_seconds: Maximum connection or message handling runtime.

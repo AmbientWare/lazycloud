@@ -2,7 +2,6 @@ package lazycloud
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -47,7 +46,7 @@ func writeManifest(path string, apps []*App) error {
 	if err != nil {
 		return err
 	}
-	encoded, err := json.Marshal(described)
+	encoded, err := encodeAPI(described)
 	if err != nil {
 		return fmt.Errorf("encode the manifest: %w", err)
 	}
@@ -111,7 +110,7 @@ func define(app *App, w workload) (*definition, error) {
 func describeWorkload(app *App, w workload) (manifest.Workload, error) {
 	d, problems := define(app, w)
 	// The manifest's spec has no source and no image: the CLI adds them.
-	spec, err := json.Marshal(struct {
+	spec, err := encodeAPI(struct {
 		api.WorkloadSpec
 		Source *struct{} `json:"source,omitempty"`
 		Image  *struct{} `json:"image,omitempty"`
