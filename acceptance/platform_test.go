@@ -25,6 +25,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +42,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/acceptance/convert"
+	"github.com/AmbientWare/lazycloud/conformance"
 	"github.com/AmbientWare/lazycloud/internal/agent"
 	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
 	"github.com/AmbientWare/lazycloud/internal/api"
@@ -78,12 +81,21 @@ var objectStore storage.Config
 
 var tlsStore storagetest.HTTPS
 
+// storeInReach is where serveStoreInReach serves objectStore.
+var storeInReach string
+
+const apiPrefix = "/api-at/"
+
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
 
 func runTests(m *testing.M) (code int) {
 	ctx := context.Background()
+	if err := conformance.UseRepositoryPrograms(".."); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	var err error
 	if suite, err = agenttest.StartSuite(ctx, ".."); err != nil {
 		fmt.Fprintln(os.Stderr, "acceptance tests cannot run on this machine:", err)
@@ -122,6 +134,13 @@ func runTests(m *testing.M) (code int) {
 		fmt.Fprintln(os.Stderr, "acceptance tests:", err)
 		return 1
 	}
+	url, stopStore, err := serveStoreInReach(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "acceptance tests:", err)
+		return 1
+	}
+	defer stopStore()
+	storeInReach = url
 	code = m.Run()
 	if err := imagefstest.RemovePulled(ctx, registry); err != nil {
 		fmt.Fprintln(os.Stderr, "acceptance tests left images behind:", err)
@@ -164,6 +183,16 @@ type platform struct {
 type serverOptions struct {
 	dist     string
 	hostLoss bool
+	// storeInReach serves the object store and download links where a
+	// container's own requests reach them.
+	storeInReach bool
+}
+
+// in is the platform for a subtest, which fails instead of the whole test.
+func (p *platform) in(t *testing.T) *platform {
+	scoped := *p
+	scoped.t = t
+	return &scoped
 }
 
 func (p *platform) port() string {
@@ -263,6 +292,45 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	return serve(t, pool, ws, token, opts)
 }
 
+// serveStoreInReach serves the object store at an address of this machine a
+// container reaches, unlike loopback, and returns its URL. A host carries a
+// container's connections to its stores and to nothing else here, so an API's
+// download links are served there too, under apiPrefix and the API's address.
+// It serves until the tests end, because the machine's snapshotter keeps
+// reading a layer from the store that first gave it.
+func serveStoreInReach(ctx context.Context) (url string, stop func(), err error) {
+	route, err := (&net.Dialer{}).DialContext(ctx, "udp4", "192.0.2.1:9")
+	if err != nil {
+		return "", nil, fmt.Errorf("find this machine's address: %w", err)
+	}
+	address, _, err := net.SplitHostPort(route.LocalAddr().String())
+	if err = errors.Join(err, route.Close()); err != nil {
+		return "", nil, fmt.Errorf("find this machine's address: %w", err)
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", net.JoinHostPort(address, "0"))
+	if err != nil {
+		return "", nil, fmt.Errorf("serve the object store: %w", err)
+	}
+	store := strings.TrimPrefix(objectStore.Endpoint, "http://")
+	server := httptest.NewUnstartedServer(&httputil.ReverseProxy{
+		// A signature covers the host and headers the caller sent.
+		Transport: &http.Transport{DisableCompression: true},
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL.Scheme, r.Out.URL.Host = "http", store
+			if link, ok := strings.CutPrefix(r.In.URL.Path, apiPrefix); ok {
+				host, path, _ := strings.Cut(link, "/")
+				r.Out.URL.Host, r.Out.URL.Path, r.Out.URL.RawPath = host, "/"+path, ""
+			}
+		},
+	})
+	if err := server.Listener.Close(); err != nil {
+		return "", nil, fmt.Errorf("serve the object store: %w", err)
+	}
+	server.Listener = listener
+	server.Start()
+	return server.URL, server.Close, nil
+}
+
 func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string, opts serverOptions) *platform {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -273,8 +341,14 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tel.Shutdown(context.Background()) })
+	apiListener := testkit.Listen(t)
+	store := objectStore
+	if opts.storeInReach {
+		store.Endpoint = storeInReach
+		store.Links = storage.Links{URL: storeInReach + apiPrefix + apiListener.Addr().String() + api.LinksPath, Key: []byte("acceptance")}
+	}
 	p := &platform{
-		t: t, pool: pool, control: control.NewControl(pool), storage: storage.NewStorage(pool, objectStore, compute.NewCompute(pool, nil, compute.Config{})),
+		t: t, pool: pool, control: control.NewControl(pool), storage: storage.NewStorage(pool, store, compute.NewCompute(pool, nil, compute.Config{})),
 		execution: execution.NewExecution(pool), ctx: ctx, cancel: cancel, wg: &wg, logger: logger, tel: tel, workspace: ws, token: token,
 	}
 	p.schedules = schedules.NewSchedules(pool, p.execution)
@@ -302,7 +376,6 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 		},
 		MaxIdleConnsPerHost: 1024,
 	}}
-	apiListener := testkit.Listen(t)
 	p.api = "http://" + apiListener.Addr().String()
 	p.compute = compute.NewCompute(pool, p.execution, compute.Config{InstallURL: p.api})
 	vault := secretstest.New(t, pool)

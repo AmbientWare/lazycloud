@@ -4,7 +4,6 @@ package acceptance
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
@@ -70,45 +69,24 @@ async def service_app(scope, receive, send):
         proceed.set()
         await respond(send, 200, b"{}")
         return
-    if path == "/upload":
-        total = 0
-        while True:
-            message = await receive()
-            total += len(message.get("body", b""))
-            if not message.get("more_body"):
-                break
-        await respond(send, 200, json.dumps({"bytes": total}).encode())
-        return
     await respond(send, 404, b"{}")
 
 
 service = app.asgi(name="service", concurrent_requests=8)(service_app)
-
-
-@app.realtime(name="talk")
-def talk(message: str):
-    if message == "many":
-        return (word for word in ["a", "b", "c"])
-    return {"heard": message}
 `
 
-func asgiSpec(source, name, handler string, kind apitypes.HttpKind, concurrency int) apitypes.WorkloadSpec {
-	s := spec(name, handler, source, &apitypes.HttpSpec{Kind: kind})
+func asgiSpec(source, name, handler string, concurrency int) apitypes.WorkloadSpec {
+	s := spec(name, handler, source, &apitypes.HttpSpec{Kind: apitypes.HttpKindWeb})
 	s.Concurrency = &concurrency
 	return s
 }
 
-// An ASGI app sees the client's headers without the platform token,
-// streams events as it writes them, takes an upload too large to replay
-// and upgrades WebSockets; a realtime handler answers each message.
-func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
+// A web app sees the client's headers, but not the platform token.
+func TestAWebAppSeesItsCallersHeadersWithoutThePlatformToken(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": asgiApp})
-	p.deploy("web",
-		asgiSpec(source, "service", "app:service", apitypes.HttpKindWeb, 8),
-		asgiSpec(source, "talk", "app:talk", apitypes.HttpKindRealtime, 4),
-	)
+	p.deploy("web", asgiSpec(source, "service", "app:service", 8))
 	service := p.describe("web", apitypes.WorkloadKindWeb, "service")
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.Url+"/headers", nil)
@@ -135,54 +113,6 @@ func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
 		!strings.HasPrefix(echoed.Headers["x-forwarded-for"], "127.0.0.1") || echoed.Headers["host"] != host {
 		t.Fatalf("headers the workload saw: %v", echoed.Headers)
 	}
-
-	resp, err = p.request(http.MethodGet, service.Url+"/events", p.token, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	heldEvents(t, resp.Body, func() {
-		if status, _, _ := p.call(http.MethodGet, service.Url+"/proceed", ""); status != http.StatusOK {
-			t.Fatalf("let the events go on: %d", status)
-		}
-	})
-	_ = resp.Body.Close()
-
-	payload := bytes.Repeat([]byte("x"), 5<<20)
-	upload, err := http.NewRequestWithContext(t.Context(), http.MethodPost, service.Url+"/upload", io.MultiReader(bytes.NewReader(payload)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	upload.Header.Set("Authorization", "Bearer "+p.token)
-	resp, err = p.client.Do(upload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(body) != fmt.Sprintf(`{"bytes": %d}`, len(payload)) {
-		t.Fatalf("upload: %d %s", resp.StatusCode, body)
-	}
-
-	ws := p.dialWebSocket(service.Url+"/ws", p.token)
-	ws.send("hi")
-	if got := ws.receive(); got != "echo:hi" {
-		t.Fatalf("websocket echo %q", got)
-	}
-	ws.close()
-
-	talk := p.describe("web", apitypes.WorkloadKindWeb, "talk")
-	rt := p.dialWebSocket(talk.Url, p.token)
-	rt.send("hello")
-	if got := rt.receive(); got != `{"heard": "hello"}` {
-		t.Fatalf("realtime answer %q", got)
-	}
-	rt.send("many")
-	for _, want := range []string{"a", "b", "c"} {
-		if got := rt.receive(); got != want {
-			t.Fatalf("realtime item %q; want %q", got, want)
-		}
-	}
-	rt.close()
 }
 
 // heldEvents reads the first event of asgiApp's stream, which the app sent
@@ -210,12 +140,7 @@ type webSocket struct {
 	r    *bufio.Reader
 }
 
-func (p *platform) dialWebSocket(rawURL, token string) *webSocket {
-	p.t.Helper()
-	return p.dialWebSocketVia(p.edgeAddr, rawURL, token)
-}
-
-func (p *platform) dialWebSocketVia(addr, rawURL, token string) *webSocket {
+func (p *platform) dialWebSocket(addr, rawURL, token string) *webSocket {
 	p.t.Helper()
 	u, err := url.Parse(rawURL)
 	if err != nil {

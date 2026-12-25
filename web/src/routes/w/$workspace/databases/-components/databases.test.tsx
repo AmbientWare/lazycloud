@@ -390,8 +390,8 @@ it.each([
 
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Connect" }));
   const panel = screen.getByRole("tabpanel", { name: "Connect" });
-  expect(panel).toHaveTextContent("databases=[orders]");
-  expect(panel).toHaveTextContent("psycopg.connect(orders.url)");
+  expect(panel).toHaveTextContent("databases=[db]");
+  expect(panel).toHaveTextContent("psycopg.connect(db.url)");
   expect(panel).toHaveTextContent(connect);
 });
 

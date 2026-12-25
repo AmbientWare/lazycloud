@@ -83,15 +83,16 @@ func (i *Image) definition() (api.ImageDefinition, error) {
 	if len(credentials) > 0 {
 		definition.BaseImageCredentials = &credentials
 	}
+	commands := i.Commands
 	if i.Docker {
-		var steps []api.ImageStep
-		for _, command := range dockerInstallCommands() {
-			steps = append(steps, api.ImageStep{Kind: api.Shell, Command: &command})
+		commands = slices.Concat(dockerInstallCommands(), commands)
+	}
+	if len(commands) > 0 {
+		steps := make([]api.ImageStep, len(commands))
+		for n, command := range commands {
+			steps[n] = api.ImageStep{Kind: api.Shell, Command: &command}
 		}
 		definition.Steps = &steps
-	}
-	if len(i.Commands) > 0 {
-		definition.Commands = &i.Commands
 	}
 	if len(i.Env) > 0 {
 		definition.Env = &i.Env
