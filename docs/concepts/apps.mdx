@@ -281,9 +281,9 @@ uv run lazycloud app export page_stats
 
 This writes a typed package to `lazycloud_clients/page_stats`, so another
 project can call the deployed functions with `remote()`, `spawn()` and `map()` and
-the endpoints with `request()`, without your source. ASGI routes get typed methods from the app's
-OpenAPI schema, from `/openapi.json` unless `--openapi-path` or `--openapi`
-points elsewhere.
+the endpoints with `request()`, without your source. The app can be written in
+Go. Web app routes get typed methods from the app's OpenAPI schema, read from
+`/openapi.json` unless `--openapi-path` or `--openapi` points elsewhere.
 
 The package holds no credentials, since callers sign in with `lazycloud login`.
 Pods and sandboxes aren't exported, and a contract change needs a new export.
@@ -291,8 +291,40 @@ Pods and sandboxes aren't exported, and a contract change needs a new export.
 </Tab>
 <Tab title="Go">
 
-`lazycloud.Lookup` finds a deployed function by its app and name, written in
-either language. You give the input and output types:
+```bash
+lazycloud app export page_stats --language go
+```
+
+This writes a typed Go package to `lazycloudclients/pagestats`, so another program
+can call the deployed app, written in either language, without its source:
+
+```go
+import "example.com/shop/lazycloudclients/pagestats"
+```
+
+```go
+in := pagestats.AnalyzePageInput{URL: "https://example.com"}
+stats, err := pagestats.AnalyzePage.Remote(ctx, in)
+if err != nil {
+	return err
+}
+fmt.Println(stats.Words, stats.Links)
+```
+
+Functions have `Remote`, `Spawn`, `SpawnArgs`, `Map` and `SpawnMap`, and endpoints
+have a typed `Request`. A web app has a method for each route in its OpenAPI schema,
+read from `/openapi.json` unless `--openapi-path` or `--openapi` points elsewhere.
+Leave an optional argument out and the workload's default applies.
+
+The package imports `github.com/AmbientWare/lazycloud-go` and holds no credentials.
+It calls the workspace it was exported from, signed in through `lazycloud login`
+or an [access token](/platform/auth#ci-and-scripts). A contract change needs a new
+export, which formats the package with your Go toolchain. Functions that take
+arguments by position only, such as Python's `*args`, are left out, and the
+command names them.
+
+For a single function, `lazycloud.Lookup` needs no export. You give the input and
+output types:
 
 ```go
 type PageInput struct {
@@ -315,12 +347,8 @@ if err != nil {
 fmt.Println(stats.Words, stats.Links)
 ```
 
-`Spawn`, `Map` and `SpawnMap` work on it too. It needs no source and no CLI, only a
-sign-in or an [access token](/platform/auth#ci-and-scripts). Another project's
-endpoint is called over HTTP with a token.
-
-`lazycloud app export` writes a Python package. It covers apps written in Go too,
-for their Python callers.
+`Spawn`, `Map` and `SpawnMap` work on it too. It needs no CLI, only the same
+sign-in.
 
 </Tab>
 </Tabs>

@@ -11,6 +11,11 @@
   gives the same `WorkloadDefinition`s; commands and sessions never touch a
   language or a callable. A program's description can hold registry
   credentials: never print it or leave it on disk.
+- `client_export` writes the packages of `lazycloud app export`. `contracts`
+  reads what the deployed workloads take and return, `schemas` turns their
+  JSON Schemas into types, and each language is one writer of files over
+  those. Python packages call through `client_handles`, Go packages through
+  `go/exported.go`.
 - An image's context and digest cover its manifests and declared local
   dependencies, not the project's own source. Refuse a dependency path
   outside the project root.

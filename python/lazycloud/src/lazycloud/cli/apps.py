@@ -16,7 +16,7 @@ from lazycloud.clients.api import ApiClient, pages
 from lazycloud.contracts.api import App, AppPage, LiveAppState
 
 app_app = typer.Typer(help="Manage deployed applications.")
-app_app.command("export", help="Generate a typed Python package for an app.")(app_export)
+app_app.command("export", help="Write a typed Python or Go package that calls an app.")(app_export)
 
 _APP_ARGUMENT = typer.Argument(help="App name or ID.")
 

@@ -52,68 +52,6 @@ def build_client_contract(
     return ClientContract(parameters=parameters, return_schema=return_schema)
 
 
-def web_client_contract() -> ClientContract:
-    return ClientContract(
-        parameters=[
-            _optional_keyword(
-                "method",
-                {"type": "string"},
-                default="POST",
-            ),
-            _optional_keyword(
-                "path",
-                {"type": "string"},
-                default="",
-            ),
-            _optional_keyword(
-                "json",
-                {"anyOf": [{}, {"type": "null"}]},
-            ),
-            _optional_keyword(
-                "data",
-                {
-                    "anyOf": [
-                        {"type": "string", "format": "binary"},
-                        {"type": "string"},
-                        {"type": "null"},
-                    ]
-                },
-            ),
-            _optional_keyword(
-                "headers",
-                {
-                    "anyOf": [
-                        {
-                            "type": "object",
-                            "additionalProperties": {"type": "string"},
-                        },
-                        {"type": "null"},
-                    ]
-                },
-            ),
-            _optional_keyword(
-                "params",
-                {
-                    "anyOf": [
-                        {"type": "object"},
-                        {
-                            "type": "array",
-                            "items": {
-                                "type": "array",
-                                "prefixItems": [{"type": "string"}, {}],
-                                "minItems": 2,
-                                "maxItems": 2,
-                            },
-                        },
-                        {"type": "null"},
-                    ]
-                },
-            ),
-        ],
-        return_schema={},
-    )
-
-
 def _type_hints(func: Callable[..., Any]) -> dict[str, Any]:
     try:
         return get_type_hints(func, include_extras=True)
@@ -200,18 +138,6 @@ def _return_schema_from_explicit_schema(
     if not fields:
         return {}
     return _json_schema_from_metadata({"type": "object", "fields": fields})
-
-
-def _optional_keyword(
-    name: str, json_schema: dict[str, JsonValue], *, default: JsonValue = None
-) -> ClientParameter:
-    return ClientParameter(
-        name=name,
-        json_schema=json_schema,
-        required=False,
-        default=default,
-        kind=ParameterKind.keyword,
-    )
 
 
 class _ValueSchema(GenerateJsonSchema):
@@ -321,5 +247,4 @@ def _default_payload(value: object) -> JsonValue:
 __all__ = [
     "ClientContractError",
     "build_client_contract",
-    "web_client_contract",
 ]

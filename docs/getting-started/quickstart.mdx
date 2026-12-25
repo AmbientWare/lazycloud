@@ -232,23 +232,43 @@ fmt.Println(string(response.Body))
 
 </CodeGroup>
 
-From another Python project, a generated package gives typed calls without your
+From another project, a generated package gives typed calls without your
 source. Run the export there:
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud app export quickstart
 ```
 
-```python
+```bash Go
+lazycloud app export quickstart --language go
+```
+
+</CodeGroup>
+
+<CodeGroup>
+
+```python Python
 from lazycloud_clients.quickstart import greet
 
 print(greet.request("LazyCloud"))
 ```
 
+```go Go
+greeting, err := quickstart.Greet.Request(ctx, quickstart.GreetInput{Name: "LazyCloud"})
+if err != nil {
+	return err
+}
+fmt.Println(greeting.Greeting)
+```
+
+</CodeGroup>
+
 All three return `{"greeting": "hello LazyCloud"}`, the typed package as a typed
 object. [Calls from other
 projects](/concepts/apps#call-deployed-workloads-from-other-projects) covers
-regenerating the package after a deploy, and calling from another Go program.
+regenerating the package after a deploy.
 
 ## Clean up
 

@@ -41,7 +41,8 @@ class ResourceManifest(BaseModel):
     deployment_id: UUID
     deployment_version: int
     release_id: UUID
-    client_contract: ClientContract
+    # None for a web app, which describes its routes itself.
+    client_contract: ClientContract | None = None
     url: str | None = None
     methods: tuple[str, ...] = ()
     authorized: bool = True
