@@ -10,9 +10,11 @@ and logs.
 ## Define a schedule
 
 This function counts files in a volume every day at 03:00 UTC. Save it as
-`daily_report.py`:
+`daily_report.py` or `main.go`:
 
-```python
+<CodeGroup>
+
+```python Python
 from pathlib import Path
 
 from lazycloud import App, Volume
@@ -28,19 +30,73 @@ def count_files() -> dict[str, int]:
     return {"files": count}
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var (
+	app     = lazycloud.NewApp("daily_report")
+	uploads = lazycloud.Volume{Name: "report-inputs", MountPath: "/inputs"}
+)
+
+type FileCount struct {
+	Files int `json:"files"`
+}
+
+var countFiles = app.Function("count-files", func(ctx context.Context, _ lazycloud.None) (FileCount, error) {
+	var count FileCount
+	err := filepath.WalkDir(uploads.Path(), func(_ string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() {
+			count.Files++
+		}
+		return err
+	})
+	fmt.Println("Stored files:", count.Files)
+	return count, err
+}, lazycloud.FunctionOptions{Cron: "0 3 * * *", Volumes: []lazycloud.VolumeMount{uploads}})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 ## Trigger it
 
 Deploying the function registers its schedule:
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud deploy daily_report:count_files
 ```
 
+```bash Go
+lazycloud deploy .:count-files
+```
+
+</CodeGroup>
+
 One run right now, without waiting for the schedule:
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud run daily_report:count_files
 ```
+
+```bash Go
+lazycloud run .:count-files
+```
+
+</CodeGroup>
 
 The first run creates the declared volume or reuses an existing one. While the
 volume is empty, the function returns `{"files": 0}`. Upload files to
@@ -64,6 +120,7 @@ Other aliases are `@daily`, `@midnight`, `@weekly`, `@monthly`,
 
 ## Schedule options
 
+A scheduled run passes no arguments, so every parameter needs a default.
 Scheduled runs use the function's timeout and
 [retry](/concepts/timeouts-and-retries) settings. A run that
 overlaps the previous one queues behind it unless the function has

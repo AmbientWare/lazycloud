@@ -3,7 +3,9 @@ title: "Cold starts"
 description: "What runs between a call and a ready container, which part each setting shortens, and where to read the stages."
 ---
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Autoscaler, GpuType, Volume
 
 app = App("inference")
@@ -26,6 +28,46 @@ def embed(texts: list[str]) -> list[list[float]]:
     return MODEL["embedder"](texts)
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var (
+	app     = lazycloud.NewApp("inference")
+	weights = lazycloud.Volume{Name: "weights", MountPath: "/weights"}
+	model   *Model
+)
+
+func loadModel(ctx context.Context, start lazycloud.StartupContext) error {
+	var err error
+	model, err = openModel("/weights/embedder.safetensors") // your loading code
+	return err
+}
+
+type EmbedInput struct {
+	Texts []string `json:"texts"`
+}
+
+var embed = app.Endpoint("embed", func(ctx context.Context, in EmbedInput) ([][]float64, error) {
+	return model.Embed(ctx, in.Texts)
+}, lazycloud.EndpointOptions{
+	GPU:        []lazycloud.GPUType{lazycloud.L4},
+	Memory:     "16Gi",
+	Volumes:    []lazycloud.VolumeMount{weights},
+	OnStart:    []lazycloud.StartHook{loadModel},
+	Autoscaler: &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: 4, TasksPerContainer: 8},
+})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 The model loads once per container, one container is always up, and the
 weights come from a volume rather than the image.
 
@@ -42,7 +84,7 @@ its code runs:
 | Source | The host fetches your code as a source archive. |
 | Disk | Disks and volumes attach. |
 | Create | The container process starts. |
-| Runtime | The runner imports your module and runs `on_start`. |
+| Runtime | The runner imports your module, or starts your Go program, and runs `on_start`. |
 
 The dashboard's task view draws them as a timeline: queued, conversion,
 preparation, and execution, with the time each took. From the CLI,
@@ -62,8 +104,9 @@ serves every call the container handles. Loading inside the function body
 repeats the work per call. [Lifecycle hooks](/concepts/functions#load-a-model-once-per-container)
 covers the hook's arguments.
 
-On endpoints, `checkpoint_enabled=True` lets a new container restore a worker
-that already ran `on_start` instead of running it again.
+On endpoints, `checkpoint_enabled=True`, or `Checkpoint: true` in Go, lets a new
+container restore a worker that already ran `on_start` instead of running it
+again.
 
 ## Keep containers warm
 

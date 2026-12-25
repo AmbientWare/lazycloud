@@ -8,9 +8,12 @@ longer belong in a [volume](/concepts/volumes).
 
 ## Save one
 
-Save this as `report.py`. The task writes a CSV and returns a download URL:
+Save this as `report.py` or `main.go`. The task writes a CSV and returns a
+download URL:
 
-```python
+<CodeGroup>
+
+```python Python
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -29,36 +32,96 @@ def create_report(amounts_cents: list[int]) -> str:
         return artifact.public_url(expires=3600)
 ```
 
-```bash
+```go Go
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("reports")
+
+type Sales struct {
+	AmountsCents []int `json:"amounts_cents"`
+}
+
+var createReport = app.Function("create_report", func(ctx context.Context, in Sales) (string, error) {
+	total := 0
+	for _, amount := range in.AmountsCents {
+		total += amount
+	}
+	csv := fmt.Sprintf("sales,total_cents\n%d,%d\n", len(in.AmountsCents), total)
+	saved, err := lazycloud.Artifact{Name: "sales.csv", Reader: strings.NewReader(csv)}.Save(ctx)
+	if err != nil {
+		return "", err
+	}
+	link, err := saved.PublicURL(ctx, time.Hour)
+	return link.Url, err
+})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+<CodeGroup>
+
+```bash Python
 uv run lazycloud run report:create_report '[1200, 3500, 800]'
 ```
+
+```bash Go
+lazycloud run .:create_report '[1200, 3500, 800]'
+```
+
+</CodeGroup>
 
 Open the returned URL to download `sales.csv`. Anyone with that URL can read
 the file until it expires. LazyCloud attaches the task ID for you.
 
-`save()` uploads the file and returns a `SavedArtifact` with `artifact_id`,
-`task_id`, and `filename`. If the path is a directory, `save()` zips it first.
+`save()` uploads the file and returns a `SavedArtifact`. In Python it has
+`artifact_id`, `task_id`, and `filename`; in Go it has the `ID`, and `Info(ctx)`
+reads the rest. If the path is a directory, `save()` zips it first.
 
 Other ways to construct one:
 
-```python
+<CodeGroup>
+
+```python Python
 Artifact.file(path, content_type=None, task_id=None)   # an existing file
 Artifact.from_file(file_handle, suffix="")              # an open binary handle
 Artifact.from_pil_image(image, format="png")            # a PIL image
 Artifact(path=path, content_type="text/csv")            # explicit metadata
 ```
 
-`artifact.zip_dir(dir_path)` zips a directory so a folder can be saved as one
-artifact.
+```go Go
+reports := []lazycloud.Artifact{
+	{Path: "sales.csv"},                          // an existing file or directory
+	{Name: "sales.csv", Reader: file},            // anything that reads
+	{Path: "sales.txt", ContentType: "text/csv"}, // explicit metadata
+	{Path: "sales.csv", TaskID: taskID},          // from outside the task's container
+}
+```
+
+</CodeGroup>
+
+In Python, `artifact.zip_dir(dir_path)` zips a directory so a folder can be saved as
+one artifact.
 
 ## Retrieve one
 
 `artifact.public_url(expires=3600)` returns a URL that serves the file without
 authentication until it expires, so a browser or a webhook can use it.
-`artifact.exists()` and `artifact.stat()` check and describe the saved file.
+`artifact.exists()` and `artifact.stat()` check and describe the saved file. In Go,
+`PublicURL`, `Exists`, and `Info` are methods of `lazycloud.SavedArtifact{ID: id}`.
 
 Deleting the task that produced an artifact leaves the artifact in place.
-Saving from outside the producing container needs an explicit `task_id=...`. The
+Saving from outside the producing container needs an explicit task ID. The
 [dashboard](/platform/dashboard#retrieve-files) lists, previews, and downloads
 them.
 
@@ -69,9 +132,10 @@ for one day, Team for 30 days, and Business for 90 days. Complimentary accounts
 get the Business window.
 
 The plan at upload time sets the window, and it counts from the upload.
-`saved.expires_at` and the dashboard show the expiry date. Public URLs do not
-outlive the artifact, and `artifact.delete()` removes one sooner. Artifacts bill
-as volume storage. See [Plans and limits](/platform/plans).
+`saved.expires_at`, `Info(ctx)` in Go, and the dashboard show the expiry date.
+Public URLs do not outlive the artifact, and `artifact.delete()` removes one
+sooner. Artifacts bill as volume storage. See [Plans and
+limits](/platform/plans).
 
 `uv run lazycloud artifact list`, `usage`, and `delete` manage artifacts from a
 terminal. See [storage commands](/cli/storage#lazycloud-artifact).

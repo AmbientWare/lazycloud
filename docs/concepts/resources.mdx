@@ -1,11 +1,13 @@
 ---
 title: "Resources and options"
-description: "Size a container with CPU, memory, disk, and GPUs, choose capacity and placement, and look up every decorator option and default."
+description: "Size a container with CPU, memory, disk, and GPUs, choose capacity and placement, and look up every option and default."
 ---
 
 ## Size a container
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App
 
 app = App("render")
@@ -16,12 +18,43 @@ def render(scene: dict[str, float]) -> str:
     ...
 ```
 
-`cpu` and `memory` are reservations the container always keeps. A pair adds a
-ceiling, so this function reserves 1 CPU and 2 GiB, is throttled at 4 CPUs, and
-is killed above 8 GiB. Smaller reservations start faster. One CPU is one
-physical core, two vCPUs on LazyCloud hosts. Volumes and cloud buckets add to
-the memory reservation, as [memory for mounts](/concepts/volumes#memory-for-mounts)
-explains.
+```go Go
+package main
+
+import (
+	"context"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("render")
+
+type RenderInput struct {
+	Scene map[string]float64 `json:"scene"`
+}
+
+var render = app.Function("render", renderScene, lazycloud.FunctionOptions{
+	CPU: 1, CPULimit: 4,
+	Memory: "2Gi", MemoryLimit: "8Gi",
+	Disk: "20Gi",
+})
+
+func renderScene(ctx context.Context, in RenderInput) (string, error) {
+	// ...
+	return "", nil
+}
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+`cpu` and `memory` are reservations the container always keeps. A pair in
+Python, or `CPULimit` and `MemoryLimit` in Go, adds a ceiling, so this function
+reserves 1 CPU and 2 GiB, is throttled at 4 CPUs, and is killed above 8 GiB.
+Smaller reservations start faster. One CPU is one physical core, two vCPUs on
+LazyCloud hosts. Volumes and cloud buckets add to the memory reservation, as
+[memory for mounts](/concepts/volumes#memory-for-mounts) explains.
 
 `disk` caps a container's scratch space, which is gone when the container
 stops. Unset, the container has no cap of its own.
@@ -29,7 +62,9 @@ Files that must last go in a [volume](/concepts/volumes).
 
 ## Request a GPU
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import GpuType
 
 
@@ -38,10 +73,28 @@ def embed(texts: list[str]) -> list[list[float]]:
     ...
 ```
 
+```go Go
+type EmbedInput struct {
+	Texts []string `json:"texts"`
+}
+
+var embed = app.Function("embed", func(ctx context.Context, in EmbedInput) ([][]float64, error) {
+	// ...
+	return nil, nil
+}, lazycloud.FunctionOptions{
+	GPU:      []lazycloud.GPUType{lazycloud.L4},
+	GPUCount: 1,
+	Memory:   "16Gi",
+})
+```
+
+</CodeGroup>
+
 Models are `GpuType.T4`, `A10G`, `L4`, `L40S`, `A100_40`, `RTXPro6000` and
 `H100`. A list is a preference order: `gpu=[GpuType.L40S, GpuType.A10G,
 GpuType.Any]` takes the first model with free capacity, and `GpuType.Any` at
-the end takes whatever is left. Each model bills at its own rate, so a
+the end takes whatever is left. Go names the models `lazycloud.T4` to
+`lazycloud.H100`, and `lazycloud.AnyGPU`. Each model bills at its own rate, so a
 fallback can cost more than the first choice.
 `gpu_count` sets GPUs per container, and your [plan](/platform/plans) sets
 how many GPUs run at once.
@@ -54,11 +107,12 @@ refused.
 
 ## Preemptible capacity
 
-Workloads run on cheaper preemptible capacity by default, which the provider
-can reclaim without notice. A preempted function call retries, and a preempted
+Workloads run on cheaper preemptible capacity by default, which the provider can
+reclaim without notice. A preempted function call retries, and a preempted
 endpoint container is replaced, so functions that are safe to repeat lose
-little. `preemptible=False` keeps a workload on capacity that isn't reclaimed,
-at a CPU and memory [premium](/platform/plans#compute-pricing).
+little. `preemptible=False`, or `Preemptible: new(false)` in Go, keeps a
+workload on capacity that isn't reclaimed, at a CPU and memory
+[premium](/platform/plans#compute-pricing).
 
 ## Placement
 
@@ -75,7 +129,9 @@ Two options narrow that:
 
 ## Defaults
 
-| | Function | Endpoint | ASGI and realtime | Pod and dev box | Sandbox |
+These are Python's names; the values are the same in Go.
+
+| | Function | Endpoint | Web app and realtime | Pod and dev box | Sandbox |
 | --- | --- | --- | --- | --- | --- |
 | `cpu` | `0.125` | `0.125` | `0.125` | `1.0` | `0.125` |
 | `memory` | `"128Mi"` | `"128Mi"` | `"128Mi"` | `"128Mi"` | `128` MiB |
@@ -95,37 +151,46 @@ devbox requires `memory` and `disk`, its root disk size.
 
 ## Options
 
-Options apply to functions, endpoints, ASGI apps, and realtime handlers unless
+Options apply to functions, endpoints, web apps, and realtime handlers unless
 a row says otherwise. Pods and sandboxes take the sizing, storage, and placement
 options, and their pages list the rest.
 
-| Option | Type | What it does |
-| --- | --- | --- |
-| `image` | `Image` | [Container image](/concepts/images). Defaults to the managed Python image. |
-| `name` | `str` | Workload name. Defaults to the decorated callable's name. |
-| `cpu` | `float` or `(float, float)` | CPUs reserved, or reserved and ceiling. |
-| `memory` | `str` or `(str, str)` | Memory reserved, or reserved and ceiling, for example `"512Mi"` or `("2Gi", "8Gi")`. |
-| `disk` | `str` | Scratch disk, for example `"20Gi"`. |
-| `gpu` | `GpuType \| list[GpuType]` | GPU model, or a preference list. |
-| `gpu_count` | `int` | GPUs per container. Set it with `gpu`. |
-| `timeout_seconds` | `int` | Limit for one call or request. |
-| `retries`, `retry_policy` | `int`, `RetryPolicy` | Extra attempts after a failure. Functions and endpoints. See [retries](/concepts/timeouts-and-retries). |
-| `keep_warm` | `int` | Idle seconds a container waits for the next call. `keep_warm_seconds` on ASGI and realtime. |
-| `concurrency` | `int` | Calls or requests one process serves at once. `concurrent_requests` on ASGI and realtime. |
-| `workers` | `int` | Server processes per container. Not on functions. |
-| `autoscaler` | `Autoscaler` | Container floor, ceiling, and load per container. See [Scaling](/concepts/scaling). |
-| `max_pending_tasks` | `int` | Queued calls before new ones are refused. |
-| `env` | `dict[str, str]` | Plain environment variables. |
-| `secrets` | `list[str]` | [Secret](/concepts/secrets) names, injected as environment variables. |
-| `volumes` | `list` | [`Volume` and `CloudBucket`](/concepts/volumes) mounts. |
-| `on_start` | callable | Runs before a container accepts work. See [lifecycle hooks](/concepts/functions#load-a-model-once-per-container). |
-| `authorized` | `bool` | Whether HTTP calls need a workspace bearer token, or a signed-in browser of a workspace member or of a viewer given the app. |
-| `domain` | `str` | [Custom domain](/platform/domains). Endpoints, ASGI, and realtime. |
-| `callback_url` | `str` | Webhook called with [task events](/concepts/tasks-and-logs#callbacks). |
-| `task_policy` | `TaskPolicy` | Scheduling policy for invocations. |
-| `inputs` / `outputs` | schema | Schema metadata for clients and validation. Functions and endpoints. |
-| `docker_enabled` | `bool` | Give the container its own Docker daemon. Not on ASGI or realtime. |
-| `preemptible` | `bool` | Allow reclaimable capacity. Defaults to `True`. |
-| `machine` | `str` | A joined machine this workload must run on. |
-| `region`, `availability_zone` | `str` | Placement inside the workspace's cloud. |
-| `metadata` | `dict` | Custom metadata stored with the deployment. Not on ASGI or realtime. |
+A Go option is a field of the workload's options struct. Times are a
+`time.Duration` in whole seconds. A field whose zero value means something is a
+pointer, so that leaving it out keeps the default: `Retries: new(0)`,
+`KeepWarm: new(5 * time.Minute)`, `Preemptible: new(false)`.
+
+| Python | Python type | Go | What it does |
+| --- | --- | --- | --- |
+| `image` | `Image` | `Image` | [Container image](/concepts/images). Python defaults to the managed Python image, Go to plain Debian. |
+| `name` | `str` | The first argument | Workload name. In Python it defaults to the decorated callable's name. |
+| `cpu` | `float` or `(float, float)` | `CPU`, `CPULimit` | CPUs reserved, or reserved and ceiling. |
+| `memory` | `str` or `(str, str)` | `Memory`, `MemoryLimit` | Memory reserved, or reserved and ceiling, for example `"512Mi"` or `("2Gi", "8Gi")`. |
+| `disk` | `str` | `Disk` | Scratch disk, for example `"20Gi"`. |
+| `gpu` | `GpuType \| list[GpuType]` | `GPU` | GPU model, or a preference list. |
+| `gpu_count` | `int` | `GPUCount` | GPUs per container. Set it with `gpu`. |
+| `timeout_seconds` | `int` | `Timeout` | Limit for one call or request. |
+| `retries`, `retry_policy` | `int`, `RetryPolicy` | `Retries`, `RetryPolicy` | Extra attempts after a failure. Functions and endpoints. See [retries](/concepts/timeouts-and-retries). |
+| `retry_delay_seconds` | `float` | `RetryDelay` | The wait between attempts. |
+| `keep_warm` | `int` | `KeepWarm` | Idle seconds a container waits for the next call. `keep_warm_seconds` on `app.asgi` and `@app.realtime`. |
+| `concurrency` | `int` | `Concurrency` | Calls or requests served at once, per container on functions and per worker elsewhere. `concurrent_requests` on `app.asgi` and `@app.realtime`. |
+| `in_process` | `bool` | `InProcess` | Run a function's concurrent calls in one process. |
+| `workers` | `int` | `Workers` | Server processes per container. Not on functions. |
+| `autoscaler` | `Autoscaler` | `Autoscaler` | Container floor, ceiling, and load per container. See [Scaling](/concepts/scaling). |
+| `max_pending_tasks` | `int` | `MaxPendingTasks` | Queued calls before new ones are refused. |
+| `cron` | `str` | `Cron` | A [schedule](/concepts/schedules). Functions only. |
+| `env` | `dict[str, str]` | `Env` | Plain environment variables. |
+| `secrets` | `list[str]` | `Secrets` | [Secret](/concepts/secrets) names, injected as environment variables. |
+| `volumes` | `list` | `Volumes` | [`Volume` and `CloudBucket`](/concepts/volumes) mounts. |
+| `databases` | `list` | `Databases` | [Databases](/concepts/databases) and their credentials. |
+| `on_start` | callable | `OnStart` | Runs before a container accepts work. See [lifecycle hooks](/concepts/functions#load-a-model-once-per-container). |
+| `authorized` | `bool` | `Authorized` | Whether HTTP calls need a workspace bearer token, or a signed-in browser of a workspace member or of a viewer given the app. |
+| `domain` | `str` | `Domain` | [Custom domain](/platform/domains). Endpoints, web apps, and realtime. |
+| `callback_url` | `str` | `CallbackURL` | Webhook called with [task events](/concepts/tasks-and-logs#callbacks). |
+| `task_policy` | `TaskPolicy` | None | Scheduling policy for invocations. |
+| `inputs` / `outputs` | schema | The handler's types | Schema metadata for clients and validation. Functions and endpoints. |
+| `docker_enabled` | `bool` | `Docker` | Give the container its own Docker daemon. Not on `app.asgi` or `@app.realtime`. |
+| `preemptible` | `bool` | `Preemptible` | Allow reclaimable capacity. Defaults to `True`. |
+| `machine` | `str` | `Machine` | A joined machine this workload must run on. |
+| `region`, `availability_zone` | `str` | `Region`, `AvailabilityZone` | Placement inside the workspace's cloud. |
+| `metadata` | `dict` | `Metadata` | Custom metadata stored with the deployment. Not on `app.asgi` or `@app.realtime`. |

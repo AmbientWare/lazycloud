@@ -27,9 +27,9 @@ uv run lazycloud app delete APP
 
 A deployment is addressed by name or id. `scale` pins a pod deployment to a
 container count and refuses other kinds; functions and endpoints scale from
-the `autoscaler` on their decorator ([Scaling and
+the autoscaler in their definition ([Scaling and
 concurrency](/concepts/scaling)). Resources and autoscaler settings live in
-the Python definition, and each deploy applies them.
+your code, and each deploy applies them.
 
 ```bash
 uv run lazycloud deployment list [--app <name>] [--limit <n>]

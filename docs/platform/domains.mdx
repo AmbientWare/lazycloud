@@ -1,6 +1,6 @@
 ---
 title: "Custom domains"
-description: "Serve an endpoint or ASGI app from a hostname you own."
+description: "Serve an endpoint or web app from a hostname you own."
 ---
 
 Every deployed HTTP workload gets a LazyCloud hostname. Custom domains need a
@@ -32,7 +32,9 @@ The dashboard has the same flow under Settings, then Domains.
 
 A workload names the hostname in its `domain` setting:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App
 
 app = App("custom_domain")
@@ -43,13 +45,42 @@ def count_words(text: str) -> dict[str, int]:
     return {"words": len(text.split())}
 ```
 
-Save this as `custom_domain.py`, replace `app.acme.com` with your verified
-hostname, then run `uv run lazycloud deploy custom_domain:count_words`.
-Send a request as in the
+```go Go
+package main
+
+import (
+	"context"
+	"strings"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("custom_domain")
+
+type TextInput struct {
+	Text string `json:"text"`
+}
+
+type WordCount struct {
+	Words int `json:"words"`
+}
+
+var countWords = app.Endpoint("count", func(ctx context.Context, in TextInput) (WordCount, error) {
+	return WordCount{Words: len(strings.Fields(in.Text))}, nil
+}, lazycloud.EndpointOptions{Methods: []string{"POST"}, Domain: "app.acme.com"})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+Save this as `custom_domain.py` or `main.go`, replace `app.acme.com` with your
+verified hostname, then run `uv run lazycloud deploy custom_domain:count_words`, or
+`lazycloud deploy .:count` in Go. Send a request as in the
 [quickstart](/getting-started/quickstart#call-it), with your custom URL. The
 endpoint still requires a token by default.
 
-`@app.endpoint`, `@app.asgi`, and `@app.realtime` accept `domain`.
+Endpoints, web apps, and realtime handlers accept `domain`, `Domain` in Go.
 
 ## Remove it
 

@@ -1,9 +1,11 @@
 ---
 title: "Streaming"
-description: "Server-sent events from an ASGI app, WebSocket messages from a realtime handler, and what each costs in slots and timeouts."
+description: "Server-sent events from a web app, WebSocket messages from a realtime handler, and what each costs in slots and timeouts."
 ---
 
-```python
+<CodeGroup>
+
+```python Python
 import asyncio
 from collections.abc import AsyncIterator
 
@@ -29,8 +31,58 @@ async def events() -> StreamingResponse:
 service = app.asgi(name="service", image=Image().add_python_packages(["fastapi"]))(api)
 ```
 
-```bash
+```go Go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"time"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("progress")
+
+var service = app.Web("service", routes())
+
+func routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for step := range 5 {
+			fmt.Fprintf(w, "data: step %d\n\n", step)
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				return
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	})
+	return mux
+}
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+<CodeGroup>
+
+```bash Python
 uv run lazycloud deploy progress:service
+```
+
+```bash Go
+lazycloud deploy .:service
+```
+
+</CodeGroup>
+
+```bash
 curl -N "<service-url>/events" -H "Authorization: Bearer $LAZYCLOUD_TOKEN"
 ```
 
@@ -40,9 +92,9 @@ end.
 
 ## Stream a response
 
-An [ASGI app](/concepts/endpoints#serve-an-existing-fastapi-app) streams whatever its
+A [web app](/concepts/endpoints#serve-an-existing-fastapi-app) streams whatever its
 framework streams: server-sent events, as above, chunked JSON lines, or a
-file. `@app.endpoint` is the wrong tool for this. It turns the function's
+file. An endpoint is the wrong tool for this. It turns the function's
 return value into one response, so a generator returned from an endpoint
 is serialized as a whole, not sent as it yields.
 
@@ -53,10 +105,13 @@ writing.
 ## Send messages over a WebSocket
 
 `@app.realtime` turns a function into a WebSocket handler. Each incoming
-message calls it, and the return value goes back as one message. A generator
+message calls it, and the return value goes back as one message. A Python generator,
+or a Go `iter.Seq`, `iter.Seq2` with errors, or channel,
 sends each item as its own message, so one request can report progress:
 
-```python
+<CodeGroup>
+
+```python Python
 from collections.abc import Iterator
 
 from lazycloud import App
@@ -70,26 +125,51 @@ def talk(message: str) -> Iterator[str]:
         yield word
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+	"iter"
+	"strings"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("chat")
+
+var talk = app.Realtime("talk", func(ctx context.Context, message string) (iter.Seq[string], error) {
+	return strings.FieldsSeq(message), nil
+})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 Strings go as text frames, bytes as binary frames, and anything else as JSON.
-An async generator works the same way. The handler may also take a context
-argument before the message. Realtime handlers take the ASGI options and
+In Python, an async generator works the same way, and the handler may also take a
+context argument before the message. A Go handler that takes a struct instead of a
+string or bytes reads each message as JSON. An error it returns closes the
+connection. Realtime handlers take a web app's options and
 deploy, preview, and scale the same way.
 
-A FastAPI or Starlette WebSocket route inside an ASGI app also works; the edge
+A WebSocket route inside a web app also works; the edge
 upgrades the connection and passes frames through in both directions.
 
 ## Count the slots
 
 A stream and a WebSocket connection each hold one of the container's
-`concurrent_requests` slots until they end, and the autoscaler counts them as
-requests in flight. A chat service with a hundred open connections needs
-`concurrent_requests` and `max_containers` sized for a hundred, not for the
-message rate. See [Scaling and concurrency](/concepts/scaling).
+`concurrent_requests` slots, `Concurrency` in Go, until they end, and the
+autoscaler counts them as requests in flight. A chat service with a hundred open
+connections needs `concurrent_requests` and `max_containers` sized for a
+hundred, not for the message rate. See [Scaling and
+concurrency](/concepts/scaling).
 
 ## Authenticate
 
 Streams and WebSockets need the same `Authorization: Bearer <token>` header as
-any other request to the app, and `authorized=False` makes the URL public. A
+any other request to the app, and turning off `authorized` makes the URL public. A
 browser cannot set headers on an `EventSource` or `WebSocket`, so a page
 served by the same app usually mints a short-lived URL or token of its own;
 the [image studio example](/examples/image-studio) signs its progress

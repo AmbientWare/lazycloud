@@ -3,14 +3,16 @@ title: "Introduction"
 description: "Infrastructure for agentic development. Building with agents is fast, and deploying with LazyCloud is too."
 ---
 
-A decorator on your Python function names the packages, CPU, memory, GPU, and
+The options on your Python or Go function name the image, CPU, memory, GPU, and
 storage it needs, so whoever writes the function, you or an agent, also writes
 where it runs. LazyCloud builds the container, runs it on cloud CPUs and GPUs,
 and stops it when the work is done. You pay per second while it runs. A
 [coding agent](/getting-started/agents) can do all of this from your machine
 or from a devbox.
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Image
 from pydantic import BaseModel
 
@@ -27,15 +29,58 @@ def summarize(amounts: list[float]) -> Summary:
     return Summary(total=sum(amounts), mean=sum(amounts) / len(amounts))
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("reports")
+
+type Amounts struct {
+	Amounts []float64 `json:"amounts"`
+}
+
+type Summary struct {
+	Total float64 `json:"total"`
+	Mean  float64 `json:"mean"`
+}
+
+var summarize = app.Function("summarize", func(ctx context.Context, in Amounts) (Summary, error) {
+	var total float64
+	for _, amount := range in.Amounts {
+		total += amount
+	}
+	return Summary{Total: total, Mean: total / float64(len(in.Amounts))}, nil
+}, lazycloud.FunctionOptions{CPU: 2, Memory: "4Gi"})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 ## Develop locally, test in the cloud, deploy
 
-The same file runs at every stage:
+The same code runs at every stage:
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run pytest                                           # tests call summarize.local(...)
 uv run lazycloud run reports:summarize '[12.5, 30, 8]'   # run once in the cloud
 uv run lazycloud deploy reports                         # keep it running in the cloud
 ```
+
+```bash Go
+go test ./...                                # tests call summarize.Local(...)
+lazycloud run .:summarize '[12.5, 30, 8]'    # run once in the cloud
+lazycloud deploy .                           # keep it running in the cloud
+```
+
+</CodeGroup>
 
 No step opens a browser or prompts. With `--json` the result is one JSON
 document on stdout, logs go to stderr, and a failure exits nonzero, so an agent
@@ -44,7 +89,7 @@ can run the loop and read the outcome.
 ## What you can ship
 
 - [APIs](/concepts/endpoints): a function as an HTTPS endpoint, or a full
-  FastAPI app.
+  FastAPI app or Go `http.Handler`.
 - [Jobs](/concepts/functions): tests, evals, data processing, and GPU work
   fanned out across containers.
 - [Background work and crons](/concepts/schedules): tasks with retries,

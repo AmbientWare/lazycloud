@@ -7,7 +7,7 @@ import WorkspaceFlag from '/snippets/workspace-flag.mdx';
 
 A [database](/concepts/databases) belongs to the selected workspace and is
 addressed by its name. A deploy creates the databases its workloads declare
-in Python, so these commands suit one-off work, inspection, and backups.
+in code, so these commands suit one-off work, inspection, and backups.
 
 ## lazycloud database
 
@@ -69,7 +69,7 @@ state. For a public one it shows the public host and port.
 `url` prints a credential's URL on the internet, password included, and fits
 a client outside LazyCloud. `--credential` picks a credential other than
 `default`, and `--read` prints the standby's URL. It works only while the
-database is public. Workloads that list the database in `databases=` receive
+database is public. Workloads that list the database receive
 its URL as a secret and reach it inside the platform.
 
 `logs` prints the last 250 lines the engine wrote, `-n` changes the count, and

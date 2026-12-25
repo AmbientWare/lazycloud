@@ -7,7 +7,7 @@ import WorkspaceFlag from '/snippets/workspace-flag.mdx';
 
 [Core concepts](/concepts) explains when each command fits and where calls
 go. None of them overrides a workload's configuration; that comes only from
-its decorator or constructor.
+its definition in code.
 
 ## lazycloud deploy
 
@@ -18,22 +18,42 @@ uv run lazycloud deploy HANDLER [HANDLER ...] [options]
 Deploys one workload or a whole app, chosen by
 [handler reference](/cli/overview#handler-references):
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud deploy quickstart           # the module's only app
 uv run lazycloud deploy myproject.api:app    # one app in a module
 uv run lazycloud deploy quickstart:hello     # one workload
 ```
 
-The deployment name comes from the workload's `name=`. `--source-root <dir>`
+```bash Go
+lazycloud deploy .                # every app of the program
+lazycloud deploy ./cmd/billing    # a program in another directory
+lazycloud deploy .:hello          # one workload
+```
+
+</CodeGroup>
+
+The deployment name is the workload's name. `--source-root <dir>`
 uploads a different directory. A failure stops the command and leaves what
 already deployed. Deploying one pod or devbox prints its role and the
 idle time and capacity it resolved to; an app deploy lists its devboxes.
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud deploy page_stats.api --diff
 uv run lazycloud deploy page_stats.api -d -p
 uv run lazycloud deploy page_stats.api -p
 ```
+
+```bash Go
+lazycloud deploy . --diff
+lazycloud deploy . -d -p
+lazycloud deploy . -p
+```
+
+</CodeGroup>
 
 `--diff`, or `-d`, lists each workload as `add`, `redeploy`, `retain`, or,
 with `--prune`, `remove`, and changes nothing. It loads your program but
@@ -52,15 +72,24 @@ Calls a function once in the cloud and prints the result. See
 or an existing deployment. Each argument is read as JSON. One that is not
 JSON, or that fills a text parameter, is passed as text.
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud run quickstart:hello LazyCloud
 uv run lazycloud run reports:summarize_sales '[1200, 3500, 800]'
 ```
 
-Arguments are positional, and lists and objects need quotes. A pod handler
-starts an instance with the given command. Logs go to stderr and the result
-to stdout. `--json` prints the result as JSON, and `--output result.json`
-saves it to a file.
+```bash Go
+lazycloud run .:hello LazyCloud
+lazycloud run .:summarize_sales '[1200, 3500, 800]'
+```
+
+</CodeGroup>
+
+Arguments are positional, so lists and objects need quotes. For a Go function they
+follow the order of the input struct's fields. A pod handler starts an instance with
+the given command. Logs go to stderr and the result to stdout. `--json` prints
+the result as JSON, and `--output result.json` saves it to a file.
 
 ## lazycloud prepare
 
@@ -78,11 +107,12 @@ the same release.
 uv run lazycloud serve HANDLER [--timeout <seconds>] [--sync-dir <dir>]
 ```
 
-Runs a function, endpoint, or ASGI app as a
+Runs a function, endpoint, or web app as a
 [live preview](/concepts#develop-test-deploy) until Ctrl+C or `--timeout`
-seconds. Each edit syncs only changed files. When a Go program does not
-compile, the error is shown and the last one that did keeps running.
-`--sync-dir` syncs a directory other than the current one. The Python form:
+seconds. Each edit syncs only changed files, and a Go program is compiled again.
+When it does not compile, the error is shown and the last one that did keeps
+running. `--sync-dir` syncs a directory other than the current one. Python can
+also start a preview from code:
 
 ```python
 from page_stats import analyze
@@ -90,7 +120,7 @@ from page_stats import analyze
 analyze.serve(sync_dir=".")
 ```
 
-Functions, endpoints, ASGI apps, and apps all have `.serve()`.
+Functions, endpoints, web apps, and apps all have `.serve()` in Python.
 
 ## lazycloud shell
 
@@ -109,8 +139,8 @@ uv run lazycloud ssh NAME [--app <app>] [-- <ssh options> <command>]
 uv run lazycloud ssh-config [NAME...] [--app <app>] [--prune]
 ```
 
-`ssh` opens a session on a [devbox](/concepts/dev-machines) or a pod with
-`ssh=True`. Anything after `--` goes to `ssh`, such as
+`ssh` opens a session on a [devbox](/concepts/dev-machines) or a pod with its `ssh`
+option on. Anything after `--` goes to `ssh`, such as
 `-L 8080:localhost:8080` or a command. `ssh-config` writes host entries named
 `lazycloud-<workspace>-<app>-<name>` for VS Code, Cursor, and plain `ssh`, one
 per name, or one for every devbox and SSH pod in the workspace when none is

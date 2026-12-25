@@ -3,12 +3,13 @@ title: "Quickstart"
 description: "Develop a function locally, test it in the cloud, then deploy an HTTP endpoint and call it."
 ---
 
-One Python file, run locally, then in the cloud, then deployed as an HTTPS
-endpoint. A [coding agent](/getting-started/agents) can run the same steps.
+One file of Python or Go, run locally, then in the cloud, then deployed as an
+HTTPS endpoint. A [coding agent](/getting-started/agents) can run the same steps.
 
 ## Install and sign in
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then
+the CLI, which is the same for both languages:
 
 ```bash
 uv tool install lazycloud-client
@@ -18,7 +19,10 @@ lazycloud login
 `login` prints a link and a code. Open the link, check that the code matches
 your terminal, and approve.
 
-## Download the project
+## Create the project
+
+<Tabs>
+<Tab title="Python">
 
 ```bash
 lazycloud example download quickstart
@@ -27,9 +31,7 @@ uv sync
 uv run lazycloud stack init
 ```
 
-`stack init` adds [skills and rules](/getting-started/agents#give-the-agent-skills-and-rules)
-that a coding agent follows in this project. The project contains
-`quickstart.py`:
+The project contains `quickstart.py`:
 
 ```python
 from pydantic import BaseModel
@@ -62,32 +64,136 @@ if __name__ == "__main__":
     print(hello.remote("LazyCloud"))
 ```
 
-## Run it
+</Tab>
+<Tab title="Go">
+
+This needs Go 1.27 or newer.
 
 ```bash
+mkdir quickstart && cd quickstart
+go mod init quickstart
+go get github.com/AmbientWare/lazycloud-go
+lazycloud stack init
+```
+
+Save this as `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("quickstart")
+
+type HelloInput struct {
+	Name string `json:"name,omitzero" default:"\"world\""`
+}
+
+var hello = app.Function("hello", func(ctx context.Context, in HelloInput) (string, error) {
+	fmt.Fprintf(lazycloud.Output(ctx), "Greeting %s from LazyCloud\n", in.Name)
+	return "hello " + in.Name, nil
+}, lazycloud.FunctionOptions{CPU: 1, Memory: "256Mi"})
+
+type GreetInput struct {
+	Name string `json:"name"`
+}
+
+type Greeting struct {
+	Greeting string `json:"greeting"`
+}
+
+var greet = app.Endpoint("greet", func(ctx context.Context, in GreetInput) (Greeting, error) {
+	text, err := hello.Local(ctx, HelloInput{Name: in.Name})
+	return Greeting{Greeting: text}, err
+}, lazycloud.EndpointOptions{Route: "/greet", Methods: []string{"POST"}})
+
+func main() {
+	lazycloud.Main(func(ctx context.Context) error {
+		fmt.Println("running local")
+		text, err := hello.Local(ctx, HelloInput{Name: "LazyCloud"})
+		if err != nil {
+			return err
+		}
+		fmt.Println(text)
+
+		fmt.Println("running remote")
+		text, err = hello.Remote(ctx, HelloInput{Name: "LazyCloud"})
+		if err != nil {
+			return err
+		}
+		fmt.Println(text)
+		return nil
+	}, app)
+}
+```
+
+A handler takes a context and one input struct, and returns a value and an
+error. [Go input types](/concepts/functions#go-input-types) covers the tags.
+`lazycloud.Main` runs the function you give it on your machine, and serves the
+app's workloads when the same program starts in the cloud.
+
+</Tab>
+</Tabs>
+
+`stack init` adds [skills and rules](/getting-started/agents#give-the-agent-skills-and-rules)
+that a coding agent follows in this project.
+
+## Run it
+
+<CodeGroup>
+
+```bash Python
 uv run python quickstart.py
 ```
 
-`.local()` runs in your own Python process for free, like a plain
-`hello("LazyCloud")` call. `.remote()` uploads your code, runs it on a cloud
+```bash Go
+go run .
+```
+
+</CodeGroup>
+
+`.local()`, `Local` in Go, runs in your own process for free, like a plain
+function call. `.remote()`, `Remote` in Go, uploads your code, runs it on a cloud
 machine with 1 CPU and 256 MiB, streams the logs back, and returns
-`hello LazyCloud`. The first remote call waits for the image build.
+`hello LazyCloud`. The first remote call waits for the image build. In Go,
+`Remote` has the `lazycloud` CLI compile the program and upload it.
 
-The CLI makes the same cloud call without a `__main__` block:
+The CLI makes the same cloud call on its own:
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud run quickstart:hello LazyCloud
 ```
+
+```bash Go
+lazycloud run .:hello LazyCloud
+```
+
+</CodeGroup>
 
 ## Deploy the endpoint
 
 `greet` is an HTTP endpoint that calls `hello` in its own container and
-returns a `Greeting` model as JSON. Deploying the app puts both workloads in
+returns a `Greeting` as JSON. Deploying the app puts both workloads in
 the cloud:
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud deploy quickstart
 ```
+
+```bash Go
+lazycloud deploy .
+```
+
+</CodeGroup>
 
 The app stays up after you close the terminal. The deploy output includes the
 endpoint's HTTPS URL.
@@ -105,16 +211,28 @@ curl --fail --show-error "<endpoint-url>" \
   -d '{"name": "LazyCloud"}'
 ```
 
-From the same project, the decorated function is the client, using your
-`lazycloud login` sign-in:
+From the same project, the endpoint you defined is the client, using your
+`lazycloud login` sign-in. The Go lines go in the function `lazycloud.Main` runs:
 
-```python
+<CodeGroup>
+
+```python Python
 from quickstart import greet
 
 print(greet.request("LazyCloud").json())
 ```
 
-From another project, a generated package gives typed calls without your
+```go Go
+response, err := greet.Request(ctx, GreetInput{Name: "LazyCloud"})
+if err != nil {
+	return err
+}
+fmt.Println(string(response.Body))
+```
+
+</CodeGroup>
+
+From another Python project, a generated package gives typed calls without your
 source. Run the export there:
 
 ```bash
@@ -127,10 +245,10 @@ from lazycloud_clients.quickstart import greet
 print(greet.request("LazyCloud"))
 ```
 
-All three return `{"greeting": "hello LazyCloud"}`, the typed package as a
-typed object.
-[Typed client packages](/concepts/apps#call-deployed-workloads-from-other-projects)
-covers regenerating the package after a deploy.
+All three return `{"greeting": "hello LazyCloud"}`, the typed package as a typed
+object. [Calls from other
+projects](/concepts/apps#call-deployed-workloads-from-other-projects) covers
+regenerating the package after a deploy, and calling from another Go program.
 
 ## Clean up
 
@@ -139,7 +257,8 @@ uv run lazycloud app pause quickstart
 ```
 
 `pause` stops the app's workloads and keeps their definitions.
-`uv run lazycloud app delete quickstart` removes the app.
+`uv run lazycloud app delete quickstart` removes the app. In a Go project, commands
+start with `lazycloud` instead of `uv run lazycloud`.
 
 ## Next
 

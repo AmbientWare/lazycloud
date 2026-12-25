@@ -1,9 +1,13 @@
 ---
 title: "Functions"
-description: "Python that runs in a remote container and returns its result, one call at a time or fanned out over a batch."
+description: "Code that runs in a remote container and returns its result, one call at a time or fanned out over a batch."
 ---
 
-```python reports.py
+Save this as `reports.py`, or as `main.go` in a Go module of its own:
+
+<CodeGroup>
+
+```python Python
 from lazycloud import App
 from pydantic import BaseModel
 
@@ -21,14 +25,59 @@ def summarize_sales(amounts_cents: list[int]) -> SalesSummary:
     return SalesSummary(sales=len(amounts_cents), total_cents=sum(amounts_cents))
 ```
 
-```bash
+```go Go
+package main
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("reports")
+
+type Sales struct {
+	AmountsCents []int `json:"amounts_cents"`
+}
+
+type SalesSummary struct {
+	Sales      int `json:"sales"`
+	TotalCents int `json:"total_cents"`
+}
+
+var summarizeSales = app.Function("summarize_sales", func(ctx context.Context, in Sales) (SalesSummary, error) {
+	fmt.Printf("Summarizing %d sales\n", len(in.AmountsCents))
+	summary := SalesSummary{Sales: len(in.AmountsCents)}
+	for _, amount := range in.AmountsCents {
+		summary.TotalCents += amount
+	}
+	return summary, nil
+}, lazycloud.FunctionOptions{CPU: 1, Memory: "256Mi", Timeout: time.Minute, Retries: new(0)})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+<CodeGroup>
+
+```bash Python
 uv run lazycloud run reports:summarize_sales '[1200, 3500, 800]'
 ```
+
+```bash Go
+lazycloud run .:summarize_sales '[1200, 3500, 800]'
+```
+
+</CodeGroup>
 
 The call runs in a cloud container, streams its logs to your terminal, and
 returns three sales totaling 5500 cents. `summarize_sales.remote([...])` is
 the same call from Python, `async_remote()` its async form, and a plain
-`summarize_sales(...)` runs locally;
+`summarize_sales(...)` runs locally. In Go they are
+`summarizeSales.Remote(ctx, in)` and `summarizeSales.Local(ctx, in)`.
 [Where a call goes](/concepts#where-a-call-goes) covers previews and
 deployments. A function fits batch jobs, background
 work, and GPU tasks that your code or a person calls; HTTP callers suit an
@@ -37,20 +86,42 @@ work, and GPU tasks that your code or a person calls; HTTP callers suit an
 
 ## Run many inputs at once
 
-`.map()` submits one call per input and yields results in input order. Each
-tuple holds one call's arguments:
+`.map()` submits one call per input and yields results in input order. In Python
+each tuple holds one call's arguments, and in Go each input is one struct:
 
-```python
+<CodeGroup>
+
+```python Python
 from reports import summarize_sales
 
 for result in summarize_sales.map([([1200, 3500],), ([800, 900],)]):
     print(result)
 ```
 
-A failed call yields `None`. When every item must succeed before you use the
-batch, `spawn_map()` returns each outcome to check:
+```go Go
+batches := []Sales{
+	{AmountsCents: []int{1200, 3500}},
+	{AmountsCents: []int{800, 900}},
+}
+for summary, err := range summarizeSales.Map(ctx, batches) {
+	if err != nil {
+		fmt.Println("failed:", err)
+		continue
+	}
+	fmt.Println(summary)
+}
+```
 
-```python
+</CodeGroup>
+
+A failed call yields `None` in Python and its error in Go, and the rest follow.
+When every item must succeed before you use the batch, `spawn_map()` returns the
+calls to check. `lazycloud.Gather` in Go waits for all of them and joins their
+errors:
+
+<CodeGroup>
+
+```python Python
 calls = summarize_sales.spawn_map([([1200, 3500],), ([800, 900],)])
 outcomes = [call.result(wait=True) for call in calls]
 failed = [outcome.error for outcome in outcomes if not outcome.ok]
@@ -59,10 +130,26 @@ if failed:
 print([outcome.value for outcome in outcomes])
 ```
 
+```go Go
+calls, err := summarizeSales.SpawnMap(ctx, batches)
+if err != nil {
+	return err
+}
+summaries, err := lazycloud.Gather(ctx, calls...)
+if err != nil {
+	return err
+}
+fmt.Println(summaries)
+```
+
+</CodeGroup>
+
 Without an autoscaler the calls run one at a time in one container. An
 autoscaler lets the function start more containers and run them in parallel:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import Autoscaler
 
 
@@ -76,6 +163,23 @@ def count_words(text: str) -> int:
     return len(text.split())
 ```
 
+```go Go
+type CountInput struct {
+	Text string `json:"text"`
+}
+
+var countWords = app.Function("count_words", func(ctx context.Context, in CountInput) (int, error) {
+	return len(strings.Fields(in.Text)), nil
+}, lazycloud.FunctionOptions{
+	CPU:             1,
+	Memory:          "512Mi",
+	MaxPendingTasks: 1000,
+	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: 20, TasksPerContainer: 1},
+})
+```
+
+</CodeGroup>
+
 A `.map()` over 1,000 texts now runs on up to 20 containers at once.
 `max_pending_tasks` goes up because `.map()` submits every input at once. See
 [Scaling](/concepts/scaling) and the
@@ -83,25 +187,47 @@ A `.map()` over 1,000 texts now runs on up to 20 containers at once.
 
 ## Submit work in the background
 
-```python
+<CodeGroup>
+
+```python Python
 call = summarize_sales.spawn([1200, 3500, 800])
 print(call.task_id)
 value = call.get()
 ```
 
-`.spawn()` returns a `FunctionCall` right away, and `.get()` waits for the
-value. `uv run lazycloud task result <task-id>` collects it from anywhere else,
-and a pending `FunctionCall` passed to another function arrives as its result.
+```go Go
+call, err := summarizeSales.Spawn(ctx, Sales{AmountsCents: []int{1200, 3500, 800}})
+if err != nil {
+	return err
+}
+fmt.Println(call.ID())
+summary, err := call.Get(ctx)
+if err != nil {
+	return err
+}
+fmt.Println(summary)
+```
+
+</CodeGroup>
+
+`.spawn()` returns the call right away, and `.get()` waits for the
+value. `uv run lazycloud task result <task-id>` collects it from anywhere else.
+A pending call passed to another function arrives as its result. In Go,
+`SpawnArgs` takes such arguments by name, as in
+`publish.SpawnArgs(ctx, lazycloud.Args{"summary": call})`.
 [Tasks and logs](/concepts/tasks-and-logs) covers looking calls up by ID.
 
 ## Pass arguments and read results
 
 Arguments and results travel as JSON, so any caller and any language can use
-the same function. The SDK converts what your type hints name: Pydantic models,
-dataclasses, enums, dates, UUIDs, decimals, lists, tuples, sets and
-dictionaries.
+the same function. The Python SDK converts what your type hints name: Pydantic
+models, dataclasses, enums, dates, UUIDs, decimals, lists, tuples, sets and
+dictionaries. The Go SDK converts structs, slices, maps, `time.Time`, UUIDs and any
+type with a JSON or text form of its own.
 
-```python
+<CodeGroup>
+
+```python Python
 from dataclasses import dataclass
 from datetime import date
 
@@ -121,16 +247,75 @@ def extend(invoice: Invoice, days: int) -> Invoice:
     return Invoice(invoice.number, date.fromordinal(invoice.due.toordinal() + days))
 ```
 
-`extend.remote(Invoice(7, date(2027, 1, 1)), 30)` returns an `Invoice`. Without
-a type hint a value arrives as plain JSON types. Data JSON can't hold, such as
+```go Go
+package main
+
+import (
+	"context"
+	"time"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("invoices")
+
+type Invoice struct {
+	Number int       `json:"number"`
+	Due    time.Time `json:"due"`
+}
+
+type ExtendInput struct {
+	Invoice Invoice `json:"invoice"`
+	Days    int     `json:"days"`
+}
+
+var extend = app.Function("extend", func(ctx context.Context, in ExtendInput) (Invoice, error) {
+	return Invoice{Number: in.Invoice.Number, Due: in.Invoice.Due.AddDate(0, 0, in.Days)}, nil
+})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+`extend.remote(Invoice(7, date(2027, 1, 1)), 30)` returns an `Invoice`, as
+does `extend.Remote(ctx, ExtendInput{...})`. In Python, a value without a type hint
+arrives as plain JSON types. Data JSON can't hold, such as
 an array, a data frame or raw bytes, goes in a [volume](/concepts/volumes) or an
 [artifact](/concepts/artifacts), and the call passes its path. A call fails
-when its result has no JSON form, and a function that raises fails its caller
-with a `RemoteTaskError` that carries the original error's type and message.
+when its result has no JSON form; a Go type without one stops the deploy. A
+function that raises, or a Go handler that returns an error or panics, fails its
+caller with a `RemoteTaskError` that carries the original error's type and
+message.
 
 Arguments and results cap at 16 MiB each. A result fetched from outside
 LazyCloud bills as [egress](/platform/plans#what-you-pay-for); one function
 reading another's doesn't.
+
+### Go input types
+
+A Go handler takes a context and one struct, and returns a value and an error.
+Each field of the struct is a parameter: its JSON name is the keyword, and the
+order of the fields is the order of positional arguments. `lazycloud.None` stands
+for no input or no result.
+
+```go
+type ResizeInput struct {
+	Path    string  `json:"path"`
+	Width   int     `json:"width,omitzero" default:"1024"`
+	Format  string  `json:"format,omitzero" default:"\"webp\"" schema:"enum=webp|png|jpeg"`
+	Caption *string `json:"caption"`
+}
+```
+
+A call must give each field, unless the field is a pointer, has `omitempty` or
+`omitzero`, or has a `default` tag. The default is written as JSON and fills an
+argument the caller left out. `schema` limits a value to a list with `enum=a|b`, or
+names its JSON Schema format with `format=uuid`.
+
+A Go caller sends every field of the struct, zeros included, so a default applies
+to it only when the field also has `omitzero`. `Local` passes the struct as you
+wrote it, without defaults.
 
 ## Retry a failed call
 
@@ -140,9 +325,11 @@ after a failure; see [Timeouts and retries](/concepts/timeouts-and-retries).
 ## Load a model once per container
 
 `on_start` runs once before a container accepts calls, which suits loading a
-model or opening a client:
+model or opening a client. In Go it is a list of hooks, `OnStart`:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import GpuType
 
 MODEL = {}
@@ -157,9 +344,35 @@ def classify(text: str) -> str:
     return MODEL["classifier"](text)
 ```
 
-Every hook receives one context argument naming the container and, for
-per-call hooks, the task. Per-call hooks are `on_running`, `on_success`,
-`on_error`, `on_retry`, `on_failure`, and `on_finish`. `lazycloud.current_task_id()` returns the
+```go Go
+var classifier *Classifier
+
+func loadModel(ctx context.Context, start lazycloud.StartupContext) error {
+	var err error
+	classifier, err = loadClassifier() // your loading code
+	return err
+}
+
+type ClassifyInput struct {
+	Text string `json:"text"`
+}
+
+var classify = app.Function("classify", func(ctx context.Context, in ClassifyInput) (string, error) {
+	return classifier.Label(in.Text)
+}, lazycloud.FunctionOptions{
+	GPU:     []lazycloud.GPUType{lazycloud.L4},
+	OnStart: []lazycloud.StartHook{loadModel},
+})
+```
+
+</CodeGroup>
+
+Every hook receives one argument naming the container and, for
+per-call hooks, the task; a Go hook also takes a `context.Context` first. Per-call
+hooks are `on_running`, `on_success`, `on_error`, `on_retry`, `on_failure`, and
+`on_finish`, in Go the lists `OnRunning` to `OnFinish`. An error from `OnStart`
+stops the container from serving, and one from a per-call hook is only logged.
+`lazycloud.current_task_id()`, or `lazycloud.TaskID(ctx)` in Go, returns the
 current call's ID inside the function or a hook.
 
 ## Stop a function
