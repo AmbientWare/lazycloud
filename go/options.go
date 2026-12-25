@@ -79,13 +79,13 @@ const (
 
 // RetryPolicy controls the attempts after a failure.
 type RetryPolicy struct {
-	// MaxAttempts includes the first.
+	// MaxAttempts includes the first; 1 when zero.
 	MaxAttempts int
 	Delay       time.Duration
 	Backoff     Backoff
 	MaxDelay    time.Duration
-	// RetryOn lists the failures another attempt follows; user errors and
-	// timeouts without it.
+	// RetryOn lists the failures another attempt follows; every kind without
+	// it.
 	RetryOn []FailureKind
 }
 
@@ -154,7 +154,7 @@ type FunctionOptions struct {
 	MaxPendingTasks int
 	Autoscaler      *Autoscaler
 	// Retries is how many attempts may follow a failed one; 3 when nil.
-	// RetryPolicy replaces it.
+	// RetryPolicy, for more control, replaces it and RetryDelay.
 	Retries     *int
 	RetryDelay  time.Duration
 	RetryPolicy *RetryPolicy
@@ -166,8 +166,6 @@ type FunctionOptions struct {
 
 // HTTPOptions configures what serves HTTP.
 type HTTPOptions struct {
-	// Route is the path it is mounted on; "/" when empty.
-	Route  string
 	Domain string
 	// Timeout bounds one request; three minutes when zero.
 	Timeout time.Duration
@@ -194,8 +192,12 @@ type EndpointOptions struct {
 	HTTPOptions
 	OnStart []StartHook
 
-	// Methods it answers; POST when empty.
-	Methods     []string
+	// Route is the path it answers on; "/" when empty.
+	Route string
+	// Methods it answers; GET and POST when empty.
+	Methods []string
+	// Retries is how many attempts may follow a failed one; none when nil.
+	// RetryPolicy, for more control, replaces it and RetryDelay.
 	Retries     *int
 	RetryDelay  time.Duration
 	RetryPolicy *RetryPolicy

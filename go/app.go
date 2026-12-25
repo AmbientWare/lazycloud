@@ -34,6 +34,7 @@ func (a *App) Name() string { return a.name }
 
 type workload interface {
 	identity() (api.WorkloadKind, string)
+	define(*definition)
 }
 
 func (a *App) register(w workload) {
@@ -73,7 +74,11 @@ func (f *Function[In, Out]) identity() (api.WorkloadKind, string) {
 
 // Function registers a handler that runs remotely when called, on a schedule
 // or both. In is a struct whose fields are the call's parameters: a field's
-// JSON name is the keyword other languages use, its order the position.
+// JSON name is the keyword other languages use, its order the position. A
+// field must be given unless it is a pointer, is tagged omitempty or omitzero,
+// or has its default as JSON in a tag, such as `default:"10"`. The tag
+// `schema:"enum=small|large"` limits text or a number to the values listed,
+// and `schema:"format=uuid"` names its JSON Schema format.
 //
 // A handler that calls its own function registers it in init, because Go
 // refuses a variable whose initial value refers to itself.
@@ -95,8 +100,23 @@ func (e *Endpoint[In, Out]) identity() (api.WorkloadKind, string) {
 	return api.WorkloadKindEndpoint, e.name
 }
 
+// Reply is an endpoint's result with its own status and headers. Without a
+// Status it is 200.
+type Reply[T any] struct {
+	Status int
+	Header http.Header
+	Body   T
+}
+
+type replier interface {
+	reply() (int, http.Header, any)
+}
+
+func (r Reply[T]) reply() (int, http.Header, any) { return r.Status, r.Header, r.Body }
+
 // Endpoint registers a handler that answers HTTP requests. The JSON body and
-// the query become In, and Out becomes the response.
+// the query become In, and Out becomes the response: text and bytes as they
+// are, a Reply with its status and headers, anything else as JSON.
 func (a *App) Endpoint[In, Out any](name string, handler func(context.Context, In) (Out, error), options ...EndpointOptions) *Endpoint[In, Out] {
 	e := &Endpoint[In, Out]{app: a, name: name, handler: handler, options: option(a, name, options)}
 	a.register(e)
@@ -114,7 +134,8 @@ type Web struct {
 func (w *Web) identity() (api.WorkloadKind, string) { return api.WorkloadKindWeb, w.name }
 
 // Web registers an http.Handler, such as a ServeMux or any Go web framework's
-// router. WebSocket upgrades reach it too.
+// router. WebSocket upgrades reach it too. A request's RemoteAddr is the
+// caller's address.
 func (a *App) Web(name string, handler http.Handler, options ...WebOptions) *Web {
 	w := &Web{app: a, name: name, handler: handler, options: option(a, name, options)}
 	a.register(w)
@@ -134,8 +155,10 @@ func (r *Realtime[In, Out]) identity() (api.WorkloadKind, string) {
 }
 
 // Realtime registers a handler called once per WebSocket message, whose
-// results are sent back. An Out that is a channel or an iter.Seq sends each of
-// its values.
+// results are sent back. In is a string or bytes to receive the message as it
+// is, or any type to read it as JSON. Out is sent the same way, and a None or
+// nil one sends nothing. An Out that is a channel, an iter.Seq or an
+// iter.Seq2 of values and errors sends each of its values.
 func (a *App) Realtime[In, Out any](name string, handler func(context.Context, In) (Out, error), options ...WebOptions) *Realtime[In, Out] {
 	r := &Realtime[In, Out]{app: a, name: name, handler: handler, options: option(a, name, options)}
 	a.register(r)
