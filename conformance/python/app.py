@@ -566,16 +566,19 @@ def images() -> dict[str, Any]:
     )
     before = image.verify()
     built = image.build()
+    if not built.success:
+        raise RuntimeError(built.error)
     after = image.verify()
     listed = built.image_id in [item.id for item in lazycloud.Image.list()]
-    reused = lazycloud.Image.from_id(built.image_id).verify()
+    by_id = lazycloud.Image.from_id(built.image_id)
+    reused = by_id.verify()
     image.delete()
     return {
         "before": [before.valid, before.exists],
         "after": after.exists,
         "listed": listed,
         "reused": reused.exists,
-        "deleted": not image.verify().exists,
+        "deleted": not by_id.verify().valid,
     }
 
 

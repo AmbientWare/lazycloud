@@ -360,14 +360,15 @@ var _ = app.Function("images", func(ctx context.Context, _ lazycloud.None) (map[
 	built := must(image.Build(ctx))
 	after := must(image.Verify(ctx))
 	listed := slices.ContainsFunc(all(lazycloud.Images(ctx)), func(info lazycloud.ImageInfo) bool { return info.Id == built.Id })
-	reused := must((&lazycloud.Image{ID: built.Id}).Verify(ctx))
+	byID := &lazycloud.Image{ID: built.Id}
+	reused := must(byID.Verify(ctx))
 	check(image.Delete(ctx))
 	return map[string]any{
 		"before":  []bool{before.Valid, before.Ready},
 		"after":   after.Ready,
 		"listed":  listed,
 		"reused":  reused.Ready,
-		"deleted": !must(image.Verify(ctx)).Ready,
+		"deleted": !must(byID.Verify(ctx)).Valid,
 	}, nil
 }, standard)
 
