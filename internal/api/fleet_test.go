@@ -93,7 +93,7 @@ func TestFleetShowsLiveHostsInTheirStatesAndThePlanUntilItExpires(t *testing.T) 
 	var machine uuid.UUID
 	if err := e.pool.QueryRow(ctx, `
 insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id)
-values ('gpu-1', sha256(random()::text::bytea), 'online', now(), 4000, 8 << 30, 'machine', (select id from users where email = 'owner@example.com'))
+values ('gpu-1', sha256(random()::text::bytea), 'online', now() + interval '1 hour', 4000, 8 << 30, 'machine', (select id from users where email = 'owner@example.com'))
 returning id`).Scan(&machine); err != nil {
 		t.Fatal(err)
 	}

@@ -158,7 +158,7 @@ func TestComputeStatusCountsTheInstancesTheListShows(t *testing.T) {
 
 	dbtest.Exec(t, e.pool, `
 with host as (insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes)
-              values ('platform', sha256('platform'), 'online', now(), 4000, 1 << 32) returning id)
+              values ('platform', sha256('platform'), 'online', now() + interval '1 hour', 4000, 1 << 32) returning id)
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
 select w.id, r.id, r.workload_id, 'ready', host.id, 1, 1000, 1 << 28 from workspaces w, releases r, host where w.name = 'acme'`)
 	if status, listed := read(); status.Instances.Total != 0 || status.Instances.Ready != 0 || len(listed) != 0 {
@@ -266,7 +266,7 @@ func TestAMachineInEveryPhaseIsListedInALifecycleTheContractNames(t *testing.T) 
 	for _, phase := range phases {
 		dbtest.Exec(t, e.pool, `
 insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id, phase)
-values ($1::text, sha256($1::text::bytea), 'online', now(), 4000, 8::bigint << 30, 'machine',
+values ($1::text, sha256($1::text::bytea), 'online', now() + interval '1 hour', 4000, 8::bigint << 30, 'machine',
         (select id from users where email = 'owner@example.com'), $1)`, phase[1])
 	}
 	var page apitypes.MachinePage
@@ -347,7 +347,7 @@ func TestARunPinnedToAnOfflineMachineFailsAtOnceEvenWhenItsWorkingTreeIsDeployed
 	dbtest.Exec(t, e.pool, `
 with machine as (
     insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id, phase)
-    values ('pi', sha256('pi'), 'online', now(), 4000, 8::bigint << 30, 'machine', (select id from users where email = 'owner@example.com'), 'ready')
+    values ('pi', sha256('pi'), 'online', now() + interval '1 hour', 4000, 8::bigint << 30, 'machine', (select id from users where email = 'owner@example.com'), 'ready')
     returning id)
 insert into host_workspaces (host_id, workspace_id) select machine.id, w.id from machine, workspaces w where w.name = 'acme'`)
 	source := dbtest.One[string](t, e.pool, `

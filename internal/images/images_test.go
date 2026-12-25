@@ -610,7 +610,7 @@ func TestGPUBuildsArePlacedOnlyOnTheirModel(t *testing.T) {
 		var id uuid.UUID
 		if err := f.pool.QueryRow(ctx, `
 insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, gpu_type, gpu_count, last_seen_at)
-values ('g', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint << 34, $1, 1, now()) returning id`, model).Scan(&id); err != nil {
+values ('g', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint << 34, $1, 1, now() + interval '1 hour') returning id`, model).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		return compute.HostID(id)
