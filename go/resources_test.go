@@ -210,6 +210,19 @@ func TestAContainerPreparesASandboxItself(t *testing.T) {
 	}
 }
 
+func TestADevboxIsRefusedBeforeItIsPrepared(t *testing.T) {
+	for name, id := range map[string]string{"on a laptop": "", "in a container": "c"} {
+		t.Run(name, func(t *testing.T) {
+			platform := newPlatform(t, nil)
+			t.Setenv("CONTAINER_ID", id)
+			_, err := NewApp("math").Devbox("box", DevboxOptions{RootDisk: "20Gi"}).Run(t.Context())
+			if err == nil || !strings.Contains(err.Error(), "Resume") || len(platform.asked) != 0 {
+				t.Fatalf("got %v after %+v", err, platform.asked)
+			}
+		})
+	}
+}
+
 func TestAnImageThatDoesNotBuildSaysWhy(t *testing.T) {
 	image := map[string]any{"id": "img", "ready": false}
 	for name, routes := range map[string]map[string]route{

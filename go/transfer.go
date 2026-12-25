@@ -146,34 +146,44 @@ func (r *rangeReader) Read(p []byte) (int, error) {
 	return n, err //nolint:wrapcheck // io.EOF is part of the io.Reader contract.
 }
 
-// uploadParts sends a file's parts, a few at a time, and returns them in the
-// order given. The first failure stops the others.
+// uploadParts sends a file's parts and returns them in the order given.
 func (c platform) uploadParts(ctx context.Context, source localFile, parts []api.UploadPart) ([]CompletedPart, error) {
+	completed := make([]CompletedPart, len(parts))
+	err := forEach(ctx, partsAtOnce, parts, func(ctx context.Context, n int, part api.UploadPart) error {
+		etag, err := c.upload(ctx, part.Url, nil, source.content(part.Offset, part.SizeBytes))
+		completed[n] = CompletedPart{Number: part.Number, Etag: etag}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return completed, nil
+}
+
+// forEach does work on every item, a few at a time, and returns when all of
+// it ended. The first failure stops the rest.
+func forEach[T any](ctx context.Context, atOnce int, items []T, do func(ctx context.Context, n int, item T) error) error {
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	completed := make([]CompletedPart, len(parts))
-	places := make(chan struct{}, partsAtOnce)
+	places := make(chan struct{}, atOnce)
 	var workers sync.WaitGroup
-	for n, part := range parts {
+	for n, item := range items {
 		places <- struct{}{}
 		if ctx.Err() != nil {
 			break
 		}
 		workers.Go(func() {
 			defer func() { <-places }()
-			etag, err := c.upload(ctx, part.Url, nil, source.content(part.Offset, part.SizeBytes))
-			if err != nil {
+			if err := do(ctx, n, item); err != nil {
 				stop(err)
-				return
 			}
-			completed[n] = CompletedPart{Number: part.Number, Etag: etag}
 		})
 	}
 	workers.Wait()
 	if ctx.Err() != nil {
-		return nil, cause(ctx)
+		return cause(ctx)
 	}
-	return completed, nil
+	return nil
 }
 
 // storeFiles archives files of a directory where the platform finds them by

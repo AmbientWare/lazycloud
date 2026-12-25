@@ -100,8 +100,7 @@ func (a Artifact) open() (localFile, string, func() error, error) {
 		source, err := openLocal(path)
 		return source, name, func() error { source.close(); return nil }, err
 	}
-	everything := func(string) bool { return true }
-	files, err := filesUnder(path, func(string) bool { return false }, everything)
+	files, err := filesUnder(path, false, func(string, bool) bool { return false })
 	if err != nil {
 		return localFile{}, "", nil, err
 	}

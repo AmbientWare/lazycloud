@@ -230,10 +230,7 @@ func (w containerWorkload) prepare(ctx context.Context, c platform, spec api.Wor
 	}
 	var files []string
 	if w.sync {
-		// .lazycloud holds the program this container runs, not a file of the
-		// user's.
-		files, err = filesUnder(directory, func(name string) bool { return name == ".lazycloud" }, func(string) bool { return true })
-		if err != nil {
+		if files, err = sourceFiles(directory); err != nil {
 			return uuid.Nil, err
 		}
 	}

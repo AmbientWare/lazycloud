@@ -182,6 +182,18 @@ func (e *StorageTransferError) Error() string {
 }
 func (e *StorageTransferError) Unwrap() error { return e.Err }
 
+// DirectorySyncError means a local directory could not be kept in a container.
+type DirectorySyncError struct {
+	ContainerID string
+	Directory   string
+	Err         error
+}
+
+func (e *DirectorySyncError) Error() string {
+	return fmt.Sprintf("sync %s to container %s: %v", e.Directory, e.ContainerID, e.Err)
+}
+func (e *DirectorySyncError) Unwrap() error { return e.Err }
+
 // ArtifactNotFoundError means the workspace has no such artifact.
 type ArtifactNotFoundError struct{ ArtifactID string }
 
