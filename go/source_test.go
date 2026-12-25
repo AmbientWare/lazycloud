@@ -38,6 +38,7 @@ func TestSourceIsWhatTheIgnoreFileLeaves(t *testing.T) {
 		"a slash inside names a path from the top":  {ignores: "a/b\n/top", files: []string{"a/b/c", "x/a/b", "top", "x/top"}, want: []string{"x/a/b", "x/top"}},
 		"a star stays in its directory":             {ignores: "a/*.json\n**/gen/*.go", files: []string{"a/x.json", "a/b/x.json", "p/q/gen/x.go", "gen/y.go"}, want: []string{"a/b/x.json"}},
 		"the last pattern that matches decides":     {ignores: "*.log\n!keep.log\n# a comment\n", files: []string{"debug.log", "keep.log"}, want: []string{"keep.log"}},
+		"the platform's directory never comes back": {ignores: "!.lazycloud/\n", files: []string{"app.go", ".lazycloud/app"}, want: []string{"app.go"}},
 		"classes and escapes":                       {ignores: "[!a].txt\n\\!x\nq\\*", files: []string{"a.txt", "b.txt", "!x", "q*", "qq"}, want: []string{"a.txt", "qq"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -49,8 +50,14 @@ func TestSourceIsWhatTheIgnoreFileLeaves(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if files, err := sourceFiles(directory); err != nil || !slices.Equal(files, test.want) {
-				t.Fatalf("got %q, %v, want %q", files, err, test.want)
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(directory, link); err != nil {
+				t.Fatal(err)
+			}
+			for _, root := range []string{directory, link} {
+				if files, err := sourceFiles(root); err != nil || !slices.Equal(files, test.want) {
+					t.Fatalf("got %q, %v, want %q", files, err, test.want)
+				}
 			}
 		})
 	}

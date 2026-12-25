@@ -343,14 +343,17 @@ func TestEveryPageOfAListIsYielded(t *testing.T) {
 		}
 		replyJSON(page)(w, r)
 	}})
-	var keys []string
-	for key, err := range (Map[int]{Name: "settings"}).Keys(t.Context()) {
-		if err != nil {
-			t.Fatal(err)
+	listed := (Map[int]{Name: "settings"}).Keys(t.Context())
+	for pass := 1; pass <= 2; pass++ {
+		var keys []string
+		for key, err := range listed {
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys = append(keys, key)
 		}
-		keys = append(keys, key)
-	}
-	if strings.Join(keys, "") != "abc" || len(platform.calls("GET /maps/settings/keys")) != 2 {
-		t.Fatalf("got %v", keys)
+		if strings.Join(keys, "") != "abc" || len(platform.calls("GET /maps/settings/keys")) != 2*pass {
+			t.Fatalf("pass %d got %v", pass, keys)
+		}
 	}
 }

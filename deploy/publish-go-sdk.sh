@@ -8,7 +8,8 @@ set -euo pipefail
 version=$1 remote=$2
 cd "$(dirname "$0")/.."
 
-if [ -n "$(git ls-remote "$remote" "refs/tags/v$version")" ]; then
+published=$(git ls-remote "$remote" "refs/tags/v$version")
+if [ -n "$published" ]; then
   echo "v$version is published already"
   exit 0
 fi
@@ -16,7 +17,8 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 git init --quiet --initial-branch main "$work"
-if [ -n "$(git ls-remote "$remote" refs/heads/main)" ]; then
+main=$(git ls-remote "$remote" refs/heads/main)
+if [ -n "$main" ]; then
   git -C "$work" fetch --quiet --depth 1 "$remote" main
   git -C "$work" reset --quiet --soft FETCH_HEAD
 fi

@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -39,9 +40,12 @@ from runner.protocol_models import (
 RUNNER_FD_ENV = "LAZYCLOUD_RUNNER_FD"
 MAX_HEADER_BYTES = 4 << 20
 MAX_PAYLOAD_BYTES = 64 << 20
+# Short enough that JSON's escapes keep two of them under a header's limit.
+MAX_ERROR_TEXT = 256 << 10
 PROTOCOL_ERROR_EXIT = 2
 LOAD_FAILED_EXIT = 1
 
+_SURROGATES = re.compile("[\ud800-\udfff]")
 _INBOUND: TypeAdapter[Load | Invoke] = TypeAdapter(
     Annotated[Load | Invoke, Field(discriminator="type")]
 )
@@ -152,11 +156,6 @@ def _serve_threads(connection: Connection, attempt: _Attempts, concurrency: int)
         for chunk in routed_output.utf8_chunks(data):
             connection.send(Output(type="output", attempt_id=attempt_id, stream=stream), chunk)
 
-    def run(invoke: Invoke, payload: bytearray) -> None:
-        with routed_output.attempt_output(invoke.attempt_id, send_output):
-            reply, result = attempt.run(invoke, payload)
-        connection.send(reply, result)
-
     running = threading.BoundedSemaphore(concurrency)
     while (frame := connection.receive()) is not None:
         invoke, payload = frame
@@ -167,9 +166,12 @@ def _serve_threads(connection: Connection, attempt: _Attempts, concurrency: int)
 
         def worker(invoke: Invoke = invoke, payload: bytearray = payload) -> None:
             try:
-                run(invoke, payload)
+                with routed_output.attempt_output(invoke.attempt_id, send_output):
+                    reply, result = attempt.run(invoke, payload)
             finally:
+                # The supervisor may send the next attempt as soon as it reads the reply.
                 running.release()
+            connection.send(reply, result)
 
         threading.Thread(target=worker, name=f"attempt-{invoke.attempt_id}", daemon=True).start()
     return 0
@@ -281,7 +283,17 @@ def _runner_error(exc: BaseException) -> RunnerError:
     except Exception:
         message = f"<unprintable {name}>"
     formatted = "".join(traceback.format_exception(cls, exc, exc.__traceback__))
-    return RunnerError(type=name, message=message, traceback=formatted)
+    # A traceback's end says where it failed.
+    return RunnerError(
+        type=name,
+        message=_sendable(message[:MAX_ERROR_TEXT]),
+        traceback=_sendable(formatted[-MAX_ERROR_TEXT:]),
+    )
+
+
+def _sendable(text: str) -> str:
+    """Text without the lone surrogates that undecodable bytes become, which UTF-8 cannot hold."""
+    return _SURROGATES.sub("\ufffd", text)
 
 
 def _flush_output() -> None:

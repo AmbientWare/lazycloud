@@ -227,7 +227,7 @@ func demoApp() *lazycloud.App {
 	})
 	app.Web("site", site)
 
-	app.Realtime("talk", func(_ context.Context, message string) (any, error) {
+	app.Realtime("talk", func(ctx context.Context, message string) (any, error) {
 		switch message {
 		case "none":
 			return nil, nil
@@ -243,6 +243,11 @@ func demoApp() *lazycloud.App {
 			return iter.Seq[int](func(yield func(int) bool) { _ = yield(1) && yield(2) }), nil
 		case "stop":
 			return "finished", terminateSelf()
+		case "quiet":
+			quiet := make(chan string, 1)
+			quiet <- "started"
+			context.AfterFunc(ctx, func() { fmt.Println("the caller left") })
+			return quiet, nil
 		case "fails":
 			return iter.Seq2[int, error](func(yield func(int, error) bool) { _ = yield(1, nil) && yield(0, &boom{"exploded"}) }), nil
 		}

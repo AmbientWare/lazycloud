@@ -26,6 +26,8 @@ const (
 
 	loadFailedExit    = 1
 	protocolErrorExit = 2
+
+	maxErrorTextBytes = 256 << 10
 )
 
 const (
@@ -280,12 +282,14 @@ func serveAttempts(c *connection, work loadedWork, concurrency int) error {
 			return fmt.Errorf("more than %d attempts at once", concurrency)
 		}
 		go func() {
-			defer func() { <-running }()
 			output := c.routedOutput(runnerproto.Output{Type: runnerproto.OutputTypeOutput, AttemptId: invoke.AttemptId})
 			reply, result := work.run(invoke, payload, output)
 			output.close()
+			// The supervisor may send the next attempt as soon as it reads the reply.
+			<-running
 			if err := c.send(reply, result); err != nil {
 				fmt.Fprintln(os.Stderr, "lazycloud runner:", err)
+				_ = c.socket.Close()
 			}
 		}()
 	}
@@ -400,8 +404,14 @@ func errorType(err error) string {
 
 func runnerError(err error) runnerproto.RunnerError {
 	// fmt survives an Error method that panics, such as one on a nil pointer.
-	message := fmt.Sprint(err)
-	return runnerproto.RunnerError{Type: errorType(err), Message: message, Traceback: new(traceback(err))}
+	message := sendable(fmt.Sprint(err))
+	return runnerproto.RunnerError{Type: errorType(err), Message: message, Traceback: new(sendable(traceback(err)))}
+}
+
+// sendable is text a frame's header can carry: UTF-8, and short enough that
+// JSON's escapes keep the header under its limit.
+func sendable(text string) string {
+	return strings.ToValidUTF8(text[:min(len(text), maxErrorTextBytes)], "\uFFFD")
 }
 
 func traceback(err error) string {

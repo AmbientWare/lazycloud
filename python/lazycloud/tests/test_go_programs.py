@@ -41,6 +41,12 @@ ADD: dict[str, object] = {
 }
 
 
+LIBRARY = 'package library\n\nfunc Version() string { return "v1" }\n'
+USE_LIBRARY = (
+    'package main\n\nimport "example.com/library"\n\nfunc init() { println(library.Version()) }\n'
+)
+
+
 def _elf_machine(program: bytes) -> int:
     assert program[:4] == b"\x7fELF"
     return int.from_bytes(program[18:20], "little")
@@ -299,12 +305,35 @@ class _ErrorsSeen(Terminal):
         self.failed.set()
 
 
+def test_a_deploy_leaves_out_an_app_of_only_sandboxes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
+) -> None:
+    files = go_program(go_workload("add"))
+    manifest = json.loads(files["manifest.json"])
+    manifest["apps"].append({"name": "tools", "workloads": [go_workload("box", "sandbox")]})
+    write_files(tmp_path, files | {"manifest.json": json.dumps(manifest)})
+    monkeypatch.chdir(tmp_path)
+    serve_deployment(fake_api, set())
+
+    deployed = invoke_cli("deploy", ".")
+
+    assert deployed.exit_code == 0, deployed.output
+    (sent,) = fake_api.calls("POST", f"{TEAM}/apps/.*/deployments")
+    assert sent.path.endswith("/apps/billing/deployments")
+
+
 def test_a_preview_gets_each_change_in_one_request_and_keeps_the_last_program_that_built(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
-    project = tmp_path / "project"
+    project, library = tmp_path / "project", tmp_path / "library"
     project.mkdir()
-    write_files(project, go_program(go_workload("add")))
+    library.mkdir()
+    write_files(library, {"go.mod": "module example.com/library\n", "library.go": LIBRARY})
+    files = go_program(go_workload("add"))
+    files["go.mod"] += (
+        "\nrequire example.com/library v0.0.0\n\nreplace example.com/library => ../library\n"
+    )
+    write_files(project, files | {"use.go": USE_LIBRARY})
     monkeypatch.chdir(project)
     serve_deployment(fake_api, set())
     terminal = _ErrorsSeen()
@@ -341,6 +370,8 @@ def test_a_preview_gets_each_change_in_one_request_and_keeps_the_last_program_th
         assert terminal.failed.wait(timeout=60)
         main.write_text(GO_MAIN + '\nfunc init() { println("fixed") }\n', encoding="utf-8")
         assert arrived.acquire(timeout=60)
+        (library / "library.go").write_text(LIBRARY.replace("v1", "v2"), encoding="utf-8")
+        assert arrived.acquire(timeout=60)
         with (project / "model.bin").open("wb") as model:
             model.truncate(40 << 20)
         assert arrived.acquire(timeout=60)
@@ -354,9 +385,11 @@ def test_a_preview_gets_each_change_in_one_request_and_keeps_the_last_program_th
     workload = load_program(".:add", terminal=terminal).only("serve")
     serve_workload(workload, terminal=terminal)
 
-    first, fixed, large = synced
+    first, fixed, outside, large = synced
     assert first[0].keys() == fixed[0].keys() == {"main.go", PROGRAM}
     assert first[0][PROGRAM] != fixed[0][PROGRAM]
+    assert outside[0].keys() == {PROGRAM}, "a module outside the synced directory is built in"
+    assert outside[0][PROGRAM] != fixed[0][PROGRAM]
     assert "undefined: missing" in terminal.errors[0]
     assert large[0] == {}, "a change larger than a request goes in a stored source"
     (stored,) = [r for r in fake_api.calls("PUT", "/upload/.*") if r.path.endswith(str(large[1]))]

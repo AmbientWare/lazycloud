@@ -334,6 +334,22 @@ func TestOutputOverAFramesLimitIsSplitBetweenCharacters(t *testing.T) {
 	}
 }
 
+func TestAReplyMakesRoomForTheNextAttempt(t *testing.T) {
+	t.Parallel()
+	s := loadedRunner(t, `"handler":"demo.function.add","concurrency":2`)
+	invoke := func() {
+		s.send(`{"type":"invoke","task_id":"t","attempt_id":"a"}`, `{"args":[1,2]}`)
+	}
+	invoke()
+	invoke()
+	for replies := 0; replies < 5000; {
+		if s.receive().header["type"] == "succeeded" {
+			replies++
+			invoke()
+		}
+	}
+}
+
 func TestAttemptsAboveTheConcurrencyBreakTheProtocol(t *testing.T) {
 	t.Parallel()
 	s := loadedRunner(t, `"handler":"demo.function.waits","concurrency":2`)
@@ -520,6 +536,24 @@ func TestHTTPHandlersFinishWhenTheProcessIsTerminated(t *testing.T) {
 				t.Errorf("exit %d: %s", code, s.stderr.String())
 			}
 		})
+	}
+}
+
+func TestARealtimeHandlerEndsWithItsCaller(t *testing.T) {
+	t.Parallel()
+	s := loadedRunner(t, `"handler":"demo.web.talk","http":{"kind":"realtime","concurrency":1}`)
+	conn := s.connect("/")
+	if err := conn.Write(t.Context(), websocket.MessageText, []byte("quiet")); err != nil {
+		t.Fatal(err)
+	}
+	if _, data, err := conn.Read(t.Context()); err != nil || string(data) != "started" {
+		t.Fatalf("got %s, %v", data, err)
+	}
+	if err := conn.CloseNow(); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := s.finish(); code != 0 || !strings.Contains(stdout, "the caller left") {
+		t.Errorf("exit %d, %q, %s", code, stdout, stderr)
 	}
 }
 

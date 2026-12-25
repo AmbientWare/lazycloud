@@ -82,6 +82,11 @@ def fail(message: str) -> None:
 
 
 @app.function(**ONCE)
+def garbled() -> None:
+    raise ValueError(b"bad \xff output".decode(errors="surrogateescape"))
+
+
+@app.function(**ONCE)
 def pick(index: int) -> int:
     return [10, 20, 30][index]
 

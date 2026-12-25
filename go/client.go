@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -126,6 +127,8 @@ func list[P, T any](ctx context.Context, r apiRequest, read func(P) ([]T, *strin
 			yield(none, err)
 			return
 		}
+		r := r
+		r.query = maps.Clone(r.query)
 		if r.query == nil {
 			r.query = url.Values{}
 		}
@@ -432,6 +435,7 @@ type LogQuery struct {
 
 func (c platform) logs(ctx context.Context, q LogQuery, path ...string) iter.Seq2[LogEntry, error] {
 	return func(yield func(LogEntry, error) bool) {
+		q := q
 		var stream *lines
 		end := func() {
 			if stream != nil {

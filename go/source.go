@@ -15,15 +15,16 @@ import (
 )
 
 const (
-	sourceIgnoreFile = ".lazycloudignore"
-	syncPoll         = 500 * time.Millisecond
-	syncsAtOnce      = 8
+	sourceIgnoreFile  = ".lazycloudignore"
+	platformDirectory = ".lazycloud/"
+	syncPoll          = 500 * time.Millisecond
+	syncsAtOnce       = 8
 )
 
 func baselineIgnores() []string {
 	return []string{
 		".git", sourceIgnoreFile, ".venv", "venv", "**/.venv/", "__pycache__", "**/__pycache__/", "*.pyc",
-		".env", ".env.local", ".envrc", ".lazycloud/",
+		".env", ".env.local", ".envrc", platformDirectory,
 	}
 }
 
@@ -91,6 +92,9 @@ func readSourceIgnores(directory string) (ignoreRules, error) {
 	switch {
 	case err == nil:
 		patterns = append(baselineIgnores(), strings.Split(string(data), "\n")...)
+		// The last match wins, so a user's pattern cannot bring the
+		// platform's own directory back.
+		patterns = append(patterns, platformDirectory)
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, fmt.Errorf("read the ignore file: %w", err)
 	}

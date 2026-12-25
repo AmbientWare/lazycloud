@@ -130,6 +130,10 @@ var fail = app.Function("fail", func(_ context.Context, in message) (lazycloud.N
 	return lazycloud.None{}, errors.New(in.Message)
 }, once)
 
+var _ = app.Function("garbled", func(context.Context, lazycloud.None) (lazycloud.None, error) {
+	return lazycloud.None{}, errors.New("bad \xff output")
+}, once)
+
 type position struct {
 	Index int `json:"index"`
 }

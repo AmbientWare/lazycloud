@@ -30,6 +30,7 @@ import (
 const (
 	maxEndpointBody       = 16 << 20
 	maxRealtimeMessage    = 16 << 20
+	waitingMessages       = 16
 	idleConnectionTimeout = 10 * time.Minute
 	requestHeaderTimeout  = 30 * time.Second
 )
@@ -295,7 +296,6 @@ func realtimeHandler[In, Out any](handler func(context.Context, In) (Out, error)
 		if err != nil {
 			return
 		}
-		defer func() { _ = socket.CloseNow() }()
 		socket.SetReadLimit(maxRealtimeMessage)
 		var answering sync.Mutex
 		defer context.AfterFunc(r.Context(), func() {
@@ -303,16 +303,41 @@ func realtimeHandler[In, Out any](handler func(context.Context, In) (Out, error)
 			defer answering.Unlock()
 			_ = socket.Close(websocket.StatusServiceRestart, "")
 		})()
-		connected := context.WithoutCancel(r.Context())
+		// The peer's context outlives the request's: a server that stops lets
+		// the message it is answering finish.
+		peer, gone := context.WithCancel(context.WithoutCancel(r.Context()))
+		messages := make(chan []byte, waitingMessages)
+		var reading sync.WaitGroup
+		reading.Go(func() {
+			defer gone()
+			for {
+				_, data, err := socket.Read(context.WithoutCancel(peer))
+				if err != nil {
+					return
+				}
+				select {
+				case messages <- data:
+				case <-peer.Done():
+					return
+				}
+			}
+		})
+		defer func() {
+			gone()
+			_ = socket.CloseNow()
+			reading.Wait()
+		}()
 		for {
-			_, data, err := socket.Read(connected)
-			if err != nil {
+			var data []byte
+			select {
+			case <-peer.Done():
 				return
+			case data = <-messages:
 			}
 			_, err = recovered(func() (None, error) {
 				answering.Lock()
 				defer answering.Unlock()
-				ctx, cancel := context.WithCancel(connected)
+				ctx, cancel := context.WithCancel(peer)
 				defer cancel()
 				in, err := readMessage[In](d, data)
 				if err != nil {
@@ -324,8 +349,11 @@ func realtimeHandler[In, Out any](handler func(context.Context, In) (Out, error)
 				}
 				return None{}, sendMessages(ctx, socket, out)
 			})
+			if peer.Err() != nil {
+				return
+			}
 			if err != nil {
-				logFailure(connected, err)
+				logFailure(peer, err)
 				_ = socket.Close(websocket.StatusInternalError, "the handler failed")
 				return
 			}

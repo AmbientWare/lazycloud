@@ -6,12 +6,13 @@ import json
 import tarfile
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
 
 import httpx
+from watchdog.observers.api import BaseObserver
 
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.image_building.authoring import LinuxArchitecture
@@ -20,7 +21,9 @@ from lazycloud.abstractions.workspace_sync import (
     DEFAULT_SYNC_DEBOUNCE_SECONDS,
     FileState,
     snapshot_files,
+    snapshot_inputs,
     sync_changes,
+    watch_directories,
     watch_files,
 )
 from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError
@@ -236,6 +239,7 @@ class WorkspaceSyncer:
     root: Path
     source: WorkloadSource
     architecture: LinuxArchitecture
+    inputs: Collection[Path]
     snapshot: dict[str, FileState]
     terminal: Terminal
     debounce_seconds: float = DEFAULT_SYNC_DEBOUNCE_SECONDS
@@ -259,33 +263,51 @@ class WorkspaceSyncer:
 
     def _run(self) -> None:
         try:
-            self.terminal.detail(f"Watching {len(self.snapshot)} files")
             wake = threading.Event()
             observer = watch_files(self.root, wake)
+            self._watch_inputs(observer, wake)
+            self.terminal.detail(f"Watching {len(self.snapshot)} files")
             wake.set()
             sync_changes(
                 observer,
-                self.root,
+                lambda: _watched_files(self.root, self.inputs),
                 self.snapshot,
                 wake=wake,
                 stop=self._stop,
                 debounce_seconds=self.debounce_seconds,
-                apply=self._apply,
+                apply=lambda changed, removed: self._apply(changed, removed, observer, wake),
                 detail=self.terminal.detail,
             )
         except Exception as exc:
             self._failure = exc
 
-    def _apply(self, changed: list[str], removed: list[str]) -> bool:
+    def _watch_inputs(self, observer: BaseObserver, wake: threading.Event) -> None:
+        watch_directories(
+            observer,
+            {
+                directory
+                for path in self.inputs
+                if not (directory := path if path.is_dir() else path.parent).is_relative_to(
+                    self.root
+                )
+            },
+            wake,
+        )
+
+    def _apply(
+        self, changed: list[str], removed: list[str], observer: BaseObserver, wake: threading.Event
+    ) -> bool:
         files: dict[str, Path] = {}
         gone: list[str] = []
         built: dict[str, str] = {}
         if self.source.tree:
-            files = {self._path(relative): self.root / relative for relative in changed}
-            gone = [self._path(relative) for relative in removed]
+            files = {self._path(name): self.root / name for name in changed if _in_tree(name)}
+            gone = [self._path(name) for name in removed if _in_tree(name)]
         if self.source.program is not None:
             try:
                 program = self.source.program.build(self.architecture)
+                self.inputs = self.source.program.inputs()
+                self._watch_inputs(observer, wake)
             except ProgramError as exc:
                 self.terminal.error(str(exc))
                 self.terminal.warn("the last program that built keeps running")
@@ -320,6 +342,19 @@ class WorkspaceSyncer:
 
     def _path(self, relative: str) -> str:
         return "/".join((*self.source.prefix, relative))
+
+
+def _watched_files(root: Path, inputs: Collection[Path]) -> dict[str, FileState]:
+    """The files that are synced, then what the program alone is built from, by full path."""
+    files = snapshot_files(root)
+    synced = {root / relative for relative in files}
+    return files | {
+        str(path): state for path, state in snapshot_inputs(inputs).items() if path not in synced
+    }
+
+
+def _in_tree(name: str) -> bool:
+    return not Path(name).is_absolute()
 
 
 @dataclass
@@ -415,7 +450,9 @@ def serve_workload(
     client = api_client(config)
     selected = require_workspace(config)
     root = Path(sync_dir or ".").expanduser().resolve()
-    snapshot = snapshot_files(root)
+    program = workload.source(root).program
+    inputs = program.inputs() if program is not None else ()
+    snapshot = _watched_files(root, inputs)
     prepared = prepare_workload(
         workload, client=client, workspace=selected, source_root=root, terminal=terminal
     )
@@ -466,6 +503,7 @@ def serve_workload(
             root=root,
             source=prepared.source,
             architecture=prepared.architecture,
+            inputs=inputs,
             snapshot=snapshot,
             terminal=terminal,
         ),

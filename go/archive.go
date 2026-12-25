@@ -92,8 +92,13 @@ func zipFile(writer *zip.Writer, root *os.Root, name string) error {
 }
 
 func filesUnder(directory string, followLinks bool, ignored func(path string, isDirectory bool) bool) ([]string, error) {
+	// WalkDir does not enter a root that is a link.
+	directory, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return nil, fmt.Errorf("read the directory: %w", err)
+	}
 	var files []string
-	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
 		if path == directory {
 			return err
 		}

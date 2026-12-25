@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -44,6 +44,23 @@ class GoPackage:
 
     def build(self, architecture: LinuxArchitecture) -> Mapping[str, Path]:
         return {PROGRAM_PATH: self._compile("linux", architecture.value)}
+
+    def inputs(self) -> Collection[Path]:
+        # A module of this workspace, and one a replace directive points at, is
+        # source the user edits; any other version is fixed.
+        listed = self._run(
+            "list",
+            "-e",
+            "-deps",
+            "-f",
+            "{{with .Module}}{{if or .Main (and .Replace (not .Replace.Version))}}"
+            "{{.GoMod}}\n{{$.Dir}}\n{{range $.EmbedFiles}}{{$.Dir}}/{{.}}\n{{end}}{{end}}{{end}}",
+            ".",
+        ).splitlines()
+        workspace = self._run("env", "GOWORK").strip()
+        if workspace not in ("", "off"):
+            listed.append(workspace)
+        return {Path(line).resolve() for line in listed if line}
 
     def _compile(self, system: str, architecture: str) -> Path:
         output = Path(self._outputs.name) / f"{system}-{architecture}"

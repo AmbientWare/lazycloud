@@ -246,6 +246,10 @@ func (v Volume) Put(ctx context.Context, localPath, name string) error {
 	if !info.IsDir() {
 		return v.putFile(ctx, c, source, target)
 	}
+	// WalkDir does not enter a root that is a link.
+	if source, err = filepath.EvalSymlinks(source); err != nil {
+		return fmt.Errorf("read the directory to upload: %w", err)
+	}
 	//nolint:wrapcheck // The function below says what each error is about.
 	return filepath.WalkDir(source, func(file string, _ fs.DirEntry, err error) error {
 		if err != nil {

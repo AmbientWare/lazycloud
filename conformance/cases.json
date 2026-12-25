@@ -27,6 +27,7 @@
 
   {"name": "stdout and stderr are the task's own", "call": {"workload": "speak", "input": {"args": ["hi"]}, "want": {"result": null, "stdout": ["said hi"], "stderr": ["warned hi"]}}},
   {"name": "an error fails the task with its message and traceback", "call": {"workload": "fail", "input": {"args": ["on purpose"]}, "want": {"failure": {"kind": "user_error", "message": "on purpose", "traceback": true}, "stdout": ["about to fail"]}}},
+  {"name": "an error whose text is not UTF-8 keeps the rest of it", "call": {"workload": "garbled", "input": {}, "want": {"failure": {"kind": "user_error", "message": "bad \ufffd output"}}}},
   {"name": "a fault in the handler fails the task with its traceback", "call": {"workload": "pick", "input": {"args": [7]}, "want": {"failure": {"kind": "user_error", "traceback": true}}}},
   {"name": "a fault leaves the next call unharmed", "call": {"workload": "pick", "input": {"args": [1]}, "want": {"result": 20}}},
   {"name": "a runner that exits fails the attempt as crashed", "call": {"workload": "crash", "input": {"args": [3]}, "want": {"failure": {"kind": "user_error", "type": "WorkerCrashed"}}}},
