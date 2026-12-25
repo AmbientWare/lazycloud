@@ -31,6 +31,7 @@ jobs:
             .github/actions/changed
             python
             contracts
+            go.mod
             pyproject.toml
             pyrightconfig.json
             pyrightconfig.oldest.json
@@ -51,6 +52,11 @@ jobs:
         with:
           version: "0.11.29"
           python-version: "3.12"
+      # The CLI's tests build Go programs.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
       # --locked fails when uv.lock no longer matches pyproject.toml.
       - run: uv sync --locked --group dev
       - run: uv run --frozen --group dev ruff check python

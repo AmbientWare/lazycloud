@@ -1,5 +1,5 @@
 ---
-title: "deploy, run, serve, shell, dev"
+title: "deploy, run, prepare, serve, shell, dev"
 description: "Deploy apps, call a function once, run a live preview, and open remote shells."
 ---
 
@@ -36,7 +36,7 @@ uv run lazycloud deploy page_stats.api -p
 ```
 
 `--diff`, or `-d`, lists each workload as `add`, `redeploy`, `retain`, or,
-with `--prune`, `remove`, and changes nothing. It imports your modules but
+with `--prune`, `remove`, and changes nothing. It loads your program but
 compares no source or configuration. `--prune`, or `-p`,
 [removes workloads](/concepts/apps#remove-workloads) the code no longer
 declares. Several references deploy separate apps together.
@@ -49,18 +49,28 @@ uv run lazycloud run HANDLER [ARGS]... [options]
 
 Calls a function once in the cloud and prints the result. See
 [where a call goes](/concepts#where-a-call-goes) for when it uses a preview
-or an existing deployment. JSON arguments become Python values. Other
-arguments stay strings.
+or an existing deployment. Each argument is read as JSON. One that is not
+JSON, or that fills a text parameter, is passed as text.
 
 ```bash
 uv run lazycloud run quickstart:hello LazyCloud
 uv run lazycloud run reports:summarize_sales '[1200, 3500, 800]'
 ```
 
-Arguments are positional, so lists and objects need quotes. A pod handler
-starts an instance with the given command, and a plain Python callable runs
-locally. Logs go to stderr and the result to stdout. `--json` prints
-the result as JSON, and `--output result.json` saves it to a file.
+Arguments are positional, and lists and objects need quotes. A pod handler
+starts an instance with the given command. Logs go to stderr and the result
+to stdout. `--json` prints the result as JSON, and `--output result.json`
+saves it to a file.
+
+## lazycloud prepare
+
+```bash
+uv run lazycloud prepare HANDLER [--json]
+```
+
+Uploads the working tree of one workload and prints the ID of the release
+that runs it, without deploying or starting anything. Unchanged code gives
+the same release.
 
 ## lazycloud serve
 
@@ -70,8 +80,9 @@ uv run lazycloud serve HANDLER [--timeout <seconds>] [--sync-dir <dir>]
 
 Runs a function, endpoint, or ASGI app as a
 [live preview](/concepts#develop-test-deploy) until Ctrl+C or `--timeout`
-seconds. Each edit syncs only changed files. `--sync-dir` syncs a directory
-other than the current one. The Python form:
+seconds. Each edit syncs only changed files. When a Go program does not
+compile, the error is shown and the last one that did keeps running.
+`--sync-dir` syncs a directory other than the current one. The Python form:
 
 ```python
 from page_stats import analyze

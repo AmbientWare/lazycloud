@@ -6,13 +6,19 @@
 - Transport clients live in `clients`, bound workflows in `session`, public
   commands in `cli`. Pass clients in explicitly. Clients raise `ApiError`;
   translate it once into a typed operation error and keep its cause.
+- `programs` holds one owner per kind of program: a Python module, loaded in
+  process, and a Go main package, built and asked to describe itself. Each
+  gives the same `WorkloadDefinition`s; commands and sessions never touch a
+  language or a callable. A program's description can hold registry
+  credentials: never print it or leave it on disk.
 - An image's context and digest cover its manifests and declared local
   dependencies, not the project's own source. Refuse a dependency path
   outside the project root.
-- Source sync always applies the baseline exclusions, secrets included.
-  Only public sync entry points create a missing `.lazycloudignore`;
-  collection helpers and image builds write nothing into source or
-  dependency directories.
+- Source sync always applies the baseline exclusions, secrets included, and
+  never sends the project's own `.lazycloud/`, where a built program goes in
+  the archive. Archives keep files' mode bits. Only public sync entry points
+  create a missing `.lazycloudignore`; collection helpers and image builds
+  write nothing into source or dependency directories.
 - Examples under `_examples` use only the public SDK and CLI and match the
   docs. EXAMPLES.md covers the catalog.
 - The skills and rules `lazycloud stack` installs live in the public

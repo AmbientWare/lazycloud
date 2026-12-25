@@ -31,10 +31,7 @@ def build_client_contract(
     kind: DeploymentKind,
     inputs: SchemaInput = None,
     outputs: SchemaInput = None,
-) -> ClientContract | None:
-    if kind not in {DeploymentKind.Function, DeploymentKind.Endpoint, DeploymentKind.Web}:
-        return None
-
+) -> ClientContract:
     hints = _type_hints(func)
     signature = inspect.signature(func)
     parameters = (

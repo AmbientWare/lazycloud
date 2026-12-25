@@ -39,11 +39,19 @@ everything it registers; `page_stats:analyze` deploys only that workload.
 it contains exactly one app, and deploys everything registered with it. With
 several apps, `module:app_name` selects one.
 
+For a Go program, the reference is the directory of its main package:
+
+- `.` or `./cmd/billing` selects the app the program defines.
+- `.:add` or `./cmd/billing:add` selects its workload named `add`.
+
+The CLI builds the program with the Go toolchain on your machine, so `go`
+needs to be on your `PATH`.
+
 ## Command groups
 
 | Commands | Reference |
 | --- | --- |
-| `deploy`, `run`, `serve`, `shell`, `ssh`, `ssh-config`, `devbox`, `dev` | [Deploy and run](/cli/deploy-and-run) |
+| `deploy`, `run`, `prepare`, `serve`, `shell`, `ssh`, `ssh-config`, `devbox`, `dev` | [Deploy and run](/cli/deploy-and-run) |
 | `task`, `logs` | [Tasks and logs](/cli/tasks-and-logs) |
 | `app`, `deployment`, `container` | [Apps and deployments](/cli/deployments-and-containers) |
 | `volume`, `disk`, `image`, `ls`, `cp`, `rm`, `mv`, `artifact` | [Storage](/cli/storage) |
