@@ -46,6 +46,7 @@ jobs:
             go.mod
             go.sum
             go
+            conformance
             *.go
             contracts
             migrations
@@ -107,6 +108,9 @@ jobs:
       - run: go tool buf format -d --exit-code
       - run: go tool buf lint
       - run: go tool golangci-lint run ./...
+      # The conformance suite's Go app is a module of its own.
+      - run: go mod tidy -diff && go vet ./...
+        working-directory: conformance/go
       # The Go SDK is its own module, linted by the root module's tools.
       - run: go mod tidy -diff && go tool -modfile=../go.mod golangci-lint run ./...
         working-directory: go

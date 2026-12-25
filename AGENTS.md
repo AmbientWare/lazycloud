@@ -154,6 +154,9 @@ every AGENTS.md.
 - Fakes of outside systems reproduce recorded provider behavior, never assumed
   behavior. Missing services or credentials are gaps to name, not a reason to
   mock.
+- A result every SDK must give is a row in `conformance/cases.json`, never a
+  test per language. A new language adds its app there and an entry in
+  `languages.json`.
 - Owner tests live beside code; `acceptance/` covers cross-owner workflows
   against real PostgreSQL, Docker and the managed runtime. Tests that need
   root, a VM, Docker images or a cloud account stay out of the default
