@@ -196,6 +196,30 @@ from [secrets](/concepts/secrets).
 async def compare(question: Question, context: Context) -> Comparison:
 ```
 
+## Call it from Go
+
+The project is Python only, because PEFT and vLLM are Python libraries. A Go
+program calls its deployed functions
+[by app and name](/concepts/apps#call-deployed-workloads-from-other-projects):
+
+```go
+type EvaluateInput struct {
+	Run   string `json:"run,omitzero"`
+	Limit int    `json:"limit,omitzero"`
+}
+
+type Evaluation struct {
+	BaseAccuracy  float64 `json:"base_accuracy"`
+	TunedAccuracy float64 `json:"tuned_accuracy"`
+	ReportURL     string  `json:"report_url"`
+}
+
+var evaluate = lazycloud.Lookup[EvaluateInput, Evaluation]("lora_sql", "evaluate")
+```
+
+`evaluate.Remote(ctx, EvaluateInput{Run: "sql-r32"})` waits for the score, and
+`Spawn` returns at once. A field left at zero takes the Python default.
+
 ## Adapt it
 
 - `BASE_MODEL` in `resources.py` picks another model. A 7B model needs a

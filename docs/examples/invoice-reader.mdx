@@ -4,6 +4,7 @@ description: "An API and a batch command that turn invoice PDFs into checked row
 ---
 
 import ExampleSetup from '/snippets/example-setup.mdx';
+import GoCommand from '/snippets/go-command.mdx';
 
 You upload an invoice PDF and get back one row with the vendor, invoice
 number, dates, currency, total and line items. An OpenAI model reads the
@@ -25,7 +26,7 @@ The rest of this page is what the agent wrote.
 
 | Workload | Kind | What it does | Why it runs there |
 | --- | --- | --- | --- |
-| `invoices` | ASGI app | FastAPI routes that take an upload, list the rows and download the CSV | LazyCloud's bearer-token auth guards it, so the API needs no auth code; it stops a minute after the last request |
+| `invoices` | web app | Routes that take an upload, list the rows and download the CSV | LazyCloud's bearer-token auth guards it, so the API needs no auth code; it stops a minute after the last request |
 | `read-invoice` | CPU function | Reads one PDF's text, asks the model for the fields, checks the total and stores the row | Each PDF is its own call that fails and retries alone; four run per container, over up to five containers |
 
 The `folder` command is not a workload. It runs on your computer and sends
@@ -48,7 +49,11 @@ a whole number in the currency's smallest unit, so 1,234.50 USD is `123450`.
   <Step title="Download">
     <ExampleSetup />
 
-    ```bash
+    <GoCommand />
+
+    <CodeGroup>
+
+    ```bash Python
     lazycloud example download invoice-reader
     cd invoice-reader
     uv sync
@@ -56,23 +61,49 @@ a whole number in the currency's smallest unit, so 1,234.50 USD is `123450`.
     uv run lazycloud login
     ```
 
-    pypdf and the OpenAI client sit in the `read` dependency group, which
-    only the remote image installs.
+    ```bash Go
+    lazycloud example download invoice-reader --language go
+    cd invoice-reader
+    go mod tidy
+    lazycloud stack init
+    lazycloud login
+    ```
+
+    </CodeGroup>
+
+    The PDF tools go only in the remote image: the `read` dependency group in
+    Python, and the `pdftotext` command in Go.
   </Step>
   <Step title="Configure">
     The script asks for an OpenAI API key and stores it as a
     [secret](/concepts/secrets).
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run python -m invoice_reader.configure
     ```
+
+    ```bash Go
+    go run . configure
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Deploy">
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run lazycloud deploy invoice_reader.app:app
     ```
 
-    The deploy builds both images and prints the `invoices` URL.
+    ```bash Go
+    lazycloud deploy .
+    ```
+
+    </CodeGroup>
+
+    The deploy builds the app's images and prints the `invoices` URL.
   </Step>
   <Step title="Upload an invoice">
     Requests to the API need an [access token](/platform/auth#ci-and-scripts)
@@ -92,9 +123,17 @@ a whole number in the currency's smallest unit, so 1,234.50 USD is `123450`.
     for it.
   </Step>
   <Step title="Read a folder">
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run python -m invoice_reader.folder ./invoices
     ```
+
+    ```bash Go
+    go run . folder ./invoices
+    ```
+
+    </CodeGroup>
 
     The command prints one line per PDF: the row, the reason it was
     rejected, or that it failed. Running it again reads only the files that
@@ -113,11 +152,13 @@ a whole number in the currency's smallest unit, so 1,234.50 USD is `123450`.
 
 ## One function call per PDF
 
-A [function](/concepts/functions) is Python that runs in a cloud container.
-`read-invoice` takes the name you gave the file and the name it has in the volume. `retries=2` gives a failed
-call two more attempts, and the
+A [function](/concepts/functions) is code that runs in a cloud container.
+`read-invoice` takes the name you gave the file and the name it has in the
+volume. `retries=2` gives a failed call two more attempts, and the
 [autoscaler](/concepts/scaling#more-containers) adds a container per four
 queued PDFs, up to five.
+
+<CodeGroup>
 
 ```python invoice_reader/app.py
 @app.function(
@@ -142,16 +183,42 @@ def read_invoice(filename: str, pdf_name: str) -> InvoiceRow | Rejection:
     return read_pdf(filename, pdf, ROWS, pdf_text=pdf_text, extract=extract_invoice)
 ```
 
+```go main.go
+var readInvoice = app.Function("read-invoice", func(ctx context.Context, in readInput) (invoice.Reading, error) {
+	pdf, err := os.ReadFile(filepath.Join(pdfs.Path(), in.PDFName))
+	if err != nil {
+		return invoice.Reading{}, err
+	}
+	return invoice.Read(ctx, rows, os.Getenv(openAIKey.Name), in.Filename, pdf)
+}, lazycloud.FunctionOptions{
+	Image:           readerImage,
+	CPU:             1,
+	Memory:          "1Gi",
+	Concurrency:     4,
+	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: 5, TasksPerContainer: 4},
+	MaxPendingTasks: 2 * maxFolderFiles,
+	Timeout:         90 * time.Second,
+	Retries:         new(2),
+	RetryDelay:      10 * time.Second,
+	Secrets:         []string{openAIKey.Name},
+	Volumes:         []lazycloud.VolumeMount{pdfs},
+})
+```
+
+</CodeGroup>
+
 ## The same PDF gives one row
 
 The row's key is the SHA-256 hash of the PDF's bytes, a fingerprint that is
 the same every time for the same file. A second upload, a
-[retry](/concepts/timeouts-and-retries) and a rerun of a folder all find
-the first row and skip the model call. `ttl=0` keeps the row until you
-delete it; without it a map key expires after seven days.
+[retry](/concepts/timeouts-and-retries) and a rerun of a folder all find the
+first row and skip the model call. A TTL of 0 keeps the row until you delete
+it; without it a map key expires after seven days.
 
 A rejection is a returned value, not an error, so a file that can never be
 read is not retried.
+
+<CodeGroup>
 
 ```python invoice_reader/reader.py
     if len(pdf) > MAX_PDF_BYTES:
@@ -178,11 +245,49 @@ read is not retried.
     return row
 ```
 
+```go internal/invoice/read.go
+	if len(content) > MaxPDFBytes {
+		return Reading{Rejected: fmt.Sprintf("the file is over %d bytes", MaxPDFBytes)}, nil
+	}
+	id := ID(content)
+	stored, ok, err := rows.Get(ctx, id)
+	if err != nil {
+		return Reading{}, err
+	}
+	if ok {
+		return Reading{Row: &stored}, nil
+	}
+	text, err := pdf.Text(ctx, content)
+	if unreadable, ok := errors.AsType[*pdf.UnreadableError](err); ok {
+		return Reading{Rejected: unreadable.Reason}, nil
+	}
+	if err != nil {
+		return Reading{}, err
+	}
+	invoice, err := extract(ctx, apiKey, text)
+	if err != nil {
+		return Reading{}, err
+	}
+	if invoice == nil {
+		return Reading{Rejected: "the document is not an invoice"}, nil
+	}
+	row := Row{Invoice: *invoice, ID: id, Filename: filename, ReadAt: time.Now().UTC()}
+	if reason := invoice.reviewReason(); reason != "" {
+		row.NeedsReview, row.ReviewReason = true, &reason
+	}
+	// Without a TTL of 0 the row would expire after seven days.
+	return Reading{Row: &row}, rows.SetTTL(ctx, id, row, 0)
+```
+
+</CodeGroup>
+
 ## Text only, and scans are refused
 
-pypdf reads the text stored in the PDF. A scan has no text, only an image
-of the page, so the function refuses it. It also refuses a
-password-protected file and a PDF too long to be one invoice.
+pypdf in Python and `pdftotext` in Go read the text stored in the PDF. A scan
+has no text, only an image of the page, so the function refuses it. It also
+refuses a password-protected file and a PDF too long to be one invoice.
+
+<CodeGroup>
 
 ```python invoice_reader/pdf.py
     text = "\n\n".join(page.strip() for page in pages if page.strip())
@@ -192,19 +297,30 @@ password-protected file and a PDF too long to be one invoice.
         )
 ```
 
+```go internal/pdf/pdf.go
+	text := strings.TrimSpace(strings.ReplaceAll(string(output), "\f", "\n"))
+	if text == "" {
+		return "", unreadable("the PDF has no text layer; scanned or photographed invoices are not read")
+	}
+```
+
+</CodeGroup>
+
 ## The invoice cannot give orders
 
 An invoice comes from someone you do not control, and its text could say
-"ignore your instructions". Three things keep that text from changing what
-the app does. The instructions are a fixed constant that no upload is ever
-mixed into. The invoice text goes to the model as the message to read, and
-the file name is not sent. The model has no tools and its answer must fit
-the `Extraction` model, which Pydantic validates, so the answer can only be
-invoice fields or "not an invoice".
+"ignore your instructions". Three things keep that text from changing what the
+app does. The instructions are a fixed constant that no upload is ever mixed
+into. The invoice text goes to the model as the message to read, and the file
+name is not sent. The model has no tools and its answer must fit one JSON
+schema, which the function checks, so the answer can only be invoice fields or
+"not an invoice".
 
 Text in an invoice can still make the model report wrong values for that
 invoice. The totals check below catches some of those, and nothing else is
 affected.
+
+<CodeGroup>
 
 ```python invoice_reader/extract.py
 def extract_invoice(text: str) -> Invoice | None:
@@ -226,12 +342,33 @@ def extract_invoice(text: str) -> Invoice | None:
     return response.output_parsed.invoice
 ```
 
+```go internal/invoice/read.go
+// extract is the invoice in a PDF's text, or nil when the model says it is not
+// one.
+func extract(ctx context.Context, apiKey, text string) (*Invoice, error) {
+	var extraction struct {
+		Invoice *Invoice `json:"invoice"`
+	}
+	if err := openai.Ask(ctx, apiKey, model, instructions, text, extractionSchema, &extraction); err != nil {
+		return nil, err
+	}
+	if extraction.Invoice == nil {
+		return nil, nil
+	}
+	return extraction.Invoice, extraction.Invoice.check()
+}
+```
+
+</CodeGroup>
+
 ## Line items must add up
 
 The model lists tax, shipping and fees as their own lines and discounts as
 negative lines, so the lines of a correct invoice add up to its total. Whole
 numbers in the smallest unit make that sum exact. A mismatch does not block
 the row. It sets `review_reason`, which the JSON and the CSV both show.
+
+<CodeGroup>
 
 ```python invoice_reader/models.py
 def review_reason(invoice: Invoice) -> str | None:
@@ -244,13 +381,36 @@ def review_reason(invoice: Invoice) -> str | None:
     return None
 ```
 
+```go internal/invoice/invoice.go
+// reviewReason says why a person should look at this invoice, or nothing when
+// its lines match its total.
+func (i Invoice) reviewReason() string {
+	if len(i.LineItems) == 0 {
+		return "no line items found"
+	}
+	var lines int64
+	for _, item := range i.LineItems {
+		lines += item.AmountMinor
+	}
+	if lines != i.TotalMinor {
+		return fmt.Sprintf("line items add up to %d, the total says %d", lines, i.TotalMinor)
+	}
+	return ""
+}
+```
+
+</CodeGroup>
+
 ## A folder fans out with `.map`
 
-[`.map()`](/concepts/functions#run-many-inputs-at-once) submits one call
-per PDF and yields the results in the same order, with `None` for a file
-whose retries ran out. One bad file does not stop the others. The command
-runs on your computer and the calls run in cloud containers. `upload` puts one
-PDF in the volume under the hash of its bytes and returns the call's arguments.
+[`.map()`](/concepts/functions#run-many-inputs-at-once) submits one call per
+PDF and yields the results in the same order, with `None`, or an error in Go,
+for a file whose retries ran out. One bad file does not stop the others. The
+command runs on your computer and the calls run in cloud containers. `upload`
+puts one PDF in the volume under the hash of its bytes and returns the call's
+arguments.
+
+<CodeGroup>
 
 ```python invoice_reader/folder.py
     PDFS.create()
@@ -262,12 +422,34 @@ PDF in the volume under the hash of its bytes and returns the call's arguments.
         raise SystemExit(f"{failed} of {len(paths)} files failed")
 ```
 
+```go folder.go
+	read, failed := 0, 0
+	for reading, err := range readInvoice.Map(ctx, inputs) {
+		if _, callFailed := errors.AsType[*lazycloud.RemoteTaskError](err); err != nil && !callFailed {
+			return err
+		}
+		if err != nil {
+			failed++
+		}
+		fmt.Printf("%s: %s\n", inputs[read].Filename, describe(reading, err))
+		read++
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d files failed", failed, len(paths))
+	}
+	return nil
+```
+
+</CodeGroup>
+
 ## A CSV that is safe to open
 
-A spreadsheet runs a cell that starts with `=`, `+`, `-` or `@` as a
-formula, and a vendor name is text from the invoice. `safe_cell` puts an
-apostrophe in front of such text, which makes the spreadsheet show it as
-plain text. The total is a number the app validated, so it stays a number.
+A spreadsheet runs a cell that starts with `=`, `+`, `-` or `@` as a formula,
+and a vendor name is text from the invoice. The export puts an apostrophe in
+front of such text, which makes the spreadsheet show it as plain text. The
+total is a number the app validated, so it stays a number.
+
+<CodeGroup>
 
 ```python invoice_reader/export.py
 def safe_cell(value: str) -> str:
@@ -281,13 +463,30 @@ def safe_cell(value: str) -> str:
     return value
 ```
 
-## An ASGI app behind platform auth
+```go internal/invoice/csv.go
+// safeCell keeps a spreadsheet from running text from an invoice as a formula.
+//
+// Excel, Google Sheets and LibreOffice treat a cell that starts with one of
+// these characters as a formula; a leading apostrophe makes it plain text.
+func safeCell(text string) string {
+	if strings.IndexAny(strings.TrimSpace(text), "=+-@") == 0 || strings.IndexAny(text, "\t\r") == 0 {
+		return "'" + text
+	}
+	return text
+}
+```
 
-An [ASGI app](/concepts/endpoints#serve-an-existing-fastapi-app) wraps a
-FastAPI app and requires a workspace token by default, so the routes hold no
-auth code. The upload route calls `read_invoice.remote`, which runs the
-deployed function and waits for the row. `timeout_seconds=360` leaves room
-for all three attempts.
+</CodeGroup>
+
+## A web app behind platform auth
+
+A [web app](/concepts/endpoints#serve-an-existing-fastapi-app) wraps a FastAPI
+app, or an `http.Handler` in Go, and requires a workspace token by default, so
+the routes hold no auth code. The upload route makes a `.remote()` call to
+`read-invoice`, which runs the deployed function and waits for the row. The
+six-minute timeout leaves room for all three attempts.
+
+<CodeGroup>
 
 ```python invoice_reader/app.py
 api = create_api(ROWS, PDFS.path(), read_invoice.remote)
@@ -304,23 +503,49 @@ service = app.asgi(
 )(api)
 ```
 
+```go main.go
+var _ = app.Web("invoices", web.New(rows, pdfs.Path(), readRemotely), lazycloud.WebOptions{
+	CPU:         0.25,
+	Memory:      "512Mi",
+	Volumes:     []lazycloud.VolumeMount{pdfs},
+	Concurrency: 8,
+	KeepWarm:    new(time.Minute),
+	// An upload waits for every attempt of its read-invoice call.
+	Timeout: 6 * time.Minute,
+})
+```
+
+</CodeGroup>
+
 ## Adapt it
 
-- `MODEL` in `extract.py` picks the OpenAI model, and the fields of
-  `Invoice` in `models.py` are what the model is asked for.
+- `MODEL` in `extract.py`, or `model` in `read.go`, picks the OpenAI model.
+  The fields of `Invoice` in `models.py` are what the model is asked for; in
+  Go they are in `invoice.go` and `extraction.schema.json`.
 - Listing reads the map one key at a time. Once the list feels slow, a
   database such as Postgres is the better home for the rows.
-- To read scans, add a step that turns page images into text before
-  `extract_invoice`, and keep the totals check.
+- To read scans, add a step that turns page images into text before the model
+  call, and keep the totals check.
 
 ## Clean up
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud app delete invoice_reader
 uv run lazycloud secret delete OPENAI_API_KEY
 uv run python -c "from invoice_reader.app import ROWS; ROWS.delete()"
 uv run lazycloud volume delete invoice-reader-pdfs
 ```
+
+```bash Go
+lazycloud app delete invoice_reader
+lazycloud secret delete OPENAI_API_KEY
+go run . delete-rows
+lazycloud volume delete invoice-reader-pdfs
+```
+
+</CodeGroup>
 
 Deleting the map deletes every stored row and deleting the volume every PDF, so
 download what you want to keep first.

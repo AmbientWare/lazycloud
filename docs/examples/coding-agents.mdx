@@ -4,6 +4,7 @@ description: "Work with an agent on a devbox, turn labeled GitHub issues into pu
 ---
 
 import ExampleSetup from '/snippets/example-setup.mdx';
+import GoCommand from '/snippets/go-command.mdx';
 
 Three ways to use a coding agent on one repository. A devbox you SSH into to
 work alongside Claude Code or Codex. A GitHub webhook that hands each issue
@@ -16,17 +17,17 @@ parallel sandboxes and logs the pass rate and spend.
 | Workload | Kind | What it does | Why it runs there |
 | --- | --- | --- | --- |
 | `agent-box` | devbox | A container you reach over SSH with Claude Code, Codex, tmux and `gh` installed | Its root filesystem is a 50 GiB disk, so clones and logins survive a restart; it runs while you are connected, plus an hour |
-| `webhook` | ASGI app | Checks GitHub's signature, claims the issue and starts a worker | GitHub needs one stable HTTPS route that answers in under ten seconds |
+| `webhook` | web app | Checks GitHub's signature, claims the issue and starts a worker | GitHub needs one stable HTTPS route that answers in under ten seconds |
 | `solve-issue` | CPU function | Starts a sandbox on the repository snapshot, runs the agent and your tests, pushes a branch and opens the pull request | One call per issue gives each run its own logs, result and time limit; at most three run at once and 20 wait |
 | `repo-builder` | sandbox | Clones the repository, runs setup and publishes its filesystem as an image | The only agent sandbox with open network |
 | `issue`, `eval` | sandbox | Run the agent's commands | Each reaches only the model API's address range and is terminated when its run ends |
-| `nightly-eval` | schedule | Fans five tasks out with `spawn_map` and logs the report, posting it to an issue when `EVAL_ISSUE` is set | The tasks are independent, so each gets its own `eval-task` call and sandbox |
+| `nightly-eval` | schedule | Fans five tasks out with `spawn_map` and logs the report, posting it to an issue when `EVAL_ISSUE`, `EvalIssue` in Go, is set | The tasks are independent, so each gets its own `eval-task` call and sandbox |
 
 The `coding-agents` map holds the snapshot record and a claim per issue in
 progress. Each secret reaches only the workloads that use it;
 `GITHUB_WEBHOOK_SECRET` reaches only the webhook. With no labeled issues and
 no SSH session, only the map and the devbox disk cost anything, plus one eval
-a night, and `AGENT_MAX_BUDGET_USD` caps each run's model spend at $5.
+a night, and the settings cap each run's model spend at $5.
 
 ## Run it
 
@@ -34,30 +35,63 @@ a night, and `AGENT_MAX_BUDGET_USD` caps each run's model spend at $5.
   <Step title="Download">
     <ExampleSetup />
 
-    ```bash
+    <GoCommand />
+
+    <CodeGroup>
+
+    ```bash Python
     lazycloud example download coding-agents
     cd coding-agents
     uv sync
     uv run lazycloud stack init
     uv run lazycloud login
     ```
+
+    ```bash Go
+    lazycloud example download coding-agents --language go
+    cd coding-agents
+    go mod tidy
+    lazycloud stack init
+    lazycloud login
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Configure">
-    Set `REPOSITORY` in `coding_agents/settings.py`; `SETUP_COMMAND` and
-    `TEST_COMMAND` default to a uv project with pytest. The script asks for an
-    [Anthropic API key](https://platform.claude.com/settings/keys), a GitHub
-    token with read and write access to contents, issues and pull requests,
-    and a webhook secret such as `openssl rand -hex 32`.
+    Set `REPOSITORY` in `coding_agents/settings.py`, or `Repository` in
+    `internal/settings/settings.go`. The setup and test commands beside it
+    default to a uv project with pytest in the Python version and to a Go
+    module in the Go one. The script asks for an [Anthropic API
+    key](https://platform.claude.com/settings/keys), a GitHub token with read
+    and write access to contents, issues and pull requests, and a webhook
+    secret such as `openssl rand -hex 32`.
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run python -m coding_agents.configure
     ```
+
+    ```bash Go
+    go run . configure
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Deploy">
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run lazycloud deploy coding_agents.app:app
     uv run python -m coding_agents.snapshot
     ```
+
+    ```bash Go
+    lazycloud deploy .
+    go run . snapshot
+    ```
+
+    </CodeGroup>
 
     The deploy prints the webhook URL. In the repository's settings, add a
     webhook with that URL followed by `/github`, content type
@@ -74,9 +108,20 @@ a night, and `AGENT_MAX_BUDGET_USD` caps each run's model spend at $5.
     ```
 
     `uv run lazycloud devbox agent-box ssh` connects to the devbox; inside,
-    clone the repository, start `tmux` and run `claude` or `codex`.
-    `uv run lazycloud run coding_agents.app:nightly_eval` runs the eval now
-    instead of waiting for 06:00 UTC.
+    clone the repository, start `tmux` and run `claude` or `codex`. To run the
+    eval now instead of waiting for 06:00 UTC:
+
+    <CodeGroup>
+
+    ```bash Python
+    uv run lazycloud run coding_agents.app:nightly_eval
+    ```
+
+    ```bash Go
+    lazycloud run .:nightly-eval
+    ```
+
+    </CodeGroup>
   </Step>
 </Steps>
 
@@ -85,6 +130,8 @@ a night, and `AGENT_MAX_BUDGET_USD` caps each run's model spend at $5.
 A [devbox](/concepts/dev-machines) is a container you SSH into; the secrets
 arrive as environment variables, so `claude` and `gh` work on the first
 connection, and the idle window counts from your last SSH connection.
+
+<CodeGroup>
 
 ```python coding_agents/app.py
 devbox = app.devbox(
@@ -106,13 +153,32 @@ devbox = app.devbox(
 )
 ```
 
+```go main.go
+var _ = app.Devbox("agent-box", lazycloud.DevboxOptions{
+	Image: &lazycloud.Image{Base: goImage, Commands: []string{
+		"apt-get update && apt-get install -y --no-install-recommends gh jq ripgrep tmux && rm -rf /var/lib/apt/lists/*",
+	}},
+	Agents:   []lazycloud.AgentHarness{lazycloud.ClaudeCode, lazycloud.Codex},
+	RootDisk: "50Gi",
+	CPU:      2,
+	Memory:   "8Gi",
+	KeepWarm: new(time.Hour),
+	Secrets:  []string{anthropicAPIKey.Name, githubToken.Name},
+})
+```
+
+</CodeGroup>
+
 ## Sandboxes that reach only the model API
 
-A [sandbox](/concepts/sandboxes) runs the agent's commands; `allow_list`
-holds address ranges, DNS included, so the function pins `api.anthropic.com`
-in the sandbox's `/etc/hosts`, and the agent runs as an unprivileged user
-that cannot change it. The issue sandbox is the same with
-`image=Image.from_id(snapshot.image_id)`, declared at run time.
+A [sandbox](/concepts/sandboxes) runs the agent's commands; `allow_list` holds
+address ranges, DNS included, so the function pins `api.anthropic.com` in the
+sandbox's `/etc/hosts`, and the agent runs as an unprivileged user that cannot
+change it. The issue sandbox is the same on the snapshot's image,
+`Image.from_id(snapshot.image_id)` or `&lazycloud.Image{ID: imageID}`,
+declared at run time.
+
+<CodeGroup>
 
 ```python coding_agents/app.py
 eval_sandbox = app.sandbox(
@@ -126,10 +192,26 @@ eval_sandbox = app.sandbox(
 )
 ```
 
+```go main.go
+var evalSandbox = app.Sandbox("eval", lazycloud.SandboxOptions{
+	Image:        agentImage,
+	CPU:          0.5,
+	Memory:       "1Gi",
+	AllowList:    []string{agent.ModelAPIRange},
+	KeepWarm:     new(5 * time.Minute),
+	Preemptible:  new(false),
+	ReadyTimeout: 10 * time.Minute,
+})
+```
+
+</CodeGroup>
+
 ## A filesystem image as the snapshot
 
 A sandbox's filesystem can become an [image](/concepts/sandboxes#snapshot-and-restore),
 which is how the repository and its dependencies reach offline sandboxes.
+
+<CodeGroup>
 
 ```python coding_agents/snapshot.py
         revision = run_checked(
@@ -144,12 +226,29 @@ which is how the repository and its dependencies reach offline sandboxes.
     return RepoSnapshot(image_id=image_id, commit=commit, branch=branch)
 ```
 
+```go internal/issues/snapshot.go
+	revision, err := agent.Run(ctx, instance, 30*time.Second,
+		agent.Command(agent.RepositoryDir, "git", "rev-parse", "HEAD", "--abbrev-ref", "HEAD"))
+	if err != nil {
+		return snapshot, err
+	}
+	if _, err := fmt.Sscan(strings.TrimSpace(revision), &snapshot.Commit, &snapshot.Branch); err != nil {
+		return snapshot, fmt.Errorf("read the revision from %q: %w", revision, err)
+	}
+	snapshot.ImageID, err = instance.CreateImage(ctx)
+	return snapshot, err
+```
+
+</CodeGroup>
+
 ## A claim in a map, then spawn
 
 A [map](/concepts/queues-maps#map) entry with a two-hour TTL claims the issue
 before `.spawn()`, so a relabel or a redelivery keeps the run already going.
-The webhook is `authorized=False`, since GitHub cannot send a LazyCloud token;
-every delivery carries the secret's signature instead.
+The webhook's URL is public, `authorized=False`, since GitHub cannot send a
+LazyCloud token; every delivery carries the secret's signature instead.
+
+<CodeGroup>
 
 ```python coding_agents/app.py
 def start_issue(job: IssueJob) -> str | None:
@@ -168,11 +267,38 @@ def start_issue(job: IssueJob) -> str | None:
         raise
 ```
 
+```go issue_runs.go
+// startIssue claims the issue and starts a worker on it. An issue already
+// claimed keeps its run, and has no new task.
+//
+// The webhook runs one request at a time in one container, so the check and the
+// claim cannot race.
+func startIssue(ctx context.Context, job issues.Job) (task string, err error) {
+	claimed, err := claims.Has(ctx, claimKey(job))
+	if err != nil || claimed {
+		return "", err
+	}
+	if err := claims.SetTTL(ctx, claimKey(job), job.Number, claimTTL); err != nil {
+		return "", err
+	}
+	call, err := solveIssue.Spawn(ctx, job)
+	if err != nil {
+		return "", errors.Join(err, release(ctx, job))
+	}
+	return call.ID(), nil
+}
+```
+
+</CodeGroup>
+
 ## A schedule that fans out
 
 A [schedule](/concepts/schedules) is a function with `cron`; `spawn_map`
-starts one `eval-task` call per task, and `call.result(wait=True)` collects
-each outcome, with a failed call counted as a failed task.
+starts one `eval-task` call per task, and `call.result(wait=True)`,
+`call.Wait` in Go, collects each outcome, with a failed call counted as a
+failed task.
+
+<CodeGroup>
 
 ```python coding_agents/app.py
 @app.function(
@@ -191,18 +317,42 @@ def nightly_eval() -> EvalReport:
     calls = eval_task.spawn_map([(name,) for name in names])
 ```
 
+```go main.go
+var _ = app.Function("nightly-eval", nightlyEval, lazycloud.FunctionOptions{
+	Cron:        "0 6 * * *",
+	CPU:         0.125,
+	Memory:      "256Mi",
+	Timeout:     settings.AgentTimeout + 30*time.Minute,
+	Retries:     new(0),
+	Preemptible: new(false),
+	Secrets:     []string{githubToken.Name},
+})
+
+func nightlyEval(ctx context.Context, _ lazycloud.None) (evals.Report, error) {
+	report := evals.Report{Day: time.Now().UTC().Format(time.DateOnly)}
+	var inputs []evalInput
+	for _, task := range evals.Tasks() {
+		inputs = append(inputs, evalInput{Name: task})
+	}
+	calls, err := evalTask.SpawnMap(ctx, inputs)
+```
+
+</CodeGroup>
+
 ## Adapt it
 
-- Another stack needs its tools in `agent_image` and its commands in
-  `SETUP_COMMAND` and `TEST_COMMAND`, for example `npm ci` and `npm test`.
-- `AGENT_MODEL` takes `opus` or a full model name; the eval is the place to
-  compare models on cost and pass rate before switching.
-- A CI job that runs `uv run python -m coding_agents.snapshot` after each
-  merge keeps pull requests close to the default branch.
+- Another stack needs its tools in the agent image and its commands in the
+  settings, for example `npm ci` and `npm test`.
+- The settings' agent model takes `opus` or a full model name; the eval is the
+  place to compare models on cost and pass rate before switching.
+- A CI job that builds the snapshot after each merge keeps pull requests close
+  to the default branch.
 
 ## Clean up
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud app delete coding_agents
 uv run lazycloud disk delete agent-box
 uv run lazycloud ssh-config --prune
@@ -211,6 +361,18 @@ uv run lazycloud secret delete GITHUB_TOKEN
 uv run lazycloud secret delete GITHUB_WEBHOOK_SECRET
 uv run python -c "from coding_agents.app import STATE; STATE.delete()"
 ```
+
+```bash Go
+lazycloud app delete coding_agents
+lazycloud disk delete agent-box
+lazycloud ssh-config --prune
+lazycloud secret delete ANTHROPIC_API_KEY
+lazycloud secret delete GITHUB_TOKEN
+lazycloud secret delete GITHUB_WEBHOOK_SECRET
+go run . delete-state
+```
+
+</CodeGroup>
 
 Remove the webhook in the repository's settings, and delete the
 `agent/issue-*` branches you no longer need. Snapshot images stay in the

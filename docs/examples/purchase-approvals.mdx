@@ -4,6 +4,7 @@ description: "An internal page where a team submits purchase requests, an approv
 ---
 
 import ExampleSetup from '/snippets/example-setup.mdx';
+import GoCommand from '/snippets/go-command.mdx';
 
 Your team opens one page to ask for a purchase: the item, the amount and the
 reason. Every pending request has Approve and Reject buttons, and whoever
@@ -25,7 +26,7 @@ The rest of this page is what the agent wrote.
 
 | Workload | Kind | What it does | Why it runs there |
 | --- | --- | --- | --- |
-| `approvals` | ASGI app | Serves the page and the JSON routes, stores each request and records each decision | A page and its routes are one small web app, a program that answers browser requests. It runs in one container on a quarter CPU and stops two minutes after the last request |
+| `approvals` | web app | Serves the page and the JSON routes, stores each request and records each decision | A page and its routes are one small web app, a program that answers browser requests. It runs in one container on a quarter CPU and stops two minutes after the last request |
 | `notify-decision` | CPU function | Posts one decision to Slack | A function call runs in the background with its own retries, so the click on Approve returns at once and a Slack outage does not lose the message |
 
 A [map](/concepts/queues-maps#map), a small shared key and value store,
@@ -39,7 +40,11 @@ only `notify-decision`. Nothing runs while nobody uses the page.
   <Step title="Download">
     <ExampleSetup />
 
-    ```bash
+    <GoCommand />
+
+    <CodeGroup>
+
+    ```bash Python
     lazycloud example download purchase-approvals
     cd purchase-approvals
     uv sync
@@ -47,8 +52,15 @@ only `notify-decision`. Nothing runs while nobody uses the page.
     uv run lazycloud login
     ```
 
-    The HTTP client that talks to Slack sits in the `notify` dependency
-    group, which only the function's image installs.
+    ```bash Go
+    lazycloud example download purchase-approvals --language go
+    cd purchase-approvals
+    go mod tidy
+    lazycloud stack init
+    lazycloud login
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Configure">
     The script asks for a Slack
@@ -56,16 +68,32 @@ only `notify-decision`. Nothing runs while nobody uses the page.
     address Slack gives you that posts to one channel, and stores it as a
     secret.
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run python -m purchase_approvals.configure
     ```
+
+    ```bash Go
+    go run . configure
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Deploy">
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run lazycloud deploy purchase_approvals.app:app
     ```
 
-    The deploy builds both images and prints the `approvals` URL.
+    ```bash Go
+    lazycloud deploy .
+    ```
+
+    </CodeGroup>
+
+    The deploy builds the app's images and prints the `approvals` URL.
   </Step>
   <Step title="Use">
     Every request to the URL needs an
@@ -103,6 +131,8 @@ app never stores a decimal. It reads what a person typed as text, splits
 dollars from cents, and keeps one whole number of cents. `$1,249.50` becomes
 `124950`, and an amount with three decimal places is refused.
 
+<CodeGroup>
+
 ```python purchase_approvals/models.py
 def parse_dollars(text: str) -> int:
     """Whole cents from an amount a person typed, such as `1,249.50` or `$40`."""
@@ -117,6 +147,30 @@ def format_cents(cents: int) -> str:
     return f"${cents // 100:,}.{cents % 100:02d}"
 ```
 
+```go internal/purchase/request.go
+// ParseDollars reads an amount a person typed, such as 1,249.50 or $40, as
+// whole cents.
+func ParseDollars(typed string) (int64, error) {
+	parts := dollars.FindStringSubmatch(strings.TrimSpace(typed))
+	if parts == nil {
+		return 0, refuse(Invalid, "write the amount in dollars and cents, such as 1,249.50")
+	}
+	digits := strings.ReplaceAll(parts[1], ",", "") + (parts[2] + "00")[:2]
+	return strconv.ParseInt(digits, 10, 64)
+}
+
+// FormatCents writes 124950 as $1,249.50.
+func FormatCents(cents int64) string {
+	digits := strconv.FormatInt(cents/100, 10)
+	for i := len(digits) - 3; i > 0; i -= 3 {
+		digits = digits[:i] + "," + digits[i:]
+	}
+	return fmt.Sprintf("$%s.%02d", digits, cents%100)
+}
+```
+
+</CodeGroup>
+
 The JSON routes take `amount_cents` directly and accept only a whole number
 above zero.
 
@@ -125,6 +179,8 @@ above zero.
 The rule sits in one method, so the page and the JSON routes cannot
 disagree. A second decision on the same request is refused and names who
 decided it first.
+
+<CodeGroup>
 
 ```python purchase_approvals/models.py
     def decide(self, verdict: Verdict, by: str, at: datetime) -> PurchaseRequest:
@@ -136,12 +192,27 @@ decided it first.
         )
 ```
 
+```go internal/purchase/request.go
+// decide is the decided copy of a pending request.
+func (r Request) decide(outcome Status, by string, at time.Time) (Request, error) {
+	if r.Status != Pending {
+		return r, refuse(AlreadyDecided, "%s already %s this request", *r.DecidedBy, r.Status)
+	}
+	r.Status, r.DecidedBy, r.DecidedAt = outcome, &by, &at
+	return r, nil
+}
+```
+
+</CodeGroup>
+
 ## A lock so two people cannot both win
 
 Deciding takes two steps, reading the request and writing it back. If two
 people click at the same moment, both could read "pending" before either
 writes. A map cannot check and write in one step, so the app holds a lock,
 which lets one decision through at a time.
+
+<CodeGroup>
 
 ```python purchase_approvals/ledger.py
         with self._deciding:
@@ -154,7 +225,26 @@ which lets one decision through at a time.
         return decided
 ```
 
-A pending request is stored with `ttl=0` and never expires. A decided one
+```go internal/purchase/ledger.go
+	l.deciding.Lock()
+	defer l.deciding.Unlock()
+	request, ok, err := l.Requests.Get(ctx, id)
+	if err != nil {
+		return Request{}, err
+	}
+	if !ok {
+		return Request{}, refuse(Unknown, "no such request; a decided one leaves after seven days")
+	}
+	if request, err = request.decide(outcome, by, time.Now().UTC()); err != nil {
+		return Request{}, err
+	}
+	// Set lets the decided request expire after seven days.
+	return request, l.Requests.Set(ctx, id, request)
+```
+
+</CodeGroup>
+
+A pending request is stored with a TTL of 0 and never expires. A decided one
 takes the map's default and leaves after seven days, which keeps the list
 short. The Slack message is the lasting record.
 
@@ -167,6 +257,8 @@ the app records the name they typed without checking it.
 
 The lock above lives in one container's memory, so the app is limited to
 one container.
+
+<CodeGroup>
 
 ```python purchase_approvals/app.py
 api = create_api(Ledger(REQUESTS), notify=notify_decision.spawn)
@@ -183,8 +275,23 @@ service = app.asgi(
 )(api)
 ```
 
+```go main.go
+var _ = app.Web("approvals", web.New(&purchase.Ledger{Requests: requests}, queueNotice), lazycloud.WebOptions{
+	CPU:         0.25,
+	Memory:      "256Mi",
+	Concurrency: 8,
+	KeepWarm:    new(2 * time.Minute),
+	// A second container would have its own decision lock, and two people
+	// could then both decide one request.
+	Autoscaler: &lazycloud.Autoscaler{MaxContainers: 1},
+})
+```
+
+</CodeGroup>
+
 The page has one "Your name" field. A few lines of script keep it in the
-browser and copy it into whichever form is sent.
+browser and copy it into whichever form is sent. The Go project has the same
+lines in `internal/web/pages.html`.
 
 ```python purchase_approvals/pages.py
 REMEMBER_NAME = """
@@ -206,6 +313,8 @@ and returns. If Slack is down, the call
 [retries](/concepts/timeouts-and-retries) three more times, 20 seconds apart.
 A retry after a slow answer from Slack can post the same message twice.
 
+<CodeGroup>
+
 ```python purchase_approvals/app.py
 @app.function(
     name="notify-decision",
@@ -223,8 +332,25 @@ def notify_decision(request: PurchaseRequest) -> None:
     post_decision(os.environ[SLACK_WEBHOOK_URL.name], request)
 ```
 
+```go main.go
+var notifyDecision = app.Function("notify-decision", func(ctx context.Context, request purchase.Request) (lazycloud.None, error) {
+	return lazycloud.None{}, slack.PostDecision(ctx, os.Getenv(slackWebhookURL.Name), request)
+}, lazycloud.FunctionOptions{
+	CPU:        0.25,
+	Memory:     "256Mi",
+	Timeout:    30 * time.Second,
+	Retries:    new(3),
+	RetryDelay: 20 * time.Second,
+	Secrets:    []string{slackWebhookURL.Name},
+})
+```
+
+</CodeGroup>
+
 If the call cannot be queued at all, the decision still stands, and the
 person who decided sees an error that says the Slack message was not sent.
+
+<CodeGroup>
 
 ```python purchase_approvals/web.py
     def decide(request_id: str, verdict: Verdict, decision: Decision) -> PurchaseRequest:
@@ -238,20 +364,47 @@ person who decided sees an error that says the Slack message was not sent.
         return decided
 ```
 
+```go internal/web/web.go
+	request, err := s.ledger.Decide(r.Context(), r.PathValue("id"), outcome, by)
+	if err != nil {
+		return purchase.Request{}, err
+	}
+	if err := s.notify(r.Context(), request); err != nil {
+		return purchase.Request{}, &purchase.Refusal{
+			Kind:    purchase.NoticeNotQueued,
+			Message: fmt.Sprintf("the request is %s, but its Slack message was not queued: %v", request.Status, err),
+		}
+	}
+	return request, nil
+```
+
+</CodeGroup>
+
 ## Adapt it
 
 - `MAX_AMOUNT_CENTS` in `models.py` caps one request at $100,000.00, and
-  `MAX_REQUESTS` in `ledger.py` caps the list at 100.
+  `MAX_REQUESTS` in `ledger.py` caps the list at 100. In Go they are
+  `maxAmountCents` in `request.go` and `maxRequests` in `ledger.go`.
 - For a permanent record of every request, store them in a Postgres database
   instead of the map. Its transactions also replace the lock, so the app can
   then run on more than one container.
-- `notify` can be any function that takes a decided request, such as an
-  email to the requester.
+- `notify` can be any function that takes a decided request, such as an email
+  to the requester.
 
 ## Clean up
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud app delete purchase_approvals
 uv run lazycloud secret delete SLACK_WEBHOOK_URL
 uv run python -c "from purchase_approvals.app import REQUESTS; REQUESTS.delete()"
 ```
+
+```bash Go
+lazycloud app delete purchase_approvals
+lazycloud secret delete SLACK_WEBHOOK_URL
+go run . delete-requests
+```
+
+</CodeGroup>

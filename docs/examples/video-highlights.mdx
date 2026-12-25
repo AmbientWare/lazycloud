@@ -4,6 +4,7 @@ description: "A pipeline from your S3 bucket through transcription, LLM highligh
 ---
 
 import ExampleSetup from '/snippets/example-setup.mdx';
+import GoCommand from '/snippets/go-command.mdx';
 
 You give the pipeline the key of a video in your S3 bucket. It transcribes
 the speech, has an OpenAI model choose chapters and the moments worth
@@ -15,12 +16,12 @@ finishes.
 
 | Workload | Kind | What it does | Why it runs there |
 | --- | --- | --- | --- |
-| `highlight_video` | CPU function | Checks the video, calls each step in turn and writes the manifest | It mostly waits, so a quarter CPU is enough; it is the only workload with a `callback_url` |
+| `highlight_video` | CPU function | Checks the video, calls each step in turn and writes the manifest | It mostly waits, so a quarter CPU is enough; it is the only workload with a callback URL |
 | `extract_audio` | CPU function | Reads the video from S3 and writes a FLAC file to the volume | Decoding a multi-gigabyte file is I/O and ffmpeg work, not GPU time |
 | `transcribe` | GPU function | Runs Whisper `large-v3-turbo` on the FLAC file | The weights are baked into the image, so a new container never fetches them; an L4, A10G or T4 fits |
 | `pick_highlights` | CPU function | Sends the transcript to the OpenAI API with structured outputs | The only step with the `OPENAI_API_KEY` secret; it retries on rate limits |
 | `cut_clip` | CPU function | Re-encodes one clip and its thumbnail and saves both as artifacts | Each highlight is independent, so `.map` runs up to six in parallel |
-| `highlights-receiver` | ASGI app | Hosts the callback route when your own app is not ready | Public, since callbacks carry a signature instead of a token |
+| `highlights-receiver` | web app | Hosts the callback route when your own app is not ready | Public, since callbacks carry a signature instead of a token |
 
 The bucket mounts read-only with keys held in two secrets, and a workspace in
 a [connected AWS account](/platform/compute#your-own-aws-account) reads a
@@ -34,13 +35,27 @@ only for transcription.
   <Step title="Download">
     <ExampleSetup />
 
-    ```bash
+    <GoCommand />
+
+    <CodeGroup>
+
+    ```bash Python
     lazycloud example download video-highlights
     cd video-highlights
     uv sync
     uv run lazycloud stack init
     uv run lazycloud login
     ```
+
+    ```bash Go
+    lazycloud example download video-highlights --language go
+    cd video-highlights
+    go mod tidy
+    lazycloud stack init
+    lazycloud login
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Configure">
     Create an IAM user with a policy that can only list and read the bucket,
@@ -56,38 +71,71 @@ only for transcription.
     }
     ```
 
-    Put the bucket's name and region in `video_highlights/settings.py`
-    (`BUCKET_NAME`, `BUCKET_REGION`), then store that user's key pair and an
-    OpenAI API key as secrets. The script also creates the workspace's
-    callback signing key if there is none yet.
+    Put the bucket's name and region in `video_highlights/settings.py`, or in
+    `settings.go`, then store that user's key pair and an OpenAI API key as
+    secrets. The script also creates the workspace's callback signing key if
+    there is none yet.
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run python -m video_highlights.configure
     ```
+
+    ```bash Go
+    go run . configure
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Deploy">
     Deploy the receiver first to get its URL:
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run lazycloud deploy video_highlights.inbox:inbox
     ```
 
-    Set `CALLBACK_URL` in `settings.py` to the printed URL followed by
-    `/video-highlights`, or leave it `None` to skip callbacks, then deploy the
+    ```bash Go
+    lazycloud deploy ./inbox
+    ```
+
+    </CodeGroup>
+
+    Set the callback URL in the settings to the printed URL followed by
+    `/video-highlights`, or leave it unset to skip callbacks, then deploy the
     pipeline:
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run lazycloud deploy video_highlights.pipeline:app
     ```
+
+    ```bash Go
+    lazycloud deploy .
+    ```
+
+    </CodeGroup>
 
     The GPU image takes longest, since it downloads about 1.6 GB of Whisper
     weights.
   </Step>
   <Step title="Use">
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     aws s3 cp keynote.mp4 s3://my-video-bucket/talks/keynote.mp4
     uv run lazycloud --json run video_highlights.pipeline:highlight_video talks/keynote.mp4
     ```
+
+    ```bash Go
+    aws s3 cp keynote.mp4 s3://my-video-bucket/talks/keynote.mp4
+    lazycloud --json run .:highlight_video talks/keynote.mp4
+    ```
+
+    </CodeGroup>
 
     `--json` sends the arguments as JSON, so the result and the callback both
     carry the manifest. A rerun of the same video reuses the saved transcript
@@ -105,6 +153,8 @@ A [cloud bucket](/concepts/volumes#mount-an-existing-cloud-bucket) mounts
 like a volume, here read-only so no step can change your source files, and a
 volume keeps the transcripts between runs.
 
+<CodeGroup>
+
 ```python video_highlights/pipeline.py
 source = CloudBucket(
     settings.BUCKET_NAME,
@@ -119,12 +169,29 @@ source = CloudBucket(
 work = Volume("video-highlights-work", str(WORK))
 ```
 
+```go main.go
+	source = lazycloud.CloudBucket{
+		Name:      bucketName,
+		MountPath: "/videos",
+		AccessKey: bucketAccessKey.Name,
+		SecretKey: bucketSecretKey.Name,
+		Region:    bucketRegion,
+		ReadOnly:  true,
+	}
+	work = lazycloud.Volume{Name: "video-highlights-work", MountPath: "/work"}
+```
+
+</CodeGroup>
+
 ## A coordinator with a callback
 
 A [function](/concepts/functions) can call other deployed functions with
 `.remote()` and fan out with `.map`; `preemptible=False` keeps a reclaimed
 machine from running the steps twice, and `callback_url` names where the
-result goes.
+result goes. `highlight_video` calls the steps in order and cuts every pick
+with one `.map`.
+
+<CodeGroup>
 
 ```python video_highlights/pipeline.py
 @app.function(
@@ -154,10 +221,43 @@ def highlight_video(
     clips = list(cut_clip.map([(video, number, pick) for number, pick in picks]))
 ```
 
+```go main.go
+var _ = app.Function("highlight_video", highlightVideo, lazycloud.FunctionOptions{
+	Image:       ffmpegImage,
+	Volumes:     []lazycloud.VolumeMount{source, work},
+	CPU:         0.25,
+	Memory:      "1Gi",
+	Concurrency: 4,
+	Timeout:     3 * time.Hour,
+	Retries:     new(0),
+	Preemptible: new(false),
+	CallbackURL: callbackURL,
+})
+```
+
+```go steps.go
+	next := 0
+	for clip, err := range cutClip.Map(ctx, cuts) {
+		if _, cutFailed := errors.AsType[*lazycloud.RemoteTaskError](err); cutFailed {
+			failed = append(failed, picks[next])
+		} else if err != nil {
+			return nil, nil, err
+		} else {
+			clips = append(clips, clip)
+		}
+		next++
+	}
+	return clips, failed, nil
+```
+
+</CodeGroup>
+
 ## Share links as artifacts
 
 An [artifact](/concepts/artifacts) saved on the current task returns a link
 anyone can open, for seven days at most.
+
+<CodeGroup>
 
 ```python video_highlights/pipeline.py
 def share(path: Path, content_type: str) -> str:
@@ -167,12 +267,29 @@ def share(path: Path, content_type: str) -> str:
     return artifact.public_url(expires=SHARE_SECONDS)
 ```
 
+```go steps.go
+// share saves a file as an artifact of the current task and returns a public
+// link.
+func share(ctx context.Context, artifact lazycloud.Artifact) (string, error) {
+	saved, err := artifact.Save(ctx)
+	if err != nil {
+		return "", err
+	}
+	link, err := saved.PublicURL(ctx, shareFor)
+	return link.Url, err
+}
+```
+
+</CodeGroup>
+
 ## A signed callback
 
 When a run with a `callback_url` is retried or ends, LazyCloud POSTs a JSON
 [event](/concepts/tasks-and-logs#callbacks) signed with the workspace's
 `LAZYCLOUD_CALLBACK_SIGNING_KEY`, tried up to three times with an
 `Idempotency-Key` header.
+
+<CodeGroup>
 
 ```python video_highlights/receiver.py
 def signature_matches(key: str, body: bytes, timestamp: str, signature: str, now: float) -> bool:
@@ -184,19 +301,42 @@ def signature_matches(key: str, body: bytes, timestamp: str, signature: str, now
     return hmac.compare_digest(expected, signature)
 ```
 
+```go internal/callback/callback.go
+// signed checks a signature: hex HMAC-SHA256 of the base64 body, a colon and
+// the timestamp.
+func signed(key string, body []byte, timestamp, signature string, now time.Time) bool {
+	seconds, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil || now.Sub(time.Unix(seconds, 0)).Abs() > maxClockSkew {
+		return false
+	}
+	given, err := hex.DecodeString(signature)
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(key))
+	fmt.Fprintf(mac, "%s:%s", base64.StdEncoding.EncodeToString(body), timestamp)
+	return hmac.Equal(given, mac.Sum(nil))
+}
+```
+
+</CodeGroup>
+
 ## Adapt it
 
-- `MAX_HIGHLIGHTS`, `MIN_CLIP_SECONDS` and `MAX_CLIP_SECONDS` in
-  `highlights.py` set the clip count and length limits; `INSTRUCTIONS` in
-  `llm.py` decides what counts as a highlight.
-- `WHISPER_MODEL` in `pipeline.py` picks the transcription model, and
-  `CloudBucketConfig` takes an `endpoint` for another S3-compatible store.
+- The constants in `highlights.py`, or in `internal/highlights/plan.go`, set
+  the clip count and length limits; the instructions in `llm.py`, or in
+  `plan.go`, decide what counts as a highlight.
+- `WHISPER_MODEL` in `pipeline.py`, or `model` in
+  `internal/whisper/whisper.go`, picks the transcription model, and the bucket
+  takes an `endpoint` for another S3-compatible store.
 - A schedule that lists new keys under a prefix and spawns `highlight_video`
   for each one turns the pipeline into a drop folder.
 
 ## Clean up
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud app delete video_highlights
 uv run lazycloud app delete video_highlights_inbox
 uv run lazycloud volume delete video-highlights-work
@@ -204,6 +344,17 @@ uv run lazycloud secret delete VIDEO_BUCKET_ACCESS_KEY
 uv run lazycloud secret delete VIDEO_BUCKET_SECRET_KEY
 uv run lazycloud secret delete OPENAI_API_KEY
 ```
+
+```bash Go
+lazycloud app delete video_highlights
+lazycloud app delete video_highlights_inbox
+lazycloud volume delete video-highlights-work
+lazycloud secret delete VIDEO_BUCKET_ACCESS_KEY
+lazycloud secret delete VIDEO_BUCKET_SECRET_KEY
+lazycloud secret delete OPENAI_API_KEY
+```
+
+</CodeGroup>
 
 Clips, thumbnails and manifests expire with your plan's retention.
 `uv run lazycloud artifact list` and `artifact delete` remove them sooner.
