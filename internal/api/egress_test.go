@@ -196,7 +196,7 @@ func (f resultFunction) finish() {
 	})
 	if err := f.execution.CompleteAttempts(f.t.Context(), f.host, []execution.Completion{{Container: container, Outcome: execution.AttemptOutcome{
 		Attempt: claimed[0].Attempt, State: execution.AttemptSucceeded,
-		Result: &execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(returned)},
+		Result: []byte(returned),
 	}}})[0]; err != nil {
 		f.t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func (f resultFunction) finished() uuid.UUID {
 
 func functionInput() apitypes.TaskInput {
 	arguments := json.RawMessage(`{"args": [], "kwargs": {}}`)
-	return apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: &arguments}
+	return apitypes.TaskInput{Value: arguments}
 }
 
 func (f resultFunction) answered(method, path string, body any) []byte {

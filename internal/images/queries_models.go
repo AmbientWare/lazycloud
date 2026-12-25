@@ -15,7 +15,7 @@ type WorkspaceImageView struct {
 	Kind            string
 	Digest          []byte
 	ID              string
-	PythonVersion   string
+	PythonVersion   *string
 	Architecture    string
 	Reference       *string
 	GlobalReference *string

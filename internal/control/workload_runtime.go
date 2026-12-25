@@ -6,6 +6,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/callbacks"
 	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/runtimes"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 )
 
@@ -20,7 +21,7 @@ func keepsWarmFloor(spec apitypes.WorkloadSpec) bool {
 	return a != nil && a.MinContainers != nil && *a.MinContainers > 0
 }
 
-func resolveRuntime(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
+func resolveLifecycle(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	if spec.Cron != nil {
 		cron, err := schedules.ParseCron(*spec.Cron)
 		if err != nil {
@@ -31,7 +32,7 @@ func resolveRuntime(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) erro
 	}
 	warmFloor := keepsWarmFloor(*out)
 	if spec.KeepWarmSeconds != nil && *spec.KeepWarmSeconds < 0 && !warmFloor && spec.Pod == nil {
-		return invalidSpec(spec.Name, "keep_warm=-1 is only supported for functions with a warm floor (autoscaler.min_containers above zero)")
+		return invalidSpec(spec.Name, "keep_warm_seconds of -1 is only supported for functions with a warm floor (autoscaler.min_containers above zero)")
 	}
 	keepWarm := defaultKeepWarmSeconds
 	switch {
@@ -70,5 +71,26 @@ func resolveRuntime(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) erro
 		*refs = new(pick.Or(*refs, apitypes.HookReferences{}))
 	}
 	out.LifecycleHooks = &hooks
+	return nil
+}
+
+// checkHandler takes a spec whose defaults are resolved.
+func checkHandler(spec apitypes.WorkloadSpec) error {
+	invalid := func(reason string) error { return invalidSpec(spec.Name, reason) }
+	switch {
+	case spec.Handler == nil:
+		return invalid("handler is required")
+	case spec.Runtime == nil:
+		return invalid("runtime is required with a handler")
+	case spec.Checkpoint != nil && (spec.Checkpoint.ReadinessPath != nil || spec.Checkpoint.ReadinessPort != nil):
+		return invalid("checkpoint readiness applies to pods; a handler is snapshotted once it has loaded")
+	}
+	runtime, err := runtimes.Of(*spec.Runtime)
+	if err != nil {
+		return invalid(err.Error())
+	}
+	if err := runtime.Check(spec); err != nil {
+		return invalid(err.Error())
+	}
 	return nil
 }

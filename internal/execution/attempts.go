@@ -18,22 +18,13 @@ import (
 // container, so its outcome is discarded.
 var ErrStaleAttempt = errors.New("attempt is no longer running")
 
-// Payload is an encoded task input or result.
-type Payload struct {
-	Encoding Encoding
-	Data     []byte
-	// Display is how a cloudpickle result shows without loading it, an
-	// apitypes.ResultDisplay the host session checked; nil without one.
-	Display json.RawMessage
-}
-
 // AttemptOutcome is how an attempt ended.
 type AttemptOutcome struct {
 	Attempt AttemptID
 	// State is any state except AttemptRunning.
 	State AttemptState
 	// Result is set when State is AttemptSucceeded.
-	Result *Payload
+	Result json.RawMessage
 	// Failure is set when State is AttemptFailed, AttemptTimedOut or
 	// AttemptLost.
 	Failure *Failure
@@ -185,9 +176,7 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 		releases = append(releases, task.ReleaseID.String())
 		if o.State == AttemptSucceeded {
 			results.TaskIds = append(results.TaskIds, task.ID)
-			results.Encodings = append(results.Encodings, string(o.Result.Encoding))
-			results.Data = append(results.Data, o.Result.Data)
-			results.Displays = append(results.Displays, []byte(o.Result.Display))
+			results.Data = append(results.Data, o.Result)
 			continue
 		}
 		failure := *o.Failure
@@ -201,7 +190,7 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 		default:
 			if preempted {
 				failure = Failure{Kind: FailurePreempted, Message: fmt.Sprintf(
-					"Lost to preemption %d times. Set preemptible=False to run without preemption.", MaxPreemptions)}
+					"Lost to preemption %d times. Turn preemptible off to run without preemption.", MaxPreemptions)}
 			}
 			encoded, err := json.Marshal(failure)
 			if err != nil {

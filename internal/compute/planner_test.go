@@ -263,7 +263,7 @@ func submitOne(t *testing.T, o owners, workspace uuid.UUID, app string) executio
 	t.Helper()
 	tasks, err := o.execution.Submit(t.Context(), execution.SubmitRequest{
 		Workspace: identity.WorkspaceID(workspace), App: app, Function: "f",
-		Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}},
+		Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
 	})
 	if err != nil {
 		t.Fatal(err)

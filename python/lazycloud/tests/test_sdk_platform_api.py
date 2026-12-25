@@ -1,23 +1,21 @@
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import json
-import pickle
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from lazycloud._shared.function_payloads import cloudpickle_bytes
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.main import start
 from lazycloud.clients.api import ApiError
 from lazycloud.config import get_profile
 from lazycloud.exceptions import (
     FunctionNotDeployedError,
+    FunctionOperationError,
     RemoteTaskError,
 )
 from lazycloud.session.deployment import DeploymentOperationError
@@ -83,24 +81,15 @@ def summarize_sales(values: list[int]) -> int:
 """
 
 
-def _pickled(value: object) -> str:
-    return base64.b64encode(cloudpickle_bytes(value)).decode()
-
-
 def _finished(task: dict[str, object], *value: object) -> dict[str, object]:
     entry: dict[str, object] = {"task": task, "result_omitted": False}
     if value:
-        entry["result"] = {"encoding": "cloudpickle", "data": _pickled(value[0])}
+        entry["result"] = {"value": value[0]}
     return entry
 
 
 def _inputs(request: ApiRequest) -> list[dict[str, Any]]:
-    body = request.json()
-    decoded: list[dict[str, Any]] = []
-    for item in body["inputs"]:
-        assert item["encoding"] == "cloudpickle"
-        decoded.append(pickle.loads(base64.b64decode(item["data"])))
-    return decoded
+    return [item["value"] for item in request.json()["inputs"]]
 
 
 def _events(*events: dict[str, object], dropped: bool = False) -> Reply:
@@ -133,12 +122,13 @@ def test_deploy_sends_the_spec_the_contract_defines_and_uploads_the_source_once_
     assert request.headers["authorization"] == f"Bearer {TOKEN}"
     body = request.json()
     contract = body["workloads"][0].pop("client_contract")
-    assert contract["operation"]["parameters"][0]["name"] == "values"
+    assert contract["parameters"][0]["name"] == "values"
     assert body == {
         "workloads": [
             {
                 "kind": "function",
                 "name": "summarize_sales",
+                "runtime": "python",
                 "handler": "reports:summarize_sales",
                 "source": {"sha256": sha},
                 "image": {"python_version": "3.11", "image_id": IMAGE_ID},
@@ -319,29 +309,6 @@ box = app.devbox(
 scratch = app.sandbox(name="scratch", ports=[8000], block_network=True)
 """
 
-CUSTOM_TYPES = """\
-from typing import NewType, TypeVar
-
-import lazycloud
-
-app = lazycloud.App("reports")
-
-
-class Value:
-    def __init__(self, number: int = 7) -> None:
-        self.number = number
-
-
-Wrapped = NewType("Wrapped", Value)
-Generic = TypeVar("Generic", bound=Value)
-DEFAULT = Value()
-
-
-@app.function()
-def echo(value: Value = DEFAULT, wrapped: Wrapped = DEFAULT, generic: Generic = DEFAULT) -> Value:
-    return value
-"""
-
 ABSENT = object()
 
 
@@ -454,9 +421,9 @@ SPEC_FIELDS: list[tuple[str, str, dict[str, Any]]] = [
                 "concurrency": 8,
             },
             "service": {
-                "kind": "asgi",
+                "kind": "web",
                 "handler": "reports:web",
-                "http": {"kind": "asgi"},
+                "http": {"kind": "web"},
                 "authorized": ABSENT,
                 "concurrency": 4,
                 "keep_warm_seconds": 60,
@@ -494,11 +461,6 @@ SPEC_FIELDS: list[tuple[str, str, dict[str, Any]]] = [
             },
             "scratch": ABSENT,
         },
-    ),
-    (
-        "custom-types",
-        CUSTOM_TYPES,
-        {"echo": {"kind": "function", "handler": "reports:echo"}},
     ),
 ]
 
@@ -728,7 +690,7 @@ USER_ERROR: dict[str, object] = {
 
 
 @pytest.mark.parametrize(
-    "ending", ["completes", "dropped", "ends early", "fails", "fails without an exception"]
+    "ending", ["completes", "dropped", "ends early", "fails", "times out", "answers another type"]
 )
 def test_remote_returns_the_value_or_raises_the_failure_however_the_run_stream_ends(
     tmp_path: Path,
@@ -745,18 +707,22 @@ def test_remote_returns_the_value_or_raises_the_failure_however_the_run_stream_e
         {"task": task_record(task_id)},
         {"log": log_record(task_id, 1, "summing 3 values")},
     ]
-    result = {"encoding": "cloudpickle", "data": _pickled(5500)}
+    result = {"value": 5500}
     last: dict[str, dict[str, object]] = {
         "completes": {"task": task_record(task_id, "succeeded"), "result": result},
         "ends early": {"task": task_record(task_id, "running")},
+        "answers another type": {
+            "task": task_record(task_id, "succeeded"),
+            "result": {"value": "many"},
+        },
         "fails": {
             "task": task_record(
                 task_id,
                 "failed",
-                failure={**USER_ERROR, "exception": _pickled(ValueError("no sales"))},
+                failure=USER_ERROR,
             )
         },
-        "fails without an exception": {
+        "times out": {
             "task": task_record(
                 task_id,
                 "failed",
@@ -773,17 +739,19 @@ def test_remote_returns_the_value_or_raises_the_failure_however_the_run_stream_e
     fake_api.route("GET", f"{task}/result")(lambda _: json_reply(result))
 
     if ending == "fails":
-        with pytest.raises(ValueError, match="no sales") as raised:
+        with pytest.raises(RemoteTaskError, match="no sales") as raised:
             reports.summarize_sales.remote([])
-        cause = raised.value.__cause__
-        assert isinstance(cause, RemoteTaskError)
-        assert cause.kind == "user_error"
+        assert (raised.value.kind, raised.value.type) == ("user_error", "ValueError")
         return
-    if ending == "fails without an exception":
+    if ending == "times out":
         with pytest.raises(RemoteTaskError) as failed:
             reports.summarize_sales.remote([1])
         assert (failed.value.kind, failed.value.type) == ("timeout", None)
         assert failed.value.message == "attempt exceeded 120 seconds"
+        return
+    if ending == "answers another type":
+        with pytest.raises(FunctionOperationError, match=task_id):
+            reports.summarize_sales.remote([1])
         return
 
     assert reports.summarize_sales.remote([1200, 3500, 800]) == 5500
@@ -791,11 +759,7 @@ def test_remote_returns_the_value_or_raises_the_failure_however_the_run_stream_e
     (run,) = fake_api.calls("POST", RUN)
     body = run.json()
     assert body["release_id"] == RELEASE_ID
-    assert body["input"]["encoding"] == "cloudpickle"
-    assert pickle.loads(base64.b64decode(body["input"]["data"])) == {
-        "args": [[1200, 3500, 800]],
-        "kwargs": {},
-    }
+    assert body["input"] == {"value": {"args": [[1200, 3500, 800]], "kwargs": {}}}
     stderr = capsys.readouterr().err
     assert stderr.count("summing 3 values") == 1
     if ending != "completes":
@@ -838,9 +802,7 @@ def test_map_and_spawn_map_submit_within_the_batch_limit_and_keep_input_order(
         return json_reply({"tasks": finished, "missing_task_ids": []})
 
     result = f"/v1/workspaces/team/tasks/{record_id(5)}/result"
-    fake_api.route("GET", result)(
-        lambda _: json_reply({"encoding": "cloudpickle", "data": _pickled(5)})
-    )
+    fake_api.route("GET", result)(lambda _: json_reply({"value": 5}))
 
     values = reports.summarize_sales.map([[n] for n in range(1001)])
     assert next(values) == 0
@@ -863,8 +825,8 @@ def test_map_buffers_bounded_inline_results_behind_a_lagging_first_task(
     reports = import_project(tmp_path, monkeypatch, "reports", REPORTS)
     serve_deployment(fake_api, set())
     monkeypatch.setattr(task_session, "MAX_WAIT_BATCH", 10)
-    value = bytes(100_000)
-    size = len(json.dumps({"encoding": "cloudpickle", "data": _pickled(value)}))
+    value = 10**4000
+    size = len(json.dumps({"value": value}))
     monkeypatch.setattr(task_session, "MAX_BUFFERED_RESULT_BYTES", 3 * size)
     per_response = 2
     ids = [record_id(n) for n in range(60)]
@@ -923,11 +885,6 @@ def test_calls_inside_a_container_run_the_active_release_as_children(
         reports.summarize_sales.spawn([1])
 
 
-class _CallReferences(pickle.Unpickler):
-    def persistent_load(self, pid: Any) -> Any:
-        return ("resolved", *pid)
-
-
 def test_function_calls_in_arguments_become_dependencies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
@@ -946,17 +903,11 @@ def test_function_calls_in_arguments_become_dependencies(
 
     dependent = submitted[-1]
     assert dependent["depends_on"] == [first.task_id, second.task_id]
-    arguments = _CallReferences(io.BytesIO(base64.b64decode(dependent["data"]))).load()
-    reference = ("resolved", "function_call")
-    assert arguments["args"] == [
-        {
-            "totals": [(*reference, first.task_id), (*reference, second.task_id)],
-            "again": (*reference, first.task_id),
-        }
+    first_result, second_result = {"$task": first.task_id}, {"$task": second.task_id}
+    assert dependent["value"]["args"] == [
+        {"totals": [first_result, second_result], "again": first_result}
     ]
     assert "depends_on" not in submitted[0]
-    with pytest.raises(TypeError, match="argument of a remote call"):
-        pickle.dumps(first)
 
 
 class _InterruptedTerminal(Terminal):
@@ -1020,9 +971,9 @@ def _interrupt_map_twice(reports: Any, api: FakeApi, monkeypatch: pytest.MonkeyP
 def _interrupt_a_failed_submission(
     reports: Any, api: FakeApi, monkeypatch: pytest.MonkeyPatch
 ) -> list[str]:
-    from lazycloud.abstractions import function
+    from lazycloud.session import calls
 
-    monkeypatch.setattr(function, "MAX_SUBMIT_BATCH", 2)
+    monkeypatch.setattr(calls, "MAX_SUBMIT_BATCH", 2)
     admitted = [record_id(100), record_id(101)]
     batches: list[ApiRequest] = []
 
@@ -1202,13 +1153,16 @@ def test_cli_run_submits_json_arguments_and_task_commands_print_json(
     import_project(tmp_path, monkeypatch, "reports", REPORTS)
     serve_deployment(fake_api, set())
     task_id = record_id(11)
-    fake_api.route("POST", TASKS)(lambda _: json_reply({"tasks": [task_record(task_id)]}, 201))
-    fake_api.route("GET", f"/v1/workspaces/team/tasks/{task_id}/logs")(lambda _: (200, {}, b""))
+    finished: dict[str, object] = {
+        "task": task_record(task_id, "succeeded"),
+        "result": {"value": 6},
+    }
+    fake_api.route("POST", RUN)(lambda _: _events({"task": task_record(task_id)}, finished))
     fake_api.route("GET", f"/v1/workspaces/team/tasks/{task_id}")(
         lambda _: json_reply(task_record(task_id, "succeeded"))
     )
     fake_api.route("GET", f"/v1/workspaces/team/tasks/{task_id}/result")(
-        lambda _: json_reply({"encoding": "json", "value": 6})
+        lambda _: json_reply({"value": 6})
     )
     fake_api.route("POST", f"/v1/workspaces/team/tasks/{task_id}/cancel")(
         lambda _: json_reply(task_record(task_id, "cancelled"))
@@ -1220,10 +1174,10 @@ def test_cli_run_submits_json_arguments_and_task_commands_print_json(
 
     assert ran.exit_code == 0, ran.output
     assert json.loads(ran.stdout) == 6
-    (submit,) = fake_api.calls("POST", TASKS)
+    (submit,) = fake_api.calls("POST", RUN)
     arguments: dict[str, object] = {"args": [[1, 2, 3]], "kwargs": {}}
     assert submit.json() == {
-        "inputs": [{"encoding": "json", "value": arguments}],
+        "input": {"value": arguments},
         "release_id": RELEASE_ID,
     }
     assert result.exit_code == 0, result.output

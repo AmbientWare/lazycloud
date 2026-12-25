@@ -55,6 +55,10 @@ class RemoteTaskError(SdkError):
         super().__init__(text)
 
 
+class FunctionOperationError(SdkError):
+    pass
+
+
 class MapSubmissionError(SdkError):
     def __init__(self, submitted: list[Any], requested: int, cause: Exception) -> None:
         self.submitted = submitted
@@ -140,6 +144,7 @@ __all__ = [
     "ConfigurationError",
     "DeploymentNotFoundError",
     "FunctionNotDeployedError",
+    "FunctionOperationError",
     "HttpApiError",
     "MapSubmissionError",
     "RemoteTaskError",

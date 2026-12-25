@@ -15,11 +15,10 @@ info:
 
     1. The supervisor sends `load`. The runner imports the handler, runs the
        on_start hooks and replies `loaded`, or `load_failed` and exits.
-    2. The supervisor sends one `dependency` frame per upstream result the
-       input refers to, then `invoke` with the input as payload. The runner
-       runs the attempt's hooks around the handler and replies `succeeded`
-       with the result as payload, or `failed` with an optional serialized
-       exception as payload. With `concurrency` 1 one attempt runs at a time
+    2. The supervisor sends `invoke` with the input as payload, upstream
+       results already in it. The runner runs the attempt's hooks around the
+       handler and replies `succeeded` with the result as payload, or
+       `failed`. With `concurrency` 1 one attempt runs at a time
        and stdout and stderr written during it are its output. With a larger
        `concurrency` up to that many attempts run at once on threads, and the
        runner sends each attempt's output as `output` frames; stdout and
@@ -41,14 +40,8 @@ info:
 paths: {}
 components:
   schemas:
-    Encoding:
-      type: string
-      enum: [json, cloudpickle]
-
     Arguments:
-      description: >-
-        The invoke payload: this object as UTF-8 JSON for `json`, or a
-        cloudpickle of the same dict for `cloudpickle`.
+      description: The invoke payload, this object as UTF-8 JSON.
       type: object
       additionalProperties: false
       properties:
@@ -66,10 +59,12 @@ components:
       required: [type, message]
       properties:
         type:
-          description: "The exception class: `qualname` for builtins, otherwise `module.qualname`."
+          description: The error's type; `module.qualname` in Python, or a builtin's `qualname`.
           type: string
         message: { type: string }
-        traceback: { type: string }
+        traceback:
+          description: The whole error as it is shown, with its type, message and stack.
+          type: string
 
     Load:
       type: object
@@ -78,7 +73,7 @@ components:
         type: { type: string, enum: [load] }
         protocol_version: { type: integer, enum: [1] }
         handler:
-          description: "module:qualname importable from the working directory"
+          description: The handler's name; `module:qualname` for the Python runner.
           type: string
         concurrency:
           description: Attempts the runner may run at once, each on its own thread.
@@ -92,7 +87,7 @@ components:
 
     LifecycleHooks:
       description: >-
-        `module:qualname` references called with one context argument.
+        References in the handler's naming, called with one context argument.
         on_start runs once after the handler loads; a failure is a load
         failure. on_running runs before the handler. A success runs
         on_success then on_finish. A failure runs on_error, then on_retry
@@ -116,10 +111,12 @@ components:
     HttpKind:
       description: >-
         `endpoint` maps a JSON body and the query to the function's arguments
-        and maps its return value to a response. `asgi` and `realtime` serve
-        the loaded ASGI application.
+        and maps its return value to a response; query values arrive as they
+        do for a function invoked over HTTP. `web` serves the
+        handler's own web app, and `realtime` calls the handler once per
+        WebSocket message.
       type: string
-      enum: [endpoint, asgi, realtime]
+      enum: [endpoint, web, realtime]
 
     HttpServing:
       type: object
@@ -144,28 +141,14 @@ components:
         type: { type: string, enum: [load_failed] }
         error: { $ref: "#/components/schemas/RunnerError" }
 
-    Dependency:
-      description: >-
-        The payload is the encoded result of an upstream task. A cloudpickle
-        input refers to it by the persistent id `("function_call", task_id)`,
-        which the runner resolves to the decoded value. Dependency frames
-        apply to the next `invoke` only.
-      type: object
-      required: [type, task_id, encoding]
-      properties:
-        type: { type: string, enum: [dependency] }
-        task_id: { type: string }
-        encoding: { $ref: "#/components/schemas/Encoding" }
-
     Invoke:
-      description: The payload is the encoded Arguments.
+      description: The payload is the Arguments.
       type: object
-      required: [type, task_id, attempt_id, input_encoding]
+      required: [type, task_id, attempt_id]
       properties:
         type: { type: string, enum: [invoke] }
         task_id: { type: string }
         attempt_id: { type: string }
-        input_encoding: { $ref: "#/components/schemas/Encoding" }
         root_task_id:
           description: The root of the call graph; the task itself when nothing spawned it.
           type: string
@@ -180,39 +163,16 @@ components:
           default: 1
 
     Succeeded:
-      description: The payload is the encoded return value.
+      description: >-
+        The payload is the return value as JSON. A value without a JSON form
+        is answered with `failed`.
       type: object
-      required: [type, attempt_id, result_encoding]
+      required: [type, attempt_id]
       properties:
         type: { type: string, enum: [succeeded] }
         attempt_id: { type: string }
-        result_encoding: { $ref: "#/components/schemas/Encoding" }
-        display: { $ref: "#/components/schemas/ResultDisplay" }
-
-    ResultDisplay:
-      description: >-
-        How a cloudpickle result shows where it is never loaded: its text
-        (the pretty-printed repr, at most 65536 characters) and, when the
-        value defines `_repr_png_` or `_repr_html_`, that rendering.
-      type: object
-      required: [text]
-      properties:
-        text: { type: string, maxLength: 65536 }
-        rich: { $ref: "#/components/schemas/RichDisplay" }
-
-    RichDisplay:
-      description: >-
-        `image` carries a PNG of at most 1 MiB as `value_base64`; `html` an
-        HTML fragment of at most 262144 characters.
-      type: object
-      required: [kind]
-      properties:
-        kind: { type: string, enum: [image, html] }
-        value_base64: { type: string, maxLength: 1398104 }
-        html: { type: string, maxLength: 262144 }
 
     Failed:
-      description: The payload is the cloudpickled exception, or empty.
       type: object
       required: [type, attempt_id, error]
       properties:

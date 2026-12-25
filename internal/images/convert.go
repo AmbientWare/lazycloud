@@ -125,7 +125,7 @@ func (i *Images) ConvertedPull(ctx context.Context, workspace identity.Workspace
 	return pull, err
 }
 
-func (i *Images) convertReference(ctx context.Context, workspace identity.WorkspaceID, python, architecture, reference string) error {
+func (i *Images) convertReference(ctx context.Context, workspace identity.WorkspaceID, python *string, architecture, reference string) error {
 	if imagefs.Digest(digestOf(reference)).Check() != nil {
 		return &ConversionError{Reason: reference + " is not pinned by digest"}
 	}
@@ -143,12 +143,12 @@ func (i *Images) convertReference(ctx context.Context, workspace identity.Worksp
 
 func imageID(digest []byte) string { return "img_" + hex.EncodeToString(digest)[:24] }
 
-func mirrorOf(reference, python, architecture string) prepared {
+func mirrorOf(reference string, python *string, architecture string) prepared {
 	dockerfile := "FROM " + reference + "\n"
 	return stepless(apitypes.Mirror, imageDigest(dockerfile, architecture, nil, buildInputs{}), dockerfile, python, architecture)
 }
 
-func stepless(kind apitypes.ImageKind, digest []byte, dockerfile, python, architecture string) prepared {
+func stepless(kind apitypes.ImageKind, digest []byte, dockerfile string, python *string, architecture string) prepared {
 	return prepared{
 		kind: kind, spec: spec{python: python, architecture: architecture}, dockerfile: dockerfile, digest: digest,
 		id: imageID(digest), secretVersions: map[string]string{},

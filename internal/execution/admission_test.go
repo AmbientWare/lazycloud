@@ -53,7 +53,7 @@ func TestSubmitBatchIsOneTransactionInInputOrder(t *testing.T) {
 
 	inputs := make([]TaskInput, 1000)
 	for i := range inputs {
-		inputs[i] = TaskInput{Payload: Payload{Encoding: EncodingJSON, Data: []byte(`{"args": [` + string(rune('0'+i%10)) + `], "kwargs": {}}`)}}
+		inputs[i] = TaskInput{Arguments: []byte(`{"args": [` + string(rune('0'+i%10)) + `], "kwargs": {}}`)}
 	}
 	tasks, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: inputs})
 	if err != nil {
@@ -75,7 +75,7 @@ select count(distinct xmin::text), max(max_attempts) from tasks`).Scan(&xacts, &
 		if err := pool.QueryRow(t.Context(), "select data from task_inputs where task_id = $1", task.ID.String()).Scan(&data); err != nil {
 			t.Fatal(err)
 		}
-		if string(data) != string(inputs[i].Data) {
+		if string(data) != string(inputs[i].Arguments) {
 			mismatched++
 		}
 	}

@@ -1,15 +1,23 @@
 """HTTP routes that upload one invoice, list the rows and download them as CSV."""
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from lazycloud import Map
 
 from invoice_reader.export import rows_csv
-from invoice_reader.models import MAX_PDF_BYTES, InvoiceRow, Rejection, content_key, load_rows
+from invoice_reader.models import (
+    MAX_PDF_BYTES,
+    InvoiceRow,
+    Rejection,
+    content_key,
+    load_rows,
+    pdf_name,
+)
 
-ReadInvoice = Callable[[str, bytes], InvoiceRow | Rejection]
+ReadInvoice = Callable[[str, str], InvoiceRow | Rejection]
 Filename = Annotated[str, Query(min_length=1, max_length=200)]
 
 
@@ -24,7 +32,7 @@ async def pdf_body(request: Request) -> bytes:
     return bytes(body)
 
 
-def create_api(rows: Map, read_invoice: ReadInvoice) -> FastAPI:
+def create_api(rows: Map, pdfs: Path, read_invoice: ReadInvoice) -> FastAPI:
     api = FastAPI(title="Invoice reader")
 
     @api.post("/invoices")
@@ -34,8 +42,10 @@ def create_api(rows: Map, read_invoice: ReadInvoice) -> FastAPI:
         stored = rows.get(content_key(pdf))
         if stored is not None:
             return InvoiceRow.model_validate(stored)
+        name = pdf_name(pdf)
+        (pdfs / name).write_bytes(pdf)
         try:
-            result = read_invoice(filename, pdf)
+            result = read_invoice(filename, name)
         except Exception as error:
             # The call raises the SDK's error or the reader's own, and either can quote a traceback.
             print(f"reading {filename!r} failed: {error}", flush=True)

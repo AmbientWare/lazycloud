@@ -23,9 +23,9 @@ func TestRequestRelaysToTheEdgeHoldingTheHost(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": faultApp, "web.py": asgiApp})
-	p.deploy("faults", faultSpec(source), asgiSpec(source, "service", "web:service", apitypes.HttpKindAsgi, 4))
-	base := p.describe("faults", apitypes.WorkloadKindAsgi, "faults").Url
-	service := p.describe("faults", apitypes.WorkloadKindAsgi, "service").Url
+	p.deploy("faults", faultSpec(source), asgiSpec(source, "service", "web:service", apitypes.HttpKindWeb, 4))
+	base := p.describe("faults", apitypes.WorkloadKindWeb, "faults").Url
+	service := p.describe("faults", apitypes.WorkloadKindWeb, "service").Url
 	for _, url := range []string{base + "/ok", service + "/headers"} {
 		if status, _, body := p.call(http.MethodGet, url, ""); status != http.StatusOK {
 			t.Fatalf("warm-up %s: %d %s", url, status, body)

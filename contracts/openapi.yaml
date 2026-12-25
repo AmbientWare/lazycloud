@@ -2579,15 +2579,15 @@ paths:
         default:
           description: The workload's own response, or an Error from the platform.
 
-  /v1/workspaces/{workspace}/apps/{app}/workloads/asgi/{name}/invoke:
+  /v1/workspaces/{workspace}/apps/{app}/workloads/web/{name}/invoke:
     parameters:
       - $ref: "#/components/parameters/WorkspacePath"
       - $ref: "#/components/parameters/AppPath"
       - $ref: "#/components/parameters/WorkloadPath"
     post:
-      operationId: requestAsgiPath
-      summary: Send a request to an ASGI or realtime app through the API host
-      description: As requestEndpointPath, for an ASGI or realtime app.
+      operationId: requestWebPath
+      summary: Send a request to a web or realtime app through the API host
+      description: As requestEndpointPath, for a web or realtime app.
       x-lazycloud-opaque: true
       responses:
         default:
@@ -2603,7 +2603,9 @@ paths:
       summary: Run the function's active release with JSON arguments
       description: >-
         The body's `args` and `kwargs`, or else the whole body, become the
-        arguments, and query parameters are added as keyword arguments.
+        arguments, and query parameters are added as keyword arguments: a
+        JSON number as that number, anything else as a string, and a repeated
+        parameter as a list.
       parameters:
         - $ref: "#/components/parameters/InvokeWait"
       requestBody:
@@ -2788,7 +2790,7 @@ paths:
       - $ref: "#/components/parameters/AppPath"
     get:
       operationId: listHttpRequests
-      summary: The app's endpoint and ASGI requests, newest first
+      summary: The app's endpoint and web requests, newest first
       description: >-
         One record per request the edge served, written about a second after
         it ends and kept for seven days. Function invocations over HTTP are
@@ -2796,7 +2798,7 @@ paths:
       parameters:
         - name: name
           in: query
-          description: Only the requests of this endpoint or ASGI app.
+          description: Only the requests of this endpoint or web app.
           schema: { $ref: "#/components/schemas/WorkloadName" }
         - name: before
           in: query
@@ -5202,17 +5204,22 @@ components:
     WorkloadSpec:
       description: >-
         One workload's definition. `kind` names what it deploys as and which
-        section it carries: `http` for an endpoint or ASGI app, `pod` for a
+        section it carries: `http` for an endpoint or web app, `pod` for a
         pod or sandbox, neither for a function.
       type: object
       required: [kind, name, source, image, resources]
       properties:
         kind: { $ref: "#/components/schemas/WorkloadKind" }
         name: { $ref: "#/components/schemas/WorkloadName" }
+        # Every workload with a handler names one; pods have neither.
+        runtime: { $ref: "#/components/schemas/Runtime" }
+        # python names it module:qualname within the source archive, go by the
+        # name the program registers.
         handler:
-          description: "module:qualname within the source archive; pods have none"
+          description: The handler the runtime loads; pods have none.
           type: string
-          pattern: "^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$"
+          minLength: 1
+          maxLength: 1024
         source:
           $ref: "#/components/schemas/SourceRef"
         image:
@@ -5287,10 +5294,7 @@ components:
           maxItems: 32
           items: { $ref: "#/components/schemas/VolumeMountSpec" }
         client_contract:
-          description: The signature `lazycloud app export` types clients from.
-          type: object
-          additionalProperties: true
-          x-go-type: json.RawMessage
+          $ref: "#/components/schemas/ClientContract"
         http:
           $ref: "#/components/schemas/HttpSpec"
         authorized:
@@ -5310,6 +5314,11 @@ components:
         checkpoint:
           $ref: "#/components/schemas/CheckpointSpec"
 
+    Runtime:
+      description: The SDK a workload's handler is written with.
+      type: string
+      enum: [python, go]
+
     SourceRef:
       type: object
       required: [sha256]
@@ -5318,8 +5327,8 @@ components:
 
     ImageSpec:
       type: object
-      required: [python_version]
       properties:
+        # A workload without one gets no Python and names an image_id.
         python_version:
           description: The Python minor version the runtime is mounted for.
           type: string
@@ -5449,46 +5458,15 @@ components:
 
     Payload:
       description: >-
-        A task argument or return value. `json` carries `value`; `cloudpickle`
-        carries base64 `data`. Arguments encode `{"args": [...], "kwargs": {...}}`.
+        A task's arguments, `{"args": [...], "kwargs": {...}}`, or its return
+        value.
       type: object
-      required: [encoding]
+      required: [value]
       properties:
-        encoding:
-          type: string
-          enum: [json, cloudpickle]
         value:
           # Kept as raw JSON so values pass through unchanged, including
           # integers beyond float64 precision.
           x-go-type: json.RawMessage
-        data:
-          type: string
-          format: byte
-        display: { $ref: "#/components/schemas/ResultDisplay" }
-
-    ResultDisplay:
-      description: >-
-        How a cloudpickle result shows without loading it, as the runner
-        rendered the value where it ran: its text and, when the value
-        defines `_repr_png_` or `_repr_html_`, that rendering. Absent for
-        JSON results and arguments.
-      type: object
-      required: [text]
-      properties:
-        text: { type: string, maxLength: 65536 }
-        rich: { $ref: "#/components/schemas/RichDisplay" }
-
-    RichDisplay:
-      description: >-
-        `image` carries a PNG of at most 1 MiB as `value_base64`; `html` an
-        HTML fragment of at most 262144 characters, which the dashboard
-        shows in a sandboxed frame without scripts or network access.
-      type: object
-      required: [kind]
-      properties:
-        kind: { type: string, enum: [image, html] }
-        value_base64: { type: string, maxLength: 1398104 }
-        html: { type: string, maxLength: 262144 }
 
     SubmitTasksRequest:
       type: object
@@ -5510,10 +5488,10 @@ components:
 
     TaskInput:
       description: >-
-        A task's arguments. A cloudpickle input refers to each pending
-        FunctionCall it contains by the persistent id `("function_call",
-        task_id)` and lists those ids in `depends_on`; the task waits until
-        they succeed and the runner resolves each id to that task's result.
+        A task's arguments. The object `{"$task": "<task_id>"}` anywhere in
+        them stands for the result of a task listed in `depends_on`. The task
+        waits until every listed task succeeds, and its handler receives
+        their results in place of the objects.
       allOf:
         - $ref: "#/components/schemas/Payload"
         - type: object
@@ -5704,10 +5682,6 @@ components:
           type: string
         message: { type: string }
         traceback: { type: string }
-        exception:
-          description: The cloudpickled exception, when the runner could serialize it.
-          type: string
-          format: byte
 
     LogEntry:
       type: object
@@ -5728,8 +5702,8 @@ components:
 
     LifecycleHooks:
       description: >-
-        Callables the runner invokes with a context object, each a
-        `module:qualname` reference into the source. on_start runs once per
+        Callables the runner invokes with a context object, each named the
+        way the runtime names a handler. on_start runs once per
         runner process after the handler loads, and its failure is a load
         error. The others run in the container around each attempt, in
         order; their failures are logged and do not change the outcome.
@@ -5748,7 +5722,8 @@ components:
       maxItems: 16
       items:
         type: string
-        pattern: "^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$"
+        minLength: 1
+        maxLength: 1024
 
     SecretName:
       description: An environment variable name; the LAZYCLOUD_ prefix is reserved.
@@ -6989,7 +6964,7 @@ components:
         key: { type: string }
         value:
           description: >-
-            Base64 bytes; SDK values are JSON, or cloudpickle (first byte 0x80).
+            Base64 bytes; SDK values are JSON.
           type: string
           format: byte
         revision:
@@ -7070,11 +7045,11 @@ components:
 
     WorkloadKind:
       description: >-
-        A function runs tasks; an endpoint or ASGI app serves HTTP, and
-        realtime apps are ASGI apps. A pod runs a command, and a devbox is a
+        A function runs tasks; an endpoint or web app serves HTTP, and
+        a realtime app is a web app. A pod runs a command, and a devbox is a
         pod; a sandbox runs instances its owner creates.
       type: string
-      enum: [function, endpoint, asgi, pod, sandbox]
+      enum: [function, endpoint, web, pod, sandbox]
 
     DeploymentPlanRequest:
       type: object
@@ -7365,8 +7340,9 @@ components:
         What an image contains. Steps run in order after python_packages and
         before commands.
       type: object
-      required: [python_version]
       properties:
+        # Without one the image gets no Python: it names a base image or a
+        # Dockerfile and installs no Python packages.
         python_version:
           description: A supported minor release or an exact patch release.
           type: string
@@ -7459,11 +7435,13 @@ components:
 
     Image:
       type: object
-      required: [id, kind, python_version, architecture, ready, created_at]
+      required: [id, kind, architecture, ready, created_at]
       properties:
         id: { $ref: "#/components/schemas/ImageId" }
         kind: { $ref: "#/components/schemas/ImageKind" }
-        python_version: { type: string }
+        python_version:
+          description: Missing for an image defined without Python.
+          type: string
         architecture: { $ref: "#/components/schemas/ImageArchitecture" }
         ready:
           description: The image is published and can be deployed.
@@ -7557,7 +7535,7 @@ components:
 
     HttpKind:
       type: string
-      enum: [endpoint, asgi, realtime]
+      enum: [endpoint, web, realtime]
 
     HttpMethod:
       type: string
@@ -7569,7 +7547,7 @@ components:
       pattern: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 
     HttpUrls:
-      description: Where an endpoint or ASGI app answers, for the release a describe names.
+      description: Where an endpoint or web app answers, for the release a describe names.
       type: object
       required: [url, version_url, release_url, invoke_path]
       properties:
@@ -7588,6 +7566,48 @@ components:
         domain_url:
           description: The custom hostname, once its registration is ready.
           type: string
+
+    ClientContract:
+      description: >-
+        What a function or endpoint takes and returns, as every SDK publishes
+        it and every generated client reads it.
+      type: object
+      required: [parameters, return_schema]
+      properties:
+        parameters:
+          type: array
+          items: { $ref: "#/components/schemas/ClientParameter" }
+        return_schema:
+          description: A JSON Schema (2020-12); an empty object allows any value.
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+
+    ClientParameter:
+      type: object
+      required: [name, json_schema, required, kind]
+      properties:
+        name: { type: string }
+        json_schema:
+          description: A JSON Schema (2020-12); an empty object allows any value.
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+        required: { type: boolean }
+        default:
+          description: The value of an omitted parameter.
+          x-go-type: json.RawMessage
+        kind:
+          $ref: "#/components/schemas/ParameterKind"
+
+    ParameterKind:
+      description: >-
+        Where an invocation carries the parameter. `positional` is only in
+        `args` and `keyword` only in `kwargs`; `either` is in one of them.
+        `rest_positional` takes the remaining `args` and `rest_keyword` the
+        remaining `kwargs`.
+      type: string
+      enum: [either, positional, keyword, rest_positional, rest_keyword]
 
     InvocationBody:
       type: object
@@ -7679,7 +7699,7 @@ components:
 
     PreviewKind:
       type: string
-      enum: [function, endpoint, asgi, realtime]
+      enum: [function, endpoint, web, realtime]
 
     Preview:
       type: object
@@ -7710,7 +7730,7 @@ components:
 
     HttpRequest:
       description: >-
-        One request to an endpoint or ASGI app. `status` is what the caller
+        One request to an endpoint or web app. `status` is what the caller
         received, 101 for a WebSocket whose `duration_ms` is the session.
       type: object
       required: [id, app, name, kind, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes]
@@ -7770,7 +7790,7 @@ components:
     ChangeTopic:
       type: string
       description: >-
-        requests: endpoint or ASGI requests were recorded. A requests change
+        requests: endpoint or web requests were recorded. A requests change
         counts one deployment's requests and names no resource.
       enum: [apps, deployments, tasks, requests, containers, storage.secrets, storage.volumes, storage.disks, usage, databases]
 
@@ -8842,7 +8862,7 @@ components:
         deployments: { type: integer, description: Releases deployed, previews left out. }
         tasks: { type: integer, description: Function calls created. }
         failed_tasks: { type: integer }
-        requests: { type: integer, description: HTTP requests endpoints and ASGI apps answered. }
+        requests: { type: integer, description: HTTP requests endpoints and web apps answered. }
         failed_requests: { type: integer, description: Requests answered with a 5xx status. }
         container_starts: { type: integer, description: Containers created. }
         failed_starts: { type: integer, description: Containers that stopped without becoming ready. }

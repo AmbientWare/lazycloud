@@ -12,11 +12,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
 const (
@@ -54,7 +56,7 @@ var (
 )
 
 type spec struct {
-	python            string
+	python            *string
 	micromamba        bool
 	base              string
 	architecture      string
@@ -76,9 +78,9 @@ func minorVersion(version string) string {
 }
 
 func validate(def apitypes.ImageDefinition) (spec, error) {
-	if !pythonVersionPattern.MatchString(def.PythonVersion) {
+	if def.PythonVersion != nil && !pythonVersionPattern.MatchString(*def.PythonVersion) {
 		versions := PythonVersions()
-		return spec{}, apitypes.Invalid("python_version %q is not %s to %s or a patch release of them", def.PythonVersion, versions[0], versions[len(versions)-1])
+		return spec{}, apitypes.Invalid("python_version %q is not %s to %s or a patch release of them", *def.PythonVersion, versions[0], versions[len(versions)-1])
 	}
 	s := spec{python: def.PythonVersion, architecture: string(apitypes.ImageDefinitionArchitectureAmd64)}
 	if def.Micromamba != nil {
@@ -165,7 +167,24 @@ func validate(def apitypes.ImageDefinition) (spec, error) {
 		}
 		s.context = digest[:]
 	}
+	if s.python == nil {
+		if err := s.checkWithoutPython(); err != nil {
+			return spec{}, err
+		}
+	}
 	return s, nil
+}
+
+func (s spec) checkWithoutPython() error {
+	switch {
+	case s.managed():
+		return apitypes.Invalid("an image without python_version needs a base image or a Dockerfile")
+	case s.micromamba:
+		return apitypes.Invalid("micromamba needs python_version")
+	case s.stepsUseUV():
+		return apitypes.Invalid("Python packages and projects need python_version")
+	}
+	return nil
 }
 
 func oneLine(field, value string) error {
@@ -270,7 +289,7 @@ func (s spec) baseReference(managedBase string) string {
 	case s.base != "":
 		return s.base
 	}
-	return strings.ReplaceAll(managedBase, "{version}", minorVersion(s.python))
+	return strings.ReplaceAll(managedBase, "{version}", minorVersion(*s.python))
 }
 
 func (s spec) render(managedBase string, pin func(string) (string, error)) (string, error) {
@@ -297,7 +316,7 @@ func (s spec) render(managedBase string, pin func(string) (string, error)) (stri
 		lines = append(lines, cmd...)
 	}
 	if slices.ContainsFunc(s.steps, func(step apitypes.ImageStep) bool { return projectKind(step.Kind) }) {
-		parts := strings.Split(s.python, ".")
+		parts := strings.Split(*s.python, ".")
 		tuple := strings.Join(parts, ", ")
 		check := fmt.Sprintf("import sys; assert sys.version_info[:%d] == (%s), sys.version", len(parts), tuple)
 		lines = append(lines, "RUN python -c "+hostproto.ShellQuote(check))
@@ -351,15 +370,18 @@ func (s spec) addRunFlags(lines []string) {
 }
 
 func (s spec) pythonSetup() (string, []string) {
+	if s.python == nil {
+		return "", nil
+	}
 	python, install := "python", ""
 	switch {
 	case s.micromamba:
 	case s.managed():
-		if s.python != minorVersion(s.python) {
-			install = "RUN python -c " + versionCheck(s.python) + " 2>/dev/null || (" + managedPythonInstall(s.python) + ")"
+		if *s.python != minorVersion(*s.python) {
+			install = "RUN python -c " + versionCheck(*s.python) + " 2>/dev/null || (" + managedPythonInstall(*s.python) + ")"
 		}
 	case !s.baseProvidesPython():
-		python, install = "/usr/local/bin/python"+minorVersion(s.python), "RUN "+managedPythonInstall(s.python)
+		python, install = "/usr/local/bin/python"+minorVersion(*s.python), "RUN "+managedPythonInstall(*s.python)
 	}
 	var lines []string
 	if s.micromamba {
@@ -373,7 +395,7 @@ func (s spec) pythonSetup() (string, []string) {
 		lines = append(lines, "COPY --from="+uvImage+" /uv /uvx /usr/local/bin/")
 	}
 	if s.micromamba && !slices.ContainsFunc(s.steps, func(step apitypes.ImageStep) bool { return step.Kind == apitypes.MicromambaEnvironment }) {
-		lines = append(lines, "RUN micromamba create -y -n base -c conda-forge python="+s.python+" pip && micromamba clean --all --yes")
+		lines = append(lines, "RUN micromamba create -y -n base -c conda-forge python="+*s.python+" pip && micromamba clean --all --yes")
 	}
 	if install != "" {
 		lines = append(lines, install)
@@ -395,7 +417,7 @@ func (s spec) baseProvidesPython() bool {
 	if digest != "" && tag == "" {
 		return true
 	}
-	return tag == s.python || strings.HasPrefix(tag, s.python+"-") || strings.HasPrefix(tag, s.python+".")
+	return tag == *s.python || strings.HasPrefix(tag, *s.python+"-") || strings.HasPrefix(tag, *s.python+".")
 }
 
 func versionCheck(version string) string {
@@ -715,9 +737,18 @@ func splitReference(ref string) (repository, tag, digest string) {
 }
 
 type buildInputs struct {
-	Workspace string            `json:"workspace,omitempty"`
-	Secrets   map[string]string `json:"secrets,omitempty"`
-	GPU       string            `json:"gpu,omitempty"`
+	Workspace     string            `json:"workspace,omitempty"`
+	Secrets       map[string]string `json:"secrets,omitempty"`
+	GPU           string            `json:"gpu,omitempty"`
+	WithoutPython bool              `json:"without_python,omitempty"`
+}
+
+func (s spec) inputs(workspace identity.WorkspaceID, secretVersions map[string]string) buildInputs {
+	inputs := buildInputs{Secrets: secretVersions, GPU: s.gpu, WithoutPython: s.python == nil}
+	if len(s.secrets) > 0 {
+		inputs.Workspace = uuid.UUID(workspace).String()
+	}
+	return inputs
 }
 
 func imageDigest(dockerfile, architecture string, context []byte, inputs buildInputs) []byte {

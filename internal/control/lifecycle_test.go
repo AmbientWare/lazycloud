@@ -392,7 +392,8 @@ func TestAVersionWhoseImageWasDeletedCannotStartAgain(t *testing.T) {
 		t.Fatalf("deploying after the workspace deleted the resolved image: %v", err)
 	}
 	if _, err := execution.NewExecution(pool).Submit(t.Context(), execution.SubmitRequest{
-		Workspace: ws, App: "reports", Function: spec.Name, Release: &v1.Releases[0].Id, Inputs: []execution.TaskInput{{}},
+		Workspace: ws, App: "reports", Function: spec.Name, Release: &v1.Releases[0].Id,
+		Inputs: []execution.TaskInput{{Arguments: nil}},
 	}); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("calling a version after its image was deleted: %v", err)
 	}

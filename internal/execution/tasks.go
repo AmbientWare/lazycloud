@@ -195,10 +195,10 @@ func (e *Execution) finishedTasks(ctx context.Context, workspace identity.Worksp
 		}
 		finished[n].Task = task
 		switch {
-		case row.Encoding == nil:
+		case !row.HasResult:
 		case row.Inline:
 			finished[n].Result = &Result{
-				Payload: Payload{Encoding: Encoding(*row.Encoding), Data: row.Data, Display: row.Display}, App: row.AppID, Workload: row.WorkloadID,
+				Value: row.Data, App: row.AppID, Workload: row.WorkloadID,
 			}
 		default:
 			finished[n].ResultOmitted = true
@@ -420,7 +420,7 @@ func idPrefixRange(prefix string) (uuid.UUID, uuid.UUID, bool) {
 // Result is the value a succeeded task returned and the function that
 // returned it.
 type Result struct {
-	Payload
+	Value         json.RawMessage
 	App, Workload uuid.UUID
 }
 
@@ -436,18 +436,18 @@ func (e *Execution) TaskResult(ctx context.Context, workspace identity.Workspace
 	if !TaskStatus(row.Status).Terminal() {
 		return Result{}, ErrTaskNotFinished
 	}
-	if row.Encoding == nil {
+	if row.Data == nil {
 		return Result{}, fmt.Errorf("%w: task %s", ErrNoResult, row.Status)
 	}
 	return Result{
-		Payload: Payload{Encoding: Encoding(*row.Encoding), Data: row.Data, Display: row.Display}, App: row.AppID, Workload: row.WorkloadID,
+		Value: row.Data, App: row.AppID, Workload: row.WorkloadID,
 	}, nil
 }
 
 // RerunTask submits the task's input again, with the same upstream tasks, to
 // the release it ran on, as a task by starts. Admission applies as for any
 // submit.
-func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID, by *identity.UserID, grantPickled Grant) (Task, error) {
+func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID, by *identity.UserID) (Task, error) {
 	row, err := e.queries.TaskForRerun(ctx, TaskForRerunParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Task{}, ErrNotFound
@@ -461,8 +461,8 @@ func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceI
 	}
 	release := row.ReleaseID
 	tasks, err := e.Submit(ctx, SubmitRequest{
-		Workspace: workspace, App: row.AppName, Function: row.FunctionName, Release: &release, SubmittedBy: by, GrantPickled: grantPickled,
-		Inputs: []TaskInput{{Payload: Payload{Encoding: Encoding(row.Encoding), Data: row.Data}, DependsOn: deps}},
+		Workspace: workspace, App: row.AppName, Function: row.FunctionName, Release: &release, SubmittedBy: by,
+		Inputs: []TaskInput{{Arguments: row.Data, DependsOn: deps}},
 	})
 	if err != nil {
 		return Task{}, err

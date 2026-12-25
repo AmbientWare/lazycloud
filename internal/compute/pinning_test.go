@@ -30,7 +30,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	submit := func(release *uuid.UUID) error {
 		_, err := o.execution.Submit(ctx, execution.SubmitRequest{
 			Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: release,
-			Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}},
+			Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
 		})
 		return err
 	}
@@ -96,7 +96,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	runs := func() error {
 		_, err := o.execution.Submit(ctx, execution.SubmitRequest{
 			Workspace: identity.WorkspaceID(dev), App: "dockerd", Function: "f", Release: &runRelease,
-			Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}},
+			Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
 		})
 		return err
 	}
@@ -197,7 +197,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	submit := func(release *uuid.UUID) (execution.TaskID, error) {
 		tasks, err := o.execution.Submit(ctx, execution.SubmitRequest{
 			Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: release,
-			Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}},
+			Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
 		})
 		if err != nil {
 			return execution.TaskID{}, err
@@ -287,7 +287,7 @@ returning id`, deployed)
 			run := func() ([]execution.Task, error) {
 				return o.execution.Submit(ctx, execution.SubmitRequest{
 					Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: &runRelease,
-					Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}},
+					Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
 				})
 			}
 			queued, err := run()
@@ -376,7 +376,7 @@ insert into releases (workload_id, version, spec, spec_digest, source_sha256)
 select workload_id, null, spec, sha256('run'), sha256('src') from releases where id = $1 returning id`, deploy(t, o.pool, dev, "train", spec))
 	_, err = o.execution.Submit(ctx, execution.SubmitRequest{
 		Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: &run,
-		Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}},
+		Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
 	})
 	if !namesBoth(err) {
 		t.Fatalf("run of an amd64 image pinned to an arm64 machine: %v, want Invalid naming both architectures", err)

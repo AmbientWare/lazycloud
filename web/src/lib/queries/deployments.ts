@@ -56,7 +56,7 @@ export function workloadRunning(workload: Schemas["Workload"]): boolean {
 const WORKLOAD_KINDS = {
   function: true,
   endpoint: true,
-  asgi: true,
+  web: true,
   pod: true,
   sandbox: true,
 } satisfies Record<Schemas["WorkloadKind"], true>;

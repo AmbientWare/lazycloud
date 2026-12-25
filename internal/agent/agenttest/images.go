@@ -18,6 +18,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // LayerPrefix is the key prefix of the layer pairs in the layer bucket; a
@@ -91,11 +92,7 @@ func NewImages(ctx context.Context, platform v1.Platform) *Images {
 		}
 		i.onClose(func(context.Context) error { return os.RemoveAll(dir) })
 		bin := filepath.Join(dir, "convert")
-		build := exec.CommandContext(ctx, "go", "build", "-o", bin, "github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest/convert")
-		if out, err := build.CombinedOutput(); err != nil {
-			return "", fmt.Errorf("build the converter: %w: %s", err, out)
-		}
-		return bin, nil
+		return bin, testkit.GoBuild(ctx, bin, "github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest/convert")
 	})
 	return i
 }

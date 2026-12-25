@@ -63,7 +63,7 @@ func readAll(t *testing.T, resp *http.Response) string {
 	return string(body)
 }
 
-// The dashboard reaches deployed endpoints and ASGI apps same-origin on the
+// The dashboard reaches deployed endpoints and web apps same-origin on the
 // API host with its session: the workload sees neither credential, streams
 // stream, and another workspace's path is refused.
 func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
@@ -71,7 +71,7 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": endpointApp, "web.py": asgiApp})
 	p.deploy("api_demo", endpointSpec(source, "count_words", "app:count_words", "/word-count", apitypes.HttpMethodPOST))
-	p.deploy("web", asgiSpec(source, "service", "web:service", apitypes.HttpKindAsgi, 8))
+	p.deploy("web", asgiSpec(source, "service", "web:service", apitypes.HttpKindWeb, 8))
 	session := p.session()
 
 	var detail apitypes.WorkloadDetail
@@ -96,7 +96,7 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 		t.Fatalf("POST without a credential: %d", anonymous.StatusCode)
 	}
 
-	base := "/v1/workspaces/ws/apps/web/workloads/asgi/service/invoke"
+	base := "/v1/workspaces/ws/apps/web/workloads/web/service/invoke"
 	resp = p.browser(http.MethodGet, base+"/headers", session, "", false)
 	body := readAll(t, resp)
 	var seen struct {
@@ -123,7 +123,7 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 	_ = events.Body.Close()
 
 	dbtest.NewWorkspace(t, p.pool, "other")
-	resp = p.browser(http.MethodGet, "/v1/workspaces/other/apps/web/workloads/asgi/service/invoke/headers", session, "", false)
+	resp = p.browser(http.MethodGet, "/v1/workspaces/other/apps/web/workloads/web/service/invoke/headers", session, "", false)
 	if readAll(t, resp); resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("another workspace's path: %d", resp.StatusCode)
 	}

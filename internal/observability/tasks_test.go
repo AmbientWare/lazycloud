@@ -25,10 +25,10 @@ func (f *fixture) claim(host compute.HostID, container execution.ContainerID) ex
 
 func TestCallGraphReadsTheWholeGraphFromAnyTask(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, `{"max_pending_tasks": 100}`)
+	f := newFixture(t, `{"runtime": "python", "max_pending_tasks": 100}`)
 	otherWS, _, _, _ := f.addFunction("other", "reports", "summarize", `{}`)
 	root := f.submit(1)[0]
-	input := execution.TaskInput{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}
+	input := execution.TaskInput{Arguments: []byte(`{"args": [], "kwargs": {}}`)}
 	children, err := f.exec.Submit(t.Context(), execution.SubmitRequest{
 		Workspace: f.workspace, App: "reports", Function: "summarize", Parent: &root.ID,
 		Inputs: []execution.TaskInput{input, input},
@@ -36,8 +36,10 @@ func TestCallGraphReadsTheWholeGraphFromAnyTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dependent := input
-	dependent.DependsOn = []execution.TaskID{children[0].ID}
+	dependent := execution.TaskInput{
+		Arguments: []byte(`{}`),
+		DependsOn: []execution.TaskID{children[0].ID},
+	}
 	grandchild, err := f.exec.Submit(t.Context(), execution.SubmitRequest{
 		Workspace: f.workspace, App: "reports", Function: "summarize", Parent: &children[1].ID,
 		Inputs: []execution.TaskInput{dependent},

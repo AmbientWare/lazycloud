@@ -91,7 +91,7 @@ larger body with `413 the request body exceeds 16777216 bytes`. Larger inputs
 and outputs go through a [volume](/concepts/volumes) or an
 [artifact](/concepts/artifacts), and the call passes the path or ID.
 
-## Lost to preemption 5 times. Set preemptible=False to run without preemption.
+## Lost to preemption 5 times. Turn preemptible off to run without preemption.
 
 The task's container was reclaimed five times. Preemption requeues an attempt
 without spending a retry, but after five the task fails. `preemptible=False`

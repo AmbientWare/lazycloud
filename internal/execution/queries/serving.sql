@@ -5,7 +5,7 @@ with candidates as (
     join releases r on r.id = c.release_id
     join workloads w on w.id = r.workload_id
     where c.state <> 'stopped' and c.purpose = 'serve' and c.release_id > @after_id::uuid
-      and (w.kind in ('endpoint', 'asgi') or is_preview(r))
+      and (w.kind in ('endpoint', 'web') or is_preview(r))
     union
     select l.release_id from endpoint_loads l where l.expires_at > now() and l.release_id > @after_id
     union
@@ -15,7 +15,7 @@ with candidates as (
     from workloads w
     join apps a on a.id = w.app_id
     join release_shapes s on s.id = w.active_release_id
-    where w.kind in ('endpoint', 'asgi')
+    where w.kind in ('endpoint', 'web')
       and w.desired_state = 'active'
       and a.state = 'active'
       and w.active_release_id > @after_id

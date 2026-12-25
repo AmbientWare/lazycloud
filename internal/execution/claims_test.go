@@ -40,7 +40,7 @@ func TestConcurrentClaimsNeverShareATask(t *testing.T) {
 				}
 				for _, c := range claimed {
 					err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
-						Attempt: c.Attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte("1")},
+						Attempt: c.Attempt, State: AttemptSucceeded, Result: []byte("1"),
 					}}})[0]
 					if err != nil {
 						t.Errorf("complete: %v", err)
@@ -117,7 +117,7 @@ func TestWaitingClaimsWakeOnSubmitAndReady(t *testing.T) {
 
 	claim := claimWaiting(t, pool, l, host, container)
 	submit(t, e, f, 1)
-	if got := <-claim; got.err != nil || len(got.tasks) != 1 || string(got.tasks[0].Input.Data) != `{"args": [1], "kwargs": {}}` {
+	if got := <-claim; got.err != nil || len(got.tasks) != 1 || string(got.tasks[0].Input) != `{"args": [1], "kwargs": {}}` {
 		t.Fatalf("claimed %+v, %v; want the task submitted during the wait", got.tasks, got.err)
 	}
 
@@ -137,8 +137,8 @@ func TestClaimCapsTotalInputBytes(t *testing.T) {
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	input := TaskInput{Payload: Payload{Encoding: EncodingCloudpickle, Data: make([]byte, MaxPayloadBytes)}}
+	f := deployedFunction(t, pool, `{"runtime": "python", "max_pending_tasks": 10}`)
+	input := TaskInput{Arguments: make([]byte, MaxPayloadBytes)}
 	if _, err := e.Submit(t.Context(), SubmitRequest{
 		Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: []TaskInput{input, input, input, input, input},
 	}); err != nil {
@@ -152,7 +152,7 @@ func TestClaimCapsTotalInputBytes(t *testing.T) {
 	}
 	total := 0
 	for _, c := range claimed {
-		total += len(c.Input.Data)
+		total += len(c.Input)
 	}
 	if want := MaxClaimInputBytes / MaxPayloadBytes; len(claimed) != want || total > MaxClaimInputBytes {
 		t.Fatalf("claimed %d tasks with %d input bytes; want %d within %d", len(claimed), total, want, MaxClaimInputBytes)
@@ -176,7 +176,7 @@ func TestCompletionIsFencedByContainerAndHost(t *testing.T) {
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim: %d, %v", len(claimed), err)
 	}
-	result := &Payload{Encoding: EncodingJSON, Data: []byte(`5500`)}
+	result := []byte(`5500`)
 	success := AttemptOutcome{Attempt: claimed[0].Attempt, State: AttemptSucceeded, Result: result}
 
 	if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: otherContainer, Outcome: success}})[0]; !errors.Is(err, ErrStaleAttempt) {
@@ -192,7 +192,7 @@ func TestCompletionIsFencedByContainerAndHost(t *testing.T) {
 		t.Fatalf("duplicate: got %v, want ErrStaleAttempt", err)
 	}
 	got, err := e.TaskResult(t.Context(), f.workspace, claimed[0].Task)
-	if err != nil || string(got.Data) != "5500" {
-		t.Fatalf("result %q, err %v", got.Data, err)
+	if err != nil || string(got.Value) != "5500" {
+		t.Fatalf("result %q, err %v", got.Value, err)
 	}
 }

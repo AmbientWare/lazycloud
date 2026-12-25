@@ -51,8 +51,8 @@ insert into image_reference_layers (reference, position, layer_id) select $1, 0,
 	imageID := "img_000000000000000000000001"
 	forged := "docker.io/attacker/image@sha256:" + strings.Repeat("f", 64)
 	spec := apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
-		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: &imageID, Reference: &forged},
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Runtime: new(apitypes.Python), Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: new(apitypes.N312), ImageId: &imageID, Reference: &forged},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 	}
 	var apiErr apitypes.Error
@@ -143,8 +143,8 @@ insert into image_reference_layers (reference, position, layer_id) select $2, 0,
 	}
 	id := imageID
 	spec := apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
-		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: &id},
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Runtime: new(apitypes.Python), Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: new(apitypes.N312), ImageId: &id},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 	}
 	var d apitypes.Deployment
@@ -204,8 +204,8 @@ returning id`, workspace, host, release)
 	id := imageID
 	spec := func(name string, image *string, volumes ...apitypes.VolumeMountSpec) apitypes.WorkloadSpec {
 		return apitypes.WorkloadSpec{
-			Kind: apitypes.WorkloadKindFunction, Name: name, Handler: new("reports:" + name), Source: source,
-			Image: apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: image}, Volumes: new(append([]apitypes.VolumeMountSpec{}, volumes...)),
+			Kind: apitypes.WorkloadKindFunction, Name: name, Runtime: new(apitypes.Python), Handler: new("reports:" + name), Source: source,
+			Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312), ImageId: image}, Volumes: new(append([]apitypes.VolumeMountSpec{}, volumes...)),
 			Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 		}
 	}
@@ -213,7 +213,7 @@ returning id`, workspace, host, release)
 		Bucket: "my-data", Region: new("us-east-2"), AccessKeySecret: "STORE_KEY", SecretKeySecret: "STORE_SECRET",
 	}}
 	secret := spec("box", nil)
-	secret.Kind, secret.Handler, secret.Secrets = apitypes.WorkloadKindPod, nil, &[]string{"HF_TOKEN"}
+	secret.Kind, secret.Runtime, secret.Handler, secret.Secrets = apitypes.WorkloadKindPod, nil, nil, &[]string{"HF_TOKEN"}
 	secret.Pod = &apitypes.PodSpec{Kind: apitypes.PodKindPod, Command: &[]string{"sleep", "infinity"}}
 	keyed := spec("keyed", nil)
 	keyed.Secrets = &[]string{"HF_TOKEN"}
@@ -226,13 +226,8 @@ returning id`, workspace, host, release)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pickled := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingCloudpickle, Data: &[]byte{0x80, 0x05, 0x4e, 0x2e}}
-	plain := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: new(json.RawMessage(`{"args": [], "kwargs": {}}`))}
+	plain := apitypes.TaskInput{Value: json.RawMessage(`{"args": [], "kwargs": {}}`)}
 	const keyedPath = "/v1/workspaces/acme/apps/reports/workloads/function/keyed"
-	var ran apitypes.SubmitTasksResponse
-	if status := e.do("POST", keyedPath+"/tasks", e.owner, apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{pickled}}, &ran); status != 201 {
-		t.Fatalf("a member submits pickled input: %d %+v", status, ran)
-	}
 	held := spec("held", nil)
 	held.Secrets = &[]string{"HF_TOKEN"}
 	var preview apitypes.Preview
@@ -266,18 +261,8 @@ returning id`, workspace, host, release)
 			"/v1/workspaces/acme/instances", asJSON(apitypes.CreateInstanceRequest{ReleaseId: &pod.Releases[0].Id, Command: &[]string{"env"}}), http.StatusForbidden},
 		{"files written into a preview with a secret it does not list", nil, false,
 			"/v1/workspaces/acme/previews/" + preview.Id.String() + "/files", make([]byte, 1024), http.StatusForbidden},
-		{"pickled input to a function with a secret it does not list", nil, false,
-			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain, pickled}}), http.StatusForbidden},
-		{"a pickled run of a function with a secret it does not list", nil, false,
-			keyedPath + "/run", asJSON(apitypes.RunTaskRequest{Input: pickled}), http.StatusForbidden},
-		{"a rerun of pickled input on a function with a secret it does not list", nil, false,
-			"/v1/workspaces/acme/tasks/" + ran.Tasks[0].Id.String() + "/rerun", nil, http.StatusForbidden},
 		{"JSON input to a function with a secret it does not list", nil, false,
 			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain}}), http.StatusCreated},
-		{"pickled input to a function whose secrets it lists", []string{"HF_TOKEN"}, false,
-			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{pickled}}), http.StatusCreated},
-		{"pickled input to a function with its own image and bucket, from its own container", nil, true,
-			"/v1/workspaces/acme/apps/reports/workloads/function/own/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{pickled}}), http.StatusCreated},
 		{"a deploy of its own image and bucket, from its own container", nil, true,
 			deployments, asJSON(apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("again", &id, bucket)}}), http.StatusOK},
 		{"a deploy of only secrets it lists", []string{"HF_TOKEN", "STORE_KEY", "STORE_SECRET"}, false,

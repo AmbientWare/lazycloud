@@ -2254,7 +2254,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/workspaces/{workspace}/apps/{app}/workloads/asgi/{name}/invoke": {
+    "/v1/workspaces/{workspace}/apps/{app}/workloads/web/{name}/invoke": {
         parameters: {
             query?: never;
             header?: never;
@@ -2268,10 +2268,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Send a request to an ASGI or realtime app through the API host
-         * @description As requestEndpointPath, for an ASGI or realtime app.
+         * Send a request to a web or realtime app through the API host
+         * @description As requestEndpointPath, for a web or realtime app.
          */
-        post: operations["requestAsgiPath"];
+        post: operations["requestWebPath"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2293,7 +2293,7 @@ export interface paths {
         put?: never;
         /**
          * Run the function's active release with JSON arguments
-         * @description The body's `args` and `kwargs`, or else the whole body, become the arguments, and query parameters are added as keyword arguments.
+         * @description The body's `args` and `kwargs`, or else the whole body, become the arguments, and query parameters are added as keyword arguments: a JSON number as that number, anything else as a string, and a repeated parameter as a list.
          */
         post: operations["invokeFunction"];
         delete?: never;
@@ -2438,7 +2438,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The app's endpoint and ASGI requests, newest first
+         * The app's endpoint and web requests, newest first
          * @description One record per request the edge served, written about a second after it ends and kept for seven days. Function invocations over HTTP are tasks instead.
          */
         get: operations["listHttpRequests"];
@@ -4220,11 +4220,12 @@ export interface components {
         AppUpdate: {
             paused: boolean;
         };
-        /** @description One workload's definition. `kind` names what it deploys as and which section it carries: `http` for an endpoint or ASGI app, `pod` for a pod or sandbox, neither for a function. */
+        /** @description One workload's definition. `kind` names what it deploys as and which section it carries: `http` for an endpoint or web app, `pod` for a pod or sandbox, neither for a function. */
         WorkloadSpec: {
             kind: components["schemas"]["WorkloadKind"];
             name: components["schemas"]["WorkloadName"];
-            /** @description module:qualname within the source archive; pods have none */
+            runtime?: components["schemas"]["Runtime"];
+            /** @description The handler the runtime loads; pods have none. */
             handler?: string;
             source: components["schemas"]["SourceRef"];
             image: components["schemas"]["ImageSpec"];
@@ -4263,10 +4264,7 @@ export interface components {
             lifecycle_hooks?: components["schemas"]["LifecycleHooks"];
             placement?: components["schemas"]["Placement"];
             volumes?: components["schemas"]["VolumeMountSpec"][];
-            /** @description The signature `lazycloud app export` types clients from. */
-            client_contract?: {
-                [key: string]: unknown;
-            };
+            client_contract?: components["schemas"]["ClientContract"];
             http?: components["schemas"]["HttpSpec"];
             /** @description Whether requests to the workload's URLs need a token. */
             authorized?: boolean;
@@ -4280,6 +4278,11 @@ export interface components {
             docker_enabled?: boolean;
             checkpoint?: components["schemas"]["CheckpointSpec"];
         };
+        /**
+         * @description The SDK a workload's handler is written with.
+         * @enum {string}
+         */
+        Runtime: "python" | "go";
         SourceRef: {
             sha256: components["schemas"]["Sha256"];
         };
@@ -4288,7 +4291,7 @@ export interface components {
              * @description The Python minor version the runtime is mounted for.
              * @enum {string}
              */
-            python_version: "3.11" | "3.12" | "3.13" | "3.14";
+            python_version?: "3.11" | "3.12" | "3.13" | "3.14";
             image_id?: components["schemas"]["ImageId"];
             /** @description The image by digest the release runs, set by the server. */
             readonly reference?: string;
@@ -4344,26 +4347,9 @@ export interface components {
             /** @description The workload on the API host, following the active release. */
             invoke_path?: string;
         };
-        /** @description A task argument or return value. `json` carries `value`; `cloudpickle` carries base64 `data`. Arguments encode `{"args": [...], "kwargs": {...}}`. */
+        /** @description A task's arguments, `{"args": [...], "kwargs": {...}}`, or its return value. */
         Payload: {
-            /** @enum {string} */
-            encoding: "json" | "cloudpickle";
-            value?: unknown;
-            /** Format: byte */
-            data?: string;
-            display?: components["schemas"]["ResultDisplay"];
-        };
-        /** @description How a cloudpickle result shows without loading it, as the runner rendered the value where it ran: its text and, when the value defines `_repr_png_` or `_repr_html_`, that rendering. Absent for JSON results and arguments. */
-        ResultDisplay: {
-            text: string;
-            rich?: components["schemas"]["RichDisplay"];
-        };
-        /** @description `image` carries a PNG of at most 1 MiB as `value_base64`; `html` an HTML fragment of at most 262144 characters, which the dashboard shows in a sandboxed frame without scripts or network access. */
-        RichDisplay: {
-            /** @enum {string} */
-            kind: "image" | "html";
-            value_base64?: string;
-            html?: string;
+            value: unknown;
         };
         SubmitTasksRequest: {
             inputs: components["schemas"]["TaskInput"][];
@@ -4378,7 +4364,7 @@ export interface components {
              */
             parent_task_id?: string;
         };
-        /** @description A task's arguments. A cloudpickle input refers to each pending FunctionCall it contains by the persistent id `("function_call", task_id)` and lists those ids in `depends_on`; the task waits until they succeed and the runner resolves each id to that task's result. */
+        /** @description A task's arguments. The object `{"$task": "<task_id>"}` anywhere in them stands for the result of a task listed in `depends_on`. The task waits until every listed task succeeds, and its handler receives their results in place of the objects. */
         TaskInput: components["schemas"]["Payload"] & {
             depends_on?: string[];
         };
@@ -4503,11 +4489,6 @@ export interface components {
             type?: string;
             message: string;
             traceback?: string;
-            /**
-             * Format: byte
-             * @description The cloudpickled exception, when the runner could serialize it.
-             */
-            exception?: string;
         };
         LogEntry: {
             /** Format: int64 */
@@ -4522,7 +4503,7 @@ export interface components {
             /** Format: date-time */
             time: string;
         };
-        /** @description Callables the runner invokes with a context object, each a `module:qualname` reference into the source. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome. */
+        /** @description Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome. */
         LifecycleHooks: {
             on_start?: components["schemas"]["HookReferences"];
             on_running?: components["schemas"]["HookReferences"];
@@ -5315,7 +5296,7 @@ export interface components {
             key: string;
             /**
              * Format: byte
-             * @description Base64 bytes; SDK values are JSON, or cloudpickle (first byte 0x80).
+             * @description Base64 bytes; SDK values are JSON.
              */
             value: string;
             /** @description Changes on every write; pass it as `if_revision` to compare and set. */
@@ -5364,10 +5345,10 @@ export interface components {
             next_cursor?: string;
         };
         /**
-         * @description A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+         * @description A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
          * @enum {string}
          */
-        WorkloadKind: "function" | "endpoint" | "asgi" | "pod" | "sandbox";
+        WorkloadKind: "function" | "endpoint" | "web" | "pod" | "sandbox";
         DeploymentPlanRequest: {
             workloads: components["schemas"]["DeploymentPlanWorkload"][];
             /** @default false */
@@ -5544,7 +5525,7 @@ export interface components {
         /** @description What an image contains. Steps run in order after python_packages and before commands. */
         ImageDefinition: {
             /** @description A supported minor release or an exact patch release. */
-            python_version: string;
+            python_version?: string;
             /**
              * @description Micromamba provides Python and the base environment.
              * @default false
@@ -5592,7 +5573,8 @@ export interface components {
         Image: {
             id: components["schemas"]["ImageId"];
             kind: components["schemas"]["ImageKind"];
-            python_version: string;
+            /** @description Missing for an image defined without Python. */
+            python_version?: string;
             architecture: components["schemas"]["ImageArchitecture"];
             /** @description The image is published and can be deployed. */
             ready: boolean;
@@ -5659,11 +5641,11 @@ export interface components {
             workers?: number;
         };
         /** @enum {string} */
-        HttpKind: "endpoint" | "asgi" | "realtime";
+        HttpKind: "endpoint" | "web" | "realtime";
         /** @enum {string} */
         HttpMethod: "DELETE" | "GET" | "HEAD" | "OPTIONS" | "PATCH" | "POST" | "PUT" | "TRACE";
         Hostname: string;
-        /** @description Where an endpoint or ASGI app answers, for the release a describe names. */
+        /** @description Where an endpoint or web app answers, for the release a describe names. */
         HttpUrls: {
             /** @description Follows the active release across deploys. */
             url: string;
@@ -5676,6 +5658,30 @@ export interface components {
             /** @description The custom hostname, once its registration is ready. */
             domain_url?: string;
         };
+        /** @description What a function or endpoint takes and returns, as every SDK publishes it and every generated client reads it. */
+        ClientContract: {
+            parameters: components["schemas"]["ClientParameter"][];
+            /** @description A JSON Schema (2020-12); an empty object allows any value. */
+            return_schema: {
+                [key: string]: unknown;
+            };
+        };
+        ClientParameter: {
+            name: string;
+            /** @description A JSON Schema (2020-12); an empty object allows any value. */
+            json_schema: {
+                [key: string]: unknown;
+            };
+            required: boolean;
+            /** @description The value of an omitted parameter. */
+            default?: unknown;
+            kind: components["schemas"]["ParameterKind"];
+        };
+        /**
+         * @description Where an invocation carries the parameter. `positional` is only in `args` and `keyword` only in `kwargs`; `either` is in one of them. `rest_positional` takes the remaining `args` and `rest_keyword` the remaining `kwargs`.
+         * @enum {string}
+         */
+        ParameterKind: "either" | "positional" | "keyword" | "rest_positional" | "rest_keyword";
         InvocationBody: {
             [key: string]: unknown;
         };
@@ -5732,7 +5738,7 @@ export interface components {
         /** @enum {string} */
         PreviewState: "starting" | "ready" | "stopped";
         /** @enum {string} */
-        PreviewKind: "function" | "endpoint" | "asgi" | "realtime";
+        PreviewKind: "function" | "endpoint" | "web" | "realtime";
         Preview: {
             /** Format: uuid */
             id: string;
@@ -5756,7 +5762,7 @@ export interface components {
             written: number;
             removed: number;
         };
-        /** @description One request to an endpoint or ASGI app. `status` is what the caller received, 101 for a WebSocket whose `duration_ms` is the session. */
+        /** @description One request to an endpoint or web app. `status` is what the caller received, 101 for a WebSocket whose `duration_ms` is the session. */
         HttpRequest: {
             /** Format: uuid */
             id: string;
@@ -5803,7 +5809,7 @@ export interface components {
             time: string;
         };
         /**
-         * @description requests: endpoint or ASGI requests were recorded. A requests change counts one deployment's requests and names no resource.
+         * @description requests: endpoint or web requests were recorded. A requests change counts one deployment's requests and names no resource.
          * @enum {string}
          */
         ChangeTopic: "apps" | "deployments" | "tasks" | "requests" | "containers" | "storage.secrets" | "storage.volumes" | "storage.disks" | "usage" | "databases";
@@ -6604,7 +6610,7 @@ export interface components {
             /** @description Function calls created. */
             tasks: number;
             failed_tasks: number;
-            /** @description HTTP requests endpoints and ASGI apps answered. */
+            /** @description HTTP requests endpoints and web apps answered. */
             requests: number;
             /** @description Requests answered with a 5xx status. */
             failed_requests: number;
@@ -11087,7 +11093,7 @@ export interface operations {
             };
         };
     };
-    requestAsgiPath: {
+    requestWebPath: {
         parameters: {
             query?: never;
             header?: never;
@@ -11372,7 +11378,7 @@ export interface operations {
     listHttpRequests: {
         parameters: {
             query?: {
-                /** @description Only the requests of this endpoint or ASGI app. */
+                /** @description Only the requests of this endpoint or web app. */
                 name?: components["schemas"]["WorkloadName"];
                 /** @description Return requests older than this request id. */
                 before?: string;

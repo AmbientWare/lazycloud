@@ -53,6 +53,11 @@ async def later(value: int) -> dict:
     return {"value": value}
 
 
+@app.endpoint()
+def untyped(value):
+    return value
+
+
 async def stream(scope, receive, send):
     if scope["type"] == "lifespan":
         while True:
@@ -156,11 +161,16 @@ def test_endpoint_results_map_to_responses(serve: Any) -> None:
     runner.reply()
     assert runner.client.post("/", json={"value": "7"}).json() == {"value": 7}
 
+    runner = serve("handlers:untyped", "endpoint")
+    runner.reply()
+    query = {"value": ["5", "-0.5", "007", "nan", "x"]}
+    assert runner.client.get("/", params=query).json() == [5, -0.5, "007", "nan", "x"]
+
 
 def test_asgi_runs_lifespan_streams_events_upgrades_websockets_and_never_serves_a_failed_startup(
     serve: Any,
 ) -> None:
-    runner = serve("handlers:service", "asgi")
+    runner = serve("handlers:service", "web")
     assert runner.reply() == {"type": "loaded"}
 
     with runner.client.stream("GET", "/events") as response:
@@ -171,7 +181,7 @@ def test_asgi_runs_lifespan_streams_events_upgrades_websockets_and_never_serves_
         ws.send("hi")
         assert ws.recv(timeout=10) == "echo:hi"
 
-    assert serve("handlers:failing_app", "asgi").reply()["type"] == "load_failed"
+    assert serve("handlers:failing_app", "web").reply()["type"] == "load_failed"
 
 
 def test_realtime_answers_each_message_and_iterables_send_several(serve: Any) -> None:

@@ -25,13 +25,13 @@ from lazycloud.cli.components.output import (
 from lazycloud.cli.components.results import emit_python_result
 from lazycloud.cli.control import api_session
 from lazycloud.clients.api import pages
-from lazycloud.session.task import TERMINAL_STATUSES, Task, decode_payload
+from lazycloud.session.task import TERMINAL_STATUSES, Task
 
 task_app = typer.Typer(help="Inspect and manage tasks.")
 
 _OUTPUT_OPTION = typer.Option(
     "--output",
-    help="Save the result to a .png, .html, .txt, .json, or .pkl file.",
+    help="Save the result to a .json or .txt file.",
     dir_okay=False,
     writable=True,
 )
@@ -135,7 +135,7 @@ def task_result(
     else:
         result = task.result(wait=wait, timeout_seconds=timeout_seconds)
     if result.ok and result.value is not None:
-        emit_python_result(ctx, decode_payload(result.value), output=output)
+        emit_python_result(ctx, result.value.value, output=output)
         return
     if result.status in TERMINAL_STATUSES:
         raise ClientError(

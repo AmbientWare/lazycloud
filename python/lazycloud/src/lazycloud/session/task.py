@@ -1,23 +1,19 @@
 from __future__ import annotations
 
-import base64
-import io
 import math
-import pickle
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar, cast
 from uuid import UUID
 
-import cloudpickle
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
+from lazycloud._shared.serialization import to_json_value
 from lazycloud._shared.task_context import current_task_id
 from lazycloud.clients.api import ApiClient, ApiError, retry
 from lazycloud.contracts.api import (
     ContainerLogEntry,
-    Encoding,
     ImageBuildLogEntry,
     LogEntry,
     Payload,
@@ -28,6 +24,7 @@ from lazycloud.contracts.api import (
 from lazycloud.contracts.api import Task as TaskView
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.exceptions import (
+    FunctionOperationError,
     RemoteTaskError,
     TaskCancelledError,
     TaskNotFoundError,
@@ -223,6 +220,21 @@ class Task:
         return retry_transient(call, not_found=lambda: TaskNotFoundError(self.task_id))
 
 
+def _unread(value: Any) -> Any:
+    return value
+
+
+def read_value(task_id: str, read: Callable[[Any], R], value: Any) -> R:
+    """A finished task's JSON value as the type its caller expects."""
+    try:
+        return read(value)
+    except ValidationError as exc:
+        detail = "; ".join(error["msg"] for error in exc.errors(include_input=False))
+        raise FunctionOperationError(
+            f"task {task_id} succeeded, but its result is not the declared return type: {detail}"
+        ) from exc
+
+
 @dataclass(slots=True)
 class FunctionCall(Generic[R]):
     """A spawned function task whose value can be collected later.
@@ -232,6 +244,7 @@ class FunctionCall(Generic[R]):
     """
 
     task: Task
+    read: Callable[[Any], R] = field(default=_unread, repr=False)
 
     @property
     def task_id(self) -> str:
@@ -244,12 +257,12 @@ class FunctionCall(Generic[R]):
         result = self.task.result(wait=wait, timeout_seconds=timeout_seconds)
         if not result.ok or result.value is None:
             return TaskResult(result.task, None)
-        return TaskResult(result.task, cast(R, decode_payload(result.value)))
+        return TaskResult(result.task, read_value(self.task_id, self.read, result.value.value))
 
     def get(self, *, timeout_seconds: float | None = None) -> R:
-        """The call's value; a failure raises the remote exception."""
+        """The call's value; a failure raises RemoteTaskError."""
         view = self.task.wait_view(timeout_seconds=timeout_seconds)
-        return cast(R, self.task.outcome(view))
+        return read_value(self.task_id, self.read, self.task.outcome(view))
 
     def logs(self, *, limit: int = 100, cursor: str | int | None = None) -> list[LogEntry]:
         return self.task.logs(limit=limit, cursor=cursor)
@@ -267,11 +280,7 @@ class FunctionCall(Generic[R]):
         """Submit this call's input again, to the release it ran on."""
         task = self.task
         view = task._read(lambda: task.client.rerun_task(task.workspace, task._id))
-        return FunctionCall(Task(str(view.id), task.workspace, task.client))
-
-    def __reduce__(self) -> tuple[object, ...]:
-        msg = "a FunctionCall can be passed only as an argument of a remote call"
-        raise TypeError(msg)
+        return FunctionCall(Task(str(view.id), task.workspace, task.client), self.read)
 
     @classmethod
     def gather(
@@ -283,7 +292,7 @@ class FunctionCall(Generic[R]):
         """The calls' values in order; `timeout_seconds` bounds the whole wait."""
         results: list[Any] = []
         finished = wait_in_order([call.task for call in calls], timeout_seconds=timeout_seconds)
-        for _ in calls:
+        for call in calls:
             try:
                 result = next(finished)
             except Exception as exc:
@@ -294,7 +303,7 @@ class FunctionCall(Generic[R]):
             try:
                 if isinstance(result, Exception):
                     raise result
-                results.append(finished_value(result))
+                results.append(read_value(call.task_id, call.read, finished_value(result)))
             except Exception as exc:
                 if not return_exceptions:
                     raise
@@ -307,7 +316,7 @@ def task_input(
 ) -> TaskInput:
     depends_on: dict[str, UUID] = {}
 
-    def persistent_id(value: object) -> tuple[str, str] | None:
+    def reference(value: object) -> JsonValue:
         if not isinstance(value, FunctionCall):
             return None
         if value.task.workspace != workspace:
@@ -316,21 +325,14 @@ def task_input(
             )
             raise ValueError(msg)
         depends_on.setdefault(value.task_id, UUID(value.task_id))
-        return ("function_call", value.task_id)
+        return {"$task": value.task_id}
 
-    stream = io.BytesIO()
-    pickler = cloudpickle.CloudPickler(stream)
-    pickler.persistent_id = persistent_id  # type: ignore[method-assign]
-    pickle.Pickler.dump(pickler, {"args": list(args), "kwargs": dict(kwargs)})
+    arguments = to_json_value({"args": list(args), "kwargs": dict(kwargs)}, reference=reference)
     if len(depends_on) > MAX_DEPENDENCIES:
         raise ValueError(f"a call can depend on at most {MAX_DEPENDENCIES} other calls")
-    payload: dict[str, Any] = {
-        "encoding": Encoding.cloudpickle,
-        "data": base64.b64encode(stream.getvalue()),
-    }
     if depends_on:
-        payload["depends_on"] = list(depends_on.values())
-    return TaskInput.model_validate(payload)
+        return TaskInput(value=arguments, depends_on=list(depends_on.values()))
+    return TaskInput(value=arguments)
 
 
 def parent_task_id() -> UUID | None:
@@ -497,21 +499,13 @@ def _read_batch(
 def finished_value(result: TaskResult[Payload | None]) -> Any:
     view = result.task
     if view.status is TaskStatus.succeeded and result.value is not None:
-        return decode_payload(result.value)
+        return result.value.value
     if view.status is TaskStatus.cancelled:
         raise TaskCancelledError(str(view.id))
     if view.status is TaskStatus.failed:
         raise_task_failure(view)
     msg = f"task {view.id} has not finished with a result: {view.status.value}"
     raise RuntimeError(msg)
-
-
-def decode_payload(payload: Payload) -> Any:
-    if payload.encoding is Encoding.json:
-        return payload.value
-    if payload.data is None:
-        raise ValueError("cloudpickle payload has no data")
-    return pickle.loads(payload.data)
 
 
 def raise_task_failure(view: TaskView) -> None:
@@ -521,21 +515,13 @@ def raise_task_failure(view: TaskView) -> None:
         raise RemoteTaskError(
             task_id, kind="system", type=None, message="no failure recorded", traceback=None
         )
-    remote = RemoteTaskError(
+    raise RemoteTaskError(
         task_id,
         kind=failure.kind.value,
         type=failure.type,
         message=failure.message,
         traceback=failure.traceback,
     )
-    if failure.exception:
-        try:
-            restored = pickle.loads(failure.exception)
-        except Exception:
-            restored = None
-        if isinstance(restored, BaseException):
-            raise restored from remote
-    raise remote
 
 
 __all__ = [
@@ -545,7 +531,6 @@ __all__ = [
     "TaskLifecycleEvent",
     "TaskResult",
     "TaskSubscription",
-    "decode_payload",
     "finished_value",
     "follow_log_stream",
     "parent_task_id",

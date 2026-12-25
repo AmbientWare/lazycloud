@@ -259,10 +259,12 @@ group by owner
 order by 1, 2, 3, 4;
 
 -- name: BatchWaits :many
+-- uuidv7 counts from the live clock, so the lookback is moved back to the
+-- transaction's now(), which every other time here is measured from.
 with sample as (
     select c.created_at, c.workspace_id, c.release_id, c.image_build_id, c.state, c.capacity_host_id, c.billing_owner
     from containers c
-    where c.id > (select uuidv7(- make_interval(secs => @lookback_seconds::float8)))
+    where c.id > (select uuidv7(now() - clock_timestamp() - make_interval(secs => @lookback_seconds::float8)))
       and not exists (select 1 from databases d where d.workload_id = c.workload_id)
     order by c.id desc
     limit @sample_size

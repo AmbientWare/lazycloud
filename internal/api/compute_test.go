@@ -329,8 +329,8 @@ with ws as (select id from workspaces where name = 'acme'),
      mine as (insert into workspace_images (workspace_id, image_digest) select ws.id, img.digest from ws, img)
 select encode(sha256('src'), 'hex')`)
 	spec := apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
-		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312, ImageId: new("img_000000000000000000000001")},
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Runtime: new(apitypes.Python), Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: new(apitypes.N312), ImageId: new("img_000000000000000000000001")},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 		Placement: &apitypes.Placement{Machine: new("pi")},
 	}
@@ -354,8 +354,8 @@ insert into host_workspaces (host_id, workspace_id) select machine.id, w.id from
 insert into source_objects (workspace_id, sha256, size_bytes) select id, sha256('src'), 1 from workspaces where name = 'acme'
 returning encode(sha256, 'hex')`)
 	spec := apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
-		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312},
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Runtime: new(apitypes.Python), Handler: new("reports:summarize_sales"), Source: apitypes.SourceRef{Sha256: source},
+		Image:     apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 		Placement: &apitypes.Placement{Machine: new("pi")},
 	}

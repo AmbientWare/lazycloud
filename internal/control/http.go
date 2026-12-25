@@ -27,8 +27,8 @@ func checkKind(spec apitypes.WorkloadSpec) error {
 		ok = http == nil && pod == nil
 	case apitypes.WorkloadKindEndpoint:
 		ok = pod == nil && http != nil && http.Kind == apitypes.HttpKindEndpoint
-	case apitypes.WorkloadKindAsgi:
-		ok = pod == nil && http != nil && (http.Kind == apitypes.HttpKindAsgi || http.Kind == apitypes.HttpKindRealtime)
+	case apitypes.WorkloadKindWeb:
+		ok = pod == nil && http != nil && (http.Kind == apitypes.HttpKindWeb || http.Kind == apitypes.HttpKindRealtime)
 	case apitypes.WorkloadKindPod:
 		ok = http == nil && pod != nil && pod.Kind != apitypes.PodKindSandbox
 	case apitypes.WorkloadKindSandbox:
@@ -84,7 +84,7 @@ func resolveHTTP(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 		}
 		h.Methods = &methods
 	} else if setsEndpointRouting(h) {
-		return invalidSpec(spec.Name, "route and methods apply to endpoints; an ASGI app answers every path")
+		return invalidSpec(spec.Name, "route and methods apply to endpoints; a web app answers every path")
 	} else {
 		h.Route, h.Methods = nil, nil
 	}

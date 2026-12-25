@@ -1,14 +1,28 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
-from datetime import datetime
+from datetime import date, datetime, time
+from decimal import Decimal
+from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar, Protocol, TypeGuard
+from uuid import UUID
 
-from pydantic import BaseModel, JsonValue, Secret, SecretBytes, SecretStr
+from pydantic import (
+    BaseModel,
+    JsonValue,
+    PydanticSchemaGenerationError,
+    Secret,
+    SecretBytes,
+    SecretStr,
+    TypeAdapter,
+)
+from pydantic_core import PydanticSerializationError
 
 _SECRET_TYPES = (Secret, SecretBytes, SecretStr)
 
@@ -17,38 +31,67 @@ class _DataclassInstance(Protocol):
     __dataclass_fields__: ClassVar[dict[str, dataclasses.Field[object]]]
 
 
-def to_json_value(value: object) -> JsonValue:
-    return _to_json_value(value, active=set())
+Reference = Callable[[object], JsonValue]
 
 
-def _to_json_value(value: object, *, active: set[int]) -> JsonValue:
+def _no_reference(_: object) -> JsonValue:
+    return None
+
+
+def to_json_value(value: object, *, reference: Reference = _no_reference) -> JsonValue:
+    """`value` as JSON. What `reference` returns for a nested value, unless None, stands for it."""
+    return _to_json_value(value, active=set(), reference=reference)
+
+
+def _to_json_value(value: object, *, active: set[int], reference: Reference) -> JsonValue:
+    if (replaced := reference(value)) is not None:
+        return replaced
     if isinstance(value, _SECRET_TYPES):
         raise ValueError("secret-bearing values are not JSON serializable")
+    if isinstance(value, Enum):
+        return _to_json_value(value.value, active=active, reference=reference)
     if value is None or isinstance(value, str | bool | int):
         return value
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError("non-finite numbers are not JSON serializable")
         return value
-    if isinstance(value, datetime):
+    if isinstance(value, datetime | date | time):
         return value.isoformat()
-    if isinstance(value, Path):
+    if isinstance(value, Path | UUID | Decimal):
         return str(value)
-    if isinstance(value, AbstractSet):
-        raise ValueError("set values are not JSON serializable")
+    if _is_set(value):
+        return [_to_json_value(item, active=active, reference=reference) for item in value]
     if isinstance(value, BaseModel):
         _validate_pydantic_source(value, active=set())
-        serialized: object = value.model_dump(mode="json", round_trip=True)
-        return _to_json_value(serialized, active=active)
+        serialized: object = value.model_dump(mode="json", by_alias=True, round_trip=True)
+        return _to_json_value(serialized, active=active, reference=reference)
     if _is_dataclass_instance(value):
-        return _convert_dataclass(value, active=active)
+        return _convert_dataclass(value, active=active, reference=reference)
     if is_list(value):
-        return _convert_sequence(value, active=active)
+        return _convert_sequence(value, active=active, reference=reference)
     if is_tuple(value):
-        return _convert_sequence(value, active=active)
+        return _convert_sequence(value, active=active, reference=reference)
     if _is_mapping(value):
-        return _convert_mapping(value, active=active)
-    raise TypeError(f"unsupported JSON value type: {type(value).__name__}")
+        return _convert_mapping(value, active=active, reference=reference)
+    return _to_json_value(_pydantic_form(value), active=active, reference=reference)
+
+
+def _pydantic_form(value: object) -> JsonValue:
+    """The JSON a contract's schema promises for a type only Pydantic knows, such as a URL."""
+    name = type(value).__name__
+    if not isinstance(value, bytes | bytearray | memoryview):
+        with contextlib.suppress(PydanticSchemaGenerationError, PydanticSerializationError):
+            return _type_adapter(type(value)).dump_python(value, mode="json", by_alias=True)
+    raise TypeError(
+        f"{name} values have no JSON form; "
+        "put a file in a volume and pass its path, or use JSON types"
+    )
+
+
+@lru_cache(maxsize=256)
+def _type_adapter(value_type: type[object]) -> TypeAdapter[object]:
+    return TypeAdapter(value_type)
 
 
 def _validate_source_structure(value: object, *, active: set[int]) -> None:
@@ -56,8 +99,6 @@ def _validate_source_structure(value: object, *, active: set[int]) -> None:
         raise ValueError("secret-bearing values are not JSON serializable")
     if isinstance(value, float) and not math.isfinite(value):
         raise ValueError("non-finite numbers are not JSON serializable")
-    if isinstance(value, AbstractSet):
-        raise ValueError("set values are not JSON serializable")
     if isinstance(value, BaseModel):
         _validate_pydantic_source(value, active=active)
         return
@@ -70,7 +111,7 @@ def _validate_source_structure(value: object, *, active: set[int]) -> None:
         finally:
             active.remove(identity)
         return
-    if is_list(value) or is_tuple(value):
+    if is_list(value) or is_tuple(value) or _is_set(value):
         identity = _enter_container(value, active)
         try:
             for item in value:
@@ -81,9 +122,7 @@ def _validate_source_structure(value: object, *, active: set[int]) -> None:
     if _is_mapping(value):
         identity = _enter_container(value, active)
         try:
-            for key, item in value.items():
-                if not isinstance(key, str):
-                    raise ValueError("JSON object keys must be strings")
+            for item in value.values():
                 _validate_source_structure(item, active=active)
         finally:
             active.remove(identity)
@@ -111,13 +150,14 @@ def _convert_dataclass(
     value: _DataclassInstance,
     *,
     active: set[int],
+    reference: Reference,
 ) -> dict[str, JsonValue]:
     identity = _enter_container(value, active)
     try:
         converted: dict[str, JsonValue] = {}
         for field in dataclasses.fields(value):
             field_value: object = getattr(value, field.name)
-            converted[field.name] = _to_json_value(field_value, active=active)
+            converted[field.name] = _to_json_value(field_value, active=active, reference=reference)
         return converted
     finally:
         active.remove(identity)
@@ -127,10 +167,11 @@ def _convert_sequence(
     value: list[object] | tuple[object, ...],
     *,
     active: set[int],
+    reference: Reference,
 ) -> list[JsonValue]:
     identity = _enter_container(value, active)
     try:
-        return [_to_json_value(item, active=active) for item in value]
+        return [_to_json_value(item, active=active, reference=reference) for item in value]
     finally:
         active.remove(identity)
 
@@ -139,17 +180,28 @@ def _convert_mapping(
     value: Mapping[object, object],
     *,
     active: set[int],
+    reference: Reference,
 ) -> dict[str, JsonValue]:
     identity = _enter_container(value, active)
     try:
         converted: dict[str, JsonValue] = {}
         for key, item in value.items():
-            if not isinstance(key, str):
-                raise ValueError("JSON object keys must be strings")
-            converted[key] = _to_json_value(item, active=active)
+            name = _object_key(key)
+            if name in converted:
+                raise ValueError(f"two keys are both {name!r} in JSON")
+            converted[name] = _to_json_value(item, active=active, reference=reference)
         return converted
     finally:
         active.remove(identity)
+
+
+def _object_key(key: object) -> str:
+    converted = to_json_value(key)
+    if isinstance(converted, str):
+        return converted
+    if isinstance(converted, int) and not isinstance(converted, bool):
+        return str(converted)
+    raise ValueError(f"a {type(key).__name__} cannot be a key of a JSON object")
 
 
 def _enter_container(value: object, active: set[int]) -> int:
@@ -166,6 +218,10 @@ def is_list(value: object) -> TypeGuard[list[object]]:
 
 def is_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
     return isinstance(value, tuple)
+
+
+def _is_set(value: object) -> TypeGuard[AbstractSet[object]]:
+    return isinstance(value, AbstractSet)
 
 
 def _is_mapping(value: object) -> TypeGuard[Mapping[object, object]]:

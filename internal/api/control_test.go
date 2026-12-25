@@ -30,7 +30,7 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	}
 	fnPath := "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales/tasks"
 	raw := json.RawMessage(`{"args": [], "kwargs": {}}`)
-	submit := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}}}
+	submit := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Value: raw}}}
 	if status := e.do("PATCH", "/v1/workspaces/acme/apps/reports", e.owner, apitypes.AppUpdate{Paused: false}, &app); status != 200 || app.State != apitypes.AppStateActive {
 		t.Fatalf("resume: %d %+v", status, app)
 	}

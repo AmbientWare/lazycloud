@@ -185,17 +185,17 @@ func TestFilesystemImagesPublishConverted(t *testing.T) {
 	ws := f.workspace(t, "a")
 	repo := f.registry + "/lazycloud/filesystems/" + uuid.UUID(ws).String()
 	pushed := repo + "@" + pushRandom(t, repo+":snap")
-	id, err := f.images.RegisterFilesystem(t.Context(), ws, pushed, "amd64", "3.12")
+	id, err := f.images.RegisterFilesystem(t.Context(), ws, pushed, "amd64", new(apitypes.N312))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.images.Deployable(t.Context(), ws, id, "3.12"); !errors.Is(err, images.ErrNotReady) {
+	if _, err := f.images.Deployable(t.Context(), ws, id, new(apitypes.N312)); !errors.Is(err, images.ErrNotReady) {
 		t.Fatalf("an unconverted filesystem image deploys: %v", err)
 	}
 	if prepared, err := f.images.Prepare(t.Context(), ws, id); err != nil || prepared.Build == nil {
 		t.Fatalf("preparing an unconverted filesystem image gives its conversion to follow: %+v %v", prepared, err)
 	}
-	if again, err := f.images.RegisterFilesystem(t.Context(), ws, pushed, "amd64", "3.12"); err != nil || again != id ||
+	if again, err := f.images.RegisterFilesystem(t.Context(), ws, pushed, "amd64", new(apitypes.N312)); err != nil || again != id ||
 		dbtest.One[int](t, f.pool, "select count(*) from image_builds where state = 'building'") != 1 {
 		t.Fatalf("registering again joins the one build: %s %v", again, err)
 	}
@@ -203,7 +203,7 @@ func TestFilesystemImagesPublishConverted(t *testing.T) {
 	repository := f.workspaceImageRepository(t, ws, id)
 	digest := pushImage(t, repository+":mirror", pullImage(t, pushed))
 	f.publish(t, host, placeAndStart(t, f, host), repository, digest)
-	if ref, err := f.images.Deployable(t.Context(), ws, id, "3.12"); err != nil || ref != repository+"@"+digest {
+	if ref, err := f.images.Deployable(t.Context(), ws, id, new(apitypes.N312)); err != nil || ref != repository+"@"+digest {
 		t.Fatalf("the converted filesystem image deploys: %s %v", ref, err)
 	}
 	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where workspace_id is distinct from $1", uuid.UUID(ws)); n != 0 {
@@ -223,7 +223,7 @@ func TestPinnedReferencesConvertOnceOrFailTyped(t *testing.T) {
 	if image, err := f.images.Get(t.Context(), ws, id); err != nil || image.Reference != nil {
 		t.Fatalf("an unconverted image reads as unpublished: %+v %v", image, err)
 	}
-	_, err := f.images.Deployable(t.Context(), ws, id, "3.12")
+	_, err := f.images.Deployable(t.Context(), ws, id, new(apitypes.N312))
 	var deploying *images.BuildWaitError
 	if !errors.As(err, &deploying) || !errors.Is(err, images.ErrNotReady) {
 		t.Fatalf("deploying an unconverted reference waits for its conversion: %v", err)
@@ -275,7 +275,7 @@ func TestPinnedReferencesConvertOnceOrFailTyped(t *testing.T) {
 	if prepared, err := f.images.Prepare(t.Context(), ws, id); err != nil || prepared.Build != nil || prepared.Image.Reference == nil {
 		t.Fatalf("a converted image prepares at once: %+v %v", prepared, err)
 	}
-	if ref, err := f.images.Deployable(t.Context(), ws, id, "3.12"); err != nil || ref != reference {
+	if ref, err := f.images.Deployable(t.Context(), ws, id, new(apitypes.N312)); err != nil || ref != reference {
 		t.Fatalf("the converted reference deploys: %s %v", ref, err)
 	}
 	if n := dbtest.One[int](t, f.pool, "select count(*) from image_builds"); n != 1 {

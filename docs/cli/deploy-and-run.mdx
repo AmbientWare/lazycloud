@@ -59,8 +59,8 @@ uv run lazycloud run reports:summarize_sales '[1200, 3500, 800]'
 
 Arguments are positional, so lists and objects need quotes. A pod handler
 starts an instance with the given command, and a plain Python callable runs
-locally. Logs go to stderr and the result to stdout. `--json` needs a
-JSON-compatible result, and `--output result.pkl` saves any result to a file.
+locally. Logs go to stderr and the result to stdout. `--json` prints
+the result as JSON, and `--output result.json` saves it to a file.
 
 ## lazycloud serve
 

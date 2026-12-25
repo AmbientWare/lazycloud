@@ -179,7 +179,7 @@ func NewImages(pool *pgxpool.Pool, exec *execution.Execution, vault *secrets.Sec
 type Image struct {
 	ID            string
 	Kind          apitypes.ImageKind
-	PythonVersion string
+	PythonVersion *string
 	Architecture  string
 	// Reference is the pullable reference by digest once published, as the
 	// workspace that read the image sees it.
@@ -317,12 +317,8 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 	if out.dockerfile, err = s.render(i.config.ManagedBase, pin); err != nil {
 		return prepared{}, err
 	}
-	inputs := buildInputs{Secrets: out.secretVersions, GPU: s.gpu}
-	if len(s.secrets) > 0 {
-		inputs.Workspace = uuid.UUID(workspace).String()
-	}
 	out.spec = s
-	out.digest = imageDigest(out.dockerfile, s.architecture, s.context, inputs)
+	out.digest = imageDigest(out.dockerfile, s.architecture, s.context, s.inputs(workspace, out.secretVersions))
 	out.id = imageID(out.digest)
 	return out, nil
 }
@@ -563,15 +559,16 @@ func (i *Images) BuildSecrets(ctx context.Context, workspace identity.WorkspaceI
 	return names, nil
 }
 
-// Deployable checks that workspace may run image id with the runtime for
-// python, a minor version, and returns the reference a release pins.
-func (i *Images) Deployable(ctx context.Context, workspace identity.WorkspaceID, id, python string) (string, error) {
+func (i *Images) Deployable(ctx context.Context, workspace identity.WorkspaceID, id string, python *apitypes.ImageSpecPythonVersion) (string, error) {
 	image, err := i.Get(ctx, workspace, id)
 	if err != nil {
 		return "", err
 	}
-	if minorVersion(image.PythonVersion) != python {
-		return "", apitypes.Invalid("image %s has Python %s, not %s", id, image.PythonVersion, python)
+	switch {
+	case python != nil && image.PythonVersion == nil:
+		return "", apitypes.Invalid("image %s has no Python, not %s", id, *python)
+	case python != nil && minorVersion(*image.PythonVersion) != string(*python):
+		return "", apitypes.Invalid("image %s has Python %s, not %s", id, *image.PythonVersion, *python)
 	}
 	if image.Reference != nil {
 		return *image.Reference, nil

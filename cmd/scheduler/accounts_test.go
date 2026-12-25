@@ -39,7 +39,7 @@ func TestWorkspaceDeletion(t *testing.T) {
 
 	tasks, err := exec.Submit(ctx, execution.SubmitRequest{
 		Workspace: doomed.ID, App: "reports", Function: "summarize",
-		Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args":[],"kwargs":{}}`)}}, {Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args":[],"kwargs":{}}`)}}},
+		Inputs: []execution.TaskInput{{Arguments: []byte(`{"args":[],"kwargs":{}}`)}, {Arguments: []byte(`{"args":[],"kwargs":{}}`)}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func uploadSource(t *testing.T, store *storage.Storage, ws identity.WorkspaceID)
 
 func deployFunction(t *testing.T, pool *pgxpool.Pool, ws identity.WorkspaceID) uuid.UUID {
 	t.Helper()
-	spec := `{"name":"summarize","handler":"m:f","source":{"sha256":"00"},"image":{"python_version":"3.12"},
+	spec := `{"name":"summarize","runtime": "python", "handler": "m:f","source":{"sha256":"00"},"image":{"python_version":"3.12"},
 		"resources":{"cpu_millis":1000,"memory_mib":256},"autoscaler":{"min_containers":1,"max_containers":2},
 		"timeout_seconds":3600,"concurrency":1,"keep_warm_seconds":10,"max_pending_tasks":100,"retry_policy":{"max_attempts":1}}`
 	var release uuid.UUID

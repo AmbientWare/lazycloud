@@ -14,7 +14,7 @@ export function WorkloadOperation({
 }) {
   const { workload, release } = detail;
   const kind = workload.kind;
-  const invokable = kind === "function" || kind === "endpoint" || kind === "asgi";
+  const invokable = kind === "function" || kind === "endpoint" || kind === "web";
 
   return (
     <div className="flex min-w-0 flex-wrap items-start gap-x-8 gap-y-3">
@@ -29,7 +29,7 @@ export function WorkloadOperation({
       ) : null}
       {release.spec.cron ? <ScheduleFacts detail={detail} /> : null}
       {kind === "pod" ? <PodFacts pod={release.spec.pod} /> : null}
-      {kind === "endpoint" || kind === "asgi" ? <HttpFacts detail={detail} /> : null}
+      {kind === "endpoint" || kind === "web" ? <HttpFacts detail={detail} /> : null}
     </div>
   );
 }
@@ -70,7 +70,7 @@ function HttpFacts({ detail }: { detail: Schemas["WorkloadDetail"] }) {
       <Fact label="Route" value={http?.route || "/"} mono />
       <Fact
         label="Methods"
-        value={detail.workload.kind === "asgi" ? "All" : http?.methods?.join(", ") || "GET, POST"}
+        value={detail.workload.kind === "web" ? "All" : http?.methods?.join(", ") || "GET, POST"}
         mono
       />
     </FactGrid>

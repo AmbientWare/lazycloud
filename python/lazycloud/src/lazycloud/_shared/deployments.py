@@ -6,7 +6,7 @@ DEFAULT_ENDPOINT_METHODS = ("GET", "POST")
 class DeploymentKind(StrEnum):
     Function = "function"
     Endpoint = "endpoint"
-    Asgi = "asgi"
+    Web = "web"
     Pod = "pod"
     Sandbox = "sandbox"
 

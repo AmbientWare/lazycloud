@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import importlib
 import os
-import pickle
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
-from lazycloud._shared.function_payloads import cloudpickle_bytes
+from lazycloud._shared.callables import prepare_callable_arguments, result_reader
+from lazycloud._shared.serialization import to_json_value
 from lazycloud.references import source_root_handler_reference
 from lazycloud.source_sync import (
     SOURCE_IGNORE_FILE,
@@ -109,7 +109,7 @@ def opaque_square(value: OpaqueNumber) -> OpaqueNumber:
         f"{module_name}:opaque_square",
         source_root,
     )
-    invocation = cloudpickle_bytes({"args": (client_module.OpaqueNumber(9),), "kwargs": {}})
+    argument = to_json_value(client_module.OpaqueNumber(9))
     runner_root = tmp_path / "runner"
     runner_root.mkdir()
     with (
@@ -129,10 +129,9 @@ def opaque_square(value: OpaqueNumber) -> OpaqueNumber:
         [str(runner_root), *[entry for entry in sys.path if entry != str(project)]],
     )
     runner_module = importlib.import_module(module_name)
-    decoded = pickle.loads(invocation)
-    value = decoded["args"][0]
-    assert type(value) is runner_module.OpaqueNumber
-    result_payload = cloudpickle_bytes(runner_module.opaque_square(value))
+    args, _ = prepare_callable_arguments(runner_module.opaque_square, (argument,), {})
+    assert type(args[0]) is runner_module.OpaqueNumber
+    answer = to_json_value(runner_module.opaque_square(*args))
 
     _clear_test_module(module_name)
     monkeypatch.setattr(
@@ -141,7 +140,7 @@ def opaque_square(value: OpaqueNumber) -> OpaqueNumber:
         [str(project), *[entry for entry in sys.path if entry != str(runner_root)]],
     )
     restored_client_module = importlib.import_module(module_name)
-    result = pickle.loads(result_payload)
+    result = result_reader(restored_client_module.opaque_square)(answer)
     assert type(result) is restored_client_module.OpaqueNumber
     assert result == restored_client_module.OpaqueNumber(81)
 

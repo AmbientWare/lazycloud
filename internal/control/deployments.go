@@ -146,7 +146,7 @@ func readRelease(ctx context.Context, q *Queries, workspace identity.WorkspaceID
 func CallSpec(s apitypes.WorkloadSpec) apitypes.WorkloadSpec {
 	return apitypes.WorkloadSpec{
 		Kind: s.Kind, Name: s.Name, Source: s.Source, Image: apitypes.ImageSpec{PythonVersion: s.Image.PythonVersion},
-		Resources: s.Resources, TimeoutSeconds: s.TimeoutSeconds, ClientContract: s.ClientContract, Http: s.Http, Authorized: s.Authorized,
+		Runtime: s.Runtime, Resources: s.Resources, TimeoutSeconds: s.TimeoutSeconds, ClientContract: s.ClientContract, Http: s.Http, Authorized: s.Authorized,
 	}
 }
 

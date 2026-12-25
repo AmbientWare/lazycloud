@@ -82,7 +82,7 @@ func (f *fixture) submit(n int) []execution.Task {
 	f.t.Helper()
 	inputs := make([]execution.TaskInput, n)
 	for i := range inputs {
-		inputs[i] = execution.TaskInput{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [1], "kwargs": {}}`)}}
+		inputs[i] = execution.TaskInput{Arguments: []byte(`{"args": [1], "kwargs": {}}`)}
 	}
 	tasks, err := f.exec.Submit(f.t.Context(), execution.SubmitRequest{
 		Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: inputs,

@@ -55,7 +55,7 @@ set status = 'failed', failure = @failure, finished_at = now()
 where id = any(@ids::uuid[]);
 
 -- name: DependencyResults :many
-select d.task_id, d.depends_on, r.encoding, r.data
+select d.task_id, d.depends_on, r.data
 from task_dependencies d
 join task_results r on r.task_id = d.depends_on
 where d.task_id = any(@task_ids::uuid[])

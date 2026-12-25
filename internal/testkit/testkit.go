@@ -1,9 +1,10 @@
-// Package testkit gives tests short socket directories, HTTP reads and waits
-// on expected state.
+// Package testkit gives tests short socket directories, static builds, HTTP
+// reads and waits on expected state.
 package testkit
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +17,16 @@ import (
 
 // WaitLimit bounds a test's wait on expected state, far above any real wait.
 const WaitLimit = 3 * time.Minute
+
+// GoBuild compiles pkg to a static program at out.
+func GoBuild(ctx context.Context, out, pkg string) error {
+	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", out, pkg) //nolint:gosec // the package and the output path come from the test
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if output, err := build.CombinedOutput(); err != nil {
+		return fmt.Errorf("build %s: %w: %s", pkg, err, output)
+	}
+	return nil
+}
 
 // ShortDir is a directory removed when the test ends, short enough to hold
 // Unix sockets, which a test's own directory may not be.

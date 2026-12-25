@@ -74,7 +74,7 @@ func (e *Execution) CreateSnapshot(ctx context.Context, caller Caller, workspace
 			return apitypes.Invalid("a container with docker_enabled cannot be snapshotted: %s", DockerNotCheckpointable)
 		}
 		if !Checkpointable(apitypes.WorkloadKind(row.Kind), ContainerPurpose(row.Purpose), spec) {
-			return apitypes.Invalid("only pods, sandboxes, devboxes and functions with checkpoint_enabled can be snapshotted")
+			return apitypes.Invalid("only pods, sandboxes, devboxes and functions with checkpoint set can be snapshotted")
 		}
 		if said := row.HostCheckpoints; said != nil && !*said {
 			return &UnsupportedError{Reason: hostCannotCheckpoint}

@@ -11,7 +11,6 @@ limit 1;
 -- name: LockFunctionForSubmit :one
 select w.id, w.name, w.desired_state, a.name as app_name, a.state as app_state,
        r.id as release_id, r.version, r.spec,
-       image_build_secrets(a.workspace_id, r.spec -> 'image' ->> 'image_id')::text[] as build_secrets,
        (p.release_id is not null)::bool as preview, coalesce(preview_live(p), false)::bool as preview_live
 from workloads w
 join apps a on a.id = w.app_id
@@ -31,7 +30,8 @@ select count(*)::int from containers where release_id = @release_id::uuid and st
 -- FOR SHARE holds each upstream's status until the submit commits, so an
 -- upstream either finished before and is read here, or finishes after and
 -- sees the new dependency rows.
-select t.id, t.status, coalesce(octet_length(r.data), 0)::bigint as result_bytes
+select t.id, t.status, (r.task_id is not null)::bool as has_result,
+       coalesce(octet_length(r.data), 0)::bigint as result_bytes
 from tasks t
 left join task_results r on r.task_id = t.id
 where t.id = any(@ids::uuid[]) and t.workspace_id = @workspace_id
@@ -46,9 +46,9 @@ where t.id = @id and t.workspace_id = @workspace_id;
 
 -- name: InsertTasks :many
 with input as materialized (
-    select uuidv7() as id, i as ord, (@encodings::text[])[i] as encoding, (@data::bytea[])[i] as data,
+    select uuidv7() as id, i as ord, (@data::bytea[])[i] as data,
            (@unmet::int[])[i] as unmet
-    from generate_subscripts(@encodings::text[], 1) as i
+    from generate_subscripts(@data::bytea[], 1) as i
 ), task as (
     insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts,
                        parent_task_id, root_task_id, unmet_dependencies, scheduled_for, traceparent, submitted_by)
@@ -59,8 +59,8 @@ with input as materialized (
     order by input.ord
     returning tasks.id, tasks.created_at
 ), task_input as (
-    insert into task_inputs (task_id, encoding, data)
-    select input.id, input.encoding, input.data from input
+    insert into task_inputs (task_id, data)
+    select input.id, input.data from input
 )
 select task.id, task.created_at
 from input

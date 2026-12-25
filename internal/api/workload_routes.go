@@ -12,7 +12,7 @@ func (s *server) workloadRoutes(mux *http.ServeMux) {
 	for _, route := range []struct {
 		kind      apitypes.WorkloadKind
 		operation string
-	}{{apitypes.WorkloadKindEndpoint, "InvokeEndpoint"}, {apitypes.WorkloadKindAsgi, "InvokeAsgi"}} {
+	}{{apitypes.WorkloadKindEndpoint, "InvokeEndpoint"}, {apitypes.WorkloadKindWeb, "InvokeWeb"}} {
 		base := "/v1/workspaces/{workspace}/apps/{app}/workloads/" + string(route.kind) + "/{name}/invoke"
 		handler := named(route.operation, s.authenticate(s.serveWorkload(route.kind)))
 		mux.Handle(base, handler)

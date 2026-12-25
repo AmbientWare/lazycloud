@@ -22,24 +22,24 @@ def app_export(
     output: Annotated[Path, typer.Option("--output", "-o")] = CLIENT_PACKAGE_ROOT,
     openapi: Annotated[
         list[str] | None,
-        typer.Option("--openapi", help="ASGI resource=OpenAPI JSON file. Repeat per resource."),
+        typer.Option("--openapi", help="web app=OpenAPI JSON file. Repeat per resource."),
     ] = None,
     openapi_path: Annotated[
         list[str] | None,
-        typer.Option("--openapi-path", help="ASGI resource=/schema/path for schema discovery."),
+        typer.Option("--openapi-path", help="web app=/schema/path for schema discovery."),
     ] = None,
 ) -> None:
     schemas: dict[str, Path] = {}
     for entry in openapi or ():
         name, separator, path = entry.partition("=")
         if not separator or not name or not path or name in schemas:
-            raise typer.BadParameter("--openapi requires one resource=path per ASGI resource")
+            raise typer.BadParameter("--openapi requires one resource=path per web app")
         schemas[name] = Path(path)
     paths: dict[str, str] = {}
     for entry in openapi_path or ():
         name, separator, path = entry.partition("=")
         if not separator or not name or not path or name in paths:
-            raise typer.BadParameter("--openapi-path requires one resource=/path per ASGI resource")
+            raise typer.BadParameter("--openapi-path requires one resource=/path per web app")
         paths[name] = path
     try:
         payload = write_client_package(
@@ -61,7 +61,7 @@ def app_export(
                 "resources": ", ".join(
                     f"{item['kind']}:{item['name']}" for item in payload["resources"]
                 ),
-                "ASGI without schema": ", ".join(payload["asgi_without_schema"]) or "none",
+                "Web apps without schema": ", ".join(payload["web_without_schema"]) or "none",
             },
             title="Typed package generated",
             tone="success",

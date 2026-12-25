@@ -114,8 +114,8 @@ uv run lazycloud app export page_stats
 ```
 
 This writes a typed package to `lazycloud_clients/page_stats`, so another
-project can call the deployed functions with `remote()` and the endpoints with
-`request()`, without your source. ASGI routes get typed methods from the app's
+project can call the deployed functions with `remote()`, `spawn()` and `map()` and
+the endpoints with `request()`, without your source. ASGI routes get typed methods from the app's
 OpenAPI schema, from `/openapi.json` unless `--openapi-path` or `--openapi`
 points elsewhere.
 

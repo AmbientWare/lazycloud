@@ -961,7 +961,6 @@ type RunAttempt struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	AttemptId     string                 `protobuf:"bytes,2,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
-	InputEncoding PayloadEncoding        `protobuf:"varint,3,opt,name=input_encoding,json=inputEncoding,proto3,enum=lazycloud.host.v1.PayloadEncoding" json:"input_encoding,omitempty"`
 	Input         []byte                 `protobuf:"bytes,4,opt,name=input,proto3" json:"input,omitempty"`
 	Deadline      *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=deadline,proto3" json:"deadline,omitempty"`
 	AttemptNumber int32                  `protobuf:"varint,10,opt,name=attempt_number,json=attemptNumber,proto3" json:"attempt_number,omitempty"`
@@ -1015,13 +1014,6 @@ func (x *RunAttempt) GetAttemptId() string {
 		return x.AttemptId
 	}
 	return ""
-}
-
-func (x *RunAttempt) GetInputEncoding() PayloadEncoding {
-	if x != nil {
-		return x.InputEncoding
-	}
-	return PayloadEncoding_PAYLOAD_ENCODING_UNSPECIFIED
 }
 
 func (x *RunAttempt) GetInput() []byte {
@@ -1345,13 +1337,12 @@ const file_host_v1_container_proto_rawDesc = "" +
 	"\vstop_signal\x18\a \x01(\tR\n" +
 	"stopSignal\x12,\n" +
 	"\x12stop_grace_seconds\x18\b \x01(\x05R\x10stopGraceSeconds\x12D\n" +
-	"\rdatabase_node\x18\t \x01(\v2\x1f.lazycloud.host.v1.DatabaseNodeR\fdatabaseNode\"\xb8\x03\n" +
+	"\rdatabase_node\x18\t \x01(\v2\x1f.lazycloud.host.v1.DatabaseNodeR\fdatabaseNode\"\xf3\x02\n" +
 	"\n" +
 	"RunAttempt\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1d\n" +
 	"\n" +
-	"attempt_id\x18\x02 \x01(\tR\tattemptId\x12I\n" +
-	"\x0einput_encoding\x18\x03 \x01(\x0e2\".lazycloud.host.v1.PayloadEncodingR\rinputEncoding\x12\x14\n" +
+	"attempt_id\x18\x02 \x01(\tR\tattemptId\x12\x14\n" +
 	"\x05input\x18\x04 \x01(\fR\x05input\x126\n" +
 	"\bdeadline\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\x12%\n" +
 	"\x0eattempt_number\x18\n" +
@@ -1360,7 +1351,7 @@ const file_host_v1_container_proto_rawDesc = "" +
 	"\froot_task_id\x18\f \x01(\tR\n" +
 	"rootTaskId\x12$\n" +
 	"\x0eparent_task_id\x18\r \x01(\tR\fparentTaskId\x12G\n" +
-	"\fdependencies\x18< \x03(\v2#.lazycloud.host.v1.DependencyResultR\fdependencies\"+\n" +
+	"\fdependencies\x18< \x03(\v2#.lazycloud.host.v1.DependencyResultR\fdependenciesJ\x04\b\x03\x10\x04\"+\n" +
 	"\n" +
 	"CancelSlot\x12\x1d\n" +
 	"\n" +
@@ -1415,12 +1406,11 @@ var file_host_v1_container_proto_goTypes = []any{
 	(*HealthCheck)(nil),           // 23: lazycloud.host.v1.HealthCheck
 	(*SshServer)(nil),             // 24: lazycloud.host.v1.SshServer
 	(*DatabaseNode)(nil),          // 25: lazycloud.host.v1.DatabaseNode
-	(PayloadEncoding)(0),          // 26: lazycloud.host.v1.PayloadEncoding
-	(*DependencyResult)(nil),      // 27: lazycloud.host.v1.DependencyResult
-	(*APIRequest)(nil),            // 28: lazycloud.host.v1.APIRequest
-	(*DatabaseNodeReport)(nil),    // 29: lazycloud.host.v1.DatabaseNodeReport
-	(*APIResponse)(nil),           // 30: lazycloud.host.v1.APIResponse
-	(*DatabaseNodeDirective)(nil), // 31: lazycloud.host.v1.DatabaseNodeDirective
+	(*DependencyResult)(nil),      // 26: lazycloud.host.v1.DependencyResult
+	(*APIRequest)(nil),            // 27: lazycloud.host.v1.APIRequest
+	(*DatabaseNodeReport)(nil),    // 28: lazycloud.host.v1.DatabaseNodeReport
+	(*APIResponse)(nil),           // 29: lazycloud.host.v1.APIResponse
+	(*DatabaseNodeDirective)(nil), // 30: lazycloud.host.v1.DatabaseNodeDirective
 }
 var file_host_v1_container_proto_depIdxs = []int32{
 	3,  // 0: lazycloud.host.v1.SupervisorMessage.ready:type_name -> lazycloud.host.v1.SlotsReady
@@ -1447,20 +1437,19 @@ var file_host_v1_container_proto_depIdxs = []int32{
 	23, // 21: lazycloud.host.v1.PodProcess.health:type_name -> lazycloud.host.v1.HealthCheck
 	24, // 22: lazycloud.host.v1.PodProcess.ssh:type_name -> lazycloud.host.v1.SshServer
 	25, // 23: lazycloud.host.v1.PodProcess.database_node:type_name -> lazycloud.host.v1.DatabaseNode
-	26, // 24: lazycloud.host.v1.RunAttempt.input_encoding:type_name -> lazycloud.host.v1.PayloadEncoding
-	20, // 25: lazycloud.host.v1.RunAttempt.deadline:type_name -> google.protobuf.Timestamp
-	27, // 26: lazycloud.host.v1.RunAttempt.dependencies:type_name -> lazycloud.host.v1.DependencyResult
-	0,  // 27: lazycloud.host.v1.ContainerLink.Connect:input_type -> lazycloud.host.v1.SupervisorMessage
-	28, // 28: lazycloud.host.v1.ContainerLink.API:input_type -> lazycloud.host.v1.APIRequest
-	29, // 29: lazycloud.host.v1.ContainerLink.DatabaseNode:input_type -> lazycloud.host.v1.DatabaseNodeReport
-	7,  // 30: lazycloud.host.v1.ContainerLink.Connect:output_type -> lazycloud.host.v1.SupervisorCommand
-	30, // 31: lazycloud.host.v1.ContainerLink.API:output_type -> lazycloud.host.v1.APIResponse
-	31, // 32: lazycloud.host.v1.ContainerLink.DatabaseNode:output_type -> lazycloud.host.v1.DatabaseNodeDirective
-	30, // [30:33] is the sub-list for method output_type
-	27, // [27:30] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	20, // 24: lazycloud.host.v1.RunAttempt.deadline:type_name -> google.protobuf.Timestamp
+	26, // 25: lazycloud.host.v1.RunAttempt.dependencies:type_name -> lazycloud.host.v1.DependencyResult
+	0,  // 26: lazycloud.host.v1.ContainerLink.Connect:input_type -> lazycloud.host.v1.SupervisorMessage
+	27, // 27: lazycloud.host.v1.ContainerLink.API:input_type -> lazycloud.host.v1.APIRequest
+	28, // 28: lazycloud.host.v1.ContainerLink.DatabaseNode:input_type -> lazycloud.host.v1.DatabaseNodeReport
+	7,  // 29: lazycloud.host.v1.ContainerLink.Connect:output_type -> lazycloud.host.v1.SupervisorCommand
+	29, // 30: lazycloud.host.v1.ContainerLink.API:output_type -> lazycloud.host.v1.APIResponse
+	30, // 31: lazycloud.host.v1.ContainerLink.DatabaseNode:output_type -> lazycloud.host.v1.DatabaseNodeDirective
+	29, // [29:32] is the sub-list for method output_type
+	26, // [26:29] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_host_v1_container_proto_init() }

@@ -142,7 +142,7 @@ func (s *restartingStream) Recv() (*hostproto.ForwardUp, error) {
 	return s.answeringStream.Recv()
 }
 
-// routedWorkload inserts an ASGI workload answering on subdomain with
+// routedWorkload inserts a web workload answering on subdomain with
 // releases v1 and v2, version active as its active release and one ready
 // container of version ready on host, and returns that container.
 func routedWorkload(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, subdomain string, active, ready int) uuid.UUID {
@@ -151,7 +151,7 @@ func routedWorkload(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, subdomain 
 	err := pool.QueryRow(t.Context(), `
 with ws as (insert into workspaces (name) values ($1) returning id),
      a as (insert into apps (workspace_id, name, state) select id, 'shop', 'active' from ws returning id),
-     w as (insert into workloads (app_id, kind, name, desired_state) select id, 'asgi', 'web', 'active' from a returning id),
+     w as (insert into workloads (app_id, kind, name, desired_state) select id, 'web', 'web', 'active' from a returning id),
      rt as (insert into http_routes (workload_id, subdomain) select id, $1 from w),
      r as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
            select w.id, v, '{"authorized": false}'::jsonb, sha256(v::text::bytea), sha256('src') from w, generate_series(1, 2) v
@@ -399,7 +399,7 @@ with o as (insert into users (email) values ('owner@test') returning id),
      ws as (insert into workspaces (name) values ('ws') returning id),
      m as (insert into workspace_members (workspace_id, user_id, role) select ws.id, o.id, 'owner' from ws, o),
      a as (insert into apps (workspace_id, name, state) select id, 'shop', 'active' from ws returning id),
-     w as (insert into workloads (app_id, kind, name, desired_state) select id, 'asgi', 'web', 'active' from a returning id),
+     w as (insert into workloads (app_id, kind, name, desired_state) select id, 'web', 'web', 'active' from a returning id),
      r as (insert into http_routes (workload_id, subdomain, hostname) select id, 'web-0123abcd', 'shop.example.com' from w)
 select o.id, s.id from o, s`).Scan(&owner, &stranger)
 	if err != nil {

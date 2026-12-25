@@ -206,13 +206,10 @@ func (s *server) SubmitTasks(ctx context.Context, req SubmitTasksRequestObject) 
 func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, function string, in []apitypes.TaskInput, release, parent *uuid.UUID) (execution.SubmitRequest, error) {
 	inputs := make([]execution.TaskInput, len(in))
 	for n, input := range in {
-		payload, err := payloadFrom(apitypes.Payload{
-			Encoding: apitypes.PayloadEncoding(input.Encoding), Value: input.Value, Data: input.Data,
-		})
-		if err != nil {
-			return execution.SubmitRequest{}, fmt.Errorf("input %d: %w", n, err)
+		if len(input.Value) == 0 {
+			return execution.SubmitRequest{}, fmt.Errorf("%w: input %d needs a value", errInvalidRequest, n)
 		}
-		inputs[n] = execution.TaskInput{Payload: payload}
+		inputs[n] = execution.TaskInput{Arguments: input.Value}
 		if input.DependsOn != nil {
 			for _, dep := range *input.DependsOn {
 				if err := s.taskInReach(ctx, ws, execution.TaskID(dep)); err != nil {
@@ -225,7 +222,6 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 	submit := execution.SubmitRequest{
 		Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release, SubmittedBy: submitterFrom(ctx),
 	}
-	submit.GrantPickled = grantPickled(ctx)
 	switch c, ok := containerFrom(ctx); {
 	case ok && c.Task != nil:
 		submit.Parent = (*execution.TaskID)(c.Task)
@@ -236,24 +232,6 @@ func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, 
 		submit.Parent = (*execution.TaskID)(parent)
 	}
 	return submit, nil
-}
-
-func grantPickled(ctx context.Context) execution.Grant {
-	c, inside := containerFrom(ctx)
-	if !inside {
-		return nil
-	}
-	return func(spec apitypes.WorkloadSpec, buildSecrets []string) error {
-		return pickledInputRefusal(specGranted(c, spec, buildSecrets))
-	}
-}
-
-func pickledInputRefusal(err error) error {
-	var refused *apitypes.Error
-	if !errors.As(err, &refused) || refused.Code != apitypes.Forbidden {
-		return err
-	}
-	return &apitypes.Error{Code: apitypes.Forbidden, Message: "cloudpickle input runs as code in the called function, so the calling container must list every secret that function uses, or send JSON input: " + refused.Message}
 }
 
 func (s *server) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTaskResponseObject, error) {
@@ -278,7 +256,7 @@ func (s *server) GetTaskResult(ctx context.Context, req GetTaskResultRequestObje
 	if err != nil {
 		return nil, err
 	}
-	payload := GetTaskResult200JSONResponse(s.payloadOut(ctx, execution.TaskID(req.Task), result.Payload))
+	payload := GetTaskResult200JSONResponse(apitypes.Payload{Value: result.Value})
 	return s.resultSent(ctx, ws.ID, result, payload.VisitGetTaskResultResponse), nil
 }
 
@@ -349,7 +327,7 @@ func (s *server) finishedSent(ctx context.Context, workspace identity.WorkspaceI
 		for n, f := range finished {
 			task := apitypes.FinishedTask{Task: execution.APITask(f.Task), ResultOmitted: f.ResultOmitted}
 			if f.Result != nil {
-				task.Result = new(s.payloadOut(ctx, f.Task.ID, f.Result.Payload))
+				task.Result = &apitypes.Payload{Value: f.Result.Value}
 			}
 			if n > 0 {
 				body.WriteByte(',')
@@ -529,41 +507,4 @@ func logEntryOut(e execution.LogEntry) apitypes.LogEntry {
 		Id: e.ID, TaskId: uuid.UUID(e.Task), Attempt: e.Attempt,
 		Stream: apitypes.LogEntryStream(e.Stream), Data: e.Data, Time: e.Time,
 	}
-}
-
-func payloadFrom(p apitypes.Payload) (execution.Payload, error) {
-	switch p.Encoding {
-	case apitypes.PayloadEncodingJson:
-		if p.Value == nil {
-			return execution.Payload{}, fmt.Errorf("%w: a json payload needs value", errInvalidRequest)
-		}
-		return execution.Payload{Encoding: execution.EncodingJSON, Data: *p.Value}, nil
-	case apitypes.PayloadEncodingCloudpickle:
-		if p.Data == nil {
-			return execution.Payload{}, fmt.Errorf("%w: a cloudpickle payload needs data", errInvalidRequest)
-		}
-		return execution.Payload{Encoding: execution.EncodingCloudpickle, Data: *p.Data}, nil
-	}
-	return execution.Payload{}, fmt.Errorf("%w: unknown encoding %q", errInvalidRequest, p.Encoding)
-}
-
-func (s *server) payloadOut(ctx context.Context, task execution.TaskID, p execution.Payload) apitypes.Payload {
-	switch p.Encoding {
-	case execution.EncodingJSON:
-		value := json.RawMessage(p.Data)
-		return apitypes.Payload{Encoding: apitypes.PayloadEncodingJson, Value: &value}
-	case execution.EncodingCloudpickle:
-		data := p.Data
-		out := apitypes.Payload{Encoding: apitypes.PayloadEncodingCloudpickle, Data: &data}
-		if len(p.Display) > 0 {
-			var display apitypes.ResultDisplay
-			if err := json.Unmarshal(p.Display, &display); err != nil {
-				s.logger.WarnContext(ctx, "drop an unreadable result display", "task", uuid.UUID(task), "error", err)
-			} else {
-				out.Display = &display
-			}
-		}
-		return out
-	}
-	return apitypes.Payload{Encoding: apitypes.PayloadEncoding(p.Encoding)}
 }

@@ -320,7 +320,7 @@ def test_video_highlights_rejects_forged_altered_and_replayed_callbacks_and_keys
         "attempt_number": 1,
         "max_attempts": 1,
         "retry_scheduled": False,
-        "data": {"encoding": "json", "value": run.model_dump(mode="json")},
+        "data": {"value": run.model_dump(mode="json")},
         "error": None,
         "finished_at": "2026-10-09T12:00:00Z",
     }

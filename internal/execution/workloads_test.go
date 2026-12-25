@@ -140,7 +140,7 @@ func TestInstancesNeedAPodOrAShell(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	fn := deployedFunction(t, pool, `{"name": "summarize", "handler": "reports:summarize", "source": {"sha256": "00"},
+	fn := deployedFunction(t, pool, `{"name": "summarize", "runtime": "python", "handler": "reports:summarize", "source": {"sha256": "00"},
  "image": {"python_version": "3.12"}, "resources": {"cpu_millis": 250, "memory_mib": 128}, "max_pending_tasks": 100}`)
 	if _, err := e.CreateInstance(t.Context(), fn.workspace, InstanceRequest{Release: &fn.release}); err == nil {
 		t.Fatal("a function instance was created")

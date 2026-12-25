@@ -68,7 +68,7 @@ func TestContainerAPIReachesOnlyTheContainersWorkspace(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	ws, id := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"]}`)
+	ws, id := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"]}`)
 	container := execution.ContainerID(id)
 	for _, name := range []string{"TOKEN", "UNLISTED"} {
 		if _, err := h.secrets.Set(t.Context(), ws, name, "hunter2-hunter2"); err != nil {
@@ -86,7 +86,7 @@ func TestContainerAPIReachesOnlyTheContainersWorkspace(t *testing.T) {
 		t.Fatalf("a secret the container's release does not list: %d %s %v", reply.status, reply.body, err)
 	}
 	spec := func(secret string) string {
-		return `{"kind": "function", "name": "leak", "handler": "reports:leak", "source": {"sha256": "` + strings.Repeat("a", 64) +
+		return `{"kind": "function", "name": "leak", "runtime": "python", "handler": "reports:leak", "source": {"sha256": "` + strings.Repeat("a", 64) +
 			`"}, "image": {"python_version": "3.12"}, "resources": {"cpu_millis": 1000, "memory_mib": 512}, "secrets": ["` + secret + `"]}`
 	}
 	for _, c := range []struct {

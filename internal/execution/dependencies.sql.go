@@ -12,7 +12,7 @@ import (
 )
 
 const dependencyResults = `-- name: DependencyResults :many
-select d.task_id, d.depends_on, r.encoding, r.data
+select d.task_id, d.depends_on, r.data
 from task_dependencies d
 join task_results r on r.task_id = d.depends_on
 where d.task_id = any($1::uuid[])
@@ -22,7 +22,6 @@ order by d.task_id, d.depends_on
 type DependencyResultsRow struct {
 	TaskID    uuid.UUID
 	DependsOn uuid.UUID
-	Encoding  string
 	Data      []byte
 }
 
@@ -35,12 +34,7 @@ func (q *Queries) DependencyResults(ctx context.Context, taskIds []uuid.UUID) ([
 	var items []DependencyResultsRow
 	for rows.Next() {
 		var i DependencyResultsRow
-		if err := rows.Scan(
-			&i.TaskID,
-			&i.DependsOn,
-			&i.Encoding,
-			&i.Data,
-		); err != nil {
+		if err := rows.Scan(&i.TaskID, &i.DependsOn, &i.Data); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

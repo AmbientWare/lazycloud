@@ -296,7 +296,7 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 
 	function := "/workloads/function/summarize_sales"
 	raw := json.RawMessage(`{"args": [], "kwargs": {}}`)
-	submit := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}}}
+	submit := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Value: raw}}}
 	var hidden apitypes.SubmitTasksResponse
 	if status := e.do("POST", "/v1/workspaces/acme/apps/reports"+function+"/tasks", e.owner, submit, &hidden); status != 201 {
 		t.Fatalf("owner submit: %d", status)
@@ -306,7 +306,7 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		t.Fatalf("viewer submit: %d", status)
 	}
 	dependent := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{
-		Encoding: apitypes.TaskInputEncodingJson, Value: &raw, DependsOn: &[]uuid.UUID{hidden.Tasks[0].Id},
+		Value: raw, DependsOn: &[]uuid.UUID{hidden.Tasks[0].Id},
 	}}}
 	spawned := apitypes.SubmitTasksRequest{Inputs: submit.Inputs, ParentTaskId: &hidden.Tasks[0].Id}
 	var invoked apitypes.Invocation
@@ -318,7 +318,7 @@ func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
 		t.Helper()
 		tasks, err := e.execution.Submit(t.Context(), execution.SubmitRequest{
 			Workspace: acme, App: "reports", Function: "summarize_sales", Parent: new(execution.TaskID(parent)),
-			Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: raw}}},
+			Inputs: []execution.TaskInput{{Arguments: raw}},
 		})
 		if err != nil {
 			t.Fatal(err)

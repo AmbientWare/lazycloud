@@ -17,7 +17,7 @@ func TestStartWaitsForTheManagedImageConversion(t *testing.T) {
 	recordManagedSource(t, h.pool, "3.11")
 	dbtest.Exec(t, h.pool, `insert into platform_images (reference, architecture, lease_token, leased_until)
 		values ($1, 'amd64', gen_random_uuid(), now() + interval '1 hour')`, managedSource("3.11"))
-	_, container := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.11"}}`)
+	_, container := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.11"}}`)
 	isStart := func(m *hostproto.ServerMessage) bool { return m.GetStart().GetContainerId() == container.String() }
 
 	first, endFirst := context.WithCancel(ctx)
@@ -40,7 +40,7 @@ func (h *harness) synced(host compute.HostID, in <-chan *hostproto.ServerMessage
 	h.t.Helper()
 	var seen []*hostproto.ServerMessage
 	for range 2 {
-		_, marker := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+		_, marker := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
 		next(h.t, in, func(m *hostproto.ServerMessage) bool {
 			seen = append(seen, m)
 			return m.GetStart().GetContainerId() == marker.String()

@@ -1,24 +1,19 @@
 from __future__ import annotations
 
-import base64
-import io
 import json
-import pickle
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import cloudpickle
 import pytest
-from lazycloud._shared.function_payloads import cloudpickle_bytes
 
 HANDLERS = """
 import asyncio
 import dataclasses
 import sys
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 from lazycloud._shared.task_context import current_root_task_id, current_task_id
 
 
@@ -47,29 +42,16 @@ def echo(value):
     return value
 
 
-def make_set():
-    return {1, 2}
+class Picture(BaseModel):
+    png: bytes
 
 
-class Table:
-    def __repr__(self):
-        return "Table(rows=1)"
-
-    def _repr_html_(self):
-        return "<table><tr><td>1</td></tr></table>"
+def make_image():
+    return Picture(png=bytes([0x89, 0xFF]))
 
 
-class Chart:
-    def _repr_png_(self):
-        return b"\\x89PNG\\r\\n\\x1a\\nchart"
-
-
-def table():
-    return Table()
-
-
-def chart():
-    return Chart()
+def make_secret():
+    return {"token": SecretStr("hunter2")}
 
 
 def fail():
@@ -113,21 +95,6 @@ def _json(args: list[object], kwargs: dict[str, object] | None = None) -> bytes:
     return json.dumps({"args": args, "kwargs": kwargs or {}}).encode()
 
 
-class _Upstream:
-    def __init__(self, task_id: str) -> None:
-        self.task_id = task_id
-
-
-def _with_upstream(value: object) -> bytes:
-    stream = io.BytesIO()
-    pickler = cloudpickle.CloudPickler(stream)
-    pickler.persistent_id = lambda item: (  # type: ignore[method-assign]
-        ("function_call", item.task_id) if isinstance(item, _Upstream) else None
-    )
-    pickle.Pickler.dump(pickler, value)
-    return stream.getvalue()
-
-
 def test_json_invocation_coerces_arguments_and_keeps_output_off_the_socket(
     workdir: Path, start_runner: StartRunner
 ) -> None:
@@ -139,48 +106,11 @@ def test_json_invocation_coerces_arguments_and_keeps_output_off_the_socket(
     assert header == {
         "type": "succeeded",
         "attempt_id": "task-1-attempt",
-        "result_encoding": "json",
     }
     assert json.loads(payload) == {"value": 9, "point": {"x": 1, "y": 2}}
     code, stdout, stderr = runner.close()
     assert (code, stdout, stderr) == (0, "adding on stdout\n", "adding on stderr\n")
     assert start_runner(workdir).close() == (0, "", "")
-
-
-def test_cloudpickle_invocation_round_trips_python_objects(
-    workdir: Path, start_runner: StartRunner
-) -> None:
-    runner = start_runner(workdir)
-    runner.load("handlers:echo")
-
-    value: dict[str, object] = {"set": {1, 2}, "bytes": b"\x00\xff"}
-    header, payload = runner.invoke(
-        cloudpickle_bytes({"args": [value], "kwargs": {}}), encoding="cloudpickle"
-    )
-
-    assert header["type"] == "succeeded"
-    assert header["result_encoding"] == "cloudpickle"
-    assert cloudpickle.loads(payload) == value
-
-
-def test_pickled_results_carry_the_text_and_rendering_the_value_defines(
-    workdir: Path, start_runner: StartRunner
-) -> None:
-    no_arguments = cloudpickle_bytes({"args": [], "kwargs": {}})
-    table = start_runner(workdir)
-    table.load("handlers:table")
-    header, _ = table.invoke(no_arguments, encoding="cloudpickle")
-    assert header["display"] == {
-        "text": "Table(rows=1)",
-        "rich": {"kind": "html", "html": "<table><tr><td>1</td></tr></table>"},
-    }
-
-    chart = start_runner(workdir)
-    chart.load("handlers:chart")
-    header, _ = chart.invoke(no_arguments, encoding="cloudpickle")
-    rich = header["display"]["rich"]
-    assert rich["kind"] == "image"
-    assert base64.b64decode(rich["value_base64"]) == b"\x89PNG\r\n\x1a\nchart"
 
 
 def test_failures_report_the_error_and_keep_serving(
@@ -195,9 +125,7 @@ def test_failures_report_the_error_and_keep_serving(
     assert header["error"]["type"] == "handlers.Boom"
     assert header["error"]["message"] == "exploded"
     assert 'raise Boom("exploded")' in header["error"]["traceback"]
-    exception = cloudpickle.loads(payload)
-    assert type(exception).__qualname__ == "Boom"
-    assert exception.args == ("exploded",)
+    assert payload == b""
 
     header, _ = runner.invoke(_json(["unexpected"]))
     assert header["error"]["type"] == "lazycloud._shared.errors.InvalidInputError"
@@ -207,12 +135,12 @@ def test_failures_report_the_error_and_keep_serving(
 
     assert runner.close()[0] == 0
 
-    unencodable = start_runner(workdir)
-    unencodable.load("handlers:make_set")
-    header, payload = unencodable.invoke(_json([]))
-    assert header["type"] == "failed"
-    assert header["error"]["type"] == "ValueError"
-    assert isinstance(cloudpickle.loads(payload), ValueError)
+    for handler in ("make_image", "make_secret"):
+        unencodable = start_runner(workdir)
+        unencodable.load(f"handlers:{handler}")
+        header, payload = unencodable.invoke(_json([]))
+        assert header["type"] == "failed"
+        assert header["error"]["type"] == "ValueError"
 
 
 def test_a_handler_sees_its_task_and_root_task(workdir: Path, start_runner: StartRunner) -> None:
@@ -230,41 +158,6 @@ def test_a_handler_sees_its_task_and_root_task(workdir: Path, start_runner: Star
     header, payload = decorated.invoke(_json(["4"]), task_id="task-sdk")
     assert header["type"] == "succeeded", header
     assert json.loads(payload) == {"task": "task-sdk", "count": 4}
-
-
-def test_dependency_frames_resolve_upstream_results_for_the_next_invoke(
-    workdir: Path, start_runner: StartRunner
-) -> None:
-    runner = start_runner(workdir)
-    runner.load("handlers:echo")
-    arguments: dict[str, object] = {
-        "args": [[_Upstream("up-1"), {"nested": _Upstream("up-2")}]],
-        "kwargs": {},
-    }
-
-    header, payload = runner.invoke(
-        _with_upstream(arguments),
-        encoding="cloudpickle",
-        dependencies={
-            "up-1": ("json", b'{"total": 3}'),
-            "up-2": ("cloudpickle", cloudpickle_bytes({1, 2})),
-        },
-    )
-
-    assert header["type"] == "succeeded", header
-    assert cloudpickle.loads(payload) == [{"total": 3}, {"nested": {1, 2}}]
-
-    runner.send(
-        {
-            "type": "invoke",
-            "task_id": "task-2",
-            "root_task_id": "task-2",
-            "attempt_id": "task-2-attempt",
-            "input_encoding": "cloudpickle",
-        },
-        _with_upstream(arguments),
-    )
-    assert runner.close()[0] == 2
 
 
 @pytest.mark.parametrize(
@@ -295,8 +188,7 @@ def test_load_failure_is_reported_before_exit(
     "frame",
     [
         (1 << 20) + 1,
-        b'{"type": "invoke", "task_id": "t", "root_task_id": "t", "attempt_id": "a",'
-        b' "input_encoding": "json"}',
+        b'{"type": "invoke", "task_id": "t", "root_task_id": "t", "attempt_id": "a",}',
         b'{"type": "shutdown"}',
     ],
     ids=["oversized-header", "invoke-before-load", "unknown-type"],

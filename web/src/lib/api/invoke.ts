@@ -40,24 +40,6 @@ export async function invokeFunction(
   );
 }
 
-export async function invokeFunctionTask(
-  workspace: string,
-  app: string,
-  name: string,
-  body: JsonValue,
-): Promise<InvokeResult> {
-  const startedAt = performance.now();
-  const { response, data, error } = await api.POST(
-    "/v1/workspaces/{workspace}/apps/{app}/workloads/function/{name}/tasks",
-    {
-      params: { path: { workspace, app, name } },
-      body: { inputs: [{ encoding: "json", value: invocationArguments(body) }] },
-    },
-  );
-  const task = data?.tasks[0];
-  return invokeResult(startedAt, { response, data: task ? { task } : undefined, error });
-}
-
 export async function invokeHttp(
   path: string,
   method: string,
@@ -96,18 +78,4 @@ function withQuery(path: string, body: JsonValue): string {
   }
   const text = query.toString();
   return text ? `${path}${path.includes("?") ? "&" : "?"}${text}` : path;
-}
-
-function invocationArguments(body: JsonValue): {
-  args: JsonValue[];
-  kwargs: Record<string, JsonValue>;
-} {
-  if (body === null || typeof body !== "object" || Array.isArray(body)) {
-    return { args: [], kwargs: {} };
-  }
-  const { args, kwargs, ...rest } = body;
-  return {
-    args: Array.isArray(args) ? args : [],
-    kwargs: kwargs !== null && typeof kwargs === "object" && !Array.isArray(kwargs) ? kwargs : rest,
-  };
 }

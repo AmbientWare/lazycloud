@@ -8,7 +8,6 @@ from pydantic import TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 
 from lazycloud._shared.callables import bind_arguments, prepare_callable_arguments
-from lazycloud._shared.function_payloads import FunctionPayloadEncoding
 from lazycloud.abstractions.metadata import SchemaInput, schema_metadata
 from lazycloud.schema import OutputValidationError, Schema, ValidationError
 
@@ -64,11 +63,9 @@ def prepare_arguments(
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
     inputs: SchemaInput,
-    *,
-    encoding: FunctionPayloadEncoding = FunctionPayloadEncoding.Json,
 ) -> tuple[tuple[Any, ...], dict[str, Any]]:
     if inputs is None:
-        return prepare_callable_arguments(target, args, kwargs, encoding=encoding)
+        return prepare_callable_arguments(target, args, kwargs)
     schema = inputs if isinstance(inputs, Schema) else Schema.from_dict(schema_metadata(inputs))
     bound = bind_arguments(target, args, kwargs)
     bound.apply_defaults()

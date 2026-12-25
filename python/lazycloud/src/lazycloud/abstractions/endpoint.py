@@ -31,10 +31,9 @@ from lazycloud._shared.deployment_records import (
     MemoryRequest,
 )
 from lazycloud._shared.deployments import DEFAULT_ENDPOINT_METHODS, DeploymentKind
-from lazycloud._shared.function_payloads import FunctionPayloadEncoding
 from lazycloud._shared.serialization import to_json_value
 from lazycloud._shared.tasks import RetryPolicy, TaskPolicy
-from lazycloud.abstractions.function import FunctionOperationError, HandlerCallable
+from lazycloud.abstractions.function import HandlerCallable
 from lazycloud.abstractions.http_calls import (
     EndpointResponse,
     InvocationOptions,
@@ -51,6 +50,7 @@ from lazycloud.abstractions.metadata import (
     retry_policy_config,
 )
 from lazycloud.env import is_local
+from lazycloud.exceptions import FunctionOperationError
 from lazycloud.references import dotted_reference
 
 if TYPE_CHECKING:
@@ -150,7 +150,6 @@ class HttpWorkload:
 @dataclass
 class Endpoint(HandlerCallable[P, R], HttpWorkload, WorkloadOptions):
     kind: ClassVar[DeploymentKind] = DeploymentKind.Endpoint
-    local_encoding: ClassVar[FunctionPayloadEncoding] = FunctionPayloadEncoding.Json
     http_kind: ClassVar[str] = "endpoint"
     func: Callable[P, R]
     _app_slug: str
@@ -301,8 +300,8 @@ def _shell_http(
 
 @dataclass
 class ASGI(HttpWorkload, WorkloadOptions):
-    kind: ClassVar[DeploymentKind] = DeploymentKind.Asgi
-    http_kind: ClassVar[str] = "asgi"
+    kind: ClassVar[DeploymentKind] = DeploymentKind.Web
+    http_kind: ClassVar[str] = "web"
     app: Callable[..., Awaitable[Any]] | Callable[..., Any]
     _app_slug: str
     name: str = "asgi"

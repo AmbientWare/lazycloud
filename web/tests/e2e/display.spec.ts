@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { formatBytes, formatDuration } from "../../src/lib/format";
+import { formatDuration } from "../../src/lib/format";
 import { formatCostNanos } from "../../src/lib/money";
 import { workspace } from "../../src/test/fixtures";
 import { signIn, workspaceRoute, type Schemas } from "./fixtures/workspaces";
@@ -13,7 +13,6 @@ const taskId = "01a27221-b0ce-7e39-8c64-1f2600000001";
 const created = "2026-12-11T06:26:58Z";
 const started = "2026-12-11T06:27:00Z";
 const finished = "2026-12-11T06:28:30.500Z";
-const pickled = Buffer.alloc(1536, 0x80);
 const spent = 1_234_567_890_123;
 
 const task: Schemas["Task"] = {
@@ -36,7 +35,7 @@ function local(value: string, options: Intl.DateTimeFormatOptions): string {
   return new Intl.DateTimeFormat("en-US", { timeZone, ...options }).format(new Date(value));
 }
 
-test("times show on the viewer's clock and sizes, durations and money as the app formats them", async ({
+test("times show on the viewer's clock, and results, durations and money as the app formats them", async ({
   page,
 }) => {
   await signIn(page, [workspace("workspace-test", "acme")]);
@@ -46,10 +45,7 @@ test("times show on the viewer's clock and sizes, durations and money as the app
   await page.route(workspaceRoute(`tasks/${taskId}`), (route) => route.fulfill({ json: task }));
   await page.route(workspaceRoute(`tasks/${taskId}/result`), (route) =>
     route.fulfill({
-      json: {
-        encoding: "cloudpickle",
-        data: pickled.toString("base64"),
-      } satisfies Schemas["Payload"],
+      json: { value: { squared: 144 } } satisfies Schemas["Payload"],
     }),
   );
   await page.route(workspaceRoute(`tasks/${taskId}/logs`), (route) =>
@@ -87,10 +83,7 @@ test("times show on the viewer's clock and sizes, durations and money as the app
       .getByText(formatDuration(Date.parse(finished) - Date.parse(started)), { exact: true })
       .first(),
   ).toBeVisible();
-  await expect(drawer.getByRole("button", { name: "Download Python object" })).toHaveAttribute(
-    "title",
-    new RegExp(`\\(${formatBytes(pickled.byteLength)}, `),
-  );
+  await expect(drawer.getByText('"squared": 144')).toBeVisible();
 
   await drawer.getByRole("tab", { name: "Logs" }).click();
   const log = drawer.getByRole("list", { name: "Log output" });

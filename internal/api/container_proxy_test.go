@@ -244,10 +244,10 @@ func TestAnAppRequestWhoseAccessEndsIsAnsweredItsRefusal(t *testing.T) {
 	admin := e.token("admin@example.com", true)
 	workspace := dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'")
 	host := dbtest.NewHost(t, e.pool, 4000, 1<<32)
-	subdomain := control.Subdomain(workspace, "reports", "web", apitypes.WorkloadKindAsgi)
+	subdomain := control.Subdomain(workspace, "reports", "web", apitypes.WorkloadKindWeb)
 	dbtest.Exec(t, e.pool, `
 with w as (insert into workloads (app_id, kind, name, desired_state)
-           select id, 'asgi', 'web', 'active' from apps where name = 'reports' returning id),
+           select id, 'web', 'web', 'active' from apps where name = 'reports' returning id),
      route as (insert into http_routes (workload_id, subdomain) select id, $1 from w),
      r as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
            select id, 1, '{}'::jsonb, sha256('web'), sha256('src') from w returning id, workload_id),
@@ -261,7 +261,7 @@ select 1`, subdomain, workspace, host)
 	t.Cleanup(edgeServer.Close)
 	routes := map[string]func(token string) (*http.Response, error){
 		"the API": func(token string) (*http.Response, error) {
-			return e.send("GET", "/v1/workspaces/acme/apps/reports/workloads/asgi/web/invoke/", token, nil, nil)
+			return e.send("GET", "/v1/workspaces/acme/apps/reports/workloads/web/web/invoke/", token, nil, nil)
 		},
 		"the app's own address": func(token string) (*http.Response, error) {
 			req, err := http.NewRequestWithContext(t.Context(), "GET", edgeServer.URL+"/", nil)
@@ -344,7 +344,7 @@ select 1`, subdomain, workspace, host)
 func TestAnErrorOfAnAppCallThroughTheAPIIsTheContractsError(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	resp, err := e.send("GET", "/v1/workspaces/acme/apps/reports/workloads/asgi/missing/invoke/", e.owner, nil, nil)
+	resp, err := e.send("GET", "/v1/workspaces/acme/apps/reports/workloads/web/missing/invoke/", e.owner, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

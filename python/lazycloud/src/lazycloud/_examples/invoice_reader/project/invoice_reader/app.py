@@ -4,7 +4,7 @@ Store the secret with `uv run python -m invoice_reader.configure`, then deploy
 with `uv run lazycloud deploy invoice_reader.app:app`.
 """
 
-from lazycloud import App, Autoscaler, Image, Map, Secret
+from lazycloud import App, Autoscaler, Image, Map, Secret, Volume
 
 from invoice_reader.api import create_api
 from invoice_reader.models import InvoiceRow, Rejection
@@ -17,6 +17,7 @@ app = App("invoice_reader")
 OPENAI_API_KEY = Secret("OPENAI_API_KEY")
 
 ROWS = Map("invoice-reader-rows")
+PDFS = Volume("invoice-reader-pdfs", "/pdfs")
 
 image = Image.from_uv(".")
 reader_image = Image.from_uv(".", groups=["read"])
@@ -34,20 +35,23 @@ reader_image = Image.from_uv(".", groups=["read"])
     retries=2,
     retry_delay_seconds=10,
     secrets=[OPENAI_API_KEY.name],
+    volumes=[PDFS],
 )
-def read_invoice(filename: str, pdf: bytes) -> InvoiceRow | Rejection:
+def read_invoice(filename: str, pdf_name: str) -> InvoiceRow | Rejection:
     from invoice_reader.extract import extract_invoice
     from invoice_reader.pdf import pdf_text
 
+    pdf = (PDFS.path() / pdf_name).read_bytes()
     return read_pdf(filename, pdf, ROWS, pdf_text=pdf_text, extract=extract_invoice)
 
 
-api = create_api(ROWS, read_invoice.remote)
+api = create_api(ROWS, PDFS.path(), read_invoice.remote)
 service = app.asgi(
     name="invoices",
     image=image,
     cpu=0.25,
     memory="512Mi",
+    volumes=[PDFS],
     concurrent_requests=8,
     keep_warm_seconds=60,
     # An upload waits for every attempt of its read-invoice call.

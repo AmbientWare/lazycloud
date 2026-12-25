@@ -237,7 +237,7 @@ func (h *httpHarness) ask(t *testing.T) *asking {
 }
 
 func TestARequestThatAsksIsToldAWorkerHasItBeforeItsBodyIsSent(t *testing.T) {
-	h := startHTTP(t, "app:sized", hostproto.HttpKind_HTTP_KIND_ASGI, 1, 1)
+	h := startHTTP(t, "app:sized", hostproto.HttpKind_HTTP_KIND_WEB, 1, 1)
 	const size = 256 << 10
 	first := h.ask(t)
 	select {
@@ -275,7 +275,7 @@ func TestAWorkerThatFailsARequestIsAnsweredTheContractsError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := startHTTP(t, "app:crashing", hostproto.HttpKind_HTTP_KIND_ASGI, 1, 1)
+	h := startHTTP(t, "app:crashing", hostproto.HttpKind_HTTP_KIND_WEB, 1, 1)
 	status, header, body := h.get(t, "crash")
 	var answer any
 	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusServiceUnavailable || header.Get(BusyHeader) != "" {

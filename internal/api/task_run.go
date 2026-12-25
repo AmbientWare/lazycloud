@@ -73,7 +73,7 @@ func (t taskRun) VisitRunTaskResponse(w http.ResponseWriter) error {
 		if err != nil {
 			t.warn("task run read the result", err)
 		} else {
-			final.Result = new(t.server.payloadOut(t.ctx, task.ID, result.Payload))
+			final.Result = &apitypes.Payload{Value: result.Value}
 			sent, done := t.server.egressOf(t.ctx, w, t.workspace, result.App, result.Workload)
 			defer done()
 			out = ndjsonLines{w: sent, rc: out.rc, enc: json.NewEncoder(sent)}

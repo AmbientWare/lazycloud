@@ -45,6 +45,10 @@ const (
 	LeaseTTL = 30 * time.Second
 )
 
+// Grant refuses a calling container the release with spec, whose image was
+// built with buildSecrets.
+type Grant func(spec apitypes.WorkloadSpec, buildSecrets []string) error
+
 // InstanceRequest starts an instance: of release, or of the release of the
 // memory snapshot it restores.
 type InstanceRequest struct {

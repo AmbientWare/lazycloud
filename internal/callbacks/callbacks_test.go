@@ -61,7 +61,7 @@ with ws as (insert into workspaces (name) values ($2) returning id),
              select id, 1, '{}'::jsonb, sha256('spec'), sha256('src') from wl returning id, workload_id),
      task as (insert into tasks (workspace_id, workload_id, release_id, status, attempt_count, max_attempts, finished_at)
               select ws.id, rel.workload_id, rel.id, 'succeeded', 1, 3, now() from ws, rel returning id),
-     result as (insert into task_results (task_id, encoding, data) select id, 'json', '{"total": 3}' from task),
+     result as (insert into task_results (task_id, data) select id, '{"total": 3}' from task),
      cb as (insert into task_callbacks (task_id, workspace_id, url, event, attempt, max_attempts)
             select task.id, ws.id, $1, 'succeeded', 1, 3 from task, ws)
 select ws.id, task.id from ws, task`, url, workspace).Scan(&ws, &task)
@@ -154,7 +154,8 @@ func TestCallbackIsSignedAndRetriedUntilDeliveredOrGivenUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := body["data"].(map[string]any)
-	if body["status"] != "succeeded" || body["retry_scheduled"] != false || data["encoding"] != "json" {
+	value, _ := data["value"].(map[string]any)
+	if body["status"] != "succeeded" || body["retry_scheduled"] != false || value["total"] != 3.0 {
 		t.Fatalf("body %s", last.body)
 	}
 

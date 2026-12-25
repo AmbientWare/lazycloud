@@ -132,7 +132,7 @@ func (s *server) GetWorkload(ctx context.Context, req GetWorkloadRequestObject) 
 	}
 	out := apitypes.WorkloadDetail{Workload: w, Release: release}
 	switch req.Kind {
-	case apitypes.WorkloadKindEndpoint, apitypes.WorkloadKindAsgi:
+	case apitypes.WorkloadKindEndpoint, apitypes.WorkloadKindWeb:
 		urls, err := s.owners.Edge.HTTPUrls(ctx, ws.Name, req.App, uuid.UUID(id), release)
 		if err != nil {
 			return nil, err
@@ -264,7 +264,7 @@ func (s *server) StopTasks(ctx context.Context, req StopTasksRequestObject) (Sto
 
 func (s *server) RerunTask(ctx context.Context, req RerunTaskRequestObject) (RerunTaskResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	task, err := s.owners.Execution.RerunTask(ctx, ws.ID, execution.TaskID(req.Task), submitterFrom(ctx), grantPickled(ctx))
+	task, err := s.owners.Execution.RerunTask(ctx, ws.ID, execution.TaskID(req.Task), submitterFrom(ctx))
 	if err != nil {
 		return nil, err
 	}

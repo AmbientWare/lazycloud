@@ -22,16 +22,10 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 		return err
 	}
 	if spec.Checkpoint != nil && execution.DockerEnabled(spec) {
-		return invalid("checkpoint_enabled cannot be combined with docker_enabled: " + execution.DockerNotCheckpointable)
+		return invalid("checkpoint cannot be combined with docker_enabled: " + execution.DockerNotCheckpointable)
 	}
 	if spec.Pod == nil {
-		if spec.Handler == nil {
-			return invalid("handler is required")
-		}
-		if spec.Checkpoint != nil && (spec.Checkpoint.ReadinessPath != nil || spec.Checkpoint.ReadinessPort != nil) {
-			return invalid("checkpoint readiness applies to pods; a handler is snapshotted once it has loaded")
-		}
-		return nil
+		return checkHandler(*out)
 	}
 	p := *spec.Pod
 	switch {
@@ -43,6 +37,8 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 		return invalid(fmt.Sprintf("unknown database engine %q", p.Database.Engine))
 	case spec.Handler != nil:
 		return invalid("a pod runs its command, not a handler")
+	case spec.Runtime != nil:
+		return invalid("a pod runs its command, not a runtime's handler")
 	case spec.Http != nil:
 		return invalid("a pod serves its ports, not an HTTP handler")
 	case spec.Cron != nil:
@@ -85,7 +81,7 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	}
 	if *p.Tcp {
 		if *out.Authorized {
-			return invalid("raw TCP ingress requires a public Pod with authorized=False")
+			return invalid("raw TCP ingress requires a public pod; set authorized to false")
 		}
 		if len(ports) == 0 {
 			return invalid("tcp needs a port to serve")
@@ -123,7 +119,7 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 			return invalid("a sandbox serves its ports over HTTP; tcp and ssh apply to pods")
 		}
 		if spec.Checkpoint != nil {
-			return invalid("a sandbox is snapshotted with snapshot_memory, not checkpoint_enabled")
+			return invalid("a sandbox is snapshotted with a memory snapshot of its instance, not checkpoint")
 		}
 		fallthrough
 	case apitypes.PodKindPod:
@@ -132,7 +128,7 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 		}
 	}
 	if c := spec.Checkpoint; c != nil && (c.ReadinessPath == nil || c.ReadinessPort == nil) {
-		return invalid("checkpoint_enabled Pods require checkpoint_readiness_path and checkpoint_readiness_port")
+		return invalid("a pod's checkpoint needs readiness_path and readiness_port")
 	}
 	if keepWarm == -1 && p.Kind == apitypes.PodKindSandbox {
 		return invalid("a sandbox's idle lifetime is set per instance; keep_warm_seconds must not be -1")

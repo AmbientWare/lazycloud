@@ -83,7 +83,7 @@ func (e *Edge) serveTarget(out http.ResponseWriter, r *http.Request, t target, p
 			return
 		}
 		fallthrough
-	case apitypes.WorkloadKindAsgi:
+	case apitypes.WorkloadKindWeb:
 		e.serveRecorded(w, r, t, func(w http.ResponseWriter, r *http.Request, rec *requestRecord) {
 			e.proxy(w, r, t, platformTokenConsumed, rec)
 		})

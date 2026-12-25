@@ -14,7 +14,7 @@ import (
 
 func pod(name string, kind apitypes.PodKind) apitypes.WorkloadSpec {
 	spec := function(name)
-	spec.Kind, spec.Handler = apitypes.WorkloadKindPod, nil
+	spec.Kind, spec.Runtime, spec.Handler = apitypes.WorkloadKindPod, nil, nil
 	if kind == apitypes.PodKindSandbox {
 		spec.Kind = apitypes.WorkloadKindSandbox
 	}
@@ -32,8 +32,14 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 		"pod":      pod("web", apitypes.PodKindPod),
 		"sandbox":  pod("box", apitypes.PodKindSandbox),
 		"function": function("f"),
-		"devbox":   withDisk(pod("dev", apitypes.PodKindDevbox), "dev", "/"),
-		"asgi":     endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi}),
+		"Go function": func() apitypes.WorkloadSpec {
+			s := function("f")
+			s.Handler, s.Runtime = new("resize"), new(apitypes.Go)
+			s.Image = apitypes.ImageSpec{ImageId: new("img_000000000000000000000001")}
+			return s
+		}(),
+		"devbox": withDisk(pod("dev", apitypes.PodKindDevbox), "dev", "/"),
+		"web":    endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindWeb}),
 	} {
 		if _, err := Resolve(spec); err != nil {
 			t.Fatalf("a valid %s: %v", name, err)
@@ -46,8 +52,25 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 			s.Kind = apitypes.WorkloadKindPod
 			return s
 		}(),
-		"function without one": func() apitypes.WorkloadSpec { s := function("f"); s.Handler = nil; return s }(),
-		"devbox without disk":  pod("dev", apitypes.PodKindDevbox),
+		"function without one":       func() apitypes.WorkloadSpec { s := function("f"); s.Handler = nil; return s }(),
+		"function without a runtime": func() apitypes.WorkloadSpec { s := function("f"); s.Runtime = nil; return s }(),
+		"Python function without Python": func() apitypes.WorkloadSpec {
+			s := function("f")
+			s.Image = apitypes.ImageSpec{ImageId: new("img_000000000000000000000001")}
+			return s
+		}(),
+		"Python handler outside a module": func() apitypes.WorkloadSpec { s := function("f"); s.Handler = new("resize"); return s }(),
+		"Go function with Python": func() apitypes.WorkloadSpec {
+			s := function("f")
+			s.Handler, s.Runtime = new("resize"), new(apitypes.Go)
+			return s
+		}(),
+		"no Python and no image": func() apitypes.WorkloadSpec {
+			s := pod("web", apitypes.PodKindPod)
+			s.Image = apitypes.ImageSpec{}
+			return s
+		}(),
+		"devbox without disk": pod("dev", apitypes.PodKindDevbox),
 		"devbox ssh off": func() apitypes.WorkloadSpec {
 			s := withDisk(pod("dev", apitypes.PodKindDevbox), "dev", "/")
 			s.Pod.Ssh = new(false)
@@ -79,7 +102,7 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 			s.Autoscaler = &apitypes.Autoscaler{MaxContainers: new(2)}
 			return s
 		}(),
-		"route on an ASGI app": endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi, Route: new("/api")}),
+		"route on a web app": endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindWeb, Route: new("/api")}),
 	}
 	for name, spec := range cases {
 		t.Run(name, func(t *testing.T) {

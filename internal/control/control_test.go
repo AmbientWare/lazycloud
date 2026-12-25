@@ -33,11 +33,11 @@ select id from ws`, testSource).Scan(&ws)
 
 func function(name string) apitypes.WorkloadSpec {
 	return apitypes.WorkloadSpec{
-		Kind:      apitypes.WorkloadKindFunction,
-		Name:      name,
-		Handler:   new("app:" + name),
+		Kind:    apitypes.WorkloadKindFunction,
+		Name:    name,
+		Runtime: new(apitypes.Python), Handler: new("app:" + name),
 		Source:    apitypes.SourceRef{Sha256: testSource},
-		Image:     apitypes.ImageSpec{PythonVersion: apitypes.N312},
+		Image:     apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 	}
 }

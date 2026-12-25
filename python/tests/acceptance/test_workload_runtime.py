@@ -202,7 +202,7 @@ def test_workload_runtime_end_to_end(
         ).hexdigest()
         assert headers["idempotency-key"] == expected
         events[(payload["task_id"], payload["status"])] = payload
-    assert events[(parent_id, "succeeded")]["data"]["encoding"] == "cloudpickle"
+    assert events[(parent_id, "succeeded")]["data"] == {"value": out}
     assert events[(flaky.task_id, "retry")]["retry_scheduled"] is True
     assert events[(flaky.task_id, "retry")]["error"]["message"] == "flaky by design"
     assert events[(flaky.task_id, "failed")]["attempt_number"] == 2

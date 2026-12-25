@@ -28,8 +28,8 @@ select id, spec from releases where id = any(@ids::uuid[]);
 update tasks set status = 'succeeded', finished_at = now() where id = any(@ids::uuid[]);
 
 -- name: InsertTaskResults :exec
-insert into task_results (task_id, encoding, data, display)
-select unnest(@task_ids::uuid[]), unnest(@encodings::text[]), unnest(@data::bytea[]), unnest(@displays::jsonb[]);
+insert into task_results (task_id, data)
+select unnest(@task_ids::uuid[]), unnest(@data::bytea[]);
 
 -- name: RequeueTasks :exec
 update tasks t

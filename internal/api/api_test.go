@@ -335,8 +335,8 @@ func (e *env) deployApp(app string) apitypes.Deployment {
 		e.t.Fatalf("source registration: %d %+v", status, upload)
 	}
 	spec := apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Handler: new("reports:summarize_sales"),
-		Source: apitypes.SourceRef{Sha256: digest}, Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
+		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Runtime: new(apitypes.Python), Handler: new("reports:summarize_sales"),
+		Source: apitypes.SourceRef{Sha256: digest}, Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 	}
 	var d apitypes.Deployment
@@ -665,7 +665,7 @@ select host.id, ctr.id from host, ctr`).Scan(&hostID, &containerID)
 	}
 	if err := e.execution.CompleteAttempts(ctx, host, []execution.Completion{{Container: container, Outcome: execution.AttemptOutcome{
 		Attempt: claimed[0].Attempt, State: execution.AttemptSucceeded,
-		Result: &execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(result)},
+		Result: []byte(result),
 	}}})[0]; err != nil {
 		e.t.Error(err)
 		return
@@ -681,7 +681,7 @@ func TestSubmitWaitFollowLogsAndResult(t *testing.T) {
 	raw := json.RawMessage(`{"args": [[1200, 3500, 800], 9007199254740993], "kwargs": {}}`)
 	var submitted apitypes.SubmitTasksResponse
 	if status := e.do("POST", fnPath+"/tasks", e.owner, apitypes.SubmitTasksRequest{
-		Inputs: []apitypes.TaskInput{{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}},
+		Inputs: []apitypes.TaskInput{{Value: raw}},
 	}, &submitted); status != 201 || len(submitted.Tasks) != 1 || submitted.Tasks[0].Status != apitypes.TaskStatusQueued {
 		t.Fatalf("submit: %d %+v", status, submitted)
 	}
@@ -733,12 +733,12 @@ func TestSubmitWaitFollowLogsAndResult(t *testing.T) {
 		t.Fatal("wait did not return after completion")
 	}
 	var result apitypes.Payload
-	if status := e.do("GET", taskPath+"/result", e.owner, nil, &result); status != 200 || result.Value == nil || string(*result.Value) != "5500" {
+	if status := e.do("GET", taskPath+"/result", e.owner, nil, &result); status != 200 || result.Value == nil || string(result.Value) != "5500" {
 		t.Fatalf("result: %d %+v", status, result)
 	}
 	var inline apitypes.WaitTasksResponse
 	if status := e.do("POST", "/v1/workspaces/acme/tasks/wait", e.owner, apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{submitted.Tasks[0].Id}}, &inline); status != 200 ||
-		len(inline.Tasks) != 1 || inline.Tasks[0].ResultOmitted || inline.Tasks[0].Result == nil || string(*inline.Tasks[0].Result.Value) != "5500" {
+		len(inline.Tasks) != 1 || inline.Tasks[0].ResultOmitted || inline.Tasks[0].Result == nil || string(inline.Tasks[0].Result.Value) != "5500" {
 		t.Fatalf("wait after the end: %d %+v", status, inline)
 	}
 }
@@ -750,7 +750,7 @@ func TestWaitTasksResponseStaysWithinTheInlineBudget(t *testing.T) {
 	inputs := make([]apitypes.TaskInput, 30)
 	raw := json.RawMessage(`{"args": [], "kwargs": {}}`)
 	for n := range inputs {
-		inputs[n] = apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}
+		inputs[n] = apitypes.TaskInput{Value: raw}
 	}
 	var submitted apitypes.SubmitTasksResponse
 	if status := e.do("POST", "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales/tasks", e.owner,
@@ -763,9 +763,8 @@ func TestWaitTasksResponseStaysWithinTheInlineBudget(t *testing.T) {
 	}
 	if _, err := e.pool.Exec(t.Context(), `
 with done as (update tasks set status = 'succeeded', finished_at = now() where id = any($1) returning id)
-insert into task_results (task_id, encoding, data, display)
-select id, 'cloudpickle', '\x80', jsonb_build_object('text', 'page',
-       'rich', jsonb_build_object('kind', 'html', 'html', repeat('<&>', 66000)))
+insert into task_results (task_id, data)
+select id, convert_to('"' || repeat('a', 200000) || '"', 'UTF8')
 from done`, ids); err != nil {
 		t.Fatal(err)
 	}
@@ -815,7 +814,7 @@ func TestRunTaskStreamsTheTaskItsLogsAndResult(t *testing.T) {
 	e.deploy()
 	fnPath := "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales"
 	raw := json.RawMessage(`{"args": [[1200, 3500, 800]], "kwargs": {}}`)
-	input := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}
+	input := apitypes.TaskInput{Value: raw}
 
 	status, contentType, next := e.runEvents(fnPath+"/run", apitypes.RunTaskRequest{Input: input})
 	if status != 200 || contentType != "application/x-ndjson" {
@@ -832,7 +831,7 @@ func TestRunTaskStreamsTheTaskItsLogsAndResult(t *testing.T) {
 	}
 	final, ok := next()
 	if !ok || final.Task == nil || final.Task.Status != apitypes.TaskStatusSucceeded ||
-		final.Result == nil || final.Result.Value == nil || string(*final.Result.Value) != "5500" {
+		final.Result == nil || final.Result.Value == nil || string(final.Result.Value) != "5500" {
 		t.Fatalf("final event %+v", final)
 	}
 	if extra, ok := next(); ok {
@@ -894,7 +893,7 @@ func TestEveryRouteIsMeasuredByItsOperationWithoutItsPath(t *testing.T) {
 	routes := []struct{ method, path, operation string }{
 		{"GET", "/v1/me", "GetMe"},
 		{"GET", "/v1/workspaces/acme/apps/reports/workloads/endpoint/summarize/invoke", "InvokeEndpoint"},
-		{"POST", "/v1/workspaces/acme/apps/reports/workloads/asgi/web/invoke/orders/42", "InvokeAsgi"},
+		{"POST", "/v1/workspaces/acme/apps/reports/workloads/web/web/invoke/orders/42", "InvokeWeb"},
 		{"GET", "/install/agent", "GetAgentInstallScript"},
 		{"GET", "/v1/links/" + uuid.NewString(), "OpenLink"},
 		{"POST", "/webhooks/stripe", "ReceiveStripeWebhook"},

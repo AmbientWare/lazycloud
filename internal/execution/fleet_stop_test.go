@@ -69,7 +69,7 @@ select $1, id, 'pending', 1, 1000, 1 << 30 from build returning id`, uuid.UUID(f
 		t.Errorf("planning started %d containers on a stopped platform", created)
 	}
 	_, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize",
-		Inputs: []TaskInput{{Payload: Payload{Encoding: EncodingJSON, Data: []byte("[1]")}}}})
+		Inputs: []TaskInput{{Arguments: []byte("[1]")}}})
 	if apitypes.CodeOf(err) != apitypes.Unavailable {
 		t.Errorf("a submit to a stopped platform got %v, want unavailable", err)
 	}

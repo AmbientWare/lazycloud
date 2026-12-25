@@ -3,6 +3,7 @@ package execution
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -62,7 +63,7 @@ func HoldWorkspaceImages(ctx context.Context, tx pgx.Tx, workspace identity.Work
 // TaskInput is one task's arguments and the upstream tasks whose results
 // the arguments refer to.
 type TaskInput struct {
-	Payload
+	Arguments json.RawMessage
 	DependsOn []TaskID
 }
 
@@ -81,14 +82,9 @@ type SubmitRequest struct {
 	ScheduledFor *time.Time
 	// SubmittedBy is the user whose request admits the tasks. Tasks a task
 	// spawns, admitted by no user's request, carry their root's.
-	SubmittedBy  *identity.UserID
-	Inputs       []TaskInput
-	GrantPickled Grant
+	SubmittedBy *identity.UserID
+	Inputs      []TaskInput
 }
-
-// Grant refuses a calling container the release with spec, whose image was
-// built with buildSecrets. Admission calls it inside its transaction.
-type Grant func(spec apitypes.WorkloadSpec, buildSecrets []string) error
 
 // Submit admits every input or none. A task whose
 // upstream tasks have not all succeeded waits until they do; one whose
@@ -112,18 +108,16 @@ func (e *Execution) Submit(ctx context.Context, req SubmitRequest) ([]Task, erro
 // SubmitInTx admits req inside tx, so a caller can commit the admission with
 // its own facts, such as a schedule's next occurrence.
 func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest) ([]Task, error) {
-	encodings := make([]string, len(req.Inputs))
 	data := make([][]byte, len(req.Inputs))
 	var upstream []uuid.UUID
 	for n, input := range req.Inputs {
-		if len(input.Data) > MaxPayloadBytes {
+		if len(input.Arguments) > MaxPayloadBytes {
 			return nil, ErrPayloadTooLarge
 		}
 		if len(input.DependsOn) > MaxDependencies {
 			return nil, fmt.Errorf("%w: an input names more than %d upstream tasks", ErrInvalidSubmit, MaxDependencies)
 		}
-		encodings[n] = string(input.Encoding)
-		data[n] = input.Data
+		data[n] = input.Arguments
 		for _, dep := range input.DependsOn {
 			upstream = append(upstream, uuid.UUID(dep))
 		}
@@ -147,11 +141,6 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			return err
 		}
 		spec := fn.Spec
-		if req.GrantPickled != nil && slices.ContainsFunc(req.Inputs, func(i TaskInput) bool { return i.Encoding == EncodingCloudpickle }) {
-			if err := req.GrantPickled(spec, fn.BuildSecrets); err != nil {
-				return err
-			}
-		}
 		if req.Release != nil {
 			if err := HoldWorkspaceImages(ctx, tx, req.Workspace, spec); err != nil {
 				return err
@@ -215,7 +204,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		var doomed, tooLarge []int
 		for n, input := range req.Inputs {
 			failed := false
-			size := int64(len(input.Data))
+			size := int64(len(input.Arguments))
 			for _, dep := range uniqueTasks(input.DependsOn) {
 				upstream := statuses[uuid.UUID(dep)]
 				switch upstream.status {
@@ -224,6 +213,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 				case TaskFailed, TaskCancelled:
 					failed = true
 				case TaskSucceeded:
+					failed = failed || !upstream.hasResult
 					size += upstream.resultBytes
 				}
 			}
@@ -236,7 +226,6 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		}
 
 		rows, err := q.InsertTasks(ctx, InsertTasksParams{
-			Encodings:    encodings,
 			Data:         data,
 			Unmet:        unmet,
 			WorkspaceID:  uuid.UUID(req.Workspace),
@@ -288,7 +277,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 				return err
 			}
 		} else {
-			if err := failNew(doomed, Failure{Kind: FailureDependencyFailed, Message: "an upstream task failed or was cancelled"}); err != nil {
+			if err := failNew(doomed, Failure{Kind: FailureDependencyFailed, Message: "an upstream task failed, was cancelled or has no result"}); err != nil {
 				return err
 			}
 			if err := failNew(tooLarge, dependenciesTooLarge()); err != nil {
@@ -383,7 +372,7 @@ func (e *Execution) lockUpstreamInIDOrder(ctx context.Context, q *Queries, works
 	}
 	statuses := make(map[uuid.UUID]upstreamState, len(rows))
 	for _, row := range rows {
-		statuses[row.ID] = upstreamState{status: TaskStatus(row.Status), resultBytes: row.ResultBytes}
+		statuses[row.ID] = upstreamState{status: TaskStatus(row.Status), hasResult: row.HasResult, resultBytes: row.ResultBytes}
 	}
 	for _, id := range upstream {
 		if _, ok := statuses[id]; !ok {
@@ -395,6 +384,7 @@ func (e *Execution) lockUpstreamInIDOrder(ctx context.Context, q *Queries, works
 
 type upstreamState struct {
 	status      TaskStatus
+	hasResult   bool
 	resultBytes int64
 }
 

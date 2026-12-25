@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import importlib
 import inspect
 import json
@@ -11,10 +10,9 @@ from typing import Any
 
 import pytest
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.function_payloads import cloudpickle_bytes
 from lazycloud.client_codegen import ClientGenerationError, write_client_package
 from lazycloud.client_contracts import build_client_contract
-from lazycloud.exceptions import HttpApiError
+from lazycloud.exceptions import HttpApiError, RemoteTaskError
 from pydantic import BaseModel, Field
 from typer.testing import Result
 
@@ -110,7 +108,7 @@ def _serve_task(
     status = "failed" if "failure" in finished else "succeeded"
     final: dict[str, object] = {"task": task_record(task_id, status, function=function, **finished)}
     if status == "succeeded":
-        final["result"] = {"encoding": "json", "value": result}
+        final["result"] = {"value": result}
     body = ndjson({"task": task_record(task_id, function=function)}, final)
     api.route("POST", f"{FUNCTIONS}/{function}/run")(
         lambda _: (200, {"Content-Type": "application/x-ndjson"}, body)
@@ -138,7 +136,7 @@ def test_export_writes_a_typed_package_whose_functions_run_remotely(
     version = payload["version"]
     assert payload["package"] == "lazycloud_clients.reports"
     assert payload["path"] == str(output / "reports")
-    assert payload["asgi_without_schema"] == []
+    assert payload["web_without_schema"] == []
     assert payload["resources"] == [
         {"name": n, "kind": "function", "deployment_version": 1, "release_id": releases[n]}
         for n in ("build_summary", "summarize_sales")
@@ -159,7 +157,7 @@ def test_export_writes_a_typed_package_whose_functions_run_remotely(
     _serve_task(fake_api, "summarize_sales", record_id(201), result=12)
     assert clients.summarize_sales.remote([1, 2, 3], scale=2) == 12
     assert _submitted(fake_api, "summarize_sales") == [
-        {"input": {"encoding": "json", "value": {"args": [[1, 2, 3]], "kwargs": {"scale": 2}}}}
+        {"input": {"value": {"args": [[1, 2, 3]], "kwargs": {"scale": 2}}}}
     ]
 
     _serve_task(
@@ -176,12 +174,33 @@ def test_export_writes_a_typed_package_whose_functions_run_remotely(
         "kwargs": {},
     }
 
-    exception = base64.b64encode(cloudpickle_bytes(ValueError("no sales"))).decode()
-    failure = {"kind": "user_error", "type": "ValueError", "message": "no sales"}
-    _serve_task(
-        fake_api, "summarize_sales", record_id(203), failure={**failure, "exception": exception}
+    submitted = iter([record_id(210), record_id(211), record_id(212)])
+    for name in ("summarize_sales", "build_summary"):
+        fake_api.route("POST", f"{FUNCTIONS}/{name}/tasks")(
+            lambda request: json_reply(
+                {"tasks": [task_record(next(submitted)) for _ in request.json()["inputs"]]}, 201
+            )
+        )
+    sales = clients.build_summary.spawn([])
+    total = clients.summarize_sales.spawn(sales)
+    fake_api.route("GET", f"/v1/workspaces/team/tasks/{total.task_id}")(
+        lambda _: json_reply(task_record(total.task_id, "succeeded"))
     )
-    with pytest.raises(ValueError, match="no sales"):
+    fake_api.route("GET", f"/v1/workspaces/team/tasks/{total.task_id}/result")(
+        lambda _: json_reply({"value": 9})
+    )
+    assert total.get() == 9
+    (chained,) = fake_api.calls("POST", f"{FUNCTIONS}/summarize_sales/tasks")
+    assert chained.json()["inputs"] == [
+        {
+            "value": {"args": [{"$task": sales.task_id}], "kwargs": {"scale": 1}},
+            "depends_on": [sales.task_id],
+        }
+    ]
+
+    failure = {"kind": "user_error", "type": "ValueError", "message": "no sales"}
+    _serve_task(fake_api, "summarize_sales", record_id(203), failure=failure)
+    with pytest.raises(RemoteTaskError, match="no sales"):
         clients.summarize_sales.remote([])
 
     @fake_api.route("GET", f"{FUNCTIONS}/summarize_sales")
@@ -212,10 +231,14 @@ def test_ctrl_c_cancels_the_task_a_generated_function_started(
             press_ctrl_c()
         return 200, {"Content-Type": "application/x-ndjson"}, ndjson({"task": task_record(task_id)})
 
-    @fake_api.route("GET", f"{tasks}/{task_id}")
-    def read(_: ApiRequest) -> Reply:
+    @fake_api.route("GET", f"{tasks}/{task_id}/logs")
+    def follow(_: ApiRequest) -> Reply:
         press_ctrl_c()
-        return json_reply(task_record(task_id, "running"))
+        return 200, {}, b""
+
+    fake_api.route("GET", f"{tasks}/{task_id}")(
+        lambda _: json_reply(task_record(task_id, "running"))
+    )
 
     fake_api.route("POST", f"{tasks}/{task_id}/cancel")(
         lambda _: json_reply(task_record(task_id, "cancelled"))
@@ -337,13 +360,13 @@ def _serve_http_app(api: FakeApi) -> None:
         "score_text": _http_detail(
             api, 1, "endpoint", "score_text", contract=endpoint.model_dump(mode="json")
         ),
-        "shop": _http_detail(api, 2, "asgi", "shop"),
-        "status_page": _http_detail(api, 3, "asgi", "status_page", authorized=False),
+        "shop": _http_detail(api, 2, "web", "shop"),
+        "status_page": _http_detail(api, 3, "web", "status_page", authorized=False),
     }
     api.route("GET", WORKLOADS)(
         lambda _: json_reply({"workloads": [d["workload"] for d in details.values()]})
     )
-    api.route("GET", f"{APP}/(endpoint|asgi)/[^/]+")(
+    api.route("GET", f"{APP}/(endpoint|web)/[^/]+")(
         lambda request: json_reply(details[request.path.rsplit("/", 1)[1]])
     )
     api.route("GET", "/edge/shop/openapi.json")(lambda _: json_reply(SHOP_SCHEMA))
@@ -361,10 +384,10 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
     payload = json.loads(result.stdout)
     assert [(r["kind"], r["name"]) for r in payload["resources"]] == [
         ("endpoint", "score_text"),
-        ("asgi", "shop"),
-        ("asgi", "status_page"),
+        ("web", "shop"),
+        ("web", "status_page"),
     ]
-    assert payload["asgi_without_schema"] == ["status_page"]
+    assert payload["web_without_schema"] == ["status_page"]
     sys.path.insert(0, str(tmp_path))
     clients = importlib.import_module("lazycloud_clients.reports")
     assert str(inspect.signature(clients.score_text.request)) == (
@@ -405,7 +428,7 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
     exported = write_client_package(
         app="reports", workspace=None, output=output, openapi_files={"status_page": schema}
     )
-    assert exported["asgi_without_schema"] == []
+    assert exported["web_without_schema"] == []
     with pytest.raises(ClientGenerationError):
         write_client_package(
             app="reports",

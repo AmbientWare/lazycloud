@@ -6,6 +6,7 @@ import contextvars
 import inspect
 import json
 import os
+import re
 import socket
 import sys
 import traceback
@@ -16,7 +17,6 @@ from urllib.parse import parse_qs
 
 import uvicorn
 from lazycloud._shared.errors import InvalidInputError
-from lazycloud._shared.function_payloads import FunctionPayloadEncoding
 from lazycloud._shared.serialization import is_tuple, to_json_value
 from pydantic import JsonValue, TypeAdapter
 
@@ -42,6 +42,7 @@ Send = Callable[[Message], Awaitable[None]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+_JSON_NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?")
 
 
 class _FrameConnection(Protocol):
@@ -183,7 +184,7 @@ class EndpointApp:
         handler = self.handler
 
         def run() -> Any:
-            return context.run(call_handler, handler, args, kwargs, FunctionPayloadEncoding.Json)
+            return context.run(call_handler, handler, args, kwargs)
 
         try:
             result = await loop.run_in_executor(self.pool, run)
@@ -265,8 +266,10 @@ def _json_object(body: bytes) -> dict[str, Any]:
 
 
 def _query_value(value: str) -> float | str:
+    if not _JSON_NUMBER.fullmatch(value.strip()):
+        return value
     try:
-        return float(value)
+        return json.loads(value)
     except ValueError:
         return value
 

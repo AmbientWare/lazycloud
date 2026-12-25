@@ -9,7 +9,6 @@ from pydantic import JsonValue
 
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud.abstractions.metadata import lifecycle_hook_references, retry_policy_spec
-from lazycloud.client_contracts import build_client_contract
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.env import is_local
 from lazycloud.exceptions import SdkError
@@ -67,11 +66,12 @@ def http_workload_spec(
     methods: list[str] | None = None,
 ) -> WorkloadSpec:
     from lazycloud.abstractions.function import (
-        FunctionOperationError,
         autoscaler_spec,
         base_workload_spec,
         validated_workload_spec,
     )
+    from lazycloud.client_contracts import build_client_contract
+    from lazycloud.exceptions import FunctionOperationError
 
     http: dict[str, Any] = {
         "kind": kind,
@@ -85,10 +85,11 @@ def http_workload_spec(
         http["domain"] = owner.domain.strip().rstrip(".").lower()
     spec = base_workload_spec(
         owner,
-        kind="endpoint" if kind == "endpoint" else "asgi",
+        kind="endpoint" if kind == "endpoint" else "web",
         source_sha256=source_sha256,
         image=image,
     )
+    spec["runtime"] = "python"
     spec["handler"] = handler
     spec["concurrency"] = concurrency
     spec["http"] = http
@@ -155,7 +156,7 @@ def resolve_url(
     workload = client.get_workload(
         workspace,
         owner._app_slug,
-        WorkloadKind.endpoint if kind == "endpoint" else WorkloadKind.asgi,
+        WorkloadKind.endpoint if kind == "endpoint" else WorkloadKind.web,
         options.deployment_name or name,
         version=options.deployment_version,
     )

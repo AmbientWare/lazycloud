@@ -1033,7 +1033,7 @@ func (e engine) url(host string, port int, user, password string, public bool) s
 func (e engine) spec(workload string, size billing.DatabaseSize, durable bool) apitypes.WorkloadSpec {
 	command := e.start(durable)
 	return apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindPod, Name: workload, Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
+		Kind: apitypes.WorkloadKindPod, Name: workload,
 		Resources:       apitypes.Resources{CpuMillis: int(size.CPUMillis), MemoryMib: int(size.MemoryBytes >> 20)},
 		KeepWarmSeconds: new(-1),
 		Pod: &apitypes.PodSpec{

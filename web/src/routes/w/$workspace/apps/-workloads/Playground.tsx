@@ -20,25 +20,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Schemas } from "@/lib/api/client";
-import {
-  invokeFunction,
-  invokeFunctionTask,
-  invokeHttp,
-  type InvokeResult,
-} from "@/lib/api/invoke";
+import { invokeFunction, invokeHttp, type InvokeResult } from "@/lib/api/invoke";
 import type { JsonValue } from "@/lib/json";
 import { failureText, taskQueryOptions } from "@/lib/queries/tasks";
 
-import {
-  buildBody,
-  clientContract,
-  exampleBody,
-  playgroundFields,
-  playgroundPythonOnlyReason,
-  returnsPythonValue,
-  type ClientContract,
-  type PlaygroundField,
-} from "./playground-form";
+import { buildBody, exampleBody, playgroundFields, type PlaygroundField } from "./playground-form";
 
 const OMITTED = "omitted";
 
@@ -49,26 +35,7 @@ export function Playground({
   workspace: string;
   detail: Schemas["WorkloadDetail"];
 }) {
-  const contract = useMemo(
-    () => clientContract(detail.release.spec.client_contract),
-    [detail.release.spec.client_contract],
-  );
-  const pythonRequired = playgroundPythonOnlyReason(contract);
-  if (pythonRequired) {
-    return <p className="p-4 text-sm text-muted-foreground">{pythonRequired}</p>;
-  }
-  return <PlaygroundForm workspace={workspace} detail={detail} contract={contract} />;
-}
-
-function PlaygroundForm({
-  workspace,
-  detail,
-  contract,
-}: {
-  workspace: string;
-  detail: Schemas["WorkloadDetail"];
-  contract: ClientContract | null;
-}) {
+  const contract = detail.release.spec.client_contract;
   const fields = useMemo(() => playgroundFields(contract), [contract]);
   const seeded = useMemo(() => JSON.stringify(exampleBody(contract), null, 2), [contract]);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -83,9 +50,7 @@ function PlaygroundForm({
         const method = methods.length === 0 || methods.includes("POST") ? "POST" : methods[0];
         return invokeHttp(http.invoke_path + route, method, body);
       }
-      return returnsPythonValue(contract)
-        ? invokeFunctionTask(workspace, workload.app, workload.name, body)
-        : invokeFunction(workspace, workload.app, workload.name, body);
+      return invokeFunction(workspace, workload.app, workload.name, body);
     },
   });
 
@@ -254,7 +219,7 @@ function DirectInvokeOutcome({ result, meta }: { result: InvokeResult; meta: Rea
       </div>
       <ResultBody
         error={result.ok ? null : result.bodyText || "Request failed"}
-        result={result.ok ? { encoding: "json", value: response } : null}
+        result={result.ok ? { value: response } : null}
       />
     </section>
   );

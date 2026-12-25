@@ -22,7 +22,7 @@ def image_list(
         [
             item.id,
             item.kind.value,
-            item.python_version,
+            item.python_version or "-",
             item.architecture.value,
             "ready" if item.ready else "not ready",
             timestamp(item.created_at),

@@ -40,7 +40,7 @@ func TestAContainerReachesAPodOfItsWorkspaceByName(t *testing.T) {
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": podCallerApp})
 	web := spec("web", "", source, nil)
-	web.Kind, web.Handler = apitypes.WorkloadKindPod, nil
+	web.Kind, web.Runtime, web.Handler = apitypes.WorkloadKindPod, nil, nil
 	web.Pod = &apitypes.PodSpec{
 		Kind: apitypes.PodKindPod, Command: &[]string{"python3", "-m", "http.server", "8080"}, Ports: &map[string]int{"http": 8080},
 	}

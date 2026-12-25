@@ -68,7 +68,7 @@ export function humanize(value: string): string {
 const WORKLOAD_KIND_LABELS: Record<Schemas["WorkloadKind"], string> = {
   function: "Function",
   endpoint: "Endpoint",
-  asgi: "ASGI",
+  web: "Web app",
   pod: "Pod",
   sandbox: "Sandbox",
 };

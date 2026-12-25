@@ -53,7 +53,7 @@ here: each credential on a database's page reveals and copies its own.
 
 Storage, then Queues or Maps, is for inspecting data and one-off fixes. A map
 key's value and expiry are editable, and a save fails if a workload changed the
-key meanwhile. Binary Python values can be viewed and deleted but not edited.
+key meanwhile.
 A queue takes new JSON messages at the end, and Remove next message consumes
 the head without running it. Deleting a queue or map can't be undone, though
 running code recreates it on its next write.

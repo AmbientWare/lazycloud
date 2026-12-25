@@ -35,7 +35,7 @@ export const Route = createFileRoute("/w/$workspace/apps/$app_/workloads/$kind/$
   errorComponent: RouteErrorFallback,
 });
 
-const OBSERVABLE_KINDS = new Set<Schemas["WorkloadKind"]>(["function", "endpoint", "asgi"]);
+const OBSERVABLE_KINDS = new Set<Schemas["WorkloadKind"]>(["function", "endpoint", "web"]);
 
 function WorkloadDetailRoute() {
   return (

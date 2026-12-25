@@ -15,14 +15,13 @@ import (
 // filesystem at reference (repository@digest) an image of workspace, and
 // starts the build with no steps that converts it; the image is ready once
 // that build publishes. Its identity is the pushed digest, so registering it
-// again returns the same id. python is the Python minor version of the
-// container's release.
-func (i *Images) RegisterFilesystem(ctx context.Context, workspace identity.WorkspaceID, reference, architecture, python string) (string, error) {
+// again returns the same id.
+func (i *Images) RegisterFilesystem(ctx context.Context, workspace identity.WorkspaceID, reference, architecture string, python *apitypes.ImageSpecPythonVersion) (string, error) {
 	sum := sha256.Sum256([]byte("filesystem\x00" + reference))
 	if err := i.queries.DequeueReference(ctx, reference); err != nil {
 		return "", fmt.Errorf("keep %s: %w", reference, err)
 	}
-	p := stepless(apitypes.Filesystem, sum[:], "# The filesystem of a sandbox container, published as one layer.\nFROM "+reference+"\n", python, architecture)
+	p := stepless(apitypes.Filesystem, sum[:], "# The filesystem of a sandbox container, published as one layer.\nFROM "+reference+"\n", (*string)(python), architecture)
 	r, err := i.build(ctx, workspace, p, false, builtAs(apitypes.Filesystem))
 	if err != nil {
 		return "", fmt.Errorf("register filesystem image: %w", err)

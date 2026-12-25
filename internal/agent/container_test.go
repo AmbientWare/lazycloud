@@ -81,7 +81,7 @@ func newTestContainer(t *testing.T, server *hostServer) *container {
 
 func succeeded(attempt string) *hostproto.AttemptFinished {
 	return &hostproto.AttemptFinished{AttemptId: attempt, Outcome: &hostproto.AttemptFinished_Success{Success: &hostproto.TaskSuccess{
-		Encoding: hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON, Result: []byte("1"),
+		Result: []byte("1"),
 	}}}
 }
 

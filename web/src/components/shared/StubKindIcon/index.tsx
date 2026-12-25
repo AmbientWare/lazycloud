@@ -6,7 +6,7 @@ const KIND_ICONS: Record<string, { icon: LucideIcon; label: string }> = {
   function: { icon: Zap, label: "Function" },
   command: { icon: Terminal, label: "Command" },
   endpoint: { icon: Globe, label: "Endpoint" },
-  asgi: { icon: Globe, label: "ASGI endpoint" },
+  web: { icon: Globe, label: "Web app" },
   pod: { icon: Layers, label: "Pod" },
   sandbox: { icon: Terminal, label: "Sandbox" },
   shell: { icon: Terminal, label: "Shell" },

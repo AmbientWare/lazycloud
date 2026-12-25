@@ -52,7 +52,7 @@ func TestCancelQueuedAndRunningTasks(t *testing.T) {
 	if err != nil || len(actions.Cancel) != 1 || actions.Cancel[0].Attempt != claimed[0].Attempt {
 		t.Fatalf("a report still running the cancelled attempt is answered %+v, %v; want its cancel", actions.Cancel, err)
 	}
-	late := AttemptOutcome{Attempt: claimed[0].Attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte("1")}}
+	late := AttemptOutcome{Attempt: claimed[0].Attempt, State: AttemptSucceeded, Result: []byte("1")}
 	if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: late}})[0]; !errors.Is(err, ErrStaleAttempt) {
 		t.Fatalf("late completion: got %v, want ErrStaleAttempt", err)
 	}
@@ -142,7 +142,7 @@ func TestFollowLogsEndsWhenTaskFinishes(t *testing.T) {
 		t.Fatal("a line written while following never arrived")
 	}
 	if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
-		Attempt: attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte("1")},
+		Attempt: attempt, State: AttemptSucceeded, Result: []byte("1"),
 	}}})[0]; err != nil {
 		t.Fatal(err)
 	}

@@ -29,14 +29,13 @@ The rest of this page is what the agent wrote.
 | `read-invoice` | CPU function | Reads one PDF's text, asks the model for the fields, checks the total and stores the row | Each PDF is its own call that fails and retries alone; four run per container, over up to five containers |
 
 The `folder` command is not a workload. It runs on your computer and sends
-each PDF in a folder to `read-invoice`.
+each PDF in a folder to the volume, then calls `read-invoice` for each.
 
 The rows live in a [map](/concepts/queues-maps#map), a key/value store
 shared by every container. Each row is small and is looked up by one key, the
-hash of its PDF, which is what a map is for. A
-[volume](/concepts/volumes) holds files that outlive a container, and this
-app keeps none: a PDF travels as the function's argument and is dropped once
-its row is stored. The `OPENAI_API_KEY` secret reaches only `read-invoice`.
+hash of its PDF, which is what a map is for. The PDFs live in a
+[volume](/concepts/volumes), a directory every container that mounts it can
+read, so a call passes a file name and never the file. The `OPENAI_API_KEY` secret reaches only `read-invoice`.
 
 Two limits are worth knowing before you start. The reader uses the text
 stored inside a PDF, so a scanned or photographed invoice, which is only a
@@ -89,7 +88,7 @@ a whole number in the currency's smallest unit, so 1,234.50 USD is `123450`.
 
     The response is the row. `needs_review` is `true` when the line items
     are missing or do not add up to the total, and `review_reason` says which. A file
-    the reader refuses returns `422` with the reason, and nothing is stored
+    the reader refuses returns `422` with the reason, and no row is stored
     for it.
   </Step>
   <Step title="Read a folder">
@@ -115,7 +114,7 @@ a whole number in the currency's smallest unit, so 1,234.50 USD is `123450`.
 ## One function call per PDF
 
 A [function](/concepts/functions) is Python that runs in a cloud container.
-`read-invoice` takes the file's name and bytes. `retries=2` gives a failed
+`read-invoice` takes the name you gave the file and the name it has in the volume. `retries=2` gives a failed
 call two more attempts, and the
 [autoscaler](/concepts/scaling#more-containers) adds a container per four
 queued PDFs, up to five.
@@ -133,11 +132,13 @@ queued PDFs, up to five.
     retries=2,
     retry_delay_seconds=10,
     secrets=[OPENAI_API_KEY.name],
+    volumes=[PDFS],
 )
-def read_invoice(filename: str, pdf: bytes) -> InvoiceRow | Rejection:
+def read_invoice(filename: str, pdf_name: str) -> InvoiceRow | Rejection:
     from invoice_reader.extract import extract_invoice
     from invoice_reader.pdf import pdf_text
 
+    pdf = (PDFS.path() / pdf_name).read_bytes()
     return read_pdf(filename, pdf, ROWS, pdf_text=pdf_text, extract=extract_invoice)
 ```
 
@@ -248,15 +249,12 @@ def review_reason(invoice: Invoice) -> str | None:
 [`.map()`](/concepts/functions#run-many-inputs-at-once) submits one call
 per PDF and yields the results in the same order, with `None` for a file
 whose retries ran out. One bad file does not stop the others. The command
-runs on your computer and the calls run in cloud containers. It submits the
-files in batches of at most 32 MiB, because one request cannot carry more.
+runs on your computer and the calls run in cloud containers. `upload` puts one
+PDF in the volume under the hash of its bytes and returns the call's arguments.
 
 ```python invoice_reader/folder.py
-    results = [
-        result
-        for batch in batches(paths)
-        for result in read_invoice.map([(path.name, path.read_bytes()) for path in batch])
-    ]
+    PDFS.create()
+    results = list(read_invoice.map([upload(path) for path in paths]))
     for path, result in zip(paths, results, strict=True):
         print(describe(path.name, result))
     failed = sum(result is None for result in results)
@@ -292,12 +290,13 @@ deployed function and waits for the row. `timeout_seconds=360` leaves room
 for all three attempts.
 
 ```python invoice_reader/app.py
-api = create_api(ROWS, read_invoice.remote)
+api = create_api(ROWS, PDFS.path(), read_invoice.remote)
 service = app.asgi(
     name="invoices",
     image=image,
     cpu=0.25,
     memory="512Mi",
+    volumes=[PDFS],
     concurrent_requests=8,
     keep_warm_seconds=60,
     # An upload waits for every attempt of its read-invoice call.
@@ -320,7 +319,8 @@ service = app.asgi(
 uv run lazycloud app delete invoice_reader
 uv run lazycloud secret delete OPENAI_API_KEY
 uv run python -c "from invoice_reader.app import ROWS; ROWS.delete()"
+uv run lazycloud volume delete invoice-reader-pdfs
 ```
 
-Deleting the map deletes every stored row, so download the CSV first if you
-want to keep them.
+Deleting the map deletes every stored row and deleting the volume every PDF, so
+download what you want to keep first.

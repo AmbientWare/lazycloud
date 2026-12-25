@@ -255,7 +255,7 @@ type SSHPod struct {
 // take one.
 var (
 	ErrPodStopped    error = &apitypes.Error{Code: apitypes.Conflict, Message: "the pod is stopped; deploy it again to connect"}
-	ErrPodWithoutSSH error = &apitypes.Error{Code: apitypes.Conflict, Message: "the pod does not serve SSH; deploy it with ssh=True"}
+	ErrPodWithoutSSH error = &apitypes.Error{Code: apitypes.Conflict, Message: "the pod does not serve SSH; deploy it with ssh turned on"}
 )
 
 // PodForSSH resolves the pod a tunnel connects to.

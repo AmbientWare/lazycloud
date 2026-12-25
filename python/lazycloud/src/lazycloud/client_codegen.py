@@ -9,25 +9,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, assert_never
 
-from pydantic import ValidationError
-
 from lazycloud._shared.app_slug import validate_app_slug
-from lazycloud._shared.http.client_manifests import (
-    ClientContract,
-    ClientOperation,
-    ClientOperationName,
-    ClientParameter,
-)
 from lazycloud._shared.http.errors import HttpApiError, http_api_error_from_body
-from lazycloud.client_contracts import asgi_client_contract
+from lazycloud.client_contracts import web_client_contract
 from lazycloud.client_handles import (
-    ASGIHandle,
     ResourceKind,
     ResourceManifest,
-    handle_from_manifest,
+    WebHandle,
 )
 from lazycloud.clients.api import ApiClient, pages
-from lazycloud.contracts.api import WorkloadDetail, WorkloadKind, WorkloadState
+from lazycloud.contracts.api import (
+    ClientContract,
+    ClientParameter,
+    ParameterKind,
+    WorkloadDetail,
+    WorkloadKind,
+    WorkloadState,
+)
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.exceptions import SdkError
 from lazycloud.json_contracts import JsonValue, parse_json_object, validate_json_object
@@ -38,7 +36,7 @@ _PAGE_LIMIT = 1000
 _EXPORTED_KINDS = {
     WorkloadKind.function: ResourceKind.Function,
     WorkloadKind.endpoint: ResourceKind.Endpoint,
-    WorkloadKind.asgi: ResourceKind.Asgi,
+    WorkloadKind.web: ResourceKind.Web,
 }
 
 
@@ -60,7 +58,7 @@ class ClientPackageExport(TypedDict):
     package: str
     path: str
     resources: list[ExportedResource]
-    asgi_without_schema: list[str]
+    web_without_schema: list[str]
 
 
 def write_client_package(
@@ -81,12 +79,12 @@ def write_client_package(
         resources = _deployed_resources(client, selected_workspace, slug)
     supplied = openapi_files or {}
     paths = openapi_paths or {}
-    asgi = [item for item in resources if item.kind is ResourceKind.Asgi]
-    unknown = (set(supplied) | set(paths)) - {item.name for item in asgi}
+    web = [item for item in resources if item.kind is ResourceKind.Web]
+    unknown = (set(supplied) | set(paths)) - {item.name for item in web}
     if unknown:
-        raise ClientGenerationError("unknown ASGI resources: " + ", ".join(sorted(unknown)))
+        raise ClientGenerationError("unknown web apps: " + ", ".join(sorted(unknown)))
     schemas: dict[str, dict[str, JsonValue]] = {}
-    for resource in asgi:
+    for resource in web:
         document = _openapi_document(
             resource,
             file=supplied.get(resource.name),
@@ -127,7 +125,7 @@ def write_client_package(
         "package": f"{output.name}.{slug}",
         "path": str(package_root),
         "resources": [_exported_resource(item) for item in resources],
-        "asgi_without_schema": [item.name for item in asgi if item.name not in schemas],
+        "web_without_schema": [item.name for item in web if item.name not in schemas],
     }
 
 
@@ -148,17 +146,13 @@ def _deployed_resources(client: ApiClient, workspace: str, app: str) -> list[Res
             label = f"{kind.value}:{workload.name}"
             if release.version is None:
                 raise ClientGenerationError(f"{label} has no deployed version")
-            if kind is ResourceKind.Asgi:
-                contract = asgi_client_contract()
-            elif release.spec.client_contract is None:
+            if kind is ResourceKind.Web:
+                contract = web_client_contract()
+            else:
+                contract = release.spec.client_contract
+            if contract is None:
                 stale.append(f"{label}@v{release.version}")
                 continue
-            else:
-                try:
-                    contract = ClientContract.model_validate(release.spec.client_contract)
-                except ValidationError as exc:
-                    msg = f"{label} has an invalid client contract: {exc}"
-                    raise ClientGenerationError(msg) from exc
             resources.append(
                 ResourceManifest.model_validate(
                     {
@@ -181,12 +175,10 @@ def _deployed_resources(client: ApiClient, workspace: str, app: str) -> list[Res
         )
     if not resources:
         msg = (
-            f"app {app!r} has no deployed functions, endpoints or ASGI apps "
+            f"app {app!r} has no deployed functions, endpoints or web apps "
             f"in workspace {workspace!r}"
         )
         raise ClientGenerationError(msg)
-    for resource in resources:
-        _require_json_contract(resource.client_contract, resource.name)
     return sorted(resources, key=lambda item: (item.name, item.kind.value))
 
 
@@ -217,10 +209,8 @@ def _openapi_document(
     else:
         schema_path = path or "/openapi.json"
         if not schema_path.startswith("/") or schema_path.startswith("//"):
-            raise ClientGenerationError("OpenAPI paths must be relative to the ASGI app")
-        handle = handle_from_manifest(resource, endpoint=endpoint, workspace=workspace)
-        if not isinstance(handle, ASGIHandle):
-            raise ClientGenerationError("ASGI manifest did not produce an HTTP handle")
+            raise ClientGenerationError("OpenAPI paths must be relative to the web app")
+        handle = WebHandle(resource, endpoint=endpoint, workspace=workspace)
         try:
             response = handle.request(method="GET", path=schema_path)
             if not 200 <= response.status_code < 300:
@@ -261,7 +251,10 @@ def _write_version_package(
     lines = [
         "from __future__ import annotations",
         "",
+        "from collections.abc import Iterator as _Iterator",
+        "from collections.abc import Sequence as _Sequence",
         "from json import loads as _json_loads",
+        "from typing import Any as _Any",
         "from typing import Literal as _Literal",
         "from urllib.parse import quote as _quote",
         "",
@@ -271,12 +264,13 @@ def _write_version_package(
         "from pydantic import JsonValue as _JsonValue",
         "from pydantic import TypeAdapter as _TypeAdapter",
         "from lazycloud.exceptions import http_api_error_from_body as _http_api_error_from_body",
+        "from lazycloud import FunctionCall as _FunctionCall",
         "from lazycloud.abstractions.http_calls import EndpointResponse as _EndpointResponse",
         "from lazycloud.client_handles import (",
-        "    ASGIHandle as _ASGIHandle,",
+        "    WebHandle as _WebHandle,",
         "    EndpointHandle as _EndpointHandle,",
         "    FunctionHandle as _FunctionHandle,",
-        "    handle_from_manifest as _handle_from_manifest,",
+        "    ResourceManifest as _ResourceManifest,",
         ")",
         "",
         f"_MANIFEST = _json_loads({manifest_json!r})",
@@ -327,15 +321,6 @@ def _manifest_version(resources: list[dict[str, JsonValue]]) -> str:
     return hashlib.sha256(raw).hexdigest()[:12]
 
 
-def _require_json_contract(contract: ClientContract, name: str) -> None:
-    errors = contract.json_export_errors()
-    if errors:
-        raise ClientGenerationError(
-            f"cannot export a JSON client for {name!r}: {'; '.join(errors)}. "
-            "Call this function through its source Python SDK object."
-        )
-
-
 def _resource_symbols(resources: list[ResourceManifest]) -> list[str]:
     used: set[str] = set()
     symbols: list[str] = []
@@ -382,6 +367,7 @@ def _resource_wrapper_lines(
         lines.extend(_contract_model_lines(context))
     if lines:
         lines.append("")
+    returns = _return_annotation(contract, schema_context)
     lines.extend(
         [
             f"class {class_name}:",
@@ -392,12 +378,16 @@ def _resource_wrapper_lines(
             ],
             "",
             "    def __init__(self) -> None:",
-            "        handle = _handle_from_manifest(",
-            f"            _MANIFEST[{index}], endpoint=_ENDPOINT, workspace=_WORKSPACE",
+            f"        self._handle = {_handle_type(resource.kind)}(",
+            f"            _ResourceManifest.model_validate(_MANIFEST[{index}]),",
+            "            endpoint=_ENDPOINT,",
+            "            workspace=_WORKSPACE,",
+            *(
+                [f"            read=_TypeAdapter({returns}).validate_python,"]
+                if resource.kind is ResourceKind.Function
+                else []
+            ),
             "        )",
-            f"        if not isinstance(handle, {_handle_type(resource.kind)}):",
-            "            raise TypeError('client manifest handle kind mismatch')",
-            "        self._handle = handle",
             "",
         ]
     )
@@ -510,13 +500,7 @@ def _openapi_routes(document: dict[str, JsonValue]) -> list[_OpenApiRoute]:
                     name=name,
                     method=method.upper(),
                     path=path,
-                    contract=ClientContract(
-                        operation=ClientOperation(
-                            name=ClientOperationName.Request,
-                            parameters=parameters,
-                            return_schema=return_schema,
-                        )
-                    ),
+                    contract=ClientContract(parameters=parameters, return_schema=return_schema),
                     locations=locations,
                     raw_response=raw_response,
                 )
@@ -555,8 +539,7 @@ def _openapi_parameters(
                 name=parameter_name,
                 json_schema=schema if required else _optional(schema),
                 required=required,
-                default_repr="" if required else "None",
-                parameter_kind="keyword_only",
+                kind=ParameterKind.keyword,
             )
         )
         locations[parameter_name] = location
@@ -576,8 +559,7 @@ def _openapi_parameters(
                 name="body",
                 json_schema=schema if required else _optional(schema),
                 required=required,
-                default_repr="" if required else "None",
-                parameter_kind="keyword_only",
+                kind=ParameterKind.keyword,
             )
         )
         locations["body"] = "body"
@@ -610,9 +592,9 @@ def _openapi_return(
 
 
 def _openapi_method_lines(route: _OpenApiRoute, context: _SchemaContext) -> list[str]:
-    parameters = route.contract.operation.parameters
+    parameters = route.contract.parameters
     signature = _contract_signature(parameters, context)
-    schema = route.contract.operation.return_schema
+    schema = route.contract.return_schema
     annotation = _annotation_from_json_schema(schema, context) if schema else "_EndpointResponse"
     if schema and route.raw_response:
         annotation += " | _EndpointResponse"
@@ -674,7 +656,6 @@ class _SchemaContext:
 
 
 def _contract_schema_context(contract: ClientContract, *, symbol: str) -> _SchemaContext:
-    _require_json_contract(contract, symbol)
     used: set[str] = set()
     prefix = _python_class_name(symbol)
     models: list[_GeneratedSchemaModel] = []
@@ -682,8 +663,8 @@ def _contract_schema_context(contract: ClientContract, *, symbol: str) -> _Schem
     definitions: dict[str, dict[str, JsonValue]] = {}
     schema_names: dict[str, str] = {}
     public_aliases: list[tuple[str, str]] = []
-    source_schemas = [parameter.json_schema for parameter in contract.operation.parameters]
-    source_schemas.append(contract.operation.return_schema)
+    source_schemas = [parameter.json_schema for parameter in contract.parameters]
+    source_schemas.append(contract.return_schema)
     for source_schema in source_schemas:
         schema = validate_json_object(source_schema)
         for key, definition in _schema_defs(schema).items():
@@ -724,9 +705,9 @@ def _contract_schema_context(contract: ClientContract, *, symbol: str) -> _Schem
 
     for definition in definitions.values():
         register(definition, "Model")
-    for parameter in contract.operation.parameters:
+    for parameter in contract.parameters:
         register(validate_json_object(parameter.json_schema), _python_class_name(parameter.name))
-    register(validate_json_object(contract.operation.return_schema), "Output")
+    register(validate_json_object(contract.return_schema), "Output")
     return _SchemaContext(
         models=models,
         ref_names=ref_names,
@@ -860,35 +841,39 @@ def _contract_operation_lines(
     contract: ClientContract,
     context: _SchemaContext,
 ) -> list[str]:
-    operation = contract.operation
-    parameters = operation.parameters
+    parameters = contract.parameters
     signature = _contract_signature(parameters, context)
     if resource.kind is ResourceKind.Function:
-        annotation = (
-            _annotation_from_json_schema(operation.return_schema, context)
-            if operation.return_schema
-            else "_JsonValue"
-        )
+        returns = _return_annotation(contract, context)
         lines: list[str] = []
-        for name in ("remote", "remote_json", "async_remote", "async_remote_json"):
-            asynchronous = name.startswith("async_")
-            call = _contract_call(
-                resource, "async_remote_json" if asynchronous else "remote_json", parameters
-            )
+        for name, result in (("remote", returns), ("spawn", f"_FunctionCall[{returns}]")):
+            typed = _contract_signature(parameters, context, accepts_calls=name == "spawn")
+            for asynchronous in (False, True):
+                method = f"async_{name}" if asynchronous else name
+                call = _contract_call(resource, method, parameters)
+                lines.extend(
+                    [
+                        f"    {'async ' if asynchronous else ''}def {method}"
+                        f"(self{typed}) -> {result}:",
+                        f"        return {'await ' if asynchronous else ''}{call}",
+                        "",
+                    ]
+                )
+        for name, result in (
+            ("spawn_map", f"list[_FunctionCall[{returns}]]"),
+            ("map", f"_Iterator[{returns} | None]"),
+        ):
             lines.extend(
                 [
-                    f"    {'async ' if asynchronous else ''}def {name}"
-                    f"(self{signature}) -> {annotation}:",
-                    f"        return _TypeAdapter({annotation}).validate_python(",
-                    f"            {'await ' if asynchronous else ''}{call}",
-                    "        )",
+                    f"    def {name}(self, inputs: _Sequence[_Any]) -> {result}:",
+                    f"        return self._handle.{name}(inputs)",
                     "",
                 ]
             )
         return lines
     annotation = (
-        _annotation_from_json_schema(operation.return_schema, context)
-        if resource.kind is ResourceKind.Endpoint and operation.return_schema
+        _annotation_from_json_schema(contract.return_schema, context)
+        if resource.kind is ResourceKind.Endpoint and contract.return_schema
         else "_EndpointResponse"
     )
     return [
@@ -902,6 +887,11 @@ def _contract_operation_lines(
             _contract_call(resource, "async_request", parameters), annotation, await_call=True
         ),
     ]
+
+
+def _return_annotation(contract: ClientContract, context: _SchemaContext) -> str:
+    schema = contract.return_schema
+    return _annotation_from_json_schema(schema, context) if schema else "_JsonValue"
 
 
 def _return_endpoint_call_lines(
@@ -941,13 +931,20 @@ def _return_endpoint_call_lines(
     return lines
 
 
-def _contract_signature(parameters: list[ClientParameter], context: _SchemaContext) -> str:
+def _contract_signature(
+    parameters: list[ClientParameter], context: _SchemaContext, *, accepts_calls: bool = False
+) -> str:
     if not parameters:
         return ""
+
+    def annotated(parameter: ClientParameter) -> str:
+        annotation = _annotation_from_json_schema(parameter.json_schema, context)
+        return f"{annotation} | _FunctionCall[{annotation}]" if accepts_calls else annotation
+
     rendered = [
         (
             f"{_python_name(parameter.name)}: "
-            f"{_annotation_from_json_schema(parameter.json_schema, context)}"
+            f"{annotated(parameter)}"
             f"{_default_suffix(parameter.required, parameter.default)}"
         )
         for parameter in parameters
@@ -955,18 +952,17 @@ def _contract_signature(parameters: list[ClientParameter], context: _SchemaConte
     parts: list[str] = []
     keyword_only = False
     for index, (parameter, value) in enumerate(zip(parameters, rendered, strict=True)):
-        if parameter.parameter_kind == "keyword_only" and not keyword_only:
+        if parameter.kind is ParameterKind.keyword and not keyword_only:
             parts.append("*")
             keyword_only = True
-        if parameter.parameter_kind in {"var_positional", "var_keyword"}:
-            prefix = "*" if parameter.parameter_kind == "var_positional" else "**"
-            annotation = _annotation_from_json_schema(parameter.json_schema, context)
-            value = f"{prefix}{_python_name(parameter.name)}: {annotation}"
+        if parameter.kind in {ParameterKind.rest_positional, ParameterKind.rest_keyword}:
+            prefix = "*" if parameter.kind is ParameterKind.rest_positional else "**"
+            value = f"{prefix}{_python_name(parameter.name)}: {annotated(parameter)}"
             keyword_only = True
         parts.append(value)
-        if parameter.parameter_kind == "positional_only" and (
+        if parameter.kind is ParameterKind.positional and (
             index + 1 == len(parameters)
-            or parameters[index + 1].parameter_kind != "positional_only"
+            or parameters[index + 1].kind is not ParameterKind.positional
         ):
             parts.append("/")
     return ", " + ", ".join(parts)
@@ -975,7 +971,7 @@ def _contract_signature(parameters: list[ClientParameter], context: _SchemaConte
 def _contract_call(
     resource: ResourceManifest, handle_method: str, parameters: list[ClientParameter]
 ) -> str:
-    if resource.kind is ResourceKind.Asgi:
+    if resource.kind is ResourceKind.Web:
         arguments = ", ".join(
             f"{parameter.name}={_python_name(parameter.name)}" for parameter in parameters
         )
@@ -984,14 +980,14 @@ def _contract_call(
     keywords: list[str] = []
     for parameter in parameters:
         name = _python_name(parameter.name)
-        match parameter.parameter_kind:
-            case "positional_only" | "keyword":
+        match parameter.kind:
+            case ParameterKind.positional | ParameterKind.either:
                 positional.append(name)
-            case "var_positional":
+            case ParameterKind.rest_positional:
                 positional.append(f"*{name}")
-            case "var_keyword":
+            case ParameterKind.rest_keyword:
                 keywords.append(f"**{name}")
-            case _:
+            case ParameterKind.keyword:
                 keywords.append(f"{parameter.name!r}: {name}")
     if keywords:
         positional.append(f"**{{{', '.join(keywords)}}}")
@@ -1107,8 +1103,8 @@ def _handle_type(kind: ResourceKind) -> str:
         return "_FunctionHandle"
     if kind is ResourceKind.Endpoint:
         return "_EndpointHandle"
-    if kind is ResourceKind.Asgi:
-        return "_ASGIHandle"
+    if kind is ResourceKind.Web:
+        return "_WebHandle"
     assert_never(kind)
 
 

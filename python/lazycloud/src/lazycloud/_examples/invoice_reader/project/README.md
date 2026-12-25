@@ -46,7 +46,8 @@ curl --fail-with-body "<invoices-url>/invoices.csv" \
 
 Money is stored in the currency's smallest unit, so 1,234.50 USD is `123450`.
 
-Delete the app, the `invoice-reader-rows` map and the secret when you no
+Delete the app, the `invoice-reader-rows` map, the `invoice-reader-pdfs` volume
+and the secret when you no
 longer need them.
 
 [Full guide](https://docs.lazycloud.dev/examples/invoice-reader)

@@ -6,14 +6,7 @@ import { highlight, type CodeLanguage } from "@/components/ui/code-syntax";
 import type { Schemas } from "@/lib/api/client";
 import { invokeUrl } from "@/lib/queries/deployments";
 
-import {
-  clientContract,
-  curlSnippet,
-  exampleBody,
-  pythonOnlyReason,
-  pythonSnippet,
-  shellSingleQuote,
-} from "./playground-form";
+import { curlSnippet, exampleBody, pythonSnippet, shellSingleQuote } from "./playground-form";
 import { pythonCall, sourceImport, sourceSnippet } from "./call-snippets";
 
 export function CallMethods({
@@ -25,20 +18,18 @@ export function CallMethods({
 }) {
   const { workload, release } = detail;
   const kind = workload.kind;
-  const contract = clientContract(release.spec.client_contract);
+  const contract = release.spec.client_contract;
   const methods = release.spec.http?.methods ?? [];
-  const asgi = kind === "asgi";
-  const body = asgi ? undefined : exampleBody(contract);
-  const method = asgi && methods.includes("GET") ? "GET" : "POST";
-  const source = release.spec.handler ? sourceImport(release.spec.handler) : null;
-  const pythonRequired = pythonOnlyReason(contract);
+  const webApp = kind === "web";
+  const body = webApp ? undefined : exampleBody(contract);
+  const method = webApp && methods.includes("GET") ? "GET" : "POST";
+  const pythonHandler = release.spec.runtime === "python" ? release.spec.handler : undefined;
+  const source = pythonHandler ? sourceImport(pythonHandler) : null;
   const url = invokeUrl(workspace, detail);
 
   return (
     <div className="content-transition min-w-0 divide-y divide-border/70 px-4 py-1">
-      {pythonRequired ? (
-        <p className="py-3 text-sm text-muted-foreground">{pythonRequired}</p>
-      ) : (
+      {(contract || webApp) && (
         <CallSection title="Typed Python package">
           <Code
             text={`lazycloud app export ${shellSingleQuote(workload.app)} --workspace ${shellSingleQuote(workspace)}`}
@@ -52,7 +43,7 @@ export function CallMethods({
           <Code text={sourceSnippet(kind, contract, source)} language="python" label="SDK calls" />
         </CallSection>
       )}
-      {source && !asgi && (
+      {source && !webApp && (
         <CallSection title="Local Python">
           <Code
             text={`${source.importLine}\n\n${pythonCall("result", `${source.reference}.local`, contract)}\nprint(result)`}
@@ -61,20 +52,16 @@ export function CallMethods({
           />
         </CallSection>
       )}
-      {!pythonRequired && (
-        <CallSection title="curl">
-          <Code text={curlSnippet(url, body, method)} language="shell" label="curl command" />
-        </CallSection>
-      )}
-      {!pythonRequired && (
-        <CallSection title="Python requests">
-          <Code
-            text={pythonSnippet(url, body, method)}
-            language="python"
-            label="Python HTTP request"
-          />
-        </CallSection>
-      )}
+      <CallSection title="curl">
+        <Code text={curlSnippet(url, body, method)} language="shell" label="curl command" />
+      </CallSection>
+      <CallSection title="Python requests">
+        <Code
+          text={pythonSnippet(url, body, method)}
+          language="python"
+          label="Python HTTP request"
+        />
+      </CallSection>
     </div>
   );
 }

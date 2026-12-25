@@ -95,7 +95,6 @@ def _invoke(runner: Any, attempt: str, args: list[object], **extra: Any) -> None
             "type": "invoke",
             "task_id": f"task-{attempt}",
             "attempt_id": attempt,
-            "input_encoding": "json",
             **extra,
         },
         json.dumps({"args": args, "kwargs": {}}).encode(),

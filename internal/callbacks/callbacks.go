@@ -1,7 +1,7 @@
 // Package callbacks owns signed outbound deliveries and the workspace
 // webhooks they reach. Callbacks are rows execution writes in the
 // transaction of each task's retry or terminal transition, and rows the edge
-// writes with the record of each endpoint or ASGI request, posted to the
+// writes with the record of each endpoint or web request, posted to the
 // release's callback_url. Webhook deliveries are rows lc_webhook_event writes
 // in the transaction of each change a workspace's webhooks take. Delivery
 // never changes a task or request.
@@ -300,14 +300,14 @@ func (c *Callbacks) signed(ctx context.Context, workspace uuid.UUID, target stri
 }
 
 func (c *Callbacks) send(ctx context.Context, row CallbackDeliveriesRow) (retry bool, err error) {
-	var result *CallbackResultRow
+	var result *taskResult
 	if row.Event == "succeeded" && row.TaskID != nil {
 		r, err := c.queries.CallbackResult(ctx, CallbackResultParams{TaskID: *row.TaskID, MaxBytes: maxCallbackResultBytes})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return true, fmt.Errorf("read task result: %w", err)
 		}
 		if err == nil {
-			result = &r
+			result = &taskResult{value: r}
 		}
 	}
 	body, err := callbackBody(row, result)
@@ -371,7 +371,11 @@ func taskOrRequestID(row CallbackDeliveriesRow) uuid.UUID {
 	return *row.RequestID
 }
 
-func callbackBody(row CallbackDeliveriesRow, result *CallbackResultRow) ([]byte, error) {
+// taskResult is a succeeded task's result; value is nil when it is too large
+// to send.
+type taskResult struct{ value json.RawMessage }
+
+func callbackBody(row CallbackDeliveriesRow, result *taskResult) ([]byte, error) {
 	taskOrRequest := taskOrRequestID(row)
 	root := taskOrRequest
 	if row.RootTaskID != nil {
@@ -411,12 +415,10 @@ func callbackBody(row CallbackDeliveriesRow, result *CallbackResultRow) ([]byte,
 	}
 	switch {
 	case result == nil:
-	case result.Data == nil:
+	case result.value == nil:
 		body["data_omitted"] = true
-	case result.Encoding == "json":
-		body["data"] = map[string]any{"encoding": "json", "value": json.RawMessage(result.Data)}
 	default:
-		body["data"] = map[string]any{"encoding": result.Encoding, "data": result.Data}
+		body["data"] = map[string]any{"value": result.value}
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {

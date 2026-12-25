@@ -154,11 +154,11 @@ func (c *linkConn) configure(t *testing.T, handler string, slots int32) {
 	}}})
 }
 
-func (c *linkConn) run(t *testing.T, attempt, input string) {
+func (c *linkConn) run(t *testing.T, attempt, input string, upstream ...*hostproto.DependencyResult) {
 	t.Helper()
 	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Run{Run: &hostproto.RunAttempt{
-		TaskId: "task-" + attempt, AttemptId: attempt,
-		InputEncoding: hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON, Input: []byte(input),
+		TaskId: "task-" + attempt, AttemptId: attempt, Dependencies: upstream,
+		Input: []byte(input),
 	}}})
 }
 
@@ -260,6 +260,17 @@ func TestSupervisorRunsAttemptsWithTheirOutput(t *testing.T) {
 			t.Fatalf("failure %v", failure)
 		}
 
+		// The arguments get an upstream result in place of the reference to
+		// it.
+		const upstream = "0199c0de-0000-7000-8000-000000000001"
+		chained := `{"args": ["total", [1, {"$task": "` + upstream + `"}]]}`
+		c.run(t, "chained", chained, &hostproto.DependencyResult{
+			TaskId: upstream, Data: []byte("41"),
+		})
+		m, _ = c.until(t, finished("chained"))
+		if got := string(m.GetFinished().GetSuccess().GetResult()); got != "42" {
+			t.Fatalf("chained result %q, finished %v", got, m)
+		}
 		c.run(t, "hung", `{"args": ["hang"]}`)
 		c.until(t, said("hung", "hanging"))
 		c.cancel(t, "hung")

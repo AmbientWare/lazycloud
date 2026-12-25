@@ -17,7 +17,7 @@ const batchWaits = `-- name: BatchWaits :many
 with sample as (
     select c.created_at, c.workspace_id, c.release_id, c.image_build_id, c.state, c.capacity_host_id, c.billing_owner
     from containers c
-    where c.id > (select uuidv7(- make_interval(secs => $4::float8)))
+    where c.id > (select uuidv7(now() - clock_timestamp() - make_interval(secs => $4::float8)))
       and not exists (select 1 from databases d where d.workload_id = c.workload_id)
     order by c.id desc
     limit $3
@@ -61,6 +61,8 @@ type BatchWaitsRow struct {
 	WaitSeconds  float64
 }
 
+// uuidv7 counts from the live clock, so the lookback is moved back to the
+// transaction's now(), which every other time here is measured from.
 func (q *Queries) BatchWaits(ctx context.Context, arg BatchWaitsParams) ([]BatchWaitsRow, error) {
 	rows, err := q.db.Query(ctx, batchWaits,
 		arg.QuietSeconds,
