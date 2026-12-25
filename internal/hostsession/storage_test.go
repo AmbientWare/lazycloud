@@ -122,7 +122,7 @@ func TestContainerStorageCallsActForTheirTask(t *testing.T) {
 	}
 
 	reply, err := call(ctx, h.client, container, "POST", "/v1/workspaces/ws/apps/reports/workloads/function/summarize/tasks",
-		[]byte(`{"inputs": [{"encoding": "json", "value": {"args": [1]}}]}`), asTask)
+		[]byte(`{"inputs": [{"value": {"args": [1]}}]}`), asTask)
 	if err != nil || reply.status != 201 {
 		t.Fatalf("spawn: %d %s %v", reply.status, reply.body, err)
 	}

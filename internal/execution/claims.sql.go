@@ -70,7 +70,7 @@ with candidate as (
     where tasks.id = attempt.task_id
 )
 select attempt.task_id, attempt.id as attempt_id, attempt.number, attempt.deadline_at,
-       i.encoding, i.data, t.max_attempts, t.parent_task_id,
+       i.data, t.max_attempts, t.parent_task_id,
        coalesce(t.root_task_id, t.id)::uuid as root_task_id, t.traceparent, t.available_at
 from attempt
 join task_inputs i on i.task_id = attempt.task_id
@@ -91,7 +91,6 @@ type ClaimQueuedTasksRow struct {
 	AttemptID    uuid.UUID
 	Number       int32
 	DeadlineAt   time.Time
-	Encoding     string
 	Data         []byte
 	MaxAttempts  int32
 	ParentTaskID *uuid.UUID
@@ -120,7 +119,6 @@ func (q *Queries) ClaimQueuedTasks(ctx context.Context, arg ClaimQueuedTasksPara
 			&i.AttemptID,
 			&i.Number,
 			&i.DeadlineAt,
-			&i.Encoding,
 			&i.Data,
 			&i.MaxAttempts,
 			&i.ParentTaskID,

@@ -33,24 +33,17 @@ func (q *Queries) FailRunningTasks(ctx context.Context, arg FailRunningTasksPara
 }
 
 const insertTaskResults = `-- name: InsertTaskResults :exec
-insert into task_results (task_id, encoding, data, display)
-select unnest($1::uuid[]), unnest($2::text[]), unnest($3::bytea[]), unnest($4::jsonb[])
+insert into task_results (task_id, data)
+select unnest($1::uuid[]), unnest($2::bytea[])
 `
 
 type InsertTaskResultsParams struct {
-	TaskIds   []uuid.UUID
-	Encodings []string
-	Data      [][]byte
-	Displays  [][]byte
+	TaskIds []uuid.UUID
+	Data    [][]byte
 }
 
 func (q *Queries) InsertTaskResults(ctx context.Context, arg InsertTaskResultsParams) error {
-	_, err := q.db.Exec(ctx, insertTaskResults,
-		arg.TaskIds,
-		arg.Encodings,
-		arg.Data,
-		arg.Displays,
-	)
+	_, err := q.db.Exec(ctx, insertTaskResults, arg.TaskIds, arg.Data)
 	return err
 }
 

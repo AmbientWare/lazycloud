@@ -1,7 +1,6 @@
 package supervisor
 
 import (
-	"bytes"
 	"os"
 	"slices"
 	"strings"
@@ -52,23 +51,6 @@ func (r *redactor) redactFailure(f *hostproto.TaskFailure) {
 	if e := f.GetError(); e != nil {
 		e.Message, e.Traceback = r.all(e.GetMessage()), r.all(e.GetTraceback())
 	}
-	if r.pickleHoldsSecret(f.GetException()) {
-		f.Exception = nil
-	}
-}
-
-// pickleHoldsSecret reports whether pickled holds a value. Pickles store
-// strings as UTF-8, so a value in an exception's text appears verbatim.
-func (r *redactor) pickleHoldsSecret(pickled []byte) bool {
-	if r == nil {
-		return false
-	}
-	for _, v := range r.values {
-		if bytes.Contains(pickled, []byte(v)) {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *redactor) stream(pending *string, text string, flush bool) string {

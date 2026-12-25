@@ -170,7 +170,7 @@ def test_endpoint_results_map_to_responses(serve: Any) -> None:
 def test_asgi_runs_lifespan_streams_events_upgrades_websockets_and_never_serves_a_failed_startup(
     serve: Any,
 ) -> None:
-    runner = serve("handlers:service", "asgi")
+    runner = serve("handlers:service", "web")
     assert runner.reply() == {"type": "loaded"}
 
     with runner.client.stream("GET", "/events") as response:
@@ -181,7 +181,7 @@ def test_asgi_runs_lifespan_streams_events_upgrades_websockets_and_never_serves_
         ws.send("hi")
         assert ws.recv(timeout=10) == "echo:hi"
 
-    assert serve("handlers:failing_app", "asgi").reply()["type"] == "load_failed"
+    assert serve("handlers:failing_app", "web").reply()["type"] == "load_failed"
 
 
 def test_realtime_answers_each_message_and_iterables_send_several(serve: Any) -> None:

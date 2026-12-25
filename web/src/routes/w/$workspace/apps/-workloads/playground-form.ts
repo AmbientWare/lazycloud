@@ -1,80 +1,12 @@
-import { z } from "zod";
-
 import type { Schemas } from "@/lib/api/client";
 import type { JsonValue } from "@/lib/json";
-import { jsonValueSchema } from "@/lib/json";
 
 export const PLAYGROUND_KINDS = new Set<Schemas["WorkloadKind"]>(["function", "endpoint"]);
 
-const clientParameterSchema = z
-  .object({
-    name: z.string(),
-    json_schema: z.record(z.string(), jsonValueSchema).nullable().default({}),
-    python_type: z.string().default(""),
-    required: z.boolean().default(true),
-    default: jsonValueSchema.nullish(),
-    python_default: z.boolean().default(false),
-    parameter_kind: z.string().default("keyword"),
-  })
-  .refine(
-    (parameter) => (parameter.json_schema === null) === Boolean(parameter.python_type),
-    "A Python-only parameter must name its type and omit its JSON schema",
-  )
-  .refine(
-    (parameter) => !parameter.python_default || (!parameter.required && parameter.default == null),
-    "Python defaults remain in the handler",
-  );
-
-const clientContractSchema = z.object({
-  operation: z
-    .object({
-      name: z.string(),
-      parameters: z.array(clientParameterSchema).default([]),
-      return_schema: z.record(z.string(), jsonValueSchema).nullable().default({}),
-      return_python_type: z.string().default(""),
-    })
-    .refine(
-      (operation) => (operation.return_schema === null) === Boolean(operation.return_python_type),
-      "A Python-only return must name its type and omit its JSON schema",
-    ),
-});
-
-export type ClientContract = z.infer<typeof clientContractSchema>;
-
-export function clientContract(value: unknown): ClientContract | null {
-  const parsed = clientContractSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
+export type ClientContract = Schemas["ClientContract"];
 
 const PRIMITIVE_TYPES = ["string", "integer", "number", "boolean"] as const;
 type PrimitiveType = (typeof PRIMITIVE_TYPES)[number];
-
-export function pythonOnlyReason(contract: ClientContract | null): string | null {
-  if (!contract) return null;
-  const reasons = parameterPythonReasons(contract);
-  if (contract.operation.return_python_type) {
-    reasons.push(`return: ${contract.operation.return_python_type}`);
-  }
-  return reasons.length ? `Use the Python SDK. ${reasons.join("; ")}.` : null;
-}
-
-export function playgroundPythonOnlyReason(contract: ClientContract | null): string | null {
-  const reasons = parameterPythonReasons(contract);
-  return reasons.length ? `Use the Python SDK. ${reasons.join("; ")}.` : null;
-}
-
-export function returnsPythonValue(contract: ClientContract | null): boolean {
-  return Boolean(contract?.operation.return_python_type);
-}
-
-function parameterPythonReasons(contract: ClientContract | null): string[] {
-  const reasons: string[] = [];
-  for (const parameter of contract?.operation.parameters ?? []) {
-    if (parameter.python_type) reasons.push(`${parameter.name}: ${parameter.python_type}`);
-    if (parameter.python_default) reasons.push(`${parameter.name} has a Python default`);
-  }
-  return reasons;
-}
 
 export type PlaygroundField = {
   name: string;
@@ -89,14 +21,16 @@ function primitiveType(value: string | undefined): PrimitiveType | null {
     : null;
 }
 
-const VARIADIC = ["var_positional", "var_keyword"];
+const REST: Schemas["ParameterKind"][] = ["rest_positional", "rest_keyword"];
 
-export function playgroundFields(contract: ClientContract | null): PlaygroundField[] | null {
+export function playgroundFields(
+  contract: ClientContract | null | undefined,
+): PlaygroundField[] | null {
   if (!contract) return null;
   const fields: PlaygroundField[] = [];
-  for (const parameter of contract.operation.parameters) {
-    if (VARIADIC.includes(parameter.parameter_kind)) continue;
-    const rawType = parameter.json_schema?.type;
+  for (const parameter of contract.parameters) {
+    if (REST.includes(parameter.kind)) continue;
+    const rawType = parameter.json_schema.type;
     const type = primitiveType(typeof rawType === "string" ? rawType : undefined);
     if (!type) return null;
     fields.push({
@@ -112,16 +46,17 @@ export function playgroundFields(contract: ClientContract | null): PlaygroundFie
   return fields;
 }
 
-export function exampleBody(contract: ClientContract | null): Record<string, JsonValue> {
+export function exampleBody(
+  contract: ClientContract | null | undefined,
+): Record<string, JsonValue> {
   const body: Record<string, JsonValue> = {};
-  for (const parameter of contract?.operation.parameters ?? []) {
-    if (VARIADIC.includes(parameter.parameter_kind)) continue;
-    if (parameter.python_type || parameter.python_default) continue;
+  for (const parameter of contract?.parameters ?? []) {
+    if (REST.includes(parameter.kind)) continue;
     if (parameter.default !== null && parameter.default !== undefined) {
-      body[parameter.name] = parameter.default;
+      body[parameter.name] = parameter.default as JsonValue;
       continue;
     }
-    const type = typeof parameter.json_schema?.type === "string" ? parameter.json_schema.type : "";
+    const type = typeof parameter.json_schema.type === "string" ? parameter.json_schema.type : "";
     body[parameter.name] = placeholderValue(type);
   }
   return body;

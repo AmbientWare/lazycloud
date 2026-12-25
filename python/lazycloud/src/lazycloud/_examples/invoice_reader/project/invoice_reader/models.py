@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, computed_field
 
-# One function argument holds at most 16 MiB, and the PDF travels as one.
+# Far above any one invoice, and small enough to read into memory.
 MAX_PDF_BYTES = 10 * 1024 * 1024
 
 
@@ -65,6 +65,11 @@ class UnreadablePdf(ValueError):
 
 def content_key(pdf: bytes) -> str:
     return hashlib.sha256(pdf).hexdigest()
+
+
+def pdf_name(pdf: bytes) -> str:
+    """The PDF's file name in the volume, the same every time for the same file."""
+    return f"{content_key(pdf)}.pdf"
 
 
 def review_reason(invoice: Invoice) -> str | None:

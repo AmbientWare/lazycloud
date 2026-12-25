@@ -26,7 +26,6 @@ from lazycloud.contracts.api import (
     DeploymentRequest,
     Release,
     SourceUploadRequest,
-    SubmitTasksRequest,
     Workload,
     WorkloadSpec,
 )
@@ -40,13 +39,11 @@ from lazycloud.references import (
     HandlerReferenceError,
     source_root_handler_reference,
 )
+from lazycloud.session.calls import FunctionCaller
 from lazycloud.session.task import (
     TERMINAL_STATUSES,
     Task,
     TaskSubscription,
-    decode_payload,
-    parent_task_id,
-    task_input,
 )
 from lazycloud.source_sync import (
     SOURCE_IGNORE_FILE_WRITTEN_NOTICE,
@@ -185,7 +182,7 @@ class DeploymentSubmission:
             raise DeploymentOperationError(
                 f"deployment task {result.id} is {result.status.value}{detail}"
             )
-        return decode_payload(result.value) if result.value is not None else None
+        return result.value.value if result.value is not None else None
 
     def subscribe(self) -> TaskSubscription:
         return self.task.subscribe()
@@ -303,13 +300,11 @@ class DeploymentClient:
     ) -> DeploymentSubmission:
         client, workspace = self._session()
         selected = self.get(deployment) if isinstance(deployment, str) else deployment
-        parent = parent_task_id()
-        request = SubmitTasksRequest(
-            inputs=[task_input(args, kwargs or {}, workspace=workspace)],
-            **({"parent_task_id": parent} if parent is not None else {}),
+        caller = FunctionCaller(
+            client, workspace, selected.app, selected.name, read=lambda value: value
         )
-        response = client.submit_tasks(workspace, selected.app, selected.name, request)
-        return DeploymentSubmission(Task(str(response.tasks[0].id), workspace, client))
+        (call,) = caller.spawn([caller.input(args, kwargs or {})])
+        return DeploymentSubmission(call.task)
 
     def _session(self) -> tuple[ApiClient, str]:
         config = resolve_control_client_config(workspace=self.workspace)

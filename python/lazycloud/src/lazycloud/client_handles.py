@@ -1,33 +1,25 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, assert_never, cast
+from typing import Any, Generic, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
-from lazycloud._shared.http.client_manifests import ClientContract
 from lazycloud._shared.serialization import to_json_value
 from lazycloud.abstractions.http_calls import EndpointResponse, request_timeout, send_request
-from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError
-from lazycloud.contracts.api import (
-    Encoding,
-    ErrorCode,
-    Payload,
-    RunTaskRequest,
-    TaskInput,
-    TaskRunEvent,
-    TaskStatus,
-)
-from lazycloud.contracts.api import Task as TaskView
+from lazycloud.aio import to_thread
+from lazycloud.clients.api import ApiClient
+from lazycloud.contracts.api import ClientContract
 from lazycloud.control import api_client, resolve_control_client_config
-from lazycloud.exceptions import FunctionNotDeployedError, SdkError
-from lazycloud.json_contracts import JsonValue
-from lazycloud.session.interrupts import cancel_tasks, uninterrupted
-from lazycloud.session.task import TERMINAL_STATUSES, Task
+from lazycloud.exceptions import SdkError
+from lazycloud.session.calls import FunctionCaller, map_arguments
+from lazycloud.session.task import FunctionCall
+
+R = TypeVar("R")
 
 
 class ClientHandleError(SdkError):
@@ -37,7 +29,7 @@ class ClientHandleError(SdkError):
 class ResourceKind(StrEnum):
     Function = "function"
     Endpoint = "endpoint"
-    Asgi = "asgi"
+    Web = "web"
 
 
 class ResourceManifest(BaseModel):
@@ -57,10 +49,13 @@ class ResourceManifest(BaseModel):
 
 
 @dataclass(slots=True)
-class FunctionHandle:
+class FunctionHandle(Generic[R]):
+    """A function of another project, called through its exported types."""
+
     manifest: ResourceManifest
     endpoint: str
     workspace: str
+    read: Callable[[Any], R]
     _client: ApiClient | None = field(default=None, init=False, repr=False)
 
     @property
@@ -71,64 +66,39 @@ class FunctionHandle:
     def name(self) -> str:
         return self.manifest.name
 
-    def remote(self, *args: Any, **kwargs: Any) -> JsonValue:
-        return self.remote_json(*args, **kwargs)
+    def remote(self, *args: Any, **kwargs: Any) -> R:
+        caller = self._caller()
+        return caller.run(caller.input(args, kwargs))
 
-    def remote_json(self, *args: Any, **kwargs: Any) -> JsonValue:
-        client = self._api()
-        request = RunTaskRequest(
-            input=TaskInput(
-                encoding=Encoding.json,
-                value={
-                    "args": [_json_argument(item) for item in args],
-                    "kwargs": {key: _json_argument(item) for key, item in kwargs.items()},
-                },
-            )
-        )
-        events = client.run_task(self.workspace, self.app, self.name, request)
-        try:
-            try:
-                admitted, interrupted = uninterrupted(lambda: next(events, None))
-            except ApiError as exc:
-                if exc.code is ErrorCode.not_found:
-                    raise FunctionNotDeployedError(self.app, self.name, self.workspace) from exc
-                raise
-            if admitted is None or admitted.task is None:
-                raise ClientHandleError("the run stream ended before it named the admitted task")
-            view, payload = admitted.task, admitted.result
-            task = Task(str(view.id), self.workspace, client)
-            if interrupted is not None:
-                cancel_tasks([task])
-                raise interrupted
-            try:
-                view, payload = _follow_run(events, view, payload)
-                if view.status not in TERMINAL_STATUSES:
-                    view = task.wait_view()
-            except KeyboardInterrupt:
-                cancel_tasks([task])
-                raise
-        finally:
-            events.close()
-        if view.status is not TaskStatus.succeeded:
-            return task.outcome(view)
-        if payload is None:
-            payload = client.get_task_result(self.workspace, view.id)
-        if payload.encoding is not Encoding.json:
-            msg = f"task {task.task_id} returned a {payload.encoding.value} result, not JSON"
-            raise ClientHandleError(msg)
-        return payload.value
+    async def async_remote(self, *args: Any, **kwargs: Any) -> R:
+        return await to_thread(self.remote, *args, **kwargs)
 
-    async def async_remote(self, *args: Any, **kwargs: Any) -> JsonValue:
-        return await asyncio.to_thread(self.remote_json, *args, **kwargs)
+    def spawn(self, *args: Any, **kwargs: Any) -> FunctionCall[R]:
+        caller = self._caller()
+        return caller.spawn([caller.input(args, kwargs)])[0]
 
-    async def async_remote_json(self, *args: Any, **kwargs: Any) -> JsonValue:
-        return await asyncio.to_thread(self.remote_json, *args, **kwargs)
+    async def async_spawn(self, *args: Any, **kwargs: Any) -> FunctionCall[R]:
+        return await to_thread(self.spawn, *args, **kwargs)
 
-    def _api(self) -> ApiClient:
+    def spawn_map(self, inputs: Sequence[Any]) -> list[FunctionCall[R]]:
+        caller = self._caller()
+        return caller.spawn([caller.input(map_arguments(value), {}) for value in inputs])
+
+    def map(self, inputs: Sequence[Any]) -> Iterator[R | None]:
+        caller = self._caller()
+        yield from caller.map([caller.input(map_arguments(value), {}) for value in inputs])
+
+    def _caller(self) -> FunctionCaller[R]:
         if self._client is None:
             config = resolve_control_client_config(endpoint=self.endpoint, workspace=self.workspace)
             self._client = api_client(config)
-        return self._client
+        return FunctionCaller(
+            self._client,
+            self.workspace,
+            self.app,
+            self.name,
+            read=self.read,
+        )
 
 
 @dataclass(slots=True)
@@ -184,8 +154,8 @@ class EndpointHandle(_HttpHandle):
         return self._send(
             method=method,
             json_body={
-                "args": [_json_argument(item) for item in args],
-                "kwargs": {key: _json_argument(item) for key, item in kwargs.items()},
+                "args": to_json_value(args),
+                "kwargs": to_json_value(kwargs),
             },
         )
 
@@ -193,7 +163,7 @@ class EndpointHandle(_HttpHandle):
         return await asyncio.to_thread(self.request, *args, **kwargs)
 
 
-class ASGIHandle(_HttpHandle):
+class WebHandle(_HttpHandle):
     def request(
         self,
         *,
@@ -229,55 +199,11 @@ class ASGIHandle(_HttpHandle):
         )
 
 
-def handle_from_manifest(
-    manifest: ResourceManifest | Mapping[str, JsonValue],
-    *,
-    endpoint: str,
-    workspace: str,
-) -> FunctionHandle | EndpointHandle | ASGIHandle:
-    selected = (
-        manifest
-        if isinstance(manifest, ResourceManifest)
-        else ResourceManifest.model_validate(manifest)
-    )
-    if selected.kind is ResourceKind.Function:
-        return FunctionHandle(selected, endpoint=endpoint, workspace=workspace)
-    if selected.kind is ResourceKind.Endpoint:
-        return EndpointHandle(selected, endpoint=endpoint, workspace=workspace)
-    if selected.kind is ResourceKind.Asgi:
-        return ASGIHandle(selected, endpoint=endpoint, workspace=workspace)
-    assert_never(selected.kind)
-
-
-def _follow_run(
-    events: Iterator[TaskRunEvent], view: TaskView, payload: Payload | None
-) -> tuple[TaskView, Payload | None]:
-    try:
-        for event in events:
-            if event.task is not None:
-                view, payload = event.task, event.result
-    except ApiConnectionError:
-        pass
-    return view, payload
-
-
-def _json_argument(value: object) -> JsonValue:
-    if isinstance(value, BaseModel):
-        return to_json_value(value.model_dump(mode="json", by_alias=True))
-    if isinstance(value, list | tuple | set | frozenset):
-        return [_json_argument(item) for item in cast("Iterable[object]", value)]
-    if isinstance(value, Mapping):
-        entries = cast("Mapping[object, object]", value)
-        return {str(key): _json_argument(item) for key, item in entries.items()}
-    return to_json_value(value)
-
-
 __all__ = [
-    "ASGIHandle",
     "ClientHandleError",
     "EndpointHandle",
     "FunctionHandle",
     "ResourceKind",
     "ResourceManifest",
-    "handle_from_manifest",
+    "WebHandle",
 ]

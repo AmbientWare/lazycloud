@@ -1,13 +1,12 @@
 """A minimal runner for host runtime tests.
 
-It speaks contracts/runner.yaml with JSON payloads only, so tests exercise the
+It speaks contracts/runner.yaml, so tests exercise the
 supervisor and agent against the real protocol without python/runner. Inputs are {"args": [...], "kwargs": {...}}.
 """
 
 import importlib
 import json
 import os
-import pickle
 import socket
 import struct
 import sys
@@ -106,12 +105,11 @@ def run(sock, handler, invoke, payload, threaded):
         write_frame(
             sock,
             {"type": "failed", "attempt_id": invoke["attempt_id"], "error": error(exc)},
-            pickle.dumps(exc),
         )
     else:
         write_frame(
             sock,
-            {"type": "succeeded", "attempt_id": invoke["attempt_id"], "result_encoding": "json"},
+            {"type": "succeeded", "attempt_id": invoke["attempt_id"]},
             json.dumps(result).encode(),
         )
 

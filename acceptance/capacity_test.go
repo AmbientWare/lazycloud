@@ -57,7 +57,7 @@ async def app(scope, receive, send):
 `
 
 func holdSpec(source, name string, concurrency, maxContainers, maxPending int) apitypes.WorkloadSpec {
-	s := asgiSpec(source, name, "app:app", apitypes.HttpKindAsgi, concurrency)
+	s := asgiSpec(source, name, "app:app", apitypes.HttpKindWeb, concurrency)
 	timeout := 2 * int(testkit.WaitLimit.Seconds())
 	s.TimeoutSeconds, s.MaxPendingTasks = &timeout, &maxPending
 	s.Autoscaler = &apitypes.Autoscaler{MaxContainers: &maxContainers, TasksPerContainer: &concurrency}
@@ -277,7 +277,7 @@ func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 	}
 	p.deploy("load", specs...)
 	for _, row := range rows {
-		p.burst(p.describe("load", apitypes.WorkloadKindAsgi, row.name).Url, row.concurrency*row.containers, row.maxPending, row.rejected)
+		p.burst(p.describe("load", apitypes.WorkloadKindWeb, row.name).Url, row.concurrency*row.containers, row.maxPending, row.rejected)
 	}
 
 	edges := [edgesInTurn]string{p.edgeAddr, p.startEdge()}
@@ -286,7 +286,7 @@ func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, edges[dialed.Add(1)%edgesInTurn])
 	}}}
 	for _, row := range rows {
-		p.queueAcrossEdges(row.name, p.describe("load", apitypes.WorkloadKindAsgi, row.name).Url, row.concurrency*row.containers, row.maxPending, both)
+		p.queueAcrossEdges(row.name, p.describe("load", apitypes.WorkloadKindWeb, row.name).Url, row.concurrency*row.containers, row.maxPending, both)
 	}
 }
 

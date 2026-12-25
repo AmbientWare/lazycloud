@@ -4,7 +4,6 @@ version = "0.1.0"
 description = "In-container Python runner entrypoints."
 requires-python = ">=3.11"
 dependencies = [
-    "cloudpickle>=3,<4",
     "lazycloud-client==0.1.0",
     "pydantic>=2.12,<3",
     "uvicorn==0.55.0",

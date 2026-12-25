@@ -31,8 +31,8 @@ const (
 func result(t *testing.T, c *hostproto.CompleteTaskRequest) string {
 	t.Helper()
 	success := c.GetSuccess()
-	if success == nil || success.GetEncoding() != hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON {
-		t.Fatalf("expected a JSON success, got %v", c)
+	if success == nil {
+		t.Fatalf("expected a success, got %v", c)
 	}
 	return string(success.GetResult())
 }
@@ -114,7 +114,7 @@ func TestAgentRunsTasksThenStops(t *testing.T) {
 	s.acked(t, cancel.GetCommandId())
 	e.server.enqueue(id, &hostproto.ClaimedTask{
 		TaskId: uuid.NewString(), AttemptId: early, AttemptNumber: 1,
-		InputEncoding: hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON, Input: []byte(`{"args": ["hang"]}`),
+		Input: []byte(`{"args": ["hang"]}`),
 	})
 	if got := result(t, e.completion(e.task(id, `{"args": ["total", [2]]}`))); got != "2" {
 		t.Fatalf("after an attempt cancelled before its claim %q", got)

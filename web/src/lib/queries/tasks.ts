@@ -23,7 +23,7 @@ export function isRequest(row: TaskRow): row is Schemas["HttpRequest"] {
 }
 
 export function servesRequests(kind: string): boolean {
-  return kind === "endpoint" || kind === "asgi";
+  return kind === "endpoint" || kind === "web";
 }
 
 export function taskFinished(status: Schemas["TaskStatus"]): boolean {

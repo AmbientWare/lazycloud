@@ -99,7 +99,7 @@ func queryValue(value string) json.RawMessage {
 // result, returned beside the invocation; it is nil when the invocation
 // carries none.
 func Invoke(ctx context.Context, exec *execution.Execution, listener *database.Listener, req execution.SubmitRequest, arguments []byte, wait time.Duration) (apitypes.Invocation, *execution.Result, error) {
-	req.Inputs = []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: arguments}}}
+	req.Inputs = []execution.TaskInput{{Arguments: arguments}}
 	tasks, err := exec.Submit(ctx, req)
 	if err != nil {
 		return apitypes.Invocation{}, nil, err
@@ -116,12 +116,7 @@ func Invoke(ctx context.Context, exec *execution.Execution, listener *database.L
 	if err != nil {
 		return apitypes.Invocation{}, nil, err
 	}
-	if result.Encoding != execution.EncodingJSON {
-		out.ResultOmitted = new(true)
-		return out, nil, nil
-	}
-	value := json.RawMessage(result.Data)
-	out.Result = &value
+	out.Result = &result.Value
 	return out, &result, nil
 }
 

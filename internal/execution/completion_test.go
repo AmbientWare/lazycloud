@@ -41,7 +41,7 @@ func completeBatch(t *testing.T, e *Execution, f batchFixture) {
 	t.Helper()
 	var batch []Completion
 	for i, attempt := range f.attempts {
-		o := AttemptOutcome{Attempt: attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte(`1`)}}
+		o := AttemptOutcome{Attempt: attempt, State: AttemptSucceeded, Result: []byte(`1`)}
 		if i == 0 {
 			o = AttemptOutcome{Attempt: attempt, State: AttemptFailed, Failure: &Failure{Kind: FailureUserError, Message: "bad"}}
 		}
@@ -49,7 +49,7 @@ func completeBatch(t *testing.T, e *Execution, f batchFixture) {
 	}
 	mid := len(batch) / 2
 	stale := []Completion{
-		{Container: f.container, Outcome: AttemptOutcome{Attempt: f.otherHosts, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte(`2`)}}},
+		{Container: f.container, Outcome: AttemptOutcome{Attempt: f.otherHosts, State: AttemptSucceeded, Result: []byte(`2`)}},
 		batch[1],
 	}
 	batch = append(batch[:mid], append(stale, batch[mid:]...)...)
@@ -105,12 +105,12 @@ where t.id = any($1)`, large.tasks, uuid.UUID(large.otherHosts)).Scan(&succeeded
 	f := runningBatch(t, pool, `{}`, 3)
 	batch := make([]Completion, len(f.attempts))
 	for i, attempt := range f.attempts {
-		encoding := EncodingJSON
+		result := []byte(`1`)
 		if i == 1 {
-			encoding = "bogus"
+			result = nil
 		}
 		batch[i] = Completion{Container: f.container, Outcome: AttemptOutcome{
-			Attempt: attempt, State: AttemptSucceeded, Result: &Payload{Encoding: encoding, Data: []byte(`1`)},
+			Attempt: attempt, State: AttemptSucceeded, Result: result,
 		}}
 	}
 	errs := e.CompleteAttempts(t.Context(), f.host, batch)
@@ -140,7 +140,7 @@ with up as (select * from tasks where id = any($1)),
      dep as (insert into tasks (workspace_id, workload_id, release_id, status, attempt_count, max_attempts, unmet_dependencies)
              select workspace_id, workload_id, release_id, 'queued', 0, 1, 2 from up limit 2 returning id),
      pair as (select id, row_number() over (order by id) n from dep),
-     ins as (insert into task_inputs (task_id, encoding, data) select id, 'json', '1' from dep),
+     ins as (insert into task_inputs (task_id, data) select id, '1' from dep),
      edges as (insert into task_dependencies (task_id, depends_on)
                select pair.id, u from pair, unnest(case when pair.n = 1 then array[$2::uuid, $5::uuid] else array[$4::uuid, $3::uuid] end) u)
 select (select id from pair where n = 1), (select id from pair where n = 2)`,
@@ -162,7 +162,7 @@ select (select id from pair where n = 1), (select id from pair where n = 2)`,
 	finishPair := func(succeeds, fails int) error {
 		return pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 			_, err := e.finishAttempts(ctx, tx, []AttemptOutcome{
-				{Attempt: f.attempts[succeeds], State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte(`1`)}},
+				{Attempt: f.attempts[succeeds], State: AttemptSucceeded, Result: []byte(`1`)},
 				{Attempt: f.attempts[fails], State: AttemptFailed, Failure: &Failure{Kind: FailureUserError, Message: "bad"}},
 			})
 			return err

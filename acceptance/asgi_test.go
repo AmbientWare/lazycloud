@@ -106,10 +106,10 @@ func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": asgiApp})
 	p.deploy("web",
-		asgiSpec(source, "service", "app:service", apitypes.HttpKindAsgi, 8),
+		asgiSpec(source, "service", "app:service", apitypes.HttpKindWeb, 8),
 		asgiSpec(source, "talk", "app:talk", apitypes.HttpKindRealtime, 4),
 	)
-	service := p.describe("web", apitypes.WorkloadKindAsgi, "service")
+	service := p.describe("web", apitypes.WorkloadKindWeb, "service")
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.Url+"/headers", nil)
 	if err != nil {
@@ -170,7 +170,7 @@ func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
 	}
 	ws.close()
 
-	talk := p.describe("web", apitypes.WorkloadKindAsgi, "talk")
+	talk := p.describe("web", apitypes.WorkloadKindWeb, "talk")
 	rt := p.dialWebSocket(talk.Url, p.token)
 	rt.send("hello")
 	if got := rt.receive(); got != `{"heard": "hello"}` {

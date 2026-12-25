@@ -38,7 +38,7 @@ func TestContainerPrincipalNeedsTheAssignedHostAndARunningTask(t *testing.T) {
 	}
 
 	if err := e.CompleteAttempts(ctx, f.host, []Completion{{Container: container, Outcome: AttemptOutcome{
-		Attempt: f.attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte("1")},
+		Attempt: f.attempt, State: AttemptSucceeded, Result: []byte("1"),
 	}}})[0]; err != nil {
 		t.Fatal(err)
 	}

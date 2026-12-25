@@ -13,4 +13,4 @@ output-options:
   # workloadRoutes.
   exclude-operation-ids:
     - requestEndpointPath
-    - requestAsgiPath
+    - requestWebPath

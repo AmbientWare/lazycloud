@@ -69,7 +69,7 @@ func InvokePath(workspace, app string, kind apitypes.WorkloadKind, name string) 
 }
 
 // ServeWorkload serves a request the API host received for a deployed
-// endpoint or ASGI app of workspace, whose caller it authenticated for the
+// endpoint or web app of workspace, whose caller it authenticated for the
 // workspace and whose credentials it removed. subpath is the request's path
 // under the workload. The request is admitted, recorded and forwarded as
 // the workload's own host would.

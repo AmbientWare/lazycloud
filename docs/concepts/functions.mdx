@@ -96,37 +96,41 @@ and a pending `FunctionCall` passed to another function arrives as its result.
 
 ## Pass arguments and read results
 
-Calls from the Python SDK carry any serializable Python value, including NumPy
-arrays, dataclasses, custom class instances, tuples, and bytes:
+Arguments and results travel as JSON, so any caller and any language can use
+the same function. The SDK converts what your type hints name: Pydantic models,
+dataclasses, enums, dates, UUIDs, decimals, lists, tuples, sets and
+dictionaries.
 
 ```python
-import numpy as np
-from lazycloud import App, Image
+from dataclasses import dataclass
+from datetime import date
 
-app = App("matrices")
-image = Image(python_version="3.12").add_python_packages(["numpy>=2,<3"])
+from lazycloud import App
+
+app = App("invoices")
 
 
-@app.function(image=image)
-def matrix() -> np.ndarray:
-    return np.arange(6, dtype=np.int64).reshape(2, 3)
+@dataclass
+class Invoice:
+    number: int
+    due: date
+
+
+@app.function()
+def extend(invoice: Invoice, days: int) -> Invoice:
+    return Invoice(invoice.number, date.fromordinal(invoice.due.toordinal() + days))
 ```
 
-The caller needs the same packages and class definitions. Results are
-unpickled, so they should come from code you trust. Arguments are unpickled
-too, so a function can call another with them only when it lists every
-secret the other uses; see [Secrets](/concepts/secrets).
+`extend.remote(Invoice(7, date(2027, 1, 1)), 30)` returns an `Invoice`. Without
+a type hint a value arrives as plain JSON types. Data JSON can't hold, such as
+an array, a data frame or raw bytes, goes in a [volume](/concepts/volumes) or an
+[artifact](/concepts/artifacts), and the call passes its path. A call fails
+when its result has no JSON form, and a function that raises fails its caller
+with a `RemoteTaskError` that carries the original error's type and message.
 
-HTTP calls, `lazycloud run --json`, and
-[exported clients](/concepts/apps#call-deployed-workloads-from-other-projects)
-need JSON, which Pydantic models and dataclasses convert to. When a result has
-no JSON form, an HTTP call answers `"result_omitted": true` and Python can read
-the value from the task. Arguments and results cap at 16 MiB each, so larger
-output goes in a
-[volume](/concepts/volumes) or an [artifact](/concepts/artifacts). A result
-fetched from outside LazyCloud bills as
-[egress](/platform/plans#what-you-pay-for); one function reading another's
-doesn't.
+Arguments and results cap at 16 MiB each. A result fetched from outside
+LazyCloud bills as [egress](/platform/plans#what-you-pay-for); one function
+reading another's doesn't.
 
 ## Retry a failed call
 

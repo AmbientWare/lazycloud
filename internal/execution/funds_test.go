@@ -106,7 +106,7 @@ func TestSubmitNeedsCreditAndRoomForColdWork(t *testing.T) {
 		"resources": {"cpu_millis": 1000, "memory_mib": 512}}`)
 	submit := func() error {
 		_, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize",
-			Inputs: []TaskInput{{Payload: Payload{Encoding: EncodingJSON, Data: []byte("[1]")}}}})
+			Inputs: []TaskInput{{Arguments: []byte("[1]")}}})
 		return err
 	}
 	unwaive(t, pool, f, 0)

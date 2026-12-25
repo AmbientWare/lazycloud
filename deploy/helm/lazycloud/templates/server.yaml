@@ -166,7 +166,7 @@ spec:
       port: 80
       targetPort: http
 ---
-# Workload traffic: endpoint, ASGI and function hosts under the domain and
+# Workload traffic: endpoint, web and function hosts under the domain and
 # verified custom domains, which cloudflared forwards.
 apiVersion: v1
 kind: Service

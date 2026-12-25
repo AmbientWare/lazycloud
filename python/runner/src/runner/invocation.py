@@ -5,30 +5,24 @@ from collections.abc import Callable
 from typing import Any
 
 from lazycloud._shared.callables import InvocationHandler, prepare_callable_arguments
-from lazycloud._shared.function_payloads import FunctionPayloadEncoding
-
-from runner.protocol_models import Encoding
 
 
 def invoke_handler(
     handler: Callable[..., Any],
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
-    *,
-    encoding: Encoding,
 ) -> Any:
-    return resolve(call_handler(handler, args, kwargs, FunctionPayloadEncoding(encoding.value)))
+    return resolve(call_handler(handler, args, kwargs))
 
 
 def call_handler(
     handler: Callable[..., Any],
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
-    encoding: FunctionPayloadEncoding,
 ) -> Any:
     if isinstance(handler, InvocationHandler):
-        return handler.invoke_arguments(args, kwargs, encoding=encoding)
-    args, kwargs = prepare_callable_arguments(handler, args, kwargs, encoding=encoding)
+        return handler.invoke_arguments(args, kwargs)
+    args, kwargs = prepare_callable_arguments(handler, args, kwargs)
     return handler(*args, **kwargs)
 
 

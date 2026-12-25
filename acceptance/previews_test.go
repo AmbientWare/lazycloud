@@ -136,9 +136,7 @@ func TestFunctionPreviewTakesTasksAndLapsesWithoutAFollower(t *testing.T) {
 	if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/demo/previews", apitypes.PreviewRequest{Spec: spec("add", "app:add", source, nil)}, &preview); status != http.StatusCreated {
 		t.Fatalf("create preview: %d", status)
 	}
-	input := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson}
-	value := []byte(`{"args": [2, 3], "kwargs": {}}`)
-	input.Value = (*json.RawMessage)(&value)
+	input := apitypes.TaskInput{Value: json.RawMessage(`{"args": [2, 3], "kwargs": {}}`)}
 	var submitted apitypes.SubmitTasksResponse
 	request := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{input}, ReleaseId: &preview.Id}
 	if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/demo/workloads/function/add/tasks", request, &submitted); status != http.StatusCreated {

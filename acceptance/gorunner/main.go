@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/AmbientWare/lazycloud/internal/runnerproto"
 )
 
@@ -53,7 +55,12 @@ func run() error {
 	case load.Handler == "add" && load.Http == nil:
 		return serveTasks(conn)
 	case load.Handler == "greet" && load.Http != nil:
-		return serveHTTP(conn)
+		return serveHTTP(conn, http.HandlerFunc(greet))
+	case load.Handler == "site" && load.Http != nil:
+		site := http.NewServeMux()
+		site.HandleFunc("GET /about", about)
+		site.HandleFunc("GET /echo", echo)
+		return serveHTTP(conn, site)
 	}
 	refused := runnerproto.LoadFailed{Type: runnerproto.LoadFailedTypeLoadFailed, Error: runnerproto.RunnerError{Type: "handler", Message: "no handler " + load.Handler}}
 	if err := runnerproto.WriteFrame(conn, refused, nil); err != nil {
@@ -94,18 +101,44 @@ func answer(conn io.Writer, invoke runnerproto.Invoke, payload []byte) error {
 		Kwargs struct{ A, B int } `json:"kwargs"`
 	}
 	err := json.Unmarshal(payload, &arguments)
-	if invoke.InputEncoding != runnerproto.Json || err != nil {
+	if err != nil {
 		return runnerproto.WriteFrame(conn, runnerproto.Failed{
 			Type: runnerproto.FailedTypeFailed, AttemptId: invoke.AttemptId,
-			Error: runnerproto.RunnerError{Type: "input", Message: fmt.Sprintf("cannot read %s input: %v", invoke.InputEncoding, err)},
+			Error: runnerproto.RunnerError{Type: "input", Message: fmt.Sprintf("cannot read the arguments: %v", err)},
 		}, nil)
 	}
 	return runnerproto.WriteFrame(conn, runnerproto.Succeeded{
-		Type: runnerproto.SucceededTypeSucceeded, AttemptId: invoke.AttemptId, ResultEncoding: runnerproto.Json,
+		Type: runnerproto.SucceededTypeSucceeded, AttemptId: invoke.AttemptId,
 	}, []byte(strconv.Itoa(arguments.Kwargs.A+arguments.Kwargs.B)))
 }
 
-func serveHTTP(conn io.ReadWriter) error {
+func greet(w http.ResponseWriter, _ *http.Request) {
+	_, python := os.LookupEnv("PYTHONPATH")
+	_, _ = fmt.Fprintf(w, "hello from go, python runtime mounted: %t", python)
+}
+
+func about(w http.ResponseWriter, _ *http.Request) {
+	_, _ = fmt.Fprint(w, "about this go app")
+}
+
+func echo(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.CloseNow() }()
+	for {
+		kind, message, err := conn.Read(r.Context())
+		if err != nil {
+			return
+		}
+		if err := conn.Write(r.Context(), kind, append([]byte("go:"), message...)); err != nil {
+			return
+		}
+	}
+}
+
+func serveHTTP(conn io.ReadWriter, handler http.Handler) error {
 	socket, err := inherited("LAZYCLOUD_HTTP_FD")
 	if err != nil {
 		return err
@@ -114,10 +147,7 @@ func serveHTTP(conn io.ReadWriter) error {
 	if err != nil {
 		return fmt.Errorf("listen on the inherited socket: %w", err)
 	}
-	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, python := os.LookupEnv("PYTHONPATH")
-		_, _ = fmt.Fprintf(w, "hello from go, python runtime mounted: %t", python)
-	})}
+	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: handler}
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 	if err := loaded(conn); err != nil {

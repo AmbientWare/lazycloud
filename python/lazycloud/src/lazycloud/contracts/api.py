@@ -382,20 +382,25 @@ class Autoscaler(APIModel):
     tasks_per_container: Annotated[int, Field(ge=1, le=10000)] = 1
 
 
-class Encoding(StrEnum):
-    json = "json"
-    cloudpickle = "cloudpickle"
+class Payload(APIModel):
+    value: Any
 
 
-class Kind(StrEnum):
-    image = "image"
-    html = "html"
+class TaskInput(Payload):
+    depends_on: Annotated[list[UUID] | None, Field(max_length=100)] = None
 
 
-class RichDisplay(APIModel):
-    kind: Kind
-    value_base64: Annotated[str | None, Field(max_length=1398104)] = None
-    html: Annotated[str | None, Field(max_length=262144)] = None
+class RunTaskRequest(APIModel):
+    input: TaskInput
+    release_id: Annotated[
+        UUID | None,
+        Field(
+            description="Run on this release, such as a prepared one, instead of the active one."
+        ),
+    ] = None
+    parent_task_id: Annotated[
+        UUID | None, Field(description="The task that submits this one, which becomes its parent.")
+    ] = None
 
 
 class WaitTasksRequest(APIModel):
@@ -446,10 +451,6 @@ class TaskFailure(APIModel):
     type: Annotated[str | None, Field(description="The exception type the handler raised.")] = None
     message: str
     traceback: str | None = None
-    exception: Annotated[
-        Base64Bytes | None,
-        Field(description="The cloudpickled exception, when the runner could serialize it."),
-    ] = None
 
 
 class Stream(StrEnum):
@@ -1270,10 +1271,7 @@ class MapKeyPage(APIModel):
 
 class MapEntry(APIModel):
     key: str
-    value: Annotated[
-        Base64Bytes,
-        Field(description="Base64 bytes; SDK values are JSON, or cloudpickle (first byte 0x80)."),
-    ]
+    value: Annotated[Base64Bytes, Field(description="Base64 bytes; SDK values are JSON.")]
     revision: Annotated[
         str,
         Field(description="Changes on every write; pass it as `if_revision` to compare and set."),
@@ -1339,7 +1337,7 @@ class DeploymentPlanAction(StrEnum):
 class WorkloadKind(StrEnum):
     function = "function"
     endpoint = "endpoint"
-    asgi = "asgi"
+    web = "web"
     pod = "pod"
     sandbox = "sandbox"
 
@@ -1525,7 +1523,7 @@ class ImageBuildLogEntry(APIModel):
 
 class HttpKind(StrEnum):
     endpoint = "endpoint"
-    asgi = "asgi"
+    web = "web"
     realtime = "realtime"
 
 
@@ -1550,6 +1548,14 @@ class HttpUrls(APIModel):
     domain_url: Annotated[
         str | None, Field(description="The custom hostname, once its registration is ready.")
     ] = None
+
+
+class ParameterKind(StrEnum):
+    either = "either"
+    positional = "positional"
+    keyword = "keyword"
+    rest_positional = "rest_positional"
+    rest_keyword = "rest_keyword"
 
 
 class InvocationBody(APIModel):
@@ -1620,7 +1626,7 @@ class PreviewState(StrEnum):
 class PreviewKind(StrEnum):
     function = "function"
     endpoint = "endpoint"
-    asgi = "asgi"
+    web = "web"
     realtime = "realtime"
 
 
@@ -2341,13 +2347,13 @@ class Authorization(APIModel):
     ] = None
 
 
-class Kind1(StrEnum):
+class Kind(StrEnum):
     stack = "stack"
     instance = "instance"
 
 
 class AwsLeftover(APIModel):
-    kind: Kind1
+    kind: Kind
     id: str
     region: str
     console_url: str
@@ -2500,7 +2506,7 @@ class AdminMetricsBucket(APIModel):
     deployments: Annotated[int, Field(description="Releases deployed")]
     tasks: Annotated[int, Field(description="Function calls created.")]
     failed_tasks: int
-    requests: Annotated[int, Field(description="HTTP requests endpoints and ASGI apps answered.")]
+    requests: Annotated[int, Field(description="HTTP requests endpoints and web apps answered.")]
     failed_requests: Annotated[int, Field(description="Requests answered with a 5xx status.")]
     container_starts: Annotated[int, Field(description="Containers created.")]
     failed_starts: Annotated[
@@ -2828,14 +2834,14 @@ class CreditPaymentStatus(StrEnum):
     cancelled = "cancelled"
 
 
-class Kind2(StrEnum):
+class Kind1(StrEnum):
     manual = "manual"
     automatic = "automatic"
 
 
 class CreditPurchase(APIModel):
     id: UUID
-    kind: Kind2
+    kind: Kind1
     amount_nanos: int
     status: CreditPaymentStatus
     checkout_url: Annotated[
@@ -3443,9 +3449,17 @@ class Resources(APIModel):
     ] = None
 
 
-class ResultDisplay(APIModel):
-    text: Annotated[str, Field(max_length=65536)]
-    rich: RichDisplay | None = None
+class SubmitTasksRequest(APIModel):
+    inputs: Annotated[list[TaskInput], Field(max_length=1000, min_length=1)]
+    release_id: Annotated[
+        UUID | None,
+        Field(
+            description="Run on this release, such as a prepared one, instead of the active one."
+        ),
+    ] = None
+    parent_task_id: Annotated[
+        UUID | None, Field(description="The task that submits these, which becomes their parent.")
+    ] = None
 
 
 class TaskPendingProgress(APIModel):
@@ -3741,6 +3755,17 @@ class HttpSpec(APIModel):
     workers: Annotated[int, Field(ge=1, le=64)] = 1
 
 
+class ClientParameter(APIModel):
+    name: str
+    json_schema: Annotated[
+        dict[str, Any],
+        Field(description="A JSON Schema (2020-12); an empty object allows any value."),
+    ]
+    required: bool
+    default: Annotated[Any | None, Field(description="The value of an omitted parameter.")] = None
+    kind: ParameterKind
+
+
 class ContainerLogList(APIModel):
     data: list[ContainerLogEntry]
 
@@ -4032,128 +4057,6 @@ class Me(APIModel):
     workspaces: list[Workspace]
 
 
-class WorkloadSpec(APIModel):
-    kind: WorkloadKind
-    name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
-    runtime: Runtime | None = None
-    handler: Annotated[
-        str | None,
-        Field(
-            description="The handler the runtime loads; pods have none.",
-            max_length=1024,
-            min_length=1,
-        ),
-    ] = None
-    source: SourceRef
-    image: ImageSpec
-    resources: Resources
-    timeout_seconds: Annotated[int, Field(ge=1, le=86400)] = 3600
-    retry_policy: RetryPolicy | None = None
-    concurrency: Annotated[
-        int,
-        Field(description="Tasks one container runs at once, one process per slot.", ge=1, le=256),
-    ] = 1
-    keep_warm_seconds: Annotated[
-        int | None,
-        Field(
-            description="Idle seconds before a container above the minimum stops.", ge=-1, le=86400
-        ),
-    ] = None
-    autoscaler: Autoscaler | None = None
-    max_pending_tasks: Annotated[int, Field(ge=1, le=1000000)] = 100
-    environment: dict[str, str] | None = None
-    metadata: Annotated[
-        dict[str, Any] | None,
-        Field(description="Custom metadata stored with the workload's release.", max_length=64),
-    ] = None
-    cron: Annotated[
-        str | None,
-        Field(description="Run the function on this UTC schedule.", max_length=160, min_length=1),
-    ] = None
-    secrets: Annotated[
-        list[SecretName] | None,
-        Field(
-            description="Secrets the container receives as environment variables of the same name.",
-            max_length=100,
-        ),
-    ] = None
-    callback_url: Annotated[
-        str | None,
-        Field(
-            description="Receives a signed POST when a task is retried or finishes.",
-            max_length=2048,
-        ),
-    ] = None
-    in_process: Annotated[
-        bool, Field(description="Run the concurrency slots as threads of one runner process.")
-    ] = False
-    lifecycle_hooks: LifecycleHooks | None = None
-    placement: Placement | None = None
-    volumes: Annotated[list[VolumeMountSpec] | None, Field(max_length=32)] = None
-    client_contract: Annotated[
-        dict[str, Any] | None,
-        Field(description="The signature `lazycloud app export` types clients from."),
-    ] = None
-    http: HttpSpec | None = None
-    authorized: Annotated[
-        bool | None, Field(description="Whether requests to the workload's URLs need a token.")
-    ] = None
-    pod: PodSpec | None = None
-    disks: Annotated[
-        list[DiskMountSpec] | None,
-        Field(
-            description="Durable disks; a workload with one runs at most one container.",
-            max_length=8,
-        ),
-    ] = None
-    docker_enabled: Annotated[
-        bool,
-        Field(description="Run a Docker daemon in each container; the image must include Docker."),
-    ] = False
-    checkpoint: CheckpointSpec | None = None
-
-
-class Release(APIModel):
-    id: UUID
-    name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
-    version: Annotated[
-        int | None,
-        Field(description="The deployed version; absent for a working-tree or preview release."),
-    ] = None
-    created_at: AwareDatetime
-    spec: WorkloadSpec
-    url: Annotated[
-        str | None, Field(description="Where the workload answers, following the active release.")
-    ] = None
-    invoke_path: Annotated[
-        str | None, Field(description="The workload on the API host, following the active release.")
-    ] = None
-
-
-class Payload(APIModel):
-    encoding: Encoding
-    value: Any | None = None
-    data: Base64Bytes | None = None
-    display: ResultDisplay | None = None
-
-
-class TaskInput(Payload):
-    depends_on: Annotated[list[UUID] | None, Field(max_length=100)] = None
-
-
-class RunTaskRequest(APIModel):
-    input: TaskInput
-    release_id: Annotated[
-        UUID | None,
-        Field(
-            description="Run on this release, such as a prepared one, instead of the active one."
-        ),
-    ] = None
-    parent_task_id: Annotated[
-        UUID | None, Field(description="The task that submits this one, which becomes its parent.")
-    ] = None
-
-
 class Task(APIModel):
     id: UUID
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
@@ -4272,23 +4175,17 @@ class DeploymentPlan(APIModel):
     ]
 
 
-class WorkloadDetail(APIModel):
-    workload: Workload
-    release: Annotated[
-        Release,
-        Field(
-            description="The definition the active version runs, or the version the request names."
-        ),
-    ]
-    http: HttpUrls | None = None
-    schedule: Annotated[Schedule | None, Field(description="When a scheduled function runs.")] = (
-        None
-    )
-
-
 class TaskPage(APIModel):
     tasks: list[Task]
     next_cursor: str | None = None
+
+
+class ClientContract(APIModel):
+    parameters: list[ClientParameter]
+    return_schema: Annotated[
+        dict[str, Any],
+        Field(description="A JSON Schema (2020-12); an empty object allows any value."),
+    ]
 
 
 class Invocation(APIModel):
@@ -4296,16 +4193,6 @@ class Invocation(APIModel):
     result: Annotated[
         Any | None, Field(description="The JSON value the function returned, once it succeeded.")
     ] = None
-    result_omitted: Annotated[
-        bool | None, Field(description="The function succeeded with a value that has no JSON form.")
-    ] = None
-
-
-class PreviewRequest(APIModel):
-    spec: WorkloadSpec
-    timeout_seconds: Annotated[
-        int, Field(description="Stop after this long; 0 runs until stopped.", ge=0, le=86400)
-    ] = 0
 
 
 class ComputeSummary(APIModel):
@@ -4320,6 +4207,140 @@ class ComputeSummary(APIModel):
     ]
     cost: Cost
     workload_count: int
+
+
+class WorkloadSpec(APIModel):
+    kind: WorkloadKind
+    name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
+    runtime: Runtime | None = None
+    handler: Annotated[
+        str | None,
+        Field(
+            description="The handler the runtime loads; pods have none.",
+            max_length=1024,
+            min_length=1,
+        ),
+    ] = None
+    source: SourceRef
+    image: ImageSpec
+    resources: Resources
+    timeout_seconds: Annotated[int, Field(ge=1, le=86400)] = 3600
+    retry_policy: RetryPolicy | None = None
+    concurrency: Annotated[
+        int,
+        Field(description="Tasks one container runs at once, one process per slot.", ge=1, le=256),
+    ] = 1
+    keep_warm_seconds: Annotated[
+        int | None,
+        Field(
+            description="Idle seconds before a container above the minimum stops.", ge=-1, le=86400
+        ),
+    ] = None
+    autoscaler: Autoscaler | None = None
+    max_pending_tasks: Annotated[int, Field(ge=1, le=1000000)] = 100
+    environment: dict[str, str] | None = None
+    metadata: Annotated[
+        dict[str, Any] | None,
+        Field(description="Custom metadata stored with the workload's release.", max_length=64),
+    ] = None
+    cron: Annotated[
+        str | None,
+        Field(description="Run the function on this UTC schedule.", max_length=160, min_length=1),
+    ] = None
+    secrets: Annotated[
+        list[SecretName] | None,
+        Field(
+            description="Secrets the container receives as environment variables of the same name.",
+            max_length=100,
+        ),
+    ] = None
+    callback_url: Annotated[
+        str | None,
+        Field(
+            description="Receives a signed POST when a task is retried or finishes.",
+            max_length=2048,
+        ),
+    ] = None
+    in_process: Annotated[
+        bool, Field(description="Run the concurrency slots as threads of one runner process.")
+    ] = False
+    lifecycle_hooks: LifecycleHooks | None = None
+    placement: Placement | None = None
+    volumes: Annotated[list[VolumeMountSpec] | None, Field(max_length=32)] = None
+    client_contract: ClientContract | None = None
+    http: HttpSpec | None = None
+    authorized: Annotated[
+        bool | None, Field(description="Whether requests to the workload's URLs need a token.")
+    ] = None
+    pod: PodSpec | None = None
+    disks: Annotated[
+        list[DiskMountSpec] | None,
+        Field(
+            description="Durable disks; a workload with one runs at most one container.",
+            max_length=8,
+        ),
+    ] = None
+    docker_enabled: Annotated[
+        bool,
+        Field(description="Run a Docker daemon in each container; the image must include Docker."),
+    ] = False
+    checkpoint: CheckpointSpec | None = None
+
+
+class Release(APIModel):
+    id: UUID
+    name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
+    version: Annotated[
+        int | None,
+        Field(description="The deployed version; absent for a working-tree or preview release."),
+    ] = None
+    created_at: AwareDatetime
+    spec: WorkloadSpec
+    url: Annotated[
+        str | None, Field(description="Where the workload answers, following the active release.")
+    ] = None
+    invoke_path: Annotated[
+        str | None, Field(description="The workload on the API host, following the active release.")
+    ] = None
+
+
+class TaskRunEvent(APIModel):
+    task: Task | None = None
+    log: LogEntry | None = None
+    result: Payload | None = None
+
+
+class SubmitTasksResponse(APIModel):
+    tasks: list[Task]
+
+
+class FinishedTask(APIModel):
+    task: Task
+    result: Payload | None = None
+    result_omitted: Annotated[
+        bool, Field(description="The task succeeded and its result is not inline.")
+    ]
+
+
+class WorkloadDetail(APIModel):
+    workload: Workload
+    release: Annotated[
+        Release,
+        Field(
+            description="The definition the active version runs, or the version the request names."
+        ),
+    ]
+    http: HttpUrls | None = None
+    schedule: Annotated[Schedule | None, Field(description="When a scheduled function runs.")] = (
+        None
+    )
+
+
+class PreviewRequest(APIModel):
+    spec: WorkloadSpec
+    timeout_seconds: Annotated[
+        int, Field(description="Stop after this long; 0 runs until stopped.", ge=0, le=86400)
+    ] = 0
 
 
 class DeploymentRequest(APIModel):
@@ -4340,37 +4361,6 @@ class Deployment(APIModel):
     releases: list[Release]
     pruned: Annotated[list[WorkloadName], Field(description="Workloads the prune deleted.")]
     removed_versions: Annotated[int, Field(description="Versions of the pruned workloads.")]
-
-
-class SubmitTasksRequest(APIModel):
-    inputs: Annotated[list[TaskInput], Field(max_length=1000, min_length=1)]
-    release_id: Annotated[
-        UUID | None,
-        Field(
-            description="Run on this release, such as a prepared one, instead of the active one."
-        ),
-    ] = None
-    parent_task_id: Annotated[
-        UUID | None, Field(description="The task that submits these, which becomes their parent.")
-    ] = None
-
-
-class TaskRunEvent(APIModel):
-    task: Task | None = None
-    log: LogEntry | None = None
-    result: Payload | None = None
-
-
-class SubmitTasksResponse(APIModel):
-    tasks: list[Task]
-
-
-class FinishedTask(APIModel):
-    task: Task
-    result: Payload | None = None
-    result_omitted: Annotated[
-        bool, Field(description="The task succeeded and its result is not inline.")
-    ]
 
 
 class WaitTasksResponse(APIModel):

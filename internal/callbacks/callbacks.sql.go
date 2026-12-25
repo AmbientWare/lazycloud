@@ -79,8 +79,7 @@ func (q *Queries) CallbackDeliveries(ctx context.Context, ids []int64) ([]Callba
 }
 
 const callbackResult = `-- name: CallbackResult :one
-select encoding,
-       (case when octet_length(data) <= $1::int then data end)::bytea as data
+select (case when octet_length(data) <= $1::int then data end)::bytea as data
 from task_results
 where task_id = $2
 `
@@ -90,18 +89,13 @@ type CallbackResultParams struct {
 	TaskID   uuid.UUID
 }
 
-type CallbackResultRow struct {
-	Encoding string
-	Data     []byte
-}
-
 // The task's result for one delivery: its data only when it is at most
 // max_bytes, so no batch holds large results.
-func (q *Queries) CallbackResult(ctx context.Context, arg CallbackResultParams) (CallbackResultRow, error) {
+func (q *Queries) CallbackResult(ctx context.Context, arg CallbackResultParams) ([]byte, error) {
 	row := q.db.QueryRow(ctx, callbackResult, arg.MaxBytes, arg.TaskID)
-	var i CallbackResultRow
-	err := row.Scan(&i.Encoding, &i.Data)
-	return i, err
+	var data []byte
+	err := row.Scan(&data)
+	return data, err
 }
 
 const claimDueCallbacks = `-- name: ClaimDueCallbacks :many

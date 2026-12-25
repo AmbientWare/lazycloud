@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
-from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import update_wrapper
 from pathlib import Path
@@ -14,7 +11,6 @@ from typing import (
     Generic,
     ParamSpec,
     TypeVar,
-    cast,
     overload,
 )
 from uuid import UUID
@@ -23,6 +19,7 @@ from pydantic import ValidationError
 
 from lazycloud._invocation import encode_arguments, prepare_arguments, serialize_result
 from lazycloud._shared.autoscaling import Autoscaler
+from lazycloud._shared.callables import result_reader
 from lazycloud._shared.callbacks import normalize_callback_url
 from lazycloud._shared.deployment_records import (
     DEFAULT_CPU,
@@ -36,11 +33,9 @@ from lazycloud._shared.deployment_records import (
     RequestAndLimit,
 )
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.function_payloads import FunctionPayloadEncoding
 from lazycloud._shared.gpu import gpu_preference
 from lazycloud._shared.image_building.python import python_minor_version
 from lazycloud._shared.resources import parse_memory_mib
-from lazycloud._shared.serialization import is_list, is_tuple, to_json_value
 from lazycloud._shared.tasks import RetryPolicy, TaskPolicy
 from lazycloud.abstractions.image import ImageBuildResult
 from lazycloud.abstractions.metadata import (
@@ -54,46 +49,30 @@ from lazycloud.abstractions.metadata import (
 )
 from lazycloud.abstractions.volume import VolumeExport, VolumeMount
 from lazycloud.aio import to_thread
-from lazycloud.client_contracts import build_client_contract
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.env import called_on_import, is_local
 from lazycloud.exceptions import (
-    FunctionNotDeployedError,
-    MapSubmissionError,
+    FunctionOperationError,
     SdkError,
 )
-from lazycloud.progress import PendingProgressReporter
 from lazycloud.references import dotted_reference
-from lazycloud.session.interrupts import cancel_tasks, uninterrupted
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
-
     from lazycloud.abstractions.shell import ShellSession
     from lazycloud.clients.api import ApiClient
     from lazycloud.contracts.api import (
         Deployment,
-        LogEntry,
-        Payload,
         Preview,
         TaskInput,
-        TaskRunEvent,
         WorkloadSpec,
     )
-    from lazycloud.contracts.api import Task as TaskView
-    from lazycloud.session.task import FunctionCall, Task
-    from lazycloud.terminal import Terminal, TerminalStep
+    from lazycloud.session.calls import FunctionCaller
+    from lazycloud.session.task import FunctionCall
+    from lazycloud.terminal import Terminal
 
-
-MAX_SUBMIT_BATCH = 1000
-QUEUED_POLL_SECONDS = 1.0
 
 P = ParamSpec("P")
 R = TypeVar("R")
-
-
-class FunctionOperationError(SdkError):
-    pass
 
 
 class _Unset:
@@ -104,7 +83,6 @@ _UNSET = _Unset()
 
 
 class HandlerCallable(Generic[P, R]):
-    local_encoding: ClassVar[FunctionPayloadEncoding]
     func: Callable[P, R]
     name: str | None
     inputs: SchemaInput
@@ -119,16 +97,8 @@ class HandlerCallable(Generic[P, R]):
             return serialize_result(self.func, self.func(*args, **kwargs), self.outputs)
         return self.invoke_arguments(args, kwargs)
 
-    def invoke_arguments(
-        self,
-        args: tuple[Any, ...],
-        kwargs: dict[str, Any],
-        *,
-        encoding: FunctionPayloadEncoding | None = None,
-    ) -> R:
-        prepared_args, prepared_kwargs = prepare_arguments(
-            self.func, args, kwargs, self.inputs, encoding=encoding or self.local_encoding
-        )
+    def invoke_arguments(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> R:
+        prepared_args, prepared_kwargs = prepare_arguments(self.func, args, kwargs, self.inputs)
         return serialize_result(
             self.func, self.func(*prepared_args, **prepared_kwargs), self.outputs
         )
@@ -136,7 +106,6 @@ class HandlerCallable(Generic[P, R]):
 
 @dataclass
 class Function(HandlerCallable[P, R], WorkloadOptions):
-    local_encoding: ClassVar[FunctionPayloadEncoding] = FunctionPayloadEncoding.Cloudpickle
     kind: ClassVar[DeploymentKind] = DeploymentKind.Function
     func: Callable[P, R]
     _app_slug: str
@@ -199,6 +168,8 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
     def workload_spec(
         self, *, handler: str, source_sha256: str, image: ImageBuildResult
     ) -> WorkloadSpec:
+        from lazycloud.client_contracts import build_client_contract
+
         spec = base_workload_spec(self, kind="function", source_sha256=source_sha256, image=image)
         spec["runtime"] = "python"
         spec["handler"] = handler
@@ -310,14 +281,15 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         """Run one task remotely, print its output as it arrives and return its value.
 
         From a laptop the call runs the working tree, which is uploaded on the
-        first call. A failed task raises the exception the function raised. A
+        first call. A failed task raises RemoteTaskError. A
         dropped connection resumes following the task; Ctrl-C, or a connection
         that cannot be restored, cancels it.
         """
-        return self._remote_call(args, kwargs)
+        caller = self._caller()
+        return caller.run(self._input(caller, args, kwargs))
 
     async def async_remote(self, *args: P.args, **kwargs: P.kwargs) -> R:
-        return await to_thread(self._remote_call, args, kwargs)
+        return await to_thread(self.remote, *args, **kwargs)
 
     @overload
     def spawn(self, *args: P.args, **kwargs: P.kwargs) -> FunctionCall[R]: ...
@@ -331,11 +303,8 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         The task is detached: Ctrl-C while waiting on the call leaves it running,
         unlike `.remote()` and `.map()`. Ctrl-C during the submit cancels it.
         """
-        from lazycloud.session.task import FunctionCall
-
-        client, workspace = self._invocation_session()
-        task = self._submit(client, workspace, [self._input(args, kwargs, workspace)])[0]
-        return FunctionCall(task)
+        caller = self._caller()
+        return caller.spawn([self._input(caller, args, kwargs)])[0]
 
     @overload
     async def async_spawn(self, *args: P.args, **kwargs: P.kwargs) -> FunctionCall[R]: ...
@@ -348,213 +317,56 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
 
     def spawn_map(self, inputs: Sequence[Any]) -> list[FunctionCall[R]]:
         """Submit one task per input, in batches, and return the calls in input order."""
-        from lazycloud.session.task import FunctionCall
-
         if not inputs:
             return []
-        client, workspace = self._invocation_session()
-        payloads = [self._input(_map_args(value), {}, workspace) for value in inputs]
-        return [FunctionCall(task) for task in self._submit(client, workspace, payloads)]
+        caller, calls = self._map_calls(inputs)
+        return caller.spawn(calls)
 
     def map(self, inputs: Sequence[Any]) -> Iterator[R | None]:
         """Yield each input's value in input order; a failed task yields None.
 
         Ctrl-C while waiting cancels the tasks whose values were not yielded.
         """
-        from lazycloud.session.task import decode_payload, wait_in_order
+        if not inputs:
+            return
+        caller, calls = self._map_calls(inputs)
+        yield from caller.map(calls)
 
-        tasks = [call.task for call in self.spawn_map(inputs)]
-        finished = wait_in_order(tasks)
-        for n in range(len(tasks)):
-            try:
-                result = next(finished)
-            except KeyboardInterrupt:
-                cancel_tasks(tasks[n:])
-                raise
-            if isinstance(result, Exception):
-                raise result
-            if not result.ok:
-                self._error(f"Task failed during map: {result.error or result.status.value}")
-                yield None
-                continue
-            yield None if result.value is None else cast(R, decode_payload(result.value))
+    def _map_calls(self, inputs: Sequence[Any]) -> tuple[FunctionCaller[R], list[TaskInput]]:
+        from lazycloud.session.calls import map_arguments
 
-    def submit_json(self, args: Sequence[Any], kwargs: Mapping[str, Any]) -> Task:
-        """Submit one task with JSON arguments; its result comes back as JSON."""
-        from lazycloud.contracts.api import Encoding, TaskInput
+        caller = self._caller()
+        return caller, [self._input(caller, map_arguments(value), {}) for value in inputs]
 
-        client, workspace = self._invocation_session()
-        payload = TaskInput(
-            encoding=Encoding.json,
-            value={"args": to_json_value(list(args)), "kwargs": to_json_value(dict(kwargs))},
-        )
-        return self._submit(client, workspace, [payload])[0]
+    def _read_result(self, value: Any) -> R:
+        if self.outputs is not None:
+            return value
+        return result_reader(self.func)(value)
 
-    def run_task(self, task: Task) -> Any:
-        """Follow a submitted task's output until it finishes, then return its outcome."""
-        from lazycloud._terminal.formatting import short_id
-
-        with self._task_step() as step:
-            step.update(f"{short_id(task.task_id)} submitted")
-            return self._follow(task, step)
-
-    def _remote_call(self, args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> R:
-        from lazycloud._terminal.formatting import short_id
-        from lazycloud.contracts.api import RunTaskRequest
-        from lazycloud.session.task import Task
-
-        client, workspace = self._invocation_session()
-        request = RunTaskRequest(
-            input=self._input(args, kwargs, workspace), **self._target(workspace)
-        )
-        with self._task_step() as step:
-            events = client.run_task(workspace, self._app_slug, self.resource_name, request)
-            try:
-                admitted, interrupted = uninterrupted(lambda: next(events, None))
-            except SdkError as exc:
-                error = self._admission_error(exc, workspace)
-                if error is exc:
-                    raise
-                raise error from exc
-            if admitted is None or admitted.task is None:
-                events.close()
-                msg = "the run stream ended before it named the admitted task"
-                raise FunctionOperationError(msg)
-            task = Task(str(admitted.task.id), workspace, client)
-            if interrupted is not None:
-                events.close()
-                cancel_tasks([task])
-                raise interrupted
-            step.update(f"{short_id(task.task_id)} {admitted.task.status.value}")
-            return cast(R, self._follow(task, step, events))
-
-    def _follow(
-        self,
-        task: Task,
-        step: TerminalStep,
-        events: Generator[TaskRunEvent, None, None] | None = None,
-    ) -> Any:
-        from lazycloud._terminal.formatting import short_id
-        from lazycloud.contracts.api import TaskStatus
-        from lazycloud.session.task import TERMINAL_STATUSES, decode_payload
-
-        reporter = PendingProgressReporter(terminal=self.terminal, step=step)
-        watcher = _QueuedTaskWatcher(task, step, reporter)
-        view: TaskView | None = None
-        result: Payload | None = None
-        try:
-            watcher.start()
-            try:
-                cursor = 0
-                if events is not None:
-                    view, result, cursor = self._read_run(events)
-                if view is None or view.status not in TERMINAL_STATUSES:
-                    task.follow_logs(self._print_log, after=cursor)
-            finally:
-                watcher.stop()
-                if events is not None:
-                    events.close()
-            if self.terminal is not None:
-                self.terminal.flush_remote_output()
-            if view is None or view.status not in TERMINAL_STATUSES:
-                view = task.wait_view()
-        except BaseException as exc:
-            failures = cancel_tasks([task])
-            if failures and not isinstance(exc, KeyboardInterrupt):
-                msg = (
-                    f"Connection ended; cancellation of task {task.task_id} "
-                    f"could not be confirmed: {failures[0]}"
-                )
-                raise FunctionOperationError(msg) from exc
-            raise
-        reporter.update(task.task_id, None)
-        step.update(f"{short_id(task.task_id)} {view.status.value}")
-        if result is not None and view.status is TaskStatus.succeeded:
-            return decode_payload(result)
-        return task.outcome(view)
-
-    def _read_run(
-        self, events: Iterator[TaskRunEvent]
-    ) -> tuple[TaskView | None, Payload | None, int]:
-        from lazycloud.clients.api import is_transient
-
-        view: TaskView | None = None
-        result: Payload | None = None
-        cursor = 0
-        try:
-            for event in events:
-                if event.log is not None:
-                    cursor = event.log.id
-                    self._print_log(event.log)
-                if event.task is not None:
-                    view, result = event.task, event.result
-        except Exception as exc:
-            if not is_transient(exc):
-                raise
-        return view, result, cursor
-
-    def _input(self, args: tuple[Any, ...], kwargs: Mapping[str, Any], workspace: str) -> TaskInput:
-        from lazycloud.session.task import task_input
-
+    def _input(
+        self, caller: FunctionCaller[R], args: tuple[Any, ...], kwargs: Mapping[str, Any]
+    ) -> TaskInput:
         encoded_args, encoded_kwargs = encode_arguments(self.func, args, kwargs, self.inputs)
-        return task_input(encoded_args, encoded_kwargs, workspace=workspace)
+        return caller.input(encoded_args, encoded_kwargs)
 
-    def _invocation_session(self) -> tuple[ApiClient, str]:
+    def _caller(self) -> FunctionCaller[R]:
+        from lazycloud.session.calls import FunctionCaller
+
         if called_on_import():
             msg = "remote function invocation is unavailable while importing user code"
             raise FunctionOperationError(msg)
         client, workspace = self._session()
         if is_local():
             self._preview(workspace, client)
-            self._release_id(workspace)
-        return client, workspace
-
-    def _target(self, workspace: str) -> dict[str, UUID]:
-        from lazycloud.session.task import parent_task_id
-
-        if is_local():
-            return {"release_id": self._release_id(workspace)}
-        if parent := parent_task_id():
-            return {"parent_task_id": parent}
-        return {}
-
-    def _admission_error(self, exc: SdkError, workspace: str) -> SdkError:
-        from lazycloud.clients.api import ApiError
-        from lazycloud.contracts.api import ErrorCode
-
-        if isinstance(exc, ApiError) and exc.code is ErrorCode.not_found:
-            return FunctionNotDeployedError(self._app_slug, self.resource_name, workspace)
-        return exc
-
-    def _submit(self, client: ApiClient, workspace: str, inputs: list[TaskInput]) -> list[Task]:
-        from lazycloud.contracts.api import SubmitTasksRequest
-        from lazycloud.session.task import FunctionCall, Task
-
-        target = self._target(workspace)
-        tasks: list[Task] = []
-        for start in range(0, len(inputs), MAX_SUBMIT_BATCH):
-            request = SubmitTasksRequest(inputs=inputs[start : start + MAX_SUBMIT_BATCH], **target)
-            try:
-                response, interrupted = uninterrupted(
-                    lambda request=request: client.submit_tasks(
-                        workspace, self._app_slug, self.resource_name, request
-                    )
-                )
-            except KeyboardInterrupt:
-                cancel_tasks(tasks)
-                raise
-            except SdkError as exc:
-                error = self._admission_error(exc, workspace)
-                if not tasks:
-                    raise error from exc
-                raise MapSubmissionError(
-                    [FunctionCall(task) for task in tasks], len(inputs), error
-                ) from exc
-            tasks.extend(Task(str(item.id), workspace, client) for item in response.tasks)
-            if interrupted is not None:
-                cancel_tasks(tasks)
-                raise interrupted
-        return tasks
+        return FunctionCaller(
+            client,
+            workspace,
+            self._app_slug,
+            self.resource_name,
+            read=self._read_result,
+            release_id=self._release_id(workspace) if is_local() else None,
+            terminal=self.terminal,
+        )
 
     def _release_id(self, workspace: str) -> UUID:
         preview = self._preview(workspace)
@@ -593,80 +405,10 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         )
         return policy if policy is not None else RetryPolicy(max_attempts=1)
 
-    def _print_log(self, entry: LogEntry) -> None:
-        from lazycloud.contracts.api import Stream
-
-        if self.terminal is None:
-            return
-        data = entry.data if entry.data.endswith("\n") else entry.data + "\n"
-        stream = "stdout" if entry.stream is Stream.stdout else "stderr"
-        self.terminal.remote_output(data, stream=stream)
-
-    def _task_step(self) -> AbstractContextManager[TerminalStep]:
-        from lazycloud.terminal import Terminal, TerminalStep
-
-        if self.terminal is None:
-            return nullcontext(TerminalStep(name="Task", terminal=Terminal(quiet=True)))
-        return self.terminal.step("Task", "submitting")
-
-    def _error(self, message: str) -> None:
-        from lazycloud.terminal import Terminal
-
-        terminal = self.terminal or Terminal()
-        terminal.error(message)
-
     def _effective_timeout_seconds(self) -> int | None:
         if self.task_policy is not None and self.task_policy.timeout_seconds is not None:
             return self.task_policy.timeout_seconds
         return self.timeout_seconds
-
-
-@dataclass
-class _QueuedTaskWatcher:
-    task: Task
-    step: TerminalStep
-    reporter: PendingProgressReporter
-    _stopped: threading.Event = field(default_factory=threading.Event)
-    _thread: threading.Thread | None = None
-
-    def start(self) -> None:
-        context = copy_context()
-        self._thread = threading.Thread(
-            target=context.run, args=(self._watch,), name="lazycloud-task-watch", daemon=True
-        )
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stopped.set()
-        if self._thread is not None:
-            self._thread.join(timeout=self.task.client.timeout_seconds)
-
-    def _watch(self) -> None:
-        from lazycloud._terminal.formatting import short_id
-        from lazycloud.clients.api import is_transient
-        from lazycloud.contracts.api import TaskStatus
-
-        task_id = UUID(self.task.task_id)
-        status: TaskStatus | None = None
-        while not self._stopped.wait(QUEUED_POLL_SECONDS):
-            try:
-                view = self.task.client.get_task(self.task.workspace, task_id)
-            except Exception as exc:
-                if not is_transient(exc):
-                    return
-            else:
-                if view.status is not status:
-                    status = view.status
-                    self.step.update(f"{short_id(self.task.task_id)} {status.value}")
-                self.reporter.update(self.task.task_id, view.pending)
-                if view.status is not TaskStatus.queued:
-                    return
-
-
-def _map_args(input_value: Any) -> tuple[Any, ...]:
-    if is_tuple(input_value) or is_list(input_value):
-        return tuple(input_value)
-    return (input_value,)
 
 
 def _volume_spec(volume: VolumeMount) -> dict[str, Any]:
@@ -780,7 +522,6 @@ def _resources(
 
 __all__ = [
     "Function",
-    "FunctionOperationError",
     "HandlerCallable",
     "VolumeExport",
 ]

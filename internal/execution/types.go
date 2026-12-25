@@ -140,16 +140,7 @@ type Failure struct {
 	Type      string      `json:"type,omitempty"`
 	Message   string      `json:"message"`
 	Traceback string      `json:"traceback,omitempty"`
-	Exception []byte      `json:"exception,omitempty"`
 }
-
-// Encoding is a payload encoding.
-type Encoding string
-
-const (
-	EncodingJSON        Encoding = "json"
-	EncodingCloudpickle Encoding = "cloudpickle"
-)
 
 // MaxPayloadBytes caps one task input or result.
 const MaxPayloadBytes = 16 << 20

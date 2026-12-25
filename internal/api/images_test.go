@@ -226,13 +226,8 @@ returning id`, workspace, host, release)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pickled := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingCloudpickle, Data: &[]byte{0x80, 0x05, 0x4e, 0x2e}}
-	plain := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: new(json.RawMessage(`{"args": [], "kwargs": {}}`))}
+	plain := apitypes.TaskInput{Value: json.RawMessage(`{"args": [], "kwargs": {}}`)}
 	const keyedPath = "/v1/workspaces/acme/apps/reports/workloads/function/keyed"
-	var ran apitypes.SubmitTasksResponse
-	if status := e.do("POST", keyedPath+"/tasks", e.owner, apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{pickled}}, &ran); status != 201 {
-		t.Fatalf("a member submits pickled input: %d %+v", status, ran)
-	}
 	held := spec("held", nil)
 	held.Secrets = &[]string{"HF_TOKEN"}
 	var preview apitypes.Preview
@@ -266,18 +261,8 @@ returning id`, workspace, host, release)
 			"/v1/workspaces/acme/instances", asJSON(apitypes.CreateInstanceRequest{ReleaseId: &pod.Releases[0].Id, Command: &[]string{"env"}}), http.StatusForbidden},
 		{"files written into a preview with a secret it does not list", nil, false,
 			"/v1/workspaces/acme/previews/" + preview.Id.String() + "/files", make([]byte, 1024), http.StatusForbidden},
-		{"pickled input to a function with a secret it does not list", nil, false,
-			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain, pickled}}), http.StatusForbidden},
-		{"a pickled run of a function with a secret it does not list", nil, false,
-			keyedPath + "/run", asJSON(apitypes.RunTaskRequest{Input: pickled}), http.StatusForbidden},
-		{"a rerun of pickled input on a function with a secret it does not list", nil, false,
-			"/v1/workspaces/acme/tasks/" + ran.Tasks[0].Id.String() + "/rerun", nil, http.StatusForbidden},
 		{"JSON input to a function with a secret it does not list", nil, false,
 			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain}}), http.StatusCreated},
-		{"pickled input to a function whose secrets it lists", []string{"HF_TOKEN"}, false,
-			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{pickled}}), http.StatusCreated},
-		{"pickled input to a function with its own image and bucket, from its own container", nil, true,
-			"/v1/workspaces/acme/apps/reports/workloads/function/own/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{pickled}}), http.StatusCreated},
 		{"a deploy of its own image and bucket, from its own container", nil, true,
 			deployments, asJSON(apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec("again", &id, bucket)}}), http.StatusOK},
 		{"a deploy of only secrets it lists", []string{"HF_TOKEN", "STORE_KEY", "STORE_SECRET"}, false,

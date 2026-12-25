@@ -27,7 +27,6 @@ const (
 	FrameLoad       = FrameType(LoadTypeLoad)
 	FrameLoaded     = FrameType(LoadedTypeLoaded)
 	FrameLoadFailed = FrameType(LoadFailedTypeLoadFailed)
-	FrameDependency = FrameType(DependencyTypeDependency)
 	FrameInvoke     = FrameType(InvokeTypeInvoke)
 	FrameSucceeded  = FrameType(SucceededTypeSucceeded)
 	FrameFailed     = FrameType(FailedTypeFailed)

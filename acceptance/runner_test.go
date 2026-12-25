@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -71,7 +72,7 @@ func (p *platform) imageWithoutPython() string {
 	return id
 }
 
-func TestAGoWorkloadServesCallsSchedulesAndRequests(t *testing.T) {
+func TestAGoWorkloadServesCallsSchedulesRequestsAndAWebApp(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
 	image := p.imageWithoutPython()
@@ -83,23 +84,34 @@ func TestAGoWorkloadServesCallsSchedulesAndRequests(t *testing.T) {
 	}
 	add := goWorkload(spec("add", "add", source, nil))
 	add.Cron = new("@yearly")
-	workloads := apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{add, goWorkload(endpointSpec(source, "greet", "greet", "/"))}}
+	workloads := apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{
+		add,
+		goWorkload(endpointSpec(source, "greet", "greet", "/")),
+		goWorkload(spec("site", "site", source, &apitypes.HttpSpec{Kind: apitypes.HttpKindWeb})),
+	}}
 	if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/plain/deployments", workloads, nil); status != http.StatusOK {
 		t.Fatalf("deploy: %d", status)
 	}
 
-	value := json.RawMessage(`{"kwargs": {"a": 20, "b": 22}}`)
-	request := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Encoding: apitypes.TaskInputEncodingJson, Value: &value}}}
-	var submitted apitypes.SubmitTasksResponse
-	if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/plain/workloads/function/add/tasks", request, &submitted); status != http.StatusCreated {
-		t.Fatalf("submit: %d", status)
+	submit := func(input apitypes.TaskInput) uuid.UUID {
+		t.Helper()
+		var submitted apitypes.SubmitTasksResponse
+		request := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{input}}
+		if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/plain/workloads/function/add/tasks", request, &submitted); status != http.StatusCreated {
+			t.Fatalf("submit: %d", status)
+		}
+		return submitted.Tasks[0].Id
 	}
-	id := submitted.Tasks[0].Id.String()
+	first := submit(apitypes.TaskInput{Value: json.RawMessage(`{"kwargs": {"a": 20, "b": 21}}`)})
+	id := submit(apitypes.TaskInput{
+		Value:     json.RawMessage(`{"kwargs": {"a": {"$task": "` + first.String() + `"}, "b": 1}}`),
+		DependsOn: &[]uuid.UUID{first},
+	}).String()
 	if task := p.finished(id); task.Status != apitypes.TaskStatusSucceeded {
 		t.Fatalf("the call: %+v %+v", task, task.Failure)
 	}
 	var result apitypes.Payload
-	if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/tasks/"+id+"/result", nil, &result); status != http.StatusOK || result.Value == nil || string(*result.Value) != "42" {
+	if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/tasks/"+id+"/result", nil, &result); status != http.StatusOK || string(result.Value) != "42" {
 		t.Fatalf("the call's result: %d %+v; want 42", status, result)
 	}
 
@@ -120,5 +132,16 @@ func TestAGoWorkloadServesCallsSchedulesAndRequests(t *testing.T) {
 	status, _, body := p.call(http.MethodGet, p.describe("plain", apitypes.WorkloadKindEndpoint, "greet").Url, "")
 	if status != http.StatusOK || body != "hello from go, python runtime mounted: false" {
 		t.Fatalf("the request: %d %s", status, body)
+	}
+
+	site := p.describe("plain", apitypes.WorkloadKindWeb, "site").Url
+	if status, _, body := p.call(http.MethodGet, site+"/about", ""); status != http.StatusOK || body != "about this go app" {
+		t.Fatalf("the web app's page: %d %s", status, body)
+	}
+	socket := p.dialWebSocket(site+"/echo", p.token)
+	defer socket.close()
+	socket.send("hi")
+	if got := socket.receive(); got != "go:hi" {
+		t.Fatalf("the web app's WebSocket answered %q", got)
 	}
 }

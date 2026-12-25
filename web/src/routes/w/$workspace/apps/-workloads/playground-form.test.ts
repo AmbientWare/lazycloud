@@ -1,22 +1,17 @@
 import { expect, it } from "vitest";
 
-import { buildBody, clientContract, curlSnippet, playgroundFields } from "./playground-form";
+import { buildBody, curlSnippet, playgroundFields } from "./playground-form";
 
 it("sends the typed values the playground form shows and refuses one it cannot read", () => {
-  const fields = playgroundFields(
-    clientContract({
-      operation: {
-        name: "remote",
-        return_schema: {},
-        parameters: [
-          { name: "value", json_schema: { type: "integer" } },
-          { name: "ratio", json_schema: { type: "number" }, required: false },
-          { name: "label", json_schema: { type: "string" }, required: false },
-          { name: "flag", json_schema: { type: "boolean" }, required: false },
-        ],
-      },
-    }),
-  )!;
+  const fields = playgroundFields({
+    return_schema: {},
+    parameters: [
+      { name: "value", json_schema: { type: "integer" }, required: true, kind: "either" },
+      { name: "ratio", json_schema: { type: "number" }, required: false, kind: "either" },
+      { name: "label", json_schema: { type: "string" }, required: false, kind: "either" },
+      { name: "flag", json_schema: { type: "boolean" }, required: false, kind: "either" },
+    ],
+  })!;
   expect(fields.map((field) => [field.name, field.required])).toEqual([
     ["value", true],
     ["ratio", false],

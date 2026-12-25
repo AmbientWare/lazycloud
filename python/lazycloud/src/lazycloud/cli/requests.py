@@ -11,13 +11,13 @@ from lazycloud.cli.components.output import emit, json_output_enabled, print_pay
 from lazycloud.cli.control import api_session
 from lazycloud.clients.endpoints import http_request_logs, list_http_requests
 
-requests_app = typer.Typer(help="See the requests endpoints and ASGI apps served.")
+requests_app = typer.Typer(help="See the requests endpoints and web apps served.")
 
 
 @requests_app.command("list", help="List an app's recent requests, newest first.")
 def requests_list(
     ctx: typer.Context,
-    app: Annotated[str, typer.Argument(help="The app, or APP:NAME for one endpoint or ASGI app.")],
+    app: Annotated[str, typer.Argument(help="The app, or APP:NAME for one endpoint or web app.")],
     limit: Annotated[int, typer.Option("--limit", min=1, max=1000)] = 50,
     workspace: WorkspaceOption = None,
 ) -> None:

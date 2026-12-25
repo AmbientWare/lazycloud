@@ -322,7 +322,7 @@ def run(
         Path | None,
         typer.Option(
             "--output",
-            help="Save the result to a .png, .html, .txt, .json, or .pkl file.",
+            help="Save the result to a .json or .txt file.",
             dir_okay=False,
             writable=True,
         ),
@@ -342,15 +342,10 @@ def run(
         if isinstance(target, Pod):
             response = target.run(*args[1:], workspace=workspace)
         elif isinstance(target, Function):
-            if json_output_enabled(ctx):
-                response = target.run_task(target.submit_json(payload_args, {}))
-            else:
-                prepared_args, prepared_kwargs = prepare_arguments(
-                    target.func, tuple(payload_args), {}, target.inputs
-                )
-                response = call_handler(
-                    target.remote, args=list(prepared_args), kwargs=prepared_kwargs
-                )
+            prepared_args, prepared_kwargs = prepare_arguments(
+                target.func, tuple(payload_args), {}, target.inputs
+            )
+            response = call_handler(target.remote, args=list(prepared_args), kwargs=prepared_kwargs)
         elif isinstance(target, RunWorkflow):
             response = call_handler(target.run, args=payload_args)
         elif isinstance(target, RemoteWorkflow):

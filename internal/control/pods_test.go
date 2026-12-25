@@ -39,7 +39,7 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 			return s
 		}(),
 		"devbox": withDisk(pod("dev", apitypes.PodKindDevbox), "dev", "/"),
-		"asgi":   endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi}),
+		"web":    endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindWeb}),
 	} {
 		if _, err := Resolve(spec); err != nil {
 			t.Fatalf("a valid %s: %v", name, err)
@@ -63,12 +63,6 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 		"Go function with Python": func() apitypes.WorkloadSpec {
 			s := function("f")
 			s.Handler, s.Runtime = new("resize"), new(apitypes.Go)
-			return s
-		}(),
-		"Go ASGI app": func() apitypes.WorkloadSpec {
-			s := endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi})
-			s.Handler, s.Runtime = new("resize"), new(apitypes.Go)
-			s.Image = apitypes.ImageSpec{ImageId: new("img_000000000000000000000001")}
 			return s
 		}(),
 		"no Python and no image": func() apitypes.WorkloadSpec {
@@ -108,7 +102,7 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 			s.Autoscaler = &apitypes.Autoscaler{MaxContainers: new(2)}
 			return s
 		}(),
-		"route on an ASGI app": endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi, Route: new("/api")}),
+		"route on a web app": endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindWeb, Route: new("/api")}),
 	}
 	for name, spec := range cases {
 		t.Run(name, func(t *testing.T) {

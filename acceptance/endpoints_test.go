@@ -141,7 +141,7 @@ func TestPublicWorkloadsAnswerWithoutAToken(t *testing.T) {
 	public := false
 	fn := spec("total", "app:total", source, nil)
 	fn.Authorized = &public
-	app := spec("echo", "app:echo", source, &apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi})
+	app := spec("echo", "app:echo", source, &apitypes.HttpSpec{Kind: apitypes.HttpKindWeb})
 	app.Authorized = &public
 	d := p.deploy("open", fn, app)
 
@@ -163,7 +163,7 @@ func TestPublicWorkloadsAnswerWithoutAToken(t *testing.T) {
 		}
 	}
 
-	w := p.describe("open", apitypes.WorkloadKindAsgi, "echo")
+	w := p.describe("open", apitypes.WorkloadKindWeb, "echo")
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, w.Url, nil)
 	if err != nil {
 		t.Fatal(err)

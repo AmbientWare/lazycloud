@@ -17,7 +17,6 @@ from urllib.parse import parse_qs
 
 import uvicorn
 from lazycloud._shared.errors import InvalidInputError
-from lazycloud._shared.function_payloads import FunctionPayloadEncoding
 from lazycloud._shared.serialization import is_tuple, to_json_value
 from pydantic import JsonValue, TypeAdapter
 
@@ -185,7 +184,7 @@ class EndpointApp:
         handler = self.handler
 
         def run() -> Any:
-            return context.run(call_handler, handler, args, kwargs, FunctionPayloadEncoding.Json)
+            return context.run(call_handler, handler, args, kwargs)
 
         try:
             result = await loop.run_in_executor(self.pool, run)

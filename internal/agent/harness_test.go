@@ -349,7 +349,7 @@ func (e *env) task(container, input string) string {
 	attempt := uuid.NewString()
 	e.server.enqueue(container, &hostproto.ClaimedTask{
 		TaskId: uuid.NewString(), AttemptId: attempt, AttemptNumber: 1,
-		InputEncoding: hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON, Input: []byte(input),
+		Input: []byte(input),
 	})
 	return attempt
 }

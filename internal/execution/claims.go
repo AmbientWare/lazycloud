@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -32,7 +33,7 @@ type ClaimedTask struct {
 	Attempt     AttemptID
 	Number      int
 	MaxAttempts int
-	Input       Payload
+	Input       json.RawMessage
 	Deadline    time.Time
 	// Root is the root of the task's call graph, the task itself when no
 	// task spawned it; Parent is set when one did.
@@ -60,7 +61,7 @@ func traceClaim(ctx context.Context, task ClaimedTask, due time.Time, container 
 // DependencyResult is an upstream task's result.
 type DependencyResult struct {
 	Task   TaskID
-	Result Payload
+	Result json.RawMessage
 }
 
 // ClaimTasks starts up to max attempts on container, bounded by its free
@@ -145,7 +146,7 @@ func (e *Execution) claimOnce(ctx context.Context, host compute.HostID, containe
 			claimed[n] = ClaimedTask{
 				Task: TaskID(row.TaskID), Attempt: AttemptID(row.AttemptID), Number: int(row.Number),
 				MaxAttempts: int(row.MaxAttempts),
-				Input:       Payload{Encoding: Encoding(row.Encoding), Data: row.Data}, Deadline: row.DeadlineAt,
+				Input:       row.Data, Deadline: row.DeadlineAt,
 				Root: TaskID(row.RootTaskID), Parent: (*TaskID)(row.ParentTaskID),
 			}
 			claimed[n].TraceParent = pick.Value(row.Traceparent)
@@ -160,7 +161,7 @@ func (e *Execution) claimOnce(ctx context.Context, host compute.HostID, containe
 		for _, dep := range deps {
 			task := &claimed[index[dep.TaskID]]
 			task.Dependencies = append(task.Dependencies, DependencyResult{
-				Task: TaskID(dep.DependsOn), Result: Payload{Encoding: Encoding(dep.Encoding), Data: dep.Data},
+				Task: TaskID(dep.DependsOn), Result: dep.Data,
 			})
 		}
 		return nil

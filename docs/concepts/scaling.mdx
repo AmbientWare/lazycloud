@@ -24,7 +24,7 @@ app = App("inference")
 
 
 @app.function(gpu=GpuType.L4, memory="8Gi", concurrency=4, in_process=True)
-def classify(image_bytes: bytes) -> str:
+def classify(image_url: str) -> str:
     ...
 ```
 

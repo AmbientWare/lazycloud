@@ -57,8 +57,7 @@ order by c.id;
 -- name: CallbackResult :one
 -- The task's result for one delivery: its data only when it is at most
 -- max_bytes, so no batch holds large results.
-select encoding,
-       (case when octet_length(data) <= @max_bytes::int then data end)::bytea as data
+select (case when octet_length(data) <= @max_bytes::int then data end)::bytea as data
 from task_results
 where task_id = @task_id;
 

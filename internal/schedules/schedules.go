@@ -8,6 +8,7 @@ package schedules
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -141,7 +142,7 @@ func (s *Schedules) admit(ctx context.Context, tx pgx.Tx, row LockDueSchedulesRo
 			Workspace:    identity.WorkspaceID(row.WorkspaceID),
 			App:          row.AppName,
 			Function:     row.FunctionName,
-			Inputs:       []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(noArguments)}}},
+			Inputs:       []execution.TaskInput{{Arguments: json.RawMessage(noArguments)}},
 			ScheduledFor: &scheduledFor,
 		})
 		if err != nil {

@@ -618,7 +618,7 @@ func spec(name, handler, source string, http *apitypes.HttpSpec) apitypes.Worklo
 	case http.Kind == apitypes.HttpKindEndpoint:
 		kind = apitypes.WorkloadKindEndpoint
 	default:
-		kind = apitypes.WorkloadKindAsgi
+		kind = apitypes.WorkloadKindWeb
 	}
 	return apitypes.WorkloadSpec{
 		Kind: kind, Name: name, Runtime: new(apitypes.Python), Handler: new(handler), Source: apitypes.SourceRef{Sha256: source},

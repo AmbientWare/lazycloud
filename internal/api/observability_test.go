@@ -106,7 +106,7 @@ func TestChangeStreamOverHTTP(t *testing.T) {
 
 	fnPath := "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales/tasks"
 	raw := json.RawMessage(`{"args": [], "kwargs": {}}`)
-	submit := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}}}
+	submit := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Value: raw}}}
 	var first, second apitypes.SubmitTasksResponse
 	if status := e.do("POST", fnPath, e.owner, submit, &first); status != 201 {
 		t.Fatalf("submit: %d", status)

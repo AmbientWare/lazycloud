@@ -21,7 +21,6 @@ from lazycloud._terminal import theme
 from lazycloud._terminal.cards import card
 from lazycloud._terminal.formatting import label
 from lazycloud._terminal.streams import error_console
-from lazycloud.abstractions.function import FunctionOperationError
 from lazycloud.cli.components.output import print_json_line
 from lazycloud.clients.api import ApiConnectionError, ApiError
 from lazycloud.clients.storage import LocalFileChangedError, StorageTransferError
@@ -30,6 +29,7 @@ from lazycloud.exceptions import (
     ConfigurationError,
     DeploymentNotFoundError,
     FunctionNotDeployedError,
+    FunctionOperationError,
     RemoteTaskError,
     TaskCancelledError,
     UnsupportedFeatureError,

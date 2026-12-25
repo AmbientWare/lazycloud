@@ -2,7 +2,6 @@ package execution
 
 import (
 	"errors"
-	"fmt"
 	"sync"
 	"testing"
 
@@ -54,7 +53,7 @@ func TestSubmitBatchIsOneTransactionInInputOrder(t *testing.T) {
 
 	inputs := make([]TaskInput, 1000)
 	for i := range inputs {
-		inputs[i] = TaskInput{Payload: Payload{Encoding: EncodingJSON, Data: []byte(`{"args": [` + string(rune('0'+i%10)) + `], "kwargs": {}}`)}}
+		inputs[i] = TaskInput{Arguments: []byte(`{"args": [` + string(rune('0'+i%10)) + `], "kwargs": {}}`)}
 	}
 	tasks, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: inputs})
 	if err != nil {
@@ -76,7 +75,7 @@ select count(distinct xmin::text), max(max_attempts) from tasks`).Scan(&xacts, &
 		if err := pool.QueryRow(t.Context(), "select data from task_inputs where task_id = $1", task.ID.String()).Scan(&data); err != nil {
 			t.Fatal(err)
 		}
-		if string(data) != string(inputs[i].Data) {
+		if string(data) != string(inputs[i].Arguments) {
 			mismatched++
 		}
 	}
@@ -100,28 +99,5 @@ func TestSubmitToStoppedFunctionIsRejected(t *testing.T) {
 	_, err = e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "missing", Inputs: jsonInputs(1)})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("got %v, want ErrNotFound", err)
-	}
-}
-
-func TestAFunctionTakesOnlyArgumentsItsRuntimeReads(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	for _, tc := range []struct {
-		runtime  apitypes.Runtime
-		encoding Encoding
-		refused  apitypes.ErrorCode
-	}{
-		{apitypes.Python, EncodingJSON, ""},
-		{apitypes.Python, EncodingCloudpickle, ""},
-		{apitypes.Go, EncodingJSON, ""},
-		{apitypes.Go, EncodingCloudpickle, apitypes.InvalidRequest},
-	} {
-		f := deployedFunction(t, pool, fmt.Sprintf(`{"runtime": %q, "max_pending_tasks": 10}`, tc.runtime))
-		_, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize",
-			Inputs: []TaskInput{{Payload: Payload{Encoding: tc.encoding, Data: []byte("{}")}}}})
-		if (err != nil) != (tc.refused != "") || (err != nil && apitypes.CodeOf(err) != tc.refused) {
-			t.Errorf("%s arguments for a %s function: %v", tc.encoding, tc.runtime, err)
-		}
 	}
 }

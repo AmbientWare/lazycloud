@@ -145,7 +145,7 @@ message PodProcess {
 message RunAttempt {
   string task_id = 1;
   string attempt_id = 2;
-  PayloadEncoding input_encoding = 3;
+  reserved 3;
   bytes input = 4;
   google.protobuf.Timestamp deadline = 5;
   int32 attempt_number = 10;

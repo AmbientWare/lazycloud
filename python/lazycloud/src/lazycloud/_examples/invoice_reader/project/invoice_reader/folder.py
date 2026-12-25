@@ -6,25 +6,16 @@ Run with `uv run python -m invoice_reader.folder <folder>`.
 import sys
 from pathlib import Path
 
-from invoice_reader.app import MAX_FOLDER_FILES, read_invoice
-from invoice_reader.models import MAX_PDF_BYTES, InvoiceRow, Rejection
-
-# One submit request carries its files' bytes, and the API refuses a request near 64 MiB.
-MAX_BATCH_BYTES = 32 * 1024 * 1024
+from invoice_reader.app import MAX_FOLDER_FILES, PDFS, read_invoice
+from invoice_reader.models import MAX_PDF_BYTES, InvoiceRow, Rejection, pdf_name
 
 
-def batches(paths: list[Path]) -> list[list[Path]]:
-    """The paths in order, split so no batch holds more than `MAX_BATCH_BYTES`."""
-    grouped: list[list[Path]] = []
-    room = 0
-    for path in paths:
-        size = path.stat().st_size
-        if not grouped or size > room:
-            grouped.append([])
-            room = MAX_BATCH_BYTES
-        grouped[-1].append(path)
-        room -= size
-    return grouped
+def upload(path: Path) -> tuple[str, str]:
+    """Store the PDF in the volume and return the arguments of its call."""
+    pdf = path.read_bytes()
+    name = pdf_name(pdf)
+    PDFS.write_bytes(name, pdf)
+    return path.name, name
 
 
 def describe(name: str, result: InvoiceRow | Rejection | None) -> str:
@@ -50,11 +41,8 @@ def main() -> None:
     too_big = [path.name for path in paths if path.stat().st_size > MAX_PDF_BYTES]
     if too_big:
         raise SystemExit(f"over {MAX_PDF_BYTES} bytes: {', '.join(too_big)}")
-    results = [
-        result
-        for batch in batches(paths)
-        for result in read_invoice.map([(path.name, path.read_bytes()) for path in batch])
-    ]
+    PDFS.create()
+    results = list(read_invoice.map([upload(path) for path in paths]))
     for path, result in zip(paths, results, strict=True):
         print(describe(path.name, result))
     failed = sum(result is None for result in results)

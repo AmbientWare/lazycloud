@@ -113,7 +113,7 @@ func (sl *slot) serveThread(ctx context.Context, shared *sharedProcess, runs <-c
 
 func (sp *sharedProcess) call(run *hostproto.RunAttempt) (*hostproto.AttemptFinished, bool) {
 	attempt := run.GetAttemptId()
-	invoke, err := invokeFrame(run)
+	input, err := resolveReferences(run.GetInput(), run.GetDependencies())
 	if err != nil {
 		return crashed(attempt, "InvalidInput", err.Error()), true
 	}
@@ -127,10 +127,7 @@ func (sp *sharedProcess) call(run *hostproto.RunAttempt) (*hostproto.AttemptFini
 		sp.mu.Unlock()
 	}()
 	sp.writeMu.Lock()
-	err = sp.p.sendDependencies(run.GetDependencies())
-	if err == nil {
-		err = sp.p.send(invoke, run.GetInput())
-	}
+	err = sp.p.send(invokeFrame(run), input)
 	sp.writeMu.Unlock()
 	if err == nil {
 		select {
@@ -188,7 +185,7 @@ func (sp *sharedProcess) read(ctx context.Context, s *Supervisor) {
 			}
 			s.flushHeld(held, func(k heldKey) bool { return k.attempt == header.AttemptID })
 			reply <- frame
-		case runnerproto.FrameLoad, runnerproto.FrameLoaded, runnerproto.FrameLoadFailed, runnerproto.FrameDependency, runnerproto.FrameInvoke:
+		case runnerproto.FrameLoad, runnerproto.FrameLoaded, runnerproto.FrameLoadFailed, runnerproto.FrameInvoke:
 			sp.readErr = fmt.Errorf("unexpected %q frame from a shared runner", frame.Type)
 			return
 		default:

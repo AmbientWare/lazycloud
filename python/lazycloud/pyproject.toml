@@ -6,7 +6,6 @@ version = "0.1.0"
 description = "LazyCloud Python SDK and client CLI."
 requires-python = ">=3.11"
 dependencies = [
-    "cloudpickle>=3,<4",
     "httpx>=0.28,<1",
     "packaging>=24,<27",
     "pathspec>=1.1,<2",

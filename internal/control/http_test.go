@@ -18,7 +18,7 @@ func TestSubdomainLabelsAreStable(t *testing.T) {
 		want      string
 	}{
 		{"api_demo", "count_words", apitypes.WorkloadKindEndpoint, "count-words-ab830fac"},
-		{"web_app", "service", apitypes.WorkloadKindAsgi, "service-a1890712"},
+		{"web_app", "service", apitypes.WorkloadKindWeb, "service-f02bfa34"},
 		{"reports", "summarize", apitypes.WorkloadKindFunction, "summarize-b75627f9"},
 		{"x", "__", apitypes.WorkloadKindFunction, "fde6fa56"},
 		{"x", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", apitypes.WorkloadKindEndpoint, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-cbd797ef"},
@@ -32,7 +32,7 @@ func TestSubdomainLabelsAreStable(t *testing.T) {
 
 func endpoint(name string, http apitypes.HttpSpec) apitypes.WorkloadSpec {
 	spec := function(name)
-	spec.Kind, spec.Http = apitypes.WorkloadKindAsgi, &http
+	spec.Kind, spec.Http = apitypes.WorkloadKindWeb, &http
 	if http.Kind == apitypes.HttpKindEndpoint {
 		spec.Kind = apitypes.WorkloadKindEndpoint
 	}

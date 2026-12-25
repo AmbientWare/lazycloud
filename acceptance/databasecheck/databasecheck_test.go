@@ -279,7 +279,7 @@ func (c *check) submit(app, function string, kwargs any) (task string) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	input := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: (*json.RawMessage)(&value)}
+	input := apitypes.TaskInput{Value: value}
 	var submitted apitypes.SubmitTasksResponse
 	c.must(http.MethodPost, "/apps/"+app+"/workloads/function/"+function+"/tasks", apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{input}}, &submitted)
 	return submitted.Tasks[0].Id.String()
@@ -298,7 +298,7 @@ func (c *check) result(id string, out any) bool {
 	}
 	var result apitypes.Payload
 	c.must(http.MethodGet, "/tasks/"+id+"/result", nil, &result)
-	if result.Value == nil || json.Unmarshal(*result.Value, out) != nil {
+	if result.Value == nil || json.Unmarshal(result.Value, out) != nil {
 		c.t.Fatalf("task %s result: %+v", id, result)
 	}
 	return true

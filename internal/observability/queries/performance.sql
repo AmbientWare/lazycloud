@@ -3,7 +3,7 @@ select w.id from workloads w join apps a on a.id = w.app_id
 where w.id = @id and a.workspace_id = @workspace_id;
 
 -- name: DeploymentPerformance :many
--- A function's calls are its tasks; an endpoint's or ASGI app's are its
+-- A function's calls are its tasks; an endpoint's or web app's are its
 -- request records, failed for a 5xx answer and cancelled when the caller
 -- left first (499).
 with t as (

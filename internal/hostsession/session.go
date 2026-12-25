@@ -679,8 +679,8 @@ func httpServing(spec apitypes.WorkloadSpec) *hostproto.HttpServing {
 	}
 	kind := hostproto.HttpKind_HTTP_KIND_ENDPOINT
 	switch spec.Http.Kind {
-	case apitypes.HttpKindAsgi:
-		kind = hostproto.HttpKind_HTTP_KIND_ASGI
+	case apitypes.HttpKindWeb:
+		kind = hostproto.HttpKind_HTTP_KIND_WEB
 	case apitypes.HttpKindRealtime:
 		kind = hostproto.HttpKind_HTTP_KIND_REALTIME
 	case apitypes.HttpKindEndpoint:

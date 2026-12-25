@@ -31,7 +31,7 @@ func finish(t *testing.T, e *Execution, f attemptFixture, state AttemptState, fa
 	t.Helper()
 	outcome := AttemptOutcome{Attempt: f.attempt, State: state, Failure: failure}
 	if state == AttemptSucceeded {
-		outcome.Result = &Payload{Encoding: EncodingJSON, Data: []byte("1")}
+		outcome.Result = []byte("1")
 	}
 	if err := e.CompleteAttempts(t.Context(), f.host, []Completion{{Container: f.container, Outcome: outcome}})[0]; err != nil {
 		t.Fatal(err)

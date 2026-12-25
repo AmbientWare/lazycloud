@@ -21,6 +21,10 @@ every AGENTS.md.
   `python/runner`. Supporting a language adds a runtime there; no other
   owner decides by language. `python_version` is a fact of an image: the agent
   mounts Python for whatever runs on one, pods included.
+- What crosses between the platform and an SDK is language neutral: arguments,
+  results, failures, queue and map values are JSON, and exported types are
+  JSON Schema. A type one language has may travel only in a form every
+  language can read. No SDK sends another its own serialized objects.
 - Owners are packages under `internal/`: control (apps, releases), execution
   (admission, attempts, container lifecycle, replica counts), scheduling
   (placement), compute (hosts, fleet, agent releases), identity, billing,

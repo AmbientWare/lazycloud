@@ -14,14 +14,9 @@ from pydantic import (
 from typing_inspection.typing_objects import is_newtype, is_typealiastype, is_typevar
 
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.http.client_manifests import (
-    ClientContract,
-    ClientOperation,
-    ClientOperationName,
-    ClientParameter,
-)
 from lazycloud._shared.serialization import to_json_value
 from lazycloud.abstractions.metadata import SchemaInput, schema_metadata
+from lazycloud.contracts.api import ClientContract, ClientParameter, ParameterKind
 from lazycloud.json_contracts import validate_json_object
 
 _MISSING = object()
@@ -38,124 +33,96 @@ def build_client_contract(
     inputs: SchemaInput = None,
     outputs: SchemaInput = None,
 ) -> ClientContract | None:
-    operation = _operation_name(kind)
-    if operation is None:
+    if kind not in {DeploymentKind.Function, DeploymentKind.Endpoint, DeploymentKind.Web}:
         return None
 
     hints = _type_hints(func)
-    python_function = kind is DeploymentKind.Function
     signature = inspect.signature(func)
     parameters = (
         _parameters_from_schema(schema_metadata(inputs))
         if inputs is not None
         else [
-            _parameter_from_signature(name, parameter, hints, python_function=python_function)
+            _parameter_from_signature(name, parameter, hints)
             for name, parameter in signature.parameters.items()
             if name not in {"self", "cls"}
         ]
     )
-    return_schema, return_python_type = _return_schema(
-        func, hints=hints, outputs=outputs, python_function=python_function
-    )
-    return ClientContract(
-        operation=ClientOperation(
-            name=operation,
-            parameters=parameters,
-            return_schema=return_schema,
-            return_python_type=return_python_type,
-        )
-    )
+    return_schema = _return_schema(func, hints=hints, outputs=outputs)
+    return ClientContract(parameters=parameters, return_schema=return_schema)
 
 
-def asgi_client_contract() -> ClientContract:
+def web_client_contract() -> ClientContract:
     return ClientContract(
-        operation=ClientOperation(
-            name=ClientOperationName.Request,
-            parameters=[
-                _client_parameter(
-                    "method",
-                    {"type": "string"},
-                    required=False,
-                    default="POST",
-                    default_repr='"POST"',
-                    parameter_kind="keyword_only",
-                ),
-                _client_parameter(
-                    "path",
-                    {"type": "string"},
-                    required=False,
-                    default="",
-                    default_repr='""',
-                    parameter_kind="keyword_only",
-                ),
-                _client_parameter(
-                    "json",
-                    {"anyOf": [{}, {"type": "null"}]},
-                    required=False,
-                    default_repr="None",
-                    parameter_kind="keyword_only",
-                ),
-                _client_parameter(
-                    "data",
-                    {
-                        "anyOf": [
-                            {"type": "string", "format": "binary"},
-                            {"type": "string"},
-                            {"type": "null"},
-                        ]
-                    },
-                    required=False,
-                    default_repr="None",
-                    parameter_kind="keyword_only",
-                ),
-                _client_parameter(
-                    "headers",
-                    {
-                        "anyOf": [
-                            {
-                                "type": "object",
-                                "additionalProperties": {"type": "string"},
-                            },
-                            {"type": "null"},
-                        ]
-                    },
-                    required=False,
-                    default_repr="None",
-                    parameter_kind="keyword_only",
-                ),
-                _client_parameter(
-                    "params",
-                    {
-                        "anyOf": [
-                            {"type": "object"},
-                            {
+        parameters=[
+            _client_parameter(
+                "method",
+                {"type": "string"},
+                required=False,
+                default="POST",
+                kind=ParameterKind.keyword,
+            ),
+            _client_parameter(
+                "path",
+                {"type": "string"},
+                required=False,
+                default="",
+                kind=ParameterKind.keyword,
+            ),
+            _client_parameter(
+                "json",
+                {"anyOf": [{}, {"type": "null"}]},
+                required=False,
+                kind=ParameterKind.keyword,
+            ),
+            _client_parameter(
+                "data",
+                {
+                    "anyOf": [
+                        {"type": "string", "format": "binary"},
+                        {"type": "string"},
+                        {"type": "null"},
+                    ]
+                },
+                required=False,
+                kind=ParameterKind.keyword,
+            ),
+            _client_parameter(
+                "headers",
+                {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "additionalProperties": {"type": "string"},
+                        },
+                        {"type": "null"},
+                    ]
+                },
+                required=False,
+                kind=ParameterKind.keyword,
+            ),
+            _client_parameter(
+                "params",
+                {
+                    "anyOf": [
+                        {"type": "object"},
+                        {
+                            "type": "array",
+                            "items": {
                                 "type": "array",
-                                "items": {
-                                    "type": "array",
-                                    "prefixItems": [{"type": "string"}, {}],
-                                    "minItems": 2,
-                                    "maxItems": 2,
-                                },
+                                "prefixItems": [{"type": "string"}, {}],
+                                "minItems": 2,
+                                "maxItems": 2,
                             },
-                            {"type": "null"},
-                        ]
-                    },
-                    required=False,
-                    default_repr="None",
-                    parameter_kind="keyword_only",
-                ),
-            ],
-            return_schema={},
-        )
+                        },
+                        {"type": "null"},
+                    ]
+                },
+                required=False,
+                kind=ParameterKind.keyword,
+            ),
+        ],
+        return_schema={},
     )
-
-
-def _operation_name(kind: DeploymentKind) -> ClientOperationName | None:
-    if kind is DeploymentKind.Function:
-        return ClientOperationName.Remote
-    if kind in {DeploymentKind.Endpoint, DeploymentKind.Asgi}:
-        return ClientOperationName.Request
-    return None
 
 
 def _type_hints(func: Callable[..., Any]) -> dict[str, Any]:
@@ -172,47 +139,28 @@ def _type_hints(func: Callable[..., Any]) -> dict[str, Any]:
         ) from exc
 
 
+_PARAMETER_KINDS = {
+    inspect.Parameter.POSITIONAL_OR_KEYWORD: ParameterKind.either,
+    inspect.Parameter.POSITIONAL_ONLY: ParameterKind.positional,
+    inspect.Parameter.KEYWORD_ONLY: ParameterKind.keyword,
+    inspect.Parameter.VAR_POSITIONAL: ParameterKind.rest_positional,
+    inspect.Parameter.VAR_KEYWORD: ParameterKind.rest_keyword,
+}
+
+
 def _parameter_from_signature(
     name: str,
     parameter: inspect.Parameter,
     hints: Mapping[str, Any],
-    *,
-    python_function: bool,
 ) -> ClientParameter:
     default = parameter.default
-    python_default = False
-    try:
-        default_value, default_repr = _default_payload(default)
-    except ClientContractError:
-        if not python_function:
-            raise
-        default_value, default_repr = None, ""
-        python_default = True
-    json_schema, python_type = _annotation_contract(
-        hints.get(name, Any), python_function=python_function
-    )
     return ClientParameter(
         name=name,
-        json_schema=json_schema,
-        python_type=python_type,
+        json_schema=_annotation_schema(hints.get(name, Any)),
         required=default is inspect.Parameter.empty,
-        default=default_value,
-        default_repr=default_repr,
-        python_default=python_default,
-        parameter_kind=_parameter_kind(parameter),
+        default=_default_payload(default),
+        kind=_PARAMETER_KINDS[parameter.kind],
     )
-
-
-def _parameter_kind(parameter: inspect.Parameter) -> str:
-    if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
-        return "var_positional"
-    if parameter.kind is inspect.Parameter.VAR_KEYWORD:
-        return "var_keyword"
-    if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
-        return "positional_only"
-    if parameter.kind is inspect.Parameter.KEYWORD_ONLY:
-        return "keyword_only"
-    return "keyword"
 
 
 def _parameters_from_schema(schema: dict[str, JsonValue]) -> list[ClientParameter]:
@@ -238,16 +186,15 @@ def _return_schema(
     *,
     hints: Mapping[str, Any],
     outputs: SchemaInput,
-    python_function: bool,
-) -> tuple[dict[str, JsonValue] | None, str]:
+) -> dict[str, JsonValue]:
     if "return" in hints:
-        return _annotation_contract(hints["return"], python_function=python_function)
+        return _annotation_schema(hints["return"])
     if outputs is not None:
-        return _return_schema_from_explicit_schema(schema_metadata(outputs)), ""
+        return _return_schema_from_explicit_schema(schema_metadata(outputs))
     signature = inspect.signature(func)
     if signature.return_annotation is not inspect.Signature.empty:
-        return _annotation_contract(signature.return_annotation, python_function=python_function)
-    return {}, ""
+        return _annotation_schema(signature.return_annotation)
+    return {}
 
 
 def _return_schema_from_explicit_schema(
@@ -267,28 +214,24 @@ def _client_parameter(
     *,
     required: bool,
     default: JsonValue = None,
-    default_repr: str = "",
-    parameter_kind: str = "keyword",
+    kind: ParameterKind = ParameterKind.either,
 ) -> ClientParameter:
     return ClientParameter(
         name=name,
         json_schema=json_schema,
         required=required,
         default=default,
-        default_repr=default_repr,
-        parameter_kind=parameter_kind,
+        kind=kind,
     )
 
 
-def _annotation_contract(
-    annotation: Any, *, python_function: bool
-) -> tuple[dict[str, JsonValue] | None, str]:
+def _annotation_schema(annotation: Any) -> dict[str, JsonValue]:
     if (
         annotation is inspect.Parameter.empty
         or annotation is inspect.Signature.empty
         or annotation is Any
     ):
-        return {}, ""
+        return {}
     if inspect.isroutine(annotation):
         raise ClientContractError(
             f"invalid type annotation {annotation!r}; use a type, not a constructor or value"
@@ -305,12 +248,11 @@ def _annotation_contract(
             or getattr(annotation, "__module__", "") == "typing"
         ):
             raise ClientContractError(f"invalid type annotation {annotation!r}") from exc
-        if python_function:
-            return None, inspect.formatannotation(annotation)
         raise ClientContractError(
-            f"could not export annotation {annotation!r} as JSON Schema"
+            f"{inspect.formatannotation(annotation)} cannot be sent as JSON; use JSON types, "
+            "a dataclass or a Pydantic model, or pass a file in a volume or artifact"
         ) from exc
-    return validate_json_object(schema), ""
+    return validate_json_object(schema)
 
 
 def _json_schema_from_metadata(value: JsonValue) -> dict[str, JsonValue]:
@@ -341,18 +283,17 @@ def _json_schema_from_metadata(value: JsonValue) -> dict[str, JsonValue]:
     return {}
 
 
-def _default_payload(value: object) -> tuple[JsonValue, str]:
+def _default_payload(value: object) -> JsonValue:
     if value is inspect.Parameter.empty or value is _MISSING or value is dataclasses.MISSING:
-        return None, ""
+        return None
     try:
-        validated = to_json_value(value)
+        return to_json_value(value)
     except (TypeError, ValueError) as exc:
         raise ClientContractError("default value is not JSON serializable") from exc
-    return validated, repr(validated)
 
 
 __all__ = [
     "ClientContractError",
-    "asgi_client_contract",
     "build_client_contract",
+    "web_client_contract",
 ]

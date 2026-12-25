@@ -3,6 +3,7 @@ package execution
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -20,7 +21,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
-	"github.com/AmbientWare/lazycloud/internal/runtimes"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -63,7 +63,7 @@ func HoldWorkspaceImages(ctx context.Context, tx pgx.Tx, workspace identity.Work
 // TaskInput is one task's arguments and the upstream tasks whose results
 // the arguments refer to.
 type TaskInput struct {
-	Payload
+	Arguments json.RawMessage
 	DependsOn []TaskID
 }
 
@@ -82,14 +82,9 @@ type SubmitRequest struct {
 	ScheduledFor *time.Time
 	// SubmittedBy is the user whose request admits the tasks. Tasks a task
 	// spawns, admitted by no user's request, carry their root's.
-	SubmittedBy  *identity.UserID
-	Inputs       []TaskInput
-	GrantPickled Grant
+	SubmittedBy *identity.UserID
+	Inputs      []TaskInput
 }
-
-// Grant refuses a calling container the release with spec, whose image was
-// built with buildSecrets. Admission calls it inside its transaction.
-type Grant func(spec apitypes.WorkloadSpec, buildSecrets []string) error
 
 // Submit admits every input or none. A task whose
 // upstream tasks have not all succeeded waits until they do; one whose
@@ -113,21 +108,16 @@ func (e *Execution) Submit(ctx context.Context, req SubmitRequest) ([]Task, erro
 // SubmitInTx admits req inside tx, so a caller can commit the admission with
 // its own facts, such as a schedule's next occurrence.
 func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest) ([]Task, error) {
-	encodings := make([]string, len(req.Inputs))
 	data := make([][]byte, len(req.Inputs))
 	var upstream []uuid.UUID
 	for n, input := range req.Inputs {
-		if len(input.Data) > MaxPayloadBytes {
+		if len(input.Arguments) > MaxPayloadBytes {
 			return nil, ErrPayloadTooLarge
 		}
 		if len(input.DependsOn) > MaxDependencies {
 			return nil, fmt.Errorf("%w: an input names more than %d upstream tasks", ErrInvalidSubmit, MaxDependencies)
 		}
-		if len(input.DependsOn) > 0 && input.Encoding == EncodingJSON {
-			return nil, fmt.Errorf("%w: input %d names upstream tasks, whose results JSON arguments cannot refer to", ErrInvalidSubmit, n)
-		}
-		encodings[n] = string(input.Encoding)
-		data[n] = input.Data
+		data[n] = input.Arguments
 		for _, dep := range input.DependsOn {
 			upstream = append(upstream, uuid.UUID(dep))
 		}
@@ -151,14 +141,6 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			return err
 		}
 		spec := fn.Spec
-		if err := checkReadable(spec, req.Inputs); err != nil {
-			return err
-		}
-		if req.GrantPickled != nil && slices.ContainsFunc(req.Inputs, func(i TaskInput) bool { return i.Encoding == EncodingCloudpickle }) {
-			if err := req.GrantPickled(spec, fn.BuildSecrets); err != nil {
-				return err
-			}
-		}
 		if req.Release != nil {
 			if err := HoldWorkspaceImages(ctx, tx, req.Workspace, spec); err != nil {
 				return err
@@ -222,7 +204,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		var doomed, tooLarge []int
 		for n, input := range req.Inputs {
 			failed := false
-			size := int64(len(input.Data))
+			size := int64(len(input.Arguments))
 			for _, dep := range uniqueTasks(input.DependsOn) {
 				upstream := statuses[uuid.UUID(dep)]
 				switch upstream.status {
@@ -243,7 +225,6 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		}
 
 		rows, err := q.InsertTasks(ctx, InsertTasksParams{
-			Encodings:    encodings,
 			Data:         data,
 			Unmet:        unmet,
 			WorkspaceID:  uuid.UUID(req.Workspace),
@@ -314,16 +295,6 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		return nil, err
 	}
 	return tasks, nil
-}
-
-func checkReadable(spec apitypes.WorkloadSpec, inputs []TaskInput) error {
-	kind := pick.Value(spec.Runtime)
-	for n, input := range inputs {
-		if !runtimes.Reads(kind, apitypes.PayloadEncoding(input.Encoding)) {
-			return apitypes.Invalid("input %d is %s, which its runtime %q cannot read; send the arguments as JSON", n, input.Encoding, kind)
-		}
-	}
-	return nil
 }
 
 func submitRefusal(fn LockFunctionForSubmitRow, named bool) error {

@@ -124,7 +124,7 @@ from task
 left join live on live.release_id = task.release_id;
 
 -- name: TaskForRerun :one
-select t.release_id, a.name as app_name, w.name as function_name, i.encoding, i.data,
+select t.release_id, a.name as app_name, w.name as function_name, i.data,
        array(select d.depends_on from task_dependencies d where d.task_id = t.id order by d.depends_on)::uuid[] as depends_on
 from tasks t
 join workloads w on w.id = t.workload_id
@@ -133,7 +133,7 @@ join task_inputs i on i.task_id = t.id
 where t.id = @id and t.workspace_id = @workspace_id;
 
 -- name: TaskResult :one
-select t.status, t.workload_id, w.app_id, r.encoding, r.data, r.display
+select t.status, t.workload_id, w.app_id, r.data
 from tasks t
 join workloads w on w.id = t.workload_id
 left join task_results r on r.task_id = t.id
@@ -147,23 +147,15 @@ order by req.n;
 
 -- name: FinishedTasks :many
 -- The finished tasks among ids, in request order. A result inlines when its
--- size as the API encodes it without HTML escaping (base64 for cloudpickle,
--- plus the display, whose U+2028 and U+2029 take three bytes more) is at
--- most @result_max and the inlined sizes so far stay within @total_max; only
--- those rows read the result bytes.
+-- size is at most @result_max and the inlined sizes so far stay within
+-- @total_max; only those rows read the result bytes.
 with finished as (
     select req.n, t.id, t.workload_id, t.release_id, t.status, t.attempt_count, t.max_attempts, t.preemptions,
            t.parent_task_id, t.root_task_id, t.available_at, t.created_at, t.started_at,
-           t.finished_at, t.failure, t.scheduled_for, res.encoding,
-           case res.encoding when 'cloudpickle' then (octet_length(res.data) + 2) / 3 * 4
-                else octet_length(res.data) end
-             + coalesce(octet_length(shown.text)
-                        + 3 * (char_length(shown.text) - char_length(translate(shown.text, U&'\2028\2029', ''))),
-                        0) as result_size
+           t.finished_at, t.failure, t.scheduled_for, octet_length(res.data) as result_size
     from unnest(@ids::uuid[]) with ordinality as req(id, n)
     join tasks t on t.id = req.id
     left join task_results res on res.task_id = t.id
-    left join lateral (select res.display::text as text) shown on true
     where t.workspace_id = @workspace_id and t.status in ('succeeded', 'failed', 'cancelled')
 ), budget as (
     select f.*,
@@ -177,7 +169,7 @@ select b.id, b.workload_id, w.app_id, a.name as app_name, w.name as function_nam
        b.created_at, b.started_at, b.finished_at, b.failure, b.scheduled_for,
        array(select at.container_id from attempts at
              where at.task_id = b.id and at.number = b.attempt_count)::uuid[] as container_ids,
-       b.encoding, coalesce(b.inline, false)::bool as inline, d.data, d.display
+       (b.result_size is not null)::bool as has_result, coalesce(b.inline, false)::bool as inline, d.data
 from budget b
 join workloads w on w.id = b.workload_id
 join apps a on a.id = w.app_id

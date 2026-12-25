@@ -29,8 +29,8 @@ failure = '{"kind": "user_error", "message": "no"}' where id = any($1)`, ids)
 		return
 	}
 	dbtest.Exec(t, pool, "update tasks set status = 'succeeded', finished_at = now() where id = any($1)", ids)
-	dbtest.Exec(t, pool, `insert into task_results (task_id, encoding, data)
-select id, 'json', convert_to('"' || repeat('a', $2 - 2) || '"', 'UTF8') from unnest($1::uuid[]) id`, ids, size)
+	dbtest.Exec(t, pool, `insert into task_results (task_id, data)
+select id, convert_to('"' || repeat('a', $2 - 2) || '"', 'UTF8') from unnest($1::uuid[]) id`, ids, size)
 }
 
 func taskIDs(tasks []Task) []TaskID {
@@ -63,7 +63,7 @@ func TestWaitTasksReturnsOnlyFinishedTasksInRequestOrder(t *testing.T) {
 	if len(got) != 3 || got[0].Task.ID != tasks[1].ID || got[1].Task.ID != tasks[2].ID || got[2].Task.ID != tasks[3].ID {
 		t.Fatalf("finished %+v, want tasks 1, 2 and 3", got)
 	}
-	if r := got[0].Result; r == nil || string(r.Data) != `"a"` || got[0].ResultOmitted {
+	if r := got[0].Result; r == nil || string(r.Value) != `"a"` || got[0].ResultOmitted {
 		t.Fatalf("succeeded task %+v", got[0])
 	}
 	if got[1].Task.Status != TaskFailed || got[1].Task.Failure == nil || got[1].Result != nil || got[1].ResultOmitted {
@@ -73,8 +73,8 @@ func TestWaitTasksReturnsOnlyFinishedTasksInRequestOrder(t *testing.T) {
 	sized := submit(t, e, f, 2+maxInlineResults/maxInlineResult+1)
 	finishTasks(t, pool, 3, sized[0])
 	dbtest.Exec(t, pool, "update tasks set status = 'succeeded', finished_at = now() where id = $1", uuid.UUID(sized[1].ID))
-	dbtest.Exec(t, pool, "insert into task_results (task_id, encoding, data) values ($1, 'cloudpickle', $2)",
-		uuid.UUID(sized[1].ID), make([]byte, maxInlineResult*3/4+3))
+	dbtest.Exec(t, pool, "insert into task_results (task_id, data) values ($1, $2)",
+		uuid.UUID(sized[1].ID), make([]byte, maxInlineResult+1))
 	finishTasks(t, pool, maxInlineResult-1, sized[2:]...)
 	found, err = e.WaitTasks(t.Context(), l, f.workspace, taskIDs(sized), 0)
 	got = found.Finished
@@ -88,8 +88,8 @@ func TestWaitTasksReturnsOnlyFinishedTasksInRequestOrder(t *testing.T) {
 				n, task.Result != nil, task.ResultOmitted)
 		}
 	}
-	if len(got[2].Result.Data) != maxInlineResult-1 {
-		t.Fatalf("inline result has %d bytes", len(got[2].Result.Data))
+	if len(got[2].Result.Value) != maxInlineResult-1 {
+		t.Fatalf("inline result has %d bytes", len(got[2].Result.Value))
 	}
 }
 
@@ -119,13 +119,13 @@ func TestWaitTasksWakesOnAFinishDuringTheWait(t *testing.T) {
 		return got{found, err}
 	})
 	if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
-		Attempt: last.Attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte("7")},
+		Attempt: last.Attempt, State: AttemptSucceeded, Result: []byte("7"),
 	}}})[0]; err != nil {
 		t.Fatal(err)
 	}
 	r := <-wait
 	if finished := r.wait.Finished; r.err != nil || len(finished) != 1 || finished[0].Task.ID != last.Task ||
-		finished[0].Result == nil || string(finished[0].Result.Data) != "7" {
+		finished[0].Result == nil || string(finished[0].Result.Value) != "7" {
 		t.Fatalf("finished %+v, %v; want the task completed during the wait, with its result", finished, r.err)
 	}
 
@@ -146,7 +146,7 @@ func TestWaitTasksWakesOnAFinishDuringTheWait(t *testing.T) {
 		return gotTask{task, err}
 	})
 	if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
-		Attempt: first.Attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte("1")},
+		Attempt: first.Attempt, State: AttemptSucceeded, Result: []byte("1"),
 	}}})[0]; err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestOnlyTerminalTransitionsNotifyFinishedTasks(t *testing.T) {
 			t.Fatalf("a claim and a log line notified %v", got)
 		}
 		if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
-			Attempt: claimed[0].Attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte("1")},
+			Attempt: claimed[0].Attempt, State: AttemptSucceeded, Result: []byte("1"),
 		}}})[0]; err != nil {
 			t.Fatal(err)
 		}

@@ -72,7 +72,6 @@ def main() -> int:
                 "type": "invoke",
                 "task_id": "probe-task",
                 "attempt_id": "probe-attempt",
-                "input_encoding": "json",
             }
             send(parent, invoke, json.dumps({"args": ["3"], "kwargs": {}}).encode())
             reply, payload = receive(parent)

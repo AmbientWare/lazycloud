@@ -2,14 +2,9 @@
 #   filename:  runner.yaml
 
 from __future__ import annotations
-from enum import StrEnum
 from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
-
-
-class Encoding(StrEnum):
-    json = "json"
-    cloudpickle = "cloudpickle"
+from enum import StrEnum
 
 
 class Arguments(BaseModel):
@@ -36,7 +31,7 @@ class RunnerError(BaseModel):
 
 class HttpKind(StrEnum):
     endpoint = "endpoint"
-    asgi = "asgi"
+    web = "web"
     realtime = "realtime"
 
 
@@ -56,17 +51,10 @@ class LoadFailed(BaseModel):
     error: RunnerError
 
 
-class Dependency(BaseModel):
-    type: Literal["dependency"]
-    task_id: str
-    encoding: Encoding
-
-
 class Invoke(BaseModel):
     type: Literal["invoke"]
     task_id: str
     attempt_id: str
-    input_encoding: Encoding
     root_task_id: Annotated[
         str | None,
         Field(description="The root of the call graph; the task itself when nothing spawned it."),
@@ -80,15 +68,9 @@ class Invoke(BaseModel):
     ] = 1
 
 
-class Kind(StrEnum):
-    image = "image"
-    html = "html"
-
-
-class RichDisplay(BaseModel):
-    kind: Kind
-    value_base64: Annotated[str | None, Field(max_length=1398104)] = None
-    html: Annotated[str | None, Field(max_length=262144)] = None
+class Succeeded(BaseModel):
+    type: Literal["succeeded"]
+    attempt_id: str
 
 
 class Failed(BaseModel):
@@ -121,11 +103,6 @@ class LifecycleHooks(BaseModel):
     on_finish: list[str] | None = None
 
 
-class ResultDisplay(BaseModel):
-    text: Annotated[str, Field(max_length=65536)]
-    rich: RichDisplay | None = None
-
-
 class Load(BaseModel):
     type: Literal["load"]
     protocol_version: Literal[1]
@@ -140,10 +117,3 @@ class Load(BaseModel):
     ] = 1
     hooks: LifecycleHooks | None = None
     http: HttpServing | None = None
-
-
-class Succeeded(BaseModel):
-    type: Literal["succeeded"]
-    attempt_id: str
-    result_encoding: Encoding
-    display: ResultDisplay | None = None

@@ -48,7 +48,7 @@ func completeRequest(container execution.ContainerID, attempt string) *hostproto
 	return &hostproto.CompleteTaskRequest{
 		ContainerId: container.String(), AttemptId: attempt,
 		Outcome: &hostproto.CompleteTaskRequest_Success{Success: &hostproto.TaskSuccess{
-			Encoding: hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON, Result: []byte("1"),
+			Result: []byte("1"),
 		}},
 	}
 }

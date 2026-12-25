@@ -328,8 +328,7 @@ func (s *Server) ClaimTasks(ctx context.Context, req *hostproto.ClaimTasksReques
 			TaskId:        c.Task.String(),
 			AttemptId:     c.Attempt.String(),
 			AttemptNumber: arith.ClampInt32(c.Number),
-			InputEncoding: encodingOut(c.Input.Encoding),
-			Input:         c.Input.Data,
+			Input:         c.Input,
 			Deadline:      timestamppb.New(c.Deadline),
 			RootTaskId:    c.Root.String(),
 			MaxAttempts:   arith.ClampInt32(c.MaxAttempts),
@@ -340,7 +339,7 @@ func (s *Server) ClaimTasks(ctx context.Context, req *hostproto.ClaimTasksReques
 		}
 		for _, dep := range c.Dependencies {
 			out.Tasks[n].Dependencies = append(out.Tasks[n].Dependencies, &hostproto.DependencyResult{
-				TaskId: dep.Task.String(), Encoding: encodingOut(dep.Result.Encoding), Data: dep.Result.Data,
+				TaskId: dep.Task.String(), Data: dep.Result,
 			})
 		}
 	}
@@ -362,19 +361,8 @@ func (s *Server) CompleteTask(ctx context.Context, req *hostproto.CompleteTaskRe
 	outcome := execution.AttemptOutcome{Attempt: execution.AttemptID(attempt)}
 	switch o := req.GetOutcome().(type) {
 	case *hostproto.CompleteTaskRequest_Success:
-		encoding, ok := encodingIn(o.Success.GetEncoding())
-		if !ok {
-			return nil, status.Error(codes.InvalidArgument, "success needs an encoding")
-		}
 		outcome.State = execution.AttemptSucceeded
-		outcome.Result = &execution.Payload{Encoding: encoding, Data: o.Success.GetResult()}
-		if raw := o.Success.GetDisplay(); len(raw) > 0 && encoding == execution.EncodingCloudpickle {
-			display, err := resultDisplay(raw)
-			if err != nil {
-				s.logger.WarnContext(ctx, "dropping a result display", "error", err)
-			}
-			outcome.Result.Display = display
-		}
+		outcome.Result = o.Success.GetResult()
 	case *hostproto.CompleteTaskRequest_Failure:
 		failure, ok := failureIn(o.Failure)
 		if !ok {
@@ -437,27 +425,6 @@ func (s *Server) AppendLogs(ctx context.Context, req *hostproto.AppendLogsReques
 	return &hostproto.AppendLogsResponse{}, nil
 }
 
-func encodingIn(e hostproto.PayloadEncoding) (execution.Encoding, bool) {
-	switch e {
-	case hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON:
-		return execution.EncodingJSON, true
-	case hostproto.PayloadEncoding_PAYLOAD_ENCODING_CLOUDPICKLE:
-		return execution.EncodingCloudpickle, true
-	case hostproto.PayloadEncoding_PAYLOAD_ENCODING_UNSPECIFIED:
-	}
-	return "", false
-}
-
-func encodingOut(e execution.Encoding) hostproto.PayloadEncoding {
-	switch e {
-	case execution.EncodingJSON:
-		return hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON
-	case execution.EncodingCloudpickle:
-		return hostproto.PayloadEncoding_PAYLOAD_ENCODING_CLOUDPICKLE
-	}
-	return hostproto.PayloadEncoding_PAYLOAD_ENCODING_UNSPECIFIED
-}
-
 func streamIn(s hostproto.LogStream) (execution.LogStream, bool) {
 	switch s {
 	case hostproto.LogStream_LOG_STREAM_STDOUT:
@@ -476,7 +443,7 @@ func failureIn(f *hostproto.TaskFailure) (execution.Failure, bool) {
 	case hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_USER_ERROR:
 		return execution.Failure{
 			Kind: execution.FailureUserError, Type: f.GetError().GetType(), Message: f.GetError().GetMessage(),
-			Traceback: f.GetError().GetTraceback(), Exception: f.GetException(),
+			Traceback: f.GetError().GetTraceback(),
 		}, true
 	case hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_CRASHED:
 		return execution.CrashFailure(f.GetError().GetMessage()), true

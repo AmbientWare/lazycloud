@@ -38,7 +38,7 @@ type Completion struct {
 func (e *Execution) CompleteAttempts(ctx context.Context, host compute.HostID, completions []Completion) []error {
 	completions = slices.Clone(completions)
 	for n, c := range completions {
-		if o := c.Outcome; o.Result != nil && len(o.Result.Data) > MaxPayloadBytes {
+		if o := c.Outcome; len(o.Result) > MaxPayloadBytes {
 			completions[n].Outcome = AttemptOutcome{
 				Attempt: o.Attempt,
 				State:   AttemptFailed,

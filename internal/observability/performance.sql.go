@@ -87,7 +87,7 @@ type DeploymentPerformanceRow struct {
 	Cancelled  int32
 }
 
-// A function's calls are its tasks; an endpoint's or ASGI app's are its
+// A function's calls are its tasks; an endpoint's or web app's are its
 // request records, failed for a 5xx answer and cancelled when the caller
 // left first (499).
 func (q *Queries) DeploymentPerformance(ctx context.Context, arg DeploymentPerformanceParams) ([]DeploymentPerformanceRow, error) {

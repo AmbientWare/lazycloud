@@ -61,7 +61,7 @@ async def app(scope, receive, send):
 `
 
 func faultSpec(source string) apitypes.WorkloadSpec {
-	s := spec("faults", "app:app", source, &apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi})
+	s := spec("faults", "app:app", source, &apitypes.HttpSpec{Kind: apitypes.HttpKindWeb})
 	one, timeout := 1, 2*int(testkit.WaitLimit.Seconds())
 	s.Concurrency, s.TimeoutSeconds = &one, &timeout
 	return s
@@ -117,7 +117,7 @@ func TestRequestsThatEndBadlyReleaseTheirCapacity(t *testing.T) {
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": faultApp})
 	p.deploy("faults", faultSpec(source))
-	base := p.describe("faults", apitypes.WorkloadKindAsgi, "faults").Url
+	base := p.describe("faults", apitypes.WorkloadKindWeb, "faults").Url
 	if status, _, body := p.call(http.MethodGet, base+"/ok", ""); status != http.StatusOK {
 		t.Fatalf("warm-up: %d %s", status, body)
 	}

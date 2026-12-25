@@ -1007,7 +1007,6 @@ func (c *container) dispatch(task *hostproto.ClaimedTask) {
 	l.enqueue(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Run{Run: &hostproto.RunAttempt{
 		TaskId:        task.GetTaskId(),
 		AttemptId:     attempt,
-		InputEncoding: task.GetInputEncoding(),
 		Input:         task.GetInput(),
 		Deadline:      task.GetDeadline(),
 		AttemptNumber: task.GetAttemptNumber(),

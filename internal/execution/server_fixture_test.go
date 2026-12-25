@@ -87,7 +87,7 @@ func listen(t *testing.T, pool *pgxpool.Pool) *database.Listener {
 func jsonInputs(n int) []TaskInput {
 	inputs := make([]TaskInput, n)
 	for i := range inputs {
-		inputs[i] = TaskInput{Payload: Payload{Encoding: EncodingJSON, Data: []byte(`{"args": [1], "kwargs": {}}`)}}
+		inputs[i] = TaskInput{Arguments: []byte(`{"args": [1], "kwargs": {}}`)}
 	}
 	return inputs
 }

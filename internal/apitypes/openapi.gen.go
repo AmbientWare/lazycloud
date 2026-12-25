@@ -1512,19 +1512,19 @@ func (e GpuType) Valid() bool {
 
 // Defines values for HttpKind.
 const (
-	HttpKindAsgi     HttpKind = "asgi"
 	HttpKindEndpoint HttpKind = "endpoint"
 	HttpKindRealtime HttpKind = "realtime"
+	HttpKindWeb      HttpKind = "web"
 )
 
 // Valid indicates whether the value is a known member of the HttpKind enum.
 func (e HttpKind) Valid() bool {
 	switch e {
-	case HttpKindAsgi:
-		return true
 	case HttpKindEndpoint:
 		return true
 	case HttpKindRealtime:
+		return true
+	case HttpKindWeb:
 		return true
 	default:
 		return false
@@ -2005,18 +2005,27 @@ func (e MemorySnapshotState) Valid() bool {
 	}
 }
 
-// Defines values for PayloadEncoding.
+// Defines values for ParameterKind.
 const (
-	PayloadEncodingCloudpickle PayloadEncoding = "cloudpickle"
-	PayloadEncodingJson        PayloadEncoding = "json"
+	Either         ParameterKind = "either"
+	Keyword        ParameterKind = "keyword"
+	Positional     ParameterKind = "positional"
+	RestKeyword    ParameterKind = "rest_keyword"
+	RestPositional ParameterKind = "rest_positional"
 )
 
-// Valid indicates whether the value is a known member of the PayloadEncoding enum.
-func (e PayloadEncoding) Valid() bool {
+// Valid indicates whether the value is a known member of the ParameterKind enum.
+func (e ParameterKind) Valid() bool {
 	switch e {
-	case PayloadEncodingCloudpickle:
+	case Either:
 		return true
-	case PayloadEncodingJson:
+	case Keyword:
+		return true
+	case Positional:
+		return true
+	case RestKeyword:
+		return true
+	case RestPositional:
 		return true
 	default:
 		return false
@@ -2151,22 +2160,22 @@ func (e PresignVolumeFileRequestMethod) Valid() bool {
 
 // Defines values for PreviewKind.
 const (
-	PreviewKindAsgi     PreviewKind = "asgi"
 	PreviewKindEndpoint PreviewKind = "endpoint"
 	PreviewKindFunction PreviewKind = "function"
 	PreviewKindRealtime PreviewKind = "realtime"
+	PreviewKindWeb      PreviewKind = "web"
 )
 
 // Valid indicates whether the value is a known member of the PreviewKind enum.
 func (e PreviewKind) Valid() bool {
 	switch e {
-	case PreviewKindAsgi:
-		return true
 	case PreviewKindEndpoint:
 		return true
 	case PreviewKindFunction:
 		return true
 	case PreviewKindRealtime:
+		return true
+	case PreviewKindWeb:
 		return true
 	default:
 		return false
@@ -2308,24 +2317,6 @@ func (e RetryPolicyRetryOn) Valid() bool {
 	}
 }
 
-// Defines values for RichDisplayKind.
-const (
-	RichDisplayKindHtml  RichDisplayKind = "html"
-	RichDisplayKindImage RichDisplayKind = "image"
-)
-
-// Valid indicates whether the value is a known member of the RichDisplayKind enum.
-func (e RichDisplayKind) Valid() bool {
-	switch e {
-	case RichDisplayKindHtml:
-		return true
-	case RichDisplayKindImage:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for Runtime.
 const (
 	Go     Runtime = "go"
@@ -2440,24 +2431,6 @@ func (e StopReason) Valid() bool {
 	case StopReasonStartFailed:
 		return true
 	case StopReasonStopped:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for TaskInputEncoding.
-const (
-	TaskInputEncodingCloudpickle TaskInputEncoding = "cloudpickle"
-	TaskInputEncodingJson        TaskInputEncoding = "json"
-)
-
-// Valid indicates whether the value is a known member of the TaskInputEncoding enum.
-func (e TaskInputEncoding) Valid() bool {
-	switch e {
-	case TaskInputEncodingCloudpickle:
-		return true
-	case TaskInputEncodingJson:
 		return true
 	default:
 		return false
@@ -2757,18 +2730,16 @@ func (e WebhookEvent) Valid() bool {
 
 // Defines values for WorkloadKind.
 const (
-	WorkloadKindAsgi     WorkloadKind = "asgi"
 	WorkloadKindEndpoint WorkloadKind = "endpoint"
 	WorkloadKindFunction WorkloadKind = "function"
 	WorkloadKindPod      WorkloadKind = "pod"
 	WorkloadKindSandbox  WorkloadKind = "sandbox"
+	WorkloadKindWeb      WorkloadKind = "web"
 )
 
 // Valid indicates whether the value is a known member of the WorkloadKind enum.
 func (e WorkloadKind) Valid() bool {
 	switch e {
-	case WorkloadKindAsgi:
-		return true
 	case WorkloadKindEndpoint:
 		return true
 	case WorkloadKindFunction:
@@ -2776,6 +2747,8 @@ func (e WorkloadKind) Valid() bool {
 	case WorkloadKindPod:
 		return true
 	case WorkloadKindSandbox:
+		return true
+	case WorkloadKindWeb:
 		return true
 	default:
 		return false
@@ -3026,7 +2999,7 @@ type AdminMetricsBucket struct {
 	QueueP50Ms *float64 `json:"queue_p50_ms,omitempty"`
 	QueueP95Ms *float64 `json:"queue_p95_ms,omitempty"`
 
-	// Requests HTTP requests endpoints and ASGI apps answered.
+	// Requests HTTP requests endpoints and web apps answered.
 	Requests int `json:"requests"`
 
 	// SignIns People who signed in to the dashboard.
@@ -3457,7 +3430,7 @@ type ChangeReset struct {
 // ChangeResetReason behind: the client read too slowly and events were dropped. missed: the server lost its database connection and may have missed changes. unknown_cursor: Last-Event-ID is older than the events the server holds.
 type ChangeResetReason string
 
-// ChangeTopic requests: endpoint or ASGI requests were recorded. A requests change counts one deployment's requests and names no resource.
+// ChangeTopic requests: endpoint or web requests were recorded. A requests change counts one deployment's requests and names no resource.
 type ChangeTopic string
 
 // CheckpointSpec Snapshot the first ready container's memory and start later ones from it. A pod is snapshotted once readiness_path on readiness_port answers.
@@ -3466,6 +3439,28 @@ type CheckpointSpec struct {
 	ReadinessPath            *string  `json:"readiness_path,omitempty"`
 	ReadinessPort            *int     `json:"readiness_port,omitempty"`
 	ReadinessTimeoutSeconds  *int     `json:"readiness_timeout_seconds,omitempty"`
+}
+
+// ClientContract What a function or endpoint takes and returns, as every SDK publishes it and every generated client reads it.
+type ClientContract struct {
+	Parameters []ClientParameter `json:"parameters"`
+
+	// ReturnSchema A JSON Schema (2020-12); an empty object allows any value.
+	ReturnSchema json.RawMessage `json:"return_schema"`
+}
+
+// ClientParameter defines model for ClientParameter.
+type ClientParameter struct {
+	// Default The value of an omitted parameter.
+	Default *json.RawMessage `json:"default,omitempty"`
+
+	// JsonSchema A JSON Schema (2020-12); an empty object allows any value.
+	JsonSchema json.RawMessage `json:"json_schema"`
+
+	// Kind Where an invocation carries the parameter. `positional` is only in `args` and `keyword` only in `kwargs`; `either` is in one of them. `rest_positional` takes the remaining `args` and `rest_keyword` the remaining `kwargs`.
+	Kind     ParameterKind `json:"kind"`
+	Name     string        `json:"name"`
+	Required bool          `json:"required"`
 }
 
 // CloudBucketSpec defines model for CloudBucketSpec.
@@ -3618,7 +3613,7 @@ type ComputeWorkload struct {
 	Gpu          []GpuType          `json:"gpu"`
 	GpuCount     int                `json:"gpu_count"`
 
-	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 
 	// Machine The machine the workload is pinned to; empty when unpinned.
@@ -3655,7 +3650,7 @@ type Container struct {
 	// Image The image reference the release runs.
 	Image *string `json:"image,omitempty"`
 
-	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind      *WorkloadKind `json:"kind,omitempty"`
 	MemoryMib int64         `json:"memory_mib"`
 
@@ -4288,7 +4283,7 @@ type DeploymentPlanItem struct {
 	// Action `add` deploys a new workload, `redeploy` deploys one that exists, `retain` leaves an omitted one deployed and `remove` deletes an omitted one with prune.
 	Action DeploymentPlanAction `json:"action"`
 
-	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 	Name WorkloadName `json:"name"`
 
@@ -4310,7 +4305,7 @@ type DeploymentPlanWorkload struct {
 	Autoscaler *Autoscaler      `json:"autoscaler,omitempty"`
 	Disks      *[]DiskMountSpec `json:"disks,omitempty"`
 
-	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 	Name WorkloadName `json:"name"`
 
@@ -4329,7 +4324,7 @@ type DeploymentPlanWorkload struct {
 type DeploymentRefusal struct {
 	Gate DeploymentGate `json:"gate"`
 
-	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 
 	// Message The limit or requirement the workload breaks.
@@ -4656,7 +4651,7 @@ type FindInFilesRequest struct {
 
 // FinishedTask A finished task with the value it returned. A result of at most 256 KiB comes inline while the response's results stay within 4 MiB; any other result is left out with `result_omitted` set, and getTaskResult returns it.
 type FinishedTask struct {
-	// Result A task argument or return value. `json` carries `value`; `cloudpickle` carries base64 `data`. Arguments encode `{"args": [...], "kwargs": {...}}`.
+	// Result A task's arguments, `{"args": [...], "kwargs": {...}}`, or its return value.
 	Result *Payload `json:"result,omitempty"`
 
 	// ResultOmitted The task succeeded and its result is not inline.
@@ -4866,14 +4861,14 @@ type HttpKind string
 // HttpMethod defines model for HttpMethod.
 type HttpMethod string
 
-// HttpRequest One request to an endpoint or ASGI app. `status` is what the caller received, 101 for a WebSocket whose `duration_ms` is the session.
+// HttpRequest One request to an endpoint or web app. `status` is what the caller received, 101 for a WebSocket whose `duration_ms` is the session.
 type HttpRequest struct {
 	App         AppName             `json:"app"`
 	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
 	DurationMs  int64               `json:"duration_ms"`
 	Id          openapi_types.UUID  `json:"id"`
 
-	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind          WorkloadKind       `json:"kind"`
 	Method        string             `json:"method"`
 	Name          WorkloadName       `json:"name"`
@@ -4907,7 +4902,7 @@ type HttpSpec struct {
 	Workers *int    `json:"workers,omitempty"`
 }
 
-// HttpUrls Where an endpoint or ASGI app answers, for the release a describe names.
+// HttpUrls Where an endpoint or web app answers, for the release a describe names.
 type HttpUrls struct {
 	// DomainUrl The custom hostname, once its registration is ready.
 	DomainUrl *string `json:"domain_url,omitempty"`
@@ -5064,7 +5059,7 @@ type Instance struct {
 	ExpiresAt *time.Time         `json:"expires_at,omitempty"`
 	Id        openapi_types.UUID `json:"id"`
 
-	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind      WorkloadKind       `json:"kind"`
 	Name      WorkloadName       `json:"name"`
 	ReadyAt   *time.Time         `json:"ready_at,omitempty"`
@@ -5137,10 +5132,7 @@ type InvitationRole string
 type Invocation struct {
 	// Result The JSON value the function returned, once it succeeded.
 	Result *json.RawMessage `json:"result,omitempty"`
-
-	// ResultOmitted The function succeeded with a value that has no JSON form.
-	ResultOmitted *bool `json:"result_omitted,omitempty"`
-	Task          Task  `json:"task"`
+	Task   Task             `json:"task"`
 }
 
 // InvocationBody defines model for InvocationBody.
@@ -5294,7 +5286,7 @@ type MapEntry struct {
 	Revision  string    `json:"revision"`
 	UpdatedAt time.Time `json:"updated_at"`
 
-	// Value Base64 bytes; SDK values are JSON, or cloudpickle (first byte 0x80).
+	// Value Base64 bytes; SDK values are JSON.
 	Value []byte `json:"value"`
 }
 
@@ -5411,18 +5403,13 @@ type NoPaymentMethodTerms struct {
 	MaxConcurrentGpus          int      `json:"max_concurrent_gpus"`
 }
 
-// Payload A task argument or return value. `json` carries `value`; `cloudpickle` carries base64 `data`. Arguments encode `{"args": [...], "kwargs": {...}}`.
+// ParameterKind Where an invocation carries the parameter. `positional` is only in `args` and `keyword` only in `kwargs`; `either` is in one of them. `rest_positional` takes the remaining `args` and `rest_keyword` the remaining `kwargs`.
+type ParameterKind string
+
+// Payload A task's arguments, `{"args": [...], "kwargs": {...}}`, or its return value.
 type Payload struct {
-	Data *[]byte `json:"data,omitempty"`
-
-	// Display How a cloudpickle result shows without loading it, as the runner rendered the value where it ran: its text and, when the value defines `_repr_png_` or `_repr_html_`, that rendering. Absent for JSON results and arguments.
-	Display  *ResultDisplay   `json:"display,omitempty"`
-	Encoding PayloadEncoding  `json:"encoding"`
-	Value    *json.RawMessage `json:"value,omitempty"`
+	Value json.RawMessage `json:"value"`
 }
-
-// PayloadEncoding defines model for Payload.Encoding.
-type PayloadEncoding string
 
 // PerformanceBucket defines model for PerformanceBucket.
 type PerformanceBucket struct {
@@ -5637,7 +5624,7 @@ type PreviewKind string
 
 // PreviewRequest defines model for PreviewRequest.
 type PreviewRequest struct {
-	// Spec One workload's definition. `kind` names what it deploys as and which section it carries: `http` for an endpoint or ASGI app, `pod` for a pod or sandbox, neither for a function.
+	// Spec One workload's definition. `kind` names what it deploys as and which section it carries: `http` for an endpoint or web app, `pod` for a pod or sandbox, neither for a function.
 	Spec WorkloadSpec `json:"spec"`
 
 	// TimeoutSeconds Stop after this long; 0 runs until stopped.
@@ -5775,7 +5762,7 @@ type Release struct {
 	InvokePath *string      `json:"invoke_path,omitempty"`
 	Name       WorkloadName `json:"name"`
 
-	// Spec One workload's definition. `kind` names what it deploys as and which section it carries: `http` for an endpoint or ASGI app, `pod` for a pod or sandbox, neither for a function.
+	// Spec One workload's definition. `kind` names what it deploys as and which section it carries: `http` for an endpoint or web app, `pod` for a pod or sandbox, neither for a function.
 	Spec WorkloadSpec `json:"spec"`
 
 	// Url Where the workload answers, following the active release.
@@ -5826,7 +5813,7 @@ type ResourceChange struct {
 	Status *string             `json:"status,omitempty"`
 	TaskId *openapi_types.UUID `json:"task_id,omitempty"`
 
-	// Topic requests: endpoint or ASGI requests were recorded. A requests change counts one deployment's requests and names no resource.
+	// Topic requests: endpoint or web requests were recorded. A requests change counts one deployment's requests and names no resource.
 	Topic ChangeTopic `json:"topic"`
 }
 
@@ -5850,13 +5837,6 @@ type Resources struct {
 	MemoryMib      int  `json:"memory_mib"`
 }
 
-// ResultDisplay How a cloudpickle result shows without loading it, as the runner rendered the value where it ran: its text and, when the value defines `_repr_png_` or `_repr_html_`, that rendering. Absent for JSON results and arguments.
-type ResultDisplay struct {
-	// Rich `image` carries a PNG of at most 1 MiB as `value_base64`; `html` an HTML fragment of at most 262144 characters, which the dashboard shows in a sandboxed frame without scripts or network access.
-	Rich *RichDisplay `json:"rich,omitempty"`
-	Text string       `json:"text"`
-}
-
 // RetryPolicy defines model for RetryPolicy.
 type RetryPolicy struct {
 	Backoff      *RetryPolicyBackoff `json:"backoff,omitempty"`
@@ -5876,19 +5856,9 @@ type RetryPolicyBackoff string
 // RetryPolicyRetryOn defines model for RetryPolicy.RetryOn.
 type RetryPolicyRetryOn string
 
-// RichDisplay `image` carries a PNG of at most 1 MiB as `value_base64`; `html` an HTML fragment of at most 262144 characters, which the dashboard shows in a sandboxed frame without scripts or network access.
-type RichDisplay struct {
-	Html        *string         `json:"html,omitempty"`
-	Kind        RichDisplayKind `json:"kind"`
-	ValueBase64 *string         `json:"value_base64,omitempty"`
-}
-
-// RichDisplayKind defines model for RichDisplay.Kind.
-type RichDisplayKind string
-
 // RunTaskRequest defines model for RunTaskRequest.
 type RunTaskRequest struct {
-	// Input A task's arguments. A cloudpickle input refers to each pending FunctionCall it contains by the persistent id `("function_call", task_id)` and lists those ids in `depends_on`; the task waits until they succeed and the runner resolves each id to that task's result. JSON has no such reference, so a JSON input takes no `depends_on`.
+	// Input A task's arguments. The object `{"$task": "<task_id>"}` anywhere in them stands for the result of a task listed in `depends_on`. The task waits until every listed task succeeds, and its handler receives their results in place of the objects.
 	Input TaskInput `json:"input"`
 
 	// ParentTaskId The task that submits this one, which becomes its parent.
@@ -6224,8 +6194,6 @@ type TaskCallGraph struct {
 
 // TaskFailure defines model for TaskFailure.
 type TaskFailure struct {
-	// Exception The cloudpickled exception, when the runner could serialize it.
-	Exception *[]byte     `json:"exception,omitempty"`
 	Kind      FailureKind `json:"kind"`
 	Message   string      `json:"message"`
 	Traceback *string     `json:"traceback,omitempty"`
@@ -6234,19 +6202,11 @@ type TaskFailure struct {
 	Type *string `json:"type,omitempty"`
 }
 
-// TaskInput A task's arguments. A cloudpickle input refers to each pending FunctionCall it contains by the persistent id `("function_call", task_id)` and lists those ids in `depends_on`; the task waits until they succeed and the runner resolves each id to that task's result. JSON has no such reference, so a JSON input takes no `depends_on`.
+// TaskInput A task's arguments. The object `{"$task": "<task_id>"}` anywhere in them stands for the result of a task listed in `depends_on`. The task waits until every listed task succeeds, and its handler receives their results in place of the objects.
 type TaskInput struct {
-	Data      *[]byte               `json:"data,omitempty"`
 	DependsOn *[]openapi_types.UUID `json:"depends_on,omitempty"`
-
-	// Display How a cloudpickle result shows without loading it, as the runner rendered the value where it ran: its text and, when the value defines `_repr_png_` or `_repr_html_`, that rendering. Absent for JSON results and arguments.
-	Display  *ResultDisplay    `json:"display,omitempty"`
-	Encoding TaskInputEncoding `json:"encoding"`
-	Value    *json.RawMessage  `json:"value,omitempty"`
+	Value     json.RawMessage       `json:"value"`
 }
-
-// TaskInputEncoding defines model for TaskInput.Encoding.
-type TaskInputEncoding string
 
 // TaskMetrics defines model for TaskMetrics.
 type TaskMetrics struct {
@@ -6293,7 +6253,7 @@ type TaskPendingReason string
 type TaskRunEvent struct {
 	Log *LogEntry `json:"log,omitempty"`
 
-	// Result A task argument or return value. `json` carries `value`; `cloudpickle` carries base64 `data`. Arguments encode `{"args": [...], "kwargs": {...}}`.
+	// Result A task's arguments, `{"args": [...], "kwargs": {...}}`, or its return value.
 	Result *Payload `json:"result,omitempty"`
 	Task   *Task    `json:"task,omitempty"`
 }
@@ -6773,7 +6733,7 @@ type Workload struct {
 	DeployedAt *time.Time         `json:"deployed_at,omitempty"`
 	Id         openapi_types.UUID `json:"id"`
 
-	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 	Name WorkloadName `json:"name"`
 
@@ -6799,7 +6759,7 @@ type Workload struct {
 
 // WorkloadDetail defines model for WorkloadDetail.
 type WorkloadDetail struct {
-	// Http Where an endpoint or ASGI app answers, for the release a describe names.
+	// Http Where an endpoint or web app answers, for the release a describe names.
 	Http *HttpUrls `json:"http,omitempty"`
 
 	// Release The definition the active version runs, or the version the request names.
@@ -6812,7 +6772,7 @@ type WorkloadDetail struct {
 	Workload Workload `json:"workload"`
 }
 
-// WorkloadKind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+// WorkloadKind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 type WorkloadKind string
 
 // WorkloadName defines model for WorkloadName.
@@ -6837,12 +6797,12 @@ type WorkloadPerformance struct {
 type WorkloadRef struct {
 	App AppName `json:"app"`
 
-	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 	Name WorkloadName `json:"name"`
 }
 
-// WorkloadSpec One workload's definition. `kind` names what it deploys as and which section it carries: `http` for an endpoint or ASGI app, `pod` for a pod or sandbox, neither for a function.
+// WorkloadSpec One workload's definition. `kind` names what it deploys as and which section it carries: `http` for an endpoint or web app, `pod` for a pod or sandbox, neither for a function.
 type WorkloadSpec struct {
 	// Authorized Whether requests to the workload's URLs need a token.
 	Authorized *bool       `json:"authorized,omitempty"`
@@ -6854,8 +6814,8 @@ type WorkloadSpec struct {
 	// Checkpoint Snapshot the first ready container's memory and start later ones from it. A pod is snapshotted once readiness_path on readiness_port answers.
 	Checkpoint *CheckpointSpec `json:"checkpoint,omitempty"`
 
-	// ClientContract The signature `lazycloud app export` types clients from.
-	ClientContract *json.RawMessage `json:"client_contract,omitempty"`
+	// ClientContract What a function or endpoint takes and returns, as every SDK publishes it and every generated client reads it.
+	ClientContract *ClientContract `json:"client_contract,omitempty"`
 
 	// Concurrency Tasks one container runs at once, one process per slot.
 	Concurrency *int `json:"concurrency,omitempty"`
@@ -6883,7 +6843,7 @@ type WorkloadSpec struct {
 	// KeepWarmSeconds Idle seconds before a container above the minimum stops.
 	KeepWarmSeconds *int `json:"keep_warm_seconds,omitempty"`
 
-	// Kind A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 
 	// LifecycleHooks Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome.
@@ -7001,7 +6961,7 @@ type InvitationTokenPath = string
 // InvokeWait defines model for InvokeWait.
 type InvokeWait = int
 
-// KindPath A function runs tasks; an endpoint or ASGI app serves HTTP, and realtime apps are ASGI apps. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
+// KindPath A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 type KindPath = WorkloadKind
 
 // Limit defines model for Limit.
@@ -7205,7 +7165,7 @@ type ListAppsParams struct {
 
 // ListHttpRequestsParams defines parameters for ListHttpRequests.
 type ListHttpRequestsParams struct {
-	// Name Only the requests of this endpoint or ASGI app.
+	// Name Only the requests of this endpoint or web app.
 	Name *WorkloadName `form:"name,omitempty" json:"name,omitempty"`
 
 	// Before Return requests older than this request id.

@@ -12,7 +12,7 @@ import (
 
 func dependentInput(upstream ...TaskID) TaskInput {
 	return TaskInput{
-		Payload:   Payload{Encoding: EncodingCloudpickle, Data: []byte("pickle")},
+		Arguments: []byte(`{}`),
 		DependsOn: upstream,
 	}
 }
@@ -39,9 +39,9 @@ func TestDependentWaitsForUpstreamThenReceivesItsResult(t *testing.T) {
 	if err != nil || len(claimed) != 1 || claimed[0].Task != upstream.ID || claimed[0].Root != upstream.ID {
 		t.Fatalf("first claim %+v %v, want only the upstream rooted at itself", claimed, err)
 	}
-	result := Payload{Encoding: EncodingCloudpickle, Data: []byte("upstream result")}
+	result := []byte(`"upstream result"`)
 	if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
-		Attempt: claimed[0].Attempt, State: AttemptSucceeded, Result: &result,
+		Attempt: claimed[0].Attempt, State: AttemptSucceeded, Result: result,
 	}}})[0]; err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestDependentWaitsForUpstreamThenReceivesItsResult(t *testing.T) {
 		t.Fatalf("second claim %+v %v, want the dependent", claimed, err)
 	}
 	deps := claimed[0].Dependencies
-	if len(deps) != 1 || deps[0].Task != upstream.ID || string(deps[0].Result.Data) != "upstream result" {
+	if len(deps) != 1 || deps[0].Task != upstream.ID || string(deps[0].Result) != `"upstream result"` {
 		t.Fatalf("dependency results %+v", deps)
 	}
 }
@@ -121,10 +121,10 @@ func TestOversizedDependencyResultsFailTheDependent(t *testing.T) {
 	if err != nil || len(claimed) != 4 {
 		t.Fatalf("claim %d %v", len(claimed), err)
 	}
-	result := Payload{Encoding: EncodingCloudpickle, Data: make([]byte, MaxPayloadBytes)}
+	result := make([]byte, MaxPayloadBytes)
 	for _, c := range claimed {
 		if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
-			Attempt: c.Attempt, State: AttemptSucceeded, Result: &result,
+			Attempt: c.Attempt, State: AttemptSucceeded, Result: result,
 		}}})[0]; err != nil {
 			t.Fatal(err)
 		}

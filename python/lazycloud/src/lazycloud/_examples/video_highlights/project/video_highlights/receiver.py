@@ -23,8 +23,7 @@ MAX_CLOCK_SKEW_SECONDS = 300
 
 
 class TaskResult(BaseModel):
-    encoding: str
-    value: JsonValue = None
+    value: JsonValue
 
 
 class TaskError(BaseModel):
@@ -51,7 +50,7 @@ def signature_matches(key: str, body: bytes, timestamp: str, signature: str, now
 
 def describe(event: TaskEvent) -> str:
     match event.status:
-        case "succeeded" if event.data is not None and event.data.encoding == "json":
+        case "succeeded" if event.data is not None:
             run = HighlightRun.model_validate(event.data.value)
             manifest = run.manifest
             return f"{manifest.video_key}: {len(manifest.clips)} clips, {run.manifest_url}"

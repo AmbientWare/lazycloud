@@ -120,14 +120,11 @@ func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Conf
 }
 
 func (sl *slot) invoke(p *runnerProcess, run *hostproto.RunAttempt) bool {
-	invoke, err := invokeFrame(run)
+	input, err := resolveReferences(run.GetInput(), run.GetDependencies())
 	if err != nil {
 		return sl.finish(crashed(run.GetAttemptId(), "InvalidInput", err.Error()))
 	}
-	err = p.sendDependencies(run.GetDependencies())
-	if err == nil {
-		err = p.send(invoke, run.GetInput())
-	}
+	err = p.send(invokeFrame(run), input)
 	var frame runnerproto.Frame
 	if err == nil {
 		frame, err = p.read()
@@ -159,16 +156,11 @@ func (sl *slot) finish(finished *hostproto.AttemptFinished) bool {
 	return true
 }
 
-func invokeFrame(run *hostproto.RunAttempt) (runnerproto.Invoke, error) {
-	encoding, err := runnerEncoding(run.GetInputEncoding())
-	if err != nil {
-		return runnerproto.Invoke{}, err
-	}
+func invokeFrame(run *hostproto.RunAttempt) runnerproto.Invoke {
 	invoke := runnerproto.Invoke{
 		Type:          runnerproto.InvokeTypeInvoke,
 		TaskId:        run.GetTaskId(),
 		AttemptId:     run.GetAttemptId(),
-		InputEncoding: encoding,
 		AttemptNumber: new(max(int(run.GetAttemptNumber()), 1)),
 		MaxAttempts:   new(max(int(run.GetMaxAttempts()), 1)),
 	}
@@ -178,7 +170,7 @@ func invokeFrame(run *hostproto.RunAttempt) (runnerproto.Invoke, error) {
 	if parent := run.GetParentTaskId(); parent != "" {
 		invoke.ParentTaskId = &parent
 	}
-	return invoke, nil
+	return invoke
 }
 
 func (sl *slot) start(ctx context.Context, cfg *hostproto.Configure) (_ *runnerProcess, err error) {
@@ -330,20 +322,6 @@ func (p *runnerProcess) send(header any, payload []byte) error {
 	return closedAsRunnerClosed(runnerproto.WriteFrame(p.conn, header, payload))
 }
 
-func (p *runnerProcess) sendDependencies(deps []*hostproto.DependencyResult) error {
-	for _, dep := range deps {
-		encoding, err := runnerEncoding(dep.GetEncoding())
-		if err != nil {
-			return fmt.Errorf("dependency %s: %w", dep.GetTaskId(), err)
-		}
-		header := runnerproto.Dependency{Type: runnerproto.DependencyTypeDependency, TaskId: dep.GetTaskId(), Encoding: encoding}
-		if err := p.send(header, dep.GetData()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (p *runnerProcess) read() (runnerproto.Frame, error) {
 	frame, err := runnerproto.ReadFrame(p.reader)
 	return frame, closedAsRunnerClosed(err)
@@ -383,7 +361,7 @@ func (p *runnerProcess) load(cfg *hostproto.Configure, concurrency int) *hostpro
 			if err = frame.Decode(&failed); err == nil {
 				return runnerError(failed.Error)
 			}
-		case runnerproto.FrameLoad, runnerproto.FrameDependency, runnerproto.FrameInvoke, runnerproto.FrameSucceeded, runnerproto.FrameFailed, runnerproto.FrameOutput:
+		case runnerproto.FrameLoad, runnerproto.FrameInvoke, runnerproto.FrameSucceeded, runnerproto.FrameFailed, runnerproto.FrameOutput:
 			err = fmt.Errorf("unexpected %q frame while loading", frame.Type)
 		default:
 			err = fmt.Errorf("unknown %q frame while loading", frame.Type)
@@ -408,16 +386,10 @@ func attemptOutcome(attempt string, frame runnerproto.Frame) (*hostproto.Attempt
 		if succeeded.AttemptId != attempt {
 			return nil, fmt.Errorf("result for attempt %q while running %q", succeeded.AttemptId, attempt)
 		}
-		encoding, err := hostEncoding(succeeded.ResultEncoding)
-		if err != nil {
-			return nil, err
+		if !json.Valid(frame.Payload) {
+			return nil, errors.New("the result is not JSON")
 		}
-		success := &hostproto.TaskSuccess{Encoding: encoding, Result: frame.Payload}
-		if succeeded.Display != nil {
-			if success.Display, err = json.Marshal(succeeded.Display); err != nil {
-				return nil, fmt.Errorf("encode result display: %w", err)
-			}
-		}
+		success := &hostproto.TaskSuccess{Result: frame.Payload}
 		return &hostproto.AttemptFinished{AttemptId: attempt, Outcome: &hostproto.AttemptFinished_Success{Success: success}}, nil
 	case runnerproto.FrameFailed:
 		var failed runnerproto.Failed
@@ -429,12 +401,11 @@ func attemptOutcome(attempt string, frame runnerproto.Frame) (*hostproto.Attempt
 		}
 		return &hostproto.AttemptFinished{AttemptId: attempt, Outcome: &hostproto.AttemptFinished_Failure{
 			Failure: &hostproto.TaskFailure{
-				Kind:      hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_USER_ERROR,
-				Error:     runnerError(failed.Error),
-				Exception: frame.Payload,
+				Kind:  hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_USER_ERROR,
+				Error: runnerError(failed.Error),
 			},
 		}}, nil
-	case runnerproto.FrameLoad, runnerproto.FrameLoaded, runnerproto.FrameLoadFailed, runnerproto.FrameDependency, runnerproto.FrameInvoke, runnerproto.FrameOutput:
+	case runnerproto.FrameLoad, runnerproto.FrameLoaded, runnerproto.FrameLoadFailed, runnerproto.FrameInvoke, runnerproto.FrameOutput:
 		return nil, fmt.Errorf("unexpected %q frame during an attempt", frame.Type)
 	}
 	return nil, fmt.Errorf("unknown %q frame during an attempt", frame.Type)
@@ -467,27 +438,6 @@ func runnerError(e runnerproto.RunnerError) *hostproto.RunnerError {
 	return out
 }
 
-func runnerEncoding(e hostproto.PayloadEncoding) (runnerproto.Encoding, error) {
-	switch e {
-	case hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON:
-		return runnerproto.Json, nil
-	case hostproto.PayloadEncoding_PAYLOAD_ENCODING_CLOUDPICKLE:
-		return runnerproto.Cloudpickle, nil
-	case hostproto.PayloadEncoding_PAYLOAD_ENCODING_UNSPECIFIED:
-	}
-	return "", fmt.Errorf("unsupported input encoding %s", e)
-}
-
-func hostEncoding(e runnerproto.Encoding) (hostproto.PayloadEncoding, error) {
-	switch e {
-	case runnerproto.Json:
-		return hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON, nil
-	case runnerproto.Cloudpickle:
-		return hostproto.PayloadEncoding_PAYLOAD_ENCODING_CLOUDPICKLE, nil
-	}
-	return hostproto.PayloadEncoding_PAYLOAD_ENCODING_UNSPECIFIED, fmt.Errorf("unsupported result encoding %q", e)
-}
-
 func runnerEnvironment(http bool) []string {
 	env := make([]string, 0, len(os.Environ())+2)
 	for _, kv := range os.Environ() {
@@ -506,8 +456,8 @@ func runnerHTTPKind(k hostproto.HttpKind) (runnerproto.HttpKind, error) {
 	switch k {
 	case hostproto.HttpKind_HTTP_KIND_ENDPOINT:
 		return runnerproto.Endpoint, nil
-	case hostproto.HttpKind_HTTP_KIND_ASGI:
-		return runnerproto.Asgi, nil
+	case hostproto.HttpKind_HTTP_KIND_WEB:
+		return runnerproto.Web, nil
 	case hostproto.HttpKind_HTTP_KIND_REALTIME:
 		return runnerproto.Realtime, nil
 	case hostproto.HttpKind_HTTP_KIND_UNSPECIFIED:

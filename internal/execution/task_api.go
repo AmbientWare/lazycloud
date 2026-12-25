@@ -30,9 +30,6 @@ func APITask(t Task) apitypes.Task {
 		if f.Traceback != "" {
 			out.Failure.Traceback = &f.Traceback
 		}
-		if len(f.Exception) > 0 {
-			out.Failure.Exception = &f.Exception
-		}
 	}
 	return out
 }

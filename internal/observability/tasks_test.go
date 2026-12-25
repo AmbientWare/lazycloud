@@ -28,7 +28,7 @@ func TestCallGraphReadsTheWholeGraphFromAnyTask(t *testing.T) {
 	f := newFixture(t, `{"runtime": "python", "max_pending_tasks": 100}`)
 	otherWS, _, _, _ := f.addFunction("other", "reports", "summarize", `{}`)
 	root := f.submit(1)[0]
-	input := execution.TaskInput{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}
+	input := execution.TaskInput{Arguments: []byte(`{"args": [], "kwargs": {}}`)}
 	children, err := f.exec.Submit(t.Context(), execution.SubmitRequest{
 		Workspace: f.workspace, App: "reports", Function: "summarize", Parent: &root.ID,
 		Inputs: []execution.TaskInput{input, input},
@@ -37,7 +37,7 @@ func TestCallGraphReadsTheWholeGraphFromAnyTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	dependent := execution.TaskInput{
-		Payload:   execution.Payload{Encoding: execution.EncodingCloudpickle, Data: []byte("pickle")},
+		Arguments: []byte(`{}`),
 		DependsOn: []execution.TaskID{children[0].ID},
 	}
 	grandchild, err := f.exec.Submit(t.Context(), execution.SubmitRequest{

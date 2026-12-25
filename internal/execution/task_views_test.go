@@ -120,7 +120,7 @@ func TestRerunSubmitsTheSameInputToTheSameRelease(t *testing.T) {
 	upstream := submit(t, e, f, 1)[0]
 	original := submitInputs(t, e, f, dependentInput(upstream.ID))[0]
 	by := identity.UserID(dbtest.One[uuid.UUID](t, pool, "insert into users (email) values ('rerun@example.com') returning id"))
-	rerun, err := e.RerunTask(t.Context(), f.workspace, original.ID, &by, nil)
+	rerun, err := e.RerunTask(t.Context(), f.workspace, original.ID, &by)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestRerunSubmitsTheSameInputToTheSameRelease(t *testing.T) {
 	                                       where a.task_id = $1 and b.task_id = $2`, uuid.UUID(original.ID), uuid.UUID(rerun.ID)).Scan(&same); err != nil || !same {
 		t.Fatalf("rerun input matches %v %v", same, err)
 	}
-	if _, err := e.RerunTask(t.Context(), f.workspace, TaskID(uuid.New()), &by, nil); !errors.Is(err, ErrNotFound) {
+	if _, err := e.RerunTask(t.Context(), f.workspace, TaskID(uuid.New()), &by); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("rerun of unknown task %v", err)
 	}
 }
@@ -339,7 +339,7 @@ func TestAWorkloadsOutputIsWhatItsContainersPrint(t *testing.T) {
 	e := NewExecution(pool)
 	e.LogSettle = time.Minute
 	l := listen(t, pool)
-	for _, kind := range []string{"endpoint", "asgi", "pod"} {
+	for _, kind := range []string{"endpoint", "web", "pod"} {
 		f := deployedWorkload(t, pool, "tools", kind, "web", `{}`)
 		host, container := placedContainer(t, pool, f, ContainerReady, 1)
 		if err := e.AppendContainerLogs(t.Context(), host, container, printed("1", "2", "3")); err != nil {

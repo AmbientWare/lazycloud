@@ -52,21 +52,21 @@ func (q *Queries) InsertDependencies(ctx context.Context, arg InsertDependencies
 
 const insertTasks = `-- name: InsertTasks :many
 with input as materialized (
-    select uuidv7() as id, i as ord, ($1::text[])[i] as encoding, ($2::bytea[])[i] as data,
-           ($3::int[])[i] as unmet
-    from generate_subscripts($1::text[], 1) as i
+    select uuidv7() as id, i as ord, ($1::bytea[])[i] as data,
+           ($2::int[])[i] as unmet
+    from generate_subscripts($1::bytea[], 1) as i
 ), task as (
     insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts,
                        parent_task_id, root_task_id, unmet_dependencies, scheduled_for, traceparent, submitted_by)
-    select input.id, $4, $5, $6, 'queued', $7,
-           $8::uuid, $9::uuid, input.unmet,
-           $10::timestamptz, $11::text, $12::uuid
+    select input.id, $3, $4, $5, 'queued', $6,
+           $7::uuid, $8::uuid, input.unmet,
+           $9::timestamptz, $10::text, $11::uuid
     from input
     order by input.ord
     returning tasks.id, tasks.created_at
 ), task_input as (
-    insert into task_inputs (task_id, encoding, data)
-    select input.id, input.encoding, input.data from input
+    insert into task_inputs (task_id, data)
+    select input.id, input.data from input
 )
 select task.id, task.created_at
 from input
@@ -75,7 +75,6 @@ order by input.ord
 `
 
 type InsertTasksParams struct {
-	Encodings    []string
 	Data         [][]byte
 	Unmet        []int32
 	WorkspaceID  uuid.UUID
@@ -96,7 +95,6 @@ type InsertTasksRow struct {
 
 func (q *Queries) InsertTasks(ctx context.Context, arg InsertTasksParams) ([]InsertTasksRow, error) {
 	rows, err := q.db.Query(ctx, insertTasks,
-		arg.Encodings,
 		arg.Data,
 		arg.Unmet,
 		arg.WorkspaceID,
@@ -130,7 +128,6 @@ func (q *Queries) InsertTasks(ctx context.Context, arg InsertTasksParams) ([]Ins
 const lockFunctionForSubmit = `-- name: LockFunctionForSubmit :one
 select w.id, w.name, w.desired_state, a.name as app_name, a.state as app_state,
        r.id as release_id, r.version, r.spec,
-       image_build_secrets(a.workspace_id, r.spec -> 'image' ->> 'image_id')::text[] as build_secrets,
        (p.release_id is not null)::bool as preview, coalesce(preview_live(p), false)::bool as preview_live
 from workloads w
 join apps a on a.id = w.app_id
@@ -157,7 +154,6 @@ type LockFunctionForSubmitRow struct {
 	ReleaseID    uuid.UUID
 	Version      *int
 	Spec         apitypes.WorkloadSpec
-	BuildSecrets []string
 	Preview      bool
 	PreviewLive  bool
 }
@@ -179,7 +175,6 @@ func (q *Queries) LockFunctionForSubmit(ctx context.Context, arg LockFunctionFor
 		&i.ReleaseID,
 		&i.Version,
 		&i.Spec,
-		&i.BuildSecrets,
 		&i.Preview,
 		&i.PreviewLive,
 	)

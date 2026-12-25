@@ -13,22 +13,17 @@ export function sourceImport(handler: string): SourceImport | null {
 export function pythonCall(
   result: string,
   method: string,
-  contract: ClientContract | null,
+  contract: ClientContract | null | undefined,
 ): string {
   const body = exampleBody(contract);
-  const parameters = contract?.operation.parameters;
+  const parameters = contract?.parameters;
   const args = parameters
     ? parameters
-        .filter(
-          (parameter) => !["var_positional", "var_keyword"].includes(parameter.parameter_kind),
-        )
-        .filter((parameter) => parameter.required || parameter.parameter_kind !== "positional_only")
-        .filter(
-          (parameter) => parameter.required || !(parameter.python_type || parameter.python_default),
-        )
+        .filter((parameter) => !["rest_positional", "rest_keyword"].includes(parameter.kind))
+        .filter((parameter) => parameter.required || parameter.kind !== "positional")
         .map(
           (parameter) =>
-            `${parameter.parameter_kind === "positional_only" ? "" : `${parameter.name}=`}${parameter.python_type ? parameter.name : pythonLiteral(body[parameter.name], 4)}`,
+            `${parameter.kind === "positional" ? "" : `${parameter.name}=`}${pythonLiteral(body[parameter.name], 4)}`,
         )
     : Object.keys(body).length
       ? [`**${pythonLiteral(body, 4)}`]
@@ -39,15 +34,11 @@ export function pythonCall(
 
 export function sourceSnippet(
   kind: Schemas["WorkloadKind"],
-  contract: ClientContract | null,
+  contract: ClientContract | null | undefined,
   source: SourceImport,
 ): string {
   const { importLine, reference } = source;
-  const pythonInputs =
-    contract?.operation.parameters
-      .filter((parameter) => parameter.required && parameter.python_type)
-      .map((parameter) => `${parameter.name}: ${parameter.python_type}`) ?? [];
-  if (kind === "asgi")
+  if (kind === "web")
     return [
       importLine,
       "",
@@ -68,7 +59,6 @@ export function sourceSnippet(
   return [
     importLine,
     "",
-    ...(pythonInputs.length ? [`# Supply Python objects for ${pythonInputs.join(", ")}.`, ""] : []),
     pythonCall("result", `${reference}.remote`, contract),
     "print(result)",
     "",
