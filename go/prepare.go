@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,46 +32,42 @@ func previewRecord(c platform, app string, kind api.PreviewKind, name string) (s
 	if err != nil {
 		return "", err
 	}
-	key := fmt.Sprintf(`{"app": %s, "endpoint": %s, "kind": %s, "name": %s, "workspace": %s}`,
-		strconv.QuoteToASCII(app), strconv.QuoteToASCII(c.endpoint), strconv.QuoteToASCII(string(kind)),
-		strconv.QuoteToASCII(name), strconv.QuoteToASCII(c.workspace))
-	digest := sha256.Sum256([]byte(key))
+	digest := sha256.Sum256([]byte(strings.Join([]string{c.endpoint, c.workspace, app, string(kind), name}, "\n")))
 	return filepath.Join(home, "serve-previews", hex.EncodeToString(digest[:])+".json"), nil
 }
 
-func (c platform) runningPreview(ctx context.Context, app string, kind api.PreviewKind, name string) (*preview, error) {
+func (c platform) runningPreview(ctx context.Context, app string, kind api.PreviewKind, name string) (found preview, running bool, err error) {
 	path, err := previewRecord(c, app, kind, name)
 	if err != nil {
-		return nil, err
+		return found, false, err
 	}
 	file, err := os.Open(path) //nolint:gosec // G304: the path is a digest in the user's own directory.
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return found, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the preview record: %w", err)
+		return found, false, fmt.Errorf("read the preview record: %w", err)
 	}
 	data, err := readBounded(file, maxRecordBytes)
 	_ = file.Close()
 	if err != nil {
-		return nil, fmt.Errorf("read the preview record: %w", err)
+		return found, false, fmt.Errorf("read the preview record: %w", err)
 	}
-	var recorded preview
-	running := json.Unmarshal(data, &recorded) == nil && recorded.ExpiresAt > float64(time.Now().Unix())
+	running = json.Unmarshal(data, &found) == nil && found.ExpiresAt > float64(time.Now().Unix())
 	if running {
-		state, err := fetch[api.Preview](ctx, c, apiRequest{method: http.MethodGet, path: []string{"previews", recorded.ID.String()}})
+		state, err := fetch[api.Preview](ctx, c, apiRequest{method: http.MethodGet, path: []string{"previews", found.ID.String()}})
 		if err != nil && !hasCode(err, CodeNotFound) {
-			return nil, err
+			return found, false, err
 		}
 		running = err == nil && state.State != api.PreviewStateStopped
 	}
 	if running {
-		return &recorded, nil
+		return found, true, nil
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("remove an ended preview's record: %w", err)
+		return found, false, fmt.Errorf("remove an ended preview's record: %w", err)
 	}
-	return nil, nil
+	return found, false, nil
 }
 
 type preparedReleases struct {

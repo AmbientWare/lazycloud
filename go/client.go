@@ -31,6 +31,8 @@ const (
 	streamWait = 45 * time.Second
 	maxHold    = 30 * time.Second
 
+	cleanupWait = 30 * time.Second
+
 	maxLineBytes  = 32 << 20
 	maxBodyBytes  = 64 << 20
 	maxErrorBytes = 1 << 20
@@ -359,6 +361,11 @@ func retry[T any](ctx context.Context, limit budget, call func() (T, error)) (T,
 
 func cause(ctx context.Context) error {
 	return context.Cause(ctx) //nolint:wrapcheck // It is the caller's error.
+}
+
+// detached outlives ctx for the cleanup its end calls for.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), cleanupWait)
 }
 
 func pause(ctx context.Context, wait time.Duration) error {

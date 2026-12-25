@@ -58,7 +58,7 @@ func (i *Image) definition() (api.ImageDefinition, error) {
 		definition.Architecture = &architecture
 	}
 	if i.GPU != "" {
-		if i.GPU == AnyGPU || !api.GPUType(i.GPU).Valid() {
+		if i.GPU == AnyGPU || !i.GPU.Valid() {
 			return definition, fmt.Errorf("a build runs on one GPU model, not %q", i.GPU)
 		}
 		definition.GPU = new(string(i.GPU))

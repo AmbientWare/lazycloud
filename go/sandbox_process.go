@@ -15,7 +15,6 @@ import (
 const (
 	defaultSandboxDir = "/workspace"
 	processHold       = 5 * time.Second
-	killWait          = 30 * time.Second
 )
 
 // SandboxCommand is a command to run in a sandbox.
@@ -158,7 +157,7 @@ func (p *SandboxProcess) Kill(ctx context.Context) error {
 }
 
 func (p *SandboxProcess) abandon(ctx context.Context) error {
-	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), killWait)
+	ctx, stop := detached(ctx)
 	defer stop()
 	if err := p.Kill(ctx); err != nil {
 		return err

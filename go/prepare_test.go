@@ -113,8 +113,8 @@ func TestAPreviewIsFoundWhereTheCLIRecordsIt(t *testing.T) {
 		t.Skip("needs python3")
 	}
 	configure(t, nil)
-	const script = `import hashlib, json
-print(hashlib.sha256(json.dumps({"app": "math", "endpoint": "https://host.example", "kind": "function", "name": "add", "workspace": "main"}, sort_keys=True).encode()).hexdigest())`
+	const script = `import hashlib
+print(hashlib.sha256("\n".join(("https://host.example", "main", "math", "function", "add")).encode()).hexdigest())`
 	want, err := exec.CommandContext(t.Context(), python, "-c", script).Output()
 	if err != nil {
 		t.Fatal(err)

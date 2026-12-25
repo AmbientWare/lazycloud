@@ -22,7 +22,6 @@ const (
 	maxTaskBatch = 1000
 	maxBuffered  = 64 << 20
 	outputTail   = 100
-	cancelWait   = 30 * time.Second
 )
 
 // TaskInfo is a task as the platform describes it.
@@ -75,20 +74,13 @@ func outcomeError(task TaskInfo) error {
 	case TaskFailed:
 		failure := &RemoteTaskError{TaskID: task.ID.String(), Kind: FailureSystem, Message: "no failure was recorded"}
 		if recorded := task.Failure; recorded != nil {
-			failure.Kind, failure.Message = FailureKind(recorded.Kind), recorded.Message
-			failure.Type, failure.Traceback = text(recorded.Type), text(recorded.Traceback)
+			failure.Kind, failure.Message = recorded.Kind, recorded.Message
+			failure.Type, failure.Traceback = valueOr(recorded.Type, ""), valueOr(recorded.Traceback, "")
 		}
 		return failure
 	case TaskQueued, TaskRunning:
 	}
 	return &FunctionOperationError{Message: fmt.Sprintf("task %s has not finished: it is %s", task.ID, task.Status)}
-}
-
-func text(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }
 
 // TaskFromID reconnects to a task of the selected workspace.
@@ -388,7 +380,7 @@ func (r *orderedResults) round(ctx context.Context, hold time.Duration) error {
 }
 
 func (c platform) cancelTasks(ctx context.Context, ids []uuid.UUID) error {
-	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), cancelWait)
+	ctx, stop := detached(ctx)
 	defer stop()
 	var failures []error
 	for batch := range slices.Chunk(ids, maxTaskBatch) {

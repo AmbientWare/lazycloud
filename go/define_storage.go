@@ -31,7 +31,7 @@ func (v Volume) volumeSpec() (api.VolumeMountSpec, error) {
 	}
 	return api.VolumeMountSpec{
 		Name:      v.Name,
-		MountPath: new(cmp.Or(v.MountPath, "/volumes/"+v.Name)),
+		MountPath: new(v.Path()),
 		ReadOnly:  new(false),
 	}, nil
 }
@@ -182,7 +182,7 @@ func (v Valkey) Credential(name string, access Access) DatabaseCredential {
 
 func (c DatabaseCredential) databaseUse() databaseUse {
 	use := c.database
-	access := api.DatabaseCredentialAccess(cmp.Or(c.access, ReadWrite))
+	access := cmp.Or(c.access, ReadWrite)
 	if use.err == nil && !access.Valid() {
 		use.err = fmt.Errorf("database %s, credential %s: %q is not an access", use.request.Name, c.name, access)
 	}

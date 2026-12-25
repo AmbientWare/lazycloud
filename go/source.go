@@ -58,22 +58,31 @@ func sourceFiles(directory string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	outputs := redirectedOutputs()
+	return filesUnder(directory, true, func(name string, isDirectory bool) bool {
+		return ignores.match(name, isDirectory) ||
+			!isDirectory && isAnyOf(outputs, filepath.Join(directory, filepath.FromSlash(name)))
+	})
+}
+
+// redirectedOutputs are the files this process prints to. One in the synced
+// directory would change with every sync it reports.
+func redirectedOutputs() []os.FileInfo {
 	var outputs []os.FileInfo
 	for _, output := range []*os.File{os.Stdout, os.Stderr} {
 		if info, err := output.Stat(); err == nil && info.Mode().IsRegular() {
 			outputs = append(outputs, info)
 		}
 	}
-	return filesUnder(directory, true, func(name string, isDirectory bool) bool {
-		if ignores.match(name, isDirectory) {
-			return true
-		}
-		if isDirectory || len(outputs) == 0 {
-			return false
-		}
-		info, err := os.Stat(filepath.Join(directory, filepath.FromSlash(name)))
-		return err == nil && slices.ContainsFunc(outputs, func(output os.FileInfo) bool { return os.SameFile(output, info) })
-	})
+	return outputs
+}
+
+func isAnyOf(files []os.FileInfo, path string) bool {
+	if len(files) == 0 {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && slices.ContainsFunc(files, func(file os.FileInfo) bool { return os.SameFile(file, info) })
 }
 
 func readSourceIgnores(directory string) (ignoreRules, error) {

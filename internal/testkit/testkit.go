@@ -6,13 +6,17 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
+
+	memregistry "github.com/google/go-containerregistry/pkg/registry"
 )
 
 // WaitLimit bounds a test's wait on expected state, far above any real wait.
@@ -48,6 +52,14 @@ func Listen(t testing.TB) net.Listener {
 		t.Fatal(err)
 	}
 	return l
+}
+
+// ImageRegistry serves an empty in-memory registry and returns its address.
+func ImageRegistry(t testing.TB) string {
+	t.Helper()
+	server := httptest.NewServer(memregistry.New(memregistry.Logger(log.New(io.Discard, "", 0))))
+	t.Cleanup(server.Close)
+	return strings.TrimPrefix(server.URL, "http://")
 }
 
 // FreeAddr is a loopback address nothing listens on.

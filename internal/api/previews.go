@@ -159,11 +159,9 @@ func (s *server) SyncPreviewFiles(ctx context.Context, req SyncPreviewFilesReque
 		if err != nil {
 			return nil, apitypes.Invalid("source is not a lowercase hex digest")
 		}
-		url, err := s.owners.Storage.SourceURL(ctx, ws.ID, digest)
-		if err != nil {
+		if source, err = s.owners.Storage.HostSource(ctx, ws.ID, digest); err != nil {
 			return nil, err
 		}
-		source = &hostproto.Source{Sha256: digest.String(), Url: url}
 	}
 	written, removed, err := s.owners.Edge.Sync(ctx, *c.Host, uuid.UUID(c.ID), source, req.Body)
 	if err != nil {

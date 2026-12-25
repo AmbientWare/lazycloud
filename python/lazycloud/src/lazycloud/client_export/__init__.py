@@ -117,7 +117,7 @@ def _read_lock(output: Path, language: ClientLanguage) -> dict[str, JsonValue]:
         return {}
     lock = parse_json_object(path.read_text(encoding="utf-8"))
     for entry in lock.values():
-        held = entry.get("language", "python") if isinstance(entry, dict) else "python"
+        held = entry.get("language") if isinstance(entry, dict) else None
         if held != language.value:
             raise ClientGenerationError(
                 f"{output} holds {held} packages; export {language.value} to another --output"

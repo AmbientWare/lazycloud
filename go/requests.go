@@ -111,12 +111,12 @@ type httpWorkload struct {
 
 func (w httpWorkload) address(ctx context.Context, c platform, target Target) (string, bool, error) {
 	if target.Via != ViaDeployed && target.Version == 0 && IsLocal() {
-		running, err := c.runningPreview(ctx, w.app, w.preview, w.name)
+		preview, running, err := c.runningPreview(ctx, w.app, w.preview, w.name)
 		if err != nil {
 			return "", false, err
 		}
-		if running != nil {
-			return running.URL, w.options.Authorized == nil || *w.options.Authorized, nil
+		if running {
+			return preview.URL, w.options.Authorized == nil || *w.options.Authorized, nil
 		}
 	}
 	if target.Via == ViaPreview {

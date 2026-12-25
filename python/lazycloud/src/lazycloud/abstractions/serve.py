@@ -93,16 +93,7 @@ class ServePreviewRecord:
 
 
 def _preview_record_path(*, kind: str, name: str, app: str, workspace: str, endpoint: str) -> Path:
-    key = json.dumps(
-        {
-            "app": app,
-            "endpoint": endpoint.rstrip("/"),
-            "kind": kind,
-            "name": name,
-            "workspace": workspace,
-        },
-        sort_keys=True,
-    )
+    key = "\n".join((endpoint.rstrip("/"), workspace, app, kind, name))
     return state_home() / "serve-previews" / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
 
 

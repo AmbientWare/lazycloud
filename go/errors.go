@@ -30,12 +30,12 @@ const (
 
 // Failure kinds a task can end with besides the ones a RetryPolicy names.
 const (
-	FailureDependency  FailureKind = FailureKind(api.FailureKindDependencyFailed)
-	FailureLoad        FailureKind = FailureKind(api.FailureKindLoadError)
-	FailurePreempted   FailureKind = FailureKind(api.FailureKindPreempted)
-	FailureStartFailed FailureKind = FailureKind(api.FailureKindStartFailed)
-	FailureSystem      FailureKind = FailureKind(api.FailureKindSystem)
-	FailureUnfunded    FailureKind = FailureKind(api.FailureKindUnfunded)
+	FailureDependency  FailureKind = api.FailureKindDependencyFailed
+	FailureLoad        FailureKind = api.FailureKindLoadError
+	FailurePreempted   FailureKind = api.FailureKindPreempted
+	FailureStartFailed FailureKind = api.FailureKindStartFailed
+	FailureSystem      FailureKind = api.FailureKindSystem
+	FailureUnfunded    FailureKind = api.FailureKindUnfunded
 )
 
 // ConfigurationError means the SDK cannot tell where to send a call, or the

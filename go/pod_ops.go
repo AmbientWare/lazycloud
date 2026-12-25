@@ -13,8 +13,6 @@ import (
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
-const stopWait = 30 * time.Second
-
 // ContainerInfo is a container as the platform describes it.
 type ContainerInfo = api.Container
 
@@ -40,7 +38,7 @@ func (c platform) stopContainer(ctx context.Context, id string) error {
 }
 
 func (c platform) abandonContainer(ctx context.Context, id string) error {
-	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), stopWait)
+	ctx, stop := detached(ctx)
 	defer stop()
 	_, err := retry(ctx, c.reads(), func() (struct{}, error) { return struct{}{}, c.stopContainer(ctx, id) })
 	return err
@@ -139,7 +137,7 @@ func (p *Pod) Create(ctx context.Context, run PodRun) (*PodInstance, error) {
 		return nil, err
 	}
 	return &PodInstance{
-		Container: Container{ID: started.ID.String()}, ReleaseID: started.ReleaseID.String(), URL: text(started.URL), ExpiresAt: started.ExpiresAt,
+		Container: Container{ID: started.ID.String()}, ReleaseID: started.ReleaseID.String(), URL: valueOr(started.URL, ""), ExpiresAt: started.ExpiresAt,
 	}, nil
 }
 

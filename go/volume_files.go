@@ -22,7 +22,6 @@ const (
 	minPartBytes   = 16 << 20
 	maxUploadParts = 10_000
 	maxReadBytes   = 1 << 30
-	abortWait      = 30 * time.Second
 	defaultExpiry  = time.Hour
 )
 
@@ -289,7 +288,7 @@ func (v Volume) putFile(ctx context.Context, c platform, localPath, target strin
 	}
 	if err != nil {
 		// Parts of an upload nobody ends are kept, and charged for.
-		aborting, stop := context.WithTimeout(context.WithoutCancel(ctx), abortWait)
+		aborting, stop := detached(ctx)
 		defer stop()
 		return errors.Join(err, v.abortUpload(aborting, c, upload.UploadID, target))
 	}

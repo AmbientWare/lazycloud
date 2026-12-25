@@ -171,12 +171,12 @@ func parentTask(ctx context.Context) *uuid.UUID {
 }
 
 func (f *Function[In, Out]) workingRelease(ctx context.Context, conn platform) (uuid.UUID, error) {
-	running, err := conn.runningPreview(ctx, f.app.name, api.PreviewKindFunction, f.name)
+	preview, running, err := conn.runningPreview(ctx, f.app.name, api.PreviewKindFunction, f.name)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if running != nil {
-		return running.ID, nil
+	if running {
+		return preview.ID, nil
 	}
 	return f.app.workingTree(ctx, conn, selector(f.identity()))
 }

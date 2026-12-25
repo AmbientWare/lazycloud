@@ -142,11 +142,7 @@ type ManagedDatabase struct{ use databaseUse }
 
 // Create makes the database, or returns the one that has its name.
 func (d ManagedDatabase) Create(ctx context.Context) (DatabaseInfo, error) {
-	c, err := connect(ctx)
-	if err != nil {
-		return DatabaseInfo{}, err
-	}
-	found, err := d.find(ctx, c)
+	c, found, err := d.locate(ctx)
 	if _, missing := errors.AsType[*DatabaseNotFoundError](err); !missing {
 		return found, err
 	}
@@ -180,7 +176,7 @@ func createDatabase(ctx context.Context, c platform, request api.CreateDatabaseR
 		return DatabaseInfo{}, err
 	}
 	if !options.Available {
-		unavailable := &DatabaseUnavailableError{Message: cmp.Or(text(options.UnavailableMessage), "this workspace cannot create databases")}
+		unavailable := &DatabaseUnavailableError{Message: cmp.Or(valueOr(options.UnavailableMessage, ""), "this workspace cannot create databases")}
 		if options.UnavailableReason != nil {
 			unavailable.Reason = string(*options.UnavailableReason)
 		}
@@ -209,14 +205,19 @@ func (d ManagedDatabase) find(ctx context.Context, c platform) (DatabaseInfo, er
 	return found, nil
 }
 
-func act[T any](ctx context.Context, d ManagedDatabase, r apiRequest) (T, error) {
-	var none T
+func (d ManagedDatabase) locate(ctx context.Context) (platform, DatabaseInfo, error) {
 	c, err := connect(ctx)
 	if err != nil {
-		return none, err
+		return c, DatabaseInfo{}, err
 	}
 	found, err := d.find(ctx, c)
+	return c, found, err
+}
+
+func act[T any](ctx context.Context, d ManagedDatabase, r apiRequest) (T, error) {
+	c, found, err := d.locate(ctx)
 	if err != nil {
+		var none T
 		return none, err
 	}
 	r.path = append([]string{"databases", found.ID.String()}, r.path...)
@@ -225,21 +226,14 @@ func act[T any](ctx context.Context, d ManagedDatabase, r apiRequest) (T, error)
 
 // Get is the database as it is now.
 func (d ManagedDatabase) Get(ctx context.Context) (DatabaseInfo, error) {
-	c, err := connect(ctx)
-	if err != nil {
-		return DatabaseInfo{}, err
-	}
-	return d.find(ctx, c)
+	_, found, err := d.locate(ctx)
+	return found, err
 }
 
 // Wait returns the database once it serves. The error is a
 // DatabaseNotReadyError when it fails or stops instead.
 func (d ManagedDatabase) Wait(ctx context.Context) (DatabaseInfo, error) {
-	c, err := connect(ctx)
-	if err != nil {
-		return DatabaseInfo{}, err
-	}
-	found, err := d.find(ctx, c)
+	c, found, err := d.locate(ctx)
 	for err == nil {
 		switch found.Status.Phase {
 		case api.DatabasePhaseReady:
@@ -325,12 +319,7 @@ func (d ManagedDatabase) Backups(ctx context.Context) iter.Seq2[DatabaseBackup, 
 // Logs yields what the engine wrote.
 func (d ManagedDatabase) Logs(ctx context.Context, q LogQuery) iter.Seq2[LogEntry, error] {
 	return func(yield func(LogEntry, error) bool) {
-		c, err := connect(ctx)
-		if err != nil {
-			yield(LogEntry{}, err)
-			return
-		}
-		found, err := d.find(ctx, c)
+		c, found, err := d.locate(ctx)
 		if err != nil {
 			yield(LogEntry{}, err)
 			return
@@ -361,7 +350,7 @@ func credentialsOf(ctx context.Context, database uuid.UUID) iter.Seq2[DatabaseCr
 // CreateCredential adds a user with a password of its own; ReadWrite when
 // access is empty.
 func (d ManagedDatabase) CreateCredential(ctx context.Context, name string, access Access) (DatabaseCredentialInfo, error) {
-	request := api.CreateDatabaseCredentialRequest{Name: name, Access: new(api.DatabaseCredentialAccess(cmp.Or(access, ReadWrite)))}
+	request := api.CreateDatabaseCredentialRequest{Name: name, Access: new(cmp.Or(access, ReadWrite))}
 	return act[DatabaseCredentialInfo](ctx, d, apiRequest{method: http.MethodPost, path: []string{"credentials"}, body: request})
 }
 
@@ -376,11 +365,7 @@ func (d ManagedDatabase) RotateCredential(ctx context.Context, name string) (Cre
 // DeleteCredential removes a credential and ends its sessions. The platform
 // refuses while a deployed workload uses it.
 func (d ManagedDatabase) DeleteCredential(ctx context.Context, name string) error {
-	c, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	found, err := d.find(ctx, c)
+	c, found, err := d.locate(ctx)
 	if err != nil {
 		return err
 	}
@@ -409,10 +394,7 @@ func ensureDatabases(ctx context.Context, uses []DatabaseUse) error {
 }
 
 func ensureCredential(ctx context.Context, database ManagedDatabase, found DatabaseInfo, wanted api.CreateDatabaseCredentialRequest) error {
-	access := ReadWrite
-	if wanted.Access != nil {
-		access = Access(*wanted.Access)
-	}
+	access := *wanted.Access
 	for credential, err := range credentialsOf(ctx, found.ID) {
 		if err != nil {
 			return err
@@ -420,7 +402,7 @@ func ensureCredential(ctx context.Context, database ManagedDatabase, found Datab
 		if credential.Name != wanted.Name {
 			continue
 		}
-		if Access(credential.Access) != access {
+		if credential.Access != access {
 			return fmt.Errorf("credential %s of database %s has %s access, not %s; delete it to create it again", wanted.Name, found.Name, credential.Access, access)
 		}
 		return nil

@@ -171,7 +171,7 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
     def source(self, root: Path) -> WorkloadSource:
         return module_source(self.handler_reference(), root)
 
-    def client_contract(self) -> ClientContract | None:
+    def client_contract(self) -> ClientContract:
         from lazycloud.client_contracts import build_client_contract
 
         return build_client_contract(
@@ -202,9 +202,7 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         hooks = lifecycle_hooks(self)
         if hooks:
             spec["lifecycle_hooks"] = hooks
-        contract = self.client_contract()
-        if contract is not None:
-            spec["client_contract"] = contract.model_dump(mode="json", exclude_unset=True)
+        spec["client_contract"] = self.client_contract().model_dump(mode="json", exclude_unset=True)
         return validated_workload_spec(
             spec, label=f"function {self.resource_name}", error=FunctionOperationError
         )

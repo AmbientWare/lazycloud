@@ -7,18 +7,15 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
-	memregistry "github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,7 +25,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/callbacks"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/control"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
@@ -38,6 +34,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const user = "dev@lazycloud.test"
@@ -79,7 +76,7 @@ func startServer(t *testing.T) *server {
 			t.Fatal(err)
 		}
 	}
-	listener := listen(t, pool, logger)
+	listener := dbtest.NewListener(t, pool, api.Channels()...)
 	registry := serveImages(t, pool)
 	built, err := images.NewImages(pool, running, vault, store, images.Config{
 		Registry: registry, Repository: "lazycloud", Insecure: true, ManagedBase: registry + "/python:{version}",
@@ -122,9 +119,7 @@ func startServer(t *testing.T) *server {
 
 func serveImages(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
-	served := httptest.NewServer(memregistry.New(memregistry.Logger(log.New(io.Discard, "", 0))))
-	t.Cleanup(served.Close)
-	registry := strings.TrimPrefix(served.URL, "http://")
+	registry := testkit.ImageRegistry(t)
 	base, err := name.ParseReference(registry+"/python:3.12", name.Insecure)
 	if err != nil {
 		t.Fatal(err)
@@ -148,16 +143,6 @@ begin
 end $$`)
 	dbtest.Exec(t, pool, `create trigger build_at_once before insert on images for each row execute function build_at_once('`+reference+`')`)
 	return registry
-}
-
-func listen(t *testing.T, pool *pgxpool.Pool, logger *slog.Logger) *database.Listener {
-	t.Helper()
-	listener := database.NewListener(pool, logger, api.Channels()...)
-	ctx, stop := context.WithCancel(context.Background())
-	var running sync.WaitGroup
-	running.Go(func() { _ = listener.Run(ctx) })
-	t.Cleanup(func() { stop(); running.Wait() })
-	return listener
 }
 
 func (s *server) unpack(ctx context.Context, sha256, directory string) error {

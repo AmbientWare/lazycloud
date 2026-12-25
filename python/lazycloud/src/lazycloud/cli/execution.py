@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
@@ -463,7 +463,7 @@ def open_workload_shell(
         workload, client=client.api, workspace=client.workspace, terminal=terminal
     )
     session = Shell(client=client).create_standalone(str(release.id), sync_dir=sync_dir)
-    _connect_shell(session, workload.resource_name, workspace=workspace)
+    _connect_shell(lambda _: session, workload.resource_name, workspace=workspace)
 
 
 def open_existing_shell(
@@ -474,27 +474,23 @@ def open_existing_shell(
     workspace: str | None = None,
 ) -> None:
     _require_interactive_output(ctx)
-    indicator = ConnectingIndicator(short_id(container_id, 12)).start()
-    try:
-        shell_client = Shell(
-            workspace=current_workspace(workspace),
-            interactive_shell=InteractiveShell(on_attached=indicator.connected),
-        )
-        session = shell_client.create_existing(container_id, sync_dir=sync_dir)
-        status = shell_client.connect(session)
-    finally:
-        indicator.connected()
-    _exit_with_shell_status(status)
+    _connect_shell(
+        lambda shell: shell.create_existing(container_id, sync_dir=sync_dir),
+        short_id(container_id, 12),
+        workspace=workspace,
+    )
 
 
-def _connect_shell(session: ShellSession, label: str, *, workspace: str | None) -> None:
+def _connect_shell(
+    open_session: Callable[[Shell], ShellSession], label: str, *, workspace: str | None
+) -> None:
     indicator = ConnectingIndicator(label).start()
     try:
         shell_client = Shell(
             workspace=current_workspace(workspace),
             interactive_shell=InteractiveShell(on_attached=indicator.connected),
         )
-        status = shell_client.connect(session)
+        status = shell_client.connect(open_session(shell_client))
     finally:
         indicator.connected()
     _exit_with_shell_status(status)

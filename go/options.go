@@ -3,6 +3,8 @@ package lazycloud
 import (
 	"context"
 	"time"
+
+	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
 // Resources are what a container reserves. Zero values take the workload
@@ -61,20 +63,20 @@ type Autoscaler struct {
 }
 
 // Backoff is how the delay between attempts grows.
-type Backoff string
+type Backoff = api.RetryPolicyBackoff
 
 const (
-	BackoffFixed       Backoff = "fixed"
-	BackoffExponential Backoff = "exponential"
+	BackoffFixed       Backoff = api.Fixed
+	BackoffExponential Backoff = api.Exponential
 )
 
 // FailureKind is why an attempt ended without a result.
-type FailureKind string
+type FailureKind = api.FailureKind
 
 const (
-	FailureUserError FailureKind = "user_error"
-	FailureTimeout   FailureKind = "timeout"
-	FailureLost      FailureKind = "lost"
+	FailureUserError FailureKind = api.FailureKindUserError
+	FailureTimeout   FailureKind = api.FailureKindTimeout
+	FailureLost      FailureKind = api.FailureKindLost
 )
 
 // RetryPolicy controls the attempts after a failure.

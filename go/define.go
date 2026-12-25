@@ -280,13 +280,9 @@ func (d *definition) resources(r Resources, cpu float64) {
 	if r.Disk != "" {
 		resources.DiskMib = d.mebibytes("Disk", r.Disk)
 	}
-	var models []api.GPUType
-	for _, model := range r.GPU {
-		gpu := api.GPUType(model)
-		d.known("GPU", gpu)
-		if !slices.Contains(models, gpu) {
-			models = append(models, gpu)
-		}
+	models := unique(r.GPU)
+	for _, model := range models {
+		d.known("GPU", model)
 	}
 	if i := slices.Index(models, api.Any); i >= 0 && i < len(models)-1 {
 		d.failf("GPU: AnyGPU takes whatever has capacity, so nothing after it is reached; put it last")
@@ -455,7 +451,7 @@ func (d *definition) retries(retries *int, delay time.Duration, policy *RetryPol
 	spec := &api.RetryPolicy{
 		MaxAttempts:  cmp.Or(chosen.MaxAttempts, 1),
 		DelaySeconds: new(float32(chosen.Delay.Seconds())),
-		Backoff:      new(api.RetryPolicyBackoff(cmp.Or(chosen.Backoff, BackoffFixed))),
+		Backoff:      new(cmp.Or(chosen.Backoff, BackoffFixed)),
 	}
 	d.known("RetryPolicy.Backoff", *spec.Backoff)
 	if chosen.MaxDelay != 0 {

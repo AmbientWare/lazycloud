@@ -3,17 +3,17 @@ package lazycloud
 import "github.com/AmbientWare/lazycloud-go/internal/api"
 
 // GPUType is a GPU model.
-type GPUType string
+type GPUType = api.GPUType
 
 const (
-	T4         GPUType = "T4"
-	A10G       GPUType = "A10G"
-	L4         GPUType = "L4"
-	L40S       GPUType = "L40S"
-	A100_40    GPUType = "A100-40"
-	RTXPro6000 GPUType = "RTXPro6000"
-	H100       GPUType = "H100"
-	AnyGPU     GPUType = "any"
+	T4         GPUType = api.T4
+	A10G       GPUType = api.A10G
+	L4         GPUType = api.L4
+	L40S       GPUType = api.L40S
+	A100_40    GPUType = api.A10040
+	RTXPro6000 GPUType = api.RTXPro6000
+	H100       GPUType = api.H100
+	AnyGPU     GPUType = api.Any
 )
 
 // Architecture is a CPU architecture images are built for.
@@ -135,12 +135,12 @@ type Valkey struct {
 }
 
 // Access is what a database credential may do.
-type Access string
+type Access = api.DatabaseCredentialAccess
 
 const (
-	Admin     Access = "admin"
-	ReadWrite Access = "read_write"
-	ReadOnly  Access = "read_only"
+	Admin     Access = api.CredentialAdmin
+	ReadWrite Access = api.CredentialReadWrite
+	ReadOnly  Access = api.CredentialReadOnly
 )
 
 // AgentHarness is a coding agent a devbox can come with.

@@ -227,7 +227,7 @@ class Endpoint(HandlerCallable[P, R], HttpWorkload, WorkloadOptions):
     def handler_reference(self) -> str:
         return self._handler_reference_override or dotted_reference(self.func)
 
-    def client_contract(self) -> ClientContract | None:
+    def client_contract(self) -> ClientContract:
         from lazycloud.client_contracts import build_client_contract
 
         return build_client_contract(

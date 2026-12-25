@@ -113,15 +113,7 @@ func checkOutput(t *testing.T, got Output, stdout, stderr []string) {
 
 func checkJSON(t *testing.T, what string, got, want json.RawMessage) {
 	t.Helper()
-	var g, w any
-	if err := json.Unmarshal(got, &g); err != nil {
-		t.Errorf("%s is not JSON: %v: %s", what, err, got)
-		return
-	}
-	if err := json.Unmarshal(want, &w); err != nil {
-		t.Fatalf("the case's %s is not JSON: %v", what, err)
-	}
-	if !reflect.DeepEqual(g, w) {
+	if !sameJSON(got, want) {
 		t.Errorf("%s:\n%s\nwant:\n%s", what, got, want)
 	}
 }

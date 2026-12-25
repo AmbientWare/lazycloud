@@ -2,6 +2,7 @@ package lazycloud
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"net/http"
@@ -32,22 +33,27 @@ func (d Deployments) List(ctx context.Context) iter.Seq2[WorkloadInfo, error] {
 
 // Get finds a deployed workload.
 func (d Deployments) Get(ctx context.Context, reference string) (WorkloadInfo, error) {
-	c, err := connect(ctx)
-	if err != nil {
-		return WorkloadInfo{}, err
-	}
-	found, _, err := d.resolve(ctx, c, reference)
+	_, found, _, err := d.resolve(ctx, reference)
 	return found, err
 }
 
-func (d Deployments) resolve(ctx context.Context, c platform, reference string) (WorkloadInfo, int, error) {
+func (d Deployments) resolve(ctx context.Context, reference string) (platform, WorkloadInfo, int, error) {
+	c, err := connect(ctx)
+	if err != nil {
+		return c, WorkloadInfo{}, 0, err
+	}
+	found, version, err := d.find(ctx, c, reference)
+	return c, found, version, err
+}
+
+func (d Deployments) find(ctx context.Context, c platform, reference string) (WorkloadInfo, int, error) {
 	if _, err := uuid.Parse(reference); err == nil {
 		found, err := d.lookup(ctx, c, "id", reference)
 		return found, 0, err
 	}
 	found, err := d.lookup(ctx, c, "name", reference)
 	versioned := versionedName.FindStringSubmatch(reference)
-	if _, missing := err.(*DeploymentNotFoundError); !missing || versioned == nil {
+	if _, missing := errors.AsType[*DeploymentNotFoundError](err); !missing || versioned == nil {
 		return found, 0, err
 	}
 	version, err := strconv.Atoi(versioned[2])
@@ -83,24 +89,17 @@ func workloadPath(found WorkloadInfo, operation ...string) []string {
 	return append([]string{"apps", found.App, "workloads", string(found.Kind), found.Name}, operation...)
 }
 
-func (d Deployments) active(ctx context.Context, c platform, reference string) (WorkloadInfo, error) {
-	found, version, err := d.resolve(ctx, c, reference)
-	if err != nil {
-		return found, err
+func (d Deployments) active(ctx context.Context, reference string) (platform, WorkloadInfo, error) {
+	c, found, version, err := d.resolve(ctx, reference)
+	if err == nil && version != 0 && (found.Version == nil || *found.Version != version) {
+		err = fmt.Errorf("version %d of %s is not active; use the name alone for the active version", version, found.Name)
 	}
-	if version != 0 && (found.Version == nil || *found.Version != version) {
-		return found, fmt.Errorf("version %d of %s is not active; use the name alone for the active version", version, found.Name)
-	}
-	return found, nil
+	return c, found, err
 }
 
 // Stop ends the workload's containers and keeps its versions.
 func (d Deployments) Stop(ctx context.Context, reference string) (WorkloadInfo, error) {
-	c, err := connect(ctx)
-	if err != nil {
-		return WorkloadInfo{}, err
-	}
-	found, err := d.active(ctx, c, reference)
+	c, found, err := d.active(ctx, reference)
 	if err != nil {
 		return WorkloadInfo{}, err
 	}
@@ -110,11 +109,7 @@ func (d Deployments) Stop(ctx context.Context, reference string) (WorkloadInfo, 
 // Start runs a stopped workload again, making the version the reference names
 // the active one.
 func (d Deployments) Start(ctx context.Context, reference string) (WorkloadInfo, error) {
-	c, err := connect(ctx)
-	if err != nil {
-		return WorkloadInfo{}, err
-	}
-	found, version, err := d.resolve(ctx, c, reference)
+	c, found, version, err := d.resolve(ctx, reference)
 	if err != nil {
 		return WorkloadInfo{}, err
 	}
@@ -127,11 +122,7 @@ func (d Deployments) Start(ctx context.Context, reference string) (WorkloadInfo,
 
 // Scale holds the workload at a number of containers until the next Scale.
 func (d Deployments) Scale(ctx context.Context, reference string, containers int) (WorkloadInfo, error) {
-	c, err := connect(ctx)
-	if err != nil {
-		return WorkloadInfo{}, err
-	}
-	found, err := d.active(ctx, c, reference)
+	c, found, err := d.active(ctx, reference)
 	if err != nil {
 		return WorkloadInfo{}, err
 	}
@@ -142,11 +133,7 @@ func (d Deployments) Scale(ctx context.Context, reference string, containers int
 
 // Delete removes the workload and every version of it.
 func (d Deployments) Delete(ctx context.Context, reference string) (WorkloadInfo, error) {
-	c, err := connect(ctx)
-	if err != nil {
-		return WorkloadInfo{}, err
-	}
-	found, version, err := d.resolve(ctx, c, reference)
+	c, found, version, err := d.resolve(ctx, reference)
 	if err != nil {
 		return WorkloadInfo{}, err
 	}
@@ -158,11 +145,7 @@ func (d Deployments) Delete(ctx context.Context, reference string) (WorkloadInfo
 
 // Submit calls a deployed function and returns its task without waiting.
 func (d Deployments) Submit(ctx context.Context, reference string, args Args) (*Task, error) {
-	c, err := connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-	found, _, err := d.resolve(ctx, c, reference)
+	c, found, _, err := d.resolve(ctx, reference)
 	if err != nil {
 		return nil, err
 	}
