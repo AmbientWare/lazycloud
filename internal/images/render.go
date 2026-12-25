@@ -22,8 +22,10 @@ import (
 )
 
 const (
-	uvImage            = "ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c"
-	pythonBaseOS       = "docker.io/library/debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+	uvImage      = "ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c"
+	pythonBaseOS = "docker.io/library/debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+	// defaultBase starts an image with neither Python nor a base of its own.
+	defaultBase        = "docker.io/library/buildpack-deps:trixie-curl@sha256:0ef1f7985094f84de459839374fcab108f9d03dd4b324b68bdc6daf7a7905f4c"
 	micromambaImage    = "docker.io/mambaorg/micromamba:2.9.0@sha256:e0a99b0f17a759e14c2f967dc0ca2d3a3c1ca3c62955f4d20bba770eaaf0184d"
 	poetryVersion      = "2.2.1"
 	managedPython      = "/opt/runtime-python"
@@ -168,23 +170,16 @@ func validate(def apitypes.ImageDefinition) (spec, error) {
 		s.context = digest[:]
 	}
 	if s.python == nil {
-		if err := s.checkWithoutPython(); err != nil {
-			return spec{}, err
+		switch {
+		case s.micromamba:
+			return spec{}, apitypes.Invalid("micromamba needs python_version")
+		case s.stepsUseUV():
+			return spec{}, apitypes.Invalid("Python packages and projects need python_version")
+		case s.base == "" && s.dockerfile == "":
+			s.base = defaultBase
 		}
 	}
 	return s, nil
-}
-
-func (s spec) checkWithoutPython() error {
-	switch {
-	case s.managed():
-		return apitypes.Invalid("an image without python_version needs a base image or a Dockerfile")
-	case s.micromamba:
-		return apitypes.Invalid("micromamba needs python_version")
-	case s.stepsUseUV():
-		return apitypes.Invalid("Python packages and projects need python_version")
-	}
-	return nil
 }
 
 func oneLine(field, value string) error {
@@ -280,6 +275,7 @@ func cleanStep(step apitypes.ImageStep) (*apitypes.ImageStep, error) {
 	return &out, nil
 }
 
+// managed reports whether the image starts from the platform's Python image.
 func (s spec) managed() bool { return s.base == "" && s.dockerfile == "" }
 
 func (s spec) baseReference(managedBase string) string {

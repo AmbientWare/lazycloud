@@ -2743,8 +2743,15 @@ paths:
       description: >-
         The body is a tar archive of the files to write, paths relative to
         the workspace, at most 64 MiB. A path to remove is a regular entry of size zero carrying
-        the PAX record `LAZYCLOUD.removed=1`. The container's runners restart
-        once their current work finishes.
+        the PAX record `LAZYCLOUD.removed=1`. Files too large for one request
+        go in a source archive that `source` names; its files are written
+        first. The container's runners restart once per request, after their
+        current work finishes.
+      parameters:
+        - name: source
+          in: query
+          description: A source archive the workspace uploaded, by digest.
+          schema: { $ref: "#/components/schemas/Sha256" }
       requestBody:
         required: true
         content:
@@ -7341,8 +7348,8 @@ components:
         before commands.
       type: object
       properties:
-        # Without one the image gets no Python: it names a base image or a
-        # Dockerfile and installs no Python packages.
+        # Without one the image gets no Python and installs no Python
+        # packages.
         python_version:
           description: A supported minor release or an exact patch release.
           type: string
@@ -7352,7 +7359,8 @@ components:
           type: boolean
           default: false
         # Without a base image the image starts from the platform's Python
-        # image for python_version.
+        # image for python_version, or from a small Debian with CA
+        # certificates and curl when it names no Python either.
         base_image:
           description: A registry image to start from.
           type: string

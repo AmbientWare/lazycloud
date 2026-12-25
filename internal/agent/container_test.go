@@ -49,6 +49,7 @@ func newTestAgent(t *testing.T, server *hostServer, logs io.Writer) (*Agent, *gr
 		log:        slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		payload:    hostproto.NewHostServiceClient(conn),
 		http:       http.DefaultClient,
+		sources:    &sourceCache{dir: dir, http: http.DefaultClient},
 		layers:     layers,
 		ctx:        ctx,
 		drain:      ctx,

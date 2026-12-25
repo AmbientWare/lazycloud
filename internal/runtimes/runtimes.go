@@ -56,8 +56,8 @@ func (python) Check(spec apitypes.WorkloadSpec) error {
 
 var goReference = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 
-// goProgram is the file at the root of a go workload's source archive.
-const goProgram = "app"
+// goProgram is where a go workload's source archive holds its program.
+const goProgram = ".lazycloud/app"
 
 type golang struct{}
 

@@ -94,7 +94,7 @@ func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Conf
 	}
 	sl.sup.slotLoaded(sl)
 	loaded := time.Now()
-	for {
+	for !sl.reloadAsked() {
 		select {
 		case <-ctx.Done():
 			return false, fmt.Errorf("serve attempts: %w", ctx.Err())
@@ -116,6 +116,18 @@ func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Conf
 				return true, nil
 			}
 		}
+	}
+	return true, nil
+}
+
+// reloadAsked takes a reload that came while the slot was busy, so no attempt
+// queued behind it runs the old code.
+func (sl *slot) reloadAsked() bool {
+	select {
+	case <-sl.reload:
+		return true
+	default:
+		return false
 	}
 }
 

@@ -56,7 +56,7 @@ func syncArchive(t *testing.T, files map[string]string, removed ...string) []byt
 	return buf.Bytes()
 }
 
-// A served preview answers, takes a source sync and runs the edited
+// A served preview answers, takes a sync of a stored source and runs the edited
 // handler, shows its container's output, and stops with its container.
 func TestServePreviewSyncsSourceAndStops(t *testing.T) {
 	t.Parallel()
@@ -80,8 +80,8 @@ func TestServePreviewSyncsSourceAndStops(t *testing.T) {
 	}
 
 	edited := strings.Replace(previewApp, `" v1"`, `" v2"`, 1)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, p.api+"/v1/workspaces/ws/previews/"+preview.Id.String()+"/files",
-		bytes.NewReader(syncArchive(t, map[string]string{"app.py": edited, "notes/extra.txt": "x"}, "missing.txt")))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, p.api+"/v1/workspaces/ws/previews/"+preview.Id.String()+"/files?source="+p.upload(map[string]string{"app.py": edited}),
+		bytes.NewReader(syncArchive(t, map[string]string{"notes/extra.txt": "x"}, "missing.txt")))
 	if err != nil {
 		t.Fatal(err)
 	}

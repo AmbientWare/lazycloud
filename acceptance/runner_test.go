@@ -76,7 +76,7 @@ func TestAGoWorkloadServesCallsSchedulesRequestsAndAWebApp(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
 	image := p.imageWithoutPython()
-	source := p.upload(map[string]string{"app": goRunner(t)})
+	source := p.upload(map[string]string{".lazycloud/app": goRunner(t)})
 	goWorkload := func(s apitypes.WorkloadSpec) apitypes.WorkloadSpec {
 		s.Image = apitypes.ImageSpec{ImageId: &image}
 		s.Runtime = new(apitypes.Go)

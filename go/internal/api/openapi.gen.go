@@ -7522,6 +7522,12 @@ type GetPreviewParams struct {
 	WaitSeconds *int `form:"wait_seconds,omitempty" json:"wait_seconds,omitempty"`
 }
 
+// SyncPreviewFilesParams defines parameters for SyncPreviewFiles.
+type SyncPreviewFilesParams struct {
+	// Source A source archive the workspace uploaded, by digest.
+	Source *Sha256 `form:"source,omitempty" json:"source,omitempty"`
+}
+
 // StreamPreviewOutputParams defines parameters for StreamPreviewOutput.
 type StreamPreviewOutputParams struct {
 	After  *int64 `form:"after,omitempty" json:"after,omitempty"`
