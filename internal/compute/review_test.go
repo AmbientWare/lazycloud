@@ -67,7 +67,7 @@ func TestABoughtHostThatCannotTakeItsContainerCoolsItsOffer(t *testing.T) {
 	if result := planCapacity(t, o); result.Requested != 0 {
 		t.Fatalf("pass while the host is on the way %+v, want nothing more bought", result)
 	}
-	dbtest.Exec(t, o.pool, `update hosts set phase = 'ready', state = 'online', last_seen_at = now(), token_hash = sha256('t'),
+	dbtest.Exec(t, o.pool, `update hosts set phase = 'ready', state = 'online', last_seen_at = now() + interval '1 hour', token_hash = sha256('t'),
 	                cpu_millis = 500, memory_bytes = 1 << 30 where id = $1`, bought)
 	if result := planCapacity(t, o); result.Requested != 1 {
 		t.Fatalf("pass after the host joined too small %+v, want another host", result)

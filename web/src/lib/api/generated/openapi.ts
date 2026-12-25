@@ -5673,7 +5673,7 @@ export interface components {
                 [key: string]: unknown;
             };
             required: boolean;
-            /** @description The value of an omitted parameter. */
+            /** @description An omitted parameter's value, which can be null; required ones have none. */
             default?: unknown;
             kind: components["schemas"]["ParameterKind"];
         };

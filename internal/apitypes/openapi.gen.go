@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/oapi-codegen/nullable"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
@@ -3451,8 +3452,8 @@ type ClientContract struct {
 
 // ClientParameter defines model for ClientParameter.
 type ClientParameter struct {
-	// Default The value of an omitted parameter.
-	Default *json.RawMessage `json:"default,omitempty"`
+	// Default An omitted parameter's value, which can be null; required ones have none.
+	Default nullable.Nullable[json.RawMessage] `json:"default,omitempty"`
 
 	// JsonSchema A JSON Schema (2020-12); an empty object allows any value.
 	JsonSchema json.RawMessage `json:"json_schema"`

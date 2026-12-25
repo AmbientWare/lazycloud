@@ -7603,7 +7603,8 @@ components:
           x-go-type: json.RawMessage
         required: { type: boolean }
         default:
-          description: The value of an omitted parameter.
+          description: An omitted parameter's value, which can be null; required ones have none.
+          nullable: true
           x-go-type: json.RawMessage
         kind:
           $ref: "#/components/schemas/ParameterKind"

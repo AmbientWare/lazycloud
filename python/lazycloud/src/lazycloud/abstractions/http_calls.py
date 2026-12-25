@@ -106,7 +106,7 @@ def http_workload_spec(
         spec["checkpoint"] = {}
     contract = owner.client_contract()
     if contract is not None:
-        spec["client_contract"] = contract.model_dump(mode="json")
+        spec["client_contract"] = contract.model_dump(mode="json", exclude_unset=True)
     on_start = lifecycle_hook_references(owner.on_start)
     if on_start:
         spec["lifecycle_hooks"] = {"on_start": list(on_start)}

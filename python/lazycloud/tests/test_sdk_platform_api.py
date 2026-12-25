@@ -122,7 +122,17 @@ def test_deploy_sends_the_spec_the_contract_defines_and_uploads_the_source_once_
     assert request.headers["authorization"] == f"Bearer {TOKEN}"
     body = request.json()
     contract = body["workloads"][0].pop("client_contract")
-    assert contract["parameters"][0]["name"] == "values"
+    assert contract == {
+        "parameters": [
+            {
+                "name": "values",
+                "json_schema": {"type": "array", "items": {"type": "integer"}},
+                "required": True,
+                "kind": "either",
+            }
+        ],
+        "return_schema": {"type": "integer"},
+    }
     assert body == {
         "workloads": [
             {
@@ -195,6 +205,11 @@ def flaky() -> None:
 
 @app.function(retry_policy=RetryPolicy(max_attempts=3, retry_on_statuses=(TaskStatus.Cancelled,)))
 def never() -> None:
+    pass
+
+
+@app.function(retry_delay_seconds=5)
+def spaced() -> None:
     pass
 
 
@@ -356,6 +371,7 @@ SPEC_FIELDS: list[tuple[str, str, dict[str, Any]]] = [
                 }
             },
             "never": {"retry_policy": {"max_attempts": 1, "retry_on": ABSENT}},
+            "spaced": {"retry_policy": {"max_attempts": 4, "delay_seconds": 5}},
             "slow": {"retry_policy": {"max_attempts": 2, "retry_on": ["timeout"]}},
         },
     ),

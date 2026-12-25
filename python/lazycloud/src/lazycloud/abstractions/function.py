@@ -204,7 +204,7 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
             spec["lifecycle_hooks"] = hooks
         contract = self.client_contract()
         if contract is not None:
-            spec["client_contract"] = contract.model_dump(mode="json")
+            spec["client_contract"] = contract.model_dump(mode="json", exclude_unset=True)
         return validated_workload_spec(
             spec, label=f"function {self.resource_name}", error=FunctionOperationError
         )

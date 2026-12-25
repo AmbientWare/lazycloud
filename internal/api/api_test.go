@@ -30,6 +30,7 @@ import (
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/oapi-codegen/nullable"
 
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -338,6 +339,13 @@ func (e *env) deployApp(app string) apitypes.Deployment {
 		Kind: apitypes.WorkloadKindFunction, Name: "summarize_sales", Runtime: new(apitypes.Python), Handler: new("reports:summarize_sales"),
 		Source: apitypes.SourceRef{Sha256: digest}, Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
+		ClientContract: &apitypes.ClientContract{
+			Parameters: []apitypes.ClientParameter{
+				{Name: "month", JsonSchema: json.RawMessage(`{"type":"string"}`), Kind: apitypes.Either, Required: true},
+				{Name: "region", JsonSchema: json.RawMessage(`{"type":["string","null"],"default":null}`), Kind: apitypes.Either, Default: nullable.NewNullNullable[json.RawMessage]()},
+			},
+			ReturnSchema: json.RawMessage(`{}`),
+		},
 	}
 	var d apitypes.Deployment
 	if status := e.do("POST", "/v1/workspaces/acme/apps/"+app+"/deployments", e.owner,
