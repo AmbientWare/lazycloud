@@ -17,7 +17,7 @@ locals {
   repository = split("/", var.github_repository)[1]
   core       = data.terraform_remote_state.core.outputs
   # Every environment admits jobs from main only, and the workflows that use
-  # them refuse anyone but a repository admin; release publishes to PyPI.
+  # them refuse anyone but a repository admin; release publishes the SDKs.
   environments = toset(["images", "release", "prod"])
   environment_variables = {
     images  = { AWS_IMAGE_RELEASE_ROLE_ARN = aws_iam_role.workflow["ship"].arn, AWS_NODE_IMAGE_ROLE_ARN = aws_iam_role.workflow["node-images"].arn, IMAGE_REGISTRY = local.core.release_registry }
@@ -106,6 +106,41 @@ resource "github_actions_environment_secret" "prod_deploy_key" {
   environment     = github_repository_environment.environment["prod"].environment
   secret_name     = "PROD_DEPLOY_KEY"
   plaintext_value = tls_private_key.prod_deploy.private_key_openssh
+}
+
+# The Go SDK's repository, which `go get` reads. Its code lives here, in go/:
+# Ship pushes each release there with this deploy key, held by the release
+# environment.
+resource "github_repository" "go_sdk" {
+  name         = "${local.repository}-go"
+  description  = "LazyCloud for Go: define, deploy and call functions, endpoints, web apps, pods and sandboxes."
+  homepage_url = "https://docs.lazycloud.dev"
+  visibility   = "public"
+  has_issues   = false
+  has_projects = false
+  has_wiki     = false
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "tls_private_key" "go_sdk" {
+  algorithm = "ED25519"
+}
+
+resource "github_repository_deploy_key" "go_sdk" {
+  repository = github_repository.go_sdk.name
+  title      = "Ship: releases"
+  key        = tls_private_key.go_sdk.public_key_openssh
+  read_only  = false
+}
+
+resource "github_actions_environment_secret" "go_sdk_deploy_key" {
+  repository      = local.repository
+  environment     = github_repository_environment.environment["release"].environment
+  secret_name     = "GO_SDK_DEPLOY_KEY"
+  plaintext_value = tls_private_key.go_sdk.private_key_openssh
 }
 
 # Main changes only through squash-merged pull requests whose owner checks

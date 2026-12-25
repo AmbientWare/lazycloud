@@ -1,8 +1,8 @@
 name: Ship
 
 # Cuts the next v<version> tag on main, publishes the server, scheduler and
-# web images, the Python base images and the Python package under that
-# version, then records the version for prod through Deploy. The server
+# web images, the Python base images, the Python package and the Go SDK under
+# that version, then records the version for prod through Deploy. The server
 # image carries the agent release of the same version.
 
 on:
@@ -216,9 +216,39 @@ jobs:
           # upload must not fail the deploy that follows.
           skip-existing: true
 
+  # `go get` reads the Go SDK from a repository of its own, whose deploy key
+  # the release environment holds (deploy/terraform/github).
+  go-sdk:
+    name: Publish the Go SDK
+    needs: version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Push the release
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          DEPLOY_KEY: ${{ secrets.GO_SDK_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" >"$RUNNER_TEMP/deploy-key"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/deploy-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          deploy/publish-go-sdk.sh "$VERSION" "git@github.com:$GITHUB_REPOSITORY-go.git"
+
   deploy:
     name: Record it for prod
-    needs: [version, images, python-package]
+    needs: [version, images, python-package, go-sdk]
     permissions:
       contents: read
       id-token: write

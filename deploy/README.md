@@ -8,7 +8,7 @@ version, Deploy records it on the `prod` branch, and Argo CD syncs the chart
 
 | Command | What it does |
 | --- | --- |
-| `gh workflow run ship.yml -f bump=patch` (or `minor`, `major`) | Tags the next version on main, pushes the server, scheduler and web images and the Python bases, publishes the CLI to PyPI, then calls Deploy |
+| `gh workflow run ship.yml -f bump=patch` (or `minor`, `major`) | Tags the next version on main, pushes the server, scheduler and web images and the Python bases, publishes the CLI to PyPI and the Go SDK to its own repository, then calls Deploy |
 | `gh workflow run deploy.yml -f version=<x.y.z>` | Writes `prod` as that version's tree plus `values-deployment.yaml`; an earlier version rolls back. Migrations do not roll back. The run ends when the API serves that version, or fails after 15 minutes |
 | `gh workflow run node-images.yml` | Bakes the CPU (amd64 and arm64) and GPU node images into every fleet region; its summary holds the `LAZYCLOUD_FLEET_IMAGES` value for the env file |
 
@@ -28,7 +28,8 @@ opens no session. After Ship, check that the first new host of each image
 kind on the release reaches ready.
 
 Some releases need a step before Ship. New scheduler IAM applies
-`platform-deployment` first; it only adds permissions. A new release
+`platform-deployment` first; it only adds permissions. A release
+that changes what Ship may push to or read applies `github` first. A new release
 repository applies `platform-core`, `github` and `platform-deployment`
 first. A change to `deploy/ami`, `deploy/host-pins.sh` or
 `internal/compute/docker.sh` runs Node images from main and lands a PR updating `LAZYCLOUD_FLEET_IMAGES`. A host on an
