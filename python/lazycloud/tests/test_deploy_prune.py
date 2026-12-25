@@ -7,7 +7,7 @@ import pytest
 
 from tests.api_server import TEAM, FakeApi, serve_deployment
 from tests.cli import invoke_cli
-from tests.project import import_project
+from tests.project import go_program, go_workload, import_project, write_files
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
@@ -60,6 +60,8 @@ SEVERAL_APPS = {
     "@second.function()\ndef job(): return 1\n"
 }
 
+BILLING = go_program(go_workload("add"), go_workload("web", "pod"), go_workload("box", "sandbox"))
+
 
 @pytest.mark.parametrize(
     ("files", "target", "planned"),
@@ -68,6 +70,9 @@ SEVERAL_APPS = {
         pytest.param(SHARED_APP, "workloads:app", ("example", ["worker", "hello"]), id="app"),
         pytest.param(SEVERAL_APPS, "several_apps.py:second", ("second", ["job"]), id="one-of-two"),
         pytest.param(SEVERAL_APPS, "several_apps.py", None, id="ambiguous"),
+        pytest.param(BILLING, ".", ("billing", ["add", "web"]), id="go-package"),
+        pytest.param(BILLING, ".:add", ("billing", ["add"]), id="go-workload"),
+        pytest.param(BILLING, ".:missing", None, id="go-unknown"),
         pytest.param({"empty.py": "def helper(): return 1\n"}, "empty.py", None, id="no-app"),
     ],
 )
@@ -79,8 +84,7 @@ def test_a_deploy_target_selects_exactly_one_app_or_plans_nothing(
     target: str,
     planned: tuple[str, list[str]] | None,
 ) -> None:
-    for name, source in files.items():
-        (tmp_path / name).write_text(source, encoding="utf-8")
+    write_files(tmp_path, files)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
     serve_deployment(fake_api, set())

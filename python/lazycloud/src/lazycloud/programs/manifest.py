@@ -63,23 +63,25 @@ def describe_program(executable: Path, *, program: BuiltProgram) -> tuple[AppFun
             )
         try:
             manifest = app.Manifest.model_validate_json(written.read_bytes())
-            return tuple(
-                AppFunctions(
-                    each.name,
-                    tuple(_workload(each.name, item, program) for item in each.workloads),
-                )
-                for each in manifest.apps
-            )
         except ValidationError as exc:
-            # The values stay out of the message: a manifest can hold credentials.
-            problems = "; ".join(
-                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
-                for error in exc.errors(include_input=False, include_context=False)
-            )
             raise ProgramError(
-                f"the program described its apps in a way this CLI cannot read: {problems}",
+                "the program described its apps in a way this CLI cannot read: " + _problems(exc),
                 hint="Use the same version of the CLI and of the SDK the program is built with.",
             ) from None
+    return tuple(
+        AppFunctions(
+            each.name, tuple(_workload(each.name, item, program) for item in each.workloads)
+        )
+        for each in manifest.apps
+    )
+
+
+def _problems(error: ValidationError) -> str:
+    """What is wrong, without the values: a manifest can hold credentials."""
+    return "; ".join(
+        f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
+        for item in error.errors(include_input=False, include_context=False)
+    )
 
 
 @dataclass(eq=False, slots=True)
@@ -124,14 +126,12 @@ class DescribedWorkload:
 
 
 def _workload(app_name: str, declared: app.Workload, program: BuiltProgram) -> DescribedWorkload:
-    spec = WorkloadSpec.model_validate(
-        {**declared.spec, "source": {"sha256": _NO_SOURCE}, "image": {}}
-    )
-    return DescribedWorkload(
-        app_name,
-        Image.from_manifest(declared.image),
-        spec,
-        tuple(
+    try:
+        spec = WorkloadSpec.model_validate(
+            {**declared.spec, "source": {"sha256": _NO_SOURCE}, "image": {}}
+        )
+        image = Image.from_manifest(declared.image)
+        databases = tuple(
             DatabaseDeclaration(
                 CreateDatabaseRequest.model_validate(database.request),
                 tuple(
@@ -140,11 +140,16 @@ def _workload(app_name: str, declared: app.Workload, program: BuiltProgram) -> D
                 ),
             )
             for database in declared.databases or ()
-        ),
-        WorkloadSource(
-            tree=declared.sync_source, program=program if spec.handler is not None else None
-        ),
+        )
+    except ValidationError as exc:
+        raise ProgramError(
+            f"{declared.spec.get('kind')} {declared.spec.get('name')} has invalid options: "
+            + _problems(exc)
+        ) from None
+    source = WorkloadSource(
+        tree=declared.sync_source, program=program if spec.handler is not None else None
     )
+    return DescribedWorkload(app_name, image, spec, databases, source)
 
 
 __all__ = ["DescribedWorkload", "describe_program"]

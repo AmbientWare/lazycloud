@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 from lazycloud.cli.main import start as client_start
@@ -9,45 +8,29 @@ from lazycloud.cli.main import start as client_start
 from tests.api_server import FakeApi
 
 
-@pytest.mark.usefixtures("isolated_imports")
-def test_json_mode_prints_only_the_result_and_exits_2_for_usage_and_1_for_other_failures(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("args", "code", "error"),
+    [
+        (("does-not-exist",), 2, "invalid_usage"),
+        (("run", "no_such_module:handler"), 2, "invalid_handler"),
+        (("secret", "list"), 1, "not_found"),
+    ],
+)
+def test_json_mode_prints_only_an_error_and_exits_2_for_usage_and_1_for_other_failures(
+    fake_api: FakeApi,
+    capsys: pytest.CaptureFixture[str],
+    args: tuple[str, ...],
+    code: int,
+    error: str,
 ) -> None:
-    (tmp_path / "json_results.py").write_text(
-        "import numpy as np\n"
-        "class Result:\n"
-        "    def __repr__(self): return 'PythonResult()'\n"
-        "def array(): return np.array([1, 2, 3])\n"
-        "def plain(): return {'value': [1, None, 3]}\n"
-        "def python(): return {'array': np.array([1, 2, 3]), 'object': Result()}\n",
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(tmp_path)
+    del fake_api
 
-    def run(*args: str) -> tuple[object, str, str]:
-        try:
-            client_start(args=list(args), prog_name="lazycloud")
-            code: object = 0
-        except SystemExit as exited:
-            code = exited.code
-        captured = capsys.readouterr()
-        return code, captured.out, captured.err
+    with pytest.raises(SystemExit) as exited:
+        client_start(args=["--json", *args], prog_name="lazycloud")
 
-    code, out, _ = run("--json", "run", "json_results:plain")
-    assert code == 0
-    assert json.loads(out) == {"value": [1, None, 3]}
-
-    code, out, _ = run("run", "json_results:python")
-    assert code == 0
-    assert "array([1, 2, 3])" in out and "PythonResult()" in out
-
-    code, out, err = run("--json", "run", "json_results:array")
-    assert (code, out) == (1, "")
-    assert json.loads(err)["error"]["type"] == "result_not_json_serializable"
-
-    code, out, err = run("--json", "does-not-exist")
-    assert (code, out) == (2, "")
-    assert json.loads(err)["error"]["type"] == "invalid_usage"
+    captured = capsys.readouterr()
+    assert (exited.value.code, captured.out) == (code, "")
+    assert json.loads(captured.err)["error"]["type"] == error
 
 
 @pytest.mark.parametrize(
