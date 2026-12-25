@@ -143,7 +143,7 @@ func share(ctx context.Context, artifact lazycloud.Artifact) (string, error) {
 		return "", err
 	}
 	link, err := saved.PublicURL(ctx, shareFor)
-	return link.Url, err
+	return link.URL, err
 }
 
 func audioPath(video media.Video) string {
