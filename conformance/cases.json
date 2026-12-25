@@ -1,0 +1,145 @@
+[
+  {"name": "positional arguments", "call": {"workload": "add", "input": {"args": [1, 2]}, "want": {"result": 3}}},
+  {"name": "keyword arguments", "call": {"workload": "add", "input": {"kwargs": {"b": 5, "a": 4}}, "want": {"result": 9}}},
+  {"name": "a mix of positional and keyword arguments", "call": {"workload": "add", "input": {"args": [1], "kwargs": {"b": 1}}, "want": {"result": 2}}},
+  {"name": "a required argument is missing", "call": {"workload": "speak", "input": {}, "want": {"failure": {"kind": "user_error", "mentions": "text"}}}},
+  {"name": "an argument has another type", "call": {"workload": "speak", "input": {"args": [5]}, "want": {"failure": {"kind": "user_error", "mentions": "text"}}}},
+  {"name": "an argument the function does not take", "call": {"workload": "add", "input": {"args": [1], "kwargs": {"extra": 1}}, "want": {"failure": {"kind": "user_error", "mentions": "extra"}}}},
+  {"name": "more arguments than the function takes", "call": {"workload": "add", "input": {"args": [1, 2, 3]}, "want": {"failure": {"kind": "user_error"}}}},
+  {"name": "omitted parameters take their defaults", "call": {"workload": "defaults", "input": {"args": [1]}, "want": {"result": [1, 3, null]}}},
+  {"name": "the platform stores a default only for a parameter that has one", "contract": {"workload": "defaults", "parameters": {"required": {"required": true}, "valued": {"required": false, "default": 3}, "nulled": {"required": false, "default": null}}}},
+  {
+    "name": "nested types, dates and an absent optional field",
+    "call": {
+      "workload": "receipt",
+      "input": {"args": [{"id": "o-1", "placed_at": "2026-01-02T03:04:05+02:00", "lines": [{"sku": "a", "quantity": 2, "price": 1.25}, {"sku": "b", "quantity": 1, "price": 4}]}]},
+      "want": {"result": {"order": "o-1", "total": 6.5, "placed_at": "2026-01-02T03:04:05+02:00", "note": null, "tags": {}}}
+    }
+  },
+  {
+    "name": "optional fields that are given",
+    "call": {
+      "workload": "receipt",
+      "input": {"kwargs": {"order": {"id": "o-2", "placed_at": "2026-01-02T03:04:05+02:00", "lines": [], "note": "héllo ✓", "tags": {"k": "v"}}}},
+      "want": {"result": {"order": "o-2", "total": 0, "placed_at": "2026-01-02T03:04:05+02:00", "note": "héllo ✓", "tags": {"k": "v"}}}
+    }
+  },
+
+  {"name": "stdout and stderr are the task's own", "call": {"workload": "speak", "input": {"args": ["hi"]}, "want": {"result": null, "stdout": ["said hi"], "stderr": ["warned hi"]}}},
+  {"name": "an error fails the task with its message and traceback", "call": {"workload": "fail", "input": {"args": ["on purpose"]}, "want": {"failure": {"kind": "user_error", "message": "on purpose", "traceback": true}, "stdout": ["about to fail"]}}},
+  {"name": "a fault in the handler fails the task with its traceback", "call": {"workload": "pick", "input": {"args": [7]}, "want": {"failure": {"kind": "user_error", "traceback": true}}}},
+  {"name": "a fault leaves the next call unharmed", "call": {"workload": "pick", "input": {"args": [1]}, "want": {"result": 20}}},
+  {"name": "a runner that exits fails the attempt as crashed", "call": {"workload": "crash", "input": {"args": [3]}, "want": {"failure": {"kind": "user_error", "type": "WorkerCrashed"}}}},
+  {"name": "a handler knows its task and holds no credential", "call": {"workload": "identity", "input": {}, "want": {"result": {"task": true, "root": true, "credential": false}}}},
+  {
+    "name": "attempts in one process run at once and keep their output apart",
+    "together": [
+      {"workload": "meet", "input": {"args": ["ada"]}, "want": {"result": "ada", "stdout": ["ada arrived", "ada left"], "stderr": ["ada waved"]}},
+      {"workload": "meet", "input": {"args": ["bob"]}, "want": {"result": "bob", "stdout": ["bob arrived", "bob left"], "stderr": ["bob waved"]}},
+      {"workload": "meet", "input": {"args": ["eve"]}, "want": {"result": "eve", "stdout": ["eve arrived", "eve left"], "stderr": ["eve waved"]}}
+    ]
+  },
+
+  {
+    "name": "hooks around a success",
+    "call": {"workload": "unsteady", "input": {"args": [0]}, "want": {"result": "attempt 1 succeeds", "stdout": [
+      "on_running 1/2 error=none retrying=false own=true known=true",
+      "on_success 1/2 error=none retrying=false own=true known=true",
+      "on_finish 1/2 error=none retrying=false own=true known=true"
+    ]}}
+  },
+  {
+    "name": "hooks around a failure and the retry that succeeds",
+    "call": {"workload": "unsteady", "input": {"args": [1]}, "want": {"result": "attempt 2 succeeds", "stdout": [
+      "on_running 1/2 error=none retrying=false own=true known=true",
+      "on_error 1/2 error=attempt 1 fails retrying=false own=true known=true",
+      "on_retry 1/2 error=attempt 1 fails retrying=true own=true known=true",
+      "on_finish 1/2 error=attempt 1 fails retrying=true own=true known=true",
+      "on_running 2/2 error=none retrying=false own=true known=true",
+      "on_success 2/2 error=none retrying=false own=true known=true",
+      "on_finish 2/2 error=none retrying=false own=true known=true"
+    ]}}
+  },
+  {
+    "name": "hooks around the last failure",
+    "call": {"workload": "unsteady", "input": {"args": [2]}, "want": {"failure": {"kind": "user_error", "message": "attempt 2 fails"}, "stdout": [
+      "on_running 1/2 error=none retrying=false own=true known=true",
+      "on_error 1/2 error=attempt 1 fails retrying=false own=true known=true",
+      "on_retry 1/2 error=attempt 1 fails retrying=true own=true known=true",
+      "on_finish 1/2 error=attempt 1 fails retrying=true own=true known=true",
+      "on_running 2/2 error=none retrying=false own=true known=true",
+      "on_error 2/2 error=attempt 2 fails retrying=false own=true known=true",
+      "on_failure 2/2 error=attempt 2 fails retrying=false own=true known=true",
+      "on_finish 2/2 error=attempt 2 fails retrying=false own=true known=true"
+    ]}}
+  },
+  {"name": "a function that sets only its retry delay keeps its three retries", "call": {"workload": "persistent", "input": {}, "want": {"failure": {"kind": "user_error", "message": "never works"}, "stdout": ["tried", "tried", "tried", "tried"]}}},
+  {"name": "a broken hook leaves the outcome alone", "call": {"workload": "hooked", "input": {}, "want": {"result": "unharmed"}}},
+  {"name": "a start hook runs before the first call with its container's context", "call": {"workload": "prepared", "input": {}, "want": {"result": {"workspace": true, "container": true, "hostname": true, "handler": true}}}},
+
+  {"name": "an endpoint takes a JSON body", "request": {"workload": "greet", "method": "POST", "json": {"name": "ada", "times": 2}, "want": {"status": 200, "headers": {"Content-Type": "text/plain; charset=utf-8"}, "text": "hello ada hello ada", "stdout": ["greeting ada"]}}},
+  {"name": "an endpoint takes its arguments as args and kwargs", "request": {"workload": "greet", "method": "POST", "json": {"args": ["bob"], "kwargs": {"times": 1}}, "want": {"status": 200, "text": "hello bob"}}},
+  {"name": "an endpoint reads the query, numbers as numbers", "request": {"workload": "greet", "method": "GET", "path": "?name=eve&times=2", "want": {"status": 200, "text": "hello eve hello eve"}}},
+  {"name": "an endpoint without arguments uses its defaults", "request": {"workload": "greet", "method": "POST", "want": {"status": 200, "text": "hello you"}}},
+  {"name": "an endpoint answers an object as JSON", "request": {"workload": "price", "method": "POST", "json": {"order": {"id": "o-1", "placed_at": "2026-01-02T03:04:05+02:00", "lines": [{"sku": "a", "quantity": 2, "price": 1.25}]}}, "want": {"status": 200, "headers": {"Content-Type": "application/json"}, "json": {"total": 2.5}}}},
+  {"name": "a body that is not JSON is refused", "request": {"workload": "greet", "method": "POST", "body": "{", "want": {"status": 400}}},
+  {"name": "a body that is not an object is refused", "request": {"workload": "greet", "method": "POST", "json": [1], "want": {"status": 400}}},
+  {"name": "an argument of another type is refused", "request": {"workload": "greet", "method": "POST", "json": {"times": "many"}, "want": {"status": 400}}},
+  {"name": "an argument the endpoint does not take is refused", "request": {"workload": "greet", "method": "POST", "json": {"extra": 1}, "want": {"status": 400}}},
+  {"name": "an error in an endpoint answers 500", "request": {"workload": "greet", "method": "POST", "json": {"times": 0}, "want": {"status": 500, "headers": {"Content-Type": "application/json"}, "stdout": ["greeting you"]}}},
+
+  {"name": "a web app serves a page and logs the request's output", "request": {"workload": "site", "method": "GET", "path": "/about", "want": {"status": 200, "text": "about this site", "stdout": ["asked about"], "stderr": ["careful"]}}},
+  {"name": "a web app answers a path it does not have", "request": {"workload": "site", "method": "GET", "path": "/missing", "want": {"status": 404, "text": "no such page"}}},
+  {"name": "a web app reads an upload larger than one read", "request": {"workload": "site", "method": "POST", "path": "/upload", "bytes": 3000000, "want": {"status": 201, "text": "3000000"}}},
+  {"name": "a web app's response reaches the client before it ends", "request": {"workload": "site", "method": "GET", "path": "/events", "want": {"status": 200, "headers": {"Content-Type": "text/event-stream"}, "starts": "data: 0\n\n"}}},
+  {"name": "a web app holds a WebSocket", "socket": {"workload": "site", "path": "/echo", "exchange": [{"send": "one", "receive": ["echo one"]}, {"send": "two", "receive": ["echo two"]}]}},
+  {"name": "a realtime handler answers each message with text, an object or several", "socket": {"workload": "chat", "exchange": [{"send": "hi", "receive": ["heard hi"]}, {"send": "object", "receive": ["{\"heard\": \"object\"}"]}, {"send": "count", "receive": ["0", "1", "2"]}]}},
+
+  {"name": "a call that is spawned or submitted runs under its caller", "containers": true, "call": {"workload": "lineage", "input": {}, "want": {"result": {"root": true, "task": true, "submitted": true}}}},
+  {
+    "name": "remote, spawn, map, gather, dependencies, rerun and what a call reports",
+    "containers": true,
+    "call": {"workload": "calls", "input": {}, "want": {"result": {
+      "remote": 42, "local": 5, "spawned": 2, "chained": 9, "mapped": [2, 4, 5], "spawn_mapped": [8, 7],
+      "rerun": [2, true], "from_id": "succeeded", "finished": true, "failed": ["failed", "deliberate"],
+      "output": "about to fail", "logs": ["stdout: about to fail"]
+    }}}
+  },
+  {"name": "a workload calls another app's", "containers": true, "call": {"workload": "call_out", "input": {"args": ["conformance_reference", "add", 20, 22]}, "want": {"result": 42}}},
+  {"name": "another app calls this one's workload", "containers": true, "call": {"reference": true, "workload": "call_out", "input": {"args": ["conformance", "add", 1, 2]}, "want": {"result": 3}}},
+  {"name": "a cancelled call ends cancelled", "containers": true, "call": {"workload": "cancelling", "input": {}, "want": {"result": "cancelled"}}},
+  {"name": "a waiting caller hears why a call is pending", "containers": true, "call": {"workload": "watching", "input": {}, "want": {"result": true}}},
+  {"name": "a queue is first in, first out and holds any JSON", "call": {"workload": "queues", "input": {}, "want": {"result": {"before": [null, null, true, 0], "held": [3, false, {"kind": "train", "shape": [1, 2]}], "taken": [{"kind": "train", "shape": [1, 2]}, ["deploy", 7], null], "deleted": 0}}}},
+  {"name": "a map sets, reads, lists and deletes", "call": {"workload": "maps", "input": {}, "want": {"result": {"read": [{"value": [1, 2]}, "text", null, false], "held": [["a/b", "kept", "plain"], 3], "items": {"kept": 1, "plain": "text"}, "deleted": 0}}}},
+  {
+    "name": "a volume's files are written, listed, moved, copied and removed",
+    "call": {"workload": "volumes", "input": {}, "want": {"result": {
+      "listed": [["notes/a.txt", 5, false], ["notes/b.bin", 2, false]], "root": ["moved", "notes", "tree"], "read": ["alpha", [0, 1]],
+      "missing": "not_found", "copied": "alpha", "removed": ["tree/one.txt", "tree/sub/two.txt"]
+    }}}
+  },
+  {"name": "presigned links and multipart uploads carry a volume's bytes", "call": {"workload": "presigned", "input": {}, "want": {"result": {"read": "sent", "parts": 2, "whole": true, "files": ["parts.bin", "put.txt"]}}}},
+  {"name": "a mounted volume shares its files with the API", "containers": true, "call": {"workload": "mounted", "input": {"args": ["inside"]}, "want": {"result": {"mount": "inside", "api": "inside"}}}},
+  {"name": "a mounted cloud bucket keeps what is written", "containers": true, "call": {"workload": "bucket", "input": {"args": ["bucketed"]}, "want": {"result": "bucketed"}}},
+  {"name": "artifacts are saved for the task, linked and deleted", "containers": true, "call": {"workload": "artifacts", "input": {}, "want": {"result": {"saved": ["report.txt", true], "size": 9, "public": "quarterly", "folder": "plots.zip", "exists": true, "deleted": true}}}},
+  {"name": "a secret reaches the environment and the API, and never the log", "containers": true, "call": {"workload": "secrets", "input": {}, "want": {"result": {"same": true}, "stdout": ["the secret is ********"]}}},
+  {"name": "pod instances run a command, are attached and are terminated", "containers": true, "call": {"workload": "pods", "input": {}, "want": {"result": {"terminated": true, "ran": ["ran\n", 3]}}}},
+  {
+    "name": "a sandbox runs processes, edits files and exposes a port",
+    "containers": true,
+    "call": {"workload": "sandboxes", "input": {}, "want": {"result": {
+      "ran": ["out\n", "err\n", 3], "killed": [true, 143], "entries": [["nested", true], ["notes.txt", false]], "size": 18, "found": [2],
+      "replaced": "alpha gamma\ngamma\n", "deleted": true, "urls": true, "connected": "again\n"
+    }}}
+  },
+  {"name": "an image is verified, built, listed, reused and deleted", "containers": true, "call": {"workload": "images", "input": {}, "want": {"result": {"before": [true, false], "after": true, "listed": true, "reused": true, "deleted": true}}}},
+  {"name": "a workload without an image gets one with certificates", "containers": true, "call": {"workload": "default_image", "input": {}, "want": {"result": {"linux": true, "certificates": true}}}},
+  {"name": "deployments are listed, stopped, started and deleted", "call": {"workload": "deployments", "input": {}, "want": {"result": {"listed": true, "got": ["spare", "endpoint", 1], "stopped": "stopped", "started": "active", "deleted": true}}}},
+
+  {"name": "calls from a laptop run the working tree", "containers": true, "laptop": {"part": "calls", "want": {"local": true, "remote": 42, "spoken": true}}},
+  {"name": "requests from a laptop reach endpoints, versions and web apps", "containers": true, "laptop": {"part": "requests", "want": {"endpoint": [200, "hello ada hello ada"], "version": [200, "hello you"], "web": [200, "about this site"]}}},
+  {"name": "secrets are created once, updated, replaced and deleted", "laptop": {"part": "secrets", "want": {"values": ["one", "two", "three"], "repeated": "refused", "deleted": true}}},
+  {"name": "a pod is paused, resumed, scaled and deleted", "laptop": {"part": "scaling", "want": {"paused": "stopped", "resumed": "active", "scaled": 2, "deleted": true}}},
+  {"name": "a sandbox's network, lifetime and listing", "containers": true, "laptop": {"part": "sandboxes", "want": {"blocked": [true, false, false], "listed": true, "counted": true}}},
+  {"name": "disks are listed", "laptop": {"part": "disks", "want": []}}
+]

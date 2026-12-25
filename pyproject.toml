@@ -33,13 +33,13 @@ runner = { workspace = true }
 
 [tool.pytest.ini_options]
 pythonpath = ["python"]
-testpaths = ["python"]
+testpaths = ["python", "conformance"]
 addopts = "--import-mode=importlib --durations=10"
 filterwarnings = ["error::UserWarning"]
 
 [tool.ruff]
 line-length = 100
-src = ["python"]
+src = ["python", "conformance/python"]
 target-version = "py312"
 
 [tool.ruff.per-file-target-version]

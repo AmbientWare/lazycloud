@@ -2,7 +2,8 @@
   "pythonVersion": "3.12",
   "typeCheckingMode": "standard",
   "include": [
-    "python"
+    "python",
+    "conformance"
   ],
   "exclude": [
     "**/__pycache__",
@@ -17,6 +18,15 @@
   "reportUnknownParameterType": "error",
   "reportUnknownVariableType": "error",
   "executionEnvironments": [
+    {
+      "root": "conformance/python"
+    },
+    {
+      "root": "conformance",
+      "extraPaths": [
+        "python"
+      ]
+    },
     {
       "root": "python/lazycloud/src/lazycloud/_examples/coding_agents/project",
       "extraPaths": [
