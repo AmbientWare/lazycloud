@@ -14,10 +14,12 @@ after another. Per-kind defaults are in
 
 `concurrency` is how many calls one container serves at once. Each call gets
 its own process, so CPU-bound calls run in parallel and a crash stays contained.
-`in_process=True` runs them as threads in one interpreter instead, so a model
-loaded once in `on_start` serves every slot:
+`in_process=True` runs them in one process instead, as threads in Python and
+goroutines in Go, so a model loaded once in `on_start` serves every slot:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, GpuType
 
 app = App("inference")
@@ -28,31 +30,83 @@ def classify(image_url: str) -> str:
     ...
 ```
 
-Threads share the GIL, so this pays off when calls spend their time in a GPU
-kernel, a network call, or a C extension. Cancelling one call in a shared
-interpreter stops the container, and the other calls in it retry.
+```go Go
+package main
 
-### Endpoints and ASGI apps
+import (
+	"context"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("inference")
+
+type ImageInput struct {
+	ImageURL string `json:"image_url"`
+}
+
+var classify = app.Function("classify", classifyImage, lazycloud.FunctionOptions{
+	GPU:         []lazycloud.GPUType{lazycloud.L4},
+	Memory:      "8Gi",
+	Concurrency: 4,
+	InProcess:   true,
+})
+
+func classifyImage(ctx context.Context, in ImageInput) (string, error) {
+	// ...
+	return "", nil
+}
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+Python threads share the GIL, so this pays off when calls spend their time in a GPU
+kernel, a network call, or a C extension. Goroutines use every CPU the container
+has, so in Go it also fits CPU-bound calls. Cancelling one call in a shared
+process stops the container, and the other calls in it retry.
+
+### Endpoints and web apps
 
 A container runs `workers` server processes, and each takes `concurrency`
-requests at once, or `concurrent_requests` on ASGI and realtime. Workers don't
+requests at once, or `concurrent_requests` on Python's `app.asgi` and
+`@app.realtime`. Workers don't
 share memory, so each loads its own copy of a model in `on_start`.
 
-```python
+<CodeGroup>
+
+```python Python
 @app.endpoint(cpu=2, memory="1Gi", workers=2, concurrency=16)
 def lookup(key: str) -> dict[str, str]:
     ...
 ```
 
+```go Go
+type LookupInput struct {
+	Key string `json:"key"`
+}
+
+var lookup = app.Endpoint("lookup", func(ctx context.Context, in LookupInput) (map[string]string, error) {
+	// ...
+	return nil, nil
+}, lazycloud.EndpointOptions{CPU: 2, Memory: "1Gi", Workers: 2, Concurrency: 16})
+```
+
+</CodeGroup>
+
 A GPU model fits `workers=1` with higher `concurrency`. A CPU-bound handler fits
 one worker per CPU and a `concurrency` of one or two. Async and I/O-bound code
-takes a high `concurrency` in one worker.
+takes a high `concurrency` in one worker. So does a Go server, which spreads
+requests over its CPUs by itself.
 
 ## More containers
 
 `Autoscaler` sets how many containers a workload may run:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import Autoscaler
 
 
@@ -66,6 +120,25 @@ from lazycloud import Autoscaler
 def transform(path: str) -> int:
     ...
 ```
+
+```go Go
+type TransformInput struct {
+	Path string `json:"path"`
+}
+
+var transform = app.Function("transform", func(ctx context.Context, in TransformInput) (int, error) {
+	// ...
+	return 0, nil
+}, lazycloud.FunctionOptions{
+	CPU:             2,
+	Memory:          "2Gi",
+	Concurrency:     4,
+	MaxPendingTasks: 1000,
+	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: 20, TasksPerContainer: 4},
+})
+```
+
+</CodeGroup>
 
 The autoscaler runs one container per `tasks_per_container` queued calls, up to
 `max_containers`. It fits best at the container's real concurrency, which is
@@ -97,7 +170,9 @@ free slot. After five seconds, the CLI and dashboard show
 
 ### Batch over many inputs
 
-```python
+<CodeGroup>
+
+```python Python
 @app.function(
     cpu=1,
     memory="1Gi",
@@ -113,11 +188,43 @@ def process_page(url: str) -> int:
 results = list(process_page.map([(url,) for url in urls]))
 ```
 
+```go Go
+type PageInput struct {
+	URL string `json:"url"`
+}
+
+var processPage = app.Function("process_page", func(ctx context.Context, in PageInput) (int, error) {
+	// ...
+	return 0, nil
+}, lazycloud.FunctionOptions{
+	CPU:             1,
+	Memory:          "1Gi",
+	Timeout:         10 * time.Minute,
+	Retries:         new(2),
+	MaxPendingTasks: 5000,
+	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: 50, TasksPerContainer: 1},
+})
+
+func processAll(ctx context.Context, pages []PageInput) error {
+	for size, err := range processPage.Map(ctx, pages) {
+		if err != nil {
+			return err
+		}
+		fmt.Println(size)
+	}
+	return nil
+}
+```
+
+</CodeGroup>
+
 One call per container keeps a crash or an out-of-memory kill to one input.
 
 ### GPU model over HTTP
 
-```python
+<CodeGroup>
+
+```python Python
 MODEL = {}
 
 
@@ -137,12 +244,42 @@ def embed(texts: list[str]) -> list[list[float]]:
     ...
 ```
 
+```go Go
+var model *Model
+
+func loadModel(ctx context.Context, start lazycloud.StartupContext) error {
+	// Load weights once per worker process.
+	var err error
+	model, err = openModel("/weights/embedder")
+	return err
+}
+
+type EmbedInput struct {
+	Texts []string `json:"texts"`
+}
+
+var embed = app.Endpoint("embed", func(ctx context.Context, in EmbedInput) ([][]float64, error) {
+	return model.Embed(ctx, in.Texts)
+}, lazycloud.EndpointOptions{
+	GPU:         []lazycloud.GPUType{lazycloud.A10G},
+	Memory:      "16Gi",
+	Workers:     1,
+	Concurrency: 8,
+	OnStart:     []lazycloud.StartHook{loadModel},
+	Autoscaler:  &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: 6, TasksPerContainer: 8},
+})
+```
+
+</CodeGroup>
+
 One worker loads the model once, eight requests share it, and one container
 stays warm for the first request of the day.
 
 ### CPU API with steady traffic
 
-```python
+<CodeGroup>
+
+```python Python
 service = app.asgi(
     name="api",
     cpu=4,
@@ -153,16 +290,48 @@ service = app.asgi(
 )(fastapi_app)
 ```
 
-Four workers on four CPUs, 32 async requests each, and a new container per 128
-in flight.
+```go Go
+var service = app.Web("api", routes(), lazycloud.WebOptions{
+	CPU:         4,
+	Memory:      "2Gi",
+	Concurrency: 128,
+	Autoscaler:  &lazycloud.Autoscaler{MaxContainers: 10, TasksPerContainer: 128},
+})
+```
+
+</CodeGroup>
+
+In Python, four workers on four CPUs take 32 async requests each. In Go, one worker
+uses all four CPUs and takes 128. Both add a container per 128 in flight.
 
 ### Long-running job
 
-```python
+<CodeGroup>
+
+```python Python
 @app.function(cpu=4, memory="16Gi", timeout_seconds=6 * 3600, retries=0, preemptible=False)
 def train(config: dict[str, float]) -> str:
     ...
 ```
+
+```go Go
+type TrainInput struct {
+	Config map[string]float64 `json:"config"`
+}
+
+var train = app.Function("train", func(ctx context.Context, in TrainInput) (string, error) {
+	// ...
+	return "", nil
+}, lazycloud.FunctionOptions{
+	CPU:         4,
+	Memory:      "16Gi",
+	Timeout:     6 * time.Hour,
+	Retries:     new(0),
+	Preemptible: new(false),
+})
+```
+
+</CodeGroup>
 
 `retries=0` avoids repeating six hours of work, and `preemptible=False` keeps
 the machine from being reclaimed mid-run. Checkpoints in a

@@ -119,6 +119,7 @@ def _refusing_plan(api: FakeApi) -> None:
     [
         (("deploy", "reports.py"), "plan"),
         (("deploy", "reports.py", "--diff"), "plan"),
+        (("--json", "deploy", "reports.py"), "plan"),
         (("deploy", "reports.py"), "release"),
     ],
 )
@@ -149,6 +150,8 @@ def test_a_refused_deploy_exits_1_with_every_refusal_and_a_refused_plan_builds_n
     assert exited.value.code == 1, output
     for refusal in REFUSALS:
         assert refusal["message"] in " ".join(output.split()), output
+    if "--json" in args:
+        assert json.loads(captured.err.splitlines()[-1])["error"]["refusals"] == REFUSALS
     if refused_at == "plan":
         assert [request.path for request in fake_api.requests] == [
             f"{TEAM}/apps/reports/deployment-plan"

@@ -10,8 +10,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
 var errPreviewNotRunning error = &apitypes.Error{Code: apitypes.Conflict, Message: "the preview has no ready container"}
@@ -151,7 +153,17 @@ func (s *server) SyncPreviewFiles(ctx context.Context, req SyncPreviewFilesReque
 	if !p.Live || !found || c.State != execution.ContainerReady || c.Host == nil {
 		return nil, errPreviewNotRunning
 	}
-	written, removed, err := s.owners.Edge.Sync(ctx, *c.Host, uuid.UUID(c.ID), req.Body)
+	var source *hostproto.Source
+	if req.Params.Source != nil {
+		digest, err := storage.ParseDigest(*req.Params.Source)
+		if err != nil {
+			return nil, apitypes.Invalid("source is not a lowercase hex digest")
+		}
+		if source, err = s.owners.Storage.HostSource(ctx, ws.ID, digest); err != nil {
+			return nil, err
+		}
+	}
+	written, removed, err := s.owners.Edge.Sync(ctx, *c.Host, uuid.UUID(c.ID), source, req.Body)
 	if err != nil {
 		return nil, err
 	}

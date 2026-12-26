@@ -1,8 +1,8 @@
 #!/bin/sh
 # Format and lint checks for every language in the repo, as CI runs them.
 # Usage: ./check.sh [--fix]   --fix applies formatters before checking.
-# Tests are separate: go test -race ./..., uv run --group dev pytest -x, and
-# bun run test in web/.
+# Tests are separate: go test -race ./... here and in go/, uv run --group dev
+# pytest -x, and bun run test in web/.
 set -eu
 cd "$(dirname "$0")"
 export GOTOOLCHAIN=go1.27.4
@@ -15,14 +15,18 @@ if [ "${1:-}" = --fix ]; then
   go tool golangci-lint fmt ./...
   go tool buf format -w
   go mod tidy
-  "$uv" run --group dev ruff format python
-  "$uv" run --group dev ruff check --fix python
+  (cd conformance/go && go mod tidy && gofmt -w .)
+  "$uv" run --group dev ruff format python conformance
+  "$uv" run --group dev ruff check --fix python conformance
+  (cd go && go mod tidy && go tool -modfile=../go.mod golangci-lint fmt ./...)
   (cd web && "$bun" run format)
 fi
 
 echo "== go"
 go mod tidy -diff
 go tool golangci-lint run ./...
+(cd conformance/go && go mod tidy -diff && go vet ./...)
+(cd go && go mod tidy -diff && go tool -modfile=../go.mod golangci-lint run ./...)
 go tool buf format -d --exit-code
 go tool buf lint
 # The protobuf bindings match their contracts.
@@ -33,9 +37,9 @@ go tool buf generate -o "$gen"
   cmp -s "$gen/$f" "$f" || { echo "stale generated code: $f; run go generate"; exit 1; }
 done
 echo "== python"
-"$uv" run --group dev ruff format --check python
-"$uv" run --group dev ruff check python
-"$uv" run --group dev basedpyright python
+"$uv" run --group dev ruff format --check python conformance
+"$uv" run --group dev ruff check python conformance
+"$uv" run --group dev basedpyright python conformance
 "$uv" run --group dev basedpyright -p pyrightconfig.oldest.json
 echo "== web"
 (cd web && "$bun" run format:check && "$bun" run lint && "$bun" run typecheck)

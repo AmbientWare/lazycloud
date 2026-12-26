@@ -22,8 +22,8 @@ export function CloudHero() {
           </span>
         </h1>
         <p className="mt-6 max-w-lg text-base leading-relaxed text-pretty text-muted-foreground sm:text-lg">
-          Define APIs, scheduled jobs, and GPU workloads in Python. Test locally, then deploy the
-          same code from your terminal, CI, or coding agent.
+          Define APIs, scheduled jobs, and GPU workloads in Python or Go. Test locally, then deploy
+          the same code from your terminal, CI, or coding agent.
         </p>
         <div className="cloud-actions">
           <GetStartedButton />

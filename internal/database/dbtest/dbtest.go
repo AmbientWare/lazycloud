@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"strconv"
@@ -329,6 +330,17 @@ func One[T any](t testing.TB, pool *pgxpool.Pool, sql string, args ...any) T {
 		t.Fatalf("%s: %v", sql, err)
 	}
 	return v
+}
+
+// NewListener is a listener on channels that runs until the test ends.
+func NewListener(t testing.TB, pool *pgxpool.Pool, channels ...database.Channel) *database.Listener {
+	t.Helper()
+	listener := database.NewListener(pool, slog.New(slog.DiscardHandler), channels...)
+	ctx, stop := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	running.Go(func() { _ = listener.Run(ctx) })
+	t.Cleanup(func() { stop(); running.Wait() })
+	return listener
 }
 
 // Listen holds a connection of pool listening on channels and returns a

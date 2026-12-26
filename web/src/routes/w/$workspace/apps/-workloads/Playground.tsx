@@ -21,10 +21,11 @@ import {
 } from "@/components/ui/select";
 import type { Schemas } from "@/lib/api/client";
 import { invokeFunction, invokeHttp, type InvokeResult } from "@/lib/api/invoke";
+import { exampleBody } from "@/lib/client-contract";
 import type { JsonValue } from "@/lib/json";
 import { failureText, taskQueryOptions } from "@/lib/queries/tasks";
 
-import { buildBody, exampleBody, playgroundFields, type PlaygroundField } from "./playground-form";
+import { buildBody, playgroundFields, type PlaygroundField } from "./playground-form";
 
 const OMITTED = "omitted";
 

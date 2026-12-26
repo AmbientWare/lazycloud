@@ -3,7 +3,11 @@ title: "Sandboxes"
 description: "Remote containers your code creates on demand, with process control, a filesystem API, ports, snapshots, and optional Docker."
 ---
 
-```python sandbox_demo.py
+Save this as `sandbox_demo.py` or `main.go`:
+
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Image
 
 app = App("agents")
@@ -23,18 +27,61 @@ finally:
     instance.terminate()
 ```
 
-`uv run python sandbox_demo.py` prints exit code `0` and the sandbox's Python
-version. A sandbox is a container in the cloud that your code starts, drives,
-and terminates, for running generated code, testing a patch, or giving an
-agent a development environment. It bills until it stops, so the `finally`
-block terminates it even when a command fails. A plain number for `memory`
+```go Go
+package main
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("agents")
+
+var sandbox = app.Sandbox("worker", lazycloud.SandboxOptions{
+	Image:    &lazycloud.Image{Base: "python:3.12-slim"},
+	CPU:      1,
+	Memory:   "1Gi",
+	KeepWarm: new(10 * time.Minute),
+})
+
+func main() {
+	lazycloud.Main(func(ctx context.Context) error {
+		instance, err := sandbox.Create(ctx)
+		if err != nil {
+			return err
+		}
+		// WithoutCancel, so that Ctrl+C still stops the sandbox.
+		defer instance.Terminate(context.WithoutCancel(ctx))
+
+		result, err := instance.Run(ctx, lazycloud.SandboxCommand{Args: []string{"python", "--version"}})
+		if err != nil {
+			return err
+		}
+		fmt.Println(*result.ExitCode, result.Stdout)
+		return nil
+	}, app)
+}
+```
+
+</CodeGroup>
+
+`uv run python sandbox_demo.py`, or `go run .`, prints exit code `0` and the
+sandbox's Python version. A sandbox is a container in the cloud that your code
+starts, drives, and terminates, for running generated code, testing a patch, or
+giving an agent a development environment. It bills until it stops, so `finally`
+or `defer` terminates it even when a command fails. A plain number for `memory`
 means MiB.
 
 ## Reconnect to a running sandbox
 
 Another process can reconnect by ID before the sandbox expires:
 
-```python
+<CodeGroup>
+
+```python Python
 instance = sandbox.create()
 sandbox_id = instance.sandbox_id()
 
@@ -42,14 +89,31 @@ same = sandbox.connect(sandbox_id)   # reconnect later
 instance.update_ttl(1800)            # extend the idle lifetime
 ```
 
+```go Go
+same, err := lazycloud.ConnectSandbox(ctx, instance.ID)
+if err != nil {
+	return err
+}
+// Extend the idle lifetime.
+if err := same.SetTTL(ctx, 30*time.Minute); err != nil {
+	return err
+}
+```
+
+</CodeGroup>
+
 `sandbox.list()` returns the workspace's sandboxes, and `sandbox.stats()`
-counts them.
+counts them. In Go, `lazycloud.Sandboxes(ctx, "agents")` yields one app's, or
+every app's for an empty name, and `lazycloud.GetSandboxStats` counts them.
 
 ## Run commands and processes
 
-`run` waits for the command to exit, and `process` controls long-running ones:
+`run` waits for the command to exit. `process` in Python, and `Start` in Go,
+control long-running ones:
 
-```python
+<CodeGroup>
+
+```python Python
 result = instance.run("pytest -q", cwd="/workspace", timeout_seconds=300)
 
 proc = instance.process.exec("python", "-m", "http.server", "8000")
@@ -61,14 +125,55 @@ instance.process.run_code("print(2 + 2)")   # a Python snippet
 instance.list_processes()
 ```
 
-A process has `pid`, `status()`, `kill()`, `wait()`, and `stdout`, `stderr`, and
-`logs` streams with `read()` and `lines()`.
+```go Go
+limited, cancel := context.WithTimeout(ctx, 5*time.Minute)
+defer cancel()
+result, err := instance.Run(limited, lazycloud.SandboxCommand{
+	Args: []string{"pytest", "-q"},
+	Dir:  "/workspace",
+})
+if err != nil {
+	return err
+}
+fmt.Println(result.Stdout)
+
+server, err := instance.Start(ctx, lazycloud.SandboxCommand{
+	Args: []string{"python", "-m", "http.server", "8000"},
+})
+if err != nil {
+	return err
+}
+if err := server.Kill(ctx); err != nil {
+	return err
+}
+if _, err := server.Wait(ctx); err != nil {
+	return err
+}
+
+// A Python snippet; the image needs python3.
+answer, err := instance.RunCode(ctx, lazycloud.SandboxCode{Code: "print(2 + 2)"})
+if err != nil {
+	return err
+}
+fmt.Println(answer.Stdout)
+```
+
+</CodeGroup>
+
+In Python a process has `pid`, `status()`, `kill()`, `wait()`, and `stdout`,
+`stderr`, and `logs` streams with `read()` and `lines()`. In Go it has `PID`,
+`Info`, `Kill`, `Wait`, and `Stdout` and `Stderr`, which yield lines until the
+process exits. A command that exits with a failure is a result, not an error, so
+check its exit code. `instance.Processes(ctx)` lists the processes.
 
 ## Read and write files
 
-`instance.fs` reads and writes the sandbox filesystem, rooted at `/workspace`:
+`instance.fs`, or `instance.Files` in Go, reads and writes the sandbox
+filesystem, rooted at `/workspace`:
 
-```python
+<CodeGroup>
+
+```python Python
 instance.fs.upload_file("model.pt", "/workspace/model.pt")
 instance.fs.download_file("/workspace/out.json", "out.json")
 instance.fs.list_files("/workspace")
@@ -79,9 +184,32 @@ instance.fs.find_in_files("/workspace/src", "TODO")
 instance.fs.replace_in_files("/workspace/src", "old", "new")
 ```
 
+```go Go
+if err := instance.Files.Upload(ctx, "model.pt", "/workspace/model.pt"); err != nil {
+	return err
+}
+if err := instance.Files.Download(ctx, "/workspace/out.json", "out.json"); err != nil {
+	return err
+}
+entries, err := instance.Files.List(ctx, "/workspace")
+if err != nil {
+	return err
+}
+for _, entry := range entries {
+	fmt.Println(entry.Name)
+}
+```
+
+</CodeGroup>
+
+`instance.Files` in Go also has `Read`, `Write`, `Stat`, `MakeDir`, `Remove`,
+`RemoveDir`, `Find`, and `Replace`.
+
 ## Give a sandbox the network
 
-```python
+<CodeGroup>
+
+```python Python
 url = instance.expose_port(8000)
 instance.list_urls()
 
@@ -90,16 +218,36 @@ instance.update_network_permissions(block_network=True)
 instance.update_network_permissions(allow_list=["203.0.113.10/32"])
 ```
 
+```go Go
+url, err := instance.ExposePort(ctx, 8000)
+if err != nil {
+	return err
+}
+fmt.Println(url)
+
+policy, err := instance.SetNetwork(ctx, lazycloud.Network{AllowList: []string{"203.0.113.10/32"}})
+if err != nil {
+	return err
+}
+fmt.Println(policy.AllowList)
+```
+
+</CodeGroup>
+
 An exposed URL lives as long as the container, and what the sandbox sends
-through it bills as [egress](/platform/plans#what-you-pay-for). `ports=[8000]` on the sandbox
-exposes ports at start. Outbound access is either blocked or limited to CIDR
-ranges. A sandbox with an allow list still reaches LazyCloud's own storage
-without listing it; a blocked one reaches no address at all. Either way its
-mounted volumes keep working: its machine serves them, not its network.
+through it bills as [egress](/platform/plans#what-you-pay-for). `ports=[8000]`
+on the sandbox exposes ports at start. In Go, `URLs` lists the exposed ports,
+`Network` reads the current limits, and `lazycloud.Network{BlockNetwork: true}`
+blocks everything. Outbound access is either blocked or limited to CIDR ranges.
+A sandbox with an allow list still reaches LazyCloud's own storage without
+listing it; a blocked one reaches no address at all. Either way its mounted
+volumes keep working: its machine serves them, not its network.
 
 ## Snapshot and restore
 
-```python
+<CodeGroup>
+
+```python Python
 snapshot_id = instance.snapshot_memory()
 restored = sandbox.create_from_memory_snapshot(snapshot_id)
 sandbox.delete_memory_snapshot(snapshot_id)
@@ -107,44 +255,70 @@ sandbox.delete_memory_snapshot(snapshot_id)
 image_id = instance.create_image_from_filesystem()
 ```
 
-A memory snapshot restores a running sandbox, `/workspace` included. A
-filesystem image captures the disk for reuse with `Image.from_id(...)`; a
-sandbox started from it finds the image's `/workspace` in place of a fresh copy
-of the app's files. A sandbox created with
-`docker_enabled=True` has no memory snapshots, so `snapshot_memory()` is
-refused there.
+```go Go
+snapshot, err := instance.SnapshotMemory(ctx)
+if err != nil {
+	return err
+}
+restored, err := sandbox.CreateFromSnapshot(ctx, snapshot)
+if err != nil {
+	return err
+}
+defer restored.Terminate(context.WithoutCancel(ctx))
+if err := lazycloud.DeleteMemorySnapshot(ctx, snapshot); err != nil {
+	return err
+}
 
-A memory snapshot is stored until you delete it with
-`delete_memory_snapshot()`, which is refused while a sandbox restoring it
-has not started yet. Deleting the sandbox or its app deletes its memory
-snapshots once no sandbox is starting from them.
+image, err := instance.CreateImage(ctx)
+if err != nil {
+	return err
+}
+fmt.Println(image)
+```
+
+</CodeGroup>
+
+A memory snapshot restores a running sandbox, `/workspace` included. A
+filesystem image captures the disk for reuse with `Image.from_id(...)`, or
+`&lazycloud.Image{ID: image}` in Go; a sandbox started from it finds the image's
+`/workspace` in place of a fresh copy of the app's files. A sandbox created with
+`docker_enabled=True` has no memory snapshots, so taking one is refused there.
+
+A memory snapshot is stored until you delete it. The delete is refused while a
+sandbox restoring it has not started yet. Deleting the sandbox or its app
+deletes its memory snapshots once no sandbox is starting from them.
 
 ## Call it from async code
 
-Each API has an async form under `.aio`, such as `await instance.aio.run(...)`.
+In Python, each API has an async form under `.aio`, such as
+`await instance.aio.run(...)`. In Go, calls that should overlap run in
+goroutines.
 
 ## Configure a sandbox
 
 Sandboxes accept `env`, `secrets`, `volumes`, `gpu` and `gpu_count`,
 `sync_local_dir=True` to copy your working directory in at creation,
 `command` for the initial process, `ports`, `docker_enabled`, and `machine`.
-`keep_warm_seconds` sets how long an idle sandbox stays up, 600 by default.
+`keep_warm_seconds` sets how long an idle sandbox stays up, 600 by default. In Go
+the last one is `KeepWarm`, and the copy is `SyncLocalDir: true`.
 
 ## Run Docker inside a sandbox
 
 `image=Image().with_docker()` with `docker_enabled=True` runs a Docker daemon in
 the sandbox, and `instance.docker` wraps `run`, `build`, `ps`, `logs`,
-`compose_up`, and the rest. Containers get their own network: services reach
-each other by name, a published port is open on the sandbox, and
-`instance.expose_port(port)` gives its URL. They reach the internet over TCP and
-UDP, so `ping` from a container gets no reply. A sandbox with Docker has no
-memory snapshots.
+`compose_up`, and the rest. In Go the options are `Image:
+&lazycloud.Image{Docker: true}` and `Docker: true`, and `instance.Docker` has
+`Run`, `Build`, `Ps`, `Logs`, and `Compose(file, dir)` with `Up` and `Down`.
+Containers get their own network: services reach each other by name, a published
+port is open on the sandbox, and `instance.expose_port(port)` gives its URL.
+They reach the internet over TCP and UDP, so `ping` from a container gets no
+reply. A sandbox with Docker has no memory snapshots.
 
 ## Stop a sandbox
 
-`instance.terminate()` stops a sandbox at once. Otherwise it stops after
-`keep_warm_seconds` idle. The [dashboard](/platform/dashboard) shows running
-sandboxes with a terminal, file browser, and process list.
+`instance.terminate()`, or `Terminate` in Go, stops a sandbox at once. Otherwise
+it stops after `keep_warm_seconds` idle. The [dashboard](/platform/dashboard)
+shows running sandboxes with a terminal, file browser, and process list.
 
 ## Set what every workload shares
 

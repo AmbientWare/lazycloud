@@ -109,13 +109,15 @@ setup() {
 
 # run runs a command as root in this tree with the tools hosts and CI
 # runners have on PATH. Binaries the tests build skip VCS stamping, which
-# would read the checkout's git index across the mount.
+# would read the checkout's git index across the mount. The VM's /tmp is
+# memory, which has no extended attributes on its kernel; image builds need
+# them, so the tests keep their hosts' files on disk, as hosts do.
 run() {
   for name in $(env | sed -n 's/^\(LAZYCLOUD_TEST_[A-Z0-9_]*\)=.*/\1/p'); do
     eval "set -- \"\$name=\${$name}\" \"\$@\""
   done
   "$limactl" shell --workdir "$tree" "$vm" sudo env \
-    PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin GOFLAGS=-buildvcs=false "$@"
+    PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin GOFLAGS=-buildvcs=false TMPDIR=/var/tmp "$@"
 }
 
 ready() {
@@ -143,7 +145,9 @@ mountType: virtiofs"
     shift
     ready
     shell touch "$host_test_marker"
-    deploy/local/acceptance.sh prepare
+    # The VM starts the CLI from this tree's virtual environment, so the
+    # Python it links to has to be on the mount too.
+    UV_PYTHON_INSTALL_DIR="$state/python" UV_PYTHON_PREFERENCE=only-managed deploy/local/acceptance.sh prepare
     run deploy/local/acceptance.sh run "$@"
     ;;
   role)

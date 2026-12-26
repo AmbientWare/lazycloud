@@ -232,7 +232,7 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 		forwardHTTP(ctx, stream, in, c.ports, "http://127.0.0.1:"+strconv.Itoa(int(port)), kind.Port.GetHttp(), toSocket)
 		c.served()
 	case *hostproto.RequestHead_Sync:
-		d.serveSync(stream, in, c)
+		d.serveSync(ctx, stream, in, c, kind.Sync.GetSource())
 	default:
 		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "the first message must be a request head"))
 	}

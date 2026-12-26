@@ -27,11 +27,24 @@ The module you named has no `App` at module level, or holds several
 workloads without one. Name the object: `reports:summarize_sales`. See
 [handler references](/cli/overview#handler-references).
 
+## ./cmd holds the Go package billing, not a main package
+
+The directory you named has Go code but no `package main`. Name the directory of the
+program whose `main` calls `lazycloud.Main`, such as `./cmd/billing`.
+
+## the lazycloud CLI is not installed, and it builds and sends this machine's code
+
+A Go program calls `lazycloud` to compile and upload your working tree. Install it
+with `uv tool install lazycloud-client` and check that `lazycloud` is on your path.
+A program that only calls deployed functions uses
+[`lazycloud.Lookup`](/concepts/apps#call-deployed-workloads-from-other-projects) and
+needs no CLI.
+
 ## function reports.summarize_sales is not deployed in workspace main; run `lazycloud deploy` first
 
 A call that targets the deployment found none. Calls from inside a LazyCloud
 container target it, since a container has no working tree to upload.
-`uv run lazycloud deploy reports` creates it.
+`uv run lazycloud deploy reports`, or `lazycloud deploy .` for a Go app, creates it.
 
 ## the function is stopped
 
@@ -94,13 +107,13 @@ and outputs go through a [volume](/concepts/volumes) or an
 ## Lost to preemption 5 times. Turn preemptible off to run without preemption.
 
 The task's container was reclaimed five times. Preemption requeues an attempt
-without spending a retry, but after five the task fails. `preemptible=False`
-runs it on capacity that is not reclaimed, at a
+without spending a retry, but after five the task fails. `preemptible=False`, or
+`Preemptible: new(false)` in Go, runs it on capacity that is not reclaimed, at a
 [premium](/platform/plans#compute-pricing).
 
 ## an upstream task failed or was cancelled
 
-The call received a pending `FunctionCall` as an argument, and that task
+The call received another pending call as an argument, and that task
 failed or was cancelled, so this one never ran. `lazycloud task show` on the
 upstream task has its error.
 

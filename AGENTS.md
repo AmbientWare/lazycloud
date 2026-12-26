@@ -18,9 +18,11 @@ every AGENTS.md.
 - A workload with a handler names its runtime, the SDK it is written with.
   `internal/runtimes` defines each one: how its runner starts, how handlers
   are named and what the image must hold. The Python runner is
-  `python/runner`. Supporting a language adds a runtime there; no other
-  owner decides by language. `python_version` is a fact of an image: the agent
-  mounts Python for whatever runs on one, pods included.
+  `python/runner`; a Go program carries its own, from `go/`. The CLI's
+  `lazycloud.programs` loads each kind of program. Supporting a language adds
+  a runtime and a program owner; no other owner decides by language.
+  `python_version` is a fact of an image: the agent mounts Python for
+  whatever runs on one, pods included.
 - What crosses between the platform and an SDK is language neutral: arguments,
   results, failures, queue and map values are JSON, and exported types are
   JSON Schema. A type one language has may travel only in a form every
@@ -63,8 +65,9 @@ every AGENTS.md.
 
 ## Ownership and implementation
 
-- Backend and host runtime are Go; the public SDK, CLI and runner are Python;
-  the frontend is TypeScript. SDK and runner import no backend code.
+- Backend and host runtime are Go; the CLI is Python; each SDK and its runner
+  are in their own language; the frontend is TypeScript. SDKs and runners
+  import no backend code.
 - Name code for its responsibility: execution, scheduler, agent. No language,
   version or legacy labels; public protocol versions such as `/v1` are the
   exception.
@@ -92,7 +95,9 @@ every AGENTS.md.
 ## Development
 
 - One root Go module with a pinned `toolchain`; code generators and linters
-  are `tool` dependencies in go.mod. Keep dependencies small and justified.
+  are `tool` dependencies in go.mod. `go/`, the Go SDK users import, is its
+  own module and imports nothing from the root one. Keep dependencies small
+  and justified.
 - Strong types for anything with domain meaning: typed identifiers and typed
   string constants for enums, checked for exhaustive switches; no untyped maps
   for domain data. A zero value never stands for "omitted". Distinguish
@@ -149,6 +154,9 @@ every AGENTS.md.
 - Fakes of outside systems reproduce recorded provider behavior, never assumed
   behavior. Missing services or credentials are gaps to name, not a reason to
   mock.
+- A result every SDK must give is a row in `conformance/cases.json`, never a
+  test per language. A new language adds its app there and an entry in
+  `languages.json`.
 - Owner tests live beside code; `acceptance/` covers cross-owner workflows
   against real PostgreSQL, Docker and the managed runtime. Tests that need
   root, a VM, Docker images or a cloud account stay out of the default
@@ -157,7 +165,8 @@ every AGENTS.md.
 - Implement the whole change before testing it. Run the narrowest checks
   first, broaden when shared behavior changed, and say which were not run:
   - Go: `docker compose -f compose.test.yaml up -d --wait`, then
-    `go test -race ./internal/<package>/...`.
+    `go test -race ./internal/<package>/...`. The Go SDK: `go test -race ./...`
+    in `go/`.
   - Python: `uv run --group dev pytest -x <path>`.
   - Web, in `web/`: `bun run test <file>` and `bun run typecheck`.
   - Every formatter and linter as CI runs them: `./check.sh`; `--fix`

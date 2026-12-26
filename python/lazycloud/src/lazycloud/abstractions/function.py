@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
-    ClassVar,
     Generic,
     ParamSpec,
     TypeVar,
@@ -34,7 +33,6 @@ from lazycloud._shared.deployment_records import (
 )
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.gpu import gpu_preference
-from lazycloud._shared.image_building.python import python_minor_version
 from lazycloud._shared.resources import parse_memory_mib
 from lazycloud._shared.tasks import RetryPolicy, TaskPolicy
 from lazycloud.abstractions.image import ImageBuildResult
@@ -55,17 +53,19 @@ from lazycloud.exceptions import (
     FunctionOperationError,
     SdkError,
 )
-from lazycloud.references import dotted_reference
+from lazycloud.references import dotted_reference, module_source
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.shell import ShellSession
     from lazycloud.clients.api import ApiClient
     from lazycloud.contracts.api import (
+        ClientContract,
         Deployment,
         Preview,
         TaskInput,
         WorkloadSpec,
     )
+    from lazycloud.programs import WorkloadSource
     from lazycloud.session.calls import FunctionCaller
     from lazycloud.session.task import FunctionCall
     from lazycloud.terminal import Terminal
@@ -106,7 +106,6 @@ class HandlerCallable(Generic[P, R]):
 
 @dataclass
 class Function(HandlerCallable[P, R], WorkloadOptions):
-    kind: ClassVar[DeploymentKind] = DeploymentKind.Function
     func: Callable[P, R]
     _app_slug: str
     name: str | None = None
@@ -140,6 +139,10 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
     _terminal: Terminal | _Unset | None = field(default=_UNSET, init=False, repr=False)
     _release: tuple[str, UUID] | None = field(default=None, init=False, repr=False)
 
+    @property
+    def kind(self) -> DeploymentKind:
+        return DeploymentKind.Function
+
     def __post_init__(self) -> None:
         update_wrapper(self, self.func)
         if self.task_policy is not None:
@@ -165,14 +168,20 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
     def handler_reference(self) -> str:
         return dotted_reference(self.func)
 
-    def workload_spec(
-        self, *, handler: str, source_sha256: str, image: ImageBuildResult
-    ) -> WorkloadSpec:
+    def source(self, root: Path) -> WorkloadSource:
+        return module_source(self.handler_reference(), root)
+
+    def client_contract(self) -> ClientContract:
         from lazycloud.client_contracts import build_client_contract
 
+        return build_client_contract(
+            self.func, kind=self.kind, inputs=self.inputs, outputs=self.outputs
+        )
+
+    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
         spec = base_workload_spec(self, kind="function", source_sha256=source_sha256, image=image)
         spec["runtime"] = "python"
-        spec["handler"] = handler
+        spec["handler"] = self.handler_reference()
         spec["retry_policy"] = retry_policy_spec(self._retry_policy())
         spec["concurrency"] = self.concurrency
         timeout_seconds = self._effective_timeout_seconds()
@@ -193,11 +202,7 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         hooks = lifecycle_hooks(self)
         if hooks:
             spec["lifecycle_hooks"] = hooks
-        contract = build_client_contract(
-            self.func, kind=DeploymentKind.Function, inputs=self.inputs, outputs=self.outputs
-        )
-        if contract is not None:
-            spec["client_contract"] = contract.model_dump(mode="json", exclude_unset=True)
+        spec["client_contract"] = self.client_contract().model_dump(mode="json", exclude_unset=True)
         return validated_workload_spec(
             spec, label=f"function {self.resource_name}", error=FunctionOperationError
         )
@@ -232,7 +237,8 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         source_root: str | Path | None = None,
     ) -> Deployment:
         """Deploy this function into its app without touching the app's other functions."""
-        from lazycloud.session.deployment import AppFunctions, deploy_functions
+        from lazycloud.programs import AppFunctions
+        from lazycloud.session.deployment import deploy_functions
 
         client, selected_workspace = self._session(workspace)
         return deploy_functions(
@@ -255,11 +261,10 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
 
         return serve_workload(
             self,
-            kind="function",
-            authorized=True,
             timeout=timeout,
-            sync_dir=sync_dir or ".",
+            sync_dir=sync_dir,
             workspace=workspace or self.workspace,
+            terminal=self.terminal,
         )
 
     def shell(
@@ -461,11 +466,9 @@ def base_workload_spec(
         "kind": kind,
         "name": owner.resource_name,
         "source": {"sha256": source_sha256},
-        "image": {"image_id": image.image_id},
+        "image": image.spec_fields(),
         "resources": _resources(owner.cpu, owner.memory, owner.disk),
     }
-    if image.python_version is not None:
-        spec["image"]["python_version"] = python_minor_version(image.python_version)
     gpu = gpu_preference(owner.gpu)
     if gpu:
         spec["resources"]["gpu"] = list(gpu)

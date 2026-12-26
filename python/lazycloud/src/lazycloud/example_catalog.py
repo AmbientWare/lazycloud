@@ -17,7 +17,6 @@ class ExampleManifest(BaseModel):
 
 @dataclass(frozen=True)
 class ExampleProject:
-    manifest: ExampleManifest
     content: dict[str, bytes]
 
     @property
@@ -25,8 +24,31 @@ class ExampleProject:
         return sum(len(value) for value in self.content.values())
 
 
-def example_catalog() -> dict[str, ExampleProject]:
-    catalog: dict[str, ExampleProject] = {}
+@dataclass(frozen=True)
+class Example:
+    manifest: ExampleManifest
+    projects: dict[str, ExampleProject]
+
+
+@dataclass(frozen=True)
+class SdkRequirement:
+    path: str
+    unpinned: str
+    pinned: str
+
+
+SDK_REQUIREMENTS = {
+    "python": SdkRequirement("pyproject.toml", '"lazycloud-client"', '"lazycloud-client=={}"'),
+    "go": SdkRequirement(
+        "go.mod",
+        "github.com/AmbientWare/lazycloud-go v0.0.0",
+        "github.com/AmbientWare/lazycloud-go v{}",
+    ),
+}
+
+
+def example_catalog() -> dict[str, Example]:
+    catalog: dict[str, Example] = {}
     root = files("lazycloud").joinpath("_examples")
     sdk_version = version("lazycloud-client")
     for directory in sorted(root.iterdir(), key=lambda entry: entry.name):
@@ -37,10 +59,15 @@ def example_catalog() -> dict[str, ExampleProject]:
         )
         if manifest.name in catalog:
             raise ValueError(f"duplicate example name: {manifest.name}")
-        content = bundled_files(f"_examples/{directory.name}/project")
-        content["pyproject.toml"] = _pin_sdk(manifest.name, content["pyproject.toml"], sdk_version)
-        content.setdefault(".gitignore", b".venv/\n__pycache__/\n*.pyc\n.env\n")
-        catalog[manifest.name] = ExampleProject(manifest, content)
+        projects: dict[str, ExampleProject] = {}
+        for language, requirement in SDK_REQUIREMENTS.items():
+            if directory.joinpath(language).is_dir():
+                content = bundled_files(f"_examples/{directory.name}/{language}")
+                content[requirement.path] = _pin_sdk(
+                    manifest.name, content[requirement.path], requirement, sdk_version
+                )
+                projects[language] = ExampleProject(content)
+        catalog[manifest.name] = Example(manifest, projects)
     return catalog
 
 
@@ -80,8 +107,10 @@ def bundled_files(resource_path: str, prefix: str = "") -> dict[str, bytes]:
     return result
 
 
-def _pin_sdk(name: str, pyproject: bytes, sdk_version: str) -> bytes:
-    requirement = b'"lazycloud-client"'
-    if pyproject.count(requirement) != 1:
-        raise ValueError(f"example {name} must list {requirement.decode()} exactly once")
-    return pyproject.replace(requirement, f'"lazycloud-client=={sdk_version}"'.encode())
+def _pin_sdk(name: str, content: bytes, requirement: SdkRequirement, sdk_version: str) -> bytes:
+    unpinned = requirement.unpinned.encode()
+    if content.count(unpinned) != 1:
+        raise ValueError(
+            f"example {name} must list {requirement.unpinned} exactly once in {requirement.path}"
+        )
+    return content.replace(unpinned, requirement.pinned.format(sdk_version).encode())

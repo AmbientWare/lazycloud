@@ -4,8 +4,8 @@
 # with the compose test stack reachable.
 #
 # Usage: deploy/local/acceptance.sh prepare|run [go test args]
-#   prepare  install GeeseFS, build the managed runtime and build the agent
-#            release this change replaces into .lazycloud/previous-agent:
+#   prepare  install the CLI and GeeseFS, build the managed runtime and build
+#            the agent release this change replaces into .lazycloud/previous-agent:
 #            the merge base with origin/main, or on main the commit before,
 #            which hosts run until this one ships. Needs git, Go and uv.
 #   run      go test -race -tags hostruntime ./acceptance as root, as hosts run the agent, with
@@ -16,6 +16,7 @@ previous=$PWD/.lazycloud/previous-agent
 
 case "${1:-}" in
   prepare)
+    "${UV:-$(command -v uv || echo "$HOME/.local/bin/uv")}" sync --frozen --group dev
     deploy/local/fetch-geesefs.sh
     deploy/local/build-runtime.sh .lazycloud/runtime 3.12
     base=$(git merge-base HEAD origin/main)

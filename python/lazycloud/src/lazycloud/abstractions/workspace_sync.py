@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import stat
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -85,7 +86,7 @@ class ContainerWorkspaceSyncer:
         try:
             sync_changes(
                 observer,
-                self.root,
+                lambda: snapshot_files(self.root),
                 snapshot,
                 wake=self._wake,
                 stop=self._stop_event,
@@ -96,7 +97,7 @@ class ContainerWorkspaceSyncer:
         except Exception as exc:
             self._failure = exc
 
-    def _apply(self, changed: list[str], removed: list[str]) -> None:
+    def _apply(self, changed: list[str], removed: list[str]) -> bool:
         container = UUID(self.container_id)
         root = self.root
 
@@ -126,6 +127,7 @@ class ContainerWorkspaceSyncer:
                 *(pool.submit(write, relative) for relative in changed),
             ]:
                 result.result()
+        return True
 
     def _detail(self, message: str) -> None:
         if self.terminal is not None:
@@ -148,17 +150,31 @@ def watch_files(root: Path, wake: threading.Event) -> BaseObserver:
     return observer
 
 
+def watch_directories(
+    observer: BaseObserver, directories: Iterable[Path], wake: threading.Event
+) -> None:
+    """Also wake on changes to files directly in `directories`; watching one twice is harmless."""
+    watched = {emitter.watch.path for emitter in observer.emitters}
+    for directory in directories:
+        if str(directory) not in watched:
+            observer.schedule(FileChanges(wake), str(directory))
+
+
 def sync_changes(
     observer: BaseObserver,
-    root: Path,
+    current_files: Callable[[], dict[str, FileState]],
     snapshot: dict[str, FileState],
     *,
     wake: threading.Event,
     stop: threading.Event,
     debounce_seconds: float,
-    apply: Callable[[list[str], list[str]], None],
+    apply: Callable[[list[str], list[str]], bool],
     detail: Callable[[str], None],
 ) -> None:
+    """Hand each change since `snapshot` to `apply`, changed files and removed ones.
+
+    A change `apply` returns False for comes back with the next one.
+    """
     try:
         while not stop.is_set():
             if not wake.wait(0.5):
@@ -166,12 +182,13 @@ def sync_changes(
             if stop.wait(debounce_seconds):
                 return
             wake.clear()
-            current = snapshot_files(root)
+            current = current_files()
             removed = sorted(set(snapshot) - set(current))
             changed = sorted(p for p, state in current.items() if snapshot.get(p) != state)
             if not removed and not changed:
                 continue
-            apply(changed, removed)
+            if not apply(changed, removed):
+                continue
             snapshot = current
             detail(f"Synced {len(changed)} changed, {len(removed)} removed")
     finally:
@@ -180,18 +197,32 @@ def sync_changes(
 
 
 def snapshot_files(root: Path) -> dict[str, FileState]:
-    files: dict[str, FileState] = {}
-    for path in collect_source_files(root):
-        try:
-            stat = path.stat()
-        except FileNotFoundError:
-            continue
-        if not path.is_file():
-            continue
-        files[path.relative_to(root).as_posix()] = FileState(
-            size=stat.st_size, mtime_ns=stat.st_mtime_ns, mode=stat.st_mode & 0o777
-        )
-    return files
+    return {
+        path.relative_to(root).as_posix(): state
+        for path in collect_source_files(root)
+        if (state := _file_state(path)) is not None
+    }
+
+
+def snapshot_inputs(inputs: Iterable[Path]) -> dict[Path, FileState]:
+    """The state of each file named, and of the files directly in each directory named."""
+    paths: set[Path] = set()
+    for path in inputs:
+        if path.is_dir():
+            paths.update(path.iterdir())
+        else:
+            paths.add(path)
+    return {path: state for path in paths if (state := _file_state(path)) is not None}
+
+
+def _file_state(path: Path) -> FileState | None:
+    try:
+        found = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(found.st_mode):
+        return None
+    return FileState(size=found.st_size, mtime_ns=found.st_mtime_ns, mode=found.st_mode & 0o777)
 
 
 __all__ = [
@@ -199,6 +230,8 @@ __all__ = [
     "FileState",
     "WorkspaceSyncError",
     "snapshot_files",
+    "snapshot_inputs",
     "sync_changes",
+    "watch_directories",
     "watch_files",
 ]

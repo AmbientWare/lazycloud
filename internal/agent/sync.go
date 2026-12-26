@@ -2,6 +2,7 @@ package agent
 
 import (
 	"archive/tar"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,12 +18,12 @@ import (
 
 const removedRecord = "LAZYCLOUD.removed"
 
-func (d *dataLink) serveSync(stream forwardStream, in *inbound, c *container) {
+func (d *dataLink) serveSync(ctx context.Context, stream forwardStream, in *inbound, c *container, source *hostproto.Source) {
 	if c == nil || c.hasExited() {
 		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
 		return
 	}
-	written, removed, err := applySync(c.workspaceDir(), in)
+	written, removed, err := d.a.applySync(ctx, c.workspaceDir(), source, in)
 	if err != nil {
 		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, err.Error()))
 		return
@@ -37,12 +38,27 @@ func (d *dataLink) serveSync(stream forwardStream, in *inbound, c *container) {
 	_ = stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}})
 }
 
-func applySync(dir string, r io.Reader) (written, removed int, err error) {
+func (a *Agent) applySync(ctx context.Context, dir string, source *hostproto.Source, r io.Reader) (written, removed int, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return 0, 0, fmt.Errorf("open workspace: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	stored := ""
+	if source != nil {
+		if stored, err = a.sources.fetch(ctx, source); err != nil {
+			return 0, 0, err
+		}
+	}
+	written, removed, err = applySyncBody(root, r)
+	if err != nil || stored == "" {
+		return written, removed, err
+	}
+	unpacked, err := unpackSource(stored, root, writeSynced)
+	return written + unpacked, removed, err
+}
+
+func applySyncBody(root *os.Root, r io.Reader) (written, removed int, err error) {
 	archive := tar.NewReader(r)
 	for {
 		header, err := archive.Next()
@@ -82,9 +98,6 @@ func applySync(dir string, r io.Reader) (written, removed int, err error) {
 		if err := writeSynced(root, name, header.FileInfo().Mode().Perm(), archive); err != nil {
 			return written, removed, fmt.Errorf("write %s: %w", header.Name, err)
 		}
-		if err := dropBytecode(root, name); err != nil {
-			return written, removed, fmt.Errorf("write %s: %w", header.Name, err)
-		}
 		written++
 	}
 }
@@ -113,7 +126,7 @@ func writeSynced(root *os.Root, name string, perm fs.FileMode, content io.Reader
 		_ = root.Remove(temp)
 		return fmt.Errorf("replace: %w", err)
 	}
-	return nil
+	return dropBytecode(root, name)
 }
 
 // dropBytecode removes the bytecode Python cached for the module name. Python

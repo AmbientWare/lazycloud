@@ -1,6 +1,6 @@
 ---
 title: "example"
-description: "List and download standalone uv projects bundled with the SDK."
+description: "List and download standalone Python and Go projects bundled with the CLI."
 ---
 
 ## List examples
@@ -14,6 +14,9 @@ approvals, LoRA fine-tuning, a revenue dashboard, coding agents, weekly
 reports, a video highlights pipeline and an invoice reader. The projects ship
 inside the client package, so downloading needs no repository access, GitHub
 token, or LazyCloud login.
+
+`lazycloud example list` names the languages each example is written in;
+`--language go` lists only those with a Go version.
 
 ## Download a project
 
@@ -30,8 +33,17 @@ uv run lazycloud deploy image_studio.app:app
 Running this example uses a GPU and incurs compute and storage charges;
 downloading and `uv sync` create no cloud resources.
 
-Each project has its source, a README, and a `pyproject.toml` pinned to the
-installed SDK release. `uv sync` creates the lockfile. `stack init` adds the
+A download is in Python unless you ask for Go:
+
+```bash
+lazycloud example download quickstart --language go
+cd quickstart
+go mod tidy
+lazycloud run .:hello LazyCloud
+```
+
+Each project has its source, a README, and a `pyproject.toml` or `go.mod` pinned
+to the installed release. `uv sync` or `go mod tidy` creates the lockfile. `stack init` adds the
 [agent skills and rules](/cli/stack).
 
 `--output` picks another directory:
@@ -40,7 +52,7 @@ installed SDK release. `uv sync` creates the lockfile. `stack init` adds the
 lazycloud example download quickstart --output my-project
 ```
 
-The app name comes from `App("quickstart")` in `quickstart.py`, so renaming the
+The app name comes from the code, `App("quickstart")` in `quickstart.py`, so renaming the
 directory does not rename resources.
 
 ## Download all examples
@@ -58,7 +70,7 @@ exists, it stops and writes nothing. A new directory works for comparing a
 newer release with your work.
 
 `--force` replaces the example's files and leaves unrelated files, including
-an existing `uv.lock`, in place; `uv sync` then updates that lockfile. The
+an existing lockfile, in place; `uv sync` or `go mod tidy` then updates it. The
 command refuses to write through symlinks inside the destination.
 
 `lazycloud --json example list` and `lazycloud --json example download NAME`

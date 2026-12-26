@@ -4,7 +4,7 @@ description: "Point an agent at these docs, let it drive the CLI from your machi
 ---
 
 An agent uses LazyCloud the way you do. On your machine it writes the
-decorated function, runs `lazycloud run` and `lazycloud deploy`, and reads the
+function and its options, runs `lazycloud run` and `lazycloud deploy`, and reads the
 result. No command needs a browser or prompt, and `--json` puts the outcome on
 stdout as one document with a nonzero exit on failure. On a
 [devbox](/concepts/dev-machines) the agent itself runs in the cloud, on a
@@ -35,14 +35,24 @@ and headless agents use an access token; see
 [Authentication](/platform/auth#ci-and-scripts).
 
 The agent's loop is the [quickstart](/getting-started/quickstart) loop: edit,
-`uv run pytest`, `uv run lazycloud run`, `uv run lazycloud deploy`.
+`uv run pytest`, `uv run lazycloud run`, `uv run lazycloud deploy`. In Go it is
+`go test ./...`, `lazycloud run`, `lazycloud deploy`.
 
 ## Give the agent skills and rules
 
-```bash
+<CodeGroup>
+
+```bash Python
 cd my-project
 uv run lazycloud stack init
 ```
+
+```bash Go
+cd my-project
+lazycloud stack init
+```
+
+</CodeGroup>
 
 `stack init` writes five things into the project, and needs no sign-in:
 
@@ -63,10 +73,19 @@ all of it gives everyone on the project the same agent behavior.
 
 The skills ship inside the client, so a newer client carries newer skills:
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud update
 uv run lazycloud stack update
 ```
+
+```bash Go
+uv tool upgrade lazycloud-client
+lazycloud stack update
+```
+
+</CodeGroup>
 
 `stack update` replaces the installed skills and the marked rules, so your
 own rules belong outside the markers or in a skill of your own. The
@@ -75,6 +94,6 @@ own rules belong outside the markers or in a skill of your own. The
 ## Run the agent in the cloud
 
 A devbox installs Codex, Claude Code, OpenCode and Pi when its image builds,
-through `agent_harnesses`. `lazycloud devbox <name> login <agent>` signs one in
-from your laptop's browser. See
-[Coding agents](/concepts/dev-machines#coding-agents).
+through `agent_harnesses` in Python or `Agents` in Go. `lazycloud devbox <name>
+login <agent>` signs one in from your laptop's browser. See [Coding
+agents](/concepts/dev-machines#coding-agents).

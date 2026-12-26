@@ -1,0 +1,6 @@
+package: runnerproto
+output: ../../go/internal/runnerproto/runner.gen.go
+generate:
+  models: true
+output-options:
+  skip-prune: true

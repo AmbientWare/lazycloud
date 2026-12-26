@@ -271,7 +271,5 @@ func openAgent(t *testing.T, o owners, host compute.HostID, version, rejected st
 	if rejected != "" {
 		open.AgentRejected = &rejected
 	}
-	if _, err := o.compute.OpenSession(t.Context(), host, open); err != nil {
-		t.Fatal(err)
-	}
+	openSession(t, o, host, open)
 }

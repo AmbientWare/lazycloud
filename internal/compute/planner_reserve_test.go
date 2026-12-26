@@ -195,12 +195,10 @@ func TestAPendingContainerResumesAReserveThatJoinsAndTakesIt(t *testing.T) {
 			t.Fatalf("actuate %+v, want the reserve started", r)
 		}
 		usable, _ := compute.CatalogTypeNamed("m7i.xlarge")
-		if _, err := o.compute.OpenSession(t.Context(), host, compute.SessionOpen{
+		openSession(t, o, host, compute.SessionOpen{
 			BootID: "boot-2", AgentVersion: "1.0.0",
 			Capacity: compute.Capacity{CPUMillis: usable.Usable(0).CPUMillis, MemoryBytes: usable.Usable(0).MemoryBytes},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseReady) {
 			t.Fatalf("resumed host is %s after its Hello, want ready", phase)
 		}
@@ -280,7 +278,7 @@ func settledFleet(t *testing.T, o owners) {
 	plan(t, o)
 	dbtest.Exec(t, o.pool, `
 update hosts set phase = case when reserve_mode is null then 'ready' else 'stopped' end,
-       state = case when reserve_mode is null then 'online' else 'offline' end, last_seen_at = now(),
+       state = case when reserve_mode is null then 'online' else 'offline' end, last_seen_at = now() + interval '1 hour',
        phase_at = now() - interval '1 hour', prepared_agent_version = case when reserve_mode is null then null else '1.0.0' end,
        spot_request_id = case when reserve_mode is not null and market = 'spot' then 'sir-' || left(id::text, 8) end,
        image_evidence = case when reserve_mode = 'hibernate' then 'saved' else 'unavailable' end
@@ -299,7 +297,7 @@ where reserve_mode is not null and market = 'on_demand'`)
 
 func serveFromReserve(t *testing.T, o owners, host compute.HostID) {
 	t.Helper()
-	dbtest.Exec(t, o.pool, "update hosts set phase = 'ready', state = 'online', last_seen_at = now(), phase_at = now(), reserve_mode = null where id = $1",
+	dbtest.Exec(t, o.pool, "update hosts set phase = 'ready', state = 'online', last_seen_at = now() + interval '1 hour', phase_at = now(), reserve_mode = null where id = $1",
 		uuid.UUID(host))
 }
 

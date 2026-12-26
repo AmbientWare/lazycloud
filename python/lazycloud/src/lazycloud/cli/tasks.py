@@ -22,7 +22,7 @@ from lazycloud.cli.components.output import (
     table,
     write_stream,
 )
-from lazycloud.cli.components.results import emit_python_result
+from lazycloud.cli.components.results import emit_result
 from lazycloud.cli.control import api_session
 from lazycloud.clients.api import pages
 from lazycloud.session.task import TERMINAL_STATUSES, Task
@@ -135,7 +135,7 @@ def task_result(
     else:
         result = task.result(wait=wait, timeout_seconds=timeout_seconds)
     if result.ok and result.value is not None:
-        emit_python_result(ctx, result.value.value, output=output)
+        emit_result(ctx, result.value.value, output=output)
         return
     if result.status in TERMINAL_STATUSES:
         raise ClientError(

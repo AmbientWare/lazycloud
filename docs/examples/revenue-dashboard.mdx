@@ -4,6 +4,7 @@ description: "A private page that pulls Stripe payments every 15 minutes and cha
 ---
 
 import ExampleSetup from '/snippets/example-setup.mdx';
+import GoCommand from '/snippets/go-command.mdx';
 
 Every 15 minutes a sync reads recent payments and refunds from Stripe and
 stores a total for each day. One web page shows net revenue for the last
@@ -24,7 +25,7 @@ The rest of this page is what the agent wrote.
 | Workload | Kind | What it does | Why it runs there |
 | --- | --- | --- | --- |
 | `sync_revenue` | schedule | Reads Stripe every 15 minutes and saves the daily totals | It makes a few web requests and some sums, so a quarter CPU is enough; each run is a task with its own logs and result |
-| `dashboard` | ASGI app | Serves the page and the JSON route | A web app that answers requests; it starts on the first visit and stops a minute after the last one |
+| `dashboard` | web app | Serves the page and the JSON route | A web app that answers requests; it starts on the first visit and stops a minute after the last one |
 
 A [map](/concepts/queues-maps#map), a small shared store of named values,
 holds the daily totals as one record. The `STRIPE_API_KEY` secret reaches
@@ -36,7 +37,11 @@ only the sync. Between syncs and visits nothing runs.
   <Step title="Download">
     <ExampleSetup />
 
-    ```bash
+    <GoCommand />
+
+    <CodeGroup>
+
+    ```bash Python
     lazycloud example download revenue-dashboard
     cd revenue-dashboard
     uv sync
@@ -44,8 +49,15 @@ only the sync. Between syncs and visits nothing runs.
     uv run lazycloud login
     ```
 
-    The HTTP client that calls Stripe sits in the `sync` dependency group,
-    which only the sync's remote image installs.
+    ```bash Go
+    lazycloud example download revenue-dashboard --language go
+    cd revenue-dashboard
+    go mod tidy
+    lazycloud stack init
+    lazycloud login
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Configure">
     The script asks for a Stripe API key and stores it as a secret. A
@@ -53,24 +65,48 @@ only the sync. Between syncs and visits nothing runs.
     money. A [restricted key](https://docs.stripe.com/keys) that can only
     read balance transactions is the safest choice for a live account.
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run python -m revenue_dashboard.configure
     ```
+
+    ```bash Go
+    go run . configure
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Deploy">
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run lazycloud deploy revenue_dashboard.app:app
     ```
 
-    The deploy builds both images, registers the schedule and prints the
+    ```bash Go
+    lazycloud deploy .
+    ```
+
+    </CodeGroup>
+
+    The deploy builds the app's images, registers the schedule and prints the
     `dashboard` URL.
   </Step>
   <Step title="Use">
     The first scheduled sync runs within 15 minutes. To fill the page now:
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     uv run lazycloud run revenue_dashboard.app:sync_revenue
     ```
+
+    ```bash Go
+    lazycloud run .:sync_revenue
+    ```
+
+    </CodeGroup>
 
     The `dashboard` URL takes an
     [access token](/platform/auth#ci-and-scripts) for the workspace. With
@@ -96,6 +132,8 @@ pattern that says when to run. The Stripe key arrives as an environment
 variable because the function lists the [secret](/concepts/secrets). A sync
 that fails is tried twice more, 30 seconds apart.
 
+<CodeGroup>
+
 ```python revenue_dashboard/app.py
 @app.function(
     image=sync_image,
@@ -114,6 +152,25 @@ def sync_revenue() -> Ledger:
     return refresh_ledger(LEDGER, fetch=fetch, now=datetime.now(UTC))
 ```
 
+```go main.go
+var _ = app.Function("sync_revenue", func(ctx context.Context, _ lazycloud.None) (revenue.Ledger, error) {
+	fetch := func(ctx context.Context, since time.Time) ([]revenue.Transaction, error) {
+		return stripe.Transactions(ctx, os.Getenv(stripeAPIKey.Name), since)
+	}
+	return revenue.Refresh(ctx, ledger, time.Now().UTC(), fetch)
+}, lazycloud.FunctionOptions{
+	Cron:       fmt.Sprintf("*/%d * * * *", revenue.SyncMinutes),
+	CPU:        0.25,
+	Memory:     "256Mi",
+	Timeout:    5 * time.Minute,
+	Retries:    new(2),
+	RetryDelay: 30 * time.Second,
+	Secrets:    []string{stripeAPIKey.Name},
+})
+```
+
+</CodeGroup>
+
 ## Money in whole cents, one currency per total
 
 Stripe reports every amount as a whole number of the currency's smallest
@@ -125,6 +182,8 @@ Sales are the Stripe entries of type `charge` and `payment`. A refund lowers
 the day Stripe booked it, which can be later than the day of the sale, so a
 day with more refunds than sales goes below zero. Fees, payouts and disputes
 are left out.
+
+<CodeGroup>
 
 ```python revenue_dashboard/totals.py
 def daily_totals(transactions: Iterable[Transaction], first: date, last: date) -> list[DayTotals]:
@@ -149,7 +208,39 @@ def daily_totals(transactions: Iterable[Transaction], first: date, last: date) -
     return list(days.values())
 ```
 
+```go internal/revenue/ledger.go
+// dailyTotals are the totals for every day from first to last, days without
+// sales included. A refund counts on the day Stripe booked it, not on the day of
+// the sale. Fees, payouts and disputes are not revenue and are skipped.
+func dailyTotals(transactions []Transaction, first, last Day) []DayTotals {
+	var days []DayTotals
+	for day := first; day <= last; day = day.plus(1) {
+		days = append(days, DayTotals{Day: day, ByCurrency: map[string]Totals{}})
+	}
+	for _, t := range transactions {
+		i := slices.IndexFunc(days, func(d DayTotals) bool { return d.Day == dayOf(t.Created) })
+		if i < 0 {
+			continue
+		}
+		totals := days[i].ByCurrency
+		switch t.Type {
+		case "charge", "payment":
+			totals[t.Currency] = totals[t.Currency].plus(t.Amount, 0)
+		// Stripe books these as negative amounts, except a refund that failed
+		// and came back.
+		case "refund", "payment_refund", "payment_reversal", "payment_failure_refund", "refund_failure":
+			totals[t.Currency] = totals[t.Currency].plus(0, -t.Amount)
+		}
+	}
+	return days
+}
+```
+
+</CodeGroup>
+
 The page turns cents into text without leaving whole numbers.
+
+<CodeGroup>
 
 ```python revenue_dashboard/page.py
 def format_money(cents: int, currency: str, *, fraction: bool = True) -> str:
@@ -162,6 +253,29 @@ def format_money(cents: int, currency: str, *, fraction: bool = True) -> str:
     return f"{sign}{symbol}{text}" if symbol else f"{sign}{text} {currency.upper()}"
 ```
 
+```go internal/web/money.go
+func formatMoney(cents int64, currency string, fraction bool) string {
+	sign := ""
+	if cents < 0 {
+		sign, cents = "-", -cents
+	}
+	unit := unitCents(currency)
+	text := strconv.FormatInt(cents/unit, 10)
+	for i := len(text) - 3; i > 0; i -= 3 {
+		text = text[:i] + "," + text[i:]
+	}
+	if fraction && unit > 1 {
+		text += fmt.Sprintf(".%0*d", decimalPlaces(currency), cents%unit)
+	}
+	if symbol, ok := symbols[currency]; ok {
+		return sign + symbol + text
+	}
+	return sign + text + " " + strings.ToUpper(currency)
+}
+```
+
+</CodeGroup>
+
 ## A failed sync never looks current
 
 Each sync reads again every day since the last good sync and rebuilds those
@@ -170,6 +284,8 @@ read, the sync keeps the old totals with their old refresh time, saves the
 reason and fails. The page then replaces its refresh time with a warning
 that gives the time the numbers stop at and the reason. It shows the same warning when no sync has finished
 for 45 minutes, which covers a stopped schedule.
+
+<CodeGroup>
 
 ```python revenue_dashboard/sync.py
     ledger = load_ledger(store)
@@ -187,6 +303,27 @@ for 45 minutes, which covers a stopped schedule.
     return ledger
 ```
 
+```go internal/revenue/ledger.go
+	ledger, err := Load(ctx, store)
+	if err != nil {
+		return ledger, err
+	}
+	today := dayOf(now)
+	first := refetchFrom(ledger.RefreshedAt, today)
+	transactions, failure := fetch(ctx, first.Start())
+	if failure != nil {
+		ledger.Failure = &SyncFailure{FailedAt: now, Reason: failure.Error()}
+		return ledger, cmp.Or(store.Set(ctx, ledgerKey, ledger), failure)
+	}
+	ledger = Ledger{
+		RefreshedAt: &now,
+		Days:        mergeDays(ledger.Days, dailyTotals(transactions, first, today)),
+	}
+	return ledger, store.Set(ctx, ledgerKey, ledger)
+```
+
+</CodeGroup>
+
 The two weeks on the page end on the day of the last good sync, not today.
 Days that nobody synced are missing from the page instead of showing as
 days without sales. The record expires from the map seven days after the
@@ -194,9 +331,11 @@ last write, and after that the page shows no numbers at all.
 
 ## Access stays with LazyCloud
 
-An [ASGI app](/concepts/endpoints#require-a-token) asks for a LazyCloud
-access token on every request, so the example has no sign-in code. Only a
-token for the workspace reaches the page or the JSON route.
+A [web app](/concepts/endpoints#require-a-token) asks for a LazyCloud access
+token on every request, so the example has no sign-in code. Only a token for
+the workspace reaches the page or the JSON route.
+
+<CodeGroup>
 
 ```python revenue_dashboard/app.py
 api = create_api(LEDGER)
@@ -210,31 +349,52 @@ dashboard = app.asgi(
 )(api)
 ```
 
+```go main.go
+var _ = app.Web("dashboard", web.New(loadLedger), lazycloud.WebOptions{
+	CPU:         0.25,
+	Memory:      "256Mi",
+	Concurrency: 8,
+	KeepWarm:    new(time.Minute),
+})
+```
+
+</CodeGroup>
+
 ## A chart without a chart library
 
-The server draws the chart as SVG, a picture format made of text that
-browsers show directly. `page.py` draws net revenue as one line across the
-14 days, the last seven in cyan and the seven before dimmed, over grid
-lines with their amounts. It labels the best day and puts a table of the
-same figures under the chart. The page ships no JavaScript and has no build
-step. Its two fonts load from Google Fonts and fall back to system fonts.
+The server draws the chart as SVG, a picture format made of text that browsers
+show directly. `page.py`, or `chart.go`, draws net revenue as one line across
+the 14 days, the last seven in cyan and the seven before dimmed, over grid
+lines with their amounts. It labels the best day and puts a table of the same
+figures under the chart. The page ships no JavaScript and has no build step.
+Its two fonts load from Google Fonts and fall back to system fonts.
 
 ## Adapt it
 
-- `cron` sets the interval through `SYNC_MINUTES` in `totals.py`, which
-  also moves the 45-minute warning.
-- `SALE_TYPES` and `REFUND_TYPES` in `totals.py` decide which Stripe
-  entries count as revenue.
-- Days are UTC days. A local-time dashboard needs the time zone applied
-  where `daily_totals` turns a timestamp into a date.
+- `SYNC_MINUTES` in `totals.py`, or `SyncMinutes` in `ledger.go`, sets the
+  interval and moves the 45-minute warning with it.
+- `SALE_TYPES` and `REFUND_TYPES` in `totals.py` decide which Stripe entries
+  count as revenue. In Go they are the two cases in `dailyTotals`.
+- Days are UTC days. A local-time dashboard needs the time zone applied where
+  the daily totals turn a timestamp into a date.
 
 ## Clean up
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run lazycloud app delete revenue_dashboard
 uv run lazycloud secret delete STRIPE_API_KEY
 uv run python -c "from revenue_dashboard.app import LEDGER; LEDGER.delete()"
 ```
+
+```bash Go
+lazycloud app delete revenue_dashboard
+lazycloud secret delete STRIPE_API_KEY
+go run . delete-ledger
+```
+
+</CodeGroup>
 
 `deployment stop sync_revenue` pauses only the schedule and keeps the page,
 which then warns that its numbers are old.

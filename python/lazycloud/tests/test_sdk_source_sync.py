@@ -9,11 +9,12 @@ from pathlib import Path
 import pytest
 from lazycloud._shared.callables import prepare_callable_arguments, result_reader
 from lazycloud._shared.serialization import to_json_value
-from lazycloud.references import source_root_handler_reference
+from lazycloud.references import module_source
 from lazycloud.source_sync import (
     SOURCE_IGNORE_FILE,
-    build_source_package_archive,
     collect_source_files,
+    source_archive,
+    source_files,
 )
 
 from tests.cli import invoke_cli
@@ -25,7 +26,7 @@ def test_source_sync_always_excludes_the_baseline_and_applies_the_ignore_file_as
     tmp_path: Path,
 ) -> None:
     (tmp_path / SOURCE_IGNORE_FILE).write_text(
-        "data/\nbuild/\n**/generated/*.json\n*.log\n!keep.log\n",
+        "data/\nbuild/\n**/generated/*.json\n*.log\n!keep.log\n!.lazycloud/\n",
         encoding="utf-8",
     )
     for name in (
@@ -34,6 +35,7 @@ def test_source_sync_always_excludes_the_baseline_and_applies_the_ignore_file_as
         ".venv/lib/site.py",
         ".git/HEAD",
         ".env",
+        ".lazycloud/app",
         ".idea/workspace.xml",
         "build/out.txt",
         "build.py",
@@ -81,7 +83,7 @@ def test_a_file_the_commands_own_output_is_redirected_into_is_not_source(tmp_pat
     assert [path.name for path in files] == ["app.py"]
 
 
-def test_prefixed_source_package_round_trips_custom_type_with_one_module_identity(
+def test_prefixed_source_archive_round_trips_modes_and_a_type_with_one_module_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -105,21 +107,22 @@ def opaque_square(value: OpaqueNumber) -> OpaqueNumber:
     module_name = "custom_source_test.trusted_execution.workloads"
     monkeypatch.setattr(sys, "path", [str(project), *sys.path])
     client_module = importlib.import_module(module_name)
-    reference = source_root_handler_reference(
-        f"{module_name}:opaque_square",
-        source_root,
-    )
+    script = source_root / "run.sh"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o755)
+    source = module_source(f"{module_name}:opaque_square", source_root)
     argument = to_json_value(client_module.OpaqueNumber(9))
     runner_root = tmp_path / "runner"
     runner_root.mkdir()
     with (
-        build_source_package_archive(
-            source_root, archive_prefix=reference.archive_prefix
-        ) as archive,
-        zipfile.ZipFile(archive.path) as source_archive,
-        build_source_package_archive(source_root) as unprefixed,
+        source_archive(source_files(source_root, archive_prefix=source.prefix)) as archive,
+        zipfile.ZipFile(archive.path) as packed,
+        source_archive(source_files(source_root)) as unprefixed,
     ):
-        source_archive.extractall(runner_root)
+        packed.extractall(runner_root)
+        modes = {Path(item.filename).name: item.external_attr >> 16 for item in packed.infolist()}
+        assert modes["run.sh"] & 0o111, "an archived script cannot run"
+        assert not modes["workloads.py"] & 0o111
         assert archive.sha256 != unprefixed.sha256, "one content in two layouts shares a digest"
 
     _clear_test_module(module_name)

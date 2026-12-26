@@ -2,7 +2,8 @@
   "pythonVersion": "3.12",
   "typeCheckingMode": "standard",
   "include": [
-    "python"
+    "python",
+    "conformance"
   ],
   "exclude": [
     "**/__pycache__",
@@ -18,9 +19,18 @@
   "reportUnknownVariableType": "error",
   "executionEnvironments": [
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/coding_agents/project",
+      "root": "conformance/python"
+    },
+    {
+      "root": "conformance",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/coding_agents/project"
+        "python"
+      ]
+    },
+    {
+      "root": "python/lazycloud/src/lazycloud/_examples/coding_agents/python",
+      "extraPaths": [
+        "python/lazycloud/src/lazycloud/_examples/coding_agents/python"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -29,9 +39,9 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/company_site/project",
+      "root": "python/lazycloud/src/lazycloud/_examples/company_site/python",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/company_site/project"
+        "python/lazycloud/src/lazycloud/_examples/company_site/python"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -40,9 +50,9 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/image_studio/project",
+      "root": "python/lazycloud/src/lazycloud/_examples/image_studio/python",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/image_studio/project"
+        "python/lazycloud/src/lazycloud/_examples/image_studio/python"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -51,9 +61,9 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/invoice_reader/project",
+      "root": "python/lazycloud/src/lazycloud/_examples/invoice_reader/python",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/invoice_reader/project"
+        "python/lazycloud/src/lazycloud/_examples/invoice_reader/python"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -62,9 +72,9 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/lora_fine_tune/project",
+      "root": "python/lazycloud/src/lazycloud/_examples/lora_fine_tune/python",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/lora_fine_tune/project"
+        "python/lazycloud/src/lazycloud/_examples/lora_fine_tune/python"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -73,9 +83,9 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/purchase_approvals/project",
+      "root": "python/lazycloud/src/lazycloud/_examples/purchase_approvals/python",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/purchase_approvals/project"
+        "python/lazycloud/src/lazycloud/_examples/purchase_approvals/python"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -84,9 +94,9 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/project",
+      "root": "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/python",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/project"
+        "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/python"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -95,9 +105,9 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/video_highlights/project",
+      "root": "python/lazycloud/src/lazycloud/_examples/video_highlights/python",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/video_highlights/project"
+        "python/lazycloud/src/lazycloud/_examples/video_highlights/python"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -106,9 +116,9 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/weekly_reports/project",
+      "root": "python/lazycloud/src/lazycloud/_examples/weekly_reports/python",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/weekly_reports/project"
+        "python/lazycloud/src/lazycloud/_examples/weekly_reports/python"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -119,15 +129,15 @@
     {
       "root": "python/lazycloud/tests/examples",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/coding_agents/project",
-        "python/lazycloud/src/lazycloud/_examples/company_site/project",
-        "python/lazycloud/src/lazycloud/_examples/image_studio/project",
-        "python/lazycloud/src/lazycloud/_examples/invoice_reader/project",
-        "python/lazycloud/src/lazycloud/_examples/lora_fine_tune/project",
-        "python/lazycloud/src/lazycloud/_examples/purchase_approvals/project",
-        "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/project",
-        "python/lazycloud/src/lazycloud/_examples/video_highlights/project",
-        "python/lazycloud/src/lazycloud/_examples/weekly_reports/project"
+        "python/lazycloud/src/lazycloud/_examples/coding_agents/python",
+        "python/lazycloud/src/lazycloud/_examples/company_site/python",
+        "python/lazycloud/src/lazycloud/_examples/image_studio/python",
+        "python/lazycloud/src/lazycloud/_examples/invoice_reader/python",
+        "python/lazycloud/src/lazycloud/_examples/lora_fine_tune/python",
+        "python/lazycloud/src/lazycloud/_examples/purchase_approvals/python",
+        "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/python",
+        "python/lazycloud/src/lazycloud/_examples/video_highlights/python",
+        "python/lazycloud/src/lazycloud/_examples/weekly_reports/python"
       ]
     }
   ]

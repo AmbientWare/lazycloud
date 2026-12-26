@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud.client_codegen import ClientGenerationError, write_client_package
 from lazycloud.client_contracts import build_client_contract
+from lazycloud.client_export import ClientGenerationError, OpenApiSources, write_client_package
 from lazycloud.exceptions import HttpApiError, RemoteTaskError
 from pydantic import BaseModel, Field
 from typer.testing import Result
@@ -426,7 +426,10 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
     schema = tmp_path / "status.json"
     schema.write_text(json.dumps({**SHOP_SCHEMA, "paths": {}}))
     exported = write_client_package(
-        app="reports", workspace=None, output=output, openapi_files={"status_page": schema}
+        app="reports",
+        workspace=None,
+        output=output,
+        openapi=OpenApiSources(files={"status_page": schema}),
     )
     assert exported["web_without_schema"] == []
     with pytest.raises(ClientGenerationError):
@@ -434,7 +437,7 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
             app="reports",
             workspace=None,
             output=output,
-            openapi_paths={"status_page": "/docs/openapi.json"},
+            openapi=OpenApiSources(paths={"status_page": "/docs/openapi.json"}),
         )
 
 

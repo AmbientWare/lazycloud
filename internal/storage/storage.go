@@ -211,6 +211,15 @@ func (s *Storage) RegisterSource(ctx context.Context, workspace identity.Workspa
 	}}, nil
 }
 
+// HostSource is a workspace's source archive as a host fetches it.
+func (s *Storage) HostSource(ctx context.Context, workspace identity.WorkspaceID, digest Digest) (*hostproto.Source, error) {
+	url, err := s.SourceURL(ctx, workspace, digest)
+	if err != nil {
+		return nil, err
+	}
+	return &hostproto.Source{Sha256: digest.String(), Url: url}, nil
+}
+
 // SourceURL is a presigned GET for a workspace's source archive.
 func (s *Storage) SourceURL(ctx context.Context, workspace identity.WorkspaceID, digest Digest) (string, error) {
 	lifetime, err := s.signedLifetime(ctx, s.platform.client, downloadURLLifetime)

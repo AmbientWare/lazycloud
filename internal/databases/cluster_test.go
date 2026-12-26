@@ -104,7 +104,7 @@ func (f *fixture) restartedServer() {
 }
 
 func (n *node) heard() {
-	dbtest.Exec(n.f.t, n.f.pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(n.engine.Host))
+	dbtest.Exec(n.f.t, n.f.pool, "update hosts set last_seen_at = now() + interval '1 hour' where id = $1", uuid.UUID(n.engine.Host))
 }
 
 type pair struct {

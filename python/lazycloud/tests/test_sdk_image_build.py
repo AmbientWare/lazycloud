@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -24,7 +23,7 @@ def _definition(image: Image, env: dict[str, str] | None = None) -> dict[str, An
     return image.definition(env=env or {}).model_dump(mode="json", exclude_unset=True)
 
 
-def test_an_image_definition_maps_every_authoring_option_and_keeps_credentials_out_of_the_spec(
+def test_an_image_definition_maps_every_authoring_option(
     tmp_path: Path,
 ) -> None:
     assert _definition(Image(python_version="python3.11"))["python_version"] == "3.11"
@@ -60,7 +59,6 @@ def test_an_image_definition_maps_every_authoring_option_and_keeps_credentials_o
         "secrets": ["API_TOKEN"],
         "gpu": "A10G",
     }
-    assert "gh-token-value" not in json.dumps(image.spec().model_dump(mode="json"))
 
     environment = tmp_path / "environment.yml"
     environment.write_text(

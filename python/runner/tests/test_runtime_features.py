@@ -61,6 +61,10 @@ def loud(size):
     return size
 
 
+def instant():
+    return None
+
+
 def together(name):
     print(f"{name} waiting")
     barrier.wait()
@@ -178,6 +182,18 @@ def test_in_process_attempts_run_together_with_their_own_output(
         "b": "stdout:b waiting\nstderr:b done\n",
     }
     assert runner.close()[0] == 0
+
+
+def test_a_reply_makes_room_for_the_next_attempt(workdir: Path, start_runner: StartRunner) -> None:
+    runner = start_runner(workdir)
+    assert _load(runner, "hooked:instant", concurrency=2) == {"type": "loaded"}
+
+    _invoke(runner, "a", [])
+    _invoke(runner, "b", [])
+    for _ in range(2000):
+        header, _ = runner.receive()
+        assert header["type"] == "succeeded", header
+        _invoke(runner, header["attempt_id"], [])
 
 
 def test_in_process_output_is_chunked_and_routed(workdir: Path, start_runner: StartRunner) -> None:

@@ -3,7 +3,11 @@ title: "Pods"
 description: "A container command, such as a model server, that you deploy under an app and scale by hand."
 ---
 
-```python tools.py
+Save this as `tools.py` or `main.go`:
+
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Image
 
 app = App("tools")
@@ -19,24 +23,54 @@ web = app.pod(
 )
 ```
 
-```bash
+```go Go
+package main
+
+import lazycloud "github.com/AmbientWare/lazycloud-go"
+
+var app = lazycloud.NewApp("tools")
+
+var web = app.Pod("web", lazycloud.PodOptions{
+	Image:      &lazycloud.Image{Base: "python:3.12-slim"},
+	Command:    []string{"python", "-m", "http.server", "8080"},
+	Ports:      map[string]int{"http": 8080},
+	CPU:        0.5,
+	Memory:     "256Mi",
+	Authorized: new(true),
+})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+<CodeGroup>
+
+```bash Python
 uv run lazycloud deploy tools:web
 ```
+
+```bash Go
+lazycloud deploy .:web
+```
+
+</CodeGroup>
 
 The deploy runs the pod in the cloud and prints the HTTPS URL of its `http`
 port. Pods are public by default; `authorized=True` makes the URL take the
 same bearer token as an [endpoint](/concepts/endpoints#require-a-token). What
 a pod sends its callers bills as [egress](/platform/plans#what-you-pay-for). A pod
 fits when you already have a command or image to run, as the
-[LoRA fine-tuning example](/examples/lora-fine-tune) does for vLLM. For Python
+[LoRA fine-tuning example](/examples/lora-fine-tune) does for vLLM. For code
 you want to call as a function or serve over HTTP, an
 [endpoint](/concepts/endpoints) needs less setup.
 
 ## Keep a container up
 
 A deployed pod runs one container while it has connections and stops it after
-`keep_warm` seconds idle, 600 by default. `keep_warm=-1` keeps one up at all
-times, which suits a model server that can't wait for a cold start.
+`keep_warm` seconds idle, 600 by default. `keep_warm=-1`, or
+`KeepWarm: new(lazycloud.KeepWarmAlways)` in Go, keeps one up at all times, which
+suits a model server that can't wait for a cold start.
 
 ## Run more than one container
 
@@ -46,8 +80,8 @@ Pods don't autoscale, so more containers means a count:
 uv run lazycloud deployment scale web --containers 2
 ```
 
-The count holds until the next `scale`, and `web.scale(n)` does the same from
-Python.
+The count holds until the next `scale`, and `web.scale(n)` in Python or
+`web.Scale(ctx, n)` in Go does the same.
 
 ## Create an instance on demand
 
@@ -55,7 +89,9 @@ A pod can also run once without a deployment. With an
 [access token](/platform/auth#ci-and-scripts) in `LAZYCLOUD_TOKEN`, this starts
 an instance, fetches the directory listing, and stops it:
 
-```python
+<CodeGroup>
+
+```python Python
 import os
 import urllib.request
 
@@ -73,32 +109,60 @@ finally:
     instance.terminate()
 ```
 
-`web.run("python", "--version")` starts one with a different command. An
-instance has a `url` and `terminate()`, and lives for `keep_warm` seconds unless
-`timeout_seconds` says otherwise.
+```go Go
+instance, err := web.Create(ctx, lazycloud.PodRun{})
+if err != nil {
+	return err
+}
+defer instance.Terminate(context.WithoutCancel(ctx))
+
+request, err := http.NewRequestWithContext(ctx, http.MethodGet, instance.URL, nil)
+if err != nil {
+	return err
+}
+request.Header.Set("Authorization", "Bearer "+os.Getenv("LAZYCLOUD_TOKEN"))
+response, err := http.DefaultClient.Do(request)
+if err != nil {
+	return err
+}
+defer response.Body.Close()
+_, err = io.Copy(os.Stdout, response.Body)
+return err
+```
+
+</CodeGroup>
+
+`web.run("python", "--version")`, or `web.Run(ctx, "python", "--version")` in Go,
+starts one with a different command. An instance lives for `keep_warm` seconds
+unless `timeout_seconds`, or `PodRun.Lifetime` in Go, says otherwise.
 
 ## Configure the container
 
-| Option | What it does |
-| --- | --- |
-| `command`, `ports` | What runs, and the named ports it listens on, such as `{"http": 8080}`. |
-| `health_check_path`, `health_check_port` | An HTTP probe that must pass before traffic arrives. |
-| `block_network`, `allow_list` | Cut outbound access, or limit it to CIDR ranges. An allow list still reaches LazyCloud's own storage. Mounted volumes work either way. |
-| `checkpoint_enabled` | Allow checkpoints, gated by `checkpoint_readiness_path` and `_port`. |
-| `docker_enabled` | Give the pod its own Docker daemon. A deploy that also sets `checkpoint_enabled` is refused. |
-| `ssh` | Serve SSH through `lazycloud ssh`. [`app.devbox`](/concepts/dev-machines) sets it up for a devbox. |
-| `disks` | Durable [disks](/concepts/disks); a pod with one runs one container. |
+| Python | Go | What it does |
+| --- | --- | --- |
+| `command`, `ports` | `Command`, `Ports` | What runs, and the named ports it listens on, such as `{"http": 8080}`. |
+| `health_check_path`, `health_check_port` | `HealthCheck` | An HTTP probe that must pass before traffic arrives. |
+| `block_network`, `allow_list` | `BlockNetwork`, `AllowList` | Cut outbound access, or limit it to CIDR ranges. An allow list still reaches LazyCloud's own storage. Mounted volumes work either way. |
+| `checkpoint_enabled` | `Checkpoint` | Allow checkpoints, gated by `checkpoint_readiness_path` and `_port`, in Go the struct's `ReadinessPath` and `ReadinessPort`. |
+| `docker_enabled` | `Docker` | Give the pod its own Docker daemon. A deploy that also sets a checkpoint is refused. |
+| `ssh` | `SSH` | Serve SSH through `lazycloud ssh`. [`app.devbox`](/concepts/dev-machines) sets it up for a devbox. |
+| `disks` | `Disks` | Durable [disks](/concepts/disks); a pod with one runs one container. |
 
 `env`, `secrets`, `volumes`, and `machine` work as on every workload, and
-`web.shell()` opens a shell in a pod container.
+`lazycloud shell`, `web.shell()` in Python, or `web.Shell` in Go opens a shell in a
+pod container.
 
 ## Expose a raw TCP port
 
-`tcp=True` exposes a raw TCP port at a `tls://hostname:port` address. Clients
+`tcp=True`, or `TCP: true` in Go, exposes a raw TCP port at a
+`tls://hostname:port` address. Clients
 connect with TLS and send that hostname as SNI. TCP pods are always public, so
-the server authenticates its own clients.
+the server authenticates its own clients. The Python script deploys the pod
+first; the Go program connects after `lazycloud deploy .`:
 
-```python
+<CodeGroup>
+
+```python Python
 import socket
 import ssl
 from urllib.parse import urlsplit
@@ -124,6 +188,60 @@ with socket.create_connection((address.hostname, address.port)) as connection:
         stream.sendall(b"GET / HTTP/1.0\r\n\r\n")
         print(stream.recv(1024))
 ```
+
+```go Go
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("tcp_example")
+
+var tcpServer = app.Pod("tcp-web", lazycloud.PodOptions{
+	Image:   &lazycloud.Image{Base: "python:3.12-slim"},
+	Command: []string{"python", "-m", "http.server", "8080"},
+	Ports:   map[string]int{"http": 8080},
+	TCP:     true,
+})
+
+func main() {
+	lazycloud.Main(func(ctx context.Context) error {
+		deployed, err := lazycloud.Deployments{App: app.Name()}.Get(ctx, "tcp-web")
+		if err != nil {
+			return err
+		}
+		if deployed.URL == nil {
+			return errors.New("tcp-web has no address")
+		}
+		address, err := url.Parse(*deployed.URL)
+		if err != nil {
+			return err
+		}
+		dialer := tls.Dialer{Config: &tls.Config{ServerName: address.Hostname()}}
+		stream, err := dialer.DialContext(ctx, "tcp", address.Host)
+		if err != nil {
+			return err
+		}
+		defer stream.Close()
+		if _, err := fmt.Fprint(stream, "GET / HTTP/1.0\r\n\r\n"); err != nil {
+			return err
+		}
+		_, err = io.Copy(os.Stdout, stream)
+		return err
+	}, app)
+}
+```
+
+</CodeGroup>
 
 A Postgres client connects to the same address: the hostname as host, the port
 as port, and `sslmode=require` or stricter. The client has to send the
@@ -154,8 +272,9 @@ uv run lazycloud deployment delete web
 ```
 
 `stop` keeps the definition and `delete` removes it, like `web.pause()` and
-`web.delete()` in Python. A running deployment replaces any container you stop
-by hand, so stopping the deployment is what keeps a pod down.
+`web.delete()` in Python, or `web.Pause(ctx)` and `web.Delete(ctx)` in Go. A
+running deployment replaces any container you stop by hand, so stopping the
+deployment is what keeps a pod down.
 
 ## Set what every workload shares
 

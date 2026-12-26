@@ -4,7 +4,6 @@ import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Protocol, runtime_checkable
 
 from lazycloud.cli.components.errors import debug_errors_enabled
 from lazycloud.clients.api import ApiConnectionError, ApiError
@@ -13,25 +12,8 @@ from lazycloud.terminal import Terminal, TerminalStep
 CONNECTING_POLL_SECONDS = 1.0
 
 
-@runtime_checkable
-class TerminalAware(Protocol):
-    terminal: Terminal | None
-
-
-@runtime_checkable
-class TerminalResourceCollection(Protocol):
-    @property
-    def resources(self) -> tuple[object, ...]: ...
-
-
-def attach_terminal(target: object, terminal: Terminal | None = None) -> Terminal:
-    selected = terminal or Terminal(verbose=debug_errors_enabled())
-    if isinstance(target, TerminalAware):
-        target.terminal = selected
-    if isinstance(target, TerminalResourceCollection):
-        for resource in target.resources:
-            attach_terminal(resource, selected)
-    return selected
+def command_terminal() -> Terminal:
+    return Terminal(verbose=debug_errors_enabled())
 
 
 @dataclass
@@ -73,4 +55,4 @@ class ConnectingIndicator:
                 step.update(f"{self.target} · {detail}")
 
 
-__all__ = ["ConnectingIndicator", "attach_terminal"]
+__all__ = ["ConnectingIndicator", "command_terminal"]

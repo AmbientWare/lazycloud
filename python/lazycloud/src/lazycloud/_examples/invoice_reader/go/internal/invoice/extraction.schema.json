@@ -1,0 +1,48 @@
+{
+  "type": "object",
+  "properties": {
+    "invoice": {
+      "anyOf": [{ "$ref": "#/$defs/invoice" }, { "type": "null" }],
+      "description": "null when the document is not an invoice."
+    }
+  },
+  "required": ["invoice"],
+  "additionalProperties": false,
+  "$defs": {
+    "invoice": {
+      "type": "object",
+      "properties": {
+        "vendor": { "type": "string", "description": "Who issued the invoice." },
+        "invoice_number": { "type": "string" },
+        "invoice_date": {
+          "anyOf": [{ "type": "string", "format": "date" }, { "type": "null" }],
+          "description": "null when the invoice prints no date."
+        },
+        "due_date": {
+          "anyOf": [{ "type": "string", "format": "date" }, { "type": "null" }],
+          "description": "null when the invoice prints no due date."
+        },
+        "currency": { "type": "string", "pattern": "^[A-Z]{3}$", "description": "ISO 4217 code, such as USD." },
+        "total_minor": {
+          "type": "integer",
+          "description": "Amount due in the currency's smallest unit: 1,234.50 USD is 123450."
+        },
+        "line_items": { "type": "array", "items": { "$ref": "#/$defs/line_item" } }
+      },
+      "required": ["vendor", "invoice_number", "invoice_date", "due_date", "currency", "total_minor", "line_items"],
+      "additionalProperties": false
+    },
+    "line_item": {
+      "type": "object",
+      "properties": {
+        "description": { "type": "string" },
+        "amount_minor": {
+          "type": "integer",
+          "description": "Line total in the currency's smallest unit; negative for a discount."
+        }
+      },
+      "required": ["description", "amount_minor"],
+      "additionalProperties": false
+    }
+  }
+}

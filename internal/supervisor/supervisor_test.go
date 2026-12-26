@@ -352,6 +352,57 @@ func TestSupervisorRunsAttemptsWithTheirOutput(t *testing.T) {
 	})
 }
 
+func TestAReloadRunsTheSyncedCodeOnceRunningAttemptsEnd(t *testing.T) {
+	for name, shared := range map[string]bool{"a runner per slot": false, "slots sharing one runner": true} {
+		t.Run(name, func(t *testing.T) {
+			h := startSupervisor(t)
+			c := h.accept()
+			workspace := t.TempDir()
+			write := func(version string) {
+				t.Helper()
+				program := `import os, time
+
+def handle(gate=None):
+    print("started", flush=True)
+    while gate and not os.path.exists(gate):
+        time.sleep(0.01)
+    return "` + version + `"
+`
+				if err := os.WriteFile(filepath.Join(workspace, "app.py"), []byte(program), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			returned := func(attempt, version string) func(*hostproto.SupervisorMessage) bool {
+				ended := succeeded(t, attempt)
+				return func(m *hostproto.SupervisorMessage) bool {
+					t.Helper()
+					if !ended(m) {
+						return false
+					}
+					if got := string(m.GetFinished().GetSuccess().GetResult()); got != `"`+version+`"` {
+						t.Fatalf("attempt %s ran the %s code, want %q", attempt, got, version)
+					}
+					return true
+				}
+			}
+			write("old")
+			c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 2, InProcess: shared, WorkingDirectory: workspace})
+			c.until(t, isReady)
+
+			gate := filepath.Join(t.TempDir(), "release")
+			c.run(t, "running", `{"args": ["`+gate+`"]}`)
+			c.until(t, said("running", "started"))
+			write("edited")
+			c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Reload{Reload: &hostproto.Reload{}}})
+			release(t, gate)
+			c.until(t, returned("running", "old"))
+			c.run(t, "first", `{"args": [null]}`)
+			c.run(t, "second", `{"args": [null]}`)
+			c.until(t, each(returned("first", "edited"), returned("second", "edited")))
+		})
+	}
+}
+
 func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
 	h := startSupervisor(t)
 	c := h.accept()

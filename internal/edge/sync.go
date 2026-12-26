@@ -15,8 +15,9 @@ import (
 var ErrSyncRefused = errors.New("the container could not apply the sync")
 
 // Sync streams a tar of source changes to a container's workspace over its
-// host's data connection, and returns what the agent applied.
-func (e *Edge) Sync(ctx context.Context, host, container uuid.UUID, archive io.Reader) (written, removed int, err error) {
+// host's data connection, and returns what the agent applied. The agent
+// writes source's files, when there is one, after the archive's.
+func (e *Edge) Sync(ctx context.Context, host, container uuid.UUID, source *hostproto.Source, archive io.Reader) (written, removed int, err error) {
 	p, err := e.stream(ctx, host)
 	if err != nil {
 		return 0, 0, err
@@ -25,7 +26,7 @@ func (e *Edge) Sync(ctx context.Context, host, container uuid.UUID, archive io.R
 	stop := context.AfterFunc(ctx, func() { p.finish(ctx.Err()) })
 	defer stop()
 	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: &hostproto.RequestHead{
-		ContainerId: container.String(), Kind: &hostproto.RequestHead_Sync{Sync: &hostproto.WorkspaceSync{}},
+		ContainerId: container.String(), Kind: &hostproto.RequestHead_Sync{Sync: &hostproto.WorkspaceSync{Source: source}},
 	}}}); err != nil {
 		return 0, 0, fmt.Errorf("send sync head: %w", err)
 	}

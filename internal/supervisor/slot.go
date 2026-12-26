@@ -94,7 +94,7 @@ func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Conf
 	}
 	sl.sup.slotLoaded(sl)
 	loaded := time.Now()
-	for {
+	for !sl.reloadAsked() {
 		select {
 		case <-ctx.Done():
 			return false, fmt.Errorf("serve attempts: %w", ctx.Err())
@@ -116,6 +116,16 @@ func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Conf
 				return true, nil
 			}
 		}
+	}
+	return true, nil
+}
+
+func (sl *slot) reloadAsked() bool {
+	select {
+	case <-sl.reload:
+		return true
+	default:
+		return false
 	}
 }
 

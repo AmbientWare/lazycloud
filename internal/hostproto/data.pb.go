@@ -980,7 +980,10 @@ func (x *Header) GetValue() string {
 // a path to remove is a regular entry of size zero carrying the PAX record
 // LAZYCLOUD.removed=1. The agent restarts the container's runners afterwards.
 type WorkspaceSync struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// An archive whose files the agent writes after the body's, for a change
+	// too large for one request.
+	Source        *Source `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1015,6 +1018,66 @@ func (*WorkspaceSync) Descriptor() ([]byte, []int) {
 	return file_host_v1_data_proto_rawDescGZIP(), []int{12}
 }
 
+func (x *WorkspaceSync) GetSource() *Source {
+	if x != nil {
+		return x.Source
+	}
+	return nil
+}
+
+type Source struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Sha256 string                 `protobuf:"bytes,1,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	// A presigned GET URL for the source zip.
+	Url           string `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Source) Reset() {
+	*x = Source{}
+	mi := &file_host_v1_data_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Source) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Source) ProtoMessage() {}
+
+func (x *Source) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_data_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Source.ProtoReflect.Descriptor instead.
+func (*Source) Descriptor() ([]byte, []int) {
+	return file_host_v1_data_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *Source) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *Source) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
 type End struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1023,7 +1086,7 @@ type End struct {
 
 func (x *End) Reset() {
 	*x = End{}
-	mi := &file_host_v1_data_proto_msgTypes[13]
+	mi := &file_host_v1_data_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1035,7 +1098,7 @@ func (x *End) String() string {
 func (*End) ProtoMessage() {}
 
 func (x *End) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[13]
+	mi := &file_host_v1_data_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1048,7 +1111,7 @@ func (x *End) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use End.ProtoReflect.Descriptor instead.
 func (*End) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{13}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{14}
 }
 
 // ForwardUp flows from the agent to the edge: a head or an error, then body
@@ -1071,7 +1134,7 @@ type ForwardUp struct {
 
 func (x *ForwardUp) Reset() {
 	*x = ForwardUp{}
-	mi := &file_host_v1_data_proto_msgTypes[14]
+	mi := &file_host_v1_data_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1083,7 +1146,7 @@ func (x *ForwardUp) String() string {
 func (*ForwardUp) ProtoMessage() {}
 
 func (x *ForwardUp) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[14]
+	mi := &file_host_v1_data_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1096,7 +1159,7 @@ func (x *ForwardUp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardUp.ProtoReflect.Descriptor instead.
 func (*ForwardUp) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{14}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ForwardUp) GetBody() isForwardUp_Body {
@@ -1212,7 +1275,7 @@ type Admitted struct {
 
 func (x *Admitted) Reset() {
 	*x = Admitted{}
-	mi := &file_host_v1_data_proto_msgTypes[15]
+	mi := &file_host_v1_data_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1224,7 +1287,7 @@ func (x *Admitted) String() string {
 func (*Admitted) ProtoMessage() {}
 
 func (x *Admitted) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[15]
+	mi := &file_host_v1_data_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1237,7 +1300,7 @@ func (x *Admitted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Admitted.ProtoReflect.Descriptor instead.
 func (*Admitted) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{15}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{16}
 }
 
 type ResponseHead struct {
@@ -1250,7 +1313,7 @@ type ResponseHead struct {
 
 func (x *ResponseHead) Reset() {
 	*x = ResponseHead{}
-	mi := &file_host_v1_data_proto_msgTypes[16]
+	mi := &file_host_v1_data_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1262,7 +1325,7 @@ func (x *ResponseHead) String() string {
 func (*ResponseHead) ProtoMessage() {}
 
 func (x *ResponseHead) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[16]
+	mi := &file_host_v1_data_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1275,7 +1338,7 @@ func (x *ResponseHead) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResponseHead.ProtoReflect.Descriptor instead.
 func (*ResponseHead) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{16}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ResponseHead) GetStatus() int32 {
@@ -1302,7 +1365,7 @@ type ForwardError struct {
 
 func (x *ForwardError) Reset() {
 	*x = ForwardError{}
-	mi := &file_host_v1_data_proto_msgTypes[17]
+	mi := &file_host_v1_data_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1314,7 +1377,7 @@ func (x *ForwardError) String() string {
 func (*ForwardError) ProtoMessage() {}
 
 func (x *ForwardError) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[17]
+	mi := &file_host_v1_data_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1327,7 +1390,7 @@ func (x *ForwardError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardError.ProtoReflect.Descriptor instead.
 func (*ForwardError) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{17}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ForwardError) GetKind() ForwardErrorKind {
@@ -1354,7 +1417,7 @@ type SyncResult struct {
 
 func (x *SyncResult) Reset() {
 	*x = SyncResult{}
-	mi := &file_host_v1_data_proto_msgTypes[18]
+	mi := &file_host_v1_data_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1366,7 +1429,7 @@ func (x *SyncResult) String() string {
 func (*SyncResult) ProtoMessage() {}
 
 func (x *SyncResult) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[18]
+	mi := &file_host_v1_data_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1379,7 +1442,7 @@ func (x *SyncResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncResult.ProtoReflect.Descriptor instead.
 func (*SyncResult) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{18}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *SyncResult) GetWritten() int32 {
@@ -1451,8 +1514,12 @@ const file_host_v1_data_proto_rawDesc = "" +
 	"\aheaders\x18\x04 \x03(\v2\x19.lazycloud.host.v1.HeaderR\aheaders\"2\n" +
 	"\x06Header\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value\"\x0f\n" +
-	"\rWorkspaceSync\"\x05\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"B\n" +
+	"\rWorkspaceSync\x121\n" +
+	"\x06source\x18\x01 \x01(\v2\x19.lazycloud.host.v1.SourceR\x06source\"2\n" +
+	"\x06Source\x12\x16\n" +
+	"\x06sha256\x18\x01 \x01(\tR\x06sha256\x12\x10\n" +
+	"\x03url\x18\x02 \x01(\tR\x03url\"\x05\n" +
 	"\x03End\"\xb9\x02\n" +
 	"\tForwardUp\x125\n" +
 	"\x04head\x18\x01 \x01(\v2\x1f.lazycloud.host.v1.ResponseHeadH\x00R\x04head\x12\x14\n" +
@@ -1500,7 +1567,7 @@ func file_host_v1_data_proto_rawDescGZIP() []byte {
 }
 
 var file_host_v1_data_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_host_v1_data_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_host_v1_data_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_host_v1_data_proto_goTypes = []any{
 	(ForwardErrorKind)(0),  // 0: lazycloud.host.v1.ForwardErrorKind
 	(*PodConnectUp)(nil),   // 1: lazycloud.host.v1.PodConnectUp
@@ -1516,47 +1583,49 @@ var file_host_v1_data_proto_goTypes = []any{
 	(*HttpRequest)(nil),    // 11: lazycloud.host.v1.HttpRequest
 	(*Header)(nil),         // 12: lazycloud.host.v1.Header
 	(*WorkspaceSync)(nil),  // 13: lazycloud.host.v1.WorkspaceSync
-	(*End)(nil),            // 14: lazycloud.host.v1.End
-	(*ForwardUp)(nil),      // 15: lazycloud.host.v1.ForwardUp
-	(*Admitted)(nil),       // 16: lazycloud.host.v1.Admitted
-	(*ResponseHead)(nil),   // 17: lazycloud.host.v1.ResponseHead
-	(*ForwardError)(nil),   // 18: lazycloud.host.v1.ForwardError
-	(*SyncResult)(nil),     // 19: lazycloud.host.v1.SyncResult
+	(*Source)(nil),         // 14: lazycloud.host.v1.Source
+	(*End)(nil),            // 15: lazycloud.host.v1.End
+	(*ForwardUp)(nil),      // 16: lazycloud.host.v1.ForwardUp
+	(*Admitted)(nil),       // 17: lazycloud.host.v1.Admitted
+	(*ResponseHead)(nil),   // 18: lazycloud.host.v1.ResponseHead
+	(*ForwardError)(nil),   // 19: lazycloud.host.v1.ForwardError
+	(*SyncResult)(nil),     // 20: lazycloud.host.v1.SyncResult
 }
 var file_host_v1_data_proto_depIdxs = []int32{
 	2,  // 0: lazycloud.host.v1.PodConnectUp.connect:type_name -> lazycloud.host.v1.PodConnect
 	3,  // 1: lazycloud.host.v1.PodConnectUp.relay:type_name -> lazycloud.host.v1.PodRelay
-	14, // 2: lazycloud.host.v1.PodConnectUp.end:type_name -> lazycloud.host.v1.End
+	15, // 2: lazycloud.host.v1.PodConnectUp.end:type_name -> lazycloud.host.v1.End
 	5,  // 3: lazycloud.host.v1.PodConnectDown.route:type_name -> lazycloud.host.v1.PodRoute
-	14, // 4: lazycloud.host.v1.PodConnectDown.end:type_name -> lazycloud.host.v1.End
+	15, // 4: lazycloud.host.v1.PodConnectDown.end:type_name -> lazycloud.host.v1.End
 	9,  // 5: lazycloud.host.v1.ForwardDown.head:type_name -> lazycloud.host.v1.RequestHead
-	14, // 6: lazycloud.host.v1.ForwardDown.end:type_name -> lazycloud.host.v1.End
+	15, // 6: lazycloud.host.v1.ForwardDown.end:type_name -> lazycloud.host.v1.End
 	11, // 7: lazycloud.host.v1.RequestHead.http:type_name -> lazycloud.host.v1.HttpRequest
 	13, // 8: lazycloud.host.v1.RequestHead.sync:type_name -> lazycloud.host.v1.WorkspaceSync
 	11, // 9: lazycloud.host.v1.RequestHead.control:type_name -> lazycloud.host.v1.HttpRequest
 	10, // 10: lazycloud.host.v1.RequestHead.port:type_name -> lazycloud.host.v1.PortRequest
 	11, // 11: lazycloud.host.v1.PortRequest.http:type_name -> lazycloud.host.v1.HttpRequest
 	12, // 12: lazycloud.host.v1.HttpRequest.headers:type_name -> lazycloud.host.v1.Header
-	17, // 13: lazycloud.host.v1.ForwardUp.head:type_name -> lazycloud.host.v1.ResponseHead
-	14, // 14: lazycloud.host.v1.ForwardUp.end:type_name -> lazycloud.host.v1.End
-	18, // 15: lazycloud.host.v1.ForwardUp.error:type_name -> lazycloud.host.v1.ForwardError
-	19, // 16: lazycloud.host.v1.ForwardUp.synced:type_name -> lazycloud.host.v1.SyncResult
-	16, // 17: lazycloud.host.v1.ForwardUp.admitted:type_name -> lazycloud.host.v1.Admitted
-	12, // 18: lazycloud.host.v1.ResponseHead.headers:type_name -> lazycloud.host.v1.Header
-	0,  // 19: lazycloud.host.v1.ForwardError.kind:type_name -> lazycloud.host.v1.ForwardErrorKind
-	6,  // 20: lazycloud.host.v1.HostData.Listen:input_type -> lazycloud.host.v1.ListenRequest
-	15, // 21: lazycloud.host.v1.HostData.Forward:input_type -> lazycloud.host.v1.ForwardUp
-	1,  // 22: lazycloud.host.v1.HostData.ConnectPod:input_type -> lazycloud.host.v1.PodConnectUp
-	8,  // 23: lazycloud.host.v1.EdgeRelay.Forward:input_type -> lazycloud.host.v1.ForwardDown
-	7,  // 24: lazycloud.host.v1.HostData.Listen:output_type -> lazycloud.host.v1.ListenEvent
-	8,  // 25: lazycloud.host.v1.HostData.Forward:output_type -> lazycloud.host.v1.ForwardDown
-	4,  // 26: lazycloud.host.v1.HostData.ConnectPod:output_type -> lazycloud.host.v1.PodConnectDown
-	15, // 27: lazycloud.host.v1.EdgeRelay.Forward:output_type -> lazycloud.host.v1.ForwardUp
-	24, // [24:28] is the sub-list for method output_type
-	20, // [20:24] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	14, // 13: lazycloud.host.v1.WorkspaceSync.source:type_name -> lazycloud.host.v1.Source
+	18, // 14: lazycloud.host.v1.ForwardUp.head:type_name -> lazycloud.host.v1.ResponseHead
+	15, // 15: lazycloud.host.v1.ForwardUp.end:type_name -> lazycloud.host.v1.End
+	19, // 16: lazycloud.host.v1.ForwardUp.error:type_name -> lazycloud.host.v1.ForwardError
+	20, // 17: lazycloud.host.v1.ForwardUp.synced:type_name -> lazycloud.host.v1.SyncResult
+	17, // 18: lazycloud.host.v1.ForwardUp.admitted:type_name -> lazycloud.host.v1.Admitted
+	12, // 19: lazycloud.host.v1.ResponseHead.headers:type_name -> lazycloud.host.v1.Header
+	0,  // 20: lazycloud.host.v1.ForwardError.kind:type_name -> lazycloud.host.v1.ForwardErrorKind
+	6,  // 21: lazycloud.host.v1.HostData.Listen:input_type -> lazycloud.host.v1.ListenRequest
+	16, // 22: lazycloud.host.v1.HostData.Forward:input_type -> lazycloud.host.v1.ForwardUp
+	1,  // 23: lazycloud.host.v1.HostData.ConnectPod:input_type -> lazycloud.host.v1.PodConnectUp
+	8,  // 24: lazycloud.host.v1.EdgeRelay.Forward:input_type -> lazycloud.host.v1.ForwardDown
+	7,  // 25: lazycloud.host.v1.HostData.Listen:output_type -> lazycloud.host.v1.ListenEvent
+	8,  // 26: lazycloud.host.v1.HostData.Forward:output_type -> lazycloud.host.v1.ForwardDown
+	4,  // 27: lazycloud.host.v1.HostData.ConnectPod:output_type -> lazycloud.host.v1.PodConnectDown
+	16, // 28: lazycloud.host.v1.EdgeRelay.Forward:output_type -> lazycloud.host.v1.ForwardUp
+	25, // [25:29] is the sub-list for method output_type
+	21, // [21:25] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_host_v1_data_proto_init() }
@@ -1586,7 +1655,7 @@ func file_host_v1_data_proto_init() {
 		(*RequestHead_Control)(nil),
 		(*RequestHead_Port)(nil),
 	}
-	file_host_v1_data_proto_msgTypes[14].OneofWrappers = []any{
+	file_host_v1_data_proto_msgTypes[15].OneofWrappers = []any{
 		(*ForwardUp_Head)(nil),
 		(*ForwardUp_Data)(nil),
 		(*ForwardUp_End)(nil),
@@ -1600,7 +1669,7 @@ func file_host_v1_data_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_host_v1_data_proto_rawDesc), len(file_host_v1_data_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   19,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

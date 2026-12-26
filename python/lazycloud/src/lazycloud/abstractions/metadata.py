@@ -11,7 +11,7 @@ from lazycloud._shared.callbacks import normalize_callback_url
 from lazycloud._shared.gpu import GpuInput, gpu_preference
 from lazycloud._shared.lifecycle import LifecycleHookName
 from lazycloud._shared.tasks import DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE, RetryPolicy, TaskStatus
-from lazycloud.abstractions.database import DatabaseUse, workload_secrets
+from lazycloud.abstractions.database import DatabaseDeclaration, DatabaseUse, workload_secrets
 from lazycloud.abstractions.image import Image
 from lazycloud.abstractions.volume import VolumeMount, volume_mounts
 from lazycloud.references import dotted_reference
@@ -101,6 +101,9 @@ class WorkloadOptions:
         self.metadata = dict(self.metadata or {})
         check_workload_options(self)
 
+    def declared_databases(self) -> list[DatabaseDeclaration]:
+        return [use.declaration() for use in self.databases]
+
 
 def check_workload_options(owner: WorkloadOptions) -> None:
     gpu_preference(owner.gpu)
@@ -134,14 +137,11 @@ def retry_policy_config(
     retry_delay_seconds: float | None = None,
     default_retries: int = 0,
 ) -> RetryPolicy | None:
-    if value is None and retries is None and retry_delay_seconds is None:
-        retries = default_retries
-    if (
-        value is None
-        and (retries is None or retries <= 0)
-        and (retry_delay_seconds is None or retry_delay_seconds <= 0)
-    ):
-        return None
+    if value is None:
+        if retries is None:
+            retries = default_retries
+        if retries <= 0 and (retry_delay_seconds is None or retry_delay_seconds <= 0):
+            return None
     fields = RetryPolicy.model_validate(value or {}).model_dump()
     if retries is not None:
         fields["max_attempts"] = max(int(retries), 0) + 1

@@ -250,7 +250,14 @@ class ApiClient:
                 message=f"source upload was rejected: {response.text[:500]}",
             )
 
-    def store_source(self, workspace: str, sha256: str, archive: Path | bytes) -> bool:
+    def store_source(
+        self,
+        workspace: str,
+        sha256: str,
+        archive: Path | bytes,
+        *,
+        progress: Callable[[int], None] | None = None,
+    ) -> bool:
         size = len(archive) if isinstance(archive, bytes) else archive.stat().st_size
         request = SourceUploadRequest(sha256=sha256, size_bytes=size)
         state = self.create_source_upload(workspace, request)
@@ -262,7 +269,7 @@ class ApiClient:
                 code=None,
                 message=f"source {sha256} is missing and the API gave no upload target",
             )
-        self.upload_source(state.upload, archive)
+        self.upload_source(state.upload, archive, progress=progress)
         if not self.create_source_upload(workspace, request).present:
             raise ApiError(
                 status_code=200,

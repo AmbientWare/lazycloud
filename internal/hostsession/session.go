@@ -552,11 +552,10 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 			}
 		}
 	} else if !podOfPublishedFilesystem {
-		url, err := s.storage.SourceURL(ctx, start.Workspace, start.Source)
-		if err != nil {
+		var err error
+		if source, err = s.storage.HostSource(ctx, start.Workspace, start.Source); err != nil {
 			return nil, layerGrant{}, err
 		}
-		source = &hostproto.Source{Sha256: start.Source.String(), Url: url}
 	}
 	env := map[string]string{}
 	if start.Spec.Environment != nil {

@@ -148,7 +148,17 @@ message Header {
 // The body is a tar of the files to write, paths relative to the workspace;
 // a path to remove is a regular entry of size zero carrying the PAX record
 // LAZYCLOUD.removed=1. The agent restarts the container's runners afterwards.
-message WorkspaceSync {}
+message WorkspaceSync {
+  // An archive whose files the agent writes after the body's, for a change
+  // too large for one request.
+  Source source = 1;
+}
+
+message Source {
+  string sha256 = 1;
+  // A presigned GET URL for the source zip.
+  string url = 2;
+}
 
 message End {}
 

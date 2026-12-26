@@ -943,12 +943,6 @@ message ImageBuild {
   string cache_workspace_id = 12;
 }
 
-message Source {
-  string sha256 = 1;
-  // A presigned GET URL for the source zip.
-  string url = 2;
-}
-
 // Resources reserve cpu_millis, thousandths of a CPU, and memory_bytes; the
 // container may use more up to the limits. The host caps cpu_limit_millis at
 // its own size.

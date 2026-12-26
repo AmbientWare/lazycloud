@@ -3,14 +3,16 @@ title: "Volumes and cloud buckets"
 description: "Files that outlive a container, shared by name across a workspace, and S3-compatible buckets you mount."
 ---
 
-A volume is declared in Python and attached to each workload that needs it.
+A volume is declared in code and attached to each workload that needs it.
 LazyCloud creates it on first mount and reuses it after that.
 
 ## Declare and use a volume
 
-Save this as `reports.py`:
+Save this as `reports.py` or `main.go`:
 
-```python
+<CodeGroup>
+
+```python Python
 import json
 from pathlib import Path
 
@@ -32,13 +34,73 @@ if __name__ == "__main__":
     reports.get("latest.json", "latest.json")
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var (
+	app     = lazycloud.NewApp("reports")
+	reports = lazycloud.Volume{Name: "sales-reports", MountPath: "/reports"}
+)
+
+type Sales struct {
+	AmountsCents []int `json:"amounts_cents"`
+}
+
+type Summary struct {
+	Sales      int `json:"sales"`
+	TotalCents int `json:"total_cents"`
+}
+
+var saveReport = app.Function("save_report", func(ctx context.Context, in Sales) (Summary, error) {
+	summary := Summary{Sales: len(in.AmountsCents)}
+	for _, amount := range in.AmountsCents {
+		summary.TotalCents += amount
+	}
+	report, err := json.Marshal(summary)
+	if err != nil {
+		return summary, err
+	}
+	return summary, os.WriteFile("/reports/latest.json", report, 0o644)
+}, lazycloud.FunctionOptions{Volumes: []lazycloud.VolumeMount{reports}})
+
+func main() {
+	lazycloud.Main(func(ctx context.Context) error {
+		summary, err := saveReport.Remote(ctx, Sales{AmountsCents: []int{1200, 3500, 800}})
+		if err != nil {
+			return err
+		}
+		fmt.Println(summary)
+		return reports.Get(ctx, "latest.json", "latest.json")
+	}, app)
+}
+```
+
+</CodeGroup>
+
 Run it:
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv run python reports.py
 ```
 
-The cloud function writes the report, and the script downloads it to your
+```bash Go
+go run .
+```
+
+</CodeGroup>
+
+The cloud function writes the report, and your machine downloads it to your
 current directory. Within a workspace a volume name always means the same
 files, even from another app. A new name is a new, empty volume, and removing a
 mount or a deployment never deletes stored files. Volumes live
@@ -49,7 +111,9 @@ GiB-month, one line per volume on the Usage page.
 
 A local setup script can seed a volume before any workload runs:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import Volume
 
 models = Volume("models", "/models")
@@ -57,16 +121,31 @@ models.create()
 models.put("weights.pt", "weights.pt")
 ```
 
-A function with `volumes=[models]` then reads `/models/weights.pt`. `create()`
-reuses an existing volume. Setup like this belongs behind
-`if __name__ == "__main__":`, so importing the module never uploads anything.
+```go Go
+models := lazycloud.Volume{Name: "models", MountPath: "/models"}
+if _, err := models.Create(ctx); err != nil {
+	return err
+}
+if err := models.Put(ctx, "weights.pt", "weights.pt"); err != nil {
+	return err
+}
+```
 
-## Read and write from Python
+</CodeGroup>
+
+A function that mounts `models` then reads `/models/weights.pt`. `create()`
+reuses an existing volume. Setup like this belongs behind
+`if __name__ == "__main__":` in Python, or in the function `lazycloud.Main` runs in
+Go, so deploying never uploads anything.
+
+## Read and write from your machine
 
 Inside a container a volume is a directory. Locally, the `Volume` object reads
 and writes it:
 
-```python
+<CodeGroup>
+
+```python Python
 from reports import reports
 
 print(reports.read_text("latest.json"))
@@ -75,9 +154,30 @@ print(reports.stat("latest.json"))
 reports.get("latest.json", "downloaded-report.json")
 ```
 
+```go Go
+text, err := reports.ReadText(ctx, "latest.json")
+if err != nil {
+	return err
+}
+fmt.Println(text)
+for file, err := range reports.List(ctx, "") {
+	if err != nil {
+		return err
+	}
+	fmt.Println(file.Path, file.SizeBytes)
+}
+if err := reports.Get(ctx, "latest.json", "downloaded-report.json"); err != nil {
+	return err
+}
+```
+
+</CodeGroup>
+
 `put()`, `write_text()`, `write_bytes()`, `read_bytes()`, `list_path()`, and
 `move()` cover the rest. Multi-gigabyte uploads go in parts through
-`create_multipart_upload()` and its companions.
+`create_multipart_upload()` and its companions. Go has `Put`, `Stat`, `WriteText`,
+`WriteBytes`, `ReadBytes`, `Move` and `CreateMultipartUpload`, and `List` reads one
+directory at a time.
 
 ## Share files between containers
 
@@ -93,7 +193,9 @@ is object storage, which sets a few rules:
 
 Weights downloaded once serve every container:
 
-```python
+<CodeGroup>
+
+```python Python
 from pathlib import Path
 
 from lazycloud import App, GpuType, Volume
@@ -116,6 +218,58 @@ def encode(text: str) -> list[float]:
     ...
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+const weights = "/models/encoder.safetensors"
+
+var (
+	app    = lazycloud.NewApp("inference")
+	models = lazycloud.Volume{Name: "models", MountPath: "/models"}
+)
+
+func ensureWeights(ctx context.Context, start lazycloud.StartupContext) error {
+	if _, err := os.Stat(weights); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	partial := weights + ".part"
+	if err := downloadWeights(ctx, partial); err != nil { // your download code
+		return err
+	}
+	return os.Rename(partial, weights)
+}
+
+type EncodeInput struct {
+	Text string `json:"text"`
+}
+
+var encode = app.Function("encode", encodeText, lazycloud.FunctionOptions{
+	GPU:         []lazycloud.GPUType{lazycloud.L4},
+	Volumes:     []lazycloud.VolumeMount{models},
+	OnStart:     []lazycloud.StartHook{ensureWeights},
+	Concurrency: 4,
+	InProcess:   true,
+})
+
+func encodeText(ctx context.Context, in EncodeInput) ([]float64, error) {
+	// ...
+	return nil, nil
+}
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 Writing to `.part` and renaming means no container ever sees a half-written
 file. Two containers starting together may both download, which wastes one
 download but corrupts nothing.
@@ -125,7 +279,9 @@ download but corrupts nothing.
 `CloudBucket` mounts an S3-compatible bucket you own, reading and writing it in
 place.
 
-```python
+<CodeGroup>
+
+```python Python
 from pathlib import Path
 
 from lazycloud import App, CloudBucket, CloudBucketConfig
@@ -147,11 +303,47 @@ def read_text_file(key: str) -> str:
     return (Path("/data") / key).read_text()
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("etl")
+
+var bucket = lazycloud.CloudBucket{
+	Name:      "my-data-bucket",
+	MountPath: "/data",
+	AccessKey: "MY_BUCKET_ACCESS_KEY",
+	SecretKey: "MY_BUCKET_SECRET_KEY",
+	Region:    "us-east-1",
+}
+
+type ReadInput struct {
+	Key string `json:"key"`
+}
+
+var readTextFile = app.Function("read_text_file", func(ctx context.Context, in ReadInput) (string, error) {
+	text, err := os.ReadFile(filepath.Join(bucket.MountPath, in.Key))
+	return string(text), err
+}, lazycloud.FunctionOptions{Volumes: []lazycloud.VolumeMount{bucket}})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 `access_key` and `secret_key` name [secrets](/concepts/secrets); both are
 required. `bucket`, `prefix`, `endpoint`,
-`force_path_style`, and `read_only` cover other layouts and stores. Requests
+`force_path_style`, and `read_only` cover other layouts and stores, as fields of the
+struct in Go. Requests
 name the bucket in the host name, as AWS expects; stores such as MinIO that
-take the bucket in the path need `force_path_style=True`. A bucket name with a
+take the bucket in the path need `force_path_style`. A bucket name with a
 dot always goes in the path. The bucket must already exist. The
 [video highlights example](/examples/video-highlights) reads its input this way.
 
@@ -165,7 +357,9 @@ it asks for.
 
 ## Delete stored data
 
-`reports.remove("latest.json")` deletes one file and `reports.delete()` the whole
-volume. `delete()` fails while a container that hasn't stopped mounts the volume.
-A workload that still declares the volume creates it empty on its next run. The
-[file commands](/cli/storage#files) work from a terminal too.
+`reports.remove("latest.json")` deletes one file and `reports.delete()` the
+whole volume. In Go they are `reports.Remove(ctx, "latest.json")` and
+`reports.Delete(ctx)`. Deleting the volume fails while a container that hasn't
+stopped mounts the volume. A workload that still declares the volume creates it
+empty on its next run. The [file commands](/cli/storage#files) work from a
+terminal too.

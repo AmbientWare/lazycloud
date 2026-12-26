@@ -10,9 +10,11 @@ start to the next, on whichever machine it lands.
 
 ## Define one
 
-Save this as `dev.py`:
+Save this as `dev.py` or `main.go`:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Image
 
 app = App("dev")
@@ -26,19 +28,47 @@ box = app.devbox(
 )
 ```
 
-```bash
+```go Go
+package main
+
+import lazycloud "github.com/AmbientWare/lazycloud-go"
+
+var app = lazycloud.NewApp("dev")
+
+var box = app.Devbox("box", lazycloud.DevboxOptions{
+	RootDisk: "100Gi",
+	CPU:      4,
+	Memory:   "16Gi",
+})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+<CodeGroup>
+
+```bash Python
 uv run lazycloud deploy dev:box
 uv run lazycloud devbox box ssh
 ```
 
+```bash Go
+lazycloud deploy .:box
+lazycloud devbox box ssh
+```
+
+</CodeGroup>
+
 `lazycloud devbox box ssh` opens a shell as `root` in `/root`. The app's source is not
 mounted, so `git clone` your code onto the disk. The image needs no `sshd`.
+In Python the image here has Python 3.12; the Go one is plain Debian.
 
-`disk=` sizes the root disk, which is named after the devbox. It takes at
-least `10Gi`, plus room for the image's unpacked root, which the first start
-copies onto it. A disk too small for its image fails the deploy with the size
-to set. A disk bills for what it stores, and for its size only while a
-container holds it, so headroom costs nothing while the box is stopped.
+`disk=`, or `RootDisk` in Go, sizes the root disk, which is named after the
+devbox. It takes at least `10Gi`, plus room for the image's unpacked root, which
+the first start copies onto it. A disk too small for its image fails the deploy
+with the size to set. A disk bills for what it stores, and for its size only
+while a container holds it, so headroom costs nothing while the box is stopped.
 [Disk pricing](/concepts/disks#pricing) covers the rates.
 
 ## Find and inspect boxes
@@ -59,11 +89,13 @@ shrinks it and `--cursor` with the returned `next_cursor` value continues.
 
 When the image builds, a devbox installs Codex, Claude Code, OpenCode, Pi,
 Node.js 22, Git, and the process utilities the selected agents need, such as
-`ps` for Codex. The SDK pins the Node.js version and installs each agent's latest release.
-`agent_harnesses=[AgentHarness.Codex]`, with `AgentHarness` imported from
-`lazycloud`, installs only Codex; `agent_harnesses=[]` installs none, which
-`Image.from_id()` and images that supply their own tools need. Installation
-needs a Debian or Ubuntu image with root build access.
+`ps` for Codex. The SDK pins the Node.js version and installs each agent's
+latest release. To install only Codex, set
+`agent_harnesses=[AgentHarness.Codex]` in Python, with `AgentHarness` imported
+from `lazycloud`, or `Agents: []lazycloud.AgentHarness{lazycloud.Codex}` in Go.
+An empty list installs none, which an image picked by its ID and images that
+supply their own tools need. Installation needs a Debian or Ubuntu image with
+root build access.
 
 After deploying, sign an agent in from an interactive terminal on your laptop:
 
@@ -115,15 +147,15 @@ Everything under `/` is on the disk, except:
 
 `deploy` prints the resolved settings:
 
-| Setting | Default | Override |
-| --- | --- | --- |
-| Idle time before it stops | 30 minutes | `keep_warm=` seconds, or `-1` to keep it running |
-| Capacity | Not reclaimable, so a session is never cut off by a reclaim | `preemptible=True` |
-| Command | Keeps the container running | `command=[...]` |
-| Containers | One, since one container writes a disk at a time | none |
+| Setting | Default | Python | Go |
+| --- | --- | --- | --- |
+| Idle time before it stops | 30 minutes | `keep_warm=` seconds, or `-1` to keep it running | `KeepWarm: new(time.Hour)`, or `new(lazycloud.KeepWarmAlways)` |
+| Capacity | Not reclaimable, so a session is never cut off by a reclaim | `preemptible=True` | `Preemptible: new(true)` |
+| Command | Keeps the container running | `command=[...]` | `Command` |
+| Containers | One, since one container writes a disk at a time | none | none |
 
-`disks=` adds more disks at other paths. Other options work as they do on a
-[pod](/concepts/pods).
+`disks=`, or `Disks` in Go, adds more disks at other paths. Other options work
+as they do on a [pod](/concepts/pods).
 
 ## Remote editors
 
@@ -161,7 +193,27 @@ files.
 
 ## The same thing as a pod
 
-A devbox is a [pod](/concepts/pods) with a role. `app.pod(ssh=True,
-disks=[Disk("box-root", size="100Gi")], command=["sleep", "infinity"])` builds
-the same machine with pod defaults, for when you need ports beside SSH or
-several named disks.
+A devbox is a [pod](/concepts/pods) with a role. A pod with SSH, a root disk and a
+command that keeps it up is the same machine with pod defaults, for when you need
+ports beside SSH or several named disks:
+
+<CodeGroup>
+
+```python Python
+box = app.pod(
+    name="box",
+    ssh=True,
+    disks=[Disk("box-root", size="100Gi")],
+    command=["sleep", "infinity"],
+)
+```
+
+```go Go
+var box = app.Pod("box", lazycloud.PodOptions{
+	SSH:     true,
+	Disks:   []lazycloud.Disk{{Name: "box-root", Size: "100Gi"}},
+	Command: []string{"sleep", "infinity"},
+})
+```
+
+</CodeGroup>

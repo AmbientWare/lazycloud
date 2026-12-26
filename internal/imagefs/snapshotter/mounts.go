@@ -4,19 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/core/snapshots/storage"
 	"github.com/containerd/errdefs"
 	gofs "github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/moby/sys/mountinfo"
 	"golang.org/x/sys/unix"
 
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
@@ -199,10 +202,10 @@ func (m *mounts) mount(r lazyRef) error {
 			Options:    []string{"ro", "default_permissions"},
 			// Read-only, keeping setuid files and device nodes as a
 			// local layer does.
-			DirectMount:      true,
-			DirectMountFlags: syscall.MS_RDONLY,
-			MaxWrite:         maxRead,
-			MaxReadAhead:     maxRead,
+			DirectMountStrict: true,
+			DirectMountFlags:  syscall.MS_RDONLY,
+			MaxWrite:          maxRead,
+			MaxReadAhead:      maxRead,
 		},
 		EntryTimeout:    &timeout,
 		AttrTimeout:     &timeout,
@@ -268,14 +271,29 @@ func (m *mounts) needed(ctx context.Context) (map[string]lazyRef, error) {
 
 // The FUSE connections of mounts a previous process left died with it, so
 // containers and disks still using them get I/O errors.
+//
+// This process never starts another, as containerd's unmount does: a child
+// closes its copies of the files open on these mounts and waits for this
+// process to answer, which it cannot while Go waits for the child.
 func clearStale(root string) error {
-	if err := mount.UnmountRecursive(filepath.Join(root, "snapshots"), unix.MNT_DETACH); err != nil {
-		return fmt.Errorf("detach stale layer mounts: %w", err)
+	root, err := filepath.EvalSymlinks(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	// The disk directory is itself the mount, which a dead connection
-	// leaves unreadable, so it is detached by name.
-	if err := unix.Unmount(filepath.Join(root, disksDir), unix.MNT_DETACH); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("detach the stale disk directory: %w", err)
+	if err != nil {
+		return fmt.Errorf("find stale mounts: %w", err)
+	}
+	layers, disks := filepath.Join(root, "snapshots")+"/", filepath.Join(root, disksDir)
+	stale, err := mountinfo.GetMounts(func(m *mountinfo.Info) (skip, stop bool) {
+		return !strings.HasPrefix(m.Mountpoint, layers) && m.Mountpoint != disks, false
+	})
+	if err != nil {
+		return fmt.Errorf("find stale mounts: %w", err)
+	}
+	for _, m := range slices.Backward(stale) {
+		if err := unix.Unmount(m.Mountpoint, unix.MNT_DETACH); err != nil && !errors.Is(err, unix.EINVAL) {
+			return fmt.Errorf("detach stale mount %s: %w", m.Mountpoint, err)
+		}
 	}
 	return nil
 }

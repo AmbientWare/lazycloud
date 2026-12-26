@@ -183,74 +183,80 @@ func extractWorkspace(archive, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create workspace: %w", err)
 	}
-	reader, err := zip.OpenReader(archive)
-	if err != nil {
-		return fmt.Errorf("open source archive: %w", err)
-	}
-	defer func() { _ = reader.Close() }()
-	if len(reader.File) > maxWorkspaceFiles {
-		return fmt.Errorf("source archive has more than %d entries", maxWorkspaceFiles)
-	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return fmt.Errorf("open workspace: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	var total int64
+	_, err = unpackSource(archive, root, writeNew)
+	return err
+}
+
+func unpackSource(archive string, root *os.Root, write func(*os.Root, string, fs.FileMode, io.Reader) error) (written int, err error) {
+	reader, err := zip.OpenReader(archive)
+	if err != nil {
+		return 0, fmt.Errorf("open source archive: %w", err)
+	}
+	defer func() { _ = reader.Close() }()
+	if len(reader.File) > maxWorkspaceFiles {
+		return 0, fmt.Errorf("source archive has more than %d entries", maxWorkspaceFiles)
+	}
+	budget := int64(maxWorkspaceBytes)
 	for _, entry := range reader.File {
 		name := filepath.FromSlash(entry.Name)
 		if !filepath.IsLocal(name) {
-			return fmt.Errorf("source archive entry %q escapes the workspace", entry.Name)
+			return written, fmt.Errorf("source archive entry %q escapes the workspace", entry.Name)
 		}
 		mode := entry.Mode()
 		switch {
 		case mode.IsDir():
 			if err := root.MkdirAll(name, 0o755); err != nil {
-				return fmt.Errorf("extract %s: %w", entry.Name, err)
+				return written, fmt.Errorf("extract %s: %w", entry.Name, err)
 			}
 			continue
 		case !mode.IsRegular():
-			return fmt.Errorf("source archive entry %q is not a regular file", entry.Name)
+			return written, fmt.Errorf("source archive entry %q is not a regular file", entry.Name)
 		}
-		if parent := filepath.Dir(name); parent != "." {
-			if err := root.MkdirAll(parent, 0o755); err != nil {
-				return fmt.Errorf("extract %s: %w", entry.Name, err)
-			}
+		perm := fs.FileMode(0o644)
+		if mode&0o111 != 0 {
+			perm = 0o755
 		}
-		written, err := extractFile(root, name, entry, maxWorkspaceBytes-total)
+		src, err := entry.Open()
 		if err != nil {
-			return fmt.Errorf("extract %s: %w", entry.Name, err)
+			return written, fmt.Errorf("extract %s: %w", entry.Name, err)
 		}
-		total += written
+		content := &io.LimitedReader{R: src, N: budget + 1}
+		err = write(root, name, perm, content)
+		_ = src.Close()
+		if err != nil {
+			return written, fmt.Errorf("extract %s: %w", entry.Name, err)
+		}
+		if budget = content.N - 1; budget < 0 {
+			return written, fmt.Errorf("extract %s: workspace exceeds %d bytes", entry.Name, int64(maxWorkspaceBytes))
+		}
+		written++
 	}
-	return nil
+	return written, nil
 }
 
-func extractFile(root *os.Root, name string, entry *zip.File, budget int64) (int64, error) {
-	perm := fs.FileMode(0o644)
-	if entry.Mode()&0o111 != 0 {
-		perm = 0o755
+func writeNew(root *os.Root, name string, perm fs.FileMode, content io.Reader) error {
+	if parent := filepath.Dir(name); parent != "." {
+		if err := root.MkdirAll(parent, 0o755); err != nil {
+			return fmt.Errorf("create directory: %w", err)
+		}
 	}
-	src, err := entry.Open()
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
-		return 0, err //nolint:wrapcheck // extractWorkspace adds the entry name
+		return fmt.Errorf("create: %w", err)
 	}
-	defer func() { _ = src.Close() }()
-	dst, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return 0, err //nolint:wrapcheck // extractWorkspace adds the entry name
+	if _, err := io.Copy(file, content); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("copy: %w", err)
 	}
-	n, err := io.Copy(dst, io.LimitReader(src, budget+1))
-	if closeErr := dst.Close(); err == nil {
-		err = closeErr
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close: %w", err)
 	}
-	if err != nil {
-		return n, err
-	}
-	if n > budget {
-		return n, fmt.Errorf("workspace exceeds %d bytes", maxWorkspaceBytes)
-	}
-	return n, nil
+	return nil
 }
 
 type imageCache struct {

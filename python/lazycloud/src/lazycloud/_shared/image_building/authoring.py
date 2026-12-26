@@ -49,32 +49,11 @@ class ImageBuildStep(ContractModel):
     groups: list[str] = Field(default_factory=list)
 
 
-class ImageSpec(ContractModel):
-    architecture: LinuxArchitecture = LinuxArchitecture.Amd64
-    base: str = ""
-    python_version: str = DEFAULT_PYTHON_VERSION
-    packages: list[str] = Field(default_factory=list)
-    commands: list[str] = Field(default_factory=list)
-    build_steps: list[ImageBuildStep] = Field(default_factory=list)
-    env: dict[str, str] = Field(default_factory=dict)
-    workdir: str = "/workspace"
-    dockerfile: str | None = None
-    context_path: str | None = None
-    context_digest: str | None = None
-    include_files_patterns: list[str] = Field(default_factory=list)
-    credential_keys: list[str] = Field(default_factory=list)
-    secrets: list[str] = Field(default_factory=list)
-    gpu: str | None = None
-    image_id: str | None = None
-    ignore_python: bool = False
-
-
 __all__ = [
     "DEFAULT_PYTHON_VERSION",
     "PROJECT_BUILD_STEP_KINDS",
     "ImageBuildStep",
     "ImageBuildStepKind",
-    "ImageSpec",
     "LinuxArchitecture",
     "PythonVersion",
 ]

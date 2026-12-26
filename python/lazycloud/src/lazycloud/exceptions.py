@@ -13,6 +13,14 @@ class ConfigurationError(SdkError):
     pass
 
 
+class ProgramError(SdkError, ValueError):
+    """The program, or a reference into it, cannot be loaded, built or deployed."""
+
+    def __init__(self, message: str, *, hint: str = "") -> None:
+        self.hint = hint
+        super().__init__(message)
+
+
 class UnsupportedFeatureError(SdkError):
     def __init__(self, target: str, features: list[str]) -> None:
         self.target = target
@@ -147,6 +155,7 @@ __all__ = [
     "FunctionOperationError",
     "HttpApiError",
     "MapSubmissionError",
+    "ProgramError",
     "RemoteTaskError",
     "SandboxConnectionError",
     "SandboxFileSystemError",
