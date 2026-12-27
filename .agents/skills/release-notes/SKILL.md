@@ -7,40 +7,22 @@ description: Make a shareable dark-mode PDF overview of what a PR or feature cha
 
 The output is one portrait PDF that reads like a PR description with pictures:
 a title, a one-line lead, then a section per area of the screen with a few
-plain bullets and the screenshots that show them. It goes to coworkers, so it
-says what changed and how to use it. How you capture and assemble it is up to
-you. The finished PDF must meet the rules below.
+bullets and the screenshots that show them. Scope is
+`/release-notes [PR number or feature]`, or the current branch against
+`origin/main`. Update an earlier doc rather than starting over.
 
-Scope is `/release-notes [PR number or feature]`, or the current branch against
-`origin/main` with no argument. When an earlier doc exists, update it rather
-than starting over.
-
-## Rules
-
-- **Audience first.** Write what a user sees and does. Leave out internals
-  (state owners, line counts, request counts, timings) unless the user asks.
-  No PR numbers in customer-facing copies.
-- **The UI's own words.** Labels and names match the components exactly.
-- **Simple bullets.** One fact per bullet, a few per section, written with
-  `unslop`. Captions name what the picture shows and don't repeat the bullets.
-- **Each fact once**, in the section that owns it. Read the built text back and
-  cut repeats.
-- **Real screens only.** Capture the running app. Never fake data or mock a
-  state. If a state (a container starting, say) isn't live, create it for
-  real on local data, or leave it out and say so. Never touch production data.
-- **Every shot earns its place.** It shows its point clearly, with the feature
-  filled in: panels it uses are on and loaded, nothing half drawn. Drop or
-  recrop any that don't.
-- 1600x1000 viewport, 2x pixels. Full screens for context, crops
-  for menus, popovers and controls.
-- **Checked before delivery.** You've looked at the page layout and read the
-  text back, and fixed what was off.
-- **Delivered to the project root** as `<feature>-overview.pdf`, untracked.
-  Never commit it. Report the path and anything left out, with why.
+- **For coworkers.** Write what a user sees and does, in the UI's exact words.
+  Leave out internals unless asked, and PR numbers in customer copies.
+- **Each fact once,** one per bullet. Captions name what the picture shows.
+- **Real screens only.** Capture the running app at 1600x1000 and 2x, with crops
+  for menus and controls. If a state isn't live, create it on local data or
+  leave it out and say so. Never touch production data.
+- **Every shot shows its point,** with panels loaded and nothing half drawn.
+- **Checked.** Look at the pages and read the text back before delivering.
+- **Delivered** to the project root as `<feature>-overview.pdf`, untracked and
+  never committed. Report the path and anything left out.
 
 ## Tools in this skill
-
-Use them or not. They encode what has worked.
 
 - `scripts/`: run `bun install` there once. Needs Node, Python with Pillow, poppler
   (`pdftoppm`, `pdftotext`) and Chromium in `~/.cache/ms-playwright`
@@ -65,8 +47,3 @@ Use them or not. They encode what has worked.
 - Dropdown menus portal out of dialogs; locate their contents on `page`.
 - Settings tabs open from the URL, for example `?settings=admin`.
 - Wait on state (a label, a selector), not long sleeps.
-
-## Subagents
-
-Use them where they help, for example capturing several areas in parallel or
-a fresh read of the text for repeats and jargon. You own the final PDF.
