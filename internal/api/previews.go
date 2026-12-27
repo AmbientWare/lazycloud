@@ -12,9 +12,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/storage"
 )
-
-var errPreviewNotRunning error = &apitypes.Error{Code: apitypes.Conflict, Message: "the preview has no ready container"}
 
 const renewEvery = 15 * time.Second
 
@@ -37,15 +36,19 @@ func (s *server) previewOut(ctx context.Context, p control.Preview) (apitypes.Pr
 	if found {
 		id := uuid.UUID(c.ID)
 		out.ContainerId = &id
-		if c.State == execution.ContainerReady {
+		if c.State == execution.ContainerReady && !c.ChangesDue {
 			out.State = apitypes.PreviewStateReady
 		}
 	}
-	if p.LoadError != nil {
-		reason := apitypes.StopReasonLoadError
-		out.StopReason, out.Error = &reason, p.LoadError
+	failure, err := s.owners.Execution.GaveUp(ctx, p.Release)
+	if err != nil {
+		return apitypes.Preview{}, err
 	}
-	if !p.Live || p.LoadError != nil {
+	if failure != nil {
+		reason := apitypes.StopReason(failure.Kind)
+		out.StopReason, out.Error = &reason, &failure.Message
+	}
+	if !p.Live || failure != nil {
 		out.State = apitypes.PreviewStateStopped
 	}
 	return out, nil
@@ -78,28 +81,35 @@ func (s *server) preview(ctx context.Context, id uuid.UUID) (identity.Workspace,
 }
 
 func (s *server) GetPreview(ctx context.Context, req GetPreviewRequestObject) (GetPreviewResponseObject, error) {
-	ws, p, err := s.preview(ctx, req.Preview)
+	out, err := s.awaitPreview(ctx, workspaceFrom(ctx).ID, req.Preview, pick.Value(req.Params.WaitSeconds))
 	if err != nil {
 		return nil, err
 	}
-	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
-	wake, cancel := s.owners.Listener.Subscribe(database.ChannelClaim, p.Release.String())
+	return GetPreview200JSONResponse(out), nil
+}
+
+func (s *server) awaitPreview(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID, waitSeconds int) (apitypes.Preview, error) {
+	wake, cancel := s.owners.Listener.Subscribe(database.ChannelClaim, id.String())
 	defer cancel()
-	deadline := time.After(wait)
+	deadline := time.After(time.Duration(waitSeconds) * time.Second)
 	poll := time.NewTicker(500 * time.Millisecond)
 	defer poll.Stop()
 	var renewed time.Time
 	for {
+		p, err := s.owners.Control.GetPreview(ctx, workspace, id)
+		if err != nil {
+			return apitypes.Preview{}, err
+		}
 		out, err := s.previewOut(ctx, p)
 		if err != nil {
-			return nil, err
+			return apitypes.Preview{}, err
 		}
-		if out.State != apitypes.PreviewStateStarting || wait == 0 {
-			return GetPreview200JSONResponse(out), nil
+		if out.State != apitypes.PreviewStateStarting || waitSeconds == 0 {
+			return out, nil
 		}
 		if time.Since(renewed) >= renewEvery {
-			if _, err := s.owners.Control.RenewPreview(ctx, p.Release); err != nil {
-				return nil, err
+			if _, err := s.owners.Control.RenewPreview(ctx, id); err != nil {
+				return apitypes.Preview{}, err
 			}
 			renewed = time.Now()
 		}
@@ -107,12 +117,9 @@ func (s *server) GetPreview(ctx context.Context, req GetPreviewRequestObject) (G
 		case <-wake:
 		case <-poll.C:
 		case <-deadline:
-			return GetPreview200JSONResponse(out), nil
+			return out, nil
 		case <-ctx.Done():
-			return GetPreview200JSONResponse(out), nil
-		}
-		if p, err = s.owners.Control.GetPreview(ctx, ws.ID, p.Release); err != nil {
-			return nil, err
+			return out, nil
 		}
 	}
 }
@@ -144,18 +151,18 @@ func (s *server) SyncPreviewFiles(ctx context.Context, req SyncPreviewFilesReque
 	if err := s.grantSpec(ctx, ws.ID, p.Spec); err != nil {
 		return nil, err
 	}
-	c, found, err := s.owners.Execution.NewestContainer(ctx, p.Release)
+	changes, err := storage.ParseDigest(req.Body.Source)
+	if err != nil {
+		return nil, apitypes.Invalid("source is not a lowercase hex digest")
+	}
+	if err := s.owners.Control.ChangePreview(ctx, ws.ID, p.Release, changes); err != nil {
+		return nil, err
+	}
+	out, err := s.awaitPreview(ctx, ws.ID, p.Release, pick.Value(req.Params.WaitSeconds))
 	if err != nil {
 		return nil, err
 	}
-	if !p.Live || !found || c.State != execution.ContainerReady || c.Host == nil {
-		return nil, errPreviewNotRunning
-	}
-	written, removed, err := s.owners.Edge.Sync(ctx, *c.Host, uuid.UUID(c.ID), req.Body)
-	if err != nil {
-		return nil, err
-	}
-	return SyncPreviewFiles200JSONResponse{Written: written, Removed: removed}, nil
+	return SyncPreviewFiles200JSONResponse(out), nil
 }
 
 func (s *server) StreamPreviewOutput(ctx context.Context, req StreamPreviewOutputRequestObject) (StreamPreviewOutputResponseObject, error) {

@@ -190,22 +190,24 @@ func (q *Queries) PruneUnownedContainerLogs(ctx context.Context, maxRows int32) 
 }
 
 const releaseContainer = `-- name: ReleaseContainer :one
-select id, state, host_id from containers
-where release_id = $1::uuid and state <> 'stopped'
-order by created_at desc, id desc
+select c.id, c.state,
+       exists (select 1 from previews p where p.release_id = c.release_id and p.changes_sha256 is distinct from c.changes_sha256)::bool as changes_due
+from containers c
+where c.release_id = $1::uuid and c.state <> 'stopped' and c.purpose = 'serve'
+order by c.created_at desc, c.id desc
 limit 1
 `
 
 type ReleaseContainerRow struct {
-	ID     uuid.UUID
-	State  string
-	HostID *uuid.UUID
+	ID         uuid.UUID
+	State      string
+	ChangesDue bool
 }
 
 func (q *Queries) ReleaseContainer(ctx context.Context, releaseID uuid.UUID) (ReleaseContainerRow, error) {
 	row := q.db.QueryRow(ctx, releaseContainer, releaseID)
 	var i ReleaseContainerRow
-	err := row.Scan(&i.ID, &i.State, &i.HostID)
+	err := row.Scan(&i.ID, &i.State, &i.ChangesDue)
 	return i, err
 }
 

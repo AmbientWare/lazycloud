@@ -61,9 +61,9 @@ func (s *Storage) CreateArtifact(ctx context.Context, workspace identity.Workspa
 	if err != nil {
 		return apitypes.ArtifactUpload{}, err
 	}
-	contentType := "application/octet-stream"
+	kind := contentType(req.Filename)
 	if req.ContentType != nil {
-		contentType = *req.ContentType
+		kind = *req.ContentType
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -85,7 +85,7 @@ func (s *Storage) CreateArtifact(ctx context.Context, workspace identity.Workspa
 		}
 		upload.Parts = []apitypes.UploadPart{{Number: 1, Offset: 0, SizeBytes: req.SizeBytes, Url: r.URL}}
 	} else {
-		uploadID, parts, err := s.startMultipart(ctx, s.platform, key, contentType, req.SizeBytes, artifactPartBytes, lifetime)
+		uploadID, parts, err := s.startMultipart(ctx, s.platform, key, kind, req.SizeBytes, artifactPartBytes, lifetime)
 		if err != nil {
 			return apitypes.ArtifactUpload{}, err
 		}
@@ -94,7 +94,7 @@ func (s *Storage) CreateArtifact(ctx context.Context, workspace identity.Workspa
 	}
 	row, err := s.queries.InsertArtifact(ctx, InsertArtifactParams{
 		ID: id, WorkspaceID: uuid.UUID(workspace), TaskID: &req.TaskId, AppID: &task.AppID, AppName: &task.AppName,
-		Filename: req.Filename, ContentType: contentType, SizeBytes: req.SizeBytes, UploadID: upload.UploadId,
+		Filename: req.Filename, ContentType: kind, SizeBytes: req.SizeBytes, UploadID: upload.UploadId,
 		RetentionSeconds: int64(retention.Seconds()),
 	})
 	if err != nil {

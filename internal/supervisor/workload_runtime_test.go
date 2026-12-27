@@ -20,7 +20,9 @@ func (c *linkConn) configureWith(t *testing.T, cfg *hostproto.Configure) {
 		t.Fatal(err)
 	}
 	cfg.RunnerCommand = []string{"python3", "-m", "runner"}
-	cfg.WorkingDirectory = workspace
+	if cfg.WorkingDirectory == "" {
+		cfg.WorkingDirectory = workspace
+	}
 	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: cfg}})
 }
 

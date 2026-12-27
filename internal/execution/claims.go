@@ -29,12 +29,13 @@ var ErrNotAssigned = errors.New("container is not assigned to this host")
 
 // ClaimedTask is a task a container's slot runs as attempt Attempt.
 type ClaimedTask struct {
-	Task        TaskID
-	Attempt     AttemptID
-	Number      int
-	MaxAttempts int
-	Input       json.RawMessage
-	Deadline    time.Time
+	Task         TaskID
+	Attempt      AttemptID
+	Number       int
+	MaxAttempts  int
+	RetryOnError bool
+	Input        json.RawMessage
+	Deadline     time.Time
 	// Root is the root of the task's call graph, the task itself when no
 	// task spawned it; Parent is set when one did.
 	Root   TaskID
@@ -139,14 +140,15 @@ func (e *Execution) claimOnce(ctx context.Context, host compute.HostID, containe
 			}
 			return nil
 		}
+		policy := RetryPolicyOf(spec)
 		claimed = make([]ClaimedTask, len(rows))
 		ids := make([]uuid.UUID, len(rows))
 		index := make(map[uuid.UUID]int, len(rows))
 		for n, row := range rows {
 			claimed[n] = ClaimedTask{
 				Task: TaskID(row.TaskID), Attempt: AttemptID(row.AttemptID), Number: int(row.Number),
-				MaxAttempts: int(row.MaxAttempts),
-				Input:       row.Data, Deadline: row.DeadlineAt,
+				MaxAttempts: int(row.MaxAttempts), RetryOnError: policy.Retries(FailureUserError, int(row.Number), int(row.MaxAttempts)),
+				Input: row.Data, Deadline: row.DeadlineAt,
 				Root: TaskID(row.RootTaskID), Parent: (*TaskID)(row.ParentTaskID),
 			}
 			claimed[n].TraceParent = pick.Value(row.Traceparent)

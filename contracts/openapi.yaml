@@ -9,6 +9,8 @@ security:
   - session: []
 # An operation with x-lazycloud-scope: account acts for the caller's account.
 # A token restricted to one workspace, or a container, is refused it.
+# One with x-lazycloud-sdk: true is part of every SDK: the conformance rows of
+# each language must reach it on a platform run.
 paths:
   # Identity: accounts, sessions, tokens, device login, workspaces, members
   # and invitations. Browser sign-in (/auth/start and
@@ -553,6 +555,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     post:
       operationId: createSourceUpload
+      x-lazycloud-sdk: true
       summary: Register a source archive by digest and get an upload URL when it is missing
       requestBody:
         required: true
@@ -594,6 +597,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: submitTasks
+      x-lazycloud-sdk: true
       summary: Admit one task per input against the function's active release
       requestBody:
         required: true
@@ -615,6 +619,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: runTask
+      x-lazycloud-sdk: true
       summary: Admit one task and stream it until it finishes or the wait passes
       description: >-
         Admits one input as submitTasks does, then streams its log entries
@@ -643,6 +648,7 @@ paths:
       - $ref: "#/components/parameters/TaskPath"
     get:
       operationId: getTask
+      x-lazycloud-sdk: true
       summary: Read a task, optionally waiting until it finishes
       parameters:
         - name: wait_seconds
@@ -662,6 +668,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     post:
       operationId: waitTasks
+      x-lazycloud-sdk: true
       summary: Read the listed tasks that have finished, waiting until one has
       description: >-
         Answers as soon as at least one listed task has finished or is not
@@ -686,6 +693,7 @@ paths:
       - $ref: "#/components/parameters/TaskPath"
     get:
       operationId: getTaskResult
+      x-lazycloud-sdk: true
       summary: The value a succeeded task returned
       responses:
         "200":
@@ -701,6 +709,7 @@ paths:
       - $ref: "#/components/parameters/TaskPath"
     get:
       operationId: streamTaskLogs
+      x-lazycloud-sdk: true
       summary: Log lines after a cursor, one JSON LogEntry per line
       description: >-
         A followed stream writes a blank line after 15 seconds without
@@ -727,6 +736,7 @@ paths:
       - $ref: "#/components/parameters/TaskPath"
     post:
       operationId: cancelTask
+      x-lazycloud-sdk: true
       summary: Cancel a queued or running task
       responses:
         "200":
@@ -840,6 +850,7 @@ paths:
       - $ref: "#/components/parameters/AppPath"
     post:
       operationId: prepareRelease
+      x-lazycloud-sdk: true
       tags: [control]
       summary: A release that runs this definition, for calls from a working tree
       description: >-
@@ -865,6 +876,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listWorkloads
+      x-lazycloud-sdk: true
       tags: [control]
       summary: Deployed workloads, by app, name and kind
       parameters:
@@ -903,6 +915,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     get:
       operationId: getWorkload
+      x-lazycloud-sdk: true
       tags: [control]
       summary: The workload, the definition its active version runs and where it answers
       parameters:
@@ -916,6 +929,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteWorkload
+      x-lazycloud-sdk: true
       tags: [control]
       summary: Delete the workload and every version of it
       description: >-
@@ -937,6 +951,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: stopWorkload
+      x-lazycloud-sdk: true
       tags: [control]
       summary: Stop admission and drain the workload, keeping its definition
       description: Queued tasks are cancelled; running tasks finish.
@@ -956,6 +971,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: startWorkload
+      x-lazycloud-sdk: true
       tags: [control]
       summary: Start the workload again, optionally on an earlier version
       requestBody:
@@ -978,6 +994,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: scaleWorkload
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Hold a pod at a number of containers
       description: >-
@@ -1166,6 +1183,7 @@ paths:
       - $ref: "#/components/parameters/TaskPath"
     post:
       operationId: rerunTask
+      x-lazycloud-sdk: true
       tags: [control]
       summary: Submit the task's input again to the release it ran on
       responses:
@@ -1212,6 +1230,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     get:
       operationId: getContainer
+      x-lazycloud-sdk: true
       tags: [control]
       responses:
         "200":
@@ -1227,6 +1246,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     post:
       operationId: stopContainer
+      x-lazycloud-sdk: true
       tags: [control]
       summary: Stop the container now
       description: >-
@@ -1246,6 +1266,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     get:
       operationId: streamContainerLogs
+      x-lazycloud-sdk: true
       tags: [control]
       summary: Log lines of the tasks the container ran, one JSON LogEntry per line
       description: >-
@@ -1303,6 +1324,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     put:
       operationId: setSecret
+      x-lazycloud-sdk: true
       tags: [secrets]
       summary: Create the secret or replace its value
       description: >-
@@ -1329,6 +1351,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteSecret
+      x-lazycloud-sdk: true
       tags: [secrets]
       responses:
         "204":
@@ -1341,6 +1364,7 @@ paths:
       - $ref: "#/components/parameters/SecretPath"
     get:
       operationId: getSecretValue
+      x-lazycloud-sdk: true
       tags: [secrets]
       summary: Reveal a secret's value
       description: The only operation that returns a value.
@@ -1464,6 +1488,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listVolumes
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Volumes in the workspace, by name
       parameters:
@@ -1478,6 +1503,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: createVolume
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Create a volume, or return the active one of that name
       requestBody:
@@ -1499,6 +1525,7 @@ paths:
       - $ref: "#/components/parameters/VolumePath"
     delete:
       operationId: deleteVolume
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Delete a volume and its files
       description: >-
@@ -1515,6 +1542,7 @@ paths:
       - $ref: "#/components/parameters/VolumePath"
     get:
       operationId: listVolumeFiles
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: The entries of one directory, files and directories by name
       parameters:
@@ -1535,6 +1563,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: removeVolumeFiles
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Remove a file, or a directory and everything under it
       parameters:
@@ -1556,6 +1585,7 @@ paths:
       - $ref: "#/components/parameters/VolumePath"
     get:
       operationId: statVolumeFile
+      x-lazycloud-sdk: true
       tags: [storage]
       parameters:
         - name: path
@@ -1575,6 +1605,7 @@ paths:
       - $ref: "#/components/parameters/VolumePath"
     post:
       operationId: moveVolumeFile
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Move or rename a file or directory within the volume
       requestBody:
@@ -1596,6 +1627,7 @@ paths:
       - $ref: "#/components/parameters/VolumePath"
     post:
       operationId: presignVolumeFile
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: A presigned URL that reads, writes or uploads a part of one file
       requestBody:
@@ -1617,6 +1649,7 @@ paths:
       - $ref: "#/components/parameters/VolumePath"
     post:
       operationId: createVolumeUpload
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Start a multipart upload of one file and presign its parts
       requestBody:
@@ -1638,6 +1671,7 @@ paths:
       - $ref: "#/components/parameters/VolumePath"
     post:
       operationId: completeVolumeUpload
+      x-lazycloud-sdk: true
       tags: [storage]
       requestBody:
         required: true
@@ -1658,6 +1692,7 @@ paths:
       - $ref: "#/components/parameters/VolumePath"
     post:
       operationId: abortVolumeUpload
+      x-lazycloud-sdk: true
       tags: [storage]
       requestBody:
         required: true
@@ -1673,6 +1708,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listDisks
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Disks in the workspace, by name
       parameters:
@@ -1692,6 +1728,7 @@ paths:
       - $ref: "#/components/parameters/DiskPath"
     delete:
       operationId: deleteDisk
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Delete a disk and everything written to it
       description: Refused with `conflict` while a container holds the disk.
@@ -1706,6 +1743,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listDatabases
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Databases in the workspace, by name
       parameters:
@@ -1724,6 +1762,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: createDatabase
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Create a database, empty or from a backup
       description: >-
@@ -1753,6 +1792,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: getDatabaseOptions
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Whether the workspace can have databases, and what a database can be
       responses:
@@ -1779,6 +1819,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     patch:
       operationId: updateDatabase
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Change the database's size, volume, high availability or public address
       description: >-
@@ -1801,6 +1842,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteDatabase
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Delete the database, its secrets and its volume
       description: >-
@@ -1828,6 +1870,7 @@ paths:
       - $ref: "#/components/parameters/DatabasePath"
     post:
       operationId: startDatabase
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Run a stopped database again
       responses:
@@ -1844,6 +1887,7 @@ paths:
       - $ref: "#/components/parameters/DatabasePath"
     post:
       operationId: stopDatabase
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Stop the engine and keep the database, its volume and its backups
       responses:
@@ -1860,6 +1904,7 @@ paths:
       - $ref: "#/components/parameters/DatabasePath"
     get:
       operationId: streamDatabaseLogs
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: What the database's engine wrote, one JSON ContainerLogEntry per line
       description: >-
@@ -1906,6 +1951,7 @@ paths:
       - $ref: "#/components/parameters/DatabasePath"
     get:
       operationId: listDatabaseCredentials
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: The database's credentials, the default first and then by name
       parameters:
@@ -1920,6 +1966,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: createDatabaseCredential
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Add a user to the database with a password of its own
       description: >-
@@ -1961,6 +2008,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteDatabaseCredential
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Remove the user, its secrets and its sessions
       description: >-
@@ -1977,6 +2025,7 @@ paths:
       - $ref: "#/components/parameters/DatabaseCredentialPath"
     post:
       operationId: rotateDatabaseCredential
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Give the credential a new password
       description: >-
@@ -1997,6 +2046,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listDatabaseBackups
+      x-lazycloud-sdk: true
       tags: [databases]
       summary: Backups in the workspace, newest first, those of deleted databases included
       parameters:
@@ -2078,6 +2128,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: createArtifact
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Start saving an artifact for a task and presign its upload
       requestBody:
@@ -2113,6 +2164,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     post:
       operationId: deleteArtifacts
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Delete up to 100 artifacts
       requestBody:
@@ -2134,6 +2186,7 @@ paths:
       - $ref: "#/components/parameters/ArtifactPath"
     get:
       operationId: getArtifact
+      x-lazycloud-sdk: true
       tags: [storage]
       responses:
         "200":
@@ -2149,6 +2202,7 @@ paths:
       - $ref: "#/components/parameters/ArtifactPath"
     post:
       operationId: completeArtifact
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Record an uploaded artifact and start its retention
       requestBody:
@@ -2170,6 +2224,7 @@ paths:
       - $ref: "#/components/parameters/ArtifactPath"
     post:
       operationId: presignArtifact
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: A presigned GET for the artifact's bytes
       requestBody:
@@ -2209,6 +2264,7 @@ paths:
       - $ref: "#/components/parameters/QueuePath"
     get:
       operationId: getQueue
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: The queue's size; a queue never written has size 0
       responses:
@@ -2220,6 +2276,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteQueue
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Delete the queue and its messages
       responses:
@@ -2232,6 +2289,7 @@ paths:
       - $ref: "#/components/parameters/QueuePath"
     post:
       operationId: putQueueMessages
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Append messages in order, creating the queue on first use
       requestBody:
@@ -2249,6 +2307,7 @@ paths:
       - $ref: "#/components/parameters/QueuePath"
     post:
       operationId: popQueueMessage
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Remove and return the oldest message
       parameters:
@@ -2270,6 +2329,7 @@ paths:
       - $ref: "#/components/parameters/QueuePath"
     get:
       operationId: peekQueueMessage
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: The oldest message without removing it
       responses:
@@ -2304,6 +2364,7 @@ paths:
       - $ref: "#/components/parameters/MapPath"
     get:
       operationId: getMap
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Live key count and expiry statistics; a map never written is empty
       responses:
@@ -2315,6 +2376,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteMap
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Delete the map and its keys
       responses:
@@ -2327,6 +2389,7 @@ paths:
       - $ref: "#/components/parameters/MapPath"
     get:
       operationId: listMapKeys
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Live keys in byte order, optionally with a prefix
       parameters:
@@ -2352,6 +2415,7 @@ paths:
       - $ref: "#/components/parameters/MapKeyPath"
     get:
       operationId: getMapEntry
+      x-lazycloud-sdk: true
       tags: [storage]
       responses:
         "200":
@@ -2362,6 +2426,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     put:
       operationId: setMapEntry
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Write a key, creating the map on first use
       description: >-
@@ -2382,6 +2447,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteMapEntry
+      x-lazycloud-sdk: true
       tags: [storage]
       summary: Delete a key; a missing key is `not_found`
       parameters:
@@ -2398,6 +2464,7 @@ paths:
     post:
       tags: [images]
       operationId: resolveImage
+      x-lazycloud-sdk: true
       summary: Resolve a definition to its image without starting a build
       description: >-
         Pins every base image by digest and computes the image identity. The
@@ -2422,6 +2489,7 @@ paths:
     get:
       tags: [images]
       operationId: listImages
+      x-lazycloud-sdk: true
       summary: The images the workspace built or published, newest first
       parameters:
         - $ref: "#/components/parameters/Cursor"
@@ -2436,6 +2504,7 @@ paths:
     post:
       tags: [images]
       operationId: buildImage
+      x-lazycloud-sdk: true
       summary: Resolve a definition and build its image unless it is ready
       description: >-
         Equal definitions share one image across workspaces, and a request
@@ -2465,6 +2534,7 @@ paths:
     get:
       tags: [images]
       operationId: getImage
+      x-lazycloud-sdk: true
       summary: An image the workspace resolved
       responses:
         "200":
@@ -2476,6 +2546,7 @@ paths:
     delete:
       tags: [images]
       operationId: deleteImage
+      x-lazycloud-sdk: true
       summary: Delete an image from the workspace
       description: >-
         Refused with `conflict` while the image is in use: a build the
@@ -2515,6 +2586,7 @@ paths:
     get:
       tags: [images]
       operationId: getImageBuild
+      x-lazycloud-sdk: true
       summary: Read a build, optionally waiting until it finishes
       parameters:
         - name: wait_seconds
@@ -2536,6 +2608,7 @@ paths:
     get:
       tags: [images]
       operationId: streamImageBuildLogs
+      x-lazycloud-sdk: true
       summary: Build output after a cursor, one JSON ImageBuildLogEntry per line
       description: >-
         A followed stream ends when the build finishes and writes a blank line
@@ -2709,6 +2782,7 @@ paths:
       - $ref: "#/components/parameters/PreviewPath"
     get:
       operationId: getPreview
+      x-lazycloud-sdk: true
       summary: Read a preview, optionally waiting until its container is ready
       parameters:
         - name: wait_seconds
@@ -2739,23 +2813,30 @@ paths:
       - $ref: "#/components/parameters/PreviewPath"
     post:
       operationId: syncPreviewFiles
-      summary: Write and remove files in the preview container's workspace
+      summary: Set what the preview runs in place of its source's files
       description: >-
-        The body is a tar archive of the files to write, paths relative to
-        the workspace, at most 64 MiB. A path to remove is a regular entry of size zero carrying
-        the PAX record `LAZYCLOUD.removed=1`. The container's runners restart
-        once their current work finishes.
+        The changes replace those of the request before and apply to every
+        container the preview starts from then on. A ready container gets them
+        at once: its runners restart after their current work finishes. A
+        preview that failed starts another container, also when the changes are
+        the ones it failed with. The answer is `starting` until a ready
+        container has the changes; getPreview waits for it.
+      parameters:
+        - name: wait_seconds
+          in: query
+          description: Hold the request until the container has the changes and is ready or the preview stops, or this many seconds pass.
+          schema: { type: integer, minimum: 0, maximum: 60, default: 0 }
       requestBody:
         required: true
         content:
-          application/octet-stream:
-            schema: { type: string, format: binary }
+          application/json:
+            schema: { $ref: "#/components/schemas/PreviewChanges" }
       responses:
         "200":
-          description: What was applied
+          description: The preview
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/PreviewSync" }
+              schema: { $ref: "#/components/schemas/Preview" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{workspace}/previews/{preview}/output:
@@ -3845,6 +3926,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     post:
       operationId: createInstance
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Start a container of a release outside its deployment's count
       description: >-
@@ -3871,6 +3953,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     post:
       operationId: connectContainer
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Wait until the container is ready
       description: >-
@@ -3895,6 +3978,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     get:
       operationId: streamContainerOutput
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: What the container wrote outside task attempts, one JSON ContainerLogEntry per line
       description: >-
@@ -3920,6 +4004,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     get:
       operationId: listProcesses
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Processes started through the API, with those that exited in the last five minutes
       responses:
@@ -3931,6 +4016,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: startProcess
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Start a process in the container
       description: >-
@@ -3956,6 +4042,7 @@ paths:
       - $ref: "#/components/parameters/ProcessPath"
     get:
       operationId: getProcess
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: A process's state and the first 256 KiB of each output stream
       description: A result stays readable for five minutes after the process exits.
@@ -3979,6 +4066,7 @@ paths:
       - $ref: "#/components/parameters/ProcessPath"
     post:
       operationId: killProcess
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Signal the process's group; a process that already exited is not an error
       requestBody:
@@ -3996,6 +4084,7 @@ paths:
       - $ref: "#/components/parameters/ContainerFilePath"
     get:
       operationId: listContainerFiles
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: A directory's entries by name, or the one entry of a file
       parameters:
@@ -4011,6 +4100,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteContainerFile
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Delete a file; a missing one is not an error and a directory is refused
       responses:
@@ -4024,6 +4114,7 @@ paths:
       - $ref: "#/components/parameters/ContainerFilePath"
     get:
       operationId: statContainerFile
+      x-lazycloud-sdk: true
       tags: [workloads]
       responses:
         "200":
@@ -4040,6 +4131,7 @@ paths:
       - $ref: "#/components/parameters/ContainerFilePath"
     get:
       operationId: downloadContainerFile
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: A file's bytes
       description: >-
@@ -4064,6 +4156,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     put:
       operationId: uploadContainerFile
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Write a file and its parent directories; the replace is atomic
       parameters:
@@ -4086,6 +4179,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     post:
       operationId: findInContainerFiles
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Every occurrence of a literal string in the UTF-8 files under a path
       requestBody:
@@ -4107,6 +4201,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     post:
       operationId: replaceInContainerFiles
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Replace every occurrence of a literal string in the UTF-8 files under a path
       requestBody:
@@ -4129,6 +4224,7 @@ paths:
       - $ref: "#/components/parameters/ContainerFilePath"
     post:
       operationId: createContainerDirectory
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Create a directory and its parents
       parameters:
@@ -4140,6 +4236,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteContainerDirectory
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Delete a directory and everything in it; a missing one is not an error
       responses:
@@ -4152,6 +4249,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     get:
       operationId: listContainerPorts
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: The container's exposed ports and their URLs
       responses:
@@ -4163,6 +4261,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: exposeContainerPort
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Answer HTTP on a port the container listens on, for as long as it runs
       requestBody:
@@ -4184,6 +4283,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     get:
       operationId: getContainerNetwork
+      x-lazycloud-sdk: true
       tags: [workloads]
       responses:
         "200":
@@ -4194,6 +4294,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     put:
       operationId: setContainerNetwork
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Block outbound traffic, limit it to CIDR ranges, or open it
       description: An allow list wins over block_network.
@@ -4216,8 +4317,9 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     put:
       operationId: setContainerTtl
+      x-lazycloud-sdk: true
       tags: [workloads]
-      summary: Keep an instance up for ttl more idle seconds, or without a limit for 0 or -1
+      summary: Keep an instance up for ttl more idle seconds, or without a limit for -1
       requestBody:
         required: true
         content:
@@ -4237,6 +4339,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     post:
       operationId: snapshotContainer
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Checkpoint the container's memory and filesystem; it keeps running
       description: >-
@@ -4260,6 +4363,7 @@ paths:
       - $ref: "#/components/parameters/MemorySnapshotPath"
     delete:
       operationId: deleteMemorySnapshot
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Delete a memory snapshot and its stored checkpoint
       description: >-
@@ -4276,6 +4380,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     post:
       operationId: createFilesystemImage
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Publish the container's filesystem, without its mounts, as an image
       description: Answers once the image is published; `Image.from_id` reuses it.
@@ -4320,6 +4425,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listSandboxes
+      x-lazycloud-sdk: true
       tags: [workloads]
       summary: Sandbox containers, newest first
       parameters:
@@ -4345,6 +4451,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: getSandboxStats
+      x-lazycloud-sdk: true
       tags: [workloads]
       parameters:
         - name: app
@@ -5113,7 +5220,7 @@ components:
 
     SourceUploadRequest:
       type: object
-      required: [sha256, size_bytes]
+      required: [sha256, size_bytes, files, unpacked_bytes]
       properties:
         sha256: { $ref: "#/components/schemas/Sha256" }
         size_bytes:
@@ -5121,6 +5228,15 @@ components:
           format: int64
           minimum: 1
           maximum: 536870912
+        files:
+          description: How many entries the archive holds.
+          type: integer
+          minimum: 0
+        unpacked_bytes:
+          description: The total size of the archive's files once unpacked.
+          type: integer
+          format: int64
+          minimum: 0
 
     SourceUpload:
       type: object
@@ -5243,7 +5359,7 @@ components:
         # autoscaler.min_containers is above zero. -1 leaves idle containers
         # above the minimum to the planner, which stops them at once.
         keep_warm_seconds:
-          description: Idle seconds before a container above the minimum stops.
+          description: Idle seconds before a container stops; -1 never. Pods refuse 0.
           type: integer
           minimum: -1
           maximum: 86400
@@ -5705,8 +5821,12 @@ components:
         Callables the runner invokes with a context object, each named the
         way the runtime names a handler. on_start runs once per
         runner process after the handler loads, and its failure is a load
-        error. The others run in the container around each attempt, in
-        order; their failures are logged and do not change the outcome.
+        error. on_stop runs once per runner process when its container is
+        told to stop or a preview reloads its code, after the running work
+        ended. It has 2 seconds, its failures are logged, and a runner that
+        is killed or crashes does not run it. The others run in the container
+        around each attempt, in order; their failures are logged and do not
+        change the outcome.
       type: object
       properties:
         on_start: { $ref: "#/components/schemas/HookReferences" }
@@ -5716,6 +5836,7 @@ components:
         on_retry: { $ref: "#/components/schemas/HookReferences" }
         on_failure: { $ref: "#/components/schemas/HookReferences" }
         on_finish: { $ref: "#/components/schemas/HookReferences" }
+        on_stop: { $ref: "#/components/schemas/HookReferences" }
 
     HookReferences:
       type: array
@@ -6801,10 +6922,10 @@ components:
           type: string
           pattern: "^[^/\\x00-\\x1f\\x7f]{1,255}$"
         content_type:
+          description: Told from the filename's extension when absent.
           type: string
           minLength: 1
           maxLength: 255
-          default: application/octet-stream
         size_bytes:
           type: integer
           format: int64
@@ -7175,7 +7296,7 @@ components:
         role: { $ref: "#/components/schemas/PodRole" }
         scaling: { $ref: "#/components/schemas/Scaling" }
         url:
-          description: Where a pod or HTTP workload answers.
+          description: Where a function, endpoint, web app or pod with a port answers.
           type: string
 
     WorkloadDetail:
@@ -7341,8 +7462,8 @@ components:
         before commands.
       type: object
       properties:
-        # Without one the image gets no Python: it names a base image or a
-        # Dockerfile and installs no Python packages.
+        # Without one the image gets no Python and installs no Python
+        # packages.
         python_version:
           description: A supported minor release or an exact patch release.
           type: string
@@ -7352,7 +7473,8 @@ components:
           type: boolean
           default: false
         # Without a base image the image starts from the platform's Python
-        # image for python_version.
+        # image for python_version, or from a small Debian with CA
+        # certificates and curl when it names no Python either.
         base_image:
           description: A registry image to start from.
           type: string
@@ -7403,11 +7525,12 @@ components:
 
     ImageStepKind:
       type: string
-      enum: [shell, pip, micromamba, uv_project, poetry_project, pyproject, micromamba_environment]
+      enum: [shell, docker, pip, micromamba, uv_project, poetry_project, pyproject, micromamba_environment]
 
     ImageStep:
       description: >-
-        shell runs command. pip and micromamba install args. Project kinds
+        shell runs command. docker installs Docker, which needs a Debian or Ubuntu
+        base. pip and micromamba install args. Project kinds
         install the project at args[0] with extras args[1:] and groups.
         micromamba_environment creates the environment from the file at
         args[0].
@@ -7716,18 +7839,24 @@ components:
           description: Where the preview answers; a function preview takes tasks through the API.
           type: string
         stop_reason:
-          description: Why the preview stopped on its own, such as load_error.
+          description: Why a preview that has not ended starts no container before new changes.
           allOf: [{ $ref: "#/components/schemas/StopReason" }]
         error: { type: string }
-        expires_at: { type: string, format: date-time }
+        expires_at:
+          description: When the preview ends unless it is renewed; absent once it ended.
+          type: string
+          format: date-time
         created_at: { type: string, format: date-time }
 
-    PreviewSync:
+    PreviewChanges:
+      description: >-
+        `source` is an uploaded source archive of every file that differs from
+        the preview's own source. An entry whose comment is
+        `LAZYCLOUD.removed` removes its path.
       type: object
-      required: [written, removed]
+      required: [source]
       properties:
-        written: { type: integer }
-        removed: { type: integer }
+        source: { $ref: "#/components/schemas/Sha256" }
 
     HttpRequest:
       description: >-
@@ -9778,10 +9907,8 @@ components:
           type: array
           maxItems: 1024
           items: { type: string, maxLength: 65536 }
-        # Defaults to the release's keep_warm_seconds; -1 keeps the instance
-        # up until it is stopped.
         timeout_seconds:
-          description: Seconds the instance stays up without connections or calls.
+          description: Idle seconds before the instance stops; -1 never. 0 is refused.
           type: integer
           minimum: -1
           maximum: 604800
@@ -9793,7 +9920,7 @@ components:
 
     Instance:
       type: object
-      required: [id, release_id, app, name, kind, state, created_at]
+      required: [id, release_id, app, name, kind, state, timeout_seconds, created_at]
       properties:
         id: { type: string, format: uuid }
         release_id: { type: string, format: uuid }
@@ -9805,7 +9932,7 @@ components:
           description: The first port's URL, when the instance has ports.
           type: string
         timeout_seconds:
-          description: The idle lifetime; -1 is none.
+          description: The idle seconds it stops after; -1 keeps it up until it is stopped.
           type: integer
         expires_at:
           description: When the instance stops unless something keeps it up.
@@ -10005,6 +10132,7 @@ components:
       required: [ttl]
       properties:
         ttl:
+          description: Seconds above 0, or -1 to keep the instance up until it is stopped.
           type: integer
           minimum: -1
           maximum: 604800

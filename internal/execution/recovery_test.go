@@ -52,7 +52,7 @@ func TestLostHostStopsItsContainersAndRetriesAttempts(t *testing.T) {
 	lost := runningAttempt(t, pool, `{"retry_policy": {"max_attempts": 2}}`, 2)
 	alive := runningAttempt(t, pool, `{"retry_policy": {"max_attempts": 2}}`, 2)
 	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(lost.host))
-	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(alive.host))
+	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() + interval '1 hour' where id = $1", uuid.UUID(alive.host))
 	dbtest.ServingServer(t, pool)
 
 	if err := e.ReleaseLostHosts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {

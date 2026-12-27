@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -33,7 +34,8 @@ type ContainerExit struct {
 	Preempted bool
 	// Final marks a failed start no retry can pass, so the release stops
 	// starting at once.
-	Final bool
+	Final      bool
+	Superseded bool
 }
 
 func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container ContainerID, exit ContainerExit) error {
@@ -54,8 +56,12 @@ func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container Co
 	}
 
 	reason := exit.Reason
-	if exitedBeforeReady(ContainerState(row.State), reason) {
+	podLoadsNothing := row.WorkloadKind == string(apitypes.WorkloadKindPod) && reason == StopLoadError
+	if podLoadsNothing || exitedBeforeReady(ContainerState(row.State), reason) {
 		reason = StopStartFailed
+	}
+	if exit.Superseded && (reason == StopLoadError || reason == StopStartFailed) {
+		return e.notifyStopped(ctx, tx, row.HostID, row.ReleaseID, row.ImageBuildID)
 	}
 	var failQueued *Failure
 	switch reason {

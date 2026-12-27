@@ -44,6 +44,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/databases/databasestest"
 	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
 	"github.com/AmbientWare/lazycloud/internal/images"
@@ -316,7 +317,7 @@ func (e *env) deployApp(app string) apitypes.Deployment {
 	digest := hex.EncodeToString(sum[:])
 	var upload apitypes.SourceUpload
 	if status := e.do("POST", "/v1/workspaces/acme/sources", e.owner,
-		apitypes.SourceUploadRequest{Sha256: digest, SizeBytes: int64(len(archive))}, &upload); status != 200 || upload.Upload == nil {
+		apitypes.SourceUploadRequest{Sha256: digest, SizeBytes: int64(len(archive)), Files: 1, UnpackedBytes: 512}, &upload); status != 200 || upload.Upload == nil {
 		e.t.Fatalf("source upload: %d %+v", status, upload)
 	}
 	req, err := http.NewRequestWithContext(e.t.Context(), string(upload.Upload.Method), upload.Upload.Url, bytes.NewReader(archive))
@@ -332,7 +333,7 @@ func (e *env) deployApp(app string) apitypes.Deployment {
 	}
 	_ = resp.Body.Close()
 	if status := e.do("POST", "/v1/workspaces/acme/sources", e.owner,
-		apitypes.SourceUploadRequest{Sha256: digest, SizeBytes: int64(len(archive))}, &upload); status != 200 || !upload.Present {
+		apitypes.SourceUploadRequest{Sha256: digest, SizeBytes: int64(len(archive)), Files: 1, UnpackedBytes: 512}, &upload); status != 200 || !upload.Present {
 		e.t.Fatalf("source registration: %d %+v", status, upload)
 	}
 	spec := apitypes.WorkloadSpec{
@@ -389,8 +390,13 @@ func TestAuthenticationAuthorizationAndValidation(t *testing.T) {
 		t.Fatalf("missing workload: %d %+v", status, apiErr)
 	}
 	if status := e.do("POST", "/v1/workspaces/acme/sources", e.owner,
-		map[string]any{"sha256": "XYZ", "size_bytes": 10}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
+		map[string]any{"sha256": "XYZ", "size_bytes": 10, "files": 1, "unpacked_bytes": 10}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
 		t.Fatalf("bad digest: %d %+v", status, apiErr)
+	}
+	if status := e.do("POST", "/v1/workspaces/acme/sources", e.owner, apitypes.SourceUploadRequest{
+		Sha256: strings.Repeat("a", 64), SizeBytes: 10, Files: 1, UnpackedBytes: hostproto.MaxUnpackedSource + 1,
+	}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
+		t.Fatalf("a source no host unpacks: %d %+v", status, apiErr)
 	}
 	if status := e.do("POST", "/v1/tokens", e.owner,
 		map[string]any{"name": "ci", "expires_in_days": 1}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {

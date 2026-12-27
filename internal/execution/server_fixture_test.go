@@ -2,8 +2,6 @@ package execution
 
 import (
 	"context"
-	"log/slog"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -72,16 +70,7 @@ values ($1, $2, $3, $4, $5, $6, 1000, 1 << 28, now()) returning id`,
 
 func listen(t *testing.T, pool *pgxpool.Pool) *database.Listener {
 	t.Helper()
-	l := database.NewListener(pool, slog.New(slog.DiscardHandler),
-		database.ChannelHost, database.ChannelTask, database.ChannelTaskFinished, database.ChannelClaim)
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	wg.Go(func() { _ = l.Run(ctx) })
-	t.Cleanup(func() {
-		cancel()
-		wg.Wait()
-	})
-	return l
+	return dbtest.NewListener(t, pool, database.ChannelHost, database.ChannelTask, database.ChannelTaskFinished, database.ChannelClaim)
 }
 
 func jsonInputs(n int) []TaskInput {

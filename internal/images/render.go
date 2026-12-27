@@ -24,6 +24,7 @@ import (
 const (
 	uvImage            = "ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c"
 	pythonBaseOS       = "docker.io/library/debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+	defaultBase        = "docker.io/library/buildpack-deps:trixie-curl@sha256:0ef1f7985094f84de459839374fcab108f9d03dd4b324b68bdc6daf7a7905f4c"
 	micromambaImage    = "docker.io/mambaorg/micromamba:2.9.0@sha256:e0a99b0f17a759e14c2f967dc0ca2d3a3c1ca3c62955f4d20bba770eaaf0184d"
 	poetryVersion      = "2.2.1"
 	managedPython      = "/opt/runtime-python"
@@ -168,23 +169,16 @@ func validate(def apitypes.ImageDefinition) (spec, error) {
 		s.context = digest[:]
 	}
 	if s.python == nil {
-		if err := s.checkWithoutPython(); err != nil {
-			return spec{}, err
+		switch {
+		case s.micromamba:
+			return spec{}, apitypes.Invalid("micromamba needs python_version")
+		case s.stepsUseUV():
+			return spec{}, apitypes.Invalid("Python packages and projects need python_version")
+		case s.base == "" && s.dockerfile == "":
+			s.base = defaultBase
 		}
 	}
 	return s, nil
-}
-
-func (s spec) checkWithoutPython() error {
-	switch {
-	case s.managed():
-		return apitypes.Invalid("an image without python_version needs a base image or a Dockerfile")
-	case s.micromamba:
-		return apitypes.Invalid("micromamba needs python_version")
-	case s.stepsUseUV():
-		return apitypes.Invalid("Python packages and projects need python_version")
-	}
-	return nil
 }
 
 func oneLine(field, value string) error {
@@ -222,7 +216,7 @@ func projectKind(kind apitypes.ImageStepKind) bool {
 	switch kind {
 	case apitypes.UvProject, apitypes.PoetryProject, apitypes.Pyproject, apitypes.MicromambaEnvironment:
 		return true
-	case apitypes.Shell, apitypes.Pip, apitypes.Micromamba:
+	case apitypes.Shell, apitypes.Docker, apitypes.Pip, apitypes.Micromamba:
 	}
 	return false
 }
@@ -242,6 +236,8 @@ func cleanStep(step apitypes.ImageStep) (*apitypes.ImageStep, error) {
 	}
 	out := apitypes.ImageStep{Kind: step.Kind}
 	switch step.Kind {
+	case apitypes.Docker:
+		return &out, nil
 	case apitypes.Shell:
 		if step.Command == nil || strings.TrimSpace(*step.Command) == "" {
 			return nil, nil // An empty command is no step.
@@ -524,13 +520,19 @@ func (s spec) installCommands(python string) ([][]string, error) {
 			if isolated {
 				flush()
 			}
-		case apitypes.Shell:
+		case apitypes.Shell, apitypes.Docker:
 			flush()
-			run, err := runShell(*step.Command)
-			if err != nil {
-				return nil, err
+			commands := dockerInstall()
+			if step.Kind == apitypes.Shell {
+				commands = []string{*step.Command}
 			}
-			out = append(out, []string{run})
+			for _, command := range commands {
+				run, err := runShell(command)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, []string{run})
+			}
 		case apitypes.UvProject, apitypes.PoetryProject, apitypes.Pyproject, apitypes.MicromambaEnvironment:
 			flush()
 			out = append(out, projectInstall(step, python))
@@ -608,7 +610,7 @@ func projectInstall(step apitypes.ImageStep, python string) []string {
 			env + shellJoin(poetry, "--directory", path, "check", "--lock"),
 			env + shellJoin(sync...),
 		}, " && ")
-	case apitypes.Shell, apitypes.Pip, apitypes.Micromamba, apitypes.MicromambaEnvironment:
+	case apitypes.Shell, apitypes.Docker, apitypes.Pip, apitypes.Micromamba, apitypes.MicromambaEnvironment:
 	}
 	return []string{
 		`COPY ["./", "./"]`,

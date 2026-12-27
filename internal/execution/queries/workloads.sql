@@ -101,7 +101,7 @@ with stalled as (
     join apps a on a.id = w.app_id
     join releases r on r.id = w.active_release_id
     where w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active'
-      and r.start_failures >= @start_failure_limit::int and database_of(w.id) is null
+      and gave_up(r, @start_failure_limit) and database_of(w.id) is null
 ),
 candidates as (
     select c.release_id
@@ -134,7 +134,7 @@ select a.workspace_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
         and ws.state = 'active')::bool as active,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
-       (r.start_failures >= @start_failure_limit::int)::bool as failed,
+       gave_up(r, @start_failure_limit)::bool as gave_up,
        s.replicas,
        coalesce(s.woken_at > now() - make_interval(secs => @wake_seconds::float8), false)::bool as woken,
        coalesce(s.parked, false)::bool as parked,

@@ -130,7 +130,7 @@ func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, 
 }
 
 func podDesired(row PodReleasesRow, active int) int {
-	if row.Stopping || row.Failed {
+	if row.Stopping || row.GaveUp {
 		return 0
 	}
 	oneHolder := row.HasDisks || row.Database

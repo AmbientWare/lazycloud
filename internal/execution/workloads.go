@@ -19,6 +19,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -203,16 +204,14 @@ func instanceParams(workspace identity.WorkspaceID, row InstanceReleaseRow, spec
 		params.KeepWarmSeconds = new(int32(shellKeepWarm.Seconds()))
 		return params, nil
 	}
-	keepWarm := 600
-	if spec.KeepWarmSeconds != nil {
-		keepWarm = *spec.KeepWarmSeconds
-	}
+	field, keepWarm := "keep_warm_seconds", pick.Or(spec.KeepWarmSeconds, 600)
 	if req.Timeout != nil {
-		keepWarm = *req.Timeout
+		field, keepWarm = "timeout_seconds", *req.Timeout
 	}
-	if keepWarm > 0 {
-		params.KeepWarmSeconds = new(arith.ClampInt32(keepWarm))
+	if err := CheckIdleSeconds(field, keepWarm); err != nil {
+		return InsertInstanceParams{}, err
 	}
+	params.KeepWarmSeconds = idleLimit(keepWarm)
 	if p := spec.Pod; p != nil {
 		params.BlockNetwork = p.BlockNetwork != nil && *p.BlockNetwork
 		if p.AllowList != nil {
@@ -369,24 +368,37 @@ func (c Caller) admits(system bool) error {
 	return nil
 }
 
+const noIdleLimit = -1
+
+func CheckIdleSeconds(field string, seconds int) error {
+	if seconds > 0 || seconds == noIdleLimit {
+		return nil
+	}
+	return apitypes.Invalid("%s must be above zero, or -1 to stay up until it is stopped, not %d", field, seconds)
+}
+
+func idleLimit(seconds int) *int32 {
+	if seconds == noIdleLimit {
+		return nil
+	}
+	return new(arith.ClampInt32(seconds))
+}
+
 // TTL is an instance's idle lifetime after a change.
 type TTL struct {
 	Seconds   int
 	ExpiresAt *time.Time
 }
 
-// SetTTL makes ttl seconds from now the instance's idle window; 0 or -1
-// keeps it up until it is stopped.
 func (e *Execution) SetTTL(ctx context.Context, caller Caller, workspace identity.WorkspaceID, container ContainerID, ttl int) (TTL, error) {
+	if err := CheckIdleSeconds("ttl", ttl); err != nil {
+		return TTL{}, err
+	}
 	if err := admitCaller(ctx, e.queries, caller, workspace, container); err != nil {
 		return TTL{}, err
 	}
-	var keepWarm *int32
-	if ttl > 0 {
-		keepWarm = new(arith.ClampInt32(ttl))
-	}
 	row, err := e.queries.SetContainerTTL(ctx, SetContainerTTLParams{
-		KeepWarmSeconds: keepWarm, ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace),
+		KeepWarmSeconds: idleLimit(ttl), ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, getErr := e.Instance(ctx, workspace, container); getErr != nil {
@@ -397,7 +409,7 @@ func (e *Execution) SetTTL(ctx context.Context, caller Caller, workspace identit
 	if err != nil {
 		return TTL{}, fmt.Errorf("set ttl: %w", err)
 	}
-	out := TTL{Seconds: -1, ExpiresAt: row.ActiveUntil}
+	out := TTL{Seconds: noIdleLimit, ExpiresAt: row.ActiveUntil}
 	if row.KeepWarmSeconds != nil {
 		out.Seconds = int(*row.KeepWarmSeconds)
 	}

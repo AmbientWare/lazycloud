@@ -28,6 +28,7 @@ message SupervisorMessage {
     LoadFailed load_failed = 2;
     AttemptFinished finished = 3;
     OutputChunk output = 4;
+    SlotsStarting starting = 5;
     // A pod's command ended on its own; the supervisor exits with its code.
     CommandExited command_exited = 90;
     // The supervisor closed its sockets for a Detach.
@@ -44,9 +45,9 @@ message CommandExited {
   int32 exit_code = 1;
 }
 
-// SlotsReady reports that every slot loaded its handler. The supervisor sends
-// it again whenever it reconnects, so a restarted agent learns which attempts
-// already occupy slots.
+// SlotsReady reports that every slot has loaded its handler once. The
+// supervisor sends it again whenever it reconnects, so a restarted agent
+// learns which attempts already occupy slots.
 message SlotsReady {
   repeated string running_attempts = 2;
   // The supervisor answers an HTTP request that asks (Lazycloud-Admit) with
@@ -54,17 +55,32 @@ message SlotsReady {
   // body. A supervisor from before this field leaves it false, whichever
   // agent started or restored its container.
   bool admits = 3;
+  // As SlotsStarting. Absent from a supervisor from before this field, which
+  // reports no SlotsStarting and answers no CancelSlot.
+  optional int32 starting_slots = 4;
+}
+
+// SlotsStarting reports, each time it changes after SlotsReady, how many slots
+// wait for a new runner to load. The agent claims nothing for them.
+message SlotsStarting {
+  int32 slots = 1;
 }
 
 message LoadFailed {
   RunnerError error = 1;
+  // The changes, as Configure and Reload name them, that the runner that
+  // failed started with.
+  string changes = 2;
 }
 
+// AttemptFinished reports how an attempt ended. Without an outcome it answers
+// a CancelSlot, and SlotsStarting before it says what the attempt's slot does.
 message AttemptFinished {
   string attempt_id = 1;
   oneof outcome {
     TaskSuccess success = 2;
     TaskFailure failure = 3;
+    TaskUnstarted unstarted = 4;
   }
 }
 
@@ -118,6 +134,9 @@ message Configure {
   string control_socket = 91;
   // Start a Docker daemon before any runner or command.
   bool docker = 92;
+  // The digest of the changes the workspace holds over its source; empty for
+  // none. A supervisor already configured with others reloads.
+  string changes = 93;
 }
 
 message PodProcess {
@@ -150,6 +169,7 @@ message RunAttempt {
   google.protobuf.Timestamp deadline = 5;
   int32 attempt_number = 10;
   int32 max_attempts = 11;
+  bool retry_on_error = 14;
   string root_task_id = 12;
   string parent_task_id = 13;
   repeated DependencyResult dependencies = 60;
@@ -164,7 +184,11 @@ message CancelSlot {
 // supervisor. HTTP workloads refuse new requests as busy while draining.
 message Drain {}
 
-message Reload {}
+message Reload {
+  // The digest of the changes the workspace now holds. A supervisor that
+  // already runs them ignores the Reload.
+  string changes = 1;
+}
 
 // Detach precedes a checkpoint, which no runtime takes while the container
 // holds a socket on the host. The supervisor closes its control and HTTP

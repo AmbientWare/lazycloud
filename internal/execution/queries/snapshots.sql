@@ -58,6 +58,7 @@ from containers c
 join releases r on r.id = c.release_id
 join hosts h on h.id = c.host_id
 where c.state = 'ready' and c.purpose = 'serve' and r.spec ? 'checkpoint'
+  and not exists (select 1 from previews p where p.release_id = c.release_id and p.changes_sha256 is not null)
   and not coalesce((r.spec ->> 'docker_enabled')::boolean, false)
   and not exists (
       select 1 from memory_snapshots s
@@ -73,7 +74,8 @@ returning container_id::uuid as container_id, state, (select h.host_id from cont
 select s.id, s.sha256::text as sha256, s.automatic, s.workspace_id
 from containers c
 join memory_snapshots s on s.id = c.snapshot_id
-    or (c.snapshot_id is null and c.purpose = 'serve' and s.release_id = c.release_id and s.automatic)
+    or (c.snapshot_id is null and c.purpose = 'serve' and s.release_id = c.release_id and s.automatic
+        and not exists (select 1 from previews p where p.release_id = c.release_id and p.changes_sha256 is not null))
 where c.id = @container_id and s.state = 'available'
 order by (s.id = c.snapshot_id) desc, s.created_at desc
 limit 1;

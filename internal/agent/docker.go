@@ -96,7 +96,11 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		env = append(env, key+"="+spec.GetSecrets()[key])
 	}
 	if runtime != "" {
-		env = append(env, "PYTHONPATH="+containerRuntimeDir, "PYTHONUNBUFFERED=1")
+		path := containerRuntimeDir
+		if own := spec.GetEnvironment()["PYTHONPATH"]; own != "" {
+			path += ":" + own
+		}
+		env = append(env, "PYTHONPATH="+path, "PYTHONUNBUFFERED=1")
 	}
 	env = append(env,
 		supervisor.SocketEnv+"="+containerLinkDir+"/"+linkSocketName,
@@ -361,6 +365,7 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			if err := c.podFromLabels(summary.Labels); err != nil {
 				c.log.Error("container has no readable pod configuration", "error", err)
 			}
+			c.adoptChanges()
 			if endpoints := summary.Labels[labelStorage]; endpoints != "" {
 				if c.storage, err = parseStorageForwards(strings.Split(endpoints, ",")); err != nil {
 					c.log.Error("the container reaches the platform's storage through no forward", "error", err)
@@ -392,6 +397,7 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 		}
 		c := a.newContainer(id, summary.Labels[labelHandler], slots, httpFromLabels(summary.Labels), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
 		c.holdExitForBlockVolume()
+		c.adoptChanges()
 		c.checkpointable = summary.Labels[labelCheckpointable] == "true"
 		c.exitedAt = time.Now()
 		c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: "the container exited"}

@@ -39,7 +39,7 @@ select a.workspace_id,
            select 1 from containers ac
            where ac.release_id = w.active_release_id and ac.state = 'ready' and ac.purpose = 'serve'
        )::bool as active_ready,
-       (r.load_error is not null or r.start_failures >= @start_failure_limit::int)::bool as failed,
+       gave_up(r, @start_failure_limit)::bool as gave_up,
        c.pending::int as pending,
        c.starting::int as starting,
        c.ready::int as ready,

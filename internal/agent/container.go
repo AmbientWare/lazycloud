@@ -88,6 +88,8 @@ type container struct {
 	attempts     *attempts
 	served       func()
 
+	reportMu sync.Mutex
+
 	mu               sync.Mutex
 	phase            hostproto.ContainerPhase
 	exit             *hostproto.ContainerExit
@@ -99,7 +101,9 @@ type container struct {
 	unreleased       bool
 	heldPhase        hostproto.ContainerPhase
 	grace            time.Duration
-	loadError        *hostproto.RunnerError
+	loadFailed       *hostproto.LoadFailed
+	changes          string
+	wantedWorkspace  *hostproto.UpdateWorkspace
 	commandExit      *int32
 	restoreFailed    string
 	lost             reason
@@ -196,6 +200,9 @@ func (c *container) configure() *hostproto.Configure {
 	configure.WorkingDirectory = containerWorkspace
 	configure.InProcess = c.runtime.InProcess
 	configure.Hooks = c.runtime.Hooks
+	c.mu.Lock()
+	configure.Changes = c.changes
+	c.mu.Unlock()
 	if c.http != nil {
 		configure.Http = c.http
 		configure.HttpSocket = containerLinkDir + "/" + httpSocketName
@@ -220,6 +227,7 @@ func (c *container) snapshot() *hostproto.ContainerReport {
 		RestoreFailed:   c.restoreFailed,
 		NetworkVersion:  c.network.reportedVersion(),
 		NetworkError:    c.network.reportedFailure(),
+		Changes:         c.changes,
 	}
 }
 
@@ -250,7 +258,11 @@ func (c *container) reachable() bool {
 	return c.started && c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_EXITED
 }
 
+// report sends what the container is now. One report at a time takes and
+// queues its snapshot, so the last one the server gets is the newest.
 func (c *container) report() {
+	c.reportMu.Lock()
+	defer c.reportMu.Unlock()
 	c.a.report(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: c.snapshot()}})
 }
 
@@ -417,7 +429,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_IMAGE, began, imageReady, !pulled)
 
 	if mountsWorkspace(spec) {
-		if err := telemetry.Step(ctx, "agent.source", func(ctx context.Context) error { return c.prepareWorkspace(ctx, spec.GetSource()) }); err != nil {
+		if err := telemetry.Step(ctx, "agent.source", func(ctx context.Context) error { return c.prepareWorkspace(ctx, spec) }); err != nil {
 			return failing(err, "the machine could not fetch the container's source")
 		}
 	}
@@ -563,7 +575,8 @@ func imageKeepsWorkspace(spec *hostproto.StartContainer) bool {
 	return spec.GetPod() != nil && spec.GetSource() == nil
 }
 
-func (c *container) prepareWorkspace(ctx context.Context, source *hostproto.Source) error {
+func (c *container) prepareWorkspace(ctx context.Context, spec *hostproto.StartContainer) error {
+	source := spec.GetSource()
 	if source == nil && c.pod != nil {
 		if err := os.MkdirAll(c.workspaceDir(), 0o755); err != nil {
 			return fmt.Errorf("create workspace: %w", err)
@@ -574,7 +587,13 @@ func (c *container) prepareWorkspace(ctx context.Context, source *hostproto.Sour
 	if err != nil {
 		return err
 	}
-	return extractWorkspace(archive, c.workspaceDir())
+	if err := extractWorkspace(archive, c.workspaceDir()); err != nil {
+		return err
+	}
+	if spec.GetChanges() == nil {
+		return nil
+	}
+	return c.applyChanges(ctx, source, spec.GetChanges(), nil)
 }
 
 func (c *container) watch(ctx context.Context) {
@@ -620,7 +639,10 @@ func (c *container) observeExit(ctx context.Context) {
 	cancel()
 
 	c.mu.Lock()
-	causes := exitCauses{stopping: c.stopping, loadError: c.loadError, commandExit: c.commandExit, lost: c.lost}
+	causes := exitCauses{stopping: c.stopping, commandExit: c.commandExit, lost: c.lost}
+	if c.loadFailed != nil {
+		causes.loadError, c.changes = c.loadFailed.GetError(), c.loadFailed.GetChanges()
+	}
 	c.mu.Unlock()
 	if inspectErr != nil {
 		c.log.Warn("reading the container's exit failed", "error", inspectErr)
@@ -781,15 +803,6 @@ func (c *container) hasExited() bool {
 	return c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED
 }
 
-func (c *container) reload() {
-	c.mu.Lock()
-	l := c.link
-	c.mu.Unlock()
-	if l != nil {
-		l.enqueue(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Reload{Reload: &hostproto.Reload{}}})
-	}
-}
-
 func (c *container) goWork(fn func(context.Context)) {
 	c.a.work.Go(func() { fn(c.work) })
 }
@@ -862,9 +875,12 @@ func (c *container) onSupervisorMessage(ctx context.Context, m *hostproto.Superv
 		c.onReady(ctx, body.Ready)
 	case *hostproto.SupervisorMessage_LoadFailed:
 		c.mu.Lock()
-		c.loadError = body.LoadFailed.GetError()
+		c.loadFailed = body.LoadFailed
 		c.mu.Unlock()
-		c.log.Warn("handler failed to load", "type", c.loadError.GetType(), "message", c.loadError.GetMessage())
+		c.log.Warn("handler failed to load", "type", body.LoadFailed.GetError().GetType(), "message", body.LoadFailed.GetError().GetMessage())
+	case *hostproto.SupervisorMessage_Starting:
+		c.attempts.setStarting(int(body.Starting.GetSlots()))
+		c.signalSlotFree()
 	case *hostproto.SupervisorMessage_Finished:
 		c.onFinished(body.Finished)
 	case *hostproto.SupervisorMessage_CommandExited:
@@ -906,7 +922,8 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 		return
 	}
 	now := time.Now()
-	running := c.attempts.reconcile(ready.GetRunningAttempts(), c.link.queuedAttempts(), now)
+	uncancelled := c.attempts.reconcile(ready, c.link.unreadAttempts(), now)
+	running := len(c.attempts.running())
 	changed := c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_READY
 	c.phase, c.supervisorAdmits = hostproto.ContainerPhase_CONTAINER_PHASE_READY, ready.GetAdmits()
 	if c.away != nil && c.away.linkStopped && c.away.err == nil {
@@ -918,6 +935,9 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 		c.startup = append(c.startup, &hostproto.StartupStage{Kind: hostproto.StartupStageKind_STARTUP_STAGE_KIND_RUNTIME,
 			StartedAt: timestamppb.New(c.created), FinishedAt: timestamppb.New(now)})
 		span, c.startSpan = c.startSpan, nil
+	}
+	for _, attempt := range uncancelled {
+		c.link.enqueue(cancelSlot(attempt))
 	}
 	startClaims := !c.claiming && !c.stopping && c.http == nil && c.pod == nil
 	c.claiming = c.claiming || startClaims
@@ -989,12 +1009,11 @@ func (c *container) claimLoop(ctx context.Context) {
 func (c *container) dispatch(task *hostproto.ClaimedTask) {
 	attempt := task.GetAttemptId()
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED {
-		c.mu.Unlock()
 		return
 	}
 	if !c.attempts.claim(attempt, time.Now()) {
-		c.mu.Unlock()
 		c.log.Info("dropping claimed attempt that was already cancelled", "attempt_id", attempt)
 		return
 	}
@@ -1002,19 +1021,22 @@ func (c *container) dispatch(task *hostproto.ClaimedTask) {
 		telemetry.Task(task.GetTaskId()), attribute.String("lazycloud."+telemetry.KeyAttempt, attempt),
 		telemetry.Container(c.id), telemetry.Host(c.a.identity.HostID)))
 	c.traces[attempt] = attemptTrace{task: task.GetTaskId(), span: span}
-	l := c.link
-	c.mu.Unlock()
-	l.enqueue(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Run{Run: &hostproto.RunAttempt{
+	c.link.enqueue(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Run{Run: &hostproto.RunAttempt{
 		TaskId:        task.GetTaskId(),
 		AttemptId:     attempt,
 		Input:         task.GetInput(),
 		Deadline:      task.GetDeadline(),
 		AttemptNumber: task.GetAttemptNumber(),
 		MaxAttempts:   task.GetMaxAttempts(),
+		RetryOnError:  task.GetRetryOnError(),
 		RootTaskId:    task.GetRootTaskId(),
 		ParentTaskId:  task.GetParentTaskId(),
 		Dependencies:  task.GetDependencies(),
 	}}})
+}
+
+func cancelSlot(attempt string) *hostproto.SupervisorCommand {
+	return &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Cancel{Cancel: &hostproto.CancelSlot{AttemptId: attempt}}}
 }
 
 func (c *container) cancelAttempt(attempt string) {
@@ -1029,14 +1051,15 @@ func (c *container) cancelAttempt(attempt string) {
 	c.mu.Unlock()
 	c.signalSlotFree()
 	if l != nil {
-		l.enqueue(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Cancel{Cancel: &hostproto.CancelSlot{AttemptId: attempt}}})
+		l.enqueue(cancelSlot(attempt))
 	}
 }
 
 func (c *container) onFinished(finished *hostproto.AttemptFinished) {
 	attempt := finished.GetAttemptId()
-	if wanted, completing := c.attempts.finish(attempt); !wanted {
-		c.log.Debug("ignoring outcome for an attempt that awaits none", "attempt_id", attempt, "completing", completing)
+	if !c.attempts.finish(attempt) {
+		c.signalSlotFree()
+		c.log.Debug("ignoring outcome for an attempt that awaits none", "attempt_id", attempt)
 		return
 	}
 	c.served()
@@ -1058,6 +1081,8 @@ func (c *container) complete(ctx context.Context, seq uint64, finished *hostprot
 		request.Outcome = &hostproto.CompleteTaskRequest_Success{Success: outcome.Success}
 	case *hostproto.AttemptFinished_Failure:
 		request.Outcome = &hostproto.CompleteTaskRequest_Failure{Failure: outcome.Failure}
+	case *hostproto.AttemptFinished_Unstarted:
+		request.Outcome = &hostproto.CompleteTaskRequest_Unstarted{Unstarted: outcome.Unstarted}
 	default:
 		c.log.Error("attempt finished without an outcome", "attempt_id", finished.GetAttemptId())
 		return

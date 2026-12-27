@@ -1,0 +1,18 @@
+{
+  "commit_sha": "CommitSha",
+  "count2x": "Count2X",
+  "csv_url": "CSVURL",
+  "db": "DB",
+  "get-url": "GetURL",
+  "HTTPServer": "HTTPServer",
+  "image_ids": "ImageIDs",
+  "lines": "Lines",
+  "pdf_name": "PDFName",
+  "regionName": "RegionName",
+  "ttlSeconds": "TTLSeconds",
+  "userId": "UserID",
+  "utf8_text": "Utf8Text",
+  "größe": "Größe",
+  "3d_model": "X3DModel",
+  "数量": "X数量"
+}

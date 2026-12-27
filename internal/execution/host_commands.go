@@ -26,6 +26,7 @@ type StartCommand struct {
 	Workspace     identity.WorkspaceID
 	WorkspaceName string
 	Source        storage.Digest
+	Changes       *storage.Digest
 	Spec          apitypes.WorkloadSpec
 	Slots         int
 	CPUMillis     cpu.Millis
@@ -84,6 +85,7 @@ type HostCommands struct {
 	Snapshot []SnapshotCommand
 	Publish  []PublishCommand
 	Network  []NetworkCommand
+	Changes  []ChangesCommand
 }
 
 // HostCommands derives the host's commands: start every container assigned
@@ -100,6 +102,10 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 		spec := row.Spec
 		var source storage.Digest
 		copy(source[:], row.SourceSha256)
+		var changes *storage.Digest
+		if row.ChangesSha256 != nil {
+			changes = new(storage.Digest(row.ChangesSha256))
+		}
 		memory, memoryLimit := row.MemoryBytes, memoryLimitMiB(spec.Resources)<<20
 		var db *DatabaseStart
 		if row.Database {
@@ -115,7 +121,7 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 		}
 		out.Start = append(out.Start, StartCommand{
 			Container: ContainerID(row.ID), Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName,
-			Source: source, Spec: spec, Slots: int(row.Slots),
+			Source: source, Changes: changes, Spec: spec, Slots: int(row.Slots),
 			CPUMillis: row.CpuMillis, MemoryBytes: memory, MountReserveBytes: mountReserve(row.Mounters),
 			CPULimitMillis:   cpuLimitMillis(spec.Resources),
 			MemoryLimitBytes: memoryLimit,
@@ -143,6 +149,9 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 		out.Cancel = append(out.Cancel, CancelCommand{Container: ContainerID(row.ContainerID), Attempt: AttemptID(row.ID)})
 	}
 	if err := e.workloadCommands(ctx, host, &out); err != nil {
+		return out, err
+	}
+	if err := e.changesCommands(ctx, host, &out); err != nil {
 		return out, err
 	}
 	return out, nil

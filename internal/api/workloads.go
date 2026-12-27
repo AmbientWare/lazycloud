@@ -17,15 +17,24 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-func (s *server) podWorkload(ctx context.Context, d *apitypes.Workload) error {
-	if d.Kind != apitypes.WorkloadKindPod || d.ReleaseId == nil {
-		return nil
+func (s *server) workloadOut(ctx context.Context, ws identity.Workspace, w control.DeployedWorkload) (apitypes.Workload, error) {
+	out := w.Workload
+	if out.ReleaseId == nil {
+		return out, nil
 	}
-	release, err := s.owners.Execution.PodRelease(ctx, *d.ReleaseId)
-	if err != nil {
-		return err
+	switch out.Kind {
+	case apitypes.WorkloadKindFunction, apitypes.WorkloadKindEndpoint, apitypes.WorkloadKindWeb:
+		out.Url, _ = s.invokeURLs(ws, out.App, w.Spec)
+	case apitypes.WorkloadKindPod:
+		if err := s.describePod(ctx, &out, w.Spec); err != nil {
+			return apitypes.Workload{}, err
+		}
+	case apitypes.WorkloadKindSandbox:
 	}
-	spec := release.Spec
+	return out, nil
+}
+
+func (s *server) describePod(ctx context.Context, d *apitypes.Workload, spec apitypes.WorkloadSpec) error {
 	role := apitypes.PodRolePod
 	if spec.Pod != nil && spec.Pod.Kind == apitypes.PodKindDevbox {
 		role = apitypes.PodRoleDevbox
@@ -60,7 +69,7 @@ func (s *server) ScaleWorkload(ctx context.Context, req ScaleWorkloadRequestObje
 	if err := s.owners.Execution.ScalePod(ctx, ws.ID, uuid.UUID(id), req.Body.Containers); err != nil {
 		return nil, err
 	}
-	w, err := s.workloadOut(ctx, ws, id)
+	w, err := s.readWorkload(ctx, ws, id)
 	if err != nil {
 		return nil, err
 	}
@@ -191,12 +200,8 @@ func (s *server) instanceOut(i execution.Instance) apitypes.Instance {
 		Id: uuid.UUID(i.ID), ReleaseId: i.Release, App: i.App, Name: i.Name, Kind: i.Kind,
 		State: apitypes.ContainerState(i.State), ExitMessage: i.ExitMessage, ExitCode: i.ExitCode,
 		CreatedAt: i.CreatedAt, ReadyAt: i.ReadyAt, ExpiresAt: i.ExpiresAt,
+		TimeoutSeconds: pick.Or(i.KeepWarm, -1),
 	}
-	timeout := -1
-	if i.KeepWarm != nil {
-		timeout = *i.KeepWarm
-	}
-	out.TimeoutSeconds = &timeout
 	if len(i.Ports) > 0 {
 		url := s.owners.Edge.ContainerPortURL(uuid.UUID(i.ID), i.Ports[0])
 		out.Url = &url

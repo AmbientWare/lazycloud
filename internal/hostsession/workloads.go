@@ -228,6 +228,27 @@ func (sess *session) syncWorkloads(ctx context.Context, commands execution.HostC
 		}
 		sess.namesStale = true
 	}
+	for _, change := range commands.Changes {
+		id := "changes:" + change.Container.String() + ":" + change.Changes.String()
+		derived[id] = true
+		if sess.sent[id] {
+			continue
+		}
+		source, err := sess.server.storage.HostSource(ctx, change.Workspace, change.Source)
+		if err != nil {
+			return sess.server.grpcError(ctx, err)
+		}
+		changes, err := sess.server.storage.HostSource(ctx, change.Workspace, change.Changes)
+		if err != nil {
+			return sess.server.grpcError(ctx, err)
+		}
+		msg := &hostproto.UpdateWorkspace{
+			ContainerId: change.Container.String(), Source: source, Changes: changes, Runtime: string(change.Runtime),
+		}
+		if err := sess.send(&hostproto.ServerMessage{CommandId: id, Body: &hostproto.ServerMessage_Workspace{Workspace: msg}}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

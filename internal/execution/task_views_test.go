@@ -178,10 +178,10 @@ func TestWorkingTreeReleaseRunsWhileTheDeploymentIsStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	dbtest.Exec(t, pool, `update workloads set desired_state = 'stopped'`)
-	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)}); !errors.Is(err, ErrNotAccepting) {
+	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)}); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("deployed submit to a stopped workload %v", err)
 	}
-	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Release: &f.release, Inputs: jsonInputs(1)}); !errors.Is(err, ErrNotAccepting) {
+	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Release: &f.release, Inputs: jsonInputs(1)}); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("submit to a stopped deployed version %v", err)
 	}
 	tasks, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Release: &run, Inputs: jsonInputs(1)})
@@ -193,7 +193,7 @@ func TestWorkingTreeReleaseRunsWhileTheDeploymentIsStopped(t *testing.T) {
 		t.Fatalf("plan %+v %v, want one container for the working-tree release", result, err)
 	}
 	dbtest.Exec(t, pool, `update apps set state = 'paused'`)
-	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)}); !errors.Is(err, ErrNotAccepting) {
+	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)}); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("deployed submit to a paused app %v", err)
 	}
 	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Release: &run, Inputs: jsonInputs(1)}); err != nil {

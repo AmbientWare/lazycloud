@@ -31,9 +31,7 @@ func joinMachine(t *testing.T, o owners, account identity.UserID, workspaces ...
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity}); err != nil {
-		t.Fatal(err)
-	}
+	openSession(t, o, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity})
 	return host, token
 }
 
@@ -102,9 +100,7 @@ func TestMachineJoinEnrollsOnceUnderAnUnambiguousName(t *testing.T) {
 	if m := gpu1(t, o, alice); m == nil || m.Phase != compute.PhaseJoining {
 		t.Fatalf("enrolled machine %+v, want joining", m)
 	}
-	if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity}); err != nil {
-		t.Fatal(err)
-	}
+	openSession(t, o, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity})
 	if m := gpu1(t, o, alice); m == nil || m.Phase != compute.PhaseReady || !m.Schedulable() {
 		t.Fatalf("machine after its first session %+v, want ready and schedulable", m)
 	}
@@ -140,9 +136,7 @@ func TestMachineFailingAPreflightCheckNeverTakesWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity}); err != nil {
-		t.Fatal(err)
-	}
+	openSession(t, o, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity})
 	m := gpu1(t, o, alice)
 	if m == nil || m.Phase != compute.PhaseFailed || m.Failure == nil || *m.Failure != compute.FailurePreflight ||
 		m.PhaseMessage != "Docker is not running" || len(m.Remediation()) != 1 {

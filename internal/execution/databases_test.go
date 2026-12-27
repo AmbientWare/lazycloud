@@ -226,6 +226,9 @@ func TestADatabaseThatCannotStartStopsStartingUntilItIsStartedAgain(t *testing.T
 	crash := func(t *testing.T, e *Execution, _ databaseFixture, host uuid.UUID, container ContainerID) {
 		exited(t, e, host, container, ContainerExit{Reason: StopCrashed, Message: "exit code 1"})
 	}
+	unrunnable := func(t *testing.T, e *Execution, _ databaseFixture, host uuid.UUID, container ContainerID) {
+		exited(t, e, host, container, ContainerExit{Reason: StopLoadError, Message: "start \"postgres\": not found"})
+	}
 	sicken := func(served time.Duration) func(*testing.T, *Execution, databaseFixture, uuid.UUID, ContainerID) {
 		return func(t *testing.T, e *Execution, _ databaseFixture, host uuid.UUID, container ContainerID) {
 			report(t, e, host, container, ReportReady)
@@ -250,6 +253,7 @@ func TestADatabaseThatCannotStartStopsStartingUntilItIsStartedAgain(t *testing.T
 		starts int
 	}{
 		{name: "its engine exits before it is ready", fail: crash, starts: StartFailureLimit},
+		{name: "its engine cannot be run", fail: unrunnable, starts: StartFailureLimit},
 		{name: "its engine turns unhealthy soon after each start", fail: sicken(time.Second), starts: StartFailureLimit},
 		{name: "its engine turns unhealthy after serving a long time", fail: sicken(databaseSteadyAfter + time.Minute)},
 		{name: "its volume is lost", fail: waitFor("state = 'lost'"), starts: 1},

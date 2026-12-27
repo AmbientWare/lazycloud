@@ -53,7 +53,7 @@ select a.workspace_id,
        c.ready::int as ready,
        c.draining::int as draining,
        coalesce(c.leaving, false)::bool as leaving,
-       (r.load_error is not null)::bool as load_failed
+       gave_up(r, @start_failure_limit)::bool as gave_up
 from batch
 join releases r on r.id = batch.release_id
 join workloads w on w.id = r.workload_id

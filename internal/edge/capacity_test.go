@@ -58,6 +58,7 @@ type boundedHost struct {
 	serving       map[string]bool
 	bodies        []int
 	heads         []http.Header
+	admitted      int
 	broke         string
 }
 
@@ -181,6 +182,7 @@ func (s *boundedStream) Send(down *hostproto.ForwardDown) error {
 		}
 		if s.admitted = !s.host.serving[s.container]; s.admitted {
 			s.host.serving[s.container] = true
+			s.host.admitted++
 			context.AfterFunc(s.ctx, func() {
 				s.host.mu.Lock()
 				defer s.host.mu.Unlock()

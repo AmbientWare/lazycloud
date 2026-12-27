@@ -740,6 +740,22 @@ select d.id, r.id from d, r`).Scan(&deployed, &workingTree)
 	}
 }
 
+func TestARequestForAStoppedDeploymentNamesItAndTheCommandThatStartsIt(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	routedWorkload(t, pool, dbtest.NewHost(t, pool, 4000, 1<<32), "stopped-0123abcd", 1, 1)
+	dbtest.Exec(t, pool, "update workloads set desired_state = 'stopped'")
+	version := dbtest.One[uuid.UUID](t, pool, "select active_release_id from workloads")
+	e := newTestEdge(t, pool)
+	for _, host := range []string{"stopped-0123abcd", version.String()} {
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+".lazycloud.localhost:8082/", nil))
+		if want := "lazycloud deployment start web --app shop"; w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("a request to %s of a stopped deployment answers %d %s; want 404 %q", host, w.Code, w.Body, want)
+		}
+	}
+}
+
 func TestARequestForAPausedAppIsToldItIsPausedAndTheCommandThatResumesIt(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

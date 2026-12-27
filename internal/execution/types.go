@@ -66,6 +66,9 @@ const (
 	AttemptTimedOut  AttemptState = "timed_out"
 	AttemptCancelled AttemptState = "cancelled"
 	AttemptLost      AttemptState = "lost"
+	// AttemptUnstarted ends an attempt its host never started, as if it had
+	// not been claimed. No row holds it.
+	AttemptUnstarted AttemptState = "unstarted"
 )
 
 // ContainerState is a container's lifecycle position.
@@ -155,10 +158,8 @@ type RetryPolicy struct {
 	RetryOn []FailureKind
 }
 
-// Retries reports whether a failure of kind is followed by another attempt
-// while attempts remain.
-func (p RetryPolicy) Retries(kind FailureKind) bool {
-	return kind.Retryable() && (p.RetryOn == nil || slices.Contains(p.RetryOn, kind))
+func (p RetryPolicy) Retries(kind FailureKind, number, maxAttempts int) bool {
+	return kind.Retryable() && number < maxAttempts && (p.RetryOn == nil || slices.Contains(p.RetryOn, kind))
 }
 
 // RetryPolicyOf resolves spec defaults: without a policy a function gets one

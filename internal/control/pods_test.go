@@ -28,10 +28,28 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 		s.Disks = &[]apitypes.DiskMountSpec{{Name: name, SizeBytes: 10 << 30, MountPath: path}}
 		return s
 	}
+	idleFor := func(s apitypes.WorkloadSpec, seconds int) apitypes.WorkloadSpec {
+		s.KeepWarmSeconds = &seconds
+		return s
+	}
+	scheduled := func(inputs ...apitypes.ClientParameter) apitypes.WorkloadSpec {
+		s := function("nightly")
+		s.Cron, s.ClientContract = new("@daily"), &apitypes.ClientContract{Parameters: inputs}
+		return s
+	}
 	for name, spec := range map[string]apitypes.WorkloadSpec{
-		"pod":      pod("web", apitypes.PodKindPod),
-		"sandbox":  pod("box", apitypes.PodKindSandbox),
-		"function": function("f"),
+		"schedule without inputs": scheduled(),
+		"schedule whose inputs may all be left out": scheduled(
+			apitypes.ClientParameter{Name: "day", Kind: apitypes.Either},
+			apitypes.ClientParameter{Name: "rest", Kind: apitypes.RestPositional, Required: true},
+			apitypes.ClientParameter{Name: "options", Kind: apitypes.RestKeyword, Required: true}),
+		"pod":                         pod("web", apitypes.PodKindPod),
+		"pod kept up":                 idleFor(pod("web", apitypes.PodKindPod), -1),
+		"sandbox":                     pod("box", apitypes.PodKindSandbox),
+		"sandbox kept up":             idleFor(pod("box", apitypes.PodKindSandbox), -1),
+		"function that stops at once": idleFor(function("f"), 0),
+		"web app that stops at once":  idleFor(endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindWeb}), 0),
+		"function":                    function("f"),
 		"Go function": func() apitypes.WorkloadSpec {
 			s := function("f")
 			s.Handler, s.Runtime = new("resize"), new(apitypes.Go)
@@ -52,6 +70,8 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 			s.Kind = apitypes.WorkloadKindPod
 			return s
 		}(),
+		"schedule with a required input": scheduled(
+			apitypes.ClientParameter{Name: "day", Kind: apitypes.Either}, apitypes.ClientParameter{Name: "n", Kind: apitypes.Keyword, Required: true}),
 		"function without one":       func() apitypes.WorkloadSpec { s := function("f"); s.Handler = nil; return s }(),
 		"function without a runtime": func() apitypes.WorkloadSpec { s := function("f"); s.Runtime = nil; return s }(),
 		"Python function without Python": func() apitypes.WorkloadSpec {
@@ -60,17 +80,16 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 			return s
 		}(),
 		"Python handler outside a module": func() apitypes.WorkloadSpec { s := function("f"); s.Handler = new("resize"); return s }(),
-		"Go function with Python": func() apitypes.WorkloadSpec {
-			s := function("f")
-			s.Handler, s.Runtime = new("resize"), new(apitypes.Go)
-			return s
-		}(),
 		"no Python and no image": func() apitypes.WorkloadSpec {
 			s := pod("web", apitypes.PodKindPod)
 			s.Image = apitypes.ImageSpec{}
 			return s
 		}(),
-		"devbox without disk": pod("dev", apitypes.PodKindDevbox),
+		"pod idle for zero seconds":     idleFor(pod("web", apitypes.PodKindPod), 0),
+		"sandbox idle for zero seconds": idleFor(pod("box", apitypes.PodKindSandbox), 0),
+		"devbox idle for zero seconds":  idleFor(withDisk(pod("dev", apitypes.PodKindDevbox), "dev", "/"), 0),
+		"pod idle for less than none":   idleFor(pod("web", apitypes.PodKindPod), -2),
+		"devbox without disk":           pod("dev", apitypes.PodKindDevbox),
 		"devbox ssh off": func() apitypes.WorkloadSpec {
 			s := withDisk(pod("dev", apitypes.PodKindDevbox), "dev", "/")
 			s.Pod.Ssh = new(false)

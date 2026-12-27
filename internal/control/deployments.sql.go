@@ -97,7 +97,7 @@ func (q *Queries) ListVersions(ctx context.Context, arg ListVersionsParams) ([]L
 
 const listWorkloads = `-- name: ListWorkloads :many
 select w.id, a.name as app_name, w.name, w.kind, w.desired_state, a.state as app_state,
-       r.version, r.id as release_id, w.created_at, r.created_at as deployed_at,
+       r.version, r.id as release_id, w.created_at, r.created_at as deployed_at, r.spec,
        (select count(*) from releases wr
         join containers c on c.release_id = wr.id
         where wr.workload_id = w.id and c.state <> 'stopped' and c.state in ('ready', 'draining'))::int as running_containers
@@ -146,6 +146,7 @@ type ListWorkloadsRow struct {
 	ReleaseID         uuid.UUID
 	CreatedAt         time.Time
 	DeployedAt        time.Time
+	Spec              apitypes.WorkloadSpec
 	RunningContainers int32
 }
 
@@ -185,6 +186,7 @@ func (q *Queries) ListWorkloads(ctx context.Context, arg ListWorkloadsParams) ([
 			&i.ReleaseID,
 			&i.CreatedAt,
 			&i.DeployedAt,
+			&i.Spec,
 			&i.RunningContainers,
 		); err != nil {
 			return nil, err
@@ -353,7 +355,7 @@ func (q *Queries) WorkloadRelease(ctx context.Context, arg WorkloadReleaseParams
 
 const workloadView = `-- name: WorkloadView :one
 select w.id, a.name as app_name, w.name, w.kind, w.desired_state, a.state as app_state,
-       r.version, r.id as release_id, w.created_at, r.created_at as deployed_at,
+       r.version, r.id as release_id, w.created_at, r.created_at as deployed_at, r.spec,
        (select count(*) from releases wr
         join containers c on c.release_id = wr.id
         where wr.workload_id = w.id and c.state <> 'stopped' and c.state in ('ready', 'draining'))::int as running_containers
@@ -379,6 +381,7 @@ type WorkloadViewRow struct {
 	ReleaseID         *uuid.UUID
 	CreatedAt         time.Time
 	DeployedAt        *time.Time
+	Spec              apitypes.WorkloadSpec
 	RunningContainers int32
 }
 
@@ -396,6 +399,7 @@ func (q *Queries) WorkloadView(ctx context.Context, arg WorkloadViewParams) (Wor
 		&i.ReleaseID,
 		&i.CreatedAt,
 		&i.DeployedAt,
+		&i.Spec,
 		&i.RunningContainers,
 	)
 	return i, err

@@ -260,7 +260,7 @@ returning id`, workspace, host, release)
 		{"an instance with its own command of a release with a secret it does not list", nil, false,
 			"/v1/workspaces/acme/instances", asJSON(apitypes.CreateInstanceRequest{ReleaseId: &pod.Releases[0].Id, Command: &[]string{"env"}}), http.StatusForbidden},
 		{"files written into a preview with a secret it does not list", nil, false,
-			"/v1/workspaces/acme/previews/" + preview.Id.String() + "/files", make([]byte, 1024), http.StatusForbidden},
+			"/v1/workspaces/acme/previews/" + preview.Id.String() + "/files", asJSON(apitypes.PreviewChanges{Source: strings.Repeat("0", 64)}), http.StatusForbidden},
 		{"JSON input to a function with a secret it does not list", nil, false,
 			keyedPath + "/tasks", asJSON(apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{plain}}), http.StatusCreated},
 		{"a deploy of its own image and bucket, from its own container", nil, true,
@@ -278,9 +278,6 @@ returning id`, workspace, host, release)
 		inside := api.WithContainer(t.Context(), caller)
 		req := httptest.NewRequestWithContext(inside, "POST", c.path, bytes.NewReader(c.body))
 		req.Header.Set("Content-Type", "application/json")
-		if strings.HasSuffix(c.path, "/files") {
-			req.Header.Set("Content-Type", "application/octet-stream")
-		}
 		rec := httptest.NewRecorder()
 		e.containerAPI.ServeHTTP(rec, req)
 		if rec.Code != c.want {

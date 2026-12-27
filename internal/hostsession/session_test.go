@@ -527,6 +527,18 @@ func TestReadyContainerClaimsCompletesAndReceivesCancels(t *testing.T) {
 		t.Fatalf("claimed %d tasks, want 2", len(claimed))
 	}
 
+	if _, err := h.client.CompleteTask(ctx, &hostproto.CompleteTaskRequest{
+		ContainerId: container.String(), AttemptId: claimed[0].GetAttemptId(),
+		Outcome: &hostproto.CompleteTaskRequest_Unstarted{Unstarted: &hostproto.TaskUnstarted{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := h.client.ClaimTasks(ctx, &hostproto.ClaimTasksRequest{ContainerId: container.String(), MaxTasks: 1})
+	if err != nil || len(again.GetTasks()) != 1 || again.GetTasks()[0].GetTaskId() != claimed[0].GetTaskId() {
+		t.Fatalf("claimed %v, %v after handing back %v", again, err, claimed[0])
+	}
+	claimed[0] = again.GetTasks()[0]
+
 	complete := func(attempt string) error {
 		_, err := h.client.CompleteTask(ctx, &hostproto.CompleteTaskRequest{
 			ContainerId: container.String(), AttemptId: attempt,

@@ -1,19 +1,14 @@
 package images_test
 
 import (
-	"context"
 	"errors"
-	"io"
-	"log"
 	"log/slog"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	memregistry "github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/uuid"
@@ -32,14 +27,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
-
-func startRegistry(t *testing.T) string {
-	t.Helper()
-	server := httptest.NewServer(memregistry.New(memregistry.Logger(log.New(io.Discard, "", 0))))
-	t.Cleanup(server.Close)
-	return strings.TrimPrefix(server.URL, "http://")
-}
 
 func pushRandom(t *testing.T, ref string) string {
 	t.Helper()
@@ -71,7 +60,7 @@ func newImages(t *testing.T, pool *pgxpool.Pool, exec *execution.Execution, vaul
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
-	registry := startRegistry(t)
+	registry := testkit.ImageRegistry(t)
 	pool := dbtest.New(t)
 	exec := execution.NewExecution(pool)
 	vault := secretstest.New(t, pool)
@@ -82,11 +71,7 @@ func newFixture(t *testing.T) fixture {
 		ManagedBase: registry + "/library/python:{version}-slim",
 	})
 	pushRandom(t, registry+"/library/python:3.12-slim")
-	listener := database.NewListener(pool, slog.New(slog.DiscardHandler), database.ChannelImageBuild, database.ChannelImageBuildLog)
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	wg.Go(func() { _ = listener.Run(ctx) })
-	t.Cleanup(func() { cancel(); wg.Wait() })
+	listener := dbtest.NewListener(t, pool, database.ChannelImageBuild, database.ChannelImageBuildLog)
 	return fixture{pool: pool, images: im, execution: exec, secrets: vault, storage: store, registry: registry, listener: listener}
 }
 
@@ -610,7 +595,7 @@ func TestGPUBuildsArePlacedOnlyOnTheirModel(t *testing.T) {
 		var id uuid.UUID
 		if err := f.pool.QueryRow(ctx, `
 insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, gpu_type, gpu_count, last_seen_at)
-values ('g', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint << 34, $1, 1, now()) returning id`, model).Scan(&id); err != nil {
+values ('g', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint << 34, $1, 1, now() + interval '1 hour') returning id`, model).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		return compute.HostID(id)

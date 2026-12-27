@@ -125,6 +125,8 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, err.Error())
 	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull), errors.Is(err, errNoCapacity):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
+	case errors.Is(err, errNoAnswer):
+		apitypes.WriteError(w, http.StatusGatewayTimeout, apitypes.Unavailable, err.Error())
 	case clientLeft(r, err):
 		apitypes.WriteClientClosed(w)
 	default:
@@ -136,6 +138,7 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 var (
 	errBodyTooLarge = fmt.Errorf("the request body exceeds %d bytes", execution.MaxPayloadBytes)
 	errBusy         = errors.New("every container is busy")
+	errNoAnswer     = errors.New("the workload did not answer within its timeout")
 	errBufferFull   = errors.New("the edge holds too many request bodies; try again")
 )
 
@@ -484,11 +487,10 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 	body.upgrade = r.Header.Get("Upgrade") != ""
 	head := e.requestHead(r, platformTokenConsumed, body, rec.id.String())
 	deadline := time.Now().Add(t.release.timeout)
-	attempts := 1
+	policy := execution.RetryPolicy{MaxAttempts: 1}
 	if t.workload.kind == apitypes.WorkloadKindEndpoint {
-		attempts = t.release.attempts
+		policy = execution.RetryPolicyOf(t.release.spec)
 	}
-	policy := execution.RetryPolicyOf(t.release.spec)
 	var held, turnedAway *lease
 	defer func() {
 		if held != nil {
@@ -541,12 +543,14 @@ func (e *Edge) proxy(w http.ResponseWriter, r *http.Request, t target, platformT
 			return
 		}
 		status := int(ex.first.GetHead().GetStatus())
-		if (status < 200 || status >= 400) && status != http.StatusSwitchingProtocols && attempt < attempts && body.resendable() {
+		failed := (status < 200 || status >= 400) && status != http.StatusSwitchingProtocols
+		delay := policy.NextAttemptDelay(attempt + 1)
+		if failed && policy.Retries(execution.FailureUserError, attempt, policy.MaxAttempts) && body.resendable() && time.Now().Add(delay).Before(deadline) {
 			held.end()
 			ex.close()
 			attempt++
-			if !sleepUntil(ctx, policy.NextAttemptDelay(attempt), deadline) {
-				e.fail(w, r, errNoCapacity)
+			if !hostproto.Sleep(ctx, delay) {
+				e.fail(w, r, fmt.Errorf("wait to retry the request: %w", ctx.Err()))
 				return
 			}
 			continue
@@ -681,9 +685,12 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 			return nil, failed
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
+			if ex.started {
+				return nil, errNoAnswer
+			}
 			return nil, errNoCapacity
 		}
-		if p.relayed && status.Code(err) == codes.Unavailable {
+		if relayed, ok := p.stream.(*relayedStream); ok && relayed.refused(err) {
 			e.forgetPeer(host)
 			ex.first = hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, err.Error())
 			return ex, nil
@@ -854,11 +861,4 @@ func (t *streamTunnel) CloseWrite() error {
 func (t *streamTunnel) Close() error {
 	t.stream.finish(nil)
 	return nil
-}
-
-func sleepUntil(ctx context.Context, d time.Duration, deadline time.Time) bool {
-	if time.Now().Add(d).After(deadline) {
-		return false
-	}
-	return hostproto.Sleep(ctx, d)
 }

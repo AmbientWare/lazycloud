@@ -554,6 +554,104 @@ func stillSendingAnswers502(t *testing.T, host *boundedHost, server *httptest.Se
 	}
 }
 
+func TestARequestIsSentOnceWhenItsHostIsLostBeforeTheAnswer(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+	sharedWorkload(t, pool, hostID, 1)
+	holding, relaying := servingEdge(t, pool), servingEdge(t, pool)
+	host := newBoundedHost()
+	host.connect(t, pool, holding, hostID, 4)
+	close(host.release)
+	for sent, row := range []struct {
+		name string
+		edge *Edge
+	}{{"at the edge that holds its connection", holding}, {"at an edge that relays to it", relaying}} {
+		answered(t, calling(t, row.edge, loseOnRelease), http.StatusServiceUnavailable, row.name)
+		host.mu.Lock()
+		heads := len(host.heads)
+		host.mu.Unlock()
+		if heads != sent+1 {
+			t.Fatalf("a request %s was sent to the host %d times; want once", row.name, heads-sent)
+		}
+	}
+}
+
+func TestAnEndpointsFailedAnswerIsRetriedOnlyWhenItsPolicyRetriesUserErrors(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, policy string
+		sent         int
+	}{
+		{"every kind", `{"max_attempts": 2}`, 2},
+		{"user errors", `{"max_attempts": 2, "retry_on": ["user_error"]}`, 2},
+		{"lost attempts only", `{"max_attempts": 2, "retry_on": ["lost"]}`, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, hostID, 1)
+			dbtest.Exec(t, pool, `
+with k as (update workloads set kind = 'endpoint')
+update releases set spec = spec || jsonb_build_object('http', '{"kind": "endpoint", "route": "/early", "methods": ["GET"]}'::jsonb, 'retry_policy', $1::jsonb)`, row.policy)
+			e := servingEdge(t, pool)
+			host := newBoundedHost()
+			host.connect(t, pool, e, hostID, 4)
+			close(host.release)
+			answered(t, calling(t, e, answerEarly), http.StatusUnauthorized, "that failed")
+			host.mu.Lock()
+			defer host.mu.Unlock()
+			if host.admitted != row.sent {
+				t.Fatalf("a failed request to an endpoint that retries %s ran %d times; want %d", row.name, host.admitted, row.sent)
+			}
+		})
+	}
+}
+
+func TestARequestPastItsTimeoutIsToldWhatItWaitedFor(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, change, headers string
+		answer                hostAnswer
+		want                  int
+	}{
+		{"its answer", "select 1", "", answerOnRelease, http.StatusGatewayTimeout},
+		{"the answer to its upgrade", "select 1", "Connection: Upgrade\r\nUpgrade: websocket\r\n", answerOnRelease, http.StatusGatewayTimeout},
+		{"a container", "delete from containers", "", answerOnRelease, http.StatusServiceUnavailable},
+		{"a retry its timeout leaves no time for", `
+with k as (update workloads set kind = 'endpoint')
+update releases set spec = spec || '{"http": {"kind": "endpoint", "route": "/early", "methods": ["GET"]}, "retry_policy": {"max_attempts": 2, "delay_seconds": 3600}}'`,
+			"", answerEarly, http.StatusUnauthorized},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, hostID, 1)
+			dbtest.Exec(t, pool, `update releases set spec = spec || '{"timeout_seconds": 1}'`)
+			dbtest.Exec(t, pool, row.change)
+			e := servingEdge(t, pool)
+			host := newBoundedHost()
+			host.connect(t, pool, e, hostID, 2)
+			if row.answer.early() {
+				close(host.release)
+			}
+			client := start(t, listening(t, e), "GET "+string(row.answer)+" HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.headers+"\r\n")
+			if status, _ := client.next(t, "past its timeout"); status != row.want {
+				t.Fatalf("a request that waited for %s until its timeout answered %d; want %d", row.name, status, row.want)
+			}
+			recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
+				b := booked(t, pool)
+				return b, b.Records == 1
+			})
+			if recorded.Status != row.want {
+				t.Fatalf("a request that waited for %s until its timeout is recorded with status %d; want %d", row.name, recorded.Status, row.want)
+			}
+		})
+	}
+}
+
 func TestAnAnswerThatBreaksOffNeverEndsAsAWholeOne(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -12,6 +12,26 @@ import (
 	"github.com/google/uuid"
 )
 
+const changesSuperseded = `-- name: ChangesSuperseded :one
+select (p.changes_sha256 is distinct from $1::bytea)::bool
+from previews p where p.release_id = $2
+for share
+`
+
+type ChangesSupersededParams struct {
+	Changes   []byte
+	ReleaseID uuid.UUID
+}
+
+// Whether the preview runs other changes than the ones given. The share lock
+// keeps them until the failure of a container that ran those is recorded.
+func (q *Queries) ChangesSuperseded(ctx context.Context, arg ChangesSupersededParams) (bool, error) {
+	row := q.db.QueryRow(ctx, changesSuperseded, arg.Changes, arg.ReleaseID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const clearServedDatabaseStartFailures = `-- name: ClearServedDatabaseStartFailures :exec
 update releases r
 set start_failures = 0
@@ -64,38 +84,7 @@ func (q *Queries) CountStartFailure(ctx context.Context, arg CountStartFailurePa
 	return start_failures, err
 }
 
-const lockContainer = `-- name: LockContainer :one
-select id, release_id, image_build_id, state, host_id, volume_wait_at, volume_ready_at, ready_at from containers where id = $1 for update
-`
-
-type LockContainerRow struct {
-	ID            uuid.UUID
-	ReleaseID     *uuid.UUID
-	ImageBuildID  *uuid.UUID
-	State         string
-	HostID        *uuid.UUID
-	VolumeWaitAt  *time.Time
-	VolumeReadyAt *time.Time
-	ReadyAt       *time.Time
-}
-
-func (q *Queries) LockContainer(ctx context.Context, id uuid.UUID) (LockContainerRow, error) {
-	row := q.db.QueryRow(ctx, lockContainer, id)
-	var i LockContainerRow
-	err := row.Scan(
-		&i.ID,
-		&i.ReleaseID,
-		&i.ImageBuildID,
-		&i.State,
-		&i.HostID,
-		&i.VolumeWaitAt,
-		&i.VolumeReadyAt,
-		&i.ReadyAt,
-	)
-	return i, err
-}
-
-const lockStoppedReleases = `-- name: LockStoppedReleases :many
+const givenUpReleases = `-- name: GivenUpReleases :many
 select r.id, r.start_failures, r.load_error, last_stop.stopped_at, coalesce(last_stop.reason, '')::text as reason
 from releases r
 left join lateral (
@@ -104,17 +93,15 @@ left join lateral (
     where lc.release_id = r.id and lc.purpose = 'serve'
     order by lc.id desc limit 1
 ) last_stop on true
-where r.id = any($1::uuid[]) and (r.load_error is not null or r.start_failures >= $2::int)
-order by r.id
-for update of r
+where r.id = any($1::uuid[]) and gave_up(r, $2)
 `
 
-type LockStoppedReleasesParams struct {
+type GivenUpReleasesParams struct {
 	Ids               []uuid.UUID
 	StartFailureLimit int32
 }
 
-type LockStoppedReleasesRow struct {
+type GivenUpReleasesRow struct {
 	ID            uuid.UUID
 	StartFailures int32
 	LoadError     *string
@@ -122,15 +109,15 @@ type LockStoppedReleasesRow struct {
 	Reason        string
 }
 
-func (q *Queries) LockStoppedReleases(ctx context.Context, arg LockStoppedReleasesParams) ([]LockStoppedReleasesRow, error) {
-	rows, err := q.db.Query(ctx, lockStoppedReleases, arg.Ids, arg.StartFailureLimit)
+func (q *Queries) GivenUpReleases(ctx context.Context, arg GivenUpReleasesParams) ([]GivenUpReleasesRow, error) {
+	rows, err := q.db.Query(ctx, givenUpReleases, arg.Ids, arg.StartFailureLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []LockStoppedReleasesRow
+	var items []GivenUpReleasesRow
 	for rows.Next() {
-		var i LockStoppedReleasesRow
+		var i GivenUpReleasesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.StartFailures,
@@ -146,6 +133,126 @@ func (q *Queries) LockStoppedReleases(ctx context.Context, arg LockStoppedReleas
 		return nil, err
 	}
 	return items, nil
+}
+
+const hostsOfRelease = `-- name: HostsOfRelease :many
+select distinct host_id::uuid as host_id from containers
+where release_id = $1::uuid and state <> 'stopped' and host_id is not null
+`
+
+func (q *Queries) HostsOfRelease(ctx context.Context, releaseID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, hostsOfRelease, releaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var host_id uuid.UUID
+		if err := rows.Scan(&host_id); err != nil {
+			return nil, err
+		}
+		items = append(items, host_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockContainer = `-- name: LockContainer :one
+select c.id, c.release_id, c.image_build_id, c.state, c.host_id, c.volume_wait_at, c.volume_ready_at, c.ready_at, c.changes_sha256,
+       coalesce((select w.kind from workloads w where w.id = c.workload_id), '')::text as workload_kind
+from containers c where c.id = $1
+for update of c
+`
+
+type LockContainerRow struct {
+	ID            uuid.UUID
+	ReleaseID     *uuid.UUID
+	ImageBuildID  *uuid.UUID
+	State         string
+	HostID        *uuid.UUID
+	VolumeWaitAt  *time.Time
+	VolumeReadyAt *time.Time
+	ReadyAt       *time.Time
+	ChangesSha256 []byte
+	WorkloadKind  string
+}
+
+func (q *Queries) LockContainer(ctx context.Context, id uuid.UUID) (LockContainerRow, error) {
+	row := q.db.QueryRow(ctx, lockContainer, id)
+	var i LockContainerRow
+	err := row.Scan(
+		&i.ID,
+		&i.ReleaseID,
+		&i.ImageBuildID,
+		&i.State,
+		&i.HostID,
+		&i.VolumeWaitAt,
+		&i.VolumeReadyAt,
+		&i.ReadyAt,
+		&i.ChangesSha256,
+		&i.WorkloadKind,
+	)
+	return i, err
+}
+
+const lockGivenUpReleases = `-- name: LockGivenUpReleases :many
+select r.id from releases r
+where r.id = any($1::uuid[]) and gave_up(r, $2)
+order by r.id
+for update
+`
+
+type LockGivenUpReleasesParams struct {
+	Ids               []uuid.UUID
+	StartFailureLimit int32
+}
+
+func (q *Queries) LockGivenUpReleases(ctx context.Context, arg LockGivenUpReleasesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockGivenUpReleases, arg.Ids, arg.StartFailureLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const recordContainerChanges = `-- name: RecordContainerChanges :one
+with preview as (
+    select p.changes_sha256 from previews p where p.release_id = $3 for share
+)
+update containers c set changes_sha256 = $1::bytea
+from preview p where c.id = $2
+returning (p.changes_sha256 is distinct from c.changes_sha256)::bool as due
+`
+
+type RecordContainerChangesParams struct {
+	Changes   []byte
+	ID        uuid.UUID
+	ReleaseID uuid.UUID
+}
+
+// Records the changes a preview's container holds and whether its preview
+// runs others. The share lock orders this with a change of the preview: one
+// of the two sees the other and wakes the container's host.
+func (q *Queries) RecordContainerChanges(ctx context.Context, arg RecordContainerChangesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, recordContainerChanges, arg.Changes, arg.ID, arg.ReleaseID)
+	var due bool
+	err := row.Scan(&due)
+	return due, err
 }
 
 const recordLoadError = `-- name: RecordLoadError :one

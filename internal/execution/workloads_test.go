@@ -120,11 +120,17 @@ func TestInstancesStopOnceIdleAndConnectionsKeepThemUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	readyOnHost(t, pool, e, other.ID)
-	ttl, err := e.SetTTL(t.Context(), CallerUser, f.workspace, other.ID, 0)
+	ttl, err := e.SetTTL(t.Context(), CallerUser, f.workspace, other.ID, -1)
 	if err != nil || ttl.Seconds != -1 || ttl.ExpiresAt != nil {
 		t.Fatalf("ttl = %+v, %v", ttl, err)
 	}
 	stopIdle(other.ID, ContainerReady, "stop idle without a limit")
+	if _, err := e.SetTTL(t.Context(), CallerUser, f.workspace, other.ID, 0); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("a ttl of 0 = %v, want an invalid request", err)
+	}
+	if _, err := e.CreateInstance(t.Context(), f.workspace, InstanceRequest{Release: &f.release, Timeout: new(0)}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("an instance that idles for 0 seconds = %v, want an invalid request", err)
+	}
 	if _, err := e.SetTTL(t.Context(), CallerUser, f.workspace, other.ID, 120); err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +434,7 @@ func TestAWokenPodKeepsItsContainerUntilAConnectionHasIt(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := deployedPod(t, pool, "pod", 0)
+	f := deployedPod(t, pool, "pod", 60)
 	wake := func() ContainerID {
 		t.Helper()
 		if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
@@ -458,9 +464,10 @@ func TestAWokenPodKeepsItsContainerUntilAConnectionHasIt(t *testing.T) {
 	if err := e.ReleaseContainers(t.Context(), edge, []ContainerID{container}); err != nil {
 		t.Fatal(err)
 	}
+	age(t, pool, container, 61*time.Second)
 	planPods(t, e)
 	if state := containerState(t, pool, uuid.UUID(container)); state != ContainerDraining {
-		t.Fatalf("a pod with keep_warm 0 has a %s container after its connection ended; want draining", state)
+		t.Fatalf("a pod has a %s container once idle past keep_warm after its connection ended; want draining", state)
 	}
 	dbtest.Exec(t, pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", uuid.UUID(container))
 
@@ -468,6 +475,7 @@ func TestAWokenPodKeepsItsContainerUntilAConnectionHasIt(t *testing.T) {
 	if err := e.ReleaseContainers(t.Context(), edge, []ContainerID{quick}); err != nil {
 		t.Fatal(err)
 	}
+	age(t, pool, quick, 61*time.Second)
 	planPods(t, e)
 	if state := containerState(t, pool, uuid.UUID(quick)); state != ContainerDraining {
 		t.Fatalf("after a connection shorter than the first lease renewal the pod is %s, want draining", state)
@@ -477,6 +485,7 @@ func TestAWokenPodKeepsItsContainerUntilAConnectionHasIt(t *testing.T) {
 	unmet := wake()
 	dbtest.Exec(t, pool, "update pod_states set woken_at = now() - make_interval(secs => $2) where workload_id = $1",
 		f.workload, (podWakeWindow + time.Second).Seconds())
+	age(t, pool, unmet, 61*time.Second)
 	planPods(t, e)
 	if state := containerState(t, pool, uuid.UUID(unmet)); state != ContainerDraining {
 		t.Fatalf("a woken pod nothing connected to has a %s container past the wake window; want draining", state)

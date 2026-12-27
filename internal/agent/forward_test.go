@@ -34,8 +34,8 @@ func forwardingAgent(t *testing.T, serving *hostproto.HttpServing, logs io.Write
 	c := a.newContainer(uuid.NewString(), "", 1, serving, phase)
 	c.started = true
 	a.containers[c.id] = c
-	data := &dataLink{a: a, client: hostproto.NewHostDataClient(conn)}
-	a.goOwned(data.run)
+	a.data = &dataLink{a: a, client: hostproto.NewHostDataClient(conn), quiet: make(chan struct{}, 1)}
+	a.goOwned(a.data.run)
 	l, err := c.listenLink(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,12 @@ func tunnelTo(t *testing.T, w http.ResponseWriter, r *http.Request, address stri
 func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	t.Parallel()
 	data, c := forwardingAgent(t, nil, os.Stderr)
+	var dropped atomic.Int32
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "drop" {
+			dropped.Add(1)
+			panic(http.ErrAbortHandler)
+		}
 		if r.Header.Get("Upgrade") == "echo" {
 			conn, buffered, _ := http.NewResponseController(w).Hijack()
 			_, _ = buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
@@ -133,6 +138,11 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	if got.status != http.StatusOK || got.body != "port saw GET /index.html?q=1 for pod.example" {
 		t.Fatalf("port request: %+v", got)
 	}
+	got = data.forward(t, portHead(c.id, port, "/ws",
+		&hostproto.Header{Name: "Connection", Value: "Upgrade"}, &hostproto.Header{Name: "Upgrade", Value: "drop"}), "")
+	if n := dropped.Load(); n != 1 || got.err.GetKind() != hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED {
+		t.Fatalf("an upgrade the port dropped unanswered reached it %d times and ended %+v; want once, failed", n, got)
+	}
 
 	call := data.tunnel(t, portHead(c.id, port, "/ws",
 		&hostproto.Header{Name: "Connection", Value: "Upgrade"}, &hostproto.Header{Name: "Upgrade", Value: "echo"}))
@@ -165,6 +175,36 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	unstarted := data.forward(t, portHead(c.id, port, "/"), "")
 	if unstarted.err.GetKind() != hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING {
 		t.Fatalf("unstarted container: %+v", unstarted)
+	}
+}
+
+func TestARestartWaitsUntilTheServerHasEachAnswer(t *testing.T) {
+	t.Parallel()
+	data, c := forwardingAgent(t, nil, os.Stderr)
+	serveSocket(t, c, controlSocketName, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "answered")
+	}))
+	unread := data.assign(t, controlHead(c.id, http.MethodGet, "/"))
+	unread.sendBody(t, 0)
+	if got := unread.answer(t); got.body != "answered" {
+		t.Fatalf("the request was answered %+v", got)
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		c.a.data.closeWhenIdle(t.Context())
+	}()
+	if got := data.forward(t, controlHead(c.id, http.MethodGet, "/"), ""); got.body != "answered" {
+		t.Fatalf("a request beside one the server has not ended was answered %+v; want it served", got)
+	}
+	close(unread.done)
+	select {
+	case <-closed:
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the agent still waits after the server ended every request")
+	}
+	if got := data.forward(t, controlHead(c.id, http.MethodGet, "/"), ""); got.err.GetKind() != hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING {
+		t.Fatalf("a request to a restarting agent was answered %+v; want it refused", got)
 	}
 }
 

@@ -323,6 +323,9 @@ message ContainerReport {
   // with network_error; the container then keeps its previous policy.
   int32 network_version = 91;
   string network_error = 92;
+  // The digest of the changes the container holds over its source; empty for
+  // its source alone. After a failed load, of those the load ran with.
+  string changes = 93;
 }
 
 enum StartupStageKind {
@@ -426,6 +429,7 @@ message ServerMessage {
     PublishFilesystem publish_filesystem = 92;
     InternalNetworks internal_networks = 93;
     ResizeBlockVolume resize_block_volume = 94;
+    UpdateWorkspace workspace = 95;
     LayerGrants layer_grants = 100;
     PlatformImages platform_images = 110;
   }
@@ -438,6 +442,18 @@ message UpdateNetwork {
   // Orders the container's policy changes; the host reports the newest it
   // applied in ContainerReport.network_version.
   int32 version = 90;
+}
+
+// UpdateWorkspace makes a running container's workspace source with changes
+// over it, whichever changes it held before, and restarts its runners. The
+// host reports what the container then holds in ContainerReport.changes; the
+// newest update wins.
+message UpdateWorkspace {
+  string container_id = 1;
+  Source source = 2;
+  Source changes = 3;
+  // The runtime of the workload's handler, such as python.
+  string runtime = 4;
 }
 
 // InternalNetworks replaces, for every container of the host, the pods it
@@ -562,6 +578,10 @@ message StartContainer {
   string image = 2;
   optional string python_version = 3;
   Source source = 4;
+  // Every file that differs from source's, as a source zip to apply over it
+  // before the runners start. An entry whose comment is LAZYCLOUD.removed
+  // removes its path.
+  Source changes = 8;
   Resources resources = 5;
   FunctionWorkload function = 6;
   map<string, string> environment = 7;
@@ -984,6 +1004,7 @@ message LifecycleHooks {
   repeated string on_retry = 5;
   repeated string on_failure = 6;
   repeated string on_finish = 7;
+  repeated string on_stop = 8;
 }
 
 message StopContainer {
@@ -1020,6 +1041,7 @@ message ClaimedTask {
   string root_task_id = 10;
   string parent_task_id = 11;
   int32 max_attempts = 12;
+  bool retry_on_error = 13;
   // The results of the upstream tasks the input refers to.
   repeated DependencyResult dependencies = 60;
   // The W3C traceparent of the request that submitted the task, when it
@@ -1041,6 +1063,7 @@ message CompleteTaskRequest {
   oneof outcome {
     TaskSuccess success = 3;
     TaskFailure failure = 4;
+    TaskUnstarted unstarted = 5;
   }
 }
 
@@ -1062,6 +1085,11 @@ message TaskFailure {
   RunnerError error = 2;
   reserved 3;
 }
+
+// TaskUnstarted hands an attempt back because no loaded runner was free to
+// take it. An attempt's time runs from its claim, so waiting for one would
+// spend it. The server undoes the claim.
+message TaskUnstarted {}
 
 message CompleteTaskResponse {}
 

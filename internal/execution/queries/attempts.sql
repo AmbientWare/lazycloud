@@ -21,6 +21,15 @@ set state = v.state, preempted = v.preempted, finished_at = now()
 from (select unnest(@ids::uuid[]) as id, unnest(@states::text[]) as state, unnest(@preempted::bool[]) as preempted) v
 where a.id = v.id;
 
+-- name: DeleteAttempts :exec
+delete from attempts where id = any(@ids::uuid[]);
+
+-- name: UnclaimTasks :exec
+update tasks t
+set status = 'queued', current_attempt_id = null, attempt_count = t.attempt_count - 1,
+    started_at = case when t.attempt_count > 1 then t.started_at end
+where t.id = any(@ids::uuid[]);
+
 -- name: ReleaseSpecs :many
 select id, spec from releases where id = any(@ids::uuid[]);
 

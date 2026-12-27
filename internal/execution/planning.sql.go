@@ -376,7 +376,7 @@ func (q *Queries) LockIdleContainers(ctx context.Context, arg LockIdleContainers
 const planningReleases = `-- name: PlanningReleases :many
 with recursive queued (release_id) as (
     (select t.release_id from tasks t
-     where t.status = 'queued' and t.release_id > $1
+     where t.status = 'queued' and t.release_id > $2
      order by t.release_id limit 1)
     union all
     select (select t.release_id from tasks t
@@ -386,9 +386,9 @@ with recursive queued (release_id) as (
 ), candidates as (
     select release_id from queued where release_id is not null
     union
-    select t.release_id from tasks t where t.status = 'running' and t.release_id > $1
+    select t.release_id from tasks t where t.status = 'running' and t.release_id > $2
     union
-    select c.release_id from containers c where c.state <> 'stopped' and c.purpose = 'serve' and c.release_id > $1
+    select c.release_id from containers c where c.state <> 'stopped' and c.purpose = 'serve' and c.release_id > $2
     union
     select w.active_release_id
     from workloads w
@@ -398,7 +398,7 @@ with recursive queued (release_id) as (
     where w.desired_state = 'active'
       and a.state = 'active'
       and ws.state = 'active'
-      and w.active_release_id > $1
+      and w.active_release_id > $2
       and s.min_containers > 0
 ),
 batch as (
@@ -408,7 +408,7 @@ batch as (
     join workloads cw on cw.id = cr.workload_id
     where cw.kind = 'function' and not is_preview(cr)
     order by c.release_id
-    limit $2
+    limit $3
 )
 select a.workspace_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
@@ -428,7 +428,7 @@ select a.workspace_id,
        c.ready::int as ready,
        c.draining::int as draining,
        coalesce(c.leaving, false)::bool as leaving,
-       (r.load_error is not null)::bool as load_failed
+       gave_up(r, $1)::bool as gave_up
 from batch
 join releases r on r.id = batch.release_id
 join workloads w on w.id = r.workload_id
@@ -465,8 +465,9 @@ order by r.id
 `
 
 type PlanningReleasesParams struct {
-	AfterID   uuid.UUID
-	BatchSize int32
+	StartFailureLimit int32
+	AfterID           uuid.UUID
+	BatchSize         int32
 }
 
 type PlanningReleasesRow struct {
@@ -486,11 +487,11 @@ type PlanningReleasesRow struct {
 	Ready             int32
 	Draining          int32
 	Leaving           bool
-	LoadFailed        bool
+	GaveUp            bool
 }
 
 func (q *Queries) PlanningReleases(ctx context.Context, arg PlanningReleasesParams) ([]PlanningReleasesRow, error) {
-	rows, err := q.db.Query(ctx, planningReleases, arg.AfterID, arg.BatchSize)
+	rows, err := q.db.Query(ctx, planningReleases, arg.StartFailureLimit, arg.AfterID, arg.BatchSize)
 	if err != nil {
 		return nil, err
 	}
@@ -526,7 +527,7 @@ func (q *Queries) PlanningReleases(ctx context.Context, arg PlanningReleasesPara
 			&i.Ready,
 			&i.Draining,
 			&i.Leaving,
-			&i.LoadFailed,
+			&i.GaveUp,
 		); err != nil {
 			return nil, err
 		}

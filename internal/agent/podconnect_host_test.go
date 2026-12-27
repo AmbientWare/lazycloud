@@ -272,8 +272,9 @@ func podRangeListener(t *testing.T, gateway netip.Addr) (control, pod string, re
 	return control, pod, count.Load
 }
 
+// Not parallel: every agent's table covers the bridge they share here, and one
+// that leaves containers running drops what it would have refused.
 func TestOnlyAPodOfAContainersWorkspaceIsReachedAtAPodAddress(t *testing.T) {
-	t.Parallel()
 	e := newEnv(t)
 	s := newPodServer(nil, nil)
 	e.server.data.pods.Store(s)

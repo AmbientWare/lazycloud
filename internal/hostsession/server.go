@@ -332,6 +332,7 @@ func (s *Server) ClaimTasks(ctx context.Context, req *hostproto.ClaimTasksReques
 			Deadline:      timestamppb.New(c.Deadline),
 			RootTaskId:    c.Root.String(),
 			MaxAttempts:   arith.ClampInt32(c.MaxAttempts),
+			RetryOnError:  c.RetryOnError,
 			Traceparent:   c.TraceParent,
 		}
 		if c.Parent != nil {
@@ -364,12 +365,14 @@ func (s *Server) CompleteTask(ctx context.Context, req *hostproto.CompleteTaskRe
 		outcome.State = execution.AttemptSucceeded
 		outcome.Result = o.Success.GetResult()
 	case *hostproto.CompleteTaskRequest_Failure:
-		failure, ok := failureIn(o.Failure)
+		failure, ok := FailureIn(o.Failure)
 		if !ok {
 			return nil, status.Error(codes.InvalidArgument, "failure needs a kind")
 		}
 		outcome.State = execution.AttemptFailed
 		outcome.Failure = &failure
+	case *hostproto.CompleteTaskRequest_Unstarted:
+		outcome.State = execution.AttemptUnstarted
 	default:
 		return nil, status.Error(codes.InvalidArgument, "an outcome is required")
 	}
@@ -438,7 +441,7 @@ func streamIn(s hostproto.LogStream) (execution.LogStream, bool) {
 	return "", false
 }
 
-func failureIn(f *hostproto.TaskFailure) (execution.Failure, bool) {
+func FailureIn(f *hostproto.TaskFailure) (execution.Failure, bool) {
 	switch f.GetKind() {
 	case hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_USER_ERROR:
 		return execution.Failure{

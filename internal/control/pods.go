@@ -53,6 +53,9 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	if spec.KeepWarmSeconds != nil {
 		keepWarm = *spec.KeepWarmSeconds
 	}
+	if err := execution.CheckIdleSeconds("keep_warm_seconds", keepWarm); err != nil {
+		return invalid(err.Error())
+	}
 	out.KeepWarmSeconds = &keepWarm
 	out.Authorized = new(pick.Or(spec.Authorized, false))
 
@@ -129,9 +132,6 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	}
 	if c := spec.Checkpoint; c != nil && (c.ReadinessPath == nil || c.ReadinessPort == nil) {
 		return invalid("a pod's checkpoint needs readiness_path and readiness_port")
-	}
-	if keepWarm == -1 && p.Kind == apitypes.PodKindSandbox {
-		return invalid("a sandbox's idle lifetime is set per instance; keep_warm_seconds must not be -1")
 	}
 	out.Pod = &p
 	return nil

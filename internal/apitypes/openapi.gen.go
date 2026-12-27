@@ -1696,6 +1696,7 @@ func (e ImageSpecPythonVersion) Valid() bool {
 
 // Defines values for ImageStepKind.
 const (
+	Docker                ImageStepKind = "docker"
 	Micromamba            ImageStepKind = "micromamba"
 	MicromambaEnvironment ImageStepKind = "micromamba_environment"
 	Pip                   ImageStepKind = "pip"
@@ -1708,6 +1709,8 @@ const (
 // Valid indicates whether the value is a known member of the ImageStepKind enum.
 func (e ImageStepKind) Valid() bool {
 	switch e {
+	case Docker:
+		return true
 	case Micromamba:
 		return true
 	case MicromambaEnvironment:
@@ -3816,6 +3819,7 @@ type ContainerState string
 
 // CreateArtifactRequest defines model for CreateArtifactRequest.
 type CreateArtifactRequest struct {
+	// ContentType Told from the filename's extension when absent.
 	ContentType *string `json:"content_type,omitempty"`
 
 	// Filename A base name without `/`.
@@ -3864,7 +3868,7 @@ type CreateInstanceRequest struct {
 	Shell      *bool               `json:"shell,omitempty"`
 	SnapshotId *openapi_types.UUID `json:"snapshot_id,omitempty"`
 
-	// TimeoutSeconds Seconds the instance stays up without connections or calls.
+	// TimeoutSeconds Idle seconds before the instance stops; -1 never. 0 is refused.
 	TimeoutSeconds *int `json:"timeout_seconds,omitempty"`
 }
 
@@ -5038,7 +5042,7 @@ type ImageSpec struct {
 // ImageSpecPythonVersion The Python minor version the runtime is mounted for.
 type ImageSpecPythonVersion string
 
-// ImageStep shell runs command. pip and micromamba install args. Project kinds install the project at args[0] with extras args[1:] and groups. micromamba_environment creates the environment from the file at args[0].
+// ImageStep shell runs command. docker installs Docker, which needs a Debian or Ubuntu base. pip and micromamba install args. Project kinds install the project at args[0] with extras args[1:] and groups. micromamba_environment creates the environment from the file at args[0].
 type ImageStep struct {
 	Args    *[]string     `json:"args,omitempty"`
 	Command *string       `json:"command,omitempty"`
@@ -5070,8 +5074,8 @@ type Instance struct {
 	// StopReason exited means a pod's command ended on its own; exit_code says how.
 	StopReason *StopReason `json:"stop_reason,omitempty"`
 
-	// TimeoutSeconds The idle lifetime; -1 is none.
-	TimeoutSeconds *int `json:"timeout_seconds,omitempty"`
+	// TimeoutSeconds The idle seconds it stops after; -1 keeps it up until it is stopped.
+	TimeoutSeconds int `json:"timeout_seconds"`
 
 	// Url The first port's URL, when the instance has ports.
 	Url *string `json:"url,omitempty"`
@@ -5147,7 +5151,7 @@ type KillRequest struct {
 // KillRequestSignal defines model for KillRequest.Signal.
 type KillRequestSignal string
 
-// LifecycleHooks Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome.
+// LifecycleHooks Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. on_stop runs once per runner process when its container is told to stop or a preview reloads its code, after the running work ended. It has 2 seconds, its failures are logged, and a runner that is killed or crashes does not run it. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome.
 type LifecycleHooks struct {
 	OnError   *HookReferences `json:"on_error,omitempty"`
 	OnFailure *HookReferences `json:"on_failure,omitempty"`
@@ -5155,6 +5159,7 @@ type LifecycleHooks struct {
 	OnRetry   *HookReferences `json:"on_retry,omitempty"`
 	OnRunning *HookReferences `json:"on_running,omitempty"`
 	OnStart   *HookReferences `json:"on_start,omitempty"`
+	OnStop    *HookReferences `json:"on_stop,omitempty"`
 	OnSuccess *HookReferences `json:"on_success,omitempty"`
 }
 
@@ -5607,17 +5612,25 @@ type Preview struct {
 	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
 	CreatedAt   time.Time           `json:"created_at"`
 	Error       *string             `json:"error,omitempty"`
-	ExpiresAt   *time.Time          `json:"expires_at,omitempty"`
-	Id          openapi_types.UUID  `json:"id"`
-	Kind        PreviewKind         `json:"kind"`
-	Name        WorkloadName        `json:"name"`
-	State       PreviewState        `json:"state"`
 
-	// StopReason Why the preview stopped on its own, such as load_error.
+	// ExpiresAt When the preview ends unless it is renewed; absent once it ended.
+	ExpiresAt *time.Time         `json:"expires_at,omitempty"`
+	Id        openapi_types.UUID `json:"id"`
+	Kind      PreviewKind        `json:"kind"`
+	Name      WorkloadName       `json:"name"`
+	State     PreviewState       `json:"state"`
+
+	// StopReason Why a preview that has not ended starts no container before new changes.
 	StopReason *StopReason `json:"stop_reason,omitempty"`
 
 	// Url Where the preview answers; a function preview takes tasks through the API.
 	Url string `json:"url"`
+}
+
+// PreviewChanges `source` is an uploaded source archive of every file that differs from the preview's own source. An entry whose comment is `LAZYCLOUD.removed` removes its path.
+type PreviewChanges struct {
+	// Source Lowercase hex SHA-256 digest
+	Source Sha256 `json:"source"`
 }
 
 // PreviewKind defines model for PreviewKind.
@@ -5634,12 +5647,6 @@ type PreviewRequest struct {
 
 // PreviewState defines model for PreviewState.
 type PreviewState string
-
-// PreviewSync defines model for PreviewSync.
-type PreviewSync struct {
-	Removed int `json:"removed"`
-	Written int `json:"written"`
-}
 
 // PricingCatalog defines model for PricingCatalog.
 type PricingCatalog struct {
@@ -6053,9 +6060,15 @@ type SourceUpload struct {
 
 // SourceUploadRequest defines model for SourceUploadRequest.
 type SourceUploadRequest struct {
+	// Files How many entries the archive holds.
+	Files int `json:"files"`
+
 	// Sha256 Lowercase hex SHA-256 digest
 	Sha256    Sha256 `json:"sha256"`
 	SizeBytes int64  `json:"size_bytes"`
+
+	// UnpackedBytes The total size of the archive's files once unpacked.
+	UnpackedBytes int64 `json:"unpacked_bytes"`
 }
 
 // SshCertificate defines model for SshCertificate.
@@ -6329,6 +6342,7 @@ type Ttl struct {
 
 // TtlRequest defines model for TtlRequest.
 type TtlRequest struct {
+	// Ttl Seconds above 0, or -1 to keep the instance up until it is stopped.
 	Ttl int `json:"ttl"`
 }
 
@@ -6751,7 +6765,7 @@ type Workload struct {
 	// State `paused` is an active workload whose app is paused; it is active again when the app resumes. Every workload of a deleted app is `deleted`.
 	State WorkloadState `json:"state"`
 
-	// Url Where a pod or HTTP workload answers.
+	// Url Where a function, endpoint, web app or pod with a port answers.
 	Url *string `json:"url,omitempty"`
 
 	// Version The active version.
@@ -6841,13 +6855,13 @@ type WorkloadSpec struct {
 	// InProcess Run the concurrency slots as threads of one runner process.
 	InProcess *bool `json:"in_process,omitempty"`
 
-	// KeepWarmSeconds Idle seconds before a container above the minimum stops.
+	// KeepWarmSeconds Idle seconds before a container stops; -1 never. Pods refuse 0.
 	KeepWarmSeconds *int `json:"keep_warm_seconds,omitempty"`
 
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 
-	// LifecycleHooks Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome.
+	// LifecycleHooks Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. on_stop runs once per runner process when its container is told to stop or a preview reloads its code, after the running work ended. It has 2 seconds, its failures are logged, and a runner that is killed or crashes does not run it. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome.
 	LifecycleHooks  *LifecycleHooks `json:"lifecycle_hooks,omitempty"`
 	MaxPendingTasks *int            `json:"max_pending_tasks,omitempty"`
 
@@ -7523,6 +7537,12 @@ type GetPreviewParams struct {
 	WaitSeconds *int `form:"wait_seconds,omitempty" json:"wait_seconds,omitempty"`
 }
 
+// SyncPreviewFilesParams defines parameters for SyncPreviewFiles.
+type SyncPreviewFilesParams struct {
+	// WaitSeconds Hold the request until the container has the changes and is ready or the preview stops, or this many seconds pass.
+	WaitSeconds *int `form:"wait_seconds,omitempty" json:"wait_seconds,omitempty"`
+}
+
 // StreamPreviewOutputParams defines parameters for StreamPreviewOutput.
 type StreamPreviewOutputParams struct {
 	After  *int64 `form:"after,omitempty" json:"after,omitempty"`
@@ -7854,6 +7874,9 @@ type SetMemberRoleJSONRequestBody = MemberRoleRequest
 
 // SetViewerAppsJSONRequestBody defines body for SetViewerApps for application/json ContentType.
 type SetViewerAppsJSONRequestBody = ViewerAppsRequest
+
+// SyncPreviewFilesJSONRequestBody defines body for SyncPreviewFiles for application/json ContentType.
+type SyncPreviewFilesJSONRequestBody = PreviewChanges
 
 // PutQueueMessagesJSONRequestBody defines body for PutQueueMessages for application/json ContentType.
 type PutQueueMessagesJSONRequestBody = PutQueueMessagesRequest

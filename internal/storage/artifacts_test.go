@@ -35,6 +35,26 @@ func saveArtifact(t *testing.T, f *fixture, task uuid.UUID, name, contentType st
 	return stored
 }
 
+func TestAnArtifactsTypeIsToldFromItsNameUnlessGiven(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, `{}`)
+	task := f.task()
+	for _, c := range []struct {
+		name        string
+		given       *string
+		contentType string
+	}{
+		{name: "PAGE.HTML", contentType: "text/html; charset=utf-8"},
+		{name: "blob", contentType: "application/octet-stream"},
+		{name: "sales.txt", given: new("text/csv"), contentType: "text/csv"},
+	} {
+		upload, err := f.storage.CreateArtifact(t.Context(), f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: c.name, ContentType: c.given, SizeBytes: 1})
+		if err != nil || upload.Artifact.ContentType != c.contentType {
+			t.Errorf("%s is %q, want %q: %v", c.name, upload.Artifact.ContentType, c.contentType, err)
+		}
+	}
+}
+
 func TestArtifactLifecycle(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

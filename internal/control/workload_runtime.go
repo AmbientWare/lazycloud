@@ -1,6 +1,7 @@
 package control
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -21,11 +22,26 @@ func keepsWarmFloor(spec apitypes.WorkloadSpec) bool {
 	return a != nil && a.MinContainers != nil && *a.MinContainers > 0
 }
 
+func requiredInput(contract *apitypes.ClientContract) (string, bool) {
+	if contract == nil {
+		return "", false
+	}
+	for _, p := range contract.Parameters {
+		if p.Required && p.Kind != apitypes.RestPositional && p.Kind != apitypes.RestKeyword {
+			return p.Name, true
+		}
+	}
+	return "", false
+}
+
 func resolveLifecycle(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	if spec.Cron != nil {
 		cron, err := schedules.ParseCron(*spec.Cron)
 		if err != nil {
 			return invalidSpec(spec.Name, err.Error())
+		}
+		if input, ok := requiredInput(spec.ClientContract); ok {
+			return invalidSpec(spec.Name, fmt.Sprintf("a scheduled run passes no inputs, and input %q has no default; give it one or remove cron", input))
 		}
 		normalized := cron.String()
 		out.Cron = &normalized
@@ -66,7 +82,7 @@ func resolveLifecycle(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) er
 		hooks = *spec.LifecycleHooks
 	}
 	for _, refs := range []**apitypes.HookReferences{
-		&hooks.OnStart, &hooks.OnRunning, &hooks.OnSuccess, &hooks.OnError, &hooks.OnRetry, &hooks.OnFailure, &hooks.OnFinish,
+		&hooks.OnStart, &hooks.OnRunning, &hooks.OnSuccess, &hooks.OnError, &hooks.OnRetry, &hooks.OnFailure, &hooks.OnFinish, &hooks.OnStop,
 	} {
 		*refs = new(pick.Or(*refs, apitypes.HookReferences{}))
 	}

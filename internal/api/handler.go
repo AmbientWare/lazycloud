@@ -382,7 +382,7 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, identity.ErrExists):
 		apitypes.WriteError(w, http.StatusConflict, apitypes.Conflict, "a workspace with that name already exists")
 	case errors.Is(err, errInvalidRequest), errors.Is(err, execution.ErrInvalidFilter), errors.Is(err, execution.ErrInvalidSubmit),
-		errors.Is(err, observability.ErrInvalidRange), errors.Is(err, edge.ErrSyncRefused), errors.Is(err, edge.ErrInvalidArguments),
+		errors.Is(err, observability.ErrInvalidRange), errors.Is(err, edge.ErrInvalidArguments),
 		errors.As(err, &unconvertible):
 		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, err.Error())
 	case errors.Is(err, images.ErrNotReady):

@@ -1,6 +1,8 @@
 package hostsession_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"testing"
 	"time"
@@ -152,4 +154,46 @@ func TestNetworkChangesWaitForTheHost(t *testing.T) {
 			t.Fatal("the change never returned")
 		}
 	}
+}
+
+func TestAPreviewsContainerGetsTheChangesItLacksOnceReady(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	host, ctx := h.enroll()
+	_, container := h.startingContainer(host)
+	dbtest.Exec(t, h.pool, `
+insert into previews (release_id, workspace_id, user_id, kind, lease_expires_at, changes_sha256)
+select c.release_id, c.workspace_id, m.user_id, 'function', now() + interval '1 hour', sha256('new')
+from containers c join workspace_members m on m.workspace_id = c.workspace_id where c.id = $1`, uuid.UUID(container))
+	digest := func(contents string) string {
+		sum := sha256.Sum256([]byte(contents))
+		return hex.EncodeToString(sum[:])
+	}
+	report := func(phase hostproto.ContainerPhase, changes string) *hostproto.ContainerReport {
+		return &hostproto.ContainerReport{ContainerId: container.String(), Phase: phase, ObservedAt: timestamppb.Now(), Changes: digest(changes)}
+	}
+	stream := open(t, ctx, h.client, report(hostproto.ContainerPhase_CONTAINER_PHASE_STARTING, "old"))
+	send := func(r *hostproto.ContainerReport) {
+		t.Helper()
+		if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: r}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(report(hostproto.ContainerPhase_CONTAINER_PHASE_READY, "old"))
+	var update *hostproto.UpdateWorkspace
+	for update == nil {
+		msg := receive(t, stream)
+		if start := msg.GetStart(); start != nil && start.GetChanges().GetSha256() != digest("new") {
+			t.Fatalf("the container starts with changes %s, want the preview's", start.GetChanges().GetSha256())
+		}
+		update = msg.GetWorkspace()
+	}
+	if update.GetContainerId() != container.String() || update.GetSource().GetSha256() != digest("src") ||
+		update.GetChanges().GetSha256() != digest("new") || update.GetRuntime() != "python" {
+		t.Fatalf("the container is sent %v, want its source, its preview's changes and its runtime", update)
+	}
+	send(report(hostproto.ContainerPhase_CONTAINER_PHASE_READY, "new"))
+	testkit.Eventually(t, "the changes the host reports are recorded", func() bool {
+		return dbtest.One[bool](t, h.pool, "select changes_sha256 = sha256('new') from containers where id = $1", uuid.UUID(container))
+	})
 }

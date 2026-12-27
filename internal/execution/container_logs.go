@@ -116,14 +116,12 @@ func containerLogEntries(rows []ContainerLog) []ContainerLogEntry {
 	return out
 }
 
-// ReleaseContainer is the newest live container of a release.
 type ReleaseContainer struct {
-	ID    ContainerID
-	State ContainerState
-	Host  *uuid.UUID
+	ID         ContainerID
+	State      ContainerState
+	ChangesDue bool
 }
 
-// NewestContainer returns the release's newest live container, or false.
 func (e *Execution) NewestContainer(ctx context.Context, release uuid.UUID) (ReleaseContainer, bool, error) {
 	row, err := e.queries.ReleaseContainer(ctx, release)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -132,7 +130,7 @@ func (e *Execution) NewestContainer(ctx context.Context, release uuid.UUID) (Rel
 	if err != nil {
 		return ReleaseContainer{}, false, fmt.Errorf("read release container: %w", err)
 	}
-	return ReleaseContainer{ID: ContainerID(row.ID), State: ContainerState(row.State), Host: row.HostID}, true, nil
+	return ReleaseContainer{ID: ContainerID(row.ID), State: ContainerState(row.State), ChangesDue: row.ChangesDue}, true, nil
 }
 
 // ReleaseLogTail returns the cursor that StreamReleaseLogs reads the last

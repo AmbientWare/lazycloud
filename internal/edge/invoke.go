@@ -3,6 +3,7 @@ package edge
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,6 +86,36 @@ func InvocationArguments(body []byte, query url.Values) ([]byte, error) {
 	return out, nil
 }
 
+// QueryArguments reads a query as the runners do, leaving no pair out: only &
+// separates pairs, and a % that starts no escape is text.
+func QueryArguments(raw string) url.Values {
+	values := url.Values{}
+	for pair := range strings.SplitSeq(raw, "&") {
+		if pair != "" {
+			name, value, _ := strings.Cut(pair, "=")
+			name = queryText(name)
+			values[name] = append(values[name], queryText(value))
+		}
+	}
+	return values
+}
+
+func queryText(raw string) string {
+	raw = strings.ReplaceAll(raw, "+", " ")
+	text := make([]byte, 0, len(raw))
+	for n := 0; n < len(raw); n++ {
+		if raw[n] == '%' && n+2 < len(raw) {
+			if escaped, err := hex.DecodeString(raw[n+1 : n+3]); err == nil {
+				text = append(text, escaped...)
+				n += 2
+				continue
+			}
+		}
+		text = append(text, raw[n])
+	}
+	return strings.ToValidUTF8(string(text), "\ufffd")
+}
+
 func queryValue(value string) json.RawMessage {
 	number := []byte(strings.TrimSpace(value))
 	if json.Valid(number) && (number[0] == '-' || '0' <= number[0] && number[0] <= '9') {
@@ -131,7 +162,7 @@ func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
 		e.fail(w, r, err)
 		return
 	}
-	arguments, err := InvocationArguments(body, r.URL.Query())
+	arguments, err := InvocationArguments(body, QueryArguments(r.URL.RawQuery))
 	if err != nil {
 		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, err.Error())
 		return

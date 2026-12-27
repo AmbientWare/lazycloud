@@ -93,8 +93,8 @@ func TestSubmitToStoppedFunctionIsRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)})
-	if !errors.Is(err, ErrNotAccepting) {
-		t.Fatalf("got %v, want ErrNotAccepting", err)
+	if apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("got %v, want conflict", err)
 	}
 	_, err = e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "missing", Inputs: jsonInputs(1)})
 	if !errors.Is(err, ErrNotFound) {

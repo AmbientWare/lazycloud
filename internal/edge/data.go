@@ -43,7 +43,6 @@ type parkedStream struct {
 	err        error
 	once       sync.Once
 	onFinish   func(error)
-	relayed    bool
 	heldBodies admission
 }
 

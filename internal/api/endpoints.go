@@ -20,7 +20,7 @@ type queryKey struct{}
 
 func withQuery(f StrictHandlerFunc, _ string) StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return f(context.WithValue(ctx, queryKey{}, r.URL.Query()), w, r, request)
+		return f(context.WithValue(ctx, queryKey{}, edge.QueryArguments(r.URL.RawQuery)), w, r, request)
 	}
 }
 

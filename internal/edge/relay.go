@@ -214,7 +214,7 @@ func (e *Edge) relayTo(ctx context.Context, peer peerLink, host uuid.UUID) (*par
 		return nil, fmt.Errorf("relay to edge %s: %w", address, err)
 	}
 	relayed := &relayedStream{BidiStreamingClient: stream}
-	p := &parkedStream{stream: relayed, done: make(chan struct{}), relayed: true, heldBodies: peer.heldBodies}
+	p := &parkedStream{stream: relayed, done: make(chan struct{}), heldBodies: peer.heldBodies}
 	p.onFinish = func(err error) {
 		if err != nil {
 			cancel()
@@ -250,6 +250,17 @@ func (s *relayedStream) Send(msg *hostproto.ForwardDown) error {
 		return io.ErrClosedPipe
 	}
 	return s.BidiStreamingClient.Send(msg)
+}
+
+// refused reports whether err ended the relay before the other edge gave the
+// request to the host. Its headers say it did, and from then on the workload
+// may have the request, so it is not sent again.
+func (s *relayedStream) refused(err error) bool {
+	if status.Code(err) != codes.Unavailable {
+		return false
+	}
+	taken, _ := s.Header()
+	return taken == nil
 }
 
 func (s *relayedStream) closeSend() {
@@ -330,6 +341,10 @@ func (s *RelayServer) Forward(stream hostproto.EdgeRelay_ForwardServer) error {
 	p, err := s.edge.hosts.take(ctx, host, time.Now().Add(streamWait))
 	if err != nil {
 		return status.Error(codes.Unavailable, err.Error())
+	}
+	if err := stream.SendHeader(metadata.MD{}); err != nil {
+		p.finish(status.Error(codes.Canceled, "the relaying edge left"))
+		return fmt.Errorf("tell the relaying edge the host has its request: %w", err)
 	}
 	toAgent := make(chan struct{})
 	go func() { // waited for below

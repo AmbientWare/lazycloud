@@ -3,18 +3,12 @@
 package agent
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -364,39 +358,4 @@ func (e *env) completion(attempt string) *hostproto.CompleteTaskRequest {
 	e.t.Helper()
 	view := e.server.view
 	return awaited(e.t, view.await, "the outcome of attempt "+attempt, func() *hostproto.CompleteTaskRequest { return view.completions[attempt] })
-}
-
-func serveSource(t *testing.T, dir string) *hostproto.Source {
-	t.Helper()
-	var buf bytes.Buffer
-	w := zip.NewWriter(&buf)
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		name, _ := filepath.Rel(dir, path)
-		f, err := w.Create(filepath.ToSlash(name))
-		if err != nil {
-			return err
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		_, err = f.Write(data)
-		return err
-	})
-	if err == nil {
-		err = w.Close()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	archive := buf.Bytes()
-	sum := sha256.Sum256(archive)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(archive)
-	}))
-	t.Cleanup(server.Close)
-	return &hostproto.Source{Sha256: hex.EncodeToString(sum[:]), Url: server.URL + "/source.zip"}
 }

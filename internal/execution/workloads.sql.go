@@ -786,7 +786,7 @@ with stalled as (
     join apps a on a.id = w.app_id
     join releases r on r.id = w.active_release_id
     where w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active'
-      and r.start_failures >= $1::int and database_of(w.id) is null
+      and gave_up(r, $1) and database_of(w.id) is null
 ),
 candidates as (
     select c.release_id
@@ -819,7 +819,7 @@ select a.workspace_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
         and ws.state = 'active')::bool as active,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
-       (r.start_failures >= $1::int)::bool as failed,
+       gave_up(r, $1)::bool as gave_up,
        s.replicas,
        coalesce(s.woken_at > now() - make_interval(secs => $2::float8), false)::bool as woken,
        coalesce(s.parked, false)::bool as parked,
@@ -889,7 +889,7 @@ type PodReleasesRow struct {
 	WorkloadID       uuid.UUID
 	Active           bool
 	Stopping         bool
-	Failed           bool
+	GaveUp           bool
 	Replicas         *int32
 	Woken            bool
 	Parked           bool
@@ -932,7 +932,7 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 			&i.WorkloadID,
 			&i.Active,
 			&i.Stopping,
-			&i.Failed,
+			&i.GaveUp,
 			&i.Replicas,
 			&i.Woken,
 			&i.Parked,

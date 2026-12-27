@@ -64,10 +64,10 @@ func Resolve(spec apitypes.WorkloadSpec) (apitypes.WorkloadSpec, error) {
 	out.MaxPendingTasks = new(pick.Or(spec.MaxPendingTasks, 100))
 
 	if r := spec.Resources; r.CpuLimitMillis != nil && *r.CpuLimitMillis < r.CpuMillis {
-		return out, invalidSpec(spec.Name, "resources.cpu_limit_millis is below cpu_millis")
+		return out, invalidSpec(spec.Name, "the cpu limit is below the cpu the workload requests")
 	}
 	if r := spec.Resources; r.MemoryLimitMib != nil && *r.MemoryLimitMib < r.MemoryMib {
-		return out, invalidSpec(spec.Name, "resources.memory_limit_mib is below memory_mib")
+		return out, invalidSpec(spec.Name, "the memory limit is below the memory the workload requests")
 	}
 
 	scaler := apitypes.Autoscaler{}

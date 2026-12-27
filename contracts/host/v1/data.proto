@@ -107,6 +107,7 @@ message ForwardDown {
 }
 
 message RequestHead {
+  reserved 3;
   string container_id = 1;
   // The edge holds this HTTP request's body until the agent answers
   // admitted, so a request the container refuses is still whole and waits
@@ -115,7 +116,6 @@ message RequestHead {
   bool held = 4;
   oneof kind {
     HttpRequest http = 2;
-    WorkspaceSync sync = 3;
     // A request to the supervisor's control API: processes, files, shells,
     // and tunnels to SSH or a port after an upgrade.
     HttpRequest control = 90;
@@ -144,24 +144,18 @@ message Header {
   string value = 2;
 }
 
-// WorkspaceSync applies a source change to a preview container's workspace.
-// The body is a tar of the files to write, paths relative to the workspace;
-// a path to remove is a regular entry of size zero carrying the PAX record
-// LAZYCLOUD.removed=1. The agent restarts the container's runners afterwards.
-message WorkspaceSync {}
-
 message End {}
 
 // ForwardUp flows from the agent to the edge: a head or an error, then body
 // chunks, then end. For a held request, admitted comes first unless the
 // container refuses the request.
 message ForwardUp {
+  reserved 5;
   oneof body {
     ResponseHead head = 1;
     bytes data = 2;
     End end = 3;
     ForwardError error = 4;
-    SyncResult synced = 5;
     Admitted admitted = 6;
   }
 }
@@ -192,9 +186,4 @@ enum ForwardErrorKind {
 message ForwardError {
   ForwardErrorKind kind = 1;
   string message = 2;
-}
-
-message SyncResult {
-  int32 written = 1;
-  int32 removed = 2;
 }
