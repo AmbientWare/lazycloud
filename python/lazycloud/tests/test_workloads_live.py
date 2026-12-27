@@ -35,6 +35,7 @@ web = app.pod(
     name="web",
     command=["python", "-m", "http.server", "8080"],
     ports={{"http": 8080}},
+    cpu=0.25,
     keep_warm=60,
 )
 """

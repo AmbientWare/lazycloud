@@ -45,3 +45,4 @@ kubeconfig
 /cmd/snapshotter/snapshotter
 /cmd/supervisor/supervisor
 /agent
+conformance/*/*/.lazycloudignore

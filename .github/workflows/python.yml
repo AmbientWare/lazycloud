@@ -30,7 +30,10 @@ jobs:
             .github/workflows/python.yml
             .github/actions/changed
             python
+            conformance
             contracts
+            go
+            go.mod
             pyproject.toml
             pyrightconfig.json
             pyrightconfig.oldest.json
@@ -51,11 +54,17 @@ jobs:
         with:
           version: "0.11.29"
           python-version: "3.12"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go mod download
+        working-directory: go
       # --locked fails when uv.lock no longer matches pyproject.toml.
       - run: uv sync --locked --group dev
-      - run: uv run --frozen --group dev ruff check python
-      - run: uv run --frozen --group dev ruff format --check python
-      - run: uv run --frozen --group dev basedpyright python
+      - run: uv run --frozen --group dev ruff check python conformance
+      - run: uv run --frozen --group dev ruff format --check python conformance
+      - run: uv run --frozen --group dev basedpyright python conformance
       # The SDK and runner against the oldest Python they support.
       - run: uv run --frozen --group dev basedpyright -p pyrightconfig.oldest.json
       - run: uv run --frozen --group dev pytest -x

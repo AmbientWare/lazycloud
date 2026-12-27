@@ -213,7 +213,9 @@ func (c *check) release(functions ...function) (app string) {
 	digest := hex.EncodeToString(sum[:])
 	for attempt := 0; ; attempt++ {
 		var up apitypes.SourceUpload
-		c.must(http.MethodPost, "/sources", apitypes.SourceUploadRequest{Sha256: digest, SizeBytes: int64(archive.Len())}, &up)
+		c.must(http.MethodPost, "/sources", apitypes.SourceUploadRequest{
+			Sha256: digest, SizeBytes: int64(archive.Len()), Files: 1, UnpackedBytes: int64(len(clientSource)),
+		}, &up)
 		if up.Present {
 			break
 		}

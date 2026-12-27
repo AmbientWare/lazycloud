@@ -71,7 +71,7 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": endpointApp, "web.py": asgiApp})
 	p.deploy("api_demo", endpointSpec(source, "count_words", "app:count_words", "/word-count", apitypes.HttpMethodPOST))
-	p.deploy("web", asgiSpec(source, "service", "web:service", apitypes.HttpKindWeb, 8))
+	p.deploy("web", asgiSpec(source, "service", "web:service", 8))
 	session := p.session()
 
 	var detail apitypes.WorkloadDetail

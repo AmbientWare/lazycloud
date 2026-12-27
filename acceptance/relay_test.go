@@ -23,7 +23,7 @@ func TestRequestRelaysToTheEdgeHoldingTheHost(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": faultApp, "web.py": asgiApp})
-	p.deploy("faults", faultSpec(source), asgiSpec(source, "service", "web:service", apitypes.HttpKindWeb, 4))
+	p.deploy("faults", faultSpec(source), asgiSpec(source, "service", "web:service", 4))
 	base := p.describe("faults", apitypes.WorkloadKindWeb, "faults").Url
 	service := p.describe("faults", apitypes.WorkloadKindWeb, "service").Url
 	for _, url := range []string{base + "/ok", service + "/headers"} {
@@ -60,7 +60,7 @@ func TestRequestRelaysToTheEdgeHoldingTheHost(t *testing.T) {
 		t.Fatalf("events through the other edge: %d %q %v", status, body, err)
 	}
 
-	ws := p.dialWebSocketVia(other, service+"/ws", p.token)
+	ws := p.dialWebSocket(other, service+"/ws", p.token)
 	ws.send("relayed")
 	if got := ws.receive(); got != "echo:relayed" {
 		t.Fatalf("websocket echo through the relay %q", got)

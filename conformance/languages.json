@@ -1,0 +1,4 @@
+{
+  "python": {"laptop": ["python3", "laptop.py"], "image": {"python_version": "3.12"}},
+  "go": {"laptop": ["go", "run", "."], "program": ".lazycloud/app", "links": ["go"]}
+}

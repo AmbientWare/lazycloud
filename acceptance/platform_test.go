@@ -25,6 +25,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +42,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/acceptance/convert"
+	"github.com/AmbientWare/lazycloud/conformance"
 	"github.com/AmbientWare/lazycloud/internal/agent"
 	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
 	"github.com/AmbientWare/lazycloud/internal/api"
@@ -49,6 +52,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/databases"
+	"github.com/AmbientWare/lazycloud/internal/databases/databasestest"
 	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -56,6 +61,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/images"
+	"github.com/AmbientWare/lazycloud/internal/observability"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 	"github.com/AmbientWare/lazycloud/internal/scheduling"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
@@ -78,12 +84,20 @@ var objectStore storage.Config
 
 var tlsStore storagetest.HTTPS
 
+var storeInReach string
+
+const apiPrefix = "/api-at/"
+
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
 
 func runTests(m *testing.M) (code int) {
 	ctx := context.Background()
+	if err := conformance.UseRepositoryPrograms(".."); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	var err error
 	if suite, err = agenttest.StartSuite(ctx, ".."); err != nil {
 		fmt.Fprintln(os.Stderr, "acceptance tests cannot run on this machine:", err)
@@ -122,6 +136,13 @@ func runTests(m *testing.M) (code int) {
 		fmt.Fprintln(os.Stderr, "acceptance tests:", err)
 		return 1
 	}
+	url, stopStore, err := serveStoreInReach(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "acceptance tests:", err)
+		return 1
+	}
+	defer stopStore()
+	storeInReach = url
 	code = m.Run()
 	if err := imagefstest.RemovePulled(ctx, registry); err != nil {
 		fmt.Fprintln(os.Stderr, "acceptance tests left images behind:", err)
@@ -162,8 +183,17 @@ type platform struct {
 }
 
 type serverOptions struct {
-	dist     string
-	hostLoss bool
+	dist         string
+	hostLoss     bool
+	storeInReach bool
+	databases    bool
+	observe      func(http.Handler) http.Handler
+}
+
+func (p *platform) in(t *testing.T) *platform {
+	scoped := *p
+	scoped.t = t
+	return &scoped
 }
 
 func (p *platform) port() string {
@@ -263,6 +293,39 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	return serve(t, pool, ws, token, opts)
 }
 
+func serveStoreInReach(ctx context.Context) (url string, stop func(), err error) {
+	route, err := (&net.Dialer{}).DialContext(ctx, "udp4", "192.0.2.1:9")
+	if err != nil {
+		return "", nil, fmt.Errorf("find this machine's address: %w", err)
+	}
+	address, _, err := net.SplitHostPort(route.LocalAddr().String())
+	if err = errors.Join(err, route.Close()); err != nil {
+		return "", nil, fmt.Errorf("find this machine's address: %w", err)
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", net.JoinHostPort(address, "0"))
+	if err != nil {
+		return "", nil, fmt.Errorf("serve the object store: %w", err)
+	}
+	store := strings.TrimPrefix(objectStore.Endpoint, "http://")
+	server := httptest.NewUnstartedServer(&httputil.ReverseProxy{
+		// A signature covers the host and headers the caller sent.
+		Transport: &http.Transport{DisableCompression: true},
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL.Scheme, r.Out.URL.Host = "http", store
+			if link, ok := strings.CutPrefix(r.In.URL.Path, apiPrefix); ok {
+				host, path, _ := strings.Cut(link, "/")
+				r.Out.URL.Host, r.Out.URL.Path, r.Out.URL.RawPath = host, "/"+path, ""
+			}
+		},
+	})
+	if err := server.Listener.Close(); err != nil {
+		return "", nil, fmt.Errorf("serve the object store: %w", err)
+	}
+	server.Listener = listener
+	server.Start()
+	return server.URL, server.Close, nil
+}
+
 func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string, opts serverOptions) *platform {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -273,10 +336,22 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tel.Shutdown(context.Background()) })
+	apiListener := testkit.Listen(t)
+	store := objectStore
+	if opts.storeInReach {
+		store.Endpoint = storeInReach
+		store.Links = storage.Links{URL: storeInReach + apiPrefix + apiListener.Addr().String() + api.LinksPath, Key: []byte("acceptance")}
+	}
+	var fleet compute.Fleet
+	if opts.databases {
+		fleet = databasestest.ComputeFleet()
+		store.BlockVolumes, _ = databasestest.BlockVolumes(t)
+	}
 	p := &platform{
-		t: t, pool: pool, control: control.NewControl(pool), storage: storage.NewStorage(pool, objectStore, compute.NewCompute(pool, nil, compute.Config{})),
+		t: t, pool: pool, control: control.NewControl(pool), storage: storage.NewStorage(pool, store, compute.NewCompute(pool, nil, compute.Config{Fleet: fleet})),
 		execution: execution.NewExecution(pool), ctx: ctx, cancel: cancel, wg: &wg, logger: logger, tel: tel, workspace: ws, token: token,
 	}
+	p.execution.RemoveArchive = p.storage.DeleteSnapshot
 	p.schedules = schedules.NewSchedules(pool, p.execution)
 	ident := identity.NewIdentity(pool, identity.Config{PublicURL: "http://127.0.0.1"})
 
@@ -302,18 +377,24 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 		},
 		MaxIdleConnsPerHost: 1024,
 	}}
-	apiListener := testkit.Listen(t)
 	p.api = "http://" + apiListener.Addr().String()
-	p.compute = compute.NewCompute(pool, p.execution, compute.Config{InstallURL: p.api})
+	p.compute = compute.NewCompute(pool, p.execution, compute.Config{InstallURL: p.api, Fleet: fleet})
 	vault := secretstest.New(t, pool)
 	if p.images, err = images.NewImages(pool, p.execution, vault, p.storage, imagesConfig()); err != nil {
 		t.Fatal(err)
 	}
 	p.secrets = vault
 	sshKeys := execution.NewSSHKeys(pool, vault)
+	obs := observability.NewObservability(pool, nil, logger)
+	changes, err := observability.NewChanges(pool, observability.DefaultChangesConfig(), nil, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
 	owners := api.Owners{
 		Identity: ident, Control: p.control, Storage: p.storage, Execution: p.execution, Images: p.images, Compute: p.compute,
 		Secrets: vault, Webhooks: callbacks.NewWebhooks(pool), Schedules: p.schedules, Listener: listener, Edge: p.edge, SSH: sshKeys,
+		Observability: obs, Changes: changes,
+		Databases: databases.NewDatabases(pool, p.storage, p.compute, p.execution, vault, databases.DefaultConfig()),
 	}
 	document, err := api.GetSpec()
 	if err != nil {
@@ -327,9 +408,13 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 	if err != nil {
 		t.Fatal(err)
 	}
+	if opts.observe != nil {
+		apiHandler, containerAPI = opts.observe(apiHandler), opts.observe(containerAPI)
+	}
 	hosts, err := hostsession.NewServer(p.compute, p.execution, p.storage, p.images, listener, hostsession.Config{
 		TouchInterval: 5 * time.Second, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck,
 		GrantAckWait: hostsession.GrantAckWait, ResizeAckWait: hostsession.ResizeAckWait, PodTicketKey: podTickets, Secrets: vault, ContainerAPI: containerAPI, Tracer: tel.Tracer(), SSH: sshKeys,
+		Observability: obs,
 	}, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -352,6 +437,9 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 	deliveryWake, cancelDeliveryWake := listener.Subscribe(database.ChannelCallback, "")
 
 	wg.Go(func() { _ = listener.Run(ctx) })
+	wg.Go(func() { _ = changes.Run(ctx) })
+	wg.Go(func() { _ = obs.RunIngest(ctx) })
+	wg.Go(func() { _ = obs.RunStartedPublisher(ctx) })
 	wg.Go(func() { _ = p.edge.Run(ctx) })
 	wg.Go(func() { _ = grpcServer.Serve(grpcListener) })
 	wg.Go(func() { _ = relayServer.Serve(relayListener) })
@@ -366,6 +454,9 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 		defer ticker.Stop()
 		for {
 			passCtx, span := tel.Tracer().Start(ctx, telemetry.PassPrefix+"passes")
+			if err := p.execution.TimeOutAttempts(passCtx, logger); err != nil && ctx.Err() == nil {
+				t.Logf("attempt deadlines: %v", err)
+			}
 			if _, err := p.execution.Plan(passCtx, logger); err != nil && ctx.Err() == nil {
 				t.Logf("plan: %v", err)
 			}
@@ -580,7 +671,9 @@ func (p *platform) describe(app string, kind apitypes.WorkloadKind, name string)
 }
 
 func (p *platform) request(method, url, token string, body io.Reader) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(p.t.Context(), method, url, body)
+	ctx, cancel := context.WithTimeout(p.t.Context(), testkit.WaitLimit)
+	p.t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return nil, err
 	}
