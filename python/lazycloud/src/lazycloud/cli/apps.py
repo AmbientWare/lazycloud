@@ -9,14 +9,15 @@ from pydantic import JsonValue
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud.cli.app_export import app_export
-from lazycloud.cli.components.options import WorkspaceOption
+from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import emit, table
+from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import api_session
 from lazycloud.clients.api import ApiClient, pages
 from lazycloud.contracts.api import App, AppPage, LiveAppState
 
 app_app = typer.Typer(help="Manage deployed applications.")
-app_app.command("export", help="Generate a typed Python package for an app.")(app_export)
+app_app.command("export", help="Write a typed package that calls an app.")(app_export)
 
 _APP_ARGUMENT = typer.Argument(help="App name or ID.")
 
@@ -95,8 +96,15 @@ def app_resume(
 def app_delete(
     ctx: typer.Context,
     app: Annotated[str, _APP_ARGUMENT],
+    yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
+    confirm_destructive(
+        ctx,
+        subject=f"app delete `{app}`",
+        consequence="Deleting this app stops its workloads and deletes every deployed version.",
+        yes=yes,
+    )
     client, selected_workspace = api_session(workspace=workspace)
     response = client.delete_app(selected_workspace, app)
     emit(

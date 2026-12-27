@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-import builtins
 import math
 import shlex
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Never, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Never, Self, TypeVar
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -49,6 +47,7 @@ from lazycloud.contracts.api import (
 from lazycloud.contracts.api import Sandbox as SandboxRow
 from lazycloud.contracts.api import SandboxStats as SandboxStatsResponse
 from lazycloud.control import ControlClientBinding, ControlClientConfig, workloads_client
+from lazycloud.env import refuse_on_import
 from lazycloud.exceptions import (
     SandboxConnectionError,
     SandboxFileSystemError,
@@ -57,6 +56,7 @@ from lazycloud.exceptions import (
     SdkError,
 )
 from lazycloud.json_contracts import validate_json_object
+from lazycloud.programs import WorkloadSource
 from lazycloud.session.interrupts import stop_interrupted_container, uninterrupted
 from lazycloud.session.task import retry_transient
 from lazycloud.terminal import Terminal
@@ -67,8 +67,11 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 SANDBOX_CONTROL_TIMEOUT_SECONDS = 30.0
+SANDBOX_PAGE_SIZE = 100
 SANDBOX_READY_TIMEOUT_SECONDS = 120.0
 SANDBOX_WAIT_POLL_INTERVAL_SECONDS = 0.5
+DOCKER_READY_TIMEOUT_SECONDS = 30.0
+DOCKER_INFO_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +96,22 @@ class SandboxFileSearchMatch:
 class SandboxFileSearchResult:
     path: str
     matches: list[SandboxFileSearchMatch]
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxFileSearch:
+    """What a search found, by file; `truncated` when it stopped at 10,000 matches."""
+
+    files: list[SandboxFileSearchResult]
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxFileReplacement:
+    """How many files a replacement changed, and how many times it replaced the text."""
+
+    files: int
+    replacements: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -481,28 +500,27 @@ class SandboxFileSystem:
         response = self._call("stat_file", path_text, self.client.stat_file)
         return _sandbox_file_info(response, requested_path=path_text)
 
-    def _read_text(self, sandbox_path: str | Path) -> str:
-        return self._download_bytes(sandbox_path).decode("utf-8")
-
-    def _upload_bytes(self, path: str | Path, content: bytes, *, mode: int = 0o644) -> None:
+    def write_bytes(self, sandbox_path: str | Path, content: bytes, *, mode: int = 0o644) -> None:
+        """Write a whole file and the directories above it."""
         self._call(
-            "upload_file",
-            _path_text(path),
+            "write_bytes",
+            _path_text(sandbox_path),
             lambda container, path_text: self.client.upload_file(
                 container, path_text, content, mode=mode
             ),
         )
 
-    def _download_bytes(self, path: str | Path) -> bytes:
-        return self._call("download_file", _path_text(path), self.client.download_file).data
+    def read_bytes(self, sandbox_path: str | Path) -> bytes:
+        return self._call("read_bytes", _path_text(sandbox_path), self.client.download_file).data
 
     def upload_file(self, local_path: str | Path, sandbox_path: str | Path) -> None:
-        self._upload_bytes(sandbox_path, Path(local_path).read_bytes())
+        self.write_bytes(sandbox_path, Path(local_path).read_bytes())
 
     def download_file(self, sandbox_path: str | Path, local_path: str | Path) -> None:
+        content = self.read_bytes(sandbox_path)
         target = Path(local_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(self._download_bytes(sandbox_path))
+        target.write_bytes(content)
 
     def create_directory(self, sandbox_path: str | Path, *, mode: int = 0o755) -> None:
         self._call(
@@ -541,7 +559,8 @@ class SandboxFileSystem:
         self,
         sandbox_path: str | Path,
         pattern: str,
-    ) -> list[SandboxFileSearchResult]:
+    ) -> SandboxFileSearch:
+        """Where the text files under a path hold a literal text."""
         path_text = _path_text(sandbox_path)
         response = self._call(
             "find_in_files",
@@ -550,15 +569,18 @@ class SandboxFileSystem:
                 container, FindInFilesRequest(path=selected, pattern=pattern)
             ),
         )
-        return _sandbox_search_results(response.matches, pattern)
+        return SandboxFileSearch(
+            files=_sandbox_search_results(response.matches, pattern), truncated=response.truncated
+        )
 
     def replace_in_files(
         self,
         sandbox_path: str | Path,
         old_string: str,
         new_string: str,
-    ) -> None:
-        self._call(
+    ) -> SandboxFileReplacement:
+        """Put another text in place of a literal one in the text files under a path."""
+        replaced = self._call(
             "replace_in_files",
             _path_text(sandbox_path),
             lambda container, selected: self.client.replace_in_files(
@@ -566,11 +588,12 @@ class SandboxFileSystem:
                 ReplaceInFilesRequest(path=selected, pattern=old_string, replacement=new_string),
             ),
         )
+        return SandboxFileReplacement(files=replaced.files, replacements=replaced.replacements)
 
     def _call(self, operation: str, path: str, call: Callable[[UUID, str], T]) -> T:
         try:
             return call(UUID(self.container_id), path)
-        except ValidationError as exc:
+        except (SdkError, ValidationError) as exc:
             raise SandboxFileSystemError(
                 f"{operation} {path}: {exc}",
                 operation=operation,
@@ -590,6 +613,14 @@ class AsyncSandboxFileSystem:
     async def stat_file(self, sandbox_path: str | Path) -> SandboxFileInfo:
         return await to_thread(self.filesystem.stat_file, sandbox_path)
 
+    async def read_bytes(self, sandbox_path: str | Path) -> bytes:
+        return await to_thread(self.filesystem.read_bytes, sandbox_path)
+
+    async def write_bytes(
+        self, sandbox_path: str | Path, content: bytes, *, mode: int = 0o644
+    ) -> None:
+        await to_thread(self.filesystem.write_bytes, sandbox_path, content, mode=mode)
+
     async def upload_file(self, local_path: str | Path, sandbox_path: str | Path) -> None:
         await to_thread(self.filesystem.upload_file, local_path, sandbox_path)
 
@@ -603,7 +634,7 @@ class AsyncSandboxFileSystem:
         self,
         sandbox_path: str | Path,
         pattern: str,
-    ) -> list[SandboxFileSearchResult]:
+    ) -> SandboxFileSearch:
         return await to_thread(self.filesystem.find_in_files, sandbox_path, pattern)
 
     async def replace_in_files(
@@ -611,8 +642,8 @@ class AsyncSandboxFileSystem:
         sandbox_path: str | Path,
         old_string: str,
         new_string: str,
-    ) -> None:
-        await to_thread(
+    ) -> SandboxFileReplacement:
+        return await to_thread(
             self.filesystem.replace_in_files,
             sandbox_path,
             old_string,
@@ -706,42 +737,27 @@ class DockerComposeStack:
 class SandboxDockerManager:
     process: SandboxProcessManager
     filesystem: SandboxFileSystem
-    daemon_timeout_seconds: float = 30.0
+    daemon_timeout_seconds: float = DOCKER_READY_TIMEOUT_SECONDS
     _daemon_ready: bool = field(default=False, init=False, repr=False)
 
-    def _wait_for_daemon(
-        self,
-        *,
-        timeout_seconds: float | None = None,
-        poll_interval_seconds: float = 0.5,
-    ) -> bool:
-        deadline = time.monotonic() + (timeout_seconds or self.daemon_timeout_seconds)
-        last_error = ""
-        while True:
+    def _ensure_daemon_ready(self) -> None:
+        deadline = time.monotonic() + self.daemon_timeout_seconds
+        while not self._daemon_ready:
             try:
-                response = self.process.run(
-                    ["docker", "info"],
-                    timeout_seconds=min(poll_interval_seconds, 5.0),
+                asked = self.process.run(
+                    ["docker", "info"], timeout_seconds=DOCKER_INFO_TIMEOUT_SECONDS
                 )
-                if response.exit_code == 0:
-                    self._daemon_ready = True
-                    return True
-                last_error = response.stderr or response.stdout
+                self._daemon_ready = asked.exit_code == 0
+                problem = asked.stderr or asked.stdout
             except SandboxProcessError as exc:
-                last_error = str(exc)
+                problem = str(exc)
+            if self._daemon_ready:
+                return
             if time.monotonic() >= deadline:
-                break
-            time.sleep(poll_interval_seconds)
-        if last_error:
-            return False
-        return False
-
-    def _ensure_daemon_ready(self, *, timeout_seconds: float | None = None) -> None:
-        if self._daemon_ready:
-            return
-        if not self._wait_for_daemon(timeout_seconds=timeout_seconds):
-            msg = "docker daemon is not ready in sandbox"
-            raise SandboxProcessError(msg)
+                raise SandboxProcessError(
+                    f"docker daemon is not ready in sandbox: {problem.strip()}"
+                )
+            time.sleep(SANDBOX_WAIT_POLL_INTERVAL_SECONDS)
 
     def run(
         self,
@@ -960,7 +976,7 @@ class SandboxDockerManager:
 
         try:
             raw_compose_config = yaml.safe_load(
-                self.filesystem._read_text(_remote_path(file, cwd=cwd))
+                self.filesystem.read_bytes(_remote_path(file, cwd=cwd))
             )
             compose_config = validate_json_object(raw_compose_config or {})
         except (SandboxFileSystemError, ValueError, yaml.YAMLError):
@@ -1130,6 +1146,7 @@ class SandboxInstance:
         return {item.port: item.url for item in response.ports}
 
     def update_ttl(self, ttl: int) -> None:
+        """Stop the sandbox after `ttl` more idle seconds; -1 keeps it up until it is stopped."""
         if self.terminated:
             raise SandboxConnectionError("sandbox is terminated")
         self._call(lambda container: self.client.set_ttl(container, ttl))
@@ -1242,14 +1259,13 @@ class AsyncSandboxInstance:
 
 @dataclass(init=False, slots=True)
 class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
-    kind: ClassVar[DeploymentKind] = DeploymentKind.Sandbox
     name: str = "sandbox"
     _app_slug: str = field(init=False, repr=False)
     command: list[str] = field(default_factory=lambda: ["tail", "-f", "/dev/null"])
     ports: list[int] = field(default_factory=list)
     cpu: CpuRequest | None = None
     memory: MemoryRequest | None = None
-    keep_warm_seconds: int = 600
+    keep_warm: int | None = None
     authorized: bool = False
     sync_local_dir: bool = False
     block_network: bool = False
@@ -1259,11 +1275,13 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
     checkpoint_id: str | None = None
     client: WorkloadsClient | None = None
     workspace: str | None = None
-    endpoint: str | None = None
-    token: str | None = None
     timeout_seconds: float = SANDBOX_CONTROL_TIMEOUT_SECONDS
     ready_timeout_seconds: float = SANDBOX_READY_TIMEOUT_SECONDS
     terminal: Terminal | None = None
+
+    @property
+    def kind(self) -> DeploymentKind:
+        return DeploymentKind.Sandbox
 
     def __init__(
         self,
@@ -1275,7 +1293,7 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
         gpu: GpuInput = None,
         gpu_count: int = 0,
         image: Image | None = None,
-        keep_warm_seconds: int = 600,
+        keep_warm: int | None = None,
         authorized: bool = False,
         name: str | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
@@ -1307,7 +1325,7 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
         self.disk = disk
         self.gpu = gpu
         self.gpu_count = gpu_count
-        self.keep_warm_seconds = keep_warm_seconds
+        self.keep_warm = keep_warm
         self.databases = list(databases or ())
         self.secrets = workload_secrets(secrets, self.databases)
         self.volumes = volume_mounts(volumes or [])
@@ -1325,8 +1343,6 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
         self.checkpoint_id = None
         self.client = None
         self.workspace = None
-        self.endpoint = None
-        self.token = None
         self.timeout_seconds = _positive_timeout("timeout_seconds", timeout_seconds)
         self.ready_timeout_seconds = _nonnegative_timeout(
             "ready_timeout_seconds",
@@ -1342,17 +1358,17 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
     def resource_name(self) -> str:
         return self.name
 
-    def handler_reference(self) -> None:
-        """A sandbox runs its command, not a handler."""
+    def client_contract(self) -> None:
         return None
 
-    def workload_spec(
-        self, *, handler: object = None, source_sha256: str, image: ImageBuildResult
-    ) -> WorkloadSpec:
+    def source(self, root: Path) -> WorkloadSource:
+        del root
+        return WorkloadSource(tree=self.sync_local_dir)
+
+    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
         """The API definition of this sandbox for an uploaded source and a ready image."""
         from lazycloud.abstractions.pod import container_workload_spec
 
-        del handler
         pod = PodSpec(kind=PodKind.sandbox, command=[CommandItem(item) for item in self.command])
         if self.ports:
             pod.ports = _sandbox_port_mapping(self.ports)
@@ -1362,7 +1378,7 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
             pod=pod,
             source_sha256=source_sha256,
             image=image,
-            keep_warm=self.keep_warm_seconds,
+            keep_warm=self.keep_warm,
             preemptible=self.preemptible,
             block_network=self.block_network,
             allow_list=self.allow_list,
@@ -1394,6 +1410,7 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
         stub_id: str | None = None,
         timeout_seconds: float | None = None,
     ) -> SandboxInstance:
+        refuse_on_import("creating a sandbox")
         if self.checkpoint_id:
             return self.create_from_memory_snapshot(
                 self.checkpoint_id, timeout_seconds=timeout_seconds
@@ -1413,6 +1430,7 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
     ) -> SandboxInstance:
         """Start a sandbox from a memory snapshot; it runs the release the snapshot was taken of."""
         del stub_id
+        refuse_on_import("creating a sandbox")
         return self._create_ready_instance(
             CreateInstanceRequest(snapshot_id=UUID(snapshot_id)), timeout_seconds=timeout_seconds
         )
@@ -1439,20 +1457,13 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
         *,
         workspace: str | None = None,
         app_id: str | None = None,
-        limit: int = 50,
-    ) -> builtins.list[SandboxRow]:
-        """Sandbox containers, newest first, up to `limit`; `app_id` is an app's name."""
+    ) -> Iterator[SandboxRow]:
+        """Every sandbox container, newest first; `app_id` is an app's name."""
         client = self._client_for(workspace)
-        rows = (
-            row
-            for page in pages(
-                lambda cursor: client.list_sandboxes(
-                    app=app_id, limit=min(1000, limit), cursor=cursor
-                )
-            )
-            for row in page.sandboxes
-        )
-        return builtins.list(islice(rows, limit))
+        for page in pages(
+            lambda cursor: client.list_sandboxes(app=app_id, limit=SANDBOX_PAGE_SIZE, cursor=cursor)
+        ):
+            yield from page.sandboxes
 
     def stats(
         self,
@@ -1749,6 +1760,8 @@ __all__ = [
     "SandboxDockerManager",
     "SandboxFileInfo",
     "SandboxFilePosition",
+    "SandboxFileReplacement",
+    "SandboxFileSearch",
     "SandboxFileSearchMatch",
     "SandboxFileSearchRange",
     "SandboxFileSearchResult",

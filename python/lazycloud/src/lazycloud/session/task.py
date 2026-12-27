@@ -9,7 +9,8 @@ from uuid import UUID
 
 from pydantic import JsonValue, ValidationError
 
-from lazycloud._shared.serialization import to_json_value
+from lazycloud._shared.errors import rejected_values
+from lazycloud._shared.serialization import Reference, no_reference, to_json_value
 from lazycloud._shared.task_context import current_task_id
 from lazycloud.clients.api import ApiClient, ApiError, retry
 from lazycloud.contracts.api import (
@@ -26,6 +27,7 @@ from lazycloud.control import api_client, require_workspace, resolve_control_cli
 from lazycloud.exceptions import (
     FunctionOperationError,
     RemoteTaskError,
+    SdkError,
     TaskCancelledError,
     TaskNotFoundError,
     WorkspaceNotFoundError,
@@ -41,7 +43,7 @@ MAX_WAIT_BATCH = 1000
 MAX_BUFFERED_RESULT_BYTES = 64 << 20
 MAX_DEPENDENCIES = 100
 PENDING_POLL_SECONDS = 1
-_TRANSIENT_BUDGET_SECONDS = 600.0
+TRANSIENT_BUDGET_SECONDS = 600.0
 TERMINAL_STATUSES = frozenset({TaskStatus.succeeded, TaskStatus.failed, TaskStatus.cancelled})
 
 
@@ -66,6 +68,9 @@ class TaskResult(Generic[R]):
 
     @property
     def error(self) -> str:
+        """Why the task failed, or that it was cancelled; empty otherwise."""
+        if self.task.status is TaskStatus.cancelled:
+            return str(outcome_error(self.task))
         failure = self.task.failure
         if failure is None:
             return ""
@@ -229,9 +234,9 @@ def read_value(task_id: str, read: Callable[[Any], R], value: Any) -> R:
     try:
         return read(value)
     except ValidationError as exc:
-        detail = "; ".join(error["msg"] for error in exc.errors(include_input=False))
         raise FunctionOperationError(
-            f"task {task_id} succeeded, but its result is not the declared return type: {detail}"
+            f"task {task_id} succeeded, but its result is not the declared return type: "
+            + rejected_values(exc)
         ) from exc
 
 
@@ -277,9 +282,17 @@ class FunctionCall(Generic[R]):
         return self.task.cancel()
 
     def rerun(self) -> FunctionCall[R]:
-        """Submit this call's input again, to the release it ran on."""
+        """Submit this call's input again, to the release it ran on.
+
+        An ApiConnectionError leaves open whether the platform took it.
+        """
         task = self.task
-        view = task._read(lambda: task.client.rerun_task(task.workspace, task._id))
+        try:
+            view = task.client.rerun_task(task.workspace, task._id)
+        except ApiError as exc:
+            if exc.status_code == 404:
+                raise TaskNotFoundError(task.task_id) from exc
+            raise
         return FunctionCall(Task(str(view.id), task.workspace, task.client), self.read)
 
     @classmethod
@@ -312,13 +325,17 @@ class FunctionCall(Generic[R]):
 
 
 def task_input(
-    args: tuple[Any, ...] | list[Any], kwargs: Mapping[str, Any], *, workspace: str
+    args: tuple[Any, ...] | list[Any],
+    kwargs: Mapping[str, Any],
+    *,
+    workspace: str,
+    replace: Reference = no_reference,
 ) -> TaskInput:
     depends_on: dict[str, UUID] = {}
 
     def reference(value: object) -> JsonValue:
         if not isinstance(value, FunctionCall):
-            return None
+            return replace(value)
         if value.task.workspace != workspace:
             msg = (
                 f"task {value.task_id} belongs to workspace {value.task.workspace}, not {workspace}"
@@ -361,16 +378,19 @@ def follow_log_stream(
             entries = None
             raise
 
-    while (entry := retry(next_entry, seconds=_TRANSIENT_BUDGET_SECONDS)) is not None:
+    while (entry := retry(next_entry, seconds=TRANSIENT_BUDGET_SECONDS)) is not None:
         cursor = entry.id
         yield entry
 
 
 def retry_transient(
-    call: Callable[[], T], *, not_found: Callable[[], Exception] | None = None
+    call: Callable[[], T],
+    *,
+    not_found: Callable[[], Exception] | None = None,
+    seconds: float = TRANSIENT_BUDGET_SECONDS,
 ) -> T:
     try:
-        return retry(call, seconds=_TRANSIENT_BUDGET_SECONDS)
+        return retry(call, seconds=seconds)
     except ApiError as exc:
         if not_found is not None and exc.status_code == 404:
             raise not_found() from exc
@@ -497,35 +517,38 @@ def _read_batch(
 
 
 def finished_value(result: TaskResult[Payload | None]) -> Any:
-    view = result.task
-    if view.status is TaskStatus.succeeded and result.value is not None:
-        return result.value.value
-    if view.status is TaskStatus.cancelled:
-        raise TaskCancelledError(str(view.id))
-    if view.status is TaskStatus.failed:
-        raise_task_failure(view)
-    msg = f"task {view.id} has not finished with a result: {view.status.value}"
-    raise RuntimeError(msg)
+    if (error := outcome_error(result.task)) is not None:
+        raise error
+    if result.value is None:
+        raise FunctionOperationError(f"task {result.id} succeeded, but its result was not read")
+    return result.value.value
 
 
-def raise_task_failure(view: TaskView) -> None:
-    failure = view.failure
+def outcome_error(view: TaskView) -> SdkError | None:
     task_id = str(view.id)
-    if failure is None:
-        raise RemoteTaskError(
-            task_id, kind="system", type=None, message="no failure recorded", traceback=None
-        )
-    raise RemoteTaskError(
-        task_id,
-        kind=failure.kind.value,
-        type=failure.type,
-        message=failure.message,
-        traceback=failure.traceback,
-    )
+    match view.status:
+        case TaskStatus.succeeded:
+            return None
+        case TaskStatus.cancelled:
+            return TaskCancelledError(task_id)
+        case TaskStatus.failed:
+            failure = view.failure
+            return RemoteTaskError(
+                task_id,
+                kind=failure.kind.value if failure else "system",
+                type=failure.type if failure else None,
+                message=failure.message if failure else "no failure was recorded",
+                traceback=failure.traceback if failure else None,
+            )
+        case TaskStatus.queued | TaskStatus.running:
+            return FunctionOperationError(
+                f"task {task_id} has not finished: it is {view.status.value}"
+            )
 
 
 __all__ = [
     "TERMINAL_STATUSES",
+    "TRANSIENT_BUDGET_SECONDS",
     "FunctionCall",
     "Task",
     "TaskLifecycleEvent",
@@ -533,8 +556,8 @@ __all__ = [
     "TaskSubscription",
     "finished_value",
     "follow_log_stream",
+    "outcome_error",
     "parent_task_id",
-    "raise_task_failure",
     "retry_transient",
     "task_input",
     "wait_in_order",

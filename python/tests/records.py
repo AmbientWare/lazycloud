@@ -13,16 +13,23 @@ def record_id(index: int) -> str:
 
 
 def image_record(
-    *, ready: bool, python_version: str = "3.12", image_id: str = IMAGE_ID, kind: str = "built"
+    *,
+    ready: bool,
+    python_version: str | None = "3.12",
+    architecture: str = "amd64",
+    image_id: str = IMAGE_ID,
+    kind: str = "built",
 ) -> dict[str, object]:
-    return {
+    record: dict[str, object] = {
         "id": image_id,
         "kind": kind,
-        "python_version": python_version,
-        "architecture": "amd64",
+        "architecture": architecture,
         "ready": ready,
         "created_at": NOW,
     }
+    if python_version is not None:
+        record["python_version"] = python_version
+    return record
 
 
 def machine_record(machine_id: str, name: str, **extra: object) -> dict[str, object]:

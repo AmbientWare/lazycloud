@@ -3,39 +3,29 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from contextvars import ContextVar
+from datetime import datetime
 
 from lazycloud._shared.env import ROOT_TASK_ID_ENV, TASK_ID_ENV
 
 _TASK_ID: ContextVar[str] = ContextVar("lazycloud_task_id", default="")
 _ROOT_TASK_ID: ContextVar[str] = ContextVar("lazycloud_root_task_id", default="")
-
-
-@dataclass(frozen=True, slots=True)
-class _TaskContextTokens:
-    task: Token[str]
-    root: Token[str]
-
-
-def _enter_task_context(task_id: str, root_task_id: str) -> _TaskContextTokens:
-    return _TaskContextTokens(
-        task=_TASK_ID.set(task_id), root=_ROOT_TASK_ID.set(root_task_id or task_id)
-    )
-
-
-def _reset_task_context(tokens: _TaskContextTokens) -> None:
-    _ROOT_TASK_ID.reset(tokens.root)
-    _TASK_ID.reset(tokens.task)
+_DEADLINE: ContextVar[datetime | None] = ContextVar("lazycloud_task_deadline", default=None)
 
 
 @contextmanager
-def task_context(task_id: str, root_task_id: str = "") -> Iterator[None]:
-    tokens = _enter_task_context(task_id, root_task_id)
+def task_context(
+    task_id: str, root_task_id: str = "", deadline: datetime | None = None
+) -> Iterator[None]:
+    task = _TASK_ID.set(task_id)
+    root = _ROOT_TASK_ID.set(root_task_id or task_id)
+    limit = _DEADLINE.set(deadline)
     try:
         yield
     finally:
-        _reset_task_context(tokens)
+        _DEADLINE.reset(limit)
+        _ROOT_TASK_ID.reset(root)
+        _TASK_ID.reset(task)
 
 
 def current_task_id() -> str:
@@ -54,8 +44,15 @@ def current_root_task_id() -> str:
     return _ROOT_TASK_ID.get() or os.environ.get(ROOT_TASK_ID_ENV, "").strip() or current_task_id()
 
 
+def current_task_deadline() -> datetime | None:
+    """When this attempt times out, with its time zone, or None when nothing limits it."""
+
+    return _DEADLINE.get()
+
+
 __all__ = [
     "current_root_task_id",
+    "current_task_deadline",
     "current_task_id",
     "task_context",
 ]

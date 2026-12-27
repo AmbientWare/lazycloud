@@ -20,6 +20,19 @@ def client_version() -> str:
     return version("lazycloud-client")
 
 
+_program = "lazycloud-python"
+
+
+def call_as_cli() -> None:
+    """Names this process's requests as the CLI's, not a program's that uses the SDK."""
+    global _program
+    _program = "lazycloud-cli"
+
+
+def user_agent() -> str:
+    return f"{_program}/{client_version()}"
+
+
 def release_is_newer(candidate: str, installed: str) -> bool:
     try:
         return Version(candidate) > Version(installed)

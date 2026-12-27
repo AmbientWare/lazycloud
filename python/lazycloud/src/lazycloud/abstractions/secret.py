@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from pydantic import Field
 
@@ -15,6 +16,9 @@ from lazycloud.control import (
     require_workspace,
 )
 from lazycloud.exceptions import SdkError
+
+if TYPE_CHECKING:
+    from lazycloud.contracts import api
 
 
 class SecretOperationError(RuntimeError):
@@ -80,6 +84,14 @@ class Secret(ResourceControlBinding[ApiClient]):
 
     def get(self) -> str:
         return self.record().value
+
+    def info(self) -> api.Secret:
+        """When the secret was written and which workloads use it, without its value."""
+        client, workspace = self._session()
+        try:
+            return client.get_secret(workspace, self.name)
+        except SdkError as exc:
+            raise SecretOperationError(_message(exc, f"secret not found: {self.name}")) from exc
 
     def record(self) -> SecretRecord:
         client, workspace = self._session()

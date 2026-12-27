@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import posixpath
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -15,4 +16,9 @@ def state_home(env: Mapping[str, str] | None = None) -> Path:
     return Path(raw).expanduser().resolve()
 
 
-__all__ = ["HOME_ENV", "state_home"]
+def path_within(path: str) -> str | None:
+    normal = posixpath.normpath(path)
+    return None if normal.startswith(("/", "../")) or normal == ".." else normal
+
+
+__all__ = ["HOME_ENV", "path_within", "state_home"]

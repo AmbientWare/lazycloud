@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,61 +12,39 @@ import pytest
 HOOKED = """
 import logging
 import sys
-import threading
+import time
+from datetime import UTC, datetime
 
 # Configured at import, before any attempt runs.
 log = logging.getLogger("hooked")
 log.addHandler(logging.StreamHandler(sys.stderr))
 log.setLevel(logging.INFO)
 
-from lazycloud._shared.task_context import current_root_task_id, current_task_id
-
-events = []
+from lazycloud._shared.task_context import current_task_deadline
 
 
 def record(ctx):
-    print(
-        f"hook {ctx.hook.value} status={ctx.status.value} attempt={ctx.attempt_number}"
-        f"/{ctx.max_attempts} retry={ctx.retry_scheduled} error={ctx.error_type}"
-    )
+    print(ctx.hook.value, ctx.status.value, ctx.error_type or "no error")
 
 
-def broken_hook(ctx):
-    raise RuntimeError("hook exploded")
+def time_left(ctx=None):
+    limit = ctx.deadline if ctx else current_task_deadline()
+    print("deadline", limit and limit.isoformat())
 
 
-def start(ctx):
-    print(f"starting {ctx.handler}")
-
-
-def failing_start(ctx):
-    raise RuntimeError("cannot initialize")
-
-
-def ok():
-    print("handler ran")
-    return {"task": current_task_id(), "root": current_root_task_id()}
+def overrun():
+    while datetime.now(UTC) < current_task_deadline():
+        time.sleep(0.01)
+    raise TimeoutError("noticed the deadline")
 
 
 def fail():
     raise ValueError("nope")
 
 
-barrier = threading.Barrier(2, timeout=10)
-
-
-def loud(size):
-    print("x" * size)
+def loud():
     log.info("logged")
     sys.stdout.buffer.write(b"raw bytes\\n")
-    return size
-
-
-def together(name):
-    print(f"{name} waiting")
-    barrier.wait()
-    print(f"{name} done", file=sys.stderr)
-    return name
 """
 
 StartRunner = Callable[[Path], Any]
@@ -101,102 +80,56 @@ def _invoke(runner: Any, attempt: str, args: list[object], **extra: Any) -> None
     )
 
 
-def test_hooks_run_in_the_contracts_order_and_a_failing_hook_never_changes_the_outcome(
+def test_a_hook_is_told_the_status_and_error_type_of_its_attempt(
     workdir: Path, start_runner: StartRunner
 ) -> None:
     runner = start_runner(workdir)
-    hooks = {
-        **ALL_HOOKS,
-        "on_start": ["hooked:start"],
-        "on_success": ["hooked:broken_hook", "hooked:record"],
-    }
-    assert _load(runner, "hooked:ok", hooks=hooks) == {"type": "loaded"}
+    _load(runner, "hooked:fail", hooks={"on_finish": ["hooked:record"]})
 
-    _invoke(runner, "a1", [], root_task_id="root-1", attempt_number=1, max_attempts=2)
-    header, payload = runner.receive()
-
-    assert header["type"] == "succeeded"
-    assert json.loads(payload) == {"task": "task-a1", "root": "root-1"}
-    _, stdout, stderr = runner.close()
-    assert stdout.splitlines() == [
-        "starting hooked:ok",
-        "hook on_running status=running attempt=1/2 retry=False error=",
-        "handler ran",
-        "hook on_success status=complete attempt=1/2 retry=False error=",
-        "hook on_finish status=complete attempt=1/2 retry=False error=",
-    ]
-    assert "hooked:broken_hook" in stderr
-
-    runner = start_runner(workdir)
-    _load(runner, "hooked:fail", hooks=ALL_HOOKS)
-
-    _invoke(runner, "first", [], attempt_number=1, max_attempts=2)
-    assert runner.receive()[0]["type"] == "failed"
+    _invoke(runner, "first", [], attempt_number=1, max_attempts=2, retry_on_error=True)
+    runner.receive()
     _invoke(runner, "last", [], attempt_number=2, max_attempts=2)
-    assert runner.receive()[0]["type"] == "failed"
+    runner.receive()
 
-    _, stdout, _ = runner.close()
-    assert stdout.splitlines() == [
-        "hook on_running status=running attempt=1/2 retry=False error=",
-        "hook on_error status=failed attempt=1/2 retry=False error=ValueError",
-        "hook on_retry status=retry attempt=1/2 retry=True error=ValueError",
-        "hook on_finish status=retry attempt=1/2 retry=True error=ValueError",
-        "hook on_running status=running attempt=2/2 retry=False error=",
-        "hook on_error status=failed attempt=2/2 retry=False error=ValueError",
-        "hook on_failure status=failed attempt=2/2 retry=False error=ValueError",
-        "hook on_finish status=failed attempt=2/2 retry=False error=ValueError",
+    assert runner.close()[1].splitlines() == [
+        "on_finish retry ValueError",
+        "on_finish failed ValueError",
     ]
 
-    runner = start_runner(workdir)
-    header = _load(runner, "hooked:ok", hooks={"on_start": ["hooked:failing_start"]})
-    assert header["type"] == "load_failed"
-    assert header["error"]["type"] == "RuntimeError"
-    assert runner.process.wait(timeout=30) == 1
 
-
-def test_in_process_attempts_run_together_with_their_own_output(
+def test_a_handler_and_its_hooks_see_the_deadline_and_no_hook_follows_it(
     workdir: Path, start_runner: StartRunner
 ) -> None:
     runner = start_runner(workdir)
-    assert _load(runner, "hooked:together", concurrency=2) == {"type": "loaded"}
+    _load(runner, "hooked:time_left", hooks={"on_running": ["hooked:time_left"]})
+    _invoke(runner, "limited", [], deadline="2100-01-02T03:04:05Z")
+    assert runner.receive()[0]["type"] == "succeeded"
+    _invoke(runner, "unlimited", [])
+    assert runner.receive()[0]["type"] == "succeeded"
+    assert runner.close()[1].splitlines() == [
+        *["deadline 2100-01-02T03:04:05+00:00"] * 2,
+        *["deadline None"] * 2,
+    ]
 
-    _invoke(runner, "a", ["a"])
-    _invoke(runner, "b", ["b"])
-    output: dict[str, str] = {"a": "", "b": ""}
-    results: dict[str, bytes] = {}
-    while len(results) < 2:
-        header, payload = runner.receive()
-        if header["type"] == "output":
-            output[header["attempt_id"]] += f"{header['stream']}:{payload.decode()}"
-        else:
-            assert header["type"] == "succeeded", header
-            results[header["attempt_id"]] = payload
-
-    assert {k: json.loads(v) for k, v in results.items()} == {"a": "a", "b": "b"}
-    assert output == {
-        "a": "stdout:a waiting\nstderr:a done\n",
-        "b": "stdout:b waiting\nstderr:b done\n",
-    }
-    assert runner.close()[0] == 0
+    runner = start_runner(workdir)
+    _load(runner, "hooked:overrun", hooks=ALL_HOOKS)
+    passed = datetime.now(UTC) + timedelta(milliseconds=50)
+    _invoke(runner, "late", [], deadline=passed.isoformat())
+    _, stdout, _ = runner.close()
+    assert stdout.splitlines() == ["on_running running no error"]
 
 
-def test_in_process_output_is_chunked_and_routed(workdir: Path, start_runner: StartRunner) -> None:
+def test_a_logger_set_up_at_import_and_raw_bytes_reach_their_attempts_output(
+    workdir: Path, start_runner: StartRunner
+) -> None:
     runner = start_runner(workdir)
     assert _load(runner, "hooked:loud", concurrency=2) == {"type": "loaded"}
 
-    _invoke(runner, "a", [2 << 20])
-    output: dict[str, bytes] = {"stdout": b"", "stderr": b""}
-    while True:
+    _invoke(runner, "a", [])
+    output: dict[str, bytes] = {}
+    for _ in range(2):
         header, payload = runner.receive()
-        if header["type"] != "output":
-            break
-        assert set(header) == {"type", "attempt_id", "stream"}
-        assert header["attempt_id"] == "a"
-        assert len(payload) <= 256 << 10
-        output[header["stream"]] += payload
+        output[header["stream"]] = payload
 
-    assert header["type"] == "succeeded", header
-    assert output["stdout"] == b"x" * (2 << 20) + b"\nraw bytes\n"
-    assert output["stderr"] == b"logged\n"
-    _, stdout, stderr = runner.close()
-    assert (stdout, stderr) == ("", "")
+    assert output == {"stdout": b"raw bytes\n", "stderr": b"logged\n"}
+    assert runner.receive()[0]["type"] == "succeeded"

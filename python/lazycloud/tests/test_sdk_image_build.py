@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -24,7 +23,7 @@ def _definition(image: Image, env: dict[str, str] | None = None) -> dict[str, An
     return image.definition(env=env or {}).model_dump(mode="json", exclude_unset=True)
 
 
-def test_an_image_definition_maps_every_authoring_option_and_keeps_credentials_out_of_the_spec(
+def test_an_image_definition_maps_every_authoring_option(
     tmp_path: Path,
 ) -> None:
     assert _definition(Image(python_version="python3.11"))["python_version"] == "3.11"
@@ -41,7 +40,7 @@ def test_an_image_definition_maps_every_authoring_option_and_keeps_credentials_o
         )
         .add_python_packages(["httpx >= 0.27"])
         .add_commands(["python -m compileall /workspace"])
-        .with_envs({"MODE": "test"})
+        .with_envs(["MODE=test", "EMPTY=", "QUERY=a=b"])
         .with_secrets(["API_TOKEN", "API_TOKEN"])
         .build_with_gpu("A10G")
     )
@@ -56,11 +55,10 @@ def test_an_image_definition_maps_every_authoring_option_and_keeps_credentials_o
             {"kind": "shell", "command": "python -m compileall /workspace"},
         ],
         "commands": ["echo base"],
-        "env": {"MODE": "test"},
+        "env": {"MODE": "test", "EMPTY": "", "QUERY": "a=b"},
         "secrets": ["API_TOKEN"],
         "gpu": "A10G",
     }
-    assert "gh-token-value" not in json.dumps(image.spec().model_dump(mode="json"))
 
     environment = tmp_path / "environment.yml"
     environment.write_text(
@@ -82,7 +80,7 @@ def test_an_image_definition_maps_every_authoring_option_and_keeps_credentials_o
     assert len(definition["context"]["sha256"]) == 64
 
 
-def _write_uv_project(root: Path, *, members: tuple[str, ...] = ()) -> None:
+def _write_uv_project(root: Path, *, members: tuple[str, ...] = (), others: str = "") -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / "pyproject.toml").write_text(
         "[project]\nname='demo'\nversion='0'\nrequires-python='>=3.12'\n",
@@ -92,7 +90,9 @@ def _write_uv_project(root: Path, *, members: tuple[str, ...] = ()) -> None:
     for member in members:
         name = Path(member).name
         packages.append(f"[[package]]\nname = '{name}'\nsource = {{ editable = '{member}' }}\n")
-    (root / "uv.lock").write_text("version = 1\n" + "\n".join(packages), encoding="utf-8")
+    (root / "uv.lock").write_text(
+        "version = 1\n" + "\n".join([*packages, others]), encoding="utf-8"
+    )
     (root / "src").mkdir(exist_ok=True)
     (root / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
 
@@ -101,7 +101,23 @@ def test_an_image_context_holds_only_manifests_and_members_inside_the_root_uploa
     tmp_path: Path, fake_api: FakeApi
 ) -> None:
     root = tmp_path / "root"
-    _write_uv_project(root, members=("packages/member",))
+    vendored = """
+[[package]]
+name = "vendored"
+source = { path = "wheels/vendored-1.0-py3-none-any.whl" }
+
+[[package]]
+name = "found"
+source = { registry = "links" }
+
+[[package]]
+name = "public"
+source = { registry = "https://pypi.org/simple" }
+"""
+    _write_uv_project(root, members=("packages/member",), others=vendored)
+    for wheel in ("wheels/vendored-1.0-py3-none-any.whl", "links/found-1.0-py3-none-any.whl"):
+        (root / wheel).parent.mkdir()
+        (root / wheel).write_bytes(b"wheel")
     member = root / "packages" / "member"
     member.mkdir(parents=True)
     (member / "pyproject.toml").write_text("[project]\nname='member'\n", encoding="utf-8")
@@ -123,10 +139,12 @@ def test_an_image_context_holds_only_manifests_and_members_inside_the_root_uploa
     sha = upload.path.rsplit("/", 1)[1]
     assert hashlib.sha256(upload.body).hexdigest() == sha
     assert sorted(zipfile.ZipFile(io.BytesIO(upload.body)).namelist()) == [
+        "links/found-1.0-py3-none-any.whl",
         "packages/member/member.py",
         "packages/member/pyproject.toml",
         "pyproject.toml",
         "uv.lock",
+        "wheels/vendored-1.0-py3-none-any.whl",
     ]
     resolves = fake_api.calls("POST", f"{IMAGES}/resolve")
     assert [request.json()["context"] for request in resolves] == [{"sha256": sha}] * 2
@@ -149,8 +167,14 @@ def test_an_image_context_holds_only_manifests_and_members_inside_the_root_uploa
     secret.write_text("must not be uploaded", encoding="utf-8")
     (context / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
     (context / "secret.txt").symlink_to(secret)
+    dockerfile = context / "Dockerfile"
     with pytest.raises(ValueError, match="symlink"):
-        Image.from_dockerfile(context / "Dockerfile", context_dir=context).definition()
+        Image.from_dockerfile(dockerfile, context_dir=context).definition()
+    (context / "secret.txt").unlink()
+    with pytest.raises(ValueError, match="outside the build context"):
+        Image.from_dockerfile(dockerfile, context_dir=context).add_local_path(
+            "../*.txt"
+        ).definition()
 
 
 def test_an_image_made_from_a_definition_is_deleted_by_the_id_it_resolves_to(

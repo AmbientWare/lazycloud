@@ -7,7 +7,11 @@ from typing import Annotated, Any
 
 import typer
 
-from lazycloud._shared.client_version import observe_client_versions, release_is_newer
+from lazycloud._shared.client_version import (
+    call_as_cli,
+    observe_client_versions,
+    release_is_newer,
+)
 from lazycloud._terminal.streams import error_console, json_output_active, set_json_output
 from lazycloud.cli.apps import app_app
 from lazycloud.cli.artifacts import artifact_app
@@ -22,7 +26,7 @@ from lazycloud.cli.development import dev
 from lazycloud.cli.disks import disk_app
 from lazycloud.cli.domains import domain_app
 from lazycloud.cli.examples import example_app
-from lazycloud.cli.execution import deploy, deployment_app, run, shell
+from lazycloud.cli.execution import deploy, deployment_app, prepare, run, shell
 from lazycloud.cli.identity import login, profile_app, token_app
 from lazycloud.cli.images import image_app
 from lazycloud.cli.logs import logs
@@ -49,8 +53,13 @@ _GLOBAL_FLAGS = ("--json", "--debug")
 
 _PASSTHROUGH = {"ignore_unknown_options": True, "allow_extra_args": True}
 _COMMANDS: tuple[tuple[str, Callable[..., Any], dict[str, Any]], ...] = (
-    ("deploy", deploy, {"help": "Deploy a handler or apps from Python files and modules."}),
-    ("run", run, {"help": "Run a handler locally or remotely.", "context_settings": _PASSTHROUGH}),
+    (
+        "deploy",
+        deploy,
+        {"help": "Deploy the apps a file defines, or one app or workload in it."},
+    ),
+    ("run", run, {"help": "Run a function or pod once.", "context_settings": _PASSTHROUGH}),
+    ("prepare", prepare, {"help": "Upload the working tree and print the release that runs it."}),
     (
         "shell",
         shell,
@@ -82,9 +91,9 @@ _COMMANDS: tuple[tuple[str, Callable[..., Any], dict[str, Any]], ...] = (
         ssh_cert,
         {"help": "Refresh the SSH certificate for the workspace.", "hidden": True},
     ),
-    ("serve", serve, {"help": "Serve an app locally."}),
+    ("serve", serve, {"help": "Run a cloud preview of a workload that follows your edits."}),
     ("login", login, {"help": "Authenticate the CLI profile."}),
-    ("dev", dev, {"help": "Run local development helpers."}),
+    ("dev", dev, {"help": "Open a cloud shell with a directory kept in sync."}),
     ("logs", logs, {"help": "Inspect task and container logs."}),
     ("update", update, {"help": "Upgrade the installed lazycloud client."}),
     ("ls", volume_ls, {"help": "List files in a volume."}),
@@ -134,6 +143,7 @@ def build_public_cli() -> typer.Typer:
 
 
 def start(args: list[str] | None = None, prog_name: str | None = None) -> None:
+    call_as_cli()
     effective_args = normalize_global_flags(list(sys.argv[1:] if args is None else args))
     run_cli(
         build_public_cli(),

@@ -33,13 +33,13 @@ runner = { workspace = true }
 
 [tool.pytest.ini_options]
 pythonpath = ["python"]
-testpaths = ["python"]
+testpaths = ["python", "conformance"]
 addopts = "--import-mode=importlib --durations=10"
 filterwarnings = ["error::UserWarning"]
 
 [tool.ruff]
 line-length = 100
-src = ["python"]
+src = ["python", "conformance/python"]
 target-version = "py312"
 
 [tool.ruff.per-file-target-version]
@@ -55,10 +55,11 @@ ignore = ["B008"]
 # not see APIModel as a pydantic model, whose list defaults are copied.
 [tool.ruff.lint.per-file-ignores]
 "python/lazycloud/src/lazycloud/contracts/api.py" = ["I001", "RUF012"]
+"python/lazycloud/src/lazycloud/contracts/app.py" = ["E501", "I001", "RUF012"]
 "python/runner/src/runner/protocol_models.py" = ["I001"]
 
 # Pydantic bindings for the language-neutral contracts. Regenerate with
-# `uv run --group dev datamodel-codegen --profile api` and `--profile runner`.
+# `uv run --group dev datamodel-codegen --profile <name>`, for each name below.
 [tool.datamodel-codegen]
 input-file-type = "openapi"
 output-model-type = "pydantic_v2.BaseModel"
@@ -80,6 +81,11 @@ formatters = ["ruff-format"]
 [tool.datamodel-codegen.profiles.api]
 input = "contracts/openapi.yaml"
 output = "python/lazycloud/src/lazycloud/contracts/api.py"
+base-class = "lazycloud.contracts.APIModel"
+
+[tool.datamodel-codegen.profiles.app]
+input = "contracts/app.yaml"
+output = "python/lazycloud/src/lazycloud/contracts/app.py"
 base-class = "lazycloud.contracts.APIModel"
 
 [tool.datamodel-codegen.profiles.runner]

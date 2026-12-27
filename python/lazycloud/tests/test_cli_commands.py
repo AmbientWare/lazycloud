@@ -139,7 +139,7 @@ COMMANDS = [
         body={"paused": False},
     ),
     Command(
-        ("app", "delete", "reports"),
+        ("app", "delete", "reports", "--yes"),
         "DELETE",
         f"{TEAM}/apps/reports",
         app_record(APP_ID, state="deleted"),
@@ -224,7 +224,7 @@ COMMANDS = [
         body={"snapshot_id": SNAPSHOT_ID},
     ),
     Command(
-        ("container", "delete-checkpoint", SNAPSHOT_ID),
+        ("container", "delete-checkpoint", SNAPSHOT_ID, "--yes"),
         "DELETE",
         f"{TEAM}/memory-snapshots/{SNAPSHOT_ID}",
     ),
@@ -292,7 +292,7 @@ COMMANDS = [
         machine_record(MACHINE_ID, "gpu-1"),
         body={"workspaces": ["dev", "team"]},
     ),
-    Command(("machine", "remove", MACHINE_ID), "DELETE", f"/v1/machines/{MACHINE_ID}"),
+    Command(("machine", "remove", MACHINE_ID, "--yes"), "DELETE", f"/v1/machines/{MACHINE_ID}"),
     Command(
         ("cloud", "connect", "aws", "--account-id", ACCOUNT),
         "POST",
@@ -317,7 +317,7 @@ COMMANDS = [
     Command(("cloud", "cancel-reconnect"), "DELETE", f"{AWS}/reconnect", _connection("ready")),
     Command(("cloud", "retry"), "POST", f"{AWS}/retry", _connection("action_required")),
     Command(
-        ("cloud", "disconnect"),
+        ("cloud", "disconnect", "--yes"),
         "DELETE",
         AWS,
         {"connection": _connection("disconnect_draining")},

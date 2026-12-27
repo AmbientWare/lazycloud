@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import typer
 
+from lazycloud._shared.resources import binary_size
 from lazycloud._terminal.cards import notice_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud.abstractions.disk import Disk
@@ -10,7 +11,6 @@ from lazycloud.cli.components.output import emit, table
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_storage
 from lazycloud.contracts import api
-from lazycloud.terminal import humanize_bytes
 
 disk_app = typer.Typer(help="Manage durable disks.")
 
@@ -25,8 +25,8 @@ def disk_list(
         [
             item.name,
             item.status.value,
-            humanize_bytes(item.size_bytes),
-            humanize_bytes(item.stored_bytes),
+            binary_size(item.size_bytes),
+            binary_size(item.stored_bytes),
             str(item.generation),
             timestamp(item.updated_at),
             disk_failure(item.failure),

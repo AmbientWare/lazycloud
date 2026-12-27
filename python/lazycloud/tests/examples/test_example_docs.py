@@ -1,67 +1,143 @@
 from __future__ import annotations
 
-import importlib
 import re
+import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from lazycloud.example_catalog import ExampleProject, example_catalog, write_projects
+from lazycloud.cli.execution import DEFAULT_PROGRAM
+from lazycloud.cli.main import build_public_cli
+from lazycloud.example_catalog import Example, ExampleProject, example_catalog, write_projects
+from lazycloud.programs import Selection, load_program
+from lazycloud.terminal import Terminal
+from typer.testing import CliRunner
 
-import lazycloud
-
-DOCS = Path(__file__).resolve().parents[4] / "docs" / "examples"
+REPOSITORY = Path(__file__).resolve().parents[4]
+DOCS = REPOSITORY / "docs" / "examples"
 DOWNLOAD = re.compile(r"lazycloud example download ([a-z][a-z0-9-]*)")
-FENCE = re.compile(r"^```[\w-]+ ([^\s`]+)[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
-COMMAND_TARGET = re.compile(r"lazycloud (?:--json )?(?:deploy|run) ([\w.]+)")
+FENCE = re.compile(r"^```([\w-]+) ([^\n]+)\n(.*?)^```", re.MULTILINE | re.DOTALL)
+QUOTED_FILE = re.compile(r"^(?:#|//|--|<!--) ([\w./-]+\.\w+)(?: -->)?\n", re.MULTILINE)
+CALLER = re.compile(r"lazycloud_?clients")
+COMMAND_TARGET = re.compile(r"lazycloud (?:--json )?(?:deploy|run)(?: ([^\s`]+))?")
+
+
+def quoted_files(text: str) -> list[tuple[str, str]]:
+    quotes: list[tuple[str, str]] = []
+    for kind, title, body in FENCE.findall(text):
+        if kind == "bash":
+            continue
+        if "." in title:
+            quotes.append((title, body))
+            continue
+        before, *named = QUOTED_FILE.split(body)
+        if not before and named:
+            quotes += [
+                (path, code.rstrip("\n") + "\n")
+                for path, code in zip(named[::2], named[1::2], strict=True)
+            ]
+        else:
+            assert CALLER.search(body), f"a {title} block names no file:\n{body}"
+    return quotes
 
 
 @pytest.mark.parametrize("page", sorted(DOCS.glob("*.mdx")), ids=lambda page: page.stem)
-def test_titled_code_blocks_match_the_shipped_project(page: Path) -> None:
+def test_quoted_code_matches_the_shipped_project(page: Path) -> None:
     text = page.read_text(encoding="utf-8")
-    quotes = FENCE.findall(text)
+    quotes = quoted_files(text)
     if not quotes:
         return
     names = set(DOWNLOAD.findall(text)) - {"all"}
     assert len(names) == 1, f"{page.name} downloads more than one example: {sorted(names)}"
-    project = example_catalog()[names.pop()]
+    projects = example_catalog()[names.pop()].projects.values()
     for path, body in quotes:
-        assert path in project.content, f"{page.name} quotes {path}, which the project lacks"
-        assert body in project.content[path].decode("utf-8"), (
+        files = [project.content[path] for project in projects if path in project.content]
+        assert files, f"{page.name} quotes {path}, which no project has"
+        assert any(body in file.decode("utf-8") for file in files), (
             f"{page.name} quotes {path} with code that differs from the project"
         )
 
 
-@pytest.mark.usefixtures("isolated_imports")
-@pytest.mark.parametrize("project", example_catalog().values(), ids=lambda p: p.manifest.name)
-def test_every_shipped_example_imports_and_exports_its_apps(
-    project: ExampleProject, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("options", "path", "requirement"),
+    [
+        pytest.param([], "pyproject.toml", '"lazycloud-client=={}"', id="python-by-default"),
+        pytest.param(
+            ["--language", "go"], "go.mod", "github.com/AmbientWare/lazycloud-go v{}\n", id="go"
+        ),
+    ],
+)
+def test_a_download_is_in_the_chosen_language_and_requires_the_sdk_that_supplied_it(
+    options: list[str], path: str, requirement: str, tmp_path: Path
 ) -> None:
-    write_projects({tmp_path: project})
+    download = ["example", "download", "quickstart", "--output", str(tmp_path), *options]
+    downloaded = CliRunner().invoke(build_public_cli(), download)
+    assert downloaded.exit_code == 0, downloaded.output
+    written = (tmp_path / path).read_text(encoding="utf-8")
+    assert requirement.format(version("lazycloud-client")) in written
+
+
+@pytest.mark.usefixtures("isolated_imports")
+@pytest.mark.parametrize("example", example_catalog().values(), ids=example_catalog())
+def test_every_language_of_an_example_runs_the_same_commands_on_the_same_workloads(
+    example: Example, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepare = {"python": prepare_python, "go": prepare_go}
+    defined: dict[str, dict[str, set[tuple[str, str, str]]]] = {}
+    for language, project in example.projects.items():
+        directory = tmp_path / language
+        write_projects({directory: project})
+        monkeypatch.chdir(directory)
+        prepare[language](project, directory, monkeypatch)
+        defined[language] = {
+            target: {
+                (app.app, workload.kind.value, workload.resource_name)
+                for app in load(target, project, monkeypatch).definitions()
+                for workload in app.functions
+            }
+            for target in readme_targets(project)
+        }
+
+    expected = next(iter(defined.values()))
+    assert all(expected.values())
+    for language, found in defined.items():
+        assert found == expected, f"the {language} project differs"
+
+
+def readme_targets(project: ExampleProject) -> list[str]:
+    commands = COMMAND_TARGET.findall(project.content["README.md"].decode("utf-8"))
+    assert commands, "the README names nothing to run or deploy"
+    return sorted({target or DEFAULT_PROGRAM for target in commands})
+
+
+def prepare_python(
+    project: ExampleProject, directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # `uv sync`, the first command of every README, writes the lockfile an image definition reads.
-    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
-    shipped = {Path(path).parts[0].removesuffix(".py") for path in project.content}
+    (directory / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "path", [str(directory), *sys.path])
     for name in tuple(sys.modules):
-        if name.partition(".")[0] in shipped:
+        if name.partition(".")[0] in top_level_modules(project):
             monkeypatch.delitem(sys.modules, name)
 
-    targets = sorted(set(COMMAND_TARGET.findall(project.content["README.md"].decode("utf-8"))))
-    assert targets, "the README names no module to run or deploy"
-    apps: dict[str, lazycloud.App] = {}
-    for target in targets:
-        module = None
-        while module is None:
-            try:
-                module = importlib.import_module(target)
-            except ModuleNotFoundError as missing:
-                if not missing.name or missing.name.partition(".")[0] in shipped:
-                    raise
-                # The example's own dependencies install in its image, not here.
-                monkeypatch.setitem(sys.modules, missing.name, MagicMock())
-        apps.update({a.slug: a for a in vars(module).values() if isinstance(a, lazycloud.App)})
-    assert apps, f"{targets} define no App"
-    for app in apps.values():
-        assert app.deployment_manifest().workloads, f"app {app.slug} exports no workloads"
+
+def prepare_go(project: ExampleProject, directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk = f"-replace=github.com/AmbientWare/lazycloud-go={REPOSITORY / 'go'}"
+    subprocess.run(["go", "mod", "edit", sdk], cwd=directory, check=True)
+    subprocess.run(["go", "mod", "tidy"], cwd=directory, check=True)
+
+
+def load(target: str, project: ExampleProject, monkeypatch: pytest.MonkeyPatch) -> Selection:
+    while True:
+        try:
+            return load_program(target, terminal=Terminal(quiet=True))
+        except ModuleNotFoundError as missing:
+            if not missing.name or missing.name.partition(".")[0] in top_level_modules(project):
+                raise
+            monkeypatch.setitem(sys.modules, missing.name, MagicMock())
+
+
+def top_level_modules(project: ExampleProject) -> set[str]:
+    return {Path(path).parts[0].removesuffix(".py") for path in project.content}

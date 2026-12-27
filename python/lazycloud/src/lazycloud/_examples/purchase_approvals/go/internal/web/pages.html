@@ -1,0 +1,164 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Purchase requests</title>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..600&family=JetBrains+Mono:wght@400..500&display=swap">
+    <style>
+      :root {
+        color-scheme: dark;
+        --background: #101010; --card: #181818; --muted: #232323; --border: #333333;
+        --foreground: #f2f2f2; --muted-foreground: #a3a3a3; --brand: #76d6f5;
+        --positive: #7fd0a4; --warning: hsl(43 90% 60%); --destructive: oklch(0.704 0.191 22.216);
+        --sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+        --mono: "JetBrains Mono", ui-monospace, monospace;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; padding: 16px; background: var(--background); color: var(--foreground);
+        font: 14px/1.45 var(--sans); font-variant-numeric: tabular-nums;
+        -webkit-font-smoothing: antialiased;
+      }
+      main { max-width: 1120px; margin: 0 auto; display: grid; gap: 12px; }
+      header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; }
+      header { gap: 12px; padding: 8px 0; }
+      h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }
+      h2 { margin: 0; font-size: 14px; font-weight: 500; }
+      a { color: inherit; }
+      label { display: grid; gap: 4px; font-size: 12px; color: var(--muted-foreground); }
+      input, button { height: 32px; border: 1px solid var(--border); border-radius: 0; }
+      input, button { font: inherit; color: var(--foreground); }
+      input { width: 100%; padding: 0 8px; background: var(--muted); }
+      input::placeholder { color: #707070; }
+      input:focus-visible { outline: 0; border-color: var(--brand); }
+      button { padding: 0 12px; background: transparent; font-weight: 500; cursor: pointer; }
+      button { white-space: nowrap; transition: background-color 150ms, border-color 150ms; }
+      button:hover { background: var(--muted); border-color: #5b5b5b; }
+      button.primary { background: var(--brand); border-color: var(--brand); }
+      button.primary { color: var(--background); }
+      button.primary:hover { background: #a1e6fb; border-color: #a1e6fb; }
+      button:focus-visible, a:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+      .panel { background: var(--card); border: 1px solid var(--border); min-width: 0; }
+      .panel-head { display: flex; justify-content: space-between; align-items: baseline; }
+      .panel-head { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+      .panel-head span, small, th, .empty span { color: var(--muted-foreground); }
+      .panel-head span { font-size: 12px; }
+      .who { width: 240px; }
+      .new { display: grid; grid-template-columns: 2fr 1fr 3fr auto; gap: 12px; align-items: end; }
+      .new, .notice { padding: 12px; }
+      .notice p { margin: 0 0 12px; }
+      td.amount, small time, input[name=amount] { font-family: var(--mono); }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { padding: 12px; text-align: left; vertical-align: top; }
+      th { padding-block: 8px; font-size: 11px; line-height: 16px; font-weight: 400; }
+      tbody tr + tr { border-top: 1px solid var(--border); }
+      thead { border-bottom: 1px solid var(--border); }
+      small { display: block; font-size: 12px; }
+      small time { font-size: 11px; }
+      .amount { text-align: right; white-space: nowrap; }
+      .status { display: flex; align-items: center; gap: 8px; }
+      .status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; }
+      .status::before { background: currentColor; }
+      .pending { color: var(--warning); }
+      .approved { color: var(--positive); }
+      .rejected { color: var(--destructive); }
+      .actions form { display: flex; gap: 8px; justify-content: end; }
+      .actions button { height: 28px; font-size: 12px; }
+      .empty { padding: 48px 12px; text-align: center; }
+      .empty span { display: block; font-size: 12px; }
+      @media (max-width: 720px) {
+        body { padding: 12px; }
+        .who { width: 100%; }
+        .new { grid-template-columns: 1fr; }
+        thead { position: absolute; clip-path: inset(50%); }
+        tbody, td { display: block; }
+        tr { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; padding: 12px; }
+        td { padding: 0; }
+        small time { display: block; }
+        .actions { grid-column: 1 / -1; }
+        .actions:empty { display: none; }
+        .actions form { justify-content: stretch; }
+        .actions button { flex: 1; height: 32px; }
+      }
+      @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+    </style>
+  </head>{{end}}
+
+{{define "time"}}<time datetime="{{.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.UTC.Format "Jan 2, 15:04"}} UTC</time>{{end}}
+
+{{define "requests"}}{{template "head"}}
+  <body>
+    <main>
+      <header>
+        <h1>Purchase requests</h1>
+        <label class="who">Your name<input id="name" maxlength="60" required autocomplete="name" placeholder="Dana Reyes"></label>
+      </header>
+      <section class="panel">
+        <div class="panel-head"><h2>New request</h2></div>
+        <form class="new" method="post" action="/requests">
+          <input type="hidden" name="name">
+          <label>Item<input name="item" maxlength="120" required placeholder="Standing desk"></label>
+          <label>Amount in dollars<input name="amount" inputmode="decimal" required placeholder="449.00"></label>
+          <label>Reason<input name="reason" maxlength="500" required placeholder="Replaces a broken one"></label>
+          <button class="primary">Submit request</button>
+        </form>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Requests</h2><span>{{.Pending}} pending</span></div>
+        {{- if .Requests}}
+        <table>
+          <thead><tr><th>Item</th><th class="amount">Amount</th><th>Requested by</th><th>Status</th><th><span hidden>Decide</span></th></tr></thead>
+          <tbody>
+            {{- range .Requests}}
+            <tr>
+              <td class="item">{{.Item}}<small>{{.Reason}}</small></td>
+              <td class="amount">{{cents .AmountCents}}</td>
+              <td>{{.RequestedBy}}<small>{{template "time" .SubmittedAt}}</small></td>
+              <td>
+                <span class="status {{.Status}}">{{.Status.Title}}</span>
+                {{- if .DecidedAt}}<small>by {{.DecidedBy}} {{template "time" .DecidedAt}}</small>{{end -}}
+              </td>
+              <td class="actions">
+                {{- if not .DecidedAt -}}
+                <form method="post">
+                  <input type="hidden" name="name">
+                  <button class="primary" formaction="/requests/{{.ID}}/approve">Approve</button>
+                  <button formaction="/requests/{{.ID}}/reject">Reject</button>
+                </form>
+                {{- end -}}
+              </td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
+        {{- else}}
+        <p class="empty">No requests yet<span>Fill in New request above to ask for the first purchase.</span></p>
+        {{- end}}
+      </section>
+      <script>
+        const who = document.getElementById("name");
+        who.value = localStorage.getItem("name") || "";
+        who.addEventListener("input", () => localStorage.setItem("name", who.value));
+        document.addEventListener("submit", (event) => {
+          if (who.reportValidity()) event.target.elements.namedItem("name").value = who.value;
+          else event.preventDefault();
+        });
+      </script>
+    </main>
+  </body>
+</html>
+{{end}}
+
+{{define "refusal"}}{{template "head"}}
+  <body>
+    <main>
+      <header><h1>Purchase requests</h1></header>
+      <section class="panel">
+        <div class="panel-head"><h2>That did not go through</h2></div>
+        <div class="notice"><p>{{.}}</p><a href="/">Back to the requests</a></div>
+      </section>
+    </main>
+  </body>
+</html>
+{{end}}

@@ -1,0 +1,7 @@
+Agent eval {{.Day}}: {{fixed 0 .PassPercent}}% passed, ${{fixed 2 .AgentCostUSD}} model spend.
+
+| Task | Result | Model spend | Turns | Time | Error |
+| --- | --- | --- | --- | --- | --- |
+{{- range .Results}}
+| {{.Task}} | {{if .Passed}}pass{{else}}fail{{end}} | {{with .AgentCostUSD}}${{fixed 2 .}}{{end}} | {{with .AgentTurns}}{{.}}{{end}} | {{with .Seconds}}{{fixed 0 .}}s{{end}} | {{with .Error}}{{.}}{{end}} |
+{{- end}}

@@ -24,15 +24,20 @@ from lazycloud._terminal.streams import error_console
 from lazycloud.cli.components.output import print_json_line
 from lazycloud.clients.api import ApiConnectionError, ApiError
 from lazycloud.clients.storage import LocalFileChangedError, StorageTransferError
+from lazycloud.contracts.api import DeploymentRefusal
 from lazycloud.exceptions import (
     AmbiguousDeploymentError,
     ConfigurationError,
     DeploymentNotFoundError,
     FunctionNotDeployedError,
     FunctionOperationError,
+    ProgramError,
     RemoteTaskError,
+    SdkError,
     TaskCancelledError,
+    TaskNotFoundError,
     UnsupportedFeatureError,
+    WorkspaceNotFoundError,
 )
 from lazycloud.json_contracts import parse_json_value
 from lazycloud.session.deployment import (
@@ -55,6 +60,7 @@ class ClientErrorDetails:
     message: str
     hint: str = ""
     exit_code: int = 1
+    refusals: tuple[DeploymentRefusal, ...] = ()
 
     def model_dump(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -63,6 +69,8 @@ class ClientErrorDetails:
         }
         if self.hint:
             payload["hint"] = self.hint
+        if self.refusals:
+            payload["refusals"] = [item.model_dump(mode="json") for item in self.refusals]
         return {"error": payload}
 
 
@@ -118,6 +126,16 @@ def normalize_exception(
         return exc.details
 
     selected_policy = policy or CLIENT_ERROR_POLICY
+    unloaded = next((item for item in exception_chain(exc) if isinstance(item, ProgramError)), None)
+    if unloaded is not None:
+        return ClientErrorDetails(
+            type="invalid_handler",
+            title="Program not loaded",
+            message=str(unloaded),
+            hint=unloaded.hint,
+            exit_code=2,
+        )
+
     messages = [_message_from_exception(item) for item in exception_chain(exc)]
     combined = " ".join(item.lower() for item in messages if item)
     message = _first_message(messages) or _class_title(exc)
@@ -142,7 +160,8 @@ def normalize_exception(
             type="deploy_refused",
             title="Deploy refused",
             message=str(refused),
-            hint="Nothing was deployed. Lift each limit above, then deploy again.",
+            hint="Nothing was deployed. Make each change above, then deploy again.",
+            refusals=tuple(refused.refusals),
         )
 
     if _is_forbidden_error(exc):
@@ -440,10 +459,10 @@ def _task_error_details(
             return ClientErrorDetails(
                 type="task_timeout" if timed_out else "task_failed",
                 title="Task timed out" if timed_out else "Task failed",
-                message=str(item),
-                hint="Check the task logs and its execution timeout."
-                if timed_out
-                else "Check the task logs for the failing operation.",
+                message="\n\n".join([str(item), *getattr(item, "__notes__", ())]),
+                hint=""
+                if item.traceback
+                else f"`{CLIENT_CLI_NAME} task logs {item.task_id}` shows what it printed.",
             )
     return None
 
@@ -488,6 +507,8 @@ def _client_operation_classifier(
             message=message,
             hint="Run `lazycloud deployment list` to see the deployments in this workspace.",
         )
+    if isinstance(exc, TaskNotFoundError | WorkspaceNotFoundError):
+        return ClientErrorDetails(type="not_found", title="Not found", message=message)
     if isinstance(exc, AmbiguousDeploymentError):
         return ClientErrorDetails(
             type="ambiguous_deployment",
@@ -526,6 +547,8 @@ def _client_operation_classifier(
             title="Invalid command input",
             message=message,
         )
+    if isinstance(exc, SdkError):
+        return ClientErrorDetails(type="command_failed", title="Command failed", message=message)
     return None
 
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from lazycloud.abstractions.workspace_sync import ContainerWorkspaceSyncer
@@ -20,7 +20,7 @@ SHELL_READY_RETRY_SECONDS = 0.5
 class ShellSession:
     container_id: str
     stub_id: str
-    sync_dir: str | None = None
+    syncer: ContainerWorkspaceSyncer | None = field(default=None, repr=False)
     standalone: bool = False
 
 
@@ -28,8 +28,6 @@ class ShellSession:
 class Shell(ControlClientBinding[WorkloadsClient]):
     client: WorkloadsClient | None = None
     workspace: str | None = None
-    endpoint: str | None = None
-    token: str | None = None
     timeout_seconds: float = 10.0
     interactive_shell: InteractiveShell | None = None
     ready_timeout_seconds: float = SHELL_READY_TIMEOUT_SECONDS
@@ -45,28 +43,20 @@ class Shell(ControlClientBinding[WorkloadsClient]):
                 CreateInstanceRequest(release_id=UUID(stub_id), shell=True)
             )
         )
-        session = ShellSession(
-            container_id=str(instance.id),
-            stub_id=str(instance.release_id),
-            sync_dir=sync_dir,
-            standalone=True,
-        )
+        container_id = str(instance.id)
         try:
             if interrupted is not None:
                 raise interrupted
-            self._sync_directory(session)
+            syncer = self._copied(container_id, sync_dir)
         except KeyboardInterrupt as exc:
-            stop_interrupted_container(self.control_client, session.container_id, exc)
-        return session
+            stop_interrupted_container(self.control_client, container_id, exc)
+        return ShellSession(container_id, str(instance.release_id), syncer, standalone=True)
 
     def create_existing(self, container_id: str, *, sync_dir: str | None = None) -> ShellSession:
         client = self.control_client
         container = client.api.get_container(client.workspace, UUID(container_id))
-        session = ShellSession(
-            container_id=container_id, stub_id=str(container.release_id), sync_dir=sync_dir
-        )
-        self._sync_directory(session)
-        return session
+        syncer = self._copied(container_id, sync_dir)
+        return ShellSession(container_id, str(container.release_id), syncer)
 
     def connect(self, session: ShellSession) -> int:
         client = self.control_client
@@ -83,13 +73,7 @@ class Shell(ControlClientBinding[WorkloadsClient]):
                 stop_interrupted_container(self.control_client, session.container_id, exc)
             raise
         terminal = self.interactive_shell or InteractiveShell()
-        syncer = (
-            ContainerWorkspaceSyncer(
-                container_id=session.container_id, local_dir=session.sync_dir, client=client
-            )
-            if session.sync_dir
-            else None
-        )
+        syncer = session.syncer
         if syncer is not None:
             syncer.start()
         try:
@@ -108,18 +92,21 @@ class Shell(ControlClientBinding[WorkloadsClient]):
             syncer.raise_if_failed()
         return result
 
-    def _sync_directory(self, session: ShellSession) -> None:
-        if session.sync_dir:
-            client = self.control_client
-            wait_until_ready(
-                client,
-                UUID(session.container_id),
-                timeout_seconds=self.ready_timeout_seconds,
-                retry_seconds=self.ready_retry_seconds,
-            )
-            ContainerWorkspaceSyncer(
-                container_id=session.container_id, local_dir=session.sync_dir, client=client
-            ).sync_once()
+    def _copied(self, container_id: str, sync_dir: str | None) -> ContainerWorkspaceSyncer | None:
+        if not sync_dir:
+            return None
+        client = self.control_client
+        wait_until_ready(
+            client,
+            UUID(container_id),
+            timeout_seconds=self.ready_timeout_seconds,
+            retry_seconds=self.ready_retry_seconds,
+        )
+        syncer = ContainerWorkspaceSyncer(
+            container_id=container_id, local_dir=sync_dir, client=client
+        )
+        syncer.sync_once()
+        return syncer
 
 
 def wait_until_ready(

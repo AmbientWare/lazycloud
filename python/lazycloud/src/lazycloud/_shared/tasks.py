@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal, get_args
 
 from pydantic import Field, model_validator
 
@@ -18,14 +19,10 @@ class TaskStatus(StrEnum):
     Cancelled = "cancelled"
 
 
-class TaskPolicy(ContractModel):
-    timeout_seconds: int | None = None
+FailureKind = Literal["user_error", "timeout", "lost"]
+"""Why an attempt failed: the workload's own error, its timeout, or a lost container."""
 
-
-DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE: tuple[TaskStatus, ...] = (
-    TaskStatus.Failed,
-    TaskStatus.Timeout,
-)
+FAILURE_KINDS: tuple[FailureKind, ...] = get_args(FailureKind)
 
 
 class RetryBackoff(StrEnum):
@@ -34,13 +31,14 @@ class RetryBackoff(StrEnum):
 
 
 class RetryPolicy(ContractModel):
-    max_attempts: int = Field(default=1, ge=1)
+    max_attempts: int | None = Field(default=None, ge=1)
+    """Attempts including the first; the workload's own default unless set."""
+
     delay_seconds: float = Field(default=0.0, ge=0)
     backoff: RetryBackoff = RetryBackoff.Fixed
     max_delay_seconds: float | None = Field(default=None, ge=0)
-    retry_on_statuses: tuple[TaskStatus, ...] = Field(
-        default_factory=lambda: DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE
-    )
+    retry_on: tuple[FailureKind, ...] = Field(default=FAILURE_KINDS, min_length=1)
+    """The failures another attempt follows; every kind unless set."""
 
     @model_validator(mode="after")
     def max_delay_must_not_be_lower_than_base_delay(self) -> RetryPolicy:
@@ -51,9 +49,9 @@ class RetryPolicy(ContractModel):
 
 
 __all__ = [
-    "DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE",
+    "FAILURE_KINDS",
+    "FailureKind",
     "RetryBackoff",
     "RetryPolicy",
-    "TaskPolicy",
     "TaskStatus",
 ]

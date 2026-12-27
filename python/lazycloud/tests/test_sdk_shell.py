@@ -4,6 +4,7 @@ import json
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -53,6 +54,7 @@ def instance(state: str = "ready") -> dict[str, object]:
         "name": "web",
         "kind": "pod",
         "state": state,
+        "timeout_seconds": 600,
         "created_at": NOW,
     }
 
@@ -143,6 +145,39 @@ def test_a_shell_waits_for_its_container_and_bridges_the_terminal(fake_api: Fake
     )
     with pytest.raises(ShellConnectionError):
         Shell().connect(session)
+
+
+def test_an_edit_made_before_a_synced_shell_opens_reaches_its_container(
+    fake_api: FakeApi, tmp_path: Path
+) -> None:
+    container = f"/v1/workspaces/team/containers/{CONTAINER}"
+    fake_api.route("POST", "/v1/workspaces/team/instances")(
+        lambda request: json_reply(instance(), 201)
+    )
+    fake_api.route("POST", f"{container}/connect")(lambda request: json_reply(instance()))
+    edited = threading.Event()
+
+    @fake_api.route("PUT", f"{container}/files/content")
+    def upload(request: ApiRequest) -> Reply:
+        if request.body == b"edited":
+            edited.set()
+        return 204, {}, b""
+
+    def handler(connection: ServerConnection) -> None:
+        connection.send(json.dumps({"type": "exit", "code": 0 if edited.wait(60) else 1}))
+
+    (tmp_path / "notes.txt").write_text("draft")
+    with shell_server(handler) as (url, _):
+        shell = Shell(
+            interactive_shell=InteractiveShell(
+                connector=redirect_to(url, []), terminal=ScriptedTerminal([])
+            )
+        )
+        session = shell.create_standalone(RELEASE, sync_dir=str(tmp_path))
+        for _ in range(2):
+            edited.clear()
+            (tmp_path / "notes.txt").write_text("edited")
+            assert shell.connect(session) == 0
 
 
 @pytest.mark.parametrize("pressed", ["create", "wait"])

@@ -10,7 +10,7 @@ from decimal import Decimal
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
-from typing import ClassVar, Protocol, TypeGuard
+from typing import Any, ClassVar, Protocol, TypeGuard
 from uuid import UUID
 
 from pydantic import (
@@ -22,6 +22,7 @@ from pydantic import (
     SecretStr,
     TypeAdapter,
 )
+from pydantic.dataclasses import is_pydantic_dataclass
 from pydantic_core import PydanticSerializationError
 
 _SECRET_TYPES = (Secret, SecretBytes, SecretStr)
@@ -34,11 +35,11 @@ class _DataclassInstance(Protocol):
 Reference = Callable[[object], JsonValue]
 
 
-def _no_reference(_: object) -> JsonValue:
+def no_reference(_: object) -> JsonValue:
     return None
 
 
-def to_json_value(value: object, *, reference: Reference = _no_reference) -> JsonValue:
+def to_json_value(value: object, *, reference: Reference = no_reference) -> JsonValue:
     """`value` as JSON. What `reference` returns for a nested value, unless None, stands for it."""
     return _to_json_value(value, active=set(), reference=reference)
 
@@ -64,7 +65,7 @@ def _to_json_value(value: object, *, active: set[int], reference: Reference) -> 
         return [_to_json_value(item, active=active, reference=reference) for item in value]
     if isinstance(value, BaseModel):
         _validate_pydantic_source(value, active=set())
-        serialized: object = value.model_dump(mode="json", by_alias=True, round_trip=True)
+        serialized: object = value.model_dump(mode="json", by_alias=True)
         return _to_json_value(serialized, active=active, reference=reference)
     if _is_dataclass_instance(value):
         return _convert_dataclass(value, active=active, reference=reference)
@@ -158,9 +159,21 @@ def _convert_dataclass(
         for field in dataclasses.fields(value):
             field_value: object = getattr(value, field.name)
             converted[field.name] = _to_json_value(field_value, active=active, reference=reference)
+        for name, sent in _computed_fields(type(value)).items():
+            converted[sent] = _to_json_value(
+                getattr(value, name), active=active, reference=reference
+            )
         return converted
     finally:
         active.remove(identity)
+
+
+@lru_cache(maxsize=256)
+def _computed_fields(dataclass: type[object]) -> dict[str, str]:
+    if not is_pydantic_dataclass(dataclass):
+        return {}
+    computed: dict[str, Any] = vars(dataclass)["__pydantic_decorators__"].computed_fields
+    return {name: field.info.alias or name for name, field in computed.items()}
 
 
 def _convert_sequence(

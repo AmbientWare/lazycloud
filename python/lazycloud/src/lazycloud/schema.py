@@ -23,9 +23,11 @@ if TYPE_CHECKING:
 
 class ValidationError(InvalidInputError, ValueError):
     def __init__(self, message: str, field: str | None = None) -> None:
-        self.message = message
-        self.field = field
         super().__init__(message)
+        self.field = field
+
+    def __str__(self) -> str:
+        return f"{self.field}: {self.message}" if self.field else self.message
 
     def to_dict(self) -> dict[str, str]:
         payload = {"error": "ValidationError", "message": self.message}
@@ -386,14 +388,15 @@ class Schema:
         result: dict[str, Any] = {}
         for name, field_value in self.fields.items():
             if name not in value:
-                raise ValidationError(f"missing required field: {name}", field=name)
+                raise ValidationError("Field required", field=name)
             try:
                 result[name] = field_value.validate(value[name])
             except ValidationError as exc:
-                raise ValidationError(f"{name}: {exc}", field=name) from None
+                field = f"{name}.{exc.field}" if exc.field else name
+                raise ValidationError(exc.message, field=field) from None
             except PydanticValidationError as exc:
-                detail = "; ".join(error["msg"] for error in exc.errors(include_input=False))
-                raise ValidationError(f"{name}: {detail}", field=name) from None
+                problems = "; ".join(error["msg"] for error in exc.errors(include_input=False))
+                raise ValidationError(problems, field=name) from None
         return result
 
     def dump(self, value: Mapping[str, Any]) -> dict[str, Any]:
@@ -421,16 +424,11 @@ class Schema:
 
 
 def _publish_bytes(data: bytes, *, suffix: str) -> str:
-    import tempfile
-
     from lazycloud.abstractions.artifact import Artifact
 
-    with tempfile.TemporaryDirectory(prefix="lazycloud-output-") as directory:
-        path = Path(directory) / f"output{suffix}"
-        path.write_bytes(data)
-        artifact = Artifact.file(path)
-        artifact.save()
-        return artifact.public_url()
+    artifact = Artifact.from_bytes(data, name=f"output{suffix}")
+    artifact.save()
+    return artifact.public_url()
 
 
 def _is_url(value: str) -> bool:

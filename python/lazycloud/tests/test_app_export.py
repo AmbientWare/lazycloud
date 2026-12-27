@@ -10,13 +10,21 @@ from typing import Any
 
 import pytest
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud.client_codegen import ClientGenerationError, write_client_package
 from lazycloud.client_contracts import build_client_contract
+from lazycloud.client_export import ClientGenerationError, OpenApiSources, write_client_package
 from lazycloud.exceptions import HttpApiError, RemoteTaskError
 from pydantic import BaseModel, Field
 from typer.testing import Result
 
-from tests.api_server import TOKEN, ApiRequest, FakeApi, Reply, json_reply, press_ctrl_c
+from tests.api_server import (
+    TOKEN,
+    ApiRequest,
+    FakeApi,
+    Reply,
+    error_reply,
+    json_reply,
+    press_ctrl_c,
+)
 from tests.cli import invoke_cli
 from tests.records import NOW, ndjson, record_id, task_record, workload_record
 
@@ -79,9 +87,10 @@ def _contract(func: Callable[..., Any]) -> dict[str, Any]:
 def _serve_app(api: FakeApi, *, contracts: Mapping[str, dict[str, Any] | None]) -> dict[str, str]:
     releases = {name: record_id(100 + index) for index, name in enumerate(contracts, start=1)}
     workloads = [_workload(index, name) for index, name in enumerate(contracts, start=1)]
+    gone = [_workload(9, "retired", state="deleted"), _workload(10, "deleted_since_listed")]
     pages: dict[str | None, dict[str, object]] = {
         None: {"workloads": workloads[:1], "next_cursor": "page-2"},
-        "page-2": {"workloads": [*workloads[1:], _workload(9, "retired", state="deleted")]},
+        "page-2": {"workloads": [*workloads[1:], *gone]},
     }
 
     @api.route("GET", WORKLOADS)
@@ -93,6 +102,8 @@ def _serve_app(api: FakeApi, *, contracts: Mapping[str, dict[str, Any] | None]) 
     @api.route("GET", f"{FUNCTIONS}/[^/]+")
     def function(request: ApiRequest) -> Reply:
         name = request.path.rsplit("/", 1)[1]
+        if name not in releases:
+            return error_reply("not_found", "not found", 404)
         return json_reply(_function(name, releases[name], contracts[name]))
 
     return releases
@@ -426,7 +437,10 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
     schema = tmp_path / "status.json"
     schema.write_text(json.dumps({**SHOP_SCHEMA, "paths": {}}))
     exported = write_client_package(
-        app="reports", workspace=None, output=output, openapi_files={"status_page": schema}
+        app="reports",
+        workspace=None,
+        output=output,
+        openapi=OpenApiSources(files={"status_page": schema}),
     )
     assert exported["web_without_schema"] == []
     with pytest.raises(ClientGenerationError):
@@ -434,7 +448,7 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
             app="reports",
             workspace=None,
             output=output,
-            openapi_paths={"status_page": "/docs/openapi.json"},
+            openapi=OpenApiSources(paths={"status_page": "/docs/openapi.json"}),
         )
 
 

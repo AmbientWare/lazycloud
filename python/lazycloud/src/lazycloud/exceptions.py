@@ -13,6 +13,14 @@ class ConfigurationError(SdkError):
     pass
 
 
+class ProgramError(SdkError, ValueError):
+    """The program, or a reference into it, cannot be loaded, built or deployed."""
+
+    def __init__(self, message: str, *, hint: str = "") -> None:
+        self.hint = hint
+        super().__init__(message)
+
+
 class UnsupportedFeatureError(SdkError):
     def __init__(self, target: str, features: list[str]) -> None:
         self.target = target
@@ -48,11 +56,11 @@ class RemoteTaskError(SdkError):
         self.type = type
         self.message = message
         self.traceback = traceback
-        label = f"{type}: {message}" if type else message
-        text = f"task {task_id} failed ({kind}): {label}"
+        cause = type or (kind if kind != "user_error" else "")
+        reason = f"{cause}: {message}" if cause else message
+        super().__init__(f"task {task_id} failed: {reason}")
         if traceback:
-            text = f"{text}\n\nRemote traceback:\n{traceback.rstrip()}"
-        super().__init__(text)
+            self.add_note(f"Remote traceback:\n{traceback.rstrip()}")
 
 
 class FunctionOperationError(SdkError):
@@ -81,9 +89,13 @@ class TaskNotFoundError(SdkError):
 
 
 class DeploymentNotFoundError(SdkError):
-    def __init__(self, reference: str) -> None:
+    def __init__(self, reference: str, *, version: int | None = None) -> None:
         self.reference = reference
-        super().__init__(f"deployment not found: {reference}")
+        super().__init__(
+            f"deployment not found: {reference}"
+            if version is None
+            else f"{reference} has no version {version}"
+        )
 
 
 class AmbiguousDeploymentError(SdkError):
@@ -147,6 +159,7 @@ __all__ = [
     "FunctionOperationError",
     "HttpApiError",
     "MapSubmissionError",
+    "ProgramError",
     "RemoteTaskError",
     "SandboxConnectionError",
     "SandboxFileSystemError",

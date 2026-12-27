@@ -8,3 +8,5 @@ models and helpers both load. `tests` holds their shared test helpers.
   modules.
 - Moving a module between packages updates metadata, entry points, callers,
   tests, docs and `uv.lock` in the same change.
+- The SDK and runner support Python 3.11 and later. Use Pydantic models at wire
+  boundaries.

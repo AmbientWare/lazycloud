@@ -52,6 +52,7 @@ from lazycloud.control import (
     resolve_control_client_config,
     workloads_client,
 )
+from lazycloud.terminal import Terminal
 
 container_app = typer.Typer(help="Inspect and manage containers.")
 machine_app = typer.Typer(help="Manage self-hosted machines.")
@@ -294,8 +295,15 @@ def cloud_disconnect(
     ] = False,
     interval_seconds: Annotated[float, typer.Option("--interval", min=0.2)] = 5.0,
     timeout_seconds: Annotated[float, typer.Option("--timeout", min=1.0)] = 7200.0,
+    yes: YesOption = False,
 ) -> None:
     """Disconnect the cloud account and remove its managed compute."""
+    confirm_destructive(
+        ctx,
+        subject="cloud disconnect",
+        consequence="Work running in the account stops and its managed compute is removed.",
+        yes=yes,
+    )
     compute = _compute()
     current = compute.aws_connection()
     if current is None:
@@ -536,6 +544,7 @@ def container_attach(
             client,
             parse_id(container_id, "CONTAINER_ID"),
             write=None if json_output else write_stream,
+            terminal=Terminal(quiet=json_output),
         )
     except PodOperationError as exc:
         raise typer.BadParameter(str(exc)) from exc
@@ -589,8 +598,15 @@ def container_checkpoint(
 def container_delete_checkpoint(
     ctx: typer.Context,
     checkpoint_id: str,
+    yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
+    confirm_destructive(
+        ctx,
+        subject=f"container delete-checkpoint `{checkpoint_id}`",
+        consequence="Nothing can be restored from this checkpoint afterwards.",
+        yes=yes,
+    )
     client = workloads_client(resolve_control_client_config(workspace=workspace))
     client.delete_snapshot(parse_id(checkpoint_id, "CHECKPOINT_ID"))
     emit(
@@ -781,8 +797,15 @@ def machine_join(
 def machine_remove(
     ctx: typer.Context,
     machine_id: str,
+    yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
+    confirm_destructive(
+        ctx,
+        subject=f"machine remove `{machine_id}`",
+        consequence="LazyCloud stops using this machine and the work running on it ends.",
+        yes=yes,
+    )
     _compute(workspace).remove_machine(machine_id)
     emit(
         ctx,

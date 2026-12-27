@@ -398,13 +398,3 @@ def format_elapsed(seconds: float) -> str:
         return f"{minutes}m {remaining:02d}s"
     hours, minutes = divmod(minutes, 60)
     return f"{hours}h {minutes:02d}m"
-
-
-def humanize_bytes(value: int) -> str:
-    size = float(max(value, 0))
-    units = ("B", "KB", "MB", "GB", "TB")
-    for unit in units:
-        if size < 1000 or unit == units[-1]:
-            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
-        size /= 1000
-    return f"{int(size)} B"

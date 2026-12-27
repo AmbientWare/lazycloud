@@ -1,25 +1,25 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
-import tarfile
-import threading
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import httpx
 
+from lazycloud._shared.deployments import DeploymentKind
+from lazycloud._shared.image_building.authoring import LinuxArchitecture
 from lazycloud._shared.paths import state_home
+from lazycloud.abstractions.http_calls import request_method
 from lazycloud.abstractions.workspace_sync import (
-    DEFAULT_SYNC_DEBOUNCE_SECONDS,
+    DirectorySync,
+    FilesChangedError,
+    FileState,
     snapshot_files,
-    sync_changes,
-    watch_files,
+    snapshot_inputs,
 )
 from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError
 from lazycloud.clients.endpoints import (
@@ -30,21 +30,23 @@ from lazycloud.clients.endpoints import (
     stream_preview_output,
     sync_preview_files,
 )
-from lazycloud.contracts.api import HttpKind, HttpSpec, Preview, PreviewRequest, PreviewState
-from lazycloud.control import api_client, require_workspace, resolve_control_client_config
-from lazycloud.exceptions import SdkError
-from lazycloud.source_sync import (
-    SOURCE_IGNORE_FILE_WRITTEN_NOTICE,
-    ensure_source_ignore_file,
+from lazycloud.contracts.api import (
+    ErrorCode,
+    HttpKind,
+    HttpSpec,
+    Preview,
+    PreviewRequest,
+    PreviewState,
 )
+from lazycloud.control import api_client, require_workspace, resolve_control_client_config
+from lazycloud.exceptions import ProgramError, SdkError
+from lazycloud.programs import WorkloadDefinition, WorkloadSource
+from lazycloud.session.interrupts import uninterrupted
+from lazycloud.source_sync import source_archive
 from lazycloud.terminal import Terminal
 
-if TYPE_CHECKING:
-    from lazycloud.abstractions.function import Function
-
 DEFAULT_PREVIEW_RECORD_TTL_SECONDS = 24 * 60 * 60
-MAX_SYNC_BATCH_BYTES = 32 << 20
-REMOVED_RECORD = "LAZYCLOUD.removed"
+SYNC_WAIT_SECONDS = 5
 
 
 class ServeError(SdkError):
@@ -95,16 +97,7 @@ class ServePreviewRecord:
 
 
 def _preview_record_path(*, kind: str, name: str, app: str, workspace: str, endpoint: str) -> Path:
-    key = json.dumps(
-        {
-            "app": app,
-            "endpoint": endpoint.rstrip("/"),
-            "kind": kind,
-            "name": name,
-            "workspace": workspace,
-        },
-        sort_keys=True,
-    )
+    key = "\n".join((endpoint.rstrip("/"), workspace, app, kind, name))
     return state_home() / "serve-previews" / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
 
 
@@ -149,32 +142,35 @@ def read_serve_preview(
     name: str,
     app: str,
     workspace: str,
-    endpoint: str,
-    client: ApiClient | None = None,
+    client: ApiClient,
 ) -> ServePreviewRecord | None:
+    """The preview `serve` runs from this machine, if one still does.
+
+    A preview whose state cannot be read raises: a call must not run another release instead.
+    """
     path = _preview_record_path(
-        kind=kind, name=name, app=app, workspace=workspace, endpoint=endpoint
+        kind=kind, name=name, app=app, workspace=workspace, endpoint=client.endpoint
     )
     try:
         record = ServePreviewRecord.from_payload(json.loads(path.read_text(encoding="utf-8")))
     except (FileNotFoundError, KeyError, TypeError, ValueError):
-        path.unlink(missing_ok=True)
-        return None
-    if record.expires_at <= time.time():
-        path.unlink(missing_ok=True)
-        return None
-    if client is not None:
+        record = None
+    if record is not None and record.expires_at > time.time():
         try:
             preview = get_preview(client, workspace, UUID(record.preview_id))
-        except ApiConnectionError:
-            return record
-        except ApiError:
-            path.unlink(missing_ok=True)
-            return None
-        if preview.state is PreviewState.stopped:
-            path.unlink(missing_ok=True)
-            return None
-    return record
+        except ApiError as exc:
+            if exc.code is not ErrorCode.not_found:
+                raise
+        else:
+            if not _ended(preview):
+                return record
+    path.unlink(missing_ok=True)
+    return None
+
+
+def _ended(preview: Preview) -> bool:
+    """A preview that stopped on a failure before it expires starts again on new changes."""
+    return preview.state is PreviewState.stopped and preview.expires_at is None
 
 
 def remove_serve_preview(record: ServePreviewRecord) -> None:
@@ -219,98 +215,110 @@ def _curl_method(http: HttpSpec | None) -> str:
         return "POST"
     if http.kind is not HttpKind.endpoint:
         return "GET"
-    from lazycloud.abstractions.endpoint import request_method
-
-    return request_method([method.value for method in http.methods])
+    return request_method(method.value for method in http.methods)
 
 
-def _sync_archives(
-    root: Path, prefix: tuple[str, ...], changed: list[str], removed: list[str]
-) -> list[bytes]:
-    def name(relative: str) -> str:
-        return "/".join((*prefix, relative))
-
-    batches: list[list[tuple[str, bytes | None, int]]] = [
-        [(name(relative), None, 0) for relative in removed]
-    ]
-    size = 0
-    for relative in changed:
-        path = root / relative
-        try:
-            data = path.read_bytes()
-            mode = path.stat().st_mode & 0o777
-        except FileNotFoundError:
-            continue
-        if size and size + len(data) > MAX_SYNC_BATCH_BYTES:
-            batches.append([])
-            size = 0
-        batches[-1].append((name(relative), data, mode))
-        size += len(data)
-    archives: list[bytes] = []
-    for batch in batches:
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
-            for entry, data, mode in batch:
-                info = tarfile.TarInfo(entry)
-                if data is None:
-                    info.pax_headers = {REMOVED_RECORD: "1"}
-                    archive.addfile(info)
-                    continue
-                info.size, info.mode = len(data), mode
-                archive.addfile(info, io.BytesIO(data))
-        archives.append(buffer.getvalue())
-    return archives
-
-
-@dataclass
-class WorkspaceSyncer:
-    client: ApiClient
-    workspace: str
-    preview: UUID
-    root: Path
-    prefix: tuple[str, ...]
-    terminal: Terminal
-    debounce_seconds: float = DEFAULT_SYNC_DEBOUNCE_SECONDS
-    _stop: threading.Event = field(default_factory=threading.Event, init=False)
-    _thread: threading.Thread | None = field(default=None, init=False)
-    _failure: Exception | None = field(default=None, init=False)
+class WorkspaceSyncer(DirectorySync):
+    def __init__(
+        self,
+        root: Path,
+        *,
+        client: ApiClient,
+        workspace: str,
+        preview: UUID,
+        source: WorkloadSource,
+        architecture: LinuxArchitecture,
+        inputs: Collection[Path],
+        snapshot: dict[str, FileState],
+        terminal: Terminal,
+    ) -> None:
+        super().__init__(root, synced=snapshot, terminal=terminal)
+        self._client = client
+        self._workspace = workspace
+        self._preview = preview
+        self._source = source
+        self._architecture: LinuxArchitecture = architecture
+        self._inputs = inputs
+        self._changes: dict[str, Path | None] = {}
+        self._delivered = ""
 
     def start(self) -> None:
-        if ensure_source_ignore_file(self.root):
-            self.terminal.detail(SOURCE_IGNORE_FILE_WRITTEN_NOTICE)
-        self._thread = threading.Thread(target=self._run, name="serve-sync", daemon=True)
-        self._thread.start()
+        super().start()
+        count = len(self._synced)
+        self.detail(f"Watching {count} file{'s' if count != 1 else ''}")
 
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join()
+    def files(self) -> dict[str, FileState]:
+        return _watched_files(self.root, self._inputs)
 
-    def raise_if_failed(self) -> None:
-        if self._failure is not None:
-            raise ServeError(f"directory sync failed: {self._failure}") from self._failure
+    def rescan(self) -> dict[str, FileState]:
+        if self._source.program is not None:
+            self._inputs = self._source.program.inputs(self._architecture)
+            for directory in {path if path.is_dir() else path.parent for path in self._inputs}:
+                if not directory.is_relative_to(self.root):
+                    self.watch(directory)
+        return self.files()
 
-    def _run(self) -> None:
+    def failed(self, failure: Exception) -> None:
+        if self.terminal is None or not isinstance(failure, (ProgramError, ServeError)):
+            super().failed(failure)
+            return
+        self.terminal.error(str(failure))
+        if isinstance(failure, ProgramError):
+            self.terminal.warn("the last program that built keeps running")
+
+    def apply(self, changed: list[str], removed: list[str]) -> None:
+        if self._source.tree:
+            self._changes |= {self._path(n): self.root / n for n in changed if _in_tree(n)}
+            self._changes |= {self._path(n): None for n in removed if _in_tree(n)}
+        files = {name: path for name, path in self._changes.items() if path is not None}
+        if self._source.program is not None:
+            files |= self._source.program.build(self._architecture)
+        gone = [name for name, path in self._changes.items() if path is None]
         try:
-            snapshot = snapshot_files(self.root)
-            self.terminal.detail(f"Watching {len(snapshot)} files")
-            wake = threading.Event()
-            sync_changes(
-                watch_files(self.root, wake),
-                self.root,
-                snapshot,
-                wake=wake,
-                stop=self._stop,
-                debounce_seconds=self.debounce_seconds,
-                apply=self._apply,
-                detail=self.terminal.detail,
-            )
-        except Exception as exc:
-            self._failure = exc
+            with source_archive(dict(sorted(files.items())), removed=sorted(gone)) as archive:
+                if archive.sha256 != self._delivered:
+                    self._client.store_source(self._workspace, archive.sha256, archive.path)
+                    self._deliver(archive.sha256)
+        except FileNotFoundError as exc:
+            raise FilesChangedError from exc
 
-    def _apply(self, changed: list[str], removed: list[str]) -> None:
-        for archive in _sync_archives(self.root, self.prefix, changed, removed):
-            sync_preview_files(self.client, self.workspace, self.preview, archive)
+    def _deliver(self, changes: str) -> None:
+        self._delivered = ""
+        preview: Preview | None = None
+        while preview is None or preview.state is PreviewState.starting:
+            if self.superseded():
+                raise FilesChangedError
+            if preview is None:
+                preview = sync_preview_files(
+                    self._client,
+                    self._workspace,
+                    self._preview,
+                    changes,
+                    wait_seconds=SYNC_WAIT_SECONDS,
+                )
+            else:
+                preview = get_preview(
+                    self._client, self._workspace, self._preview, wait_seconds=SYNC_WAIT_SECONDS
+                )
+        if preview.state is PreviewState.stopped and not _ended(preview):
+            raise ServeError(f"your last change does not run: {preview.error}")
+        self._delivered = changes
+
+    def _path(self, relative: str) -> str:
+        return "/".join((*self._source.prefix, relative))
+
+
+def _watched_files(root: Path, inputs: Collection[Path]) -> dict[str, FileState]:
+    """The files that are synced, then what the program alone is built from, by full path."""
+    files = snapshot_files(root)
+    synced = {root / relative for relative in files}
+    return files | {
+        str(path): state for path, state in snapshot_inputs(inputs).items() if path not in synced
+    }
+
+
+def _in_tree(name: str) -> bool:
+    return not Path(name).is_absolute()
 
 
 @dataclass
@@ -334,9 +342,9 @@ class ServePreviewSession:
             authorized=self.authorized,
             token_configured=self.token_configured,
         )
-        if self.syncer is not None:
-            self.syncer.start()
         try:
+            if self.syncer is not None:
+                self.syncer.start()
             self._follow()
         except KeyboardInterrupt:
             self.terminal.header("Stopping serve container")
@@ -352,8 +360,11 @@ class ServePreviewSession:
                 remove_serve_preview(self.record)
 
     def _stop(self) -> None:
+        if self.syncer is not None:
+            self.syncer.stop(wait=False)
         try:
-            stop_preview(self.client, self.workspace, self.preview.id)
+            # Ctrl-C can arrive twice: from the terminal and from a program that runs this.
+            uninterrupted(lambda: stop_preview(self.client, self.workspace, self.preview.id))
         except SdkError as exc:
             self.terminal.warn(f"failed to stop serve container: {exc}")
 
@@ -361,8 +372,6 @@ class ServePreviewSession:
         after = 0
         reported = False
         while True:
-            if self.syncer is not None:
-                self.syncer.raise_if_failed()
             try:
                 for entry in stream_preview_output(
                     self.client, self.workspace, self.preview.id, after=after, follow=True
@@ -372,8 +381,6 @@ class ServePreviewSession:
                     self.terminal.write(
                         entry.data if entry.data.endswith("\n") else entry.data + "\n"
                     )
-                    if self.syncer is not None:
-                        self.syncer.raise_if_failed()
             except (ApiConnectionError, httpx.HTTPError):
                 if not reported:
                     self.terminal.warn("serve attach connection lost; reconnecting")
@@ -381,7 +388,7 @@ class ServePreviewSession:
                 time.sleep(self.reconnect_seconds)
                 continue
             state = get_preview(self.client, self.workspace, self.preview.id)
-            if state.state is PreviewState.stopped:
+            if _ended(state):
                 if state.error:
                     self.terminal.error(state.error)
                 self.terminal.warn("serve container stopped")
@@ -391,25 +398,27 @@ class ServePreviewSession:
 
 
 def serve_workload(
-    workload: Function[..., Any] | Any,
+    workload: WorkloadDefinition,
     *,
-    kind: str,
-    authorized: bool,
     timeout: int = 0,
     sync_dir: str | None = None,
     workspace: str | None = None,
+    terminal: Terminal | None = None,
 ) -> Preview:
-    from lazycloud.session.deployment import prepare_spec
+    from lazycloud.session.deployment import prepare_workload
 
-    terminal = workload.terminal or Terminal()
-    workload.terminal = terminal
+    terminal = terminal or Terminal()
     config = resolve_control_client_config(workspace=workspace, timeout_seconds=60)
     client = api_client(config)
     selected = require_workspace(config)
     root = Path(sync_dir or ".").expanduser().resolve()
-    spec, prefix = prepare_spec(
+    program = workload.source(root).program
+    inputs = program.inputs(workload.image.architecture) if program is not None else ()
+    snapshot = _watched_files(root, inputs)
+    prepared = prepare_workload(
         workload, client=client, workspace=selected, source_root=root, terminal=terminal
     )
+    spec = prepared.spec
     app = workload._app_slug
     with terminal.step("Preview", "starting") as step:
         preview = create_preview(
@@ -421,7 +430,7 @@ def serve_workload(
                     client, selected, preview.id, wait_seconds=PREVIEW_WAIT_SECONDS
                 )
         except BaseException:
-            stop_preview(client, selected, preview.id)
+            uninterrupted(lambda: stop_preview(client, selected, preview.id))
             raise
         if preview.state is PreviewState.stopped:
             reason = preview.stop_reason.value if preview.stop_reason else "stopped"
@@ -432,7 +441,7 @@ def serve_workload(
             )
         step.done("ready")
     record = write_serve_preview(
-        kind=kind,
+        kind=spec.http.kind.value if spec.http is not None else spec.kind.value,
         name=spec.name,
         app=app,
         workspace=selected,
@@ -447,14 +456,17 @@ def serve_workload(
         preview=preview,
         terminal=terminal,
         http=spec.http,
-        authorized=authorized,
+        authorized=workload.kind is DeploymentKind.Function or spec.authorized is not False,
         token_configured=bool(config.token),
         syncer=WorkspaceSyncer(
+            root,
             client=client,
             workspace=selected,
             preview=preview.id,
-            root=root,
-            prefix=prefix,
+            source=prepared.source,
+            architecture=prepared.architecture,
+            inputs=inputs,
+            snapshot=snapshot,
             terminal=terminal,
         ),
         record=record,

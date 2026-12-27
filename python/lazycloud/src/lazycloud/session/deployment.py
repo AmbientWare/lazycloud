@@ -1,21 +1,19 @@
 from __future__ import annotations
 
-import hashlib
-import io
 import queue
 import re
 import threading
-import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from contextvars import copy_context
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from lazycloud._shared.image_building.authoring import LinuxArchitecture
+from lazycloud._shared.resources import binary_size
 from lazycloud._terminal.formatting import short_id
 from lazycloud.clients.api import ApiClient, ApiError, pages
 from lazycloud.contracts.api import Deployment as AppDeployment
@@ -25,7 +23,6 @@ from lazycloud.contracts.api import (
     DeploymentRefusal,
     DeploymentRequest,
     Release,
-    SourceUploadRequest,
     Workload,
     WorkloadSpec,
 )
@@ -35,53 +32,28 @@ from lazycloud.exceptions import (
     DeploymentNotFoundError,
     SdkError,
 )
-from lazycloud.references import (
-    HandlerReferenceError,
-    source_root_handler_reference,
-)
+from lazycloud.programs import AppFunctions, WorkloadDefinition, WorkloadSource
 from lazycloud.session.calls import FunctionCaller
 from lazycloud.session.task import (
     TERMINAL_STATUSES,
     Task,
     TaskSubscription,
+    outcome_error,
 )
 from lazycloud.source_sync import (
     SOURCE_IGNORE_FILE_WRITTEN_NOTICE,
-    SourcePackageArchive,
-    build_source_package_archive,
     ensure_source_ignore_file,
+    source_archive,
+    source_files,
 )
-from lazycloud.terminal import Terminal, TerminalStep, humanize_bytes
+from lazycloud.terminal import Terminal, TerminalStep
 
 if TYPE_CHECKING:
-    from lazycloud.abstractions.database import DatabaseUse
     from lazycloud.abstractions.image import Image, ImageBuildResult
 
 MAX_IMAGE_PREPARATIONS = 4
 
 _VERSIONED_NAME = re.compile(r"(?P<name>.+)-v(?P<version>[1-9][0-9]*)")
-
-
-class WorkloadDefinition(Protocol):
-    _app_slug: str
-    image: Image
-    machine: str | None
-    databases: list[DatabaseUse]
-
-    @property
-    def terminal(self) -> Terminal | None: ...
-
-    @terminal.setter
-    def terminal(self, value: Terminal | None) -> None: ...
-
-    @property
-    def resource_name(self) -> str: ...
-
-    def handler_reference(self) -> str | None: ...
-
-    def workload_spec(
-        self, *, handler: Any, source_sha256: str, image: ImageBuildResult
-    ) -> WorkloadSpec: ...
 
 
 class DeploymentOperationError(SdkError):
@@ -102,19 +74,14 @@ def refusal_line(refusal: DeploymentRefusal) -> str:
     return f"{refusal.kind.value} {refusal.name}: {refusal.message}; {refusal.remedy}"
 
 
-@dataclass(frozen=True, slots=True)
-class AppFunctions:
-    app: str
-    functions: tuple[WorkloadDefinition, ...]
-    prune: bool = False
-
-
 _PLANNED_SOURCE = "0" * 64
 _PLANNED_IMAGE = "img_" + "0" * 24
 _PLANNED_FIELDS = {"kind", "name", "resources", "autoscaler", "placement", "disks", "secrets"}
 
 
 def plan_request(target: AppFunctions, *, name: str | None = None) -> DeploymentPlanRequest:
+    if not target.functions and not target.prune:
+        raise DeploymentOperationError(f"app {target.app} has no functions to deploy")
     return DeploymentPlanRequest(
         workloads=[plan_workload(function, name=name) for function in target.functions],
         prune=target.prune,
@@ -127,9 +94,10 @@ def plan_workload(
     from lazycloud.abstractions.image import ImageBuildResult
 
     spec = function.workload_spec(
-        handler=function.handler_reference(),
         source_sha256=_PLANNED_SOURCE,
-        image=ImageBuildResult(success=True, image_id=_PLANNED_IMAGE, python_version="3.12"),
+        image=ImageBuildResult(
+            success=True, architecture=function.image.architecture, image_id=_PLANNED_IMAGE
+        ),
     )
     planned = spec.model_dump(mode="json", include=_PLANNED_FIELDS, exclude_unset=True)
     if spec.pod is not None:
@@ -141,12 +109,16 @@ def refuse_planned(targets: Sequence[AppFunctions], *, client: ApiClient, worksp
     refusals = [
         refusal
         for target in targets
-        if target.functions
+        if target.functions or not target.prune
         for item in client.plan_deployment(workspace, target.app, plan_request(target)).items
         for refusal in item.refusals or ()
     ]
     if refusals:
         raise DeploymentRefusedError(refusals)
+
+
+class WorkloadVersion(Workload):
+    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,11 +149,8 @@ class DeploymentSubmission:
 
     def result(self, *, wait: bool = False) -> object:
         result = self.task.result(wait=wait)
-        if not result.ok:
-            detail = f": {result.error}" if result.error else ""
-            raise DeploymentOperationError(
-                f"deployment task {result.id} is {result.status.value}{detail}"
-            )
+        if (error := outcome_error(result.task)) is not None:
+            raise DeploymentOperationError(f"deployment {error}") from error
         return result.value.value if result.value is not None else None
 
     def subscribe(self) -> TaskSubscription:
@@ -205,7 +174,7 @@ class Deployment:
 
     @property
     def stub_id(self) -> str:
-        """The active release, which deployed calls run on."""
+        """The release calls run on: the active one, or the version the reference named."""
         release = self.deployment.release_id
         return str(release) if release is not None else ""
 
@@ -239,8 +208,28 @@ class DeploymentClient:
         return list(islice(found, limit))
 
     def get(self, deployment_id_or_name: str, *, app: str | None = None) -> Workload:
+        """A deployed workload; for `add-v3`, its `add` at version 3, which `submit` then calls."""
         client, workspace = self._session()
-        return resolve_deployment(client, workspace, deployment_id_or_name, app=app).deployment
+        found = resolve_deployment(client, workspace, deployment_id_or_name, app=app)
+        if found.version is None:
+            return found.deployment
+        workload = found.deployment
+        try:
+            release = client.get_workload(
+                workspace, workload.app, workload.kind, workload.name, version=found.version
+            ).release
+        except ApiError as exc:
+            if exc.status_code == 404:
+                raise DeploymentNotFoundError(workload.name, version=found.version) from exc
+            raise
+        return WorkloadVersion.model_validate(
+            {
+                **workload.model_dump(),
+                "version": found.version,
+                "release_id": release.id,
+                "deployed_at": release.created_at,
+            }
+        )
 
     def handle(self, deployment_id_or_name: str) -> Deployment:
         return Deployment(deployment=self.get(deployment_id_or_name), client=self)
@@ -301,7 +290,12 @@ class DeploymentClient:
         client, workspace = self._session()
         selected = self.get(deployment) if isinstance(deployment, str) else deployment
         caller = FunctionCaller(
-            client, workspace, selected.app, selected.name, read=lambda value: value
+            client,
+            workspace,
+            selected.app,
+            selected.name,
+            read=lambda value: value,
+            release_id=selected.release_id if isinstance(selected, WorkloadVersion) else None,
         )
         (call,) = caller.spawn([caller.input(args, kwargs or {})])
         return DeploymentSubmission(call.task)
@@ -325,9 +319,10 @@ def deploy_functions(
     functions = [function for target in targets for function in target.functions]
     _ensure_databases(functions, client=client, workspace=workspace, terminal=terminal)
     refuse_planned(targets, client=client, workspace=workspace)
-    specs = _workload_specs(
+    prepared = _prepare_workloads(
         functions, client=client, workspace=workspace, source_root=source_root, terminal=terminal
     )
+    specs = {function: workload.spec for function, workload in prepared.items()}
     prune_after_every_app_adds = len(targets) > 1 and any(target.prune for target in targets)
     deployments = _add_workloads(
         targets,
@@ -385,9 +380,10 @@ def _add_workloads(
                 if exc.refusals:
                     raise DeploymentRefusedError(exc.refusals) from exc
                 raise
-            releases = {release.name: release for release in deployment.releases}
+            releases = {(item.spec.kind, item.name): item for item in deployment.releases}
             for function, step in zip(target.functions, steps, strict=True):
-                _runtime_done(step, function.resource_name, releases[function.resource_name])
+                spec = specs[id(function)]
+                _runtime_done(step, spec.name, releases[spec.kind, spec.name])
         deployments.append(deployment)
     return deployments
 
@@ -424,10 +420,9 @@ def prepare_release(
     terminal: Terminal | None = None,
 ) -> Release:
     terminal = terminal or Terminal(quiet=True)
-    _ensure_databases([function], client=client, workspace=workspace, terminal=terminal)
-    spec = _workload_specs(
-        [function], client=client, workspace=workspace, source_root=source_root, terminal=terminal
-    )[id(function)]
+    spec = prepare_workload(
+        function, client=client, workspace=workspace, source_root=source_root, terminal=terminal
+    ).spec
     with terminal.step("Runtime", function.resource_name) as step:
         try:
             release = client.prepare_release(workspace, function._app_slug, spec)
@@ -439,21 +434,28 @@ def prepare_release(
     return release
 
 
-def prepare_spec(
+@dataclass(frozen=True, slots=True)
+class PreparedWorkload:
+    spec: WorkloadSpec
+    source: WorkloadSource
+    architecture: LinuxArchitecture
+
+
+def prepare_workload(
     workload: WorkloadDefinition,
     *,
     client: ApiClient,
     workspace: str,
     source_root: str | Path | None = None,
-    terminal: Terminal | None = None,
-) -> tuple[WorkloadSpec, tuple[str, ...]]:
-    terminal = terminal or Terminal(quiet=True)
+    terminal: Terminal,
+) -> PreparedWorkload:
     _ensure_databases([workload], client=client, workspace=workspace, terminal=terminal)
-    spec = _workload_specs(
+    refuse_planned(
+        [AppFunctions(workload._app_slug, (workload,))], client=client, workspace=workspace
+    )
+    return _prepare_workloads(
         [workload], client=client, workspace=workspace, source_root=source_root, terminal=terminal
     )[id(workload)]
-    prefix = _source_placement(workload, Path(source_root or ".").expanduser().resolve())[1]
-    return spec, prefix or ()
 
 
 def resolve_deployment(
@@ -492,7 +494,7 @@ def _ensure_databases(
     workspace: str,
     terminal: Terminal,
 ) -> None:
-    declared = [database for function in functions for database in function.databases]
+    declared = [database for function in functions for database in function.declared_databases()]
     if not declared:
         return
     from lazycloud.abstractions.database import ensure_databases
@@ -501,38 +503,41 @@ def _ensure_databases(
     ensure_databases(declared, client=DatabasesClient(client, workspace), terminal=terminal)
 
 
-def _workload_specs(
+def _prepare_workloads(
     functions: Sequence[WorkloadDefinition],
     *,
     client: ApiClient,
     workspace: str,
     source_root: str | Path | None,
     terminal: Terminal,
-) -> dict[int, WorkloadSpec]:
+) -> dict[int, PreparedWorkload]:
     root = Path(source_root or ".").expanduser().resolve()
     if not root.is_dir():
         raise DeploymentOperationError(f"deployment source root is not a directory: {root}")
-    placements = {id(function): _source_placement(function, root) for function in functions}
+    sources = {id(function): function.source(root) for function in functions}
     images = _prepare_images(functions, client=client, workspace=workspace, terminal=terminal)
-    prefixes = list(dict.fromkeys(prefix for _, prefix in placements.values()))
-    if any(prefix is not None for prefix in prefixes) and ensure_source_ignore_file(root):
+    if any(source.tree for source in sources.values()) and ensure_source_ignore_file(root):
         terminal.detail(SOURCE_IGNORE_FILE_WRITTEN_NOTICE)
-    sources: dict[tuple[str, ...] | None, str] = {}
-    for prefix in prefixes:
-        sources[prefix] = (
-            _store_empty_source(client, workspace)
-            if prefix is None
-            else _upload_source(
-                client, workspace=workspace, root=root, archive_prefix=prefix, terminal=terminal
-            )
-        )
-    specs: dict[int, WorkloadSpec] = {}
+    stored: dict[tuple[WorkloadSource, LinuxArchitecture | None], str] = {}
+    prepared: dict[int, PreparedWorkload] = {}
     for function in functions:
-        handler, prefix = placements[id(function)]
-        specs[id(function)] = function.workload_spec(
-            handler=handler, source_sha256=sources[prefix], image=images[id(function)]
+        source, image = sources[id(function)], images[id(function)]
+        key = (source, image.architecture if source.program is not None else None)
+        if key not in stored:
+            stored[key] = _upload_source(
+                client,
+                workspace=workspace,
+                root=root,
+                source=source,
+                architecture=image.architecture,
+                terminal=terminal,
+            )
+        prepared[id(function)] = PreparedWorkload(
+            spec=function.workload_spec(source_sha256=stored[key], image=image),
+            source=source,
+            architecture=image.architecture,
         )
-    return specs
+    return prepared
 
 
 def _prepare_images(
@@ -558,7 +563,10 @@ def _prepare_images(
         if not result.success:
             build = f" build {result.build_id}" if result.build_id else ""
             image_name = f" {result.image_id}" if result.image_id else ""
-            msg = f"image{image_name}{build} failed: {result.error or 'unknown error'}"
+            error = result.error or "unknown error"
+            if build and terminal.enabled:
+                error = error.partition("\n")[0]
+            msg = f"image{image_name}{build} failed: {error}"
             raise ImageBuildError(msg)
         return result
 
@@ -620,86 +628,54 @@ def _runtime_done(step: TerminalStep, name: str, release: Release) -> None:
     step.done(f"{name} · {short_id(release.id)}")
 
 
-def _source_placement(
-    function: WorkloadDefinition, root: Path
-) -> tuple[str | None, tuple[str, ...] | None]:
-    handler = function.handler_reference()
-    if handler is None:
-        return None, () if getattr(function, "sync_local_dir", True) else None
-    try:
-        reference = source_root_handler_reference(handler, root)
-    except HandlerReferenceError as exc:
-        raise DeploymentOperationError(str(exc)) from exc
-    return reference.handler, reference.archive_prefix
-
-
-def _store_empty_source(client: ApiClient, workspace: str) -> str:
-    buffer = io.BytesIO()
-    zipfile.ZipFile(buffer, "w").close()
-    archive = buffer.getvalue()
-    sha256 = hashlib.sha256(archive).hexdigest()
-    client.store_source(workspace, sha256, archive)
-    return sha256
-
-
 def _upload_source(
     client: ApiClient,
     *,
     workspace: str,
     root: Path,
-    archive_prefix: tuple[str, ...],
+    source: WorkloadSource,
+    architecture: LinuxArchitecture,
     terminal: Terminal,
 ) -> str:
-    with (
-        terminal.step("Source", "collecting files") as step,
-        build_source_package_archive(
-            root, archive_prefix=archive_prefix, progress=step.update
-        ) as archive,
-    ):
-        plural = "s" if len(archive.files) != 1 else ""
-        description = f"{len(archive.files):,} file{plural}, {humanize_bytes(archive.size)}"
-        step.update(f"syncing {description}")
-        _store_source(
-            client,
-            workspace,
-            archive,
-            progress=lambda completed: step.update(
-                f"syncing {min(100, completed * 100 // archive.size):3}% · {description}"
-            ),
+    holds_files = source.tree or source.program is not None
+    with (terminal if holds_files else Terminal(quiet=True)).step(
+        "Source", "collecting files"
+    ) as step:
+        built: Mapping[str, Path] = {}
+        if source.program is not None:
+            step.update(f"building for linux/{architecture.value}")
+            built = source.program.build(architecture)
+        tree = (
+            source_files(root, archive_prefix=source.prefix, progress=step.update)
+            if source.tree
+            else {}
         )
-        step.done(description)
-        return archive.sha256
-
-
-def _store_source(
-    client: ApiClient,
-    workspace: str,
-    archive: SourcePackageArchive,
-    *,
-    progress: Callable[[int], None],
-) -> None:
-    request = SourceUploadRequest(sha256=archive.sha256, size_bytes=archive.size)
-    state = client.create_source_upload(workspace, request)
-    if state.present:
-        return
-    if state.upload is None:
-        msg = f"the API reported source {archive.sha256} missing without an upload target"
-        raise DeploymentOperationError(msg)
-    client.upload_source(state.upload, archive.path, progress=progress)
-    if not client.create_source_upload(workspace, request).present:
-        msg = f"source {archive.sha256} was not stored after its upload"
-        raise DeploymentOperationError(msg)
+        with source_archive({**tree, **built}, progress=step.update) as archive:
+            plural = "s" if len(archive.files) != 1 else ""
+            description = f"{len(archive.files):,} file{plural}, {binary_size(archive.size)}"
+            step.update(f"syncing {description}")
+            client.store_source(
+                workspace,
+                archive.sha256,
+                archive.path,
+                progress=lambda completed: step.update(
+                    f"syncing {min(100, completed * 100 // archive.size):3}% · {description}"
+                ),
+            )
+            step.done(description)
+            return archive.sha256
 
 
 __all__ = [
-    "AppFunctions",
     "Deployment",
     "DeploymentClient",
     "DeploymentOperationError",
     "DeploymentReference",
     "DeploymentSubmission",
+    "PreparedWorkload",
+    "WorkloadVersion",
     "deploy_functions",
     "prepare_release",
-    "prepare_spec",
+    "prepare_workload",
     "resolve_deployment",
 ]

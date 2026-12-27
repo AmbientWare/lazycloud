@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from lazycloud import Secret
 from tests.api_server import ApiRequest, FakeApi, Reply, error_reply, json_reply
 from tests.cli import invoke_cli
 from tests.records import NOW
@@ -78,6 +79,9 @@ def test_cli_masks_values_unless_revealed_lists_every_page_and_never_overwrites_
     assert masked.exit_code == 0
     assert "********" in masked.stdout
     assert "value-of-A_KEY" not in masked.stdout
+    assert not secrets_api.calls("GET", SECRETS + "/A_KEY/value")
+
+    assert Secret("A_KEY").info().name == "A_KEY"
     assert not secrets_api.calls("GET", SECRETS + "/A_KEY/value")
 
     revealed = invoke_cli("--json", "secret", "show", "A_KEY", "--reveal")

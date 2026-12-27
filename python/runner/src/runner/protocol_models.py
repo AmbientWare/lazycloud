@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 from typing import Annotated, Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from enum import StrEnum
 
 
@@ -63,9 +63,14 @@ class Invoke(BaseModel):
         str | None, Field(description="The task that spawned this one, when one did.")
     ] = None
     attempt_number: Annotated[int, Field(ge=1)] = 1
-    max_attempts: Annotated[
-        int, Field(description="A failure of an attempt below this number is retried.", ge=1)
-    ] = 1
+    max_attempts: Annotated[int, Field(description="The attempts the task may have.", ge=1)] = 1
+    deadline: Annotated[
+        AwareDatetime | None,
+        Field(description="When the attempt times out. A failure after it is not answered."),
+    ] = None
+    retry_on_error: Annotated[
+        bool, Field(description="Another attempt follows when the handler fails.")
+    ] = False
 
 
 class Succeeded(BaseModel):
@@ -101,6 +106,7 @@ class LifecycleHooks(BaseModel):
     on_retry: list[str] | None = None
     on_failure: list[str] | None = None
     on_finish: list[str] | None = None
+    on_stop: list[str] | None = None
 
 
 class Load(BaseModel):

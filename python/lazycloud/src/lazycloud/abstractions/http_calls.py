@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast
@@ -7,8 +8,8 @@ from urllib.parse import urlencode
 
 from pydantic import JsonValue
 
-from lazycloud._shared.deployments import DeploymentKind
-from lazycloud.abstractions.metadata import lifecycle_hook_references, retry_policy_spec
+from lazycloud._shared.serialization import Reference, no_reference, to_json_value
+from lazycloud.abstractions.metadata import lifecycle_hooks, retry_policy_spec
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.env import is_local
 from lazycloud.exceptions import SdkError
@@ -17,6 +18,7 @@ from lazycloud.json_contracts import parse_json_value
 if TYPE_CHECKING:
     from lazycloud._shared.tasks import RetryPolicy
     from lazycloud.abstractions.image import ImageBuildResult
+    from lazycloud.clients.api import ApiClient
     from lazycloud.contracts.api import WorkloadSpec
 
 InvocationTargetName: TypeAlias = Literal["auto", "served", "deployed"]
@@ -50,15 +52,24 @@ class EndpointResponse:
     def json(self) -> JsonValue:
         return parse_json_value(self.text)
 
+    @property
+    def is_json(self) -> bool:
+        declared = self.headers.get("content-type", [""])[0]
+        media = declared.partition(";")[0].strip().lower()
+        return media == "application/json" or media.endswith("+json")
+
+
+def text_answer(response: EndpointResponse) -> JsonValue:
+    return response.json() if response.is_json else response.text
+
 
 def http_workload_spec(
     owner: Any,
     *,
     kind: str,
-    handler: str,
     source_sha256: str,
     image: ImageBuildResult,
-    concurrency: int,
+    concurrency: int | None,
     keep_warm: int | None,
     max_pending_tasks: int | None,
     retry_policy: RetryPolicy | None = None,
@@ -68,18 +79,17 @@ def http_workload_spec(
     from lazycloud.abstractions.function import (
         autoscaler_spec,
         base_workload_spec,
+        set_python_handler,
         validated_workload_spec,
     )
-    from lazycloud.client_contracts import build_client_contract
     from lazycloud.exceptions import FunctionOperationError
 
-    http: dict[str, Any] = {
-        "kind": kind,
-        "workers": owner.workers,
-    }
+    http: dict[str, Any] = {"kind": kind}
+    if owner.workers is not None:
+        http["workers"] = owner.workers
     if route is not None:
         http["route"] = "/" + route.lstrip("/")
-    if methods is not None:
+    if methods:
         http["methods"] = [method.strip().upper() for method in methods if method.strip()]
     if owner.domain:
         http["domain"] = owner.domain.strip().rstrip(".").lower()
@@ -89,12 +99,12 @@ def http_workload_spec(
         source_sha256=source_sha256,
         image=image,
     )
-    spec["runtime"] = "python"
-    spec["handler"] = handler
-    spec["concurrency"] = concurrency
+    set_python_handler(spec, owner.handler_reference())
+    if concurrency is not None:
+        spec["concurrency"] = concurrency
     spec["http"] = http
-    if owner.effective_timeout_seconds() is not None:
-        spec["timeout_seconds"] = owner.effective_timeout_seconds()
+    if owner.timeout_seconds is not None:
+        spec["timeout_seconds"] = owner.timeout_seconds
     if keep_warm is not None:
         spec["keep_warm_seconds"] = keep_warm
     if max_pending_tasks is not None:
@@ -107,15 +117,12 @@ def http_workload_spec(
         spec["authorized"] = False
     if owner.checkpoint_enabled:
         spec["checkpoint"] = {}
-    if kind == "endpoint":
-        contract = build_client_contract(
-            owner.func, kind=DeploymentKind.Endpoint, inputs=owner.inputs, outputs=owner.outputs
-        )
-        if contract is not None:
-            spec["client_contract"] = contract.model_dump(mode="json", exclude_unset=True)
-    on_start = lifecycle_hook_references(owner.on_start)
-    if on_start:
-        spec["lifecycle_hooks"] = {"on_start": list(on_start)}
+    contract = owner.client_contract()
+    if contract is not None:
+        spec["client_contract"] = contract.model_dump(mode="json", exclude_unset=True)
+    hooks = lifecycle_hooks(owner)
+    if hooks:
+        spec["lifecycle_hooks"] = hooks
     return validated_workload_spec(
         spec, label=f"{kind} {owner.resource_name}", error=FunctionOperationError
     )
@@ -125,27 +132,26 @@ def resolve_url(
     owner: Any, *, kind: str, options: InvocationOptions
 ) -> tuple[str, str | None, float]:
     from lazycloud.abstractions.serve import read_serve_preview
-    from lazycloud.contracts.api import WorkloadKind
 
     target = options.target.strip().lower()
     if target not in INVOCATION_TARGETS:
         raise InvocationTargetError(f"target must be one of: {', '.join(INVOCATION_TARGETS)}")
-    if options.deployment_version is not None and target == "served":
+    names_deployment = options.deployment_name is not None or options.deployment_version is not None
+    if names_deployment and target == "served":
         raise InvocationTargetError(
-            "deployment_version can only be used with auto or deployed targets"
+            "deployment_name and deployment_version can only be used with auto or deployed targets"
         )
     config = resolve_control_client_config(timeout_seconds=30)
     client = api_client(config)
     workspace = require_workspace(config)
-    timeout = request_timeout(owner.effective_timeout_seconds())
+    timeout = request_timeout(owner.timeout_seconds)
     name = owner.resource_name
-    if target in {"auto", "served"} and options.deployment_version is None and is_local():
+    if target in {"auto", "served"} and not names_deployment and is_local():
         record = read_serve_preview(
             kind=kind,
             name=name,
             app=owner._app_slug,
             workspace=workspace,
-            endpoint=config.endpoint,
             client=client,
         )
         if record is not None:
@@ -153,23 +159,61 @@ def resolve_url(
             return record.url, token, timeout
         if target == "served":
             raise InvocationTargetError(f"no active served {kind} target found for {name}")
-    workload = client.get_workload(
+    url, authorized = deployed_address(
+        client,
         workspace,
         owner._app_slug,
-        WorkloadKind.endpoint if kind == "endpoint" else WorkloadKind.web,
+        kind,
         options.deployment_name or name,
         version=options.deployment_version,
     )
-    http = workload.http
-    if http is None:
+    return url, config.token if authorized else None, timeout
+
+
+def deployed_address(
+    client: ApiClient,
+    workspace: str,
+    app: str,
+    kind: str,
+    name: str,
+    *,
+    version: int | None = None,
+) -> tuple[str, bool]:
+    from lazycloud.contracts.api import WorkloadKind
+
+    selected = WorkloadKind.endpoint if kind == "endpoint" else WorkloadKind.web
+    workload = client.get_workload(workspace, app, selected, name, version=version)
+    if workload.http is None:
         raise InvocationTargetError(f"{kind} {name} has no HTTP address")
-    url = http.version_url if options.deployment_version is not None else http.url
-    token = config.token if workload.release.spec.authorized is not False else None
-    return url, token, timeout
+    url = workload.http.version_url if version is not None else workload.http.url
+    return url, workload.release.spec.authorized is not False
 
 
 def request_timeout(timeout_seconds: int | None) -> float:
     return (timeout_seconds or 180) + _REQUEST_MARGIN_SECONDS
+
+
+def request_method(methods: Iterable[str]) -> str:
+    selected = [method.strip().upper() for method in methods if method.strip()]
+    return "POST" if "POST" in selected or not selected else selected[0]
+
+
+def call_body(
+    args: tuple[object, ...], kwargs: Mapping[str, object], *, reference: Reference = no_reference
+) -> dict[str, JsonValue]:
+    return {
+        "args": to_json_value(args, reference=reference),
+        "kwargs": to_json_value(kwargs, reference=reference),
+    }
+
+
+def parameter_texts(value: object) -> list[str]:
+    sent = to_json_value(value)
+    return [
+        item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)
+        for item in (sent if isinstance(sent, list) else [sent])
+        if item is not None
+    ]
 
 
 def send_request(
@@ -179,7 +223,7 @@ def send_request(
     path: str = "",
     json_body: object | None = None,
     data: bytes | str | None = None,
-    headers: Mapping[str, str] | None = None,
+    headers: Mapping[str, object] | None = None,
     params: Mapping[str, object] | Iterable[tuple[str, object]] | None = None,
     token: str | None,
     timeout_seconds: float,
@@ -187,15 +231,19 @@ def send_request(
     import httpx
 
     target = url.rstrip("/") + "/" + path.lstrip("/") if path else url
-    request_headers = dict(headers or {})
+    request_headers = {
+        name: ",".join(texts)
+        for name, value in (headers or {}).items()
+        if (texts := parameter_texts(value))
+    }
     if token and not any(key.lower() == "authorization" for key in request_headers):
         request_headers["Authorization"] = f"Bearer {token}"
-    query: list[tuple[str, str]] | None = None
-    if params is not None:
-        items: Iterable[tuple[str, object]] = (
-            cast("Mapping[str, object]", params).items() if isinstance(params, Mapping) else params
-        )
-        query = [(str(key), str(value)) for key, value in items]
+    given = (
+        cast("Mapping[str, object]", params).items()
+        if isinstance(params, Mapping)
+        else params or ()
+    )
+    if query := [(name, text) for name, value in given for text in parameter_texts(value)]:
         target += ("&" if "?" in target else "?") + urlencode(query)
     try:
         response = httpx.request(
@@ -227,8 +275,13 @@ __all__ = [
     "InvocationOptions",
     "InvocationTargetError",
     "InvocationTargetName",
+    "call_body",
+    "deployed_address",
     "http_workload_spec",
+    "parameter_texts",
+    "request_method",
     "request_timeout",
     "resolve_url",
     "send_request",
+    "text_answer",
 ]

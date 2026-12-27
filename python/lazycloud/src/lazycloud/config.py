@@ -1,18 +1,28 @@
 from __future__ import annotations
 
 import errno
+import math
 import os
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SecretStr,
+    ValidationError,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from lazycloud._shared.app_identity import ENV_PREFIX
 from lazycloud._shared.durable_files import write_atomic
 from lazycloud._shared.paths import state_home
+from lazycloud.exceptions import ConfigurationError
 from lazycloud.json_contracts import validate_json_object
 
 DEFAULT_PROFILE = "default"
@@ -27,7 +37,12 @@ PACKAGED_DEFAULT_ENDPOINT = "https://lazycloud.dev"
 _SYMLINK_REFUSAL_ERRNOS = frozenset({errno.ELOOP, errno.EMLINK})
 
 
-class ConfigError(RuntimeError):
+DEFAULT_RETRY_DELAY_SECONDS = 0.5
+MAX_RETRY_DELAY_SECONDS = 8.0
+_BOOLEANS = {"1": True, "t": True, "true": True, "0": False, "f": False, "false": False}
+
+
+class ConfigError(ConfigurationError):
     pass
 
 
@@ -58,6 +73,7 @@ class ClientSettings(BaseSettings):
         env_prefix=f"{ENV_PREFIX}_",
         env_file=None,
         extra="ignore",
+        validate_default=False,
     )
 
     home: Path = Field(default_factory=state_home)
@@ -67,7 +83,29 @@ class ClientSettings(BaseSettings):
     workspace: str = ""
     token: str = ""
     tls: bool | None = None
-    retry_delay_seconds: float = Field(default=0.5, ge=0)
+    retry_delay_seconds: float = DEFAULT_RETRY_DELAY_SECONDS
+
+    @field_validator("tls", mode="before")
+    @classmethod
+    def tls_is_true_or_false(cls, value: str) -> bool | None:
+        text = value.strip().lower()
+        if text and text not in _BOOLEANS:
+            raise ValueError(f"{ENV_PREFIX}_TLS must be true or false")
+        return _BOOLEANS.get(text)
+
+    @field_validator("retry_delay_seconds", mode="before")
+    @classmethod
+    def retry_delay_is_in_range(cls, value: str) -> float:
+        try:
+            seconds = float(value.strip() or DEFAULT_RETRY_DELAY_SECONDS)
+        except ValueError:
+            seconds = math.nan
+        if not 0 <= seconds <= MAX_RETRY_DELAY_SECONDS:
+            raise ValueError(
+                f"{ENV_PREFIX}_RETRY_DELAY_SECONDS must be a number of seconds "
+                f"from 0 to {MAX_RETRY_DELAY_SECONDS:g}"
+            )
+        return seconds
 
     @property
     def home_path(self) -> Path:
@@ -99,7 +137,14 @@ class _ConfigFileIdentity:
 
 
 def settings() -> ClientSettings:
-    return ClientSettings()
+    try:
+        return ClientSettings()
+    except ValidationError as exc:
+        problems = [
+            str(error.get("ctx", {}).get("error") or error["msg"])
+            for error in exc.errors(include_input=False)
+        ]
+        raise ConfigError("; ".join(problems)) from None
 
 
 def list_profiles() -> list[ClientProfile]:
@@ -123,7 +168,7 @@ def get_profile(name: str | None = None, *, apply_env: bool = True) -> ClientPro
             profile = ClientProfile()
         else:
             msg = f"profile not found: {selected}"
-            raise KeyError(msg)
+            raise ConfigError(msg)
     if not apply_env:
         return profile
     return _apply_environment_overrides(profile, current)
@@ -148,7 +193,7 @@ def activate_profile(name: str) -> ClientProfile:
     profile = config.profiles.get(name)
     if profile is None:
         msg = f"profile not found: {name}"
-        raise KeyError(msg)
+        raise ConfigError(msg)
     config.active_profile = profile.name
     _write_config_document(_config_data(config), expected=observed)
     return profile

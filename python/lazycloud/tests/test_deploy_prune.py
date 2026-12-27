@@ -7,7 +7,7 @@ import pytest
 
 from tests.api_server import TEAM, FakeApi, serve_deployment
 from tests.cli import invoke_cli
-from tests.project import import_project
+from tests.project import go_program, go_workload, import_project, write_files
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
@@ -60,32 +60,49 @@ SEVERAL_APPS = {
     "@second.function()\ndef job(): return 1\n"
 }
 
+BILLING = go_program(go_workload("add"), go_workload("web", "pod"), go_workload("box", "sandbox"))
+
 
 @pytest.mark.parametrize(
     ("files", "target", "planned"),
     [
         pytest.param(SHARED_APP, "workloads.py", ("example", ["worker", "hello"]), id="file"),
-        pytest.param(SHARED_APP, "workloads:app", ("example", ["worker", "hello"]), id="app"),
+        pytest.param(
+            SHARED_APP, "workloads.py:example", ("example", ["worker", "hello"]), id="app"
+        ),
+        pytest.param(
+            SHARED_APP,
+            "workloads.py:worker",
+            ("example", ["worker"]),
+            id="workload-of-another-file",
+        ),
         pytest.param(SEVERAL_APPS, "several_apps.py:second", ("second", ["job"]), id="one-of-two"),
-        pytest.param(SEVERAL_APPS, "several_apps.py", None, id="ambiguous"),
+        pytest.param(
+            {"app.go" if name == "main.go" else name: text for name, text in BILLING.items()},
+            None,
+            ("billing", ["add", "web"]),
+            id="app-file-by-default",
+        ),
+        pytest.param(BILLING, "main.go", ("billing", ["add", "web"]), id="go-package"),
+        pytest.param(BILLING, "main.go:add", ("billing", ["add"]), id="go-workload"),
+        pytest.param(BILLING, "main.go:missing", None, id="go-unknown"),
         pytest.param({"empty.py": "def helper(): return 1\n"}, "empty.py", None, id="no-app"),
     ],
 )
-def test_a_deploy_target_selects_exactly_one_app_or_plans_nothing(
+def test_a_deploy_target_selects_an_app_or_a_workload_or_plans_nothing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_api: FakeApi,
     files: dict[str, str],
-    target: str,
+    target: str | None,
     planned: tuple[str, list[str]] | None,
 ) -> None:
-    for name, source in files.items():
-        (tmp_path / name).write_text(source, encoding="utf-8")
+    write_files(tmp_path, files)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
     serve_deployment(fake_api, set())
 
-    result = invoke_cli("deploy", target, "--diff")
+    result = invoke_cli("deploy", *([target] if target else []), "--diff")
 
     plans = [
         (r.path.split("/")[5], [item["name"] for item in r.json()["workloads"]])

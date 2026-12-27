@@ -10,8 +10,8 @@ from pydantic import JsonValue
 from lazycloud._shared.callbacks import normalize_callback_url
 from lazycloud._shared.gpu import GpuInput, gpu_preference
 from lazycloud._shared.lifecycle import LifecycleHookName
-from lazycloud._shared.tasks import DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE, RetryPolicy, TaskStatus
-from lazycloud.abstractions.database import DatabaseUse, workload_secrets
+from lazycloud._shared.tasks import FAILURE_KINDS, RetryPolicy
+from lazycloud.abstractions.database import DatabaseDeclaration, DatabaseUse, workload_secrets
 from lazycloud.abstractions.image import Image
 from lazycloud.abstractions.volume import VolumeMount, volume_mounts
 from lazycloud.references import dotted_reference
@@ -101,6 +101,9 @@ class WorkloadOptions:
         self.metadata = dict(self.metadata or {})
         check_workload_options(self)
 
+    def declared_databases(self) -> list[DatabaseDeclaration]:
+        return [use.declaration() for use in self.databases]
+
 
 def check_workload_options(owner: WorkloadOptions) -> None:
     gpu_preference(owner.gpu)
@@ -132,28 +135,18 @@ def retry_policy_config(
     *,
     retries: int | None = None,
     retry_delay_seconds: float | None = None,
-    default_retries: int = 0,
-) -> RetryPolicy | None:
-    if value is None and retries is None and retry_delay_seconds is None:
-        retries = default_retries
-    if (
-        value is None
-        and (retries is None or retries <= 0)
-        and (retry_delay_seconds is None or retry_delay_seconds <= 0)
-    ):
-        return None
-    fields = RetryPolicy.model_validate(value or {}).model_dump()
+    default_retries: int,
+) -> RetryPolicy:
+    if (retries or 0) < 0 or (retry_delay_seconds or 0) < 0:
+        raise ValueError("retries and retry_delay_seconds cannot be negative")
+    fields = RetryPolicy.model_validate(value or {}).model_dump(exclude_unset=True)
     if retries is not None:
-        fields["max_attempts"] = max(int(retries), 0) + 1
+        fields["max_attempts"] = retries + 1
+    elif fields.get("max_attempts") is None:
+        fields["max_attempts"] = default_retries + 1
     if retry_delay_seconds is not None:
-        fields["delay_seconds"] = max(float(retry_delay_seconds), 0.0)
+        fields["delay_seconds"] = retry_delay_seconds
     return RetryPolicy.model_validate(fields)
-
-
-_RETRY_ON: dict[TaskStatus, tuple[str, ...]] = {
-    TaskStatus.Failed: ("user_error", "lost"),
-    TaskStatus.Timeout: ("timeout",),
-}
 
 
 def retry_policy_spec(policy: RetryPolicy) -> dict[str, Any]:
@@ -161,14 +154,11 @@ def retry_policy_spec(policy: RetryPolicy) -> dict[str, Any]:
         mode="json",
         include={"max_attempts", "delay_seconds", "backoff", "max_delay_seconds"},
         exclude_none=True,
+        exclude_unset=True,
     )
-    if set(policy.retry_on_statuses) == set(DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE):
-        return spec
-    kinds = [kind for status in policy.retry_on_statuses for kind in _RETRY_ON.get(status, ())]
-    if kinds:
-        spec["retry_on"] = list(dict.fromkeys(kinds))
-    else:
-        spec["max_attempts"] = 1
+    kinds = list(dict.fromkeys(policy.retry_on))
+    if set(kinds) != set(FAILURE_KINDS):
+        spec["retry_on"] = kinds
     return spec
 
 

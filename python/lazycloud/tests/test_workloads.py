@@ -23,7 +23,7 @@ from tests.api_server import (
 )
 from tests.cli import invoke_cli
 from tests.project import import_project
-from tests.records import NOW, RELEASE_ID, container_record, workload_record
+from tests.records import NOW, RELEASE_ID, container_record
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
@@ -72,37 +72,10 @@ def _instance(state: str = "pending", **extra: object) -> dict[str, object]:
         "name": "scratch",
         "kind": "sandbox",
         "state": state,
+        "timeout_seconds": 600,
         "created_at": NOW,
         **extra,
     }
-
-
-def test_pod_methods_act_on_the_pod_of_their_own_app(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
-) -> None:
-    tools = import_project(tmp_path, monkeypatch, "tools", TOOLS)
-    pod = workload_record(DEPLOYMENT, "web", app="tools", kind="pod")
-    fake_api.route("GET", f"{TEAM}/workloads")(
-        lambda request: json_reply(
-            {"workloads": [pod] if request.query.get("name") == ["web"] else []}
-        )
-    )
-    for action in ("stop", "start", "scale"):
-        fake_api.route("POST", f"{WEB}/{action}")(lambda request: json_reply(pod))
-    fake_api.route("DELETE", WEB)(lambda request: json_reply({**pod, "state": "deleted"}))
-
-    tools.web.scale(2)
-    tools.web.pause()
-    tools.web.resume(version=1)
-    tools.web.delete()
-
-    assert {tuple(r.query["app"]) for r in fake_api.calls("GET", f"{TEAM}/workloads")} == {
-        ("tools",)
-    }
-    assert fake_api.calls("POST", f"{WEB}/scale")[0].json() == {"containers": 2}
-    assert len(fake_api.calls("POST", f"{WEB}/stop")) == 1
-    assert fake_api.calls("POST", f"{WEB}/start")[0].json() == {"version": 1}
-    assert len(fake_api.calls("DELETE", WEB)) == 1
 
 
 @pytest.mark.parametrize(
@@ -146,7 +119,7 @@ def _sandbox(fake_api: FakeApi) -> SandboxInstance:
     return SandboxInstance(container_id=CONTAINER, stub_id=RELEASE_ID, client=client)
 
 
-def test_a_truncated_sandbox_file_listing_is_an_error_not_a_partial_result(
+def test_sandbox_file_operations_never_pass_a_partial_result_off_as_whole_and_fail_one_way(
     fake_api: FakeApi,
 ) -> None:
     entry: dict[str, object] = {
@@ -169,6 +142,18 @@ def test_a_truncated_sandbox_file_listing_is_an_error_not_a_partial_result(
     assert [item.name for item in sandbox.fs.list_files("data")] == ["a.txt"]
     with pytest.raises(SandboxFileSystemError):
         sandbox.fs.list_files("big")
+
+    match: dict[str, object] = {"path": "a.txt", "line": 1, "column": 3, "text": "a x"}
+    fake_api.route("POST", f"{BOX}/files/find")(
+        lambda request: json_reply({"matches": [match], "truncated": True})
+    )
+    found = sandbox.fs.find_in_files(".", "x")
+    assert ([result.path for result in found.files], found.truncated) == (["a.txt"], True)
+    fake_api.route("POST", f"{BOX}/files/replace")(
+        lambda request: error_reply("conflict", "the container stopped", 409)
+    )
+    with pytest.raises(SandboxFileSystemError, match="the container stopped"):
+        sandbox.fs.replace_in_files(".", "x", "y")
 
 
 def _host(pod: str = "box", role: str = "devbox") -> dict[str, object]:

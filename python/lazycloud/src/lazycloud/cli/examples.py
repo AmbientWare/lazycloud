@@ -7,8 +7,10 @@ import typer
 
 from lazycloud._terminal.cards import result_card
 from lazycloud._terminal.streams import console
+from lazycloud.cli.components.options import language_option
 from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
 from lazycloud.example_catalog import example_catalog, write_projects
+from lazycloud.programs.languages import DEFAULT_LANGUAGE
 
 example_app = typer.Typer(help="List and download standalone example projects.")
 
@@ -17,24 +19,34 @@ example_app = typer.Typer(help="List and download standalone example projects.")
 def example_download(
     ctx: typer.Context,
     name: str,
+    language: Annotated[str, language_option(help="Language to write it in.")] = DEFAULT_LANGUAGE,
     output: Annotated[Path | None, typer.Option("--output", "-o")] = None,
     force: Annotated[bool, typer.Option("--force", help="Overwrite example files.")] = False,
 ) -> None:
     catalog = example_catalog()
     target = output or Path("examples" if name == "all" else name)
     if name == "all":
-        selected = {target / key: project for key, project in catalog.items()}
+        selected = {
+            target / key: example.projects[language]
+            for key, example in catalog.items()
+            if language in example.projects
+        }
     else:
         if name not in catalog:
             raise typer.BadParameter(f"unknown example: {name}; run 'lazycloud example list'")
-        selected = {target: catalog[name]}
+        projects = catalog[name].projects
+        if language not in projects:
+            raise typer.BadParameter(
+                f"{name} has no {language} project; it comes in {', '.join(projects)}"
+            )
+        selected = {target: projects[language]}
     try:
         written = write_projects(selected, force=force)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     emit(
         ctx,
-        payload={"name": name, "path": str(target), "files": written},
+        payload={"name": name, "language": language, "path": str(target), "files": written},
         view=result_card(
             {
                 "path": str(target),
@@ -52,26 +64,43 @@ def example_download(
 
 
 @example_app.command("list", help="List example projects bundled with this SDK.")
-def example_list(ctx: typer.Context) -> None:
-    catalog = example_catalog()
+def example_list(
+    ctx: typer.Context,
+    language: Annotated[str | None, language_option(help="Only those in this language.")] = None,
+) -> None:
+    examples = [
+        example
+        for example in example_catalog().values()
+        if language is None or language in example.projects
+    ]
     if json_output_enabled(ctx):
         print_payload(
             ctx,
             [
                 {
-                    "name": project.manifest.name,
-                    "description": project.manifest.description,
-                    "size_bytes": project.size_bytes,
+                    "name": example.manifest.name,
+                    "description": example.manifest.description,
+                    "languages": list(example.projects),
+                    "size_bytes": example.projects[
+                        language or next(iter(example.projects))
+                    ].size_bytes,
                 }
-                for project in catalog.values()
+                for example in examples
             ],
         )
         return
     console.print(
         table(
             "Examples",
-            ["name", "description"],
-            [[project.manifest.name, project.manifest.description] for project in catalog.values()],
+            ["name", "languages", "description"],
+            [
+                [
+                    example.manifest.name,
+                    ", ".join(example.projects),
+                    example.manifest.description,
+                ]
+                for example in examples
+            ],
         )
     )
 

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pydantic import ValidationError
 
 _CODE_BOUNDARY = re.compile(r"(?<!^)(?=[A-Z])")
 
@@ -21,8 +25,17 @@ class InvalidInputError(DomainError):
     pass
 
 
+def rejected_values(error: ValidationError, *, within: str = "") -> str:
+    problems: list[str] = []
+    for item in error.errors(include_input=False):
+        path = ".".join(str(step) for step in (within, *item["loc"]) if step != "")
+        problems.append(f"{path}: {item['msg']}" if path else item["msg"])
+    return "; ".join(problems)
+
+
 __all__ = [
     "DomainError",
     "InvalidInputError",
     "domain_error_code",
+    "rejected_values",
 ]

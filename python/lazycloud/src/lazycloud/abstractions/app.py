@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
-    ClassVar,
     Concatenate,
     ParamSpec,
     Protocol,
@@ -22,7 +21,6 @@ from lazycloud._shared.deployment_records import (
     DEFAULT_CPU,
     DEFAULT_FUNCTION_AUTHORIZED,
     DEFAULT_FUNCTION_MEMORY,
-    DEFAULT_FUNCTION_TIMEOUT_SECONDS,
     DEFAULT_HTTP_MEMORY,
     DEFAULT_POD_CPU,
     DEFAULT_WORKLOAD_PREEMPTIBLE,
@@ -32,7 +30,6 @@ from lazycloud._shared.deployment_records import (
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.disks import parse_devbox_disk_size_bytes
 from lazycloud._shared.gpu import GpuInput
-from lazycloud._shared.tasks import TaskPolicy
 from lazycloud.abstractions.database import DatabaseUse
 from lazycloud.abstractions.disk import Disk, disk_mounts
 from lazycloud.abstractions.metadata import (
@@ -45,6 +42,7 @@ from lazycloud.abstractions.volume import VolumeExport, VolumeMount, volume_moun
 from lazycloud.agent_harness import AgentHarness
 from lazycloud.control import resolve_control_client_config
 from lazycloud.exceptions import SdkError
+from lazycloud.programs import AppFunctions, deployed_apps
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.endpoint import (
@@ -62,7 +60,8 @@ if TYPE_CHECKING:
         DeploymentPlanRequest,
         DiskMountSpec,
     )
-    from lazycloud.session.deployment import AppFunctions
+    from lazycloud.programs import WorkloadDefinition
+    from lazycloud.terminal import Terminal
 
 
 class AppOperationError(SdkError):
@@ -70,7 +69,11 @@ class AppOperationError(SdkError):
 
 
 class AppResource(Protocol):
-    kind: ClassVar[DeploymentKind]
+    @property
+    def kind(self) -> DeploymentKind: ...
+
+    @property
+    def terminal(self) -> Terminal | None: ...
 
     @property
     def resource_name(self) -> str: ...
@@ -114,15 +117,6 @@ class App:
     def resources(self) -> tuple[AppResource, ...]:
         return tuple(self._resources.values())
 
-    @classmethod
-    def combine(cls, apps: Iterable[App]) -> tuple[App, ...]:
-        combined: dict[str, App] = {}
-        for app in apps:
-            target = combined.setdefault(app.slug, cls(app.slug))
-            for item in app.resources:
-                target._register(item)
-        return tuple(combined.values())
-
     def function(  # pyright: ignore[reportRedeclaration]
         self,
         func: Callable[P, R] | None = None,
@@ -134,8 +128,8 @@ class App:
         disk: str | None = None,
         gpu: GpuInput = None,
         gpu_count: int = 0,
-        timeout_seconds: int | None = DEFAULT_FUNCTION_TIMEOUT_SECONDS,
-        concurrency: int = 1,
+        timeout_seconds: int | None = None,
+        concurrency: int | None = None,
         in_process: bool = False,
         cron: str | None = None,
         keep_warm: int | None = None,
@@ -157,7 +151,7 @@ class App:
         on_retry: LifecycleHookInput = None,
         on_failure: LifecycleHookInput = None,
         on_finish: LifecycleHookInput = None,
-        task_policy: TaskPolicy | Mapping[str, Any] | None = None,
+        on_stop: LifecycleHookInput = None,
         inputs: SchemaInput = None,
         outputs: SchemaInput = None,
         docker_enabled: bool = False,
@@ -180,7 +174,7 @@ class App:
             name: Deployment resource name. Defaults to the callable name.
             cpu, memory, gpu, gpu_count: Compute resources requested per worker.
                 `cpu` counts CPUs, one physical core each.
-            timeout_seconds: Maximum runtime for one invocation.
+            timeout_seconds: Maximum runtime for one invocation; an hour unless set.
             concurrency: Invocations one container serves at once.
             in_process: Serve those invocations in one interpreter rather than
                 one process each, so anything `on_start` loaded is loaded once.
@@ -196,7 +190,8 @@ class App:
             env, secrets, volumes: Runtime configuration injected into workers.
             databases: Managed databases, or credentials of them, whose secrets the workers read.
             on_start and task lifecycle hooks: Hooks invoked by the workload runner.
-            task_policy: Scheduling policy for invocation retries and timeouts.
+            on_stop: Hook run once when the container is told to stop, after its running
+                work ended and within 2 seconds. A killed container runs none.
             inputs, outputs: Optional schema metadata for clients and validation.
             docker_enabled: Whether the execution container needs an isolated Docker daemon.
             machine, metadata: A joined machine this workload must run on, by name
@@ -216,7 +211,7 @@ class App:
         *,
         image: Image | None = None,
         name: str | None = None,
-        route: str = "/",
+        route: str | None = None,
         domain: str | None = None,
         methods: list[str] | None = None,
         cpu: CpuRequest | None = DEFAULT_CPU,
@@ -224,14 +219,14 @@ class App:
         disk: str | None = None,
         gpu: GpuInput = None,
         gpu_count: int = 0,
-        timeout_seconds: int | None = 180,
+        timeout_seconds: int | None = None,
         retries: int | None = None,
         retry_policy: RetryPolicyInput = None,
         retry_delay_seconds: float | None = None,
-        workers: int = 1,
-        concurrency: int = 1,
-        keep_warm: int = 180,
-        max_pending_tasks: int | None = 100,
+        workers: int | None = None,
+        concurrency: int | None = None,
+        keep_warm: int | None = None,
+        max_pending_tasks: int | None = None,
         callback_url: str | None = None,
         authorized: bool | None = True,
         env: dict[str, str] | None = None,
@@ -239,8 +234,8 @@ class App:
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
         databases: Iterable[DatabaseUse] | None = None,
         on_start: LifecycleHookInput = None,
+        on_stop: LifecycleHookInput = None,
         autoscaler: Autoscaler | Mapping[str, Any] | None = None,
-        task_policy: TaskPolicy | Mapping[str, Any] | None = None,
         checkpoint_enabled: bool = False,
         inputs: SchemaInput = None,
         outputs: SchemaInput = None,
@@ -261,21 +256,23 @@ class App:
             func: Callable to register when using `app.endpoint(fn)` directly.
             image: Image definition used to build or select the runtime image.
             name: Deployment resource name. Defaults to the callable name.
-            route: HTTP route mounted for this endpoint.
-            methods: HTTP methods accepted by the route. Defaults to framework policy.
+            route: HTTP route mounted for this endpoint; `/` unless set.
+            methods: HTTP methods accepted by the route; GET and POST unless set.
             cpu, memory, gpu, gpu_count: Compute resources requested per worker.
                 `cpu` counts CPUs, one physical core each.
-            timeout_seconds: Maximum request runtime.
+            timeout_seconds: Maximum request runtime; three minutes unless set.
             retries: Retry attempts for failed request handling.
             workers, concurrency: Worker count and concurrent requests per worker.
-            keep_warm: Seconds to keep idle workers available.
+            keep_warm: Seconds to keep idle workers available; 180 unless set.
             max_pending_tasks: Queue backpressure limit for pending requests.
             callback_url: Optional webhook called for execution events.
             authorized: Whether requests require authentication.
             env, secrets, volumes: Runtime configuration injected into workers.
             databases: Managed databases, or credentials of them, whose secrets the workers read.
             on_start: Startup hook invoked by the workload runner.
-            autoscaler, task_policy: Scheduling policies.
+            on_stop: Hook run once when the container is told to stop, after its running
+                work ended and within 2 seconds. A killed container runs none.
+            autoscaler: How many containers run and when more start.
             inputs, outputs: Optional schema metadata for clients and validation.
             docker_enabled: Whether the execution container needs an isolated Docker daemon.
                 A deploy that also sets checkpoint_enabled is refused.
@@ -315,18 +312,17 @@ class App:
         *,
         name: str = "asgi",
         image: Image | None = None,
-        route: str = "/",
         domain: str | None = None,
         cpu: CpuRequest | None = DEFAULT_CPU,
         memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY,
         disk: str | None = None,
         gpu: GpuInput = None,
         gpu_count: int = 0,
-        timeout_seconds: int | None = 180,
-        workers: int = 1,
-        concurrent_requests: int = 1,
-        keep_warm_seconds: int = 180,
-        max_pending_tasks: int = 100,
+        timeout_seconds: int | None = None,
+        workers: int | None = None,
+        concurrency: int | None = None,
+        keep_warm: int | None = None,
+        max_pending_tasks: int | None = None,
         authorized: bool = True,
         callback_url: str | None = None,
         env: dict[str, str] | None = None,
@@ -334,13 +330,15 @@ class App:
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
         databases: Iterable[DatabaseUse] | None = None,
         on_start: LifecycleHookInput = None,
+        on_stop: LifecycleHookInput = None,
         autoscaler: Autoscaler | Mapping[str, Any] | None = None,
-        task_policy: TaskPolicy | Mapping[str, Any] | None = None,
         checkpoint_enabled: bool = False,
+        docker_enabled: bool = False,
         preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE,
         region: str | None = None,
         availability_zone: str = "",
         machine: MachineInput = None,
+        metadata: dict[str, Any] | None = None,
     ) -> Callable[[Callable[..., Awaitable[Any]] | Callable[..., Any]], ASGI]:
         """Register an ASGI application owned by this app.
 
@@ -351,21 +349,24 @@ class App:
         Args:
             name: Deployment resource name for the ASGI app.
             image: Image definition used to build or select the runtime image.
-            route: Route prefix mounted for the ASGI app.
             cpu, memory, gpu, gpu_count: Compute resources requested per worker.
                 `cpu` counts CPUs, one physical core each.
-            timeout_seconds: Maximum request runtime.
-            workers, concurrent_requests: Worker count and requests per worker.
-            keep_warm_seconds: Seconds to keep idle workers available.
+            timeout_seconds: Maximum request runtime; three minutes unless set.
+            workers, concurrency: Worker count and requests per worker.
+            keep_warm: Seconds to keep idle workers available; 180 unless set.
             max_pending_tasks: Queue backpressure limit for pending requests.
             authorized: Whether requests require authentication.
             callback_url: Optional webhook called for execution events.
             env, secrets, volumes: Runtime configuration injected into workers.
             databases: Managed databases, or credentials of them, whose secrets the workers read.
             on_start: Startup hook invoked by the workload runner.
-            autoscaler, task_policy: Scheduling policies.
-            machine: A joined machine this workload must run on, by name; unset runs
-                in the workspace.
+            on_stop: Hook run once when the container is told to stop, after its running
+                work ended and within 2 seconds. A killed container runs none.
+            autoscaler: How many containers run and when more start.
+            docker_enabled: Whether the execution container needs an isolated Docker daemon.
+                A deploy that also sets checkpoint_enabled is refused.
+            machine, metadata: A joined machine this workload must run on, by name
+                (unset runs in the workspace), and custom metadata.
         """
         options = _options(locals())
         from lazycloud.abstractions.endpoint import ASGI
@@ -382,18 +383,17 @@ class App:
         *,
         name: str = "realtime",
         image: Image | None = None,
-        route: str = "/",
         domain: str | None = None,
         cpu: CpuRequest | None = DEFAULT_CPU,
         memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY,
         disk: str | None = None,
         gpu: GpuInput = None,
         gpu_count: int = 0,
-        timeout_seconds: int | None = 180,
-        workers: int = 1,
-        concurrent_requests: int = 1,
-        keep_warm_seconds: int = 180,
-        max_pending_tasks: int = 100,
+        timeout_seconds: int | None = None,
+        workers: int | None = None,
+        concurrency: int | None = None,
+        keep_warm: int | None = None,
+        max_pending_tasks: int | None = None,
         authorized: bool = True,
         callback_url: str | None = None,
         env: dict[str, str] | None = None,
@@ -401,13 +401,15 @@ class App:
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
         databases: Iterable[DatabaseUse] | None = None,
         on_start: LifecycleHookInput = None,
+        on_stop: LifecycleHookInput = None,
         autoscaler: Autoscaler | Mapping[str, Any] | None = None,
-        task_policy: TaskPolicy | Mapping[str, Any] | None = None,
         checkpoint_enabled: bool = False,
+        docker_enabled: bool = False,
         preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE,
         region: str | None = None,
         availability_zone: str = "",
         machine: MachineInput = None,
+        metadata: dict[str, Any] | None = None,
     ) -> Callable[[Callable[..., Any]], RealtimeASGI]:
         """Register a realtime WebSocket-style handler owned by this app.
 
@@ -417,21 +419,25 @@ class App:
         Args:
             name: Deployment resource name for the realtime endpoint.
             image: Image definition used to build or select the runtime image.
-            route: Route prefix mounted for realtime traffic.
             cpu, memory, gpu, gpu_count: Compute resources requested per worker.
                 `cpu` counts CPUs, one physical core each.
-            timeout_seconds: Maximum connection or message handling runtime.
-            workers, concurrent_requests: Worker count and concurrent connections.
-            keep_warm_seconds: Seconds to keep idle workers available.
+            timeout_seconds: Maximum connection or message handling runtime; three
+                minutes unless set.
+            workers, concurrency: Worker count and concurrent connections.
+            keep_warm: Seconds to keep idle workers available; 180 unless set.
             max_pending_tasks: Queue backpressure limit for pending work.
             authorized: Whether requests require authentication.
             callback_url: Optional webhook called for execution events.
             env, secrets, volumes: Runtime configuration injected into workers.
             databases: Managed databases, or credentials of them, whose secrets the workers read.
             on_start: Startup hook invoked by the workload runner.
-            autoscaler, task_policy: Scheduling policies.
-            machine: A joined machine this workload must run on, by name; unset runs
-                in the workspace.
+            on_stop: Hook run once when the container is told to stop, after its running
+                work ended and within 2 seconds. A killed container runs none.
+            autoscaler: How many containers run and when more start.
+            docker_enabled: Whether the execution container needs an isolated Docker daemon.
+                A deploy that also sets checkpoint_enabled is refused.
+            machine, metadata: A joined machine this workload must run on, by name
+                (unset runs in the workspace), and custom metadata.
         """
         options = _options(locals())
         from lazycloud.abstractions.endpoint import RealtimeASGI
@@ -454,7 +460,7 @@ class App:
         disk: str | None = None,
         gpu: GpuInput = None,
         gpu_count: int = 0,
-        keep_warm: int = 600,
+        keep_warm: int | None = None,
         secrets: Iterable[str] | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
         databases: Iterable[DatabaseUse] | None = None,
@@ -463,8 +469,8 @@ class App:
         checkpoint_enabled: bool = False,
         checkpoint_readiness_path: str | None = None,
         checkpoint_readiness_port: int | None = None,
-        checkpoint_readiness_timeout_seconds: int = 600,
-        checkpoint_readiness_interval_seconds: float = 1.0,
+        checkpoint_readiness_timeout_seconds: int | None = None,
+        checkpoint_readiness_interval_seconds: float | None = None,
         health_check_path: str | None = None,
         health_check_port: int | None = None,
         tcp: bool = False,
@@ -491,7 +497,7 @@ class App:
             env: Environment variables injected into the pod.
             cpu, memory, gpu, gpu_count: Compute resources requested for the pod.
                 `cpu` counts CPUs, one physical core each.
-            keep_warm: Seconds to keep the pod alive when idle.
+            keep_warm: Seconds to keep the pod alive when idle; 600 unless set.
             secrets: Secret names mounted into the pod environment.
             volumes: Durable volumes mounted into the pod.
             databases: Managed databases, or credentials of them, whose secrets the pod reads.
@@ -520,7 +526,7 @@ class App:
         self,
         name: str,
         *,
-        image: Image,
+        image: Image | None = None,
         disk: str | int,
         cpu: CpuRequest = DEFAULT_POD_CPU,
         memory: MemoryRequest,
@@ -540,6 +546,7 @@ class App:
         region: str | None = None,
         availability_zone: str = "",
         machine: MachineInput = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> Pod:
         """Create a dev machine: a pod you reach over SSH whose root filesystem is a disk.
 
@@ -553,7 +560,7 @@ class App:
         Args:
             name: Devbox name; also the name of its root disk.
             image: Base image; what the devbox writes on top of it is kept on
-                the disk.
+                the disk. Defaults to a small Debian without Python.
             disk: Root disk size, such as ``"100Gi"``: at least ``"10Gi"`` and room
                 for the image's unpacked root. Stored data is billed, not the size.
             agent_harnesses: Coding agents to install in a Debian or Ubuntu image.
@@ -571,10 +578,14 @@ class App:
             disks: Further disks, mounted away from ``/``.
             docker_enabled: Allow Docker inside the devbox. A devbox with Docker has no
                 memory snapshots.
-            region, availability_zone, machine: Placement, as on `pod`.
+            region, availability_zone, machine, metadata: As on `pod`.
         """
+        from lazycloud.abstractions.image import Image
         from lazycloud.abstractions.pod import Pod
 
+        if image is None:
+            image = Image()
+            image.python_version = None
         harnesses = tuple(dict.fromkeys(AgentHarness(item) for item in agent_harnesses))
         if harnesses:
             if image.explicit_image_id:
@@ -609,6 +620,7 @@ class App:
                 region=region,
                 availability_zone=availability_zone,
                 machine=machine,
+                metadata=dict(metadata or {}),
             )
         )
 
@@ -621,7 +633,7 @@ class App:
         gpu: GpuInput = None,
         gpu_count: int = 0,
         image: Image | None = None,
-        keep_warm_seconds: int = 600,
+        keep_warm: int | None = None,
         authorized: bool = False,
         name: str | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
@@ -650,7 +662,7 @@ class App:
             cpu, memory, gpu, gpu_count: Compute resources requested for the sandbox.
                 `cpu` counts CPUs, one physical core each.
             image: Image definition used to build or select the sandbox image.
-            keep_warm_seconds: Seconds to keep the sandbox alive when idle.
+            keep_warm: Seconds to keep the sandbox alive when idle; 600 unless set.
             authorized: Whether sandbox control requires authentication.
             name: Optional deployment resource name.
             volumes, secrets, env: Runtime configuration injected into the sandbox.
@@ -698,7 +710,7 @@ class App:
             client=api_client(config),
             workspace=require_workspace(config),
             source_root=source_root,
-            terminal=target.functions[0].terminal if target.functions else None,
+            terminal=self.resources[0].terminal if self.resources else None,
         )[0]
 
     def deployment_manifest(
@@ -731,19 +743,17 @@ class App:
 
         Sandboxes are never deployed; each `create()` prepares its own release.
         """
-        from lazycloud.session.deployment import AppFunctions, WorkloadDefinition
-
-        if prune and resource is not None:
+        if resource is None:
+            return deployed_apps([self.definition()], prune=prune)[0]
+        if prune:
             raise AppOperationError("pruning requires the complete app without a resource selector")
-        selected = (
-            self._select_many(resource=resource, method="deploy")
-            if resource
-            else tuple(item for item in self.resources if callable(getattr(item, "deploy", None)))
+        return AppFunctions(self.slug, (self._select_one(resource=resource, method="deploy"),))
+
+    def definition(self) -> AppFunctions:
+        """Every workload registered on this app, as deploy and the CLI read them."""
+        return AppFunctions(
+            self.slug, tuple(cast("WorkloadDefinition", item) for item in self.resources)
         )
-        if not selected and not prune:
-            raise AppOperationError(f"app {self.slug} has no functions to deploy")
-        workloads = tuple(cast("WorkloadDefinition", item) for item in selected)
-        return AppFunctions(app=self.slug, functions=workloads, prune=prune)
 
     def serve(
         self,
@@ -774,15 +784,6 @@ class App:
             raise AppOperationError(msg)
         self._resources[key] = resource
         return resource
-
-    def _select_many(self, *, resource: str | None, method: str) -> tuple[Any, ...]:
-        if resource:
-            return (self._select_one(resource=resource, method=method),)
-        selected = tuple(item for item in self.resources if callable(getattr(item, method, None)))
-        if not selected:
-            msg = f"app {self.slug} has no resources that support {method}"
-            raise AppOperationError(msg)
-        return selected
 
     def _select_one(
         self,

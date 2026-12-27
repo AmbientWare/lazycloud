@@ -443,7 +443,7 @@ def _active_profile_name_or_default() -> str:
 def _stored_profile_or_default(name: str) -> ClientProfile:
     try:
         return get_profile(name, apply_env=False)
-    except (ConfigError, KeyError):
+    except ConfigError:
         return ClientProfile(name=name)
 
 

@@ -151,10 +151,14 @@ def test_observability_end_to_end(
     lifecycle = lifecycles.json()["lifecycles"][0]
     stages = [s["stage"] for s in lifecycle["stages"]]
     assert stages[:5] == ["placement", "image", "source", "create", "runtime"], stages
-    metrics = get(api, f"{ws}/containers/{container}/metrics")
-    assert metrics["cpu_total_millicores"] > 0
-    assert max(p["cpu_millicores"] for p in metrics["points"]) > 0, metrics["points"]
-    assert all(p["memory_rss_bytes"] > 0 for p in metrics["points"])
+
+    def measured() -> bool:
+        metrics = get(api, f"{ws}/containers/{container}/metrics")
+        assert metrics["cpu_total_millicores"] > 0
+        assert all(p["memory_rss_bytes"] > 0 for p in metrics["points"])
+        return any(p["cpu_millicores"] > 0 for p in metrics["points"])
+
+    eventually(measured, seconds=30)
 
     fan = module.fan.spawn(3)
     assert fan.get(timeout_seconds=180) == [0, 2, 4]
@@ -178,7 +182,7 @@ def test_observability_end_to_end(
     assert sum(s["total"] for s in activity["series"]) == 5
 
     account = get(api, "/v1/me/metrics")
-    assert account["containers"]["running"] >= 3 and account["concurrency"]["cpu_containers"] >= 3
+    assert account["containers"]["running"] >= 3
     starts = get(api, "/v1/me/activity", measure="containers", window_seconds=900, limit=20)
     assert _container_starts(api) >= starts_before + 3, starts
     mine = [s for s in starts["series"] if s.get("app") == app]

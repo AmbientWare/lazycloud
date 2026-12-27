@@ -14,7 +14,7 @@ from pydantic import SecretStr
     ("source", "expected"),
     [
         ("profile", ("https://api.example", "profile-token", "profile-workspace")),
-        ("explicit", ("https://api.example", "explicit-token", "explicit-workspace")),
+        ("explicit", ("https://api.example", "profile-token", "explicit-workspace")),
         ("scope", ("https://api.example", "profile-token", "scoped-workspace")),
         ("packaged", (PACKAGED_DEFAULT_ENDPOINT, None, "")),
         ("environment", ("https://env.example", "env-token", "env-workspace")),
@@ -27,7 +27,7 @@ def test_connection_settings_resolve_argument_then_scope_then_environment_then_p
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("LAZYCLOUD_ENDPOINT", raising=False)
-    if source in {"profile", "scope", "environment"}:
+    if source in {"profile", "explicit", "scope", "environment"}:
         set_profile(
             ClientProfile(
                 name="company",
@@ -44,11 +44,7 @@ def test_connection_settings_resolve_argument_then_scope_then_environment_then_p
         monkeypatch.setenv("LAZYCLOUD_ENDPOINT", "127.0.0.1:8080")
 
     if source == "explicit":
-        config = resolve_control_client_config(
-            endpoint="https://api.example",
-            token="explicit-token",
-            workspace="explicit-workspace",
-        )
+        config = resolve_control_client_config(workspace="explicit-workspace")
     elif source == "scope":
         with control_workspace_scope("scoped-workspace"):
             config = resolve_control_client_config()
