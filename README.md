@@ -1,9 +1,10 @@
 # LazyCloud
 
-LazyCloud runs Python functions, endpoints, cron jobs, pods and sandboxes on
-cloud CPUs and GPUs. A decorator names what the code needs; LazyCloud builds
-the image, places containers on capacity and stops them when the work is
-done. User documentation lives in [docs/](docs/index.mdx).
+LazyCloud runs functions, endpoints, cron jobs, pods and sandboxes on cloud
+CPUs and GPUs. Options beside each function name what it needs; LazyCloud
+builds the image, places containers on capacity and stops them when the work
+is done. There is an SDK for Python and one for Go. User documentation lives in
+[docs/](docs/index.mdx).
 
 ## Layout
 
@@ -13,8 +14,10 @@ done. User documentation lives in [docs/](docs/index.mdx).
   runner protocol and the image layer format. Go, Python and TypeScript
   bindings are generated from them.
 - `migrations/`: the PostgreSQL schema.
-- `python/lazycloud`: the SDK and `lazycloud` CLI. `python/runner`: the runner
-  that executes user code inside containers.
+- `python/lazycloud`: the Python SDK, and the `lazycloud` CLI every project
+  uses. `python/runner`: the runner that executes Python code inside containers.
+- `go/`: the Go SDK, a module of its own with its runner built in.
+- `conformance/`: the results every SDK must give.
 - `web/`: the website and dashboard.
 - `deploy/`: images, the Helm chart, Terraform and the local stack.
 - `acceptance/`: cross-owner Go tests against real services.
@@ -31,6 +34,7 @@ deploy/local/run.sh start      # local stack; prints the SDK environment
 ./check.sh                     # every formatter and linter, as CI runs them
 docker compose -f compose.test.yaml up -d --wait
 go test -race ./...
+(cd go && go test -race ./...)
 uv sync --group dev && uv run --group dev pytest -x
 (cd web && bun install && bun run dev)   # dashboard against 127.0.0.1:8080
 (cd web && bun run test)

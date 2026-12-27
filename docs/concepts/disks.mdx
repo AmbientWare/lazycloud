@@ -12,31 +12,58 @@ shared between workloads.
 
 ## Declare a disk
 
-```python
-from lazycloud import App, Disk, Image
+<CodeGroup>
+
+```python Python
+from lazycloud import App, Disk
 
 app = App("dev")
 
 box = app.pod(
     name="box",
-    image=Image(python_version="3.12"),
     command=["sleep", "infinity"],
     disks=[Disk("box-root", size="100Gi")],
 )
 ```
 
+```go Go
+package main
+
+import lazycloud "github.com/AmbientWare/lazycloud-go"
+
+var app = lazycloud.NewApp("dev")
+
+var box = app.Pod("box", lazycloud.PodOptions{
+	Command: []string{"sleep", "infinity"},
+	Disks:   []lazycloud.Disk{{Name: "box-root", Size: "100Gi"}},
+})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+This pod has no port to connect to, so a deploy leaves it with no container until you
+ask for one. That container then stays up, and bills, until you scale to `0`:
+
+```bash
+lazycloud deploy app:box
+lazycloud deployment scale box --containers 1
+```
+
 The pod's first container creates the disk, so `disk list` shows it once the
 pod has started, and every later deploy that names it gets the same files. A
-disk name means the same disk anywhere in the workspace. `size` takes the units memory does, from `1Gi` to `1Ti`. Deploying a larger
-size restarts the pod with the disk grown to it. A deploy with a smaller size
-leaves the disk as it is, because a disk never shrinks.
+disk name means the same disk anywhere in the workspace. `size` takes the units
+memory does, from `1Gi` to `1Ti`, and defaults to `50Gi`. Deploying a larger size
+restarts the pod with the disk grown to it. A deploy with a smaller size leaves the
+disk as it is, because a disk never shrinks.
 
-`mount_path` defaults to `/`, which makes the disk hold the container's whole
+The mount path defaults to `/`, which makes the disk hold the container's whole
 writable filesystem: packages installed with `apt-get`, files in `/root`, and
 anything else written outside a volume. The image still comes from the
 deployment, so a redeploy with a new image keeps what was written on top of
-it. `Disk("cache", size="20Gi", mount_path="/cache")` mounts at one directory
-instead. A [devbox](/concepts/dev-machines) gets a root disk named after it
+it. A `mount_path` such as `/cache` mounts it at one directory instead. A
+[devbox](/concepts/dev-machines) gets a root disk named after it
 without declaring one; it needs at least `10Gi` and room for the image.
 
 ## How it persists
@@ -63,8 +90,8 @@ and a redeploy's new container waits for the old one to hand the disk over.
 ## List and delete
 
 ```bash
-uv run lazycloud disk list
-uv run lazycloud disk delete box-root
+lazycloud disk list
+lazycloud disk delete box-root
 ```
 
 Deleting a pod or its deployment never deletes the disk, and deleting the disk

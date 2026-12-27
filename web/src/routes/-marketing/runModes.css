@@ -315,7 +315,6 @@
 }
 .run-test-row > :last-child {
   color: var(--positive);
-  letter-spacing: 5px;
 }
 .run-test-checks {
   display: flex;

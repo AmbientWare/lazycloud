@@ -35,7 +35,7 @@ export const Route = createFileRoute("/w/$workspace/apps/$app_/workloads/$kind/$
   errorComponent: RouteErrorFallback,
 });
 
-const OBSERVABLE_KINDS = new Set<Schemas["WorkloadKind"]>(["function", "endpoint", "web"]);
+const CALLABLE_KINDS = new Set<Schemas["WorkloadKind"]>(["function", "endpoint", "web"]);
 
 function WorkloadDetailRoute() {
   return (
@@ -134,6 +134,8 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
   }
 
   const showsInvoke = workloadRunning(workload) && PLAYGROUND_KINDS.has(workload.kind);
+  // A realtime app answers WebSocket messages only, so no request or typed package calls it.
+  const showsCall = CALLABLE_KINDS.has(workload.kind) && release.spec.http?.kind !== "realtime";
   const containerList = selectContainerList(containers.data, containers.hasNextPage);
 
   return (
@@ -181,7 +183,7 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
           {isPod ? <LinearTab value="instances">Instances</LinearTab> : null}
           <LinearTab value="versions">Versions</LinearTab>
           <LinearTab value="configuration">Configuration</LinearTab>
-          {OBSERVABLE_KINDS.has(workload.kind) ? <LinearTab value="call">Call</LinearTab> : null}
+          {showsCall ? <LinearTab value="call">Call</LinearTab> : null}
         </LinearTabsList>
 
         {showsInvoke ? (
@@ -221,7 +223,7 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
         >
           <WorkloadConfiguration spec={release.spec} />
         </TabsContent>
-        {OBSERVABLE_KINDS.has(workload.kind) ? (
+        {showsCall ? (
           <TabsContent value="call" className="m-0 min-h-0 flex-1 overflow-auto max-xl:flex-none">
             <PanelErrorBoundary title="Call methods could not be displayed">
               <CallMethods workspace={workspace.name} detail={detail} />

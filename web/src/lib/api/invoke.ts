@@ -40,17 +40,25 @@ export async function invokeFunction(
   );
 }
 
-export async function invokeHttp(
-  path: string,
-  method: string,
-  body: JsonValue,
-): Promise<InvokeResult> {
+export type HttpRequest = { url: string; method: string; body?: JsonValue };
+
+export function endpointRequest(
+  url: string,
+  methods: Schemas["HttpMethod"][],
+  input: JsonValue,
+): HttpRequest {
+  const method = methods.length === 0 || methods.includes("POST") ? "POST" : methods[0];
+  return method === "GET" || method === "HEAD"
+    ? { url: withQuery(url, input), method }
+    : { url, method, body: input };
+}
+
+export async function invokeHttp({ url, method, body }: HttpRequest): Promise<InvokeResult> {
   const startedAt = performance.now();
-  const bodiless = method === "GET" || method === "HEAD";
-  const response = await fetch(bodiless ? withQuery(path, body) : path, {
+  const response = await fetch(url, {
     method,
-    headers: bodiless ? undefined : { "Content-Type": "application/json" },
-    body: bodiless ? undefined : JSON.stringify(body),
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   const bodyText = await response.text();
   let json: JsonValue | undefined;

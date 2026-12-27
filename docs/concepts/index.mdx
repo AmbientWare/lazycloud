@@ -1,27 +1,34 @@
 ---
 title: "Core concepts"
-description: "An app holds workloads, each workload names its resources, and every remote call is a task."
+description: "An app holds workloads, each workload names its resources, and every remote function call is a task."
 ---
 
 A workspace holds [apps](/concepts/apps), and an app holds workloads. A
-workload's decorator is its whole definition: image, CPU, GPU, memory,
-volumes, secrets, schedule, and scaling. A remote call or request to a
-workload is a [task](/concepts/tasks-and-logs), which keeps its status, result,
-and logs after its container stops.
+workload is defined whole in your code: image, CPU, GPU, memory, volumes,
+secrets, schedule, and scaling. A remote call to a function is a
+[task](/concepts/tasks-and-logs), which keeps its status, result, and logs after
+its container stops.
+
+Every example comes in Python and Go. Options and methods share their names,
+each in its language's case: `keep_warm` and `KeepWarm`, `.spawn()` and
+`Spawn`. The text uses the first form for both, and
+[Options](/concepts/resources#options) lists every pair. Shorter examples leave
+out imports. In Go, a call needs a `ctx`, so it belongs in a handler or in the
+function you pass to `lazycloud.Main`.
 
 ## Pick a workload
 
 <CardGroup cols={2}>
   <Card title="Function" href="/concepts/functions">
-    Python that runs in a remote container and returns its result, one call at
+    Code that runs in a remote container and returns its result, one call at
     a time or fanned out over a batch. Batch jobs, background work, GPU tasks.
   </Card>
   <Card title="Schedule" href="/concepts/schedules">
     A function with `cron`, run on a timer.
   </Card>
-  <Card title="Endpoint, ASGI app, realtime handler" href="/concepts/endpoints">
-    A function behind an HTTPS URL, a FastAPI or Starlette app, or a WebSocket
-    handler, with bearer-token auth by default.
+  <Card title="Endpoint, web app, realtime handler" href="/concepts/endpoints">
+    A function behind an HTTPS URL, a whole web app such as FastAPI or a Go
+    `http.Handler`, or a WebSocket handler, with bearer-token auth by default.
   </Card>
   <Card title="Pod" href="/concepts/pods">
     A container command you already have, such as a model server, scaled by
@@ -37,25 +44,27 @@ and logs after its container stops.
   </Card>
 </CardGroup>
 
-Containers start when work arrives and stop when
-[idle](/concepts/cold-starts#keep-containers-warm). A deploy starts every kind
-except sandboxes.
+Containers start when a call, request, or connection arrives and stop when
+[idle](/concepts/cold-starts#keep-containers-warm). Every kind deploys except
+sandboxes, which your code creates.
 
 ## Develop, test, deploy
 
-The same code moves through three stages without changes. Calling the
-function, or `.local()`, runs it in your own process, in seconds and for free;
-the decorator's image, volumes, secrets, GPU, and retries don't apply.
+The same code moves through three stages without changes. `.local()` runs the
+function in your own process, in seconds and for free; its image, volumes,
+secrets, GPU, and retries don't apply.
 `lazycloud run`, or `.remote()`, builds the image if it changed, uploads your
 working tree, and makes one call in a cloud container, which proves the
 image, GPU, and secrets; nothing is deployed, and the container stops after
 its `keep_warm` window. `lazycloud serve` runs the workload in a cloud
 container until Ctrl+C and syncs each saved file into it, so an edit costs a
-file sync instead of a build; functions reload after in-flight calls finish,
-and endpoints restart their server on the same preview URL. `lazycloud deploy`
-keeps the workload running after your terminal is off. Containers start on
-demand and [scale](/concepts/scaling), endpoints get a stable URL, schedules
-start firing, and each deploy that changes a workload records a new version.
+file sync instead of an image build. Functions reload after in-flight calls
+finish, and endpoints restart their server on the same preview URL. A Go program
+compiles on each save, and the last build that worked keeps running until the
+next one does. `lazycloud deploy` keeps the workload running after your terminal is
+off. Containers start on demand and [scale](/concepts/scaling), endpoints get a
+stable URL, schedules start firing, and each deploy that changes a workload records
+a new version.
 `run` and `deploy` take [`--json`](/cli/overview) and exit nonzero on failure,
 so an agent or a script can drive the loop.
 
@@ -70,12 +79,29 @@ so an agent or a script can drive the loop.
 3. Inside a LazyCloud container, the deployed function.
 
 A container has no working tree, so a deployed endpoint reaches the function
-it calls because deploying the app deployed both.
+it calls because deploying the app deployed both. To call a function of another app,
+[`lookup`](/concepts/apps#call-one-function-without-an-export) finds it by name and an
+[exported client](/concepts/apps#call-deployed-workloads-from-other-projects) comes
+with its types. Both always call the deployed function, from your machine too.
 
-Endpoint clients choose explicitly. `request(...)` calls the preview if one is
-running and the deployment otherwise, `target("deployed")` skips the preview,
-and `target("served")` never falls back. `deployment_name` and
-`deployment_version` pin one deployment.
+An endpoint's `request()` calls the preview if one is running and the deployment
+otherwise, unless you name a target:
+
+<CodeGroup>
+
+```python Python
+analyze.target("deployed").request("https://example.com")          # skip the preview
+analyze.target("served").request("https://example.com")            # only the preview
+analyze.target(deployment_version=3).request("https://example.com")
+```
+
+```go Go
+analyze.Request(ctx, in, lazycloud.Target{Via: lazycloud.ViaDeployed}) // skip the preview
+analyze.Request(ctx, in, lazycloud.Target{Via: lazycloud.ViaPreview})  // only the preview
+analyze.Request(ctx, in, lazycloud.Target{Version: 3})
+```
+
+</CodeGroup>
 
 ## What gets uploaded
 
@@ -84,6 +110,7 @@ root. `--source-root` on `deploy` and `--sync-dir` on `serve` pick another.
 The first upload writes a `.lazycloudignore`, in gitignore syntax, for you to
 edit and commit. `.git`, `.venv`, `__pycache__`, `*.pyc`, `.env`, and
 `.lazycloud/` never upload. Datasets and model weights belong in
-[volumes](/concepts/volumes). Your code isn't part of the
-[image](/concepts/images), so editing it never triggers a rebuild; changing a
-dependency does.
+[volumes](/concepts/volumes). Python code runs from the uploaded files, while the
+CLI compiles a Go program for Linux and uploads the result with them. Your code
+isn't part of the [image](/concepts/images), so editing it never triggers a
+rebuild; changing what the image installs does.

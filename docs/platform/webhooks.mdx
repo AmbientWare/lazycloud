@@ -21,7 +21,7 @@ keeps apps by name, so deleting and redeploying an app keeps its webhooks.
 | `workload.deployed` | A version becomes active, from a deploy or a start on an earlier version. |
 | `workload.failed` | A version stops starting, on an import error or after three failed container starts. Sent again if a later start retry fails the same way. |
 
-Task events go out for every task, so a large `.map()` sends one per input.
+Task events go out for every task, so a large map sends one per input.
 For alerts, `task.failed` and `workload.failed` are usually enough.
 
 ## The request

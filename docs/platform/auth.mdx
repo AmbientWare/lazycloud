@@ -34,12 +34,13 @@ interactive Bash session:
 read -rsp "LazyCloud token: " LAZYCLOUD_TOKEN; echo
 export LAZYCLOUD_TOKEN
 export LAZYCLOUD_WORKSPACE="<workspace-name>"
-uv run lazycloud deploy app:app
+lazycloud deploy
 ```
 
 `LAZYCLOUD_TOKEN` and `LAZYCLOUD_WORKSPACE` override whatever the CLI has
 stored, so a CI job needs no `lazycloud login` step. `LAZYCLOUD_HOME` moves the
-state directory away from `~/.lazycloud` if the job cannot write there.
+state directory away from `~/.lazycloud` if the job cannot write there. A job that
+deploys a Go app needs Go as well as the CLI.
 
 An agent with the [`cicd` skill](/getting-started/agents#give-the-agent-skills-and-rules)
 writes the GitHub Actions workflow for you.
@@ -47,7 +48,7 @@ writes the GitHub Actions workflow for you.
 To store a token instead of exporting it each time:
 
 ```bash
-uv run lazycloud login --token "$LAZYCLOUD_TOKEN" --workspace <workspace-name>
+lazycloud login --token "$LAZYCLOUD_TOKEN" --workspace <workspace-name>
 ```
 
 The same token authenticates HTTP calls to endpoints and pods that require it.

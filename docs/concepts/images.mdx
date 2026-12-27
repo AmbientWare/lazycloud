@@ -1,15 +1,18 @@
 ---
 title: "Images"
-description: "Build a workload's container from Python: packages, system tools, a project's lockfile, or an existing registry image."
+description: "Build a workload's container in code: system tools, packages, files, or an existing registry image."
 ---
 
-Anything a workload needs beyond the standard library goes in its `Image`,
-along with the Python version it runs. LazyCloud builds the image in the cloud,
-so nothing installs on your machine.
+Anything a workload needs from its machine goes in its `Image`, such as system
+tools and environment variables. A Python image also holds the interpreter and
+your packages, while a compiled Go program carries its packages with it. LazyCloud
+builds the image in the cloud, so nothing installs on your machine.
 
 ## Install remote dependencies
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Image
 
 app = App("audio")
@@ -27,19 +30,56 @@ def ffmpeg_version() -> str:
     return subprocess.check_output(["ffmpeg", "-version"], text=True).splitlines()[0]
 ```
 
-`uv run lazycloud run audio:ffmpeg_version` prints the ffmpeg version from the
-cloud container, and your machine never needs ffmpeg.
-`.add_python_packages(["httpx"])` adds a Python package.
+```go Go
+package main
 
-`Image()` alone is the managed Python 3.12 image, and Python 3.11 through 3.14,
-or a patch release such as `3.12.11`, are available. Default images start from
-Debian slim with a CPython build that uv manages.
+import (
+	"context"
+	"os/exec"
+	"strings"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("audio")
+
+var image = &lazycloud.Image{
+	Commands: []string{"apt-get update && apt-get install -y ffmpeg"},
+}
+
+var ffmpegVersion = app.Function("ffmpeg_version", func(ctx context.Context, _ lazycloud.None) (string, error) {
+	output, err := exec.CommandContext(ctx, "ffmpeg", "-version").Output()
+	if err != nil {
+		return "", err
+	}
+	version, _, _ := strings.Cut(string(output), "\n")
+	return version, nil
+}, lazycloud.FunctionOptions{Image: image})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+Saved as `app.py` or `app.go`, it prints the ffmpeg version from the cloud
+container, and your machine never needs ffmpeg:
+
+```bash
+lazycloud run app:ffmpeg_version
+```
+
+A workload that names no image, or no base for it, runs on Debian. Python workloads
+get CPython 3.12 on it, managed by uv, and Go workloads get CA certificates and
+curl. `python_version` in Python picks 3.11 through 3.14 or a patch release such as
+`3.12.11`, and `Python` in Go adds the version it names.
+
 Images are cached by content across workspaces, so an unchanged image never
 rebuilds.
 
-## Create an image from a project
+## Create an image from a Python project
 
-A factory builds from the project's own dependency files:
+These factories install a Python project's own dependency files. A Go project
+needs no counterpart, since the CLI compiles what `go.mod` names into the program.
 
 ```python
 from lazycloud import Image
@@ -133,57 +173,96 @@ arm64 images run only on a joined arm64 machine.
 The CLI still imports your module locally, so top-level imports need to resolve
 on your machine. Remote-only packages can be imported inside the function.
 
-## Constructor
+## Every option
 
-```python
-Image(
-    python_version="3.12",         # supported minor or exact patch release
-    python_packages=["httpx"],     # package specs, or a path to requirements.txt
-    commands=["python --version"], # shell commands run during the build
-    base_image=None,               # start from a registry image instead
-    base_image_creds=None,         # registry credentials, see below
-    env_vars=None,                 # environment variables baked into the image
+Python chains methods, and Go fills in one struct:
+
+<CodeGroup>
+
+```python Python
+image = (
+    Image(base_image="debian:trixie-slim")   # a registry image to start from
+    .add_commands(["apt-get update"])        # shell commands run during the build
+    .with_envs({"TZ": "UTC"})                # environment variables baked into the image
+    .add_local_path("assets/*")              # local files to add to the build context
+    .with_secrets(["NPM_TOKEN"])             # workspace secrets the build reads
+    .with_docker()                           # install Docker
+    .build_with_gpu(GpuType.L4)              # run the build on this GPU
 )
 ```
 
-## Builder methods
+```go Go
+image := &lazycloud.Image{
+	Base:     "debian:trixie-slim",           // a registry image to start from
+	Commands: []string{"apt-get update"},     // shell commands run during the build
+	Env:      map[string]string{"TZ": "UTC"}, // environment variables baked into the image
+	Include:  []string{"assets/*"},           // local files to add to the build context
+	Secrets:  []string{"NPM_TOKEN"},          // workspace secrets the build reads
+	Docker:   true,                           // install Docker
+	GPU:      lazycloud.L4,                   // run the build on this GPU
+}
+```
 
-Each returns the image, so they chain.
+</CodeGroup>
 
-- `add_python_packages(packages)` installs packages. Pass a list of specs or a
-  path to a `requirements.txt`.
-- `add_commands(commands)` runs shell commands during the build.
-- `add_local_path(pattern="*")` includes matching local files in the build
-  context.
-- `add_micromamba_packages(packages, channels=[...])` adds packages to an image
-  created with `from_micromamba()`.
-- `with_envs(env_vars, clear=False)` sets environment variables from a
-  mapping, `"KEY=value"` strings, or a sequence of them.
-- `with_secrets(secrets)` gives each build step these workspace secrets as
-  environment variables. They never reach the image or its history; a
-  `from_dockerfile()` step reads one with
-  `RUN --mount=type=secret,id=NAME,env=NAME`.
-- `with_docker()` installs Docker so containers using the image can run their
-  own daemon.
-- `build_with_gpu(hint)` runs the build on a GPU worker of the given model.
+Build steps read secrets as environment variables, and the values never reach the
+image or its history. A step of your own Dockerfile reads one with
+`RUN --mount=type=secret,id=NAME,env=NAME`. Docker lets containers using the image
+run their own daemon. Both SDKs also take an architecture and
+[registry credentials](#private-registries).
+
+## Python packages
+
+An image in either language can hold Python and packages from PyPI. A Go workload
+needs them for a [sandbox](/concepts/sandboxes) that runs snippets, or for a script it
+starts:
+
+<CodeGroup>
+
+```python Python
+image = Image(python_version="3.12").add_python_packages(["httpx"])
+```
+
+```go Go
+image := &lazycloud.Image{
+	Python:         "3.12",
+	PythonPackages: []string{"httpx"},
+}
+```
+
+</CodeGroup>
+
+Each package is written as pip takes it, such as `httpx>=0.28`. In Python,
+`add_python_packages()` also takes a path to a `requirements.txt`, and
+`add_micromamba_packages(packages, channels=[...])` adds to an image created with
+`from_micromamba()`.
 
 ## Start from an existing image
 
-```python
+<CodeGroup>
+
+```python Python
 gpu_image = Image.from_registry(
     "nvidia/cuda:12.3.1-runtime-ubuntu22.04", python_version="3.11"
 )
 custom_image = Image.from_dockerfile("./Dockerfile", context_dir=".")
+built_image = Image.from_id("img_...")
 ```
 
-`Image.from_id(image_id)` reuses an image the workspace already built, or a
-sandbox filesystem snapshot, given the `img_` ID the build or snapshot returned.
+```go Go
+gpuImage := &lazycloud.Image{Base: "nvidia/cuda:12.3.1-runtime-ubuntu22.04", Python: "3.11"}
+customImage := &lazycloud.Image{Dockerfile: "./Dockerfile", ContextDir: "."}
+builtImage := &lazycloud.Image{ID: "img_..."}
+```
 
-List your workspace's images with `uv run lazycloud image list` or
-`Image.list()`. Use `uv run lazycloud image delete <image-id>` or
-`Image.from_id(image_id).delete()` to remove an unused image and its rebuilds.
-Wait for any builds or snapshots to finish and remove deployments and
-restorable snapshots that still use the image.
+</CodeGroup>
+
+An `img_` ID reuses an image the workspace already built or a sandbox filesystem
+snapshot. The build or snapshot returned it, and `lazycloud image list` shows them.
+
+`lazycloud image delete <image-id>` removes an unused image and its rebuilds, as
+does `delete()` on an image picked by its ID. Wait for any builds or snapshots to
+finish and remove deployments and restorable snapshots that still use the image.
 
 An earlier version pinned to a deleted build cannot start or accept new tasks.
 Deploy its code again to rebuild it. Deleting a sandbox filesystem image
@@ -194,17 +273,27 @@ permanently removes the files saved in that image.
 `credentials` names environment variables that LazyCloud reads on your machine
 when the image builds, so values stay out of code:
 
-```python
+<CodeGroup>
+
+```python Python
 image = Image.from_registry(
     "ghcr.io/acme/models:latest",
     credentials=["GITHUB_USERNAME", "GITHUB_TOKEN"],
 )
 ```
 
-A dict maps the same names to values you've already loaded:
-`{"GITHUB_USERNAME": "acme-bot", "GITHUB_TOKEN": os.environ["CI_GHCR_TOKEN"]}`.
-A listed variable that isn't set stops the build before it starts. The names
-are fixed per registry, and any other name is ignored:
+```go Go
+image := &lazycloud.Image{
+	Base:        "ghcr.io/acme/models:latest",
+	Credentials: map[string]string{"GITHUB_USERNAME": "", "GITHUB_TOKEN": ""},
+}
+```
+
+</CodeGroup>
+
+A map with values uses them instead of the environment, such as a token you already
+loaded under another name. A listed variable that isn't set stops the build before
+it starts. The names are fixed per registry, and any other name is ignored:
 
 | Registry | Names |
 | --- | --- |
@@ -215,5 +304,5 @@ are fixed per registry, and any other name is ignored:
 | NVIDIA, `nvcr.io` | `NGC_API_KEY` |
 | Docker Hub and others | `DOCKERHUB_TOKEN`, or `REGISTRY_USERNAME` and `REGISTRY_PASSWORD` |
 
-`GOOGLE_APPLICATION_CREDENTIALS` can be a file path or the JSON itself. The
-constructor and project factories take the same value as `base_image_creds`.
+`GOOGLE_APPLICATION_CREDENTIALS` can be a file path or the JSON itself. Python's
+`Image()` and project factories take the same value as `base_image_creds`.

@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
 
+import { endpointRequest } from "@/lib/api/invoke";
+
 import { buildBody, curlSnippet, playgroundFields } from "./playground-form";
 
 it("sends the typed values the playground form shows and refuses one it cannot read", () => {
@@ -33,9 +35,15 @@ it("sends the typed values the playground form shows and refuses one it cannot r
   for (const values of unreadable) {
     expect(buildBody(fields, values).error).toBeTruthy();
   }
+});
 
-  const { body } = buildBody(fields, { value: "4", label: "it's" });
-  expect(curlSnippet("http://127.0.0.1:9000/invoke", body)).toContain(
+it("shows a request the endpoint answers", () => {
+  const url = "http://127.0.0.1:9000/invoke";
+  const input = { value: 4, label: "it's" };
+  expect(curlSnippet(endpointRequest(url, ["GET", "POST"], input))).toContain(
     `-d '{"value":4,"label":"it'\\''s"}'`,
+  );
+  expect(curlSnippet(endpointRequest(url, ["GET"], input))).toMatch(
+    /^curl -X GET 'http:\/\/127\.0\.0\.1:9000\/invoke\?value=4&label=it%27s'/,
   );
 });

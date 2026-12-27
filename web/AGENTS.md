@@ -25,6 +25,8 @@
 - Mask secrets, reveal them only on an explicit action and never persist a
   revealed value. Show a newly issued credential once. Never evaluate
   stored user payloads.
+- Model variants as discriminated unions checked with `never`. No `as` cast
+  except after validation.
 
 ## Components
 
@@ -33,6 +35,14 @@
 - A helper, formatter or component has one copy. Durations, sizes and times
   format through `src/lib/format.ts`. A file listing is `FileList` and the
   logo is `Wordmark`. Test helpers live in `src/test`.
+- `src/lib/languages` holds everything the dashboard shows about an SDK
+  language, one entry each: names, highlighting, call and database code,
+  commands. Components loop over the entries or look one up by a release's
+  `runtime`, and never test for a language by name.
+- `src/routes/-marketing/samples` holds everything the website shows in an SDK
+  language, one file each: code, results, file names. A command that is the
+  same in every language stays in the component. Each Go sample compiles
+  against `go/`. Copy around the samples names no language.
 - Use sentence case and concrete labels. No decorative badges, redundant
   cards or filler subtitles. Keep implementation detail out of user flows.
 - Keep keyboard navigation, Radix accessibility, predictable mobile layouts
@@ -44,54 +54,32 @@
 
 ## Design system
 
-Every value comes from `src/styles.css`. Use no arbitrary font sizes,
-weights, tracking, colors, radii or shadows, and no CSS that redefines a
-theme variable. Arbitrary values stay only for layout geometry (grid
-templates, viewport-relative sizes) and Radix variables. Canvas and 3D
-scenes read theme variables with `getComputedStyle` or take colors from
-`src/components/canvasui/scenePalette.ts`.
+Every value comes from `src/styles.css`: one dark graphite theme with the cyan
+accent, square corners and named text sizes. Use no arbitrary font sizes,
+weights, tracking, colors, radii or shadows, and no light-mode variants.
+Arbitrary values are only for layout geometry and Radix variables. Canvas and
+3D scenes read theme variables with `getComputedStyle` or take colors from
+`src/components/canvasui/scenePalette.ts`. Copy spacing and widths from a
+neighbouring screen.
 
-- There is one theme, dark graphite with the cyan accent, defined once on
-  `:root`. Screens add no light-mode variants and no copies of theme colors.
-- Dashboard type: `text-2xs` (11px) for micro labels, chips, column heads,
-  axes and keys; `text-xs` for secondary and dense cells; `text-sm` for
-  body, rows, nav, buttons and panel titles; `text-base` for readouts;
-  `readout text-figure` (24px) for a headline figure such as a spend total
-  or a credit balance; `text-lg` semibold for dialog titles; `text-xl`
-  semibold for the page title. Weights are normal, `font-medium` for
-  emphasis and `font-semibold` for titles and readouts.
-- Website type: the same fonts and dashboard sizes for copy, plus
-  `text-display` (hero), `text-title` (section and page headings) and
-  `text-heading` (sub-sections), which carry their own leading, tracking
-  and weight. An `<em>` in a `text-display` or `text-title` heading is its
-  cyan uppercase accent. Lead copy is `text-base sm:text-lg leading-relaxed`
-  within `max-w-prose`. Card headings are
-  `text-xl font-medium tracking-tight`. Product previews are miniatures and
-  may use `text-3xs`.
-- Surfaces: `bg-background` for the page, `.panel` (card fill and one
-  border) for every framed region, `bg-popover` with `shadow-lg` for
-  overlays only, `bg-muted` for inputs and inline fills. Corners are square
-  (`--radius: 0`); `rounded-full` is only for dots, avatars and switches.
-  The textured `surface-*` utilities belong to the website and to
-  `PlanCards`, which shows plans the same way on the pricing page and in
-  the dashboard.
-- Spacing: 4px steps. Dashboard pages pad `p-3 md:p-4` with `gap-3` between
-  panels; panel headers `px-3 py-2`, panel bodies `p-3` or `p-4`, rows
-  `px-3`. Widths are `max-w-workspace` for dashboard pages and `max-w-site`
-  for the website.
-- Status: `positive` for running, succeeded, ready; `warning` for queued,
-  pending, starting, retrying; `destructive` for failed, error, expired;
-  muted for stopped, cancelled and anything else. Show state with
-  `StatusChip`, `LifecycleChip` or a `Badge` tone. `brand` marks the primary
-  action, selection, focus and the current item, never a state.
-- States: a framed region is a `Panel`. Empty is `PanelEmpty`, saying what
-  to do next, often with a `CliHint`. A failed load is `PanelError`, or
-  `ApiErrorNotice` where it needs a title, a request ID or a retry. A
-  message in a form or dialog is a `Notice`. An action's own error is an
-  `ActionError` beside it. Loading is a `Skeleton` or `RowsSkeleton` shaped
-  like the content. A running action is a `Button` with `pending`.
-- Chart axes use 11px ticks.
-- Motion: 150ms color transitions on hover, 180ms `view-enter` and
-  `content-transition`, 200ms for expanding and confirming, `pulse-live`
-  only on a live dot, 600ms for the map moving its nodes and refitting.
-  All of it stops under `prefers-reduced-motion`.
+- Dashboard type: `text-2xs` for micro labels, chips, column heads and chart
+  axes; `text-xs` for secondary and dense cells; `text-sm` for body, rows,
+  buttons and panel titles; `text-base` for readouts; `readout text-figure` for
+  a headline figure; `text-lg` for dialog titles; `text-xl` for the page title.
+- Website type: `text-display` for the hero, `text-title` for sections,
+  `text-heading` below them. An `<em>` in the first two is the cyan uppercase
+  accent. Product previews are miniatures and may use `text-3xs`.
+- Surfaces: `.panel` for every framed region, `bg-popover` with `shadow-lg` for
+  overlays only, `bg-muted` for inputs. The textured `surface-*` utilities
+  belong to the website and `PlanCards`.
+- Status: `positive` for running, succeeded and ready; `warning` for queued,
+  pending, starting and retrying; `destructive` for failed, error and expired;
+  muted for the rest. Show it with `StatusChip`, `LifecycleChip` or a `Badge`
+  tone. `brand` marks the primary action, selection and focus, never a state.
+- States: a framed region is a `Panel`, empty is `PanelEmpty`, a failed load is
+  `PanelError`, or `ApiErrorNotice` where it needs a request ID or a retry. A
+  form message is a `Notice`, an action's own error an `ActionError` beside it.
+  Loading is a `Skeleton` or `RowsSkeleton` shaped like the content, and a
+  running action is a `Button` with `pending`.
+- Motion is short, 250ms or less in the dashboard, and all of it stops under
+  `prefers-reduced-motion`. `pulse-live` is only for a live dot.

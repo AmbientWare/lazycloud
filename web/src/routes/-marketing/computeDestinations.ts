@@ -15,6 +15,6 @@ export const computeDestinations = [
     key: "machines",
     slot: 9,
     title: "Your own machines",
-    body: "Connect your Linux servers, VMs, or GPU machines. Deploy through the same Python API.",
+    body: "Connect your Linux servers, VMs, or GPU machines. Deploy through the same SDK.",
   },
 ] as const;
