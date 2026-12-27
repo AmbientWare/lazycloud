@@ -344,25 +344,22 @@ func (a *Agent) publish(ctx context.Context, container string, d *heldDisk, fina
 	if sealErr != nil && !errors.Is(sealErr, diskengine.ErrAttachmentLost) {
 		return fmt.Errorf("seal: %w", sealErr)
 	}
-	published, err := a.diskEngine.Publish(ctx, d.ID, store, final)
-	if err != nil {
-		return fmt.Errorf("publish: %w", err)
-	}
-	if published != nil {
+	err = a.diskEngine.Publish(ctx, d.ID, store, final, func(ctx context.Context, uploaded diskengine.Published) ([]diskengine.Generation, error) {
 		recorded, err := a.payload.RecordDiskGeneration(ctx, &hostproto.RecordDiskGenerationRequest{
-			ContainerId: container, DiskId: d.ID, LeaseToken: d.Token, AddedBytes: published.AddedBytes,
-			Generation: &hostproto.DiskGeneration{Generation: published.Generation, IndexSha256: published.IndexSHA256},
+			ContainerId: container, DiskId: d.ID, LeaseToken: d.Token, AddedBytes: uploaded.AddedBytes,
+			Generation: &hostproto.DiskGeneration{Generation: uploaded.Generation, IndexSha256: uploaded.IndexSHA256},
 		})
 		if err != nil {
-			return fmt.Errorf("record generation %d: %w", published.Generation, err)
+			return nil, err
 		}
 		orphans := make([]diskengine.Generation, len(recorded.GetOrphans()))
 		for i, o := range recorded.GetOrphans() {
 			orphans[i] = diskengine.Generation{Generation: o.GetGeneration(), IndexSHA256: o.GetIndexSha256()}
 		}
-		if err := a.diskEngine.CommitPublished(ctx, d.ID, published.Generation, orphans); err != nil {
-			return fmt.Errorf("commit generation %d: %w", published.Generation, err)
-		}
+		return orphans, nil
+	})
+	if err != nil {
+		return fmt.Errorf("publish: %w", err)
 	}
 	err = a.diskEngine.Collect(ctx, d.ID, store, func(ctx context.Context, generation int64, keys []string, bytes int64) error {
 		_, err := a.payload.CollectDisk(ctx, &hostproto.CollectDiskRequest{

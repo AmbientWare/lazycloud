@@ -59,24 +59,8 @@ func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 	if !first.sealUnmounted(t, p, state) {
 		t.Fatal("did not seal a written head")
 	}
-	one, err := first.engine.Publish(ctx, diskID, store, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if one == nil || one.Generation != 1 || one.AddedBytes <= 0 {
+	if one := publishOne(t, first.engine, diskID, store, false); one.Generation != 1 || one.AddedBytes <= 0 {
 		t.Fatalf("first publish %+v", one)
-	}
-	if retried, err := first.engine.Publish(ctx, diskID, store, false); err != nil || *retried != *one {
-		t.Fatalf("a retried publish returned %+v, %v; the first %+v", retried, err, one)
-	}
-	if err := first.engine.CommitPublished(ctx, diskID, 1, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := first.engine.CommitPublished(ctx, diskID, 1, nil); err != nil {
-		t.Fatalf("committing the committed generation again: %v", err)
-	}
-	if err := first.engine.CommitPublished(ctx, diskID, 5, nil); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("committing a generation never uploaded returned %v", err)
 	}
 	if n := frameCount(t, store, diskID); n != 2 {
 		t.Fatalf("generation 1 stored %d frames, want 2", n)
@@ -87,19 +71,18 @@ func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 	if !first.sealUnmounted(t, p, state) {
 		t.Fatal("did not seal the second write")
 	}
-	two, err := first.engine.Publish(ctx, diskID, store, false)
-	if err != nil {
-		t.Fatal(err)
-	}
 	writing := make(chan error, 1)
-	go func() {
-		out, err := exec.CommandContext(ctx, "qemu-io", "-f", "raw", "-c", fmt.Sprintf("write -P 0xc3 %d %d", 12*frame, 3*frame), nbdURI(p)).CombinedOutput()
-		if err != nil {
-			err = fmt.Errorf("%w: %s", err, out)
-		}
-		writing <- err
-	}()
-	if err := first.engine.CommitPublished(ctx, diskID, two.Generation, nil); err != nil {
+	err := first.engine.Publish(ctx, diskID, store, false, func(context.Context, Published) ([]Generation, error) {
+		go func() {
+			out, err := exec.CommandContext(ctx, "qemu-io", "-f", "raw", "-c", fmt.Sprintf("write -P 0xc3 %d %d", 12*frame, 3*frame), nbdURI(p)).CombinedOutput()
+			if err != nil {
+				err = fmt.Errorf("%w: %s", err, out)
+			}
+			writing <- err
+		}()
+		return nil, nil
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := <-writing; err != nil {
@@ -118,7 +101,7 @@ func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 	if !first.sealUnmounted(t, p, state) {
 		t.Fatal("did not seal the writes made during the rebase")
 	}
-	three := publishAndCommit(t, first.engine, diskID, store, false)
+	three := publishOne(t, first.engine, diskID, store, false)
 	if err := first.engine.Collect(ctx, diskID, store, storeRemover(store)); err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +116,31 @@ func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 	requireSameDisk(t, readExport(t, q), want)
 }
 
+func TestAPublishAfterOneCutShortHoldsWhatWasSealedSince(t *testing.T) {
+	requireTools(t, toolDaemon, toolImage, toolRunUnit, "qemu-io")
+	store := testStore(t)
+	first := newHost(t, 64*frame, http.DefaultClient)
+	req := AttachRequest{DiskID: uuid.NewString(), SizeBytes: testDiskBytes, Mountpoint: "/unused"}
+	p, state := attachUnmounted(t, first, store, req)
+	writeExport(t, p, 0, frame, 0x11)
+	first.sealUnmounted(t, p, state)
+	left := uploadUnrecorded(t, first.engine, req.DiskID, store)
+
+	state = reload(t, p)
+	writeExport(t, p, frame, frame, 0x22)
+	first.sealUnmounted(t, p, state)
+	want := readExport(t, p)
+	recorded := publish(t, first.engine, req.DiskID, store, true)
+	if len(recorded) == 0 || recorded[0] != left {
+		t.Fatalf("recorded %+v, want the upload left behind %+v first", recorded, left)
+	}
+
+	second := newHost(t, 64*frame, http.DefaultClient)
+	req.Base = baseOf(recorded[len(recorded)-1])
+	q, _ := attachUnmounted(t, second, store, req)
+	requireSameDisk(t, readExport(t, q), want)
+}
+
 func TestEvictionNeverTouchesUnpublishedWrites(t *testing.T) {
 	requireTools(t, toolDaemon, toolImage, toolRunUnit, "qemu-io")
 	store := testStore(t)
@@ -144,7 +152,7 @@ func TestEvictionNeverTouchesUnpublishedWrites(t *testing.T) {
 		writeExport(t, p, i*frame, frame, byte(0x10+i))
 	}
 	writer.sealUnmounted(t, p, state)
-	base := publishAndCommit(t, writer.engine, diskID, store, false)
+	base := publishOne(t, writer.engine, diskID, store, false)
 	writer.stop()
 
 	small := newHost(t, 2*frame, http.DefaultClient)
@@ -158,7 +166,7 @@ func TestEvictionNeverTouchesUnpublishedWrites(t *testing.T) {
 	if !small.sealUnmounted(t, q, qstate) {
 		t.Fatal("the write did not reach the head")
 	}
-	published := publishAndCommit(t, small.engine, diskID, store, false)
+	published := publishOne(t, small.engine, diskID, store, false)
 	if published.Generation != 2 {
 		t.Fatalf("publish after eviction %+v", published)
 	}
@@ -191,12 +199,12 @@ func TestAttachMountsAndRestores(t *testing.T) {
 	if err := h.engine.Seal(ctx, diskID); err != nil {
 		t.Fatal(err)
 	}
-	published := publishAndCommit(t, h.engine, diskID, store, true)
+	published := publishOne(t, h.engine, diskID, store, true)
 	if err := h.engine.Seal(ctx, diskID); err != nil {
 		t.Fatal(err)
 	}
-	if idle, err := h.engine.Publish(ctx, diskID, store, false); err != nil || idle != nil {
-		t.Fatalf("publishing an idle disk returned %+v, %v", idle, err)
+	if idle := publish(t, h.engine, diskID, store, false); len(idle) > 0 {
+		t.Fatalf("publishing an idle disk recorded %+v", idle)
 	}
 	if err := h.engine.Detach(ctx, diskID); err != nil {
 		t.Fatal(err)
@@ -764,7 +772,7 @@ func TestSealReleasesADiskWhoseDaemonAnswersItsMonitorNothing(t *testing.T) {
 			if err != nil || len(disks) != 1 || disks[0].Lost != lostSilent {
 				t.Fatalf("the engine lists %+v, %v; want the disk with why its attachment was lost", disks, err)
 			}
-			d.req.Base = baseOf(publishAndCommit(t, d.engine, d.req.DiskID, d.store, true))
+			d.req.Base = baseOf(publishOne(t, d.engine, d.req.DiskID, d.store, true))
 			d.attachesOn(t, newHost(t, 64*frame, http.DefaultClient))
 			d.attachesAgain(t)
 			if disks, err := d.engine.List(ctx); err != nil || len(disks) != 1 || disks[0].Lost != "" {
@@ -862,7 +870,7 @@ func holdBase(t *testing.T, silence time.Duration) *heldBase {
 	if !first.sealUnmounted(t, p, state) {
 		t.Fatal("did not seal the written head")
 	}
-	req.Base = baseOf(publishAndCommit(t, first.engine, req.DiskID, store, false))
+	req.Base = baseOf(publishOne(t, first.engine, req.DiskID, store, false))
 
 	b := &heldBase{fetches: &heldFetches{pass: make(chan struct{})}, read: make(chan error, heldReads)}
 	b.pass = sync.OnceFunc(func() { close(b.fetches.pass) })
@@ -1035,7 +1043,7 @@ func TestSnapshotterDeathLosesTheAttachment(t *testing.T) {
 	if err := h.engine.Seal(ctx, diskID); err != nil {
 		t.Fatal(err)
 	}
-	published := publishAndCommit(t, h.engine, diskID, store, false)
+	published := publishOne(t, h.engine, diskID, store, false)
 	if err := h.engine.Detach(ctx, diskID); err != nil {
 		t.Fatal(err)
 	}
@@ -1077,7 +1085,7 @@ func TestSealRecoversALostDaemon(t *testing.T) {
 	if err := h.engine.Seal(ctx, diskID); err != nil {
 		t.Fatalf("sealing the recovered disk again: %v", err)
 	}
-	published := publishAndCommit(t, h.engine, diskID, store, false)
+	published := publishOne(t, h.engine, diskID, store, false)
 	restoredReq := req
 	restoredReq.Base = baseOf(published)
 	q, _ := attachUnmounted(t, newHost(t, 64*frame, http.DefaultClient), store, restoredReq)
@@ -1224,27 +1232,18 @@ func TestHolderCollectsASupersededUpload(t *testing.T) {
 	p, state := attachUnmounted(t, first, store, req)
 	writeExport(t, p, 0, frame, 0x11)
 	first.sealUnmounted(t, p, state)
-	base := publishAndCommit(t, first.engine, diskID, store, false)
+	base := publishOne(t, first.engine, diskID, store, false)
 	state = reload(t, p)
 	writeExport(t, p, frame, frame, 0x22)
 	first.sealUnmounted(t, p, state)
-	lost, err := first.engine.Publish(ctx, diskID, store, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lost := uploadUnrecorded(t, first.engine, diskID, store)
 
 	second := newHost(t, 64*frame, http.DefaultClient)
 	req.Base = baseOf(base)
 	q, qstate := attachUnmounted(t, second, store, req)
 	writeExport(t, q, 2*frame, frame, 0x33)
 	second.sealUnmounted(t, q, qstate)
-	own, err := second.engine.Publish(ctx, diskID, store, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := second.engine.CommitPublished(ctx, diskID, own.Generation, []Generation{*baseOf(lost)}); err != nil {
-		t.Fatal(err)
-	}
+	publishOne(t, second.engine, diskID, store, false, *baseOf(lost))
 	if err := second.engine.Collect(ctx, diskID, store, storeRemover(store)); err != nil {
 		t.Fatal(err)
 	}

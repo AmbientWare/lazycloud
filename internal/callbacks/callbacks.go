@@ -21,7 +21,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"slices"
 	"strconv"
 	"sync"
@@ -80,21 +79,11 @@ func NewCallbacks(pool *pgxpool.Pool, s *secrets.Secrets, config CallbackConfig,
 		}
 	}
 	dialer := &net.Dialer{Timeout: callbackTimeout}
+	if !config.AllowPrivateTargets {
+		dialer.Control = publicip.DialControl(publicip.RefuseNAT64)
+	}
 	transport := &http.Transport{
-		// Each connection goes to an address checked at dial time, so a
-		// name cannot resolve to a public address for the check and a
-		// private one for the request.
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, fmt.Errorf("callback address: %w", err)
-			}
-			ip, err := publicAddress(ctx, host, config.AllowPrivateTargets)
-			if err != nil {
-				return nil, err
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-		},
+		DialContext:           dialer.DialContext,
 		Proxy:                 nil,
 		TLSHandshakeTimeout:   callbackTimeout,
 		ResponseHeaderTimeout: callbackTimeout,
@@ -109,26 +98,6 @@ func NewCallbacks(pool *pgxpool.Pool, s *secrets.Secrets, config CallbackConfig,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil
-}
-
-var errPrivateTarget = errors.New("callback target resolves to a non-public address")
-
-func publicAddress(ctx context.Context, host string, allowPrivate bool) (netip.Addr, error) {
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil {
-		return netip.Addr{}, fmt.Errorf("resolve callback host: %w", err)
-	}
-	if len(addrs) == 0 {
-		return netip.Addr{}, fmt.Errorf("callback host %s has no address", host)
-	}
-	if !allowPrivate {
-		for _, addr := range addrs {
-			if !publicip.Is(addr, publicip.RefuseNAT64) {
-				return netip.Addr{}, errPrivateTarget
-			}
-		}
-	}
-	return addrs[0].Unmap(), nil
 }
 
 // Deliver sends due callbacks and webhook deliveries until none is due and
@@ -336,7 +305,7 @@ func (c *Callbacks) send(ctx context.Context, row CallbackDeliveriesRow) (retry 
 func (c *Callbacks) post(req *http.Request) (status int, retry bool, err error) {
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return 0, !errors.Is(err, errPrivateTarget), fmt.Errorf("post: %w", err)
+		return 0, !errors.Is(err, publicip.ErrNotPublic), fmt.Errorf("post: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))

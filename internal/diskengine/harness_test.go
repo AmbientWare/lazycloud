@@ -5,6 +5,7 @@ package diskengine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -197,19 +198,40 @@ func (h *host) sealUnmounted(t *testing.T, p diskPaths, state *diskState) bool {
 	return len(state.Layers) > layers
 }
 
-func publishAndCommit(t *testing.T, e *Engine, diskID string, store Store, final bool) *Published {
+func publish(t *testing.T, e *Engine, diskID string, store Store, final bool, orphans ...Generation) []Published {
 	t.Helper()
-	published, err := e.Publish(t.Context(), diskID, store, final)
+	var recorded []Published
+	err := e.Publish(t.Context(), diskID, store, final, func(_ context.Context, uploaded Published) ([]Generation, error) {
+		recorded = append(recorded, uploaded)
+		return orphans, nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if published == nil {
-		t.Fatal("nothing was published")
+	return recorded
+}
+
+func publishOne(t *testing.T, e *Engine, diskID string, store Store, final bool, orphans ...Generation) Published {
+	t.Helper()
+	recorded := publish(t, e, diskID, store, final, orphans...)
+	if len(recorded) != 1 {
+		t.Fatalf("published %+v, want one generation", recorded)
 	}
-	if err := e.CommitPublished(t.Context(), diskID, published.Generation, nil); err != nil {
-		t.Fatal(err)
+	return recorded[0]
+}
+
+func uploadUnrecorded(t *testing.T, e *Engine, diskID string, store Store) Published {
+	t.Helper()
+	var left Published
+	unrecorded := errors.New("the control plane did not answer")
+	err := e.Publish(t.Context(), diskID, store, false, func(_ context.Context, uploaded Published) ([]Generation, error) {
+		left = uploaded
+		return nil, unrecorded
+	})
+	if !errors.Is(err, unrecorded) {
+		t.Fatalf("a publish nothing recorded returned %v", err)
 	}
-	return published
+	return left
 }
 
 func reload(t *testing.T, p diskPaths) *diskState {
@@ -221,6 +243,6 @@ func reload(t *testing.T, p diskPaths) *diskState {
 	return state
 }
 
-func baseOf(p *Published) *Generation {
+func baseOf(p Published) *Generation {
 	return &Generation{Generation: p.Generation, IndexSHA256: p.IndexSHA256}
 }

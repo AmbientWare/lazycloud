@@ -113,7 +113,7 @@ type AttachRequest struct {
 	Mountpoint string
 }
 
-// Published is an uploaded generation awaiting CommitPublished.
+// Published is an uploaded generation awaiting its record and commit.
 type Published struct {
 	Generation  int64
 	IndexSHA256 string

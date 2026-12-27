@@ -98,8 +98,8 @@ type pendingPublish struct {
 	Collect     []collectKey `json:"collect"`
 }
 
-func (p *pendingPublish) published() *Published {
-	return &Published{Generation: p.Generation, IndexSHA256: p.IndexSHA256, AddedBytes: p.AddedBytes}
+func (p *pendingPublish) published() Published {
+	return Published{Generation: p.Generation, IndexSHA256: p.IndexSHA256, AddedBytes: p.AddedBytes}
 }
 
 func (p *pendingPublish) generation() Generation {

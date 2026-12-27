@@ -29,40 +29,69 @@ import (
 
 const frameWorkers = 16
 
-// Publish uploads, as the next generation, everything the sealed layers
-// hold: each frame they changed, read whole over the base generation, is
-// stored unless the bucket holds it, and the generation's index names every
-// frame of the disk. It never seals. A disk with nothing sealed publishes
-// only to record a new start trace, or with final the frames the host's
-// cache holds for it, and returns nil when neither changed. The upload stays
-// pending until CommitPublished; until then a retry returns it.
-func (e *Engine) Publish(ctx context.Context, diskID string, store Store, final bool) (*Published, error) {
-	var out *Published
-	err := e.withDisk(ctx, diskID, requireState, func(p diskPaths, state *diskState) error {
-		if state.Pending != nil {
-			out = state.Pending.published()
+// Recorder records an uploaded generation with the control plane as the
+// disk's newest, and returns the uploads it supersedes.
+type Recorder func(ctx context.Context, uploaded Published) (orphans []Generation, err error)
+
+// Publish makes everything the sealed layers hold the disk's next
+// generation: it uploads each frame they changed, read whole over the base
+// generation, unless the bucket holds it, with an index naming every frame
+// of the disk, has record record it, and commits it as the disk's base. It
+// never seals. When it returns nil, a committed generation holds every
+// sealed layer. A disk with nothing sealed publishes only to record a new
+// start trace, or with final the frames the host's cache holds for it.
+//
+// An upload stays pending until it is committed, so a Publish cut short
+// before that leaves one that lacks whatever was sealed later. The next
+// Publish records and commits it first, then uploads the rest.
+//
+// Committing moves an attached disk's running stack onto the generation's
+// file, with the frames it replaced cached first, stops the snapshotter
+// serving older generations, deletes the layers the generation holds and
+// keeps the orphans for Collect.
+func (e *Engine) Publish(ctx context.Context, diskID string, store Store, final bool, record Recorder) error {
+	return e.withDisk(ctx, diskID, requireState, func(p diskPaths, state *diskState) error {
+		settle := func() error {
+			uploaded := state.Pending.published()
+			orphans, err := record(ctx, uploaded)
+			if err != nil {
+				return fmt.Errorf("record generation %d of disk %s: %w", uploaded.Generation, p.id, err)
+			}
+			if err := e.commit(ctx, p, state, orphans); err != nil {
+				return fmt.Errorf("commit generation %d of disk %s: %w", uploaded.Generation, p.id, err)
+			}
 			return nil
 		}
-		objects, err := openStore(store)
-		if err != nil {
+		if state.Pending != nil {
+			if err := settle(); err != nil {
+				return err
+			}
+		}
+		if uploaded, err := e.upload(ctx, p, state, store, final); err != nil || !uploaded {
 			return err
 		}
-		ctx, span := telemetry.Start(ctx, "diskengine.publish", trace.WithAttributes(attribute.Int("lazycloud.layers", len(state.sealed()))))
-		uploaded, err := e.publish(ctx, p, state, objects, final)
-		telemetry.Fail(span, err)
-		if err != nil || !uploaded {
-			return err
-		}
-		pending := state.Pending
-		span.SetAttributes(attribute.Int64("lazycloud.bytes", pending.AddedBytes))
-		e.log.InfoContext(ctx, "disk generation uploaded", "disk_id", p.id, "generation", pending.Generation, "added_bytes", pending.AddedBytes)
-		out = pending.published()
-		return nil
+		return settle()
 	})
-	return out, err
 }
 
-func (e *Engine) publish(ctx context.Context, p diskPaths, state *diskState, objects imagefs.Bucket, final bool) (uploaded bool, err error) {
+func (e *Engine) upload(ctx context.Context, p diskPaths, state *diskState, store Store, final bool) (uploaded bool, err error) {
+	objects, err := openStore(store)
+	if err != nil {
+		return false, err
+	}
+	ctx, span := telemetry.Start(ctx, "diskengine.publish", trace.WithAttributes(attribute.Int("lazycloud.layers", len(state.sealed()))))
+	uploaded, err = e.uploadSealed(ctx, p, state, objects, final)
+	telemetry.Fail(span, err)
+	if err != nil || !uploaded {
+		return false, err
+	}
+	pending := state.Pending
+	span.SetAttributes(attribute.Int64("lazycloud.bytes", pending.AddedBytes))
+	e.log.InfoContext(ctx, "disk generation uploaded", "disk_id", p.id, "generation", pending.Generation, "added_bytes", pending.AddedBytes)
+	return true, nil
+}
+
+func (e *Engine) uploadSealed(ctx context.Context, p diskPaths, state *diskState, objects imagefs.Bucket, final bool) (uploaded bool, err error) {
 	base, err := loadBase(p, state)
 	if err != nil {
 		return false, err
@@ -338,24 +367,6 @@ func overlay(data []byte, off int64, extents []mappedExtent, files []*os.File) e
 		}
 	}
 	return nil
-}
-
-// CommitPublished makes generation, the pending upload, the disk's base
-// once the control plane has recorded it, and keeps the orphans it named
-// for Collect. An attached disk's running stack moves onto the
-// generation's file, with the frames it replaced cached first, and the
-// snapshotter stops serving older generations. The layers it holds are
-// deleted. Committing the committed generation again succeeds.
-func (e *Engine) CommitPublished(ctx context.Context, diskID string, generation int64, orphans []Generation) error {
-	return e.withDisk(ctx, diskID, requireState, func(p diskPaths, state *diskState) error {
-		if state.Pending == nil || state.Pending.Generation != generation {
-			if state.Pending == nil && generationOf(state.Base) == generation {
-				return nil
-			}
-			return fmt.Errorf("%w: disk %s has no uploaded generation %d awaiting commit", ErrInvalid, p.id, generation)
-		}
-		return e.commit(ctx, p, state, orphans)
-	})
 }
 
 func (e *Engine) commit(ctx context.Context, p diskPaths, state *diskState, orphans []Generation) error {
