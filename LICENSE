@@ -19,6 +19,10 @@ functionality remain governed by GitHub's Terms of Service. No additional
 rights are granted by this notice. All other permissions require prior
 written authorization from the applicable copyright holder.
 
+The Go SDK, the contents of the go/ directory, is licensed separately under
+the Apache License, Version 2.0, in go/LICENSE. This notice does not apply
+to it.
+
 Third-party components and materials remain subject to their own licenses
 and copyright notices. This notice does not replace or restrict rights
 granted under those licenses or under an existing separate agreement.

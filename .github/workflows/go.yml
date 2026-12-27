@@ -11,6 +11,8 @@ on:
     paths:
       - go.mod
       - go.sum
+      - go/go.mod
+      - go/go.sum
       - "**.go"
   workflow_dispatch:
 
@@ -43,6 +45,8 @@ jobs:
             .github/actions/changed
             go.mod
             go.sum
+            go
+            conformance
             *.go
             contracts
             migrations
@@ -104,6 +108,10 @@ jobs:
       - run: go tool buf format -d --exit-code
       - run: go tool buf lint
       - run: go tool golangci-lint run ./...
+      - run: go mod tidy -diff && go vet ./...
+        working-directory: conformance/go
+      - run: go mod tidy -diff && go tool -modfile=../go.mod golangci-lint run ./...
+        working-directory: go
       # The supervisor's HTTP runner tests run the repository's Python
       # runner.
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -114,7 +122,7 @@ jobs:
       # Tests that need root, a host's runtime or Docker images carry the
       # hostruntime tag and run in the host-runtime and acceptance jobs.
       - id: test
-        run: go test -race ./...
+        run: go test -race ./... && (cd go && go test -race ./...)
       # Saved whether or not the tests passed, so a failing test on main
       # does not leave every pull request compiling from nothing.
       - uses: actions/cache/save@v6

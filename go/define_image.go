@@ -1,0 +1,181 @@
+package lazycloud
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/AmbientWare/lazycloud-go/internal/api"
+	"github.com/AmbientWare/lazycloud-go/internal/manifest"
+)
+
+const googleCredentials = "GOOGLE_APPLICATION_CREDENTIALS" //nolint:gosec // G101: the name of an environment variable.
+
+func (i *Image) describe() (manifest.Image, error) {
+	if i == nil {
+		i = &Image{}
+	}
+	if i.ID != "" {
+		if !reflect.DeepEqual(*i, Image{ID: i.ID}) {
+			return manifest.Image{}, errors.New("an image with an ID is already built; set nothing else with it")
+		}
+		return manifest.Image{ImageId: &i.ID}, nil
+	}
+	definition, err := i.definition()
+	if err != nil {
+		return manifest.Image{}, err
+	}
+	context, err := i.context()
+	if err != nil {
+		return manifest.Image{}, err
+	}
+	encoded, err := json.Marshal(definition)
+	if err != nil {
+		return manifest.Image{}, fmt.Errorf("encode the definition: %w", err)
+	}
+	return manifest.Image{
+		Definition:     new(json.RawMessage(encoded)),
+		Context:        context,
+		FollowsMachine: unlessZero(i.Architecture == ""),
+	}, nil
+}
+
+func (i *Image) definition() (api.ImageDefinition, error) {
+	definition := api.ImageDefinition{BaseImage: unlessZero(i.Base)}
+	if i.Architecture != "" {
+		architecture := api.ImageDefinitionArchitecture(i.Architecture)
+		if !architecture.Valid() {
+			return definition, fmt.Errorf("architecture %q is not AMD64 or ARM64", i.Architecture)
+		}
+		definition.Architecture = &architecture
+	}
+	if i.GPU != "" {
+		if i.GPU == AnyGPU || !api.GPUType(i.GPU).Valid() {
+			return definition, fmt.Errorf("a build runs on one GPU model, not %q", i.GPU)
+		}
+		definition.GPU = new(string(i.GPU))
+	}
+	if i.Dockerfile != "" {
+		if i.Base != "" {
+			return definition, errors.New("a Dockerfile names its own base image; set Dockerfile or Base, not both")
+		}
+		dockerfile, err := os.ReadFile(i.Dockerfile)
+		if err != nil {
+			return definition, fmt.Errorf("read the Dockerfile: %w", err)
+		}
+		definition.Dockerfile = new(string(dockerfile))
+	}
+	if len(i.PythonPackages) > 0 && i.Python == "" {
+		return definition, errors.New("PythonPackages need a Python version; set Python, such as 3.13")
+	}
+	definition.PythonVersion = unlessZero(i.Python)
+	if len(i.PythonPackages) > 0 {
+		definition.PythonPackages = &i.PythonPackages
+	}
+	credentials, err := registryCredentials(i.Credentials)
+	if err != nil {
+		return definition, err
+	}
+	if len(credentials) > 0 {
+		definition.BaseImageCredentials = &credentials
+	}
+	var steps []api.ImageStep
+	if i.Docker {
+		steps = append(steps, api.ImageStep{Kind: api.Docker})
+	}
+	for _, command := range i.Commands {
+		steps = append(steps, api.ImageStep{Kind: api.Shell, Command: &command})
+	}
+	if len(steps) > 0 {
+		definition.Steps = &steps
+	}
+	if len(i.Env) > 0 {
+		definition.Env = &i.Env
+	}
+	if secrets := distinct(i.Secrets); len(secrets) > 0 {
+		definition.Secrets = &secrets
+	}
+	return definition, nil
+}
+
+func (i *Image) context() (*manifest.ImageContext, error) {
+	directory := i.ContextDir
+	if directory == "" {
+		if i.Dockerfile == "" && len(i.Include) == 0 {
+			return nil, nil
+		}
+		directory = filepath.Dir(i.Dockerfile)
+	}
+	absolute, err := filepath.Abs(directory)
+	if err != nil {
+		return nil, fmt.Errorf("find the build context: %w", err)
+	}
+	info, err := os.Stat(absolute)
+	if err != nil {
+		return nil, fmt.Errorf("read the build context: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("the build context %s is not a directory", absolute)
+	}
+	context := &manifest.ImageContext{Directory: absolute}
+	var include []string
+	for _, pattern := range i.Include {
+		pattern = path.Clean(filepath.ToSlash(pattern))
+		if path.IsAbs(pattern) || pattern == ".." || strings.HasPrefix(pattern, "../") {
+			return nil, fmt.Errorf("include %q is outside the build context %s", pattern, absolute)
+		}
+		if pattern == "." {
+			pattern = "*"
+		}
+		include = append(include, pattern)
+	}
+	if include != nil {
+		context.Include = &include
+	}
+	return context, nil
+}
+
+func registryCredentials(named map[string]string) (map[string]string, error) {
+	resolved := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(named)) {
+		value := cmp.Or(named[name], os.Getenv(name))
+		if value == "" {
+			return nil, fmt.Errorf("missing registry credential environment variable: %s", name)
+		}
+		if name == googleCredentials {
+			var err error
+			if value, err = serviceAccount(value); err != nil {
+				return nil, err
+			}
+		}
+		resolved[name] = value
+	}
+	return resolved, nil
+}
+
+func serviceAccount(value string) (string, error) {
+	content := []byte(value)
+	if !strings.HasPrefix(strings.TrimSpace(value), "{") {
+		var err error
+		if content, err = os.ReadFile(value); err != nil { //nolint:gosec // G304: the user names their own key file.
+			return "", fmt.Errorf("read %s: %w", googleCredentials, err)
+		}
+	}
+	var key struct {
+		Type        string `json:"type"`
+		ClientEmail string `json:"client_email"`
+		PrivateKey  string `json:"private_key"`
+	}
+	if json.Unmarshal(content, &key) != nil || key.Type != "service_account" || key.ClientEmail == "" || key.PrivateKey == "" {
+		return "", fmt.Errorf("%s is not service-account JSON", googleCredentials)
+	}
+	return string(content), nil
+}
