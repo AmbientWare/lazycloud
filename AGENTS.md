@@ -75,10 +75,9 @@ makes Claude Code skip every AGENTS.md.
   a sleep or a deadline it has to beat, and assumes nothing about cores,
   memory, disk, order, random picks, other tests or the live network.
 - Before pushing, see each new or changed test fail with its rule broken, then
-  pass on a machine the size of CI's, 4 cores:
-  `taskset -c 0-3 go test -race -count=5 <packages>`, the same prefix for
-  pytest and vitest, and a test VM created with `LAZYCLOUD_VM_CPUS=4
-  LAZYCLOUD_VM_MEMORY=16GiB`.
+  pass at the size of CI's runner, 4 threads on 2 cores: `taskset -c 0-3 go test
+  -race -count=5 <packages>`, the same prefix for pytest and vitest, and
+  `deploy/local/test-vm.sh` for host tests. CI is not where you find out.
 - A test that fails for a reason outside the product, yours or not, is fixed at
   its cause or deleted at once. Never rerun CI, retry, skip or raise a limit to
   get past it.

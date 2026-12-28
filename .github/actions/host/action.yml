@@ -27,3 +27,5 @@ runs:
         deploy/local/install-gvisor.sh
         deploy/local/install-disk-tools.sh
         sudo touch /etc/lazycloud-host-test
+        # The object store's name; the runner's resolver has failed to answer it.
+        echo "127.0.0.1 s3.localhost" | sudo tee -a /etc/hosts >/dev/null

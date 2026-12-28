@@ -7,7 +7,7 @@
 # reaches the compose test stack on this machine through forwards, so
 # `docker compose -f compose.test.yaml up -d --wait` serves it too.
 #
-# Usage: deploy/local/test-vm.sh up|test|acceptance|role|down|reset
+# Usage: deploy/local/test-vm.sh up|test|acceptance|host-runtime|role|down|reset
 #   up                download Lima and the image into the main checkout's
 #                     .lazycloud/, create or start the VM, set it up once,
 #                     mark it a host-test machine and install this tree's
@@ -15,15 +15,20 @@
 #   test ARGS         go test ARGS as root in this tree
 #   acceptance ARGS   acceptance.sh prepare here, then acceptance.sh run
 #                     ARGS as root in the VM
+#   host-runtime PART host-runtime.sh general or database as root, the latter
+#                     after role database
 #   role ROLE         set the idle VM's Docker up as a database pool host's
 #                     (database), whose tests need it, or as any other
 #                     host's (general)
 #   down              stop the VM
 #   reset             delete the VM
 #
-# test and acceptance pass on this shell's LAZYCLOUD_TEST_* settings and
-# exit with go test's status. The agent suite and acceptance reset the VM
-# before their first test, so they run one at a time.
+# A new VM has the cores and memory of CI's runner; LAZYCLOUD_VM_CPUS and
+# LAZYCLOUD_VM_MEMORY change them.
+#
+# test, acceptance and host-runtime pass on this shell's LAZYCLOUD_TEST_*
+# settings and exit with go test's status. The agent suite and acceptance
+# reset the VM before their first test, so they run one at a time.
 set -eu
 cd "$(dirname "$0")/../.."
 tree=$PWD
@@ -129,7 +134,7 @@ ready() {
 case "${1:-}" in
   up)
     install_virtiofsd
-    start 16 24GiB "mounts:
+    start 4 16GiB "mounts:
   - location: \"$checkout\"
     writable: true
 mountType: virtiofs"
@@ -150,6 +155,13 @@ mountType: virtiofs"
     UV_PYTHON_INSTALL_DIR="$state/python" UV_PYTHON_PREFERENCE=only-managed deploy/local/acceptance.sh prepare
     run deploy/local/acceptance.sh run "$@"
     ;;
+  host-runtime)
+    shift
+    ready
+    shell touch "$host_test_marker"
+    deploy/local/fetch-geesefs.sh
+    run deploy/local/host-runtime.sh "$@"
+    ;;
   role)
     ready
     case "${2:-}" in
@@ -166,5 +178,5 @@ mountType: virtiofs"
     ;;
   down) stop_vm ;;
   reset) delete_vm ;;
-  *) echo "usage: $0 up|test|acceptance|role|down|reset" >&2; exit 2 ;;
+  *) echo "usage: $0 up|test|acceptance|host-runtime|role|down|reset" >&2; exit 2 ;;
 esac
