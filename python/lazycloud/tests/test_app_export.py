@@ -337,7 +337,7 @@ def _serve_http_app(api: FakeApi) -> None:
     api.route("GET", "/edge/shop/openapi.json")(lambda _: json_reply(SHOP_SCHEMA))
 
 
-def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
+def test_export_gives_endpoints_request_and_web_routes_typed_methods(
     tmp_path: Path, fake_api: FakeApi
 ) -> None:
     _serve_http_app(fake_api)

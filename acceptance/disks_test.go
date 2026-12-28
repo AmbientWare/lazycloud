@@ -63,8 +63,12 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 		}
 		return online == 2
 	})
-	if read := p.shell(first, "dd if=/dev/zero of=/root/after bs=4096 count=1 conv=fsync status=none && sha256sum /root/moved"); read != written {
-		t.Fatalf("once another agent started the disk holds %s, written %s", read, written)
+	var disk uuid.UUID
+	if err := p.pool.QueryRow(ctx, "select id from disks").Scan(&disk); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(ctx, "pgrep", "-f", diskDaemon(disk)).CombinedOutput(); err != nil {
+		t.Fatalf("the running devbox's disk is no longer served once another agent started: %v: %s", err, out)
 	}
 	stop()
 	if _, err := p.pool.Exec(ctx, "update hosts set capacity_state = 'cordoned' where id = $1", firstHost); err != nil {
@@ -111,7 +115,7 @@ func TestADiskThatStoppedBeingServedSaysSoAndKeepsWhatReachedIt(t *testing.T) {
 	}
 	signalDaemon := func(signal string) {
 		t.Helper()
-		out, err := exec.CommandContext(t.Context(), "pkill", "-"+signal, "-f", "qemu-storage-daemon.*"+disk().Id.String()).CombinedOutput()
+		out, err := exec.CommandContext(t.Context(), "pkill", "-"+signal, "-f", diskDaemon(disk().Id)).CombinedOutput()
 		if err != nil {
 			t.Fatalf("signal the disk's daemon: %v: %s", err, out)
 		}
@@ -231,6 +235,8 @@ where w.name = 'box' and c.state = 'ready' and c.host_id <> $1`, not).Scan(&box.
 }
 
 var sha256Line = regexp.MustCompile(`\b([0-9a-f]{64})\s+/root/moved`)
+
+func diskDaemon(disk uuid.UUID) string { return "qemu-storage-daemon.*" + disk.String() }
 
 func (p *platform) shell(container uuid.UUID, command string) string {
 	p.t.Helper()

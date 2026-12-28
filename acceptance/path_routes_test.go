@@ -69,9 +69,9 @@ func readAll(t *testing.T, resp *http.Response) string {
 func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
-	source := p.upload(map[string]string{"app.py": endpointApp, "web.py": asgiApp})
+	source := p.upload(map[string]string{"app.py": endpointApp, "web.py": webApp})
 	p.deploy("api_demo", endpointSpec(source, "count_words", "app:count_words", "/word-count", apitypes.HttpMethodPOST))
-	p.deploy("web", asgiSpec(source, "service", "web:service", 8))
+	p.deploy("web", webSpec(source, "service", "web:service", 8))
 	session := p.session()
 
 	var detail apitypes.WorkloadDetail
