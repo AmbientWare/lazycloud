@@ -641,7 +641,7 @@ func at(deadline time.Time, f func()) (stop func() bool) {
 func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.RequestHead, rc *http.ResponseController, body *requestBody, deadline time.Time) (*exchangeState, error) {
 	p, err := e.stream(ctx, host)
 	if err != nil {
-		return nil, err
+		return nil, body.failure(ctx, err)
 	}
 	ex := &exchangeState{stream: p, body: body, rc: rc, sending: make(chan struct{}), deadline: deadline}
 	ex.stop = context.AfterFunc(ctx, func() { p.finish(status.Error(codes.Canceled, "the client left")) })
@@ -649,7 +649,7 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 	head.Held = held
 	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: head}}); err != nil {
 		ex.close()
-		return nil, fmt.Errorf("send request head: %w", err)
+		return nil, body.failure(ctx, fmt.Errorf("send request head: %w", err))
 	}
 	send := func() {
 		if body.client != nil && !body.upgrade {

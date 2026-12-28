@@ -14,6 +14,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
@@ -205,7 +206,8 @@ func (s *Storage) ExpireSupersededDatabaseBackups(ctx context.Context, databases
 	return int(n), nil
 }
 
-func (s *Storage) actuateSnapshots(ctx context.Context, q *Queries, logger *slog.Logger, out *BlockVolumePass) error {
+func (s *Storage) actuateSnapshots(ctx context.Context, conn *pgxpool.Conn, logger *slog.Logger, out *BlockVolumePass) error {
+	q := New(conn)
 	if err := q.ExpireBlockVolumeSnapshots(ctx); err != nil {
 		return fmt.Errorf("expire block volume snapshots: %w", err)
 	}
@@ -228,7 +230,7 @@ func (s *Storage) actuateSnapshots(ctx context.Context, q *Queries, logger *slog
 			if s.blockPaused(g) {
 				continue
 			}
-			p := &snapshotPass{s: s, q: q, logger: logger, client: s.blockClient(g), out: out, byID: map[string]ec2types.Snapshot{}, byRow: map[string]ec2types.Snapshot{}}
+			p := &snapshotPass{s: s, db: conn, q: q, logger: logger, client: s.blockClient(g), out: out, byID: map[string]ec2types.Snapshot{}, byRow: map[string]ec2types.Snapshot{}}
 			p.run(ctx, logger, g, groups[g.key()])
 		}
 		if len(rows) < blockBatch {
@@ -267,6 +269,7 @@ func (p *snapshotPass) run(ctx context.Context, logger *slog.Logger, g blockGrou
 
 type snapshotPass struct {
 	s      *Storage
+	db     *pgxpool.Conn
 	q      *Queries
 	logger *slog.Logger
 	client *ec2.Client
@@ -352,7 +355,7 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 				return fmt.Errorf("delete snapshot: %w", err)
 			}
 		}
-		billed, err := billing.Billed(ctx, p.s.pool, billing.StoredDatabaseBackup, r.ID)
+		billed, err := billing.Billed(ctx, p.db, billing.StoredDatabaseBackup, r.ID)
 		if err != nil || !billed {
 			return err
 		}

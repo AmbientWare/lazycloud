@@ -177,14 +177,9 @@ const refreshQueue = 1024
 // Run keeps the route table and container sets current from NOTIFY, and
 // publishes demand, until ctx ends.
 func (e *Edge) Run(ctx context.Context) error {
-	if err := e.registerOnce(ctx); err != nil {
+	if err := e.begin(ctx); err != nil && ctx.Err() == nil {
 		return err
 	}
-	routes, err := e.loadRoutes(ctx)
-	if err != nil {
-		return err
-	}
-	e.routes.Store(routes)
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return e.watch(ctx) })
 	g.Go(func() error { e.refreshContainers(ctx); return nil })
@@ -196,5 +191,17 @@ func (e *Edge) Run(ctx context.Context) error {
 	if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
 		return fmt.Errorf("edge: %w", err)
 	}
+	return nil
+}
+
+func (e *Edge) begin(ctx context.Context) error {
+	if err := e.registerOnce(ctx); err != nil {
+		return err
+	}
+	routes, err := e.loadRoutes(ctx)
+	if err != nil {
+		return err
+	}
+	e.routes.Store(routes)
 	return nil
 }
