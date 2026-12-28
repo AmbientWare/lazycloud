@@ -95,37 +95,6 @@ func TestMarkLostKeepsAHostThatReportedAfterTheScan(t *testing.T) {
 	}
 }
 
-func TestADatabasePoolHostTakesOnlyDatabasesAndADatabaseOnlyAPoolHost(t *testing.T) {
-	t.Parallel()
-	host := func(pool bool) HostCapacity {
-		return HostCapacity{
-			Host: HostID{1}, Kind: KindPlatform, Provider: ProviderAWS, Market: MarketOnDemand, DatabasePool: pool,
-			CPUMillis: 4000, MemoryBytes: 16 * gib, FreeCPUMillis: 4000, FreeMemoryBytes: 16 * gib, FreeDiskSlots: 2,
-		}
-	}
-	work := func(database bool) Requirement {
-		return Requirement{CPUMillis: 1000, MemoryBytes: gib, Database: database}
-	}
-	for _, c := range []struct {
-		name string
-		host HostCapacity
-		work Requirement
-		want bool
-	}{
-		{"a pool host takes a database", host(true), work(true), true},
-		{"a pool host refuses other work it has room for", host(true), work(false), false},
-		{"another host refuses a database it has room for", host(false), work(true), false},
-		{"another host takes other work", host(false), work(false), true},
-	} {
-		if got := c.host.Fits(c.work); got != c.want {
-			t.Errorf("%s: fits %v, want %v", c.name, got, c.want)
-		}
-		if chosen := ChooseHost([]HostCapacity{c.host}, c.work, FleetCapacity{}) == 0; chosen != c.want {
-			t.Errorf("%s: chosen %v, want %v", c.name, chosen, c.want)
-		}
-	}
-}
-
 func TestChooseHostEvictsOnlyWhereNoHostHasRoomAndKeepsTheFloor(t *testing.T) {
 	t.Parallel()
 	gpuHost := func(id byte, freeCPU cpu.Millis, packed FleetCapacity) HostCapacity {

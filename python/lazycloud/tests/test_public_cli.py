@@ -43,7 +43,11 @@ def test_json_mode_prints_only_an_error_and_exits_2_for_usage_and_1_for_other_fa
         ("cloud", "forget"),
         ("machine", "remove", "0192f0a0-0000-7000-8000-000000000002"),
         ("container", "delete-checkpoint", "0192f0a0-0000-7000-8000-000000000003"),
+        ("image", "delete", "img_0123456789abcdef01234567"),
+        ("disk", "delete", "scratch"),
+        ("artifact", "delete", "0192f0a0-0000-7000-8000-000000000004"),
         ("database", "delete", "orders"),
+        ("database", "credential", "delete", "orders", "reports"),
         ("database", "backup", "delete", "0192f0a0-0000-7000-8000-000000000001"),
     ],
 )

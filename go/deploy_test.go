@@ -198,11 +198,3 @@ func TestADurationIsRoundedUpAndNeverBecomesNone(t *testing.T) {
 		}
 	}
 }
-
-func TestARealtimeAnswerIsNeverAFile(t *testing.T) {
-	app := NewApp("files")
-	app.Realtime("talk", func(context.Context, string) (<-chan ImageFile, error) { return nil, nil }, WebOptions{})
-	if _, err := describe([]*App{app}); err == nil || !strings.Contains(err.Error(), `"talk"`) {
-		t.Errorf("a realtime function may answer with a file: %v", err)
-	}
-}

@@ -81,6 +81,20 @@ SANDBOX_COMMANDS = """
 /workspace docker compose -f docker-compose.yml build --no-cache --pull
 /srv python3 -c 'print(1)' {'A': '1'}
 """
+CODEX_VERSION = "1.2.3"
+# The CLI, told by the test which release of a coding agent is the latest.
+CLI = f"""
+import httpx
+from lazycloud.cli.main import start
+
+def latest(url, **_):
+    assert url == "https://registry.npmjs.org/@openai%2Fcodex/latest", url
+    asked = httpx.Request("GET", url)
+    return httpx.Response(200, json={{"version": "{CODEX_VERSION}"}}, request=asked)
+
+httpx.get = latest
+start()
+"""
 COMPOSE_FILE = b"services:\n  web: {image: nginx}\n  db: {image: postgres}\nvolumes: {data: {}}\n"
 
 
@@ -140,7 +154,7 @@ def options_deployed(
     for file in (directory / "files").iterdir():
         file.chmod(0o644)
     with running_platform() as api:
-        run(api, directory, home, "lazycloud", "deploy")
+        run(api, directory, home, sys.executable, "-c", CLI, "deploy")
         for sandbox in SANDBOXES:
             run(api, directory, home, "lazycloud", "prepare", f"app:{sandbox}")
     return api.requests

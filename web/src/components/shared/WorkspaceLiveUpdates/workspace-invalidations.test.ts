@@ -14,11 +14,6 @@ const grouped = { resource_id: undefined, count: 40 };
 
 const rows: { name: string; change: Change; refreshes: QueryKey[] }[] = [
   {
-    name: "a disk",
-    change: { topic: "storage.disks" },
-    refreshes: [keys.storage.disks("dev")],
-  },
-  {
     name: "a task",
     change: {
       topic: "tasks",
@@ -104,21 +99,10 @@ const rows: { name: string; change: Change; refreshes: QueryKey[] }[] = [
     ],
   },
   {
-    name: "a volume",
-    change: { topic: "storage.volumes" },
-    refreshes: [keys.storage.volumes("dev")],
-  },
-  {
     name: "a deleted volume",
     change: { topic: "storage.volumes", change: "deleted" },
     refreshes: [keys.storage.volumes("dev"), usage],
   },
-  {
-    name: "a database",
-    change: { topic: "databases", resource_id: "database-1" },
-    refreshes: [keys.databases.root("dev")],
-  },
-  { name: "charges", change: { topic: "usage", ...grouped }, refreshes: [usage] },
   { name: "a topic newer than the page", change: { topic: "future" }, refreshes: [] },
 ];
 

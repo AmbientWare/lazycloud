@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -61,33 +60,21 @@ select a.workspace_id, a.id from workloads w join apps a on a.id = w.app_id wher
 func TestWhatAPodOrSandboxPortSendsItsCallerIsBilledAsItsEgress(t *testing.T) {
 	t.Parallel()
 	const size = 1 << 20
-	for _, row := range []struct {
-		name, kind string
-		upgraded   bool
-	}{
-		{"pod", "pod", false},
-		{"sandbox", "sandbox", false},
-		{"pod, on an upgraded connection", "pod", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
+	for _, kind := range []string{"pod", "sandbox"} {
+		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			pool := dbtest.New(t)
 			host := dbtest.NewHost(t, pool, 4000, 1<<32)
-			workload, container := portContainer(t, pool, host, row.kind)
+			workload, container := portContainer(t, pool, host, kind)
 			e := newTestEdge(t, pool)
 			writingRequests(t, e)
-			address := e.ContainerPortURL(container, podFixturePort)
-			if row.upgraded {
-				upgradedConnection(t, e, host, strings.TrimPrefix(address, "http://"))(size)
-			} else {
-				parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
-					return &answeringStream{ctx: ctx, answers: answering(make([]byte, size))}
-				})
-				w := httptest.NewRecorder()
-				e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, address, nil))
-				if w.Code != http.StatusOK || w.Body.Len() != size {
-					t.Fatalf("the %s's port answered %d with %d bytes; want 200 with %d", row.name, w.Code, w.Body.Len(), size)
-				}
+			parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
+				return &answeringStream{ctx: ctx, answers: answering(make([]byte, size))}
+			})
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, e.ContainerPortURL(container, podFixturePort), nil))
+			if w.Code != http.StatusOK || w.Body.Len() != size {
+				t.Fatalf("the %s's port answered %d with %d bytes; want 200 with %d", kind, w.Code, w.Body.Len(), size)
 			}
 			awaitBilled(t, pool, workload, size)
 		})

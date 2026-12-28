@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -121,9 +120,9 @@ func start(t *testing.T, configure ...func(*hostsession.Config)) *harness {
 	return serveWith(t, dbtest.New(t), storagetest.Config(t), configure...)
 }
 
-func grantsLasting(d time.Duration) func(*hostsession.Config) {
-	return func(c *hostsession.Config) { c.LayerLifetime = d }
-}
+// refreshing makes a session sign its grants again a third of the way
+// through their two seconds.
+func refreshing(c *hostsession.Config) { c.LayerLifetime = 2 * time.Second }
 
 func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure ...func(*hostsession.Config)) *harness {
 	t.Helper()
@@ -444,52 +443,34 @@ func TestSessionReconcilesAndResendsAfterReconnect(t *testing.T) {
 	}
 }
 
-func TestAHostKeepsTheFeaturesItsAgentLastReported(t *testing.T) {
+func TestAHostsFeaturesAndAbilitiesAreWhatItsAgentLastSaidOrUnknown(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	for _, c := range []struct {
-		name     string
-		features []hostproto.AgentFeature
-		want     []string
-	}{
-		{"an agent that runs database nodes as their own uids", []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY}, []string{string(compute.AgentDatabaseIdentity)}},
-		{"an agent that names no feature", nil, []string{}},
-	} {
-		sessionCtx, cancel := context.WithCancel(ctx)
-		h.helloSettled(sessionCtx, host, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Features: c.features})
-		if got := dbtest.One[[]string](t, h.pool, "select agent_features from hosts where id = $1", uuid.UUID(host)); !slices.Equal(got, c.want) {
-			t.Errorf("%s: the host has features %v, want %v", c.name, got, c.want)
-		}
-		cancel()
-	}
-}
-
-func TestAHostsAbilitiesAreWhatItsAgentLastSaidOrUnknown(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	abilities := func() string {
+	said := func() string {
 		t.Helper()
 		return dbtest.One[string](t, h.pool, `
-select coalesce(runs_docker::text, 'unknown') || ' ' || coalesce(checkpoints::text, 'unknown') from hosts where id = $1`, uuid.UUID(host))
+select agent_features::text || ' ' || coalesce(runs_docker::text, 'unknown') || ' ' || coalesce(checkpoints::text, 'unknown') from hosts where id = $1`, uuid.UUID(host))
 	}
-	if got := abilities(); got != "unknown unknown" {
-		t.Fatalf("a host that has not connected: docker and checkpoint are %q, want both unknown", got)
+	if got := said(); got != "{} unknown unknown" {
+		t.Fatalf("a host that has not connected has features, docker and checkpoint %q, want none and both unknown", got)
 	}
 	for _, c := range []struct {
-		name string
-		said *hostproto.HostAbilities
-		want string
+		name  string
+		hello *hostproto.Hello
+		want  string
 	}{
-		{"a host that runs Docker workloads and cannot checkpoint", &hostproto.HostAbilities{Docker: true}, "true false"},
-		{"a host that checkpoints and cannot run Docker workloads", &hostproto.HostAbilities{Checkpoint: true}, "false true"},
-		{"an agent that does not say", nil, "unknown unknown"},
+		{"a host that runs Docker workloads and database nodes as their own uids", &hostproto.Hello{
+			Features: []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY}, Abilities: &hostproto.HostAbilities{Docker: true},
+		}, "{" + string(compute.AgentDatabaseIdentity) + "} true false"},
+		{"a host that only checkpoints", &hostproto.Hello{Abilities: &hostproto.HostAbilities{Checkpoint: true}}, "{} false true"},
+		{"an agent that does not say", &hostproto.Hello{}, "{} unknown unknown"},
 	} {
 		sessionCtx, cancel := context.WithCancel(ctx)
-		h.helloSettled(sessionCtx, host, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Abilities: c.said})
-		if got := abilities(); got != c.want {
-			t.Errorf("%s: docker and checkpoint are %q, want %q", c.name, got, c.want)
+		c.hello.BootId, c.hello.AgentVersion = "boot-1", "v1"
+		h.helloSettled(sessionCtx, host, c.hello)
+		if got := said(); got != c.want {
+			t.Errorf("%s: features, docker and checkpoint are %q, want %q", c.name, got, c.want)
 		}
 		cancel()
 	}

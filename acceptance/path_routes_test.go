@@ -112,6 +112,17 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 	if status, _, body := p.apiRaw(http.MethodGet, base+"/headers"); status != http.StatusOK || strings.Contains(body, p.token) {
 		t.Fatalf("GET headers with a token: %d %s", status, body)
 	}
+	own := p.describe("web", apitypes.WorkloadKindWeb, "service").Url
+	status, _, body := p.call(http.MethodGet, own+"/headers", "")
+	seen.Headers = nil
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &seen) != nil {
+		t.Fatalf("GET headers on the app's own host: %d %s", status, body)
+	}
+	host := strings.TrimPrefix(own, "http://")
+	if seen.Headers["authorization"] != "" || seen.Headers["host"] != host || seen.Headers["x-forwarded-host"] != host ||
+		seen.Headers["x-forwarded-proto"] != "http" || !strings.HasPrefix(seen.Headers["x-forwarded-for"], "127.0.0.1") {
+		t.Fatalf("the app on its own host saw %v", seen.Headers)
+	}
 
 	events := p.browser(http.MethodGet, base+"/events", session, "", false)
 	heldEvents(t, events.Body, func() {

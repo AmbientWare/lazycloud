@@ -220,8 +220,10 @@ def snapshots() -> dict[str, Any]:
     box = scratch.create()
     try:
         box.fs.write_bytes("kept.txt", b"kept")
-        saved = box.create_image_from_filesystem()
         snapshot = box.snapshot_memory()
+        # Saving an image takes as long as it is large.
+        box.run("rm -rf /opt/runtime-python")
+        saved = box.create_image_from_filesystem()
     finally:
         box.terminate()
     image = lazycloud.Image.from_id(saved)

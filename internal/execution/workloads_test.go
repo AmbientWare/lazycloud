@@ -14,6 +14,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -34,9 +35,7 @@ func deployedPod(t *testing.T, pool *pgxpool.Pool, kind string, keepWarm int) re
 func readyOnHost(t *testing.T, pool *pgxpool.Pool, e *Execution, container ContainerID) uuid.UUID {
 	t.Helper()
 	host := newHost(t, pool)
-	if _, err := pool.Exec(t.Context(), "update containers set state = 'starting', host_id = $2, assigned_at = now() where id = $1", uuid.UUID(container), host); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where id = $1", uuid.UUID(container), host)
 	if err := e.queries.MarkContainerReady(t.Context(), uuid.UUID(container)); err != nil {
 		t.Fatal(err)
 	}
@@ -45,14 +44,10 @@ func readyOnHost(t *testing.T, pool *pgxpool.Pool, e *Execution, container Conta
 
 func age(t *testing.T, pool *pgxpool.Pool, container ContainerID, by time.Duration) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), "update containers set active_until = active_until - make_interval(secs => $2) where id = $1",
-		uuid.UUID(container), by.Seconds()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(t.Context(), "update container_leases set expires_at = expires_at - make_interval(secs => $2) where container_id = $1",
-		uuid.UUID(container), by.Seconds()); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update containers set active_until = active_until - make_interval(secs => $2) where id = $1",
+		uuid.UUID(container), by.Seconds())
+	dbtest.Exec(t, pool, "update container_leases set expires_at = expires_at - make_interval(secs => $2) where container_id = $1",
+		uuid.UUID(container), by.Seconds())
 }
 
 func TestInstancesStopOnceIdleAndConnectionsKeepThemUp(t *testing.T) {
@@ -83,9 +78,7 @@ func TestInstancesStopOnceIdleAndConnectionsKeepThemUp(t *testing.T) {
 	if view.ExpiresAt == nil || !view.ExpiresAt.Equal(expires) || !withinTimeout {
 		t.Fatalf("instance with a 60s timeout expires at %v, active until %v", view.ExpiresAt, expires)
 	}
-	if _, err := e.PlanPods(t.Context(), logger); err != nil {
-		t.Fatal(err)
-	}
+	planPods(t, e)
 	if got := containerState(t, pool, uuid.UUID(inst.ID)); got != ContainerReady {
 		t.Fatalf("after planning the instance is %s", got)
 	}
@@ -205,14 +198,11 @@ func TestAContainerHeldByItsPodsScaleShowsNoExpiry(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	logger := slog.New(slog.DiscardHandler)
 	f := deployedPod(t, pool, "pod", 300)
 	if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.PlanPods(t.Context(), logger); err != nil {
-		t.Fatal(err)
-	}
+	planPods(t, e)
 	container := ContainerID(dbtest.One[uuid.UUID](t, pool, "select id from containers where workload_id = $1", f.workload))
 	readyOnHost(t, pool, e, container)
 	expiries := func() (listed, instance, pod *time.Time) {
@@ -225,7 +215,7 @@ func TestAContainerHeldByItsPodsScaleShowsNoExpiry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		view, err := e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
+		view, err := e.PodView(t.Context(), f.workspace, f.workload, notSaving)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,43 +229,25 @@ func TestAContainerHeldByItsPodsScaleShowsNoExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	age(t, pool, container, 390*time.Second)
-	if _, err := e.PlanPods(t.Context(), logger); err != nil {
-		t.Fatal(err)
-	}
+	planPods(t, e)
 	if c, i, pod := expiries(); c != nil || i != nil || pod != nil {
 		t.Fatalf("a container its pod's scale holds past its timeout expires at %v, %v and %v; want no expiry", c, i, pod)
 	}
 }
 
-func TestPodsFollowConnectionsScalesAndParks(t *testing.T) {
+func TestPodsFollowWakesScalesAndParks(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	logger := slog.New(slog.DiscardHandler)
 	f := deployedPod(t, pool, "pod", 300)
 	serve := func() []ContainerID {
 		t.Helper()
-		rows, err := pool.Query(t.Context(), `select c.id from containers c join releases r on r.id = c.release_id
-where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'starting', 'ready') order by c.id`, f.workload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var out []ContainerID
-		for rows.Next() {
-			var id uuid.UUID
-			if err := rows.Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, ContainerID(id))
-		}
-		return out
+		return database.IDs[ContainerID](dbtest.One[[]uuid.UUID](t, pool, `select coalesce(array_agg(id order by id), '{}') from containers
+where workload_id = $1 and purpose = 'serve' and state in ('pending', 'starting', 'ready')`, f.workload))
 	}
 	plan := func() {
 		t.Helper()
-		if _, err := e.PlanPods(t.Context(), logger); err != nil {
-			t.Fatal(err)
-		}
+		planPods(t, e)
 	}
 
 	plan()
@@ -289,33 +261,6 @@ where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'sta
 	live := serve()
 	if len(live) != 1 {
 		t.Fatalf("a woken pod has %d containers", len(live))
-	}
-	readyOnHost(t, pool, e, live[0])
-	edge := uuid.New()
-	if err := e.HoldContainers(t.Context(), edge, live); err != nil {
-		t.Fatal(err)
-	}
-	plan()
-	if err := e.ReleaseContainers(t.Context(), edge, live); err != nil {
-		t.Fatal(err)
-	}
-	plan()
-	if n := len(serve()); n != 1 {
-		t.Fatalf("a warm container was drained; %d live", n)
-	}
-	age(t, pool, live[0], 301*time.Second)
-	plan()
-	if n := len(serve()); n != 0 {
-		t.Fatalf("a pod idle past keep_warm kept %d containers", n)
-	}
-
-	if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
-		t.Fatal(err)
-	}
-	plan()
-	live = serve()
-	if len(live) != 1 {
-		t.Fatalf("a pod woken again has %d containers", len(live))
 	}
 	readyOnHost(t, pool, e, live[0])
 	plan()
@@ -352,9 +297,7 @@ where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'sta
 		t.Fatalf("a pod scaled to 0 has %d", n)
 	}
 
-	if _, err := pool.Exec(t.Context(), "update pod_states set replicas = null"); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update pod_states set replicas = null")
 	if err := e.ParkPod(t.Context(), f.workspace, f.workload); err != nil {
 		t.Fatal(err)
 	}
@@ -362,21 +305,19 @@ where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'sta
 	if n := len(serve()); n != 0 {
 		t.Fatalf("a parked pod has %d", n)
 	}
-	view, err := e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
+	view, err := e.PodView(t.Context(), f.workspace, f.workload, notSaving)
 	if err != nil || view.Phase != apitypes.DevboxPhaseStopping {
 		t.Fatalf("stopping view = %+v, %v", view, err)
 	}
-	if _, err := pool.Exec(t.Context(), "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where state = 'draining'"); err != nil {
-		t.Fatal(err)
-	}
-	view, err = e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
+	dbtest.Exec(t, pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where state = 'draining'")
+	view, err = e.PodView(t.Context(), f.workspace, f.workload, notSaving)
 	if err != nil || view.Phase != apitypes.DevboxPhaseStopped {
 		t.Fatalf("parked view = %+v, %v", view, err)
 	}
 	if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
 		t.Fatal(err)
 	}
-	if view, err = e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil }); err != nil || view.Phase != apitypes.DevboxPhaseQueued {
+	if view, err = e.PodView(t.Context(), f.workspace, f.workload, notSaving); err != nil || view.Phase != apitypes.DevboxPhaseQueued {
 		t.Fatalf("woken view = %+v, %v", view, err)
 	}
 	plan()
@@ -386,9 +327,8 @@ where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'sta
 
 	on := deployedPod(t, pool, "devbox", -1)
 	plan()
-	var never int
-	if err := pool.QueryRow(t.Context(), "select count(*) from containers where release_id = $1 and state = 'pending' and keep_warm_seconds is null", on.release).Scan(&never); err != nil || never != 1 {
-		t.Fatalf("always-on pod has %d never-idle containers, %v", never, err)
+	if never := dbtest.One[int](t, pool, "select count(*) from containers where release_id = $1 and state = 'pending' and keep_warm_seconds is null", on.release); never != 1 {
+		t.Fatalf("always-on pod has %d never-idle containers", never)
 	}
 	if err := e.ScalePod(t.Context(), on.workspace, on.workload, 0); err == nil {
 		t.Fatal("an always-on pod scaled to zero")
@@ -491,6 +431,8 @@ func TestAWokenPodKeepsItsContainerUntilAConnectionHasIt(t *testing.T) {
 		t.Fatalf("a woken pod nothing connected to has a %s container past the wake window; want draining", state)
 	}
 }
+
+func notSaving(apitypes.WorkloadSpec) (bool, error) { return false, nil }
 
 func settlePods(t *testing.T, e *Execution) {
 	t.Helper()

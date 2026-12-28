@@ -10,29 +10,17 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func startOnHost(t *testing.T, e *Execution, f releaseFixture, host uuid.UUID) []ContainerID {
 	t.Helper()
-	rows, err := e.pool.Query(t.Context(), `update containers c set state = 'starting', host_id = $2, assigned_at = now()
-from releases r where r.id = c.release_id and r.workload_id = $1 and c.state = 'pending' returning c.id`, f.workload, host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var out []ContainerID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, ContainerID(id))
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return out
+	return database.IDs[ContainerID](dbtest.One[[]uuid.UUID](t, e.pool, `
+with started as (
+    update containers c set state = 'starting', host_id = $2, assigned_at = now()
+    from releases r where r.id = c.release_id and r.workload_id = $1 and c.state = 'pending' returning c.id
+) select coalesce(array_agg(id), '{}') from started`, f.workload, host))
 }
 
 func exited(t *testing.T, e *Execution, host uuid.UUID, container ContainerID, exit ContainerExit) {
@@ -63,11 +51,7 @@ func TestExitsBeforeReadyCountAsStartFailures(t *testing.T) {
  "autoscaler": {"min_containers": 1, "max_containers": 1}}`)
 	failures := func() int {
 		t.Helper()
-		var n int
-		if err := pool.QueryRow(t.Context(), "select start_failures from releases where id = $1", f.release).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
+		return dbtest.One[int](t, pool, "select start_failures from releases where id = $1", f.release)
 	}
 	task := submit(t, e, f, 1)[0]
 
@@ -120,10 +104,7 @@ func TestFailedStartsBackOff(t *testing.T) {
 			exited(t, e, host, c, ContainerExit{Reason: StopCrashed, Message: "exit code 3"})
 		}
 		result := planPods(t, e)
-		var stopped time.Time
-		if err := pool.QueryRow(t.Context(), "select max(stopped_at) from containers where release_id = $1", f.release).Scan(&stopped); err != nil {
-			t.Fatal(err)
-		}
+		stopped := dbtest.One[time.Time](t, pool, "select max(stopped_at) from containers where release_id = $1", f.release)
 		if result.Created != 0 || !result.RetryAt.Equal(stopped.Add(delay)) {
 			t.Fatalf("after failure %d: started %d, retry at %s; want none until %s after the stop at %s",
 				n+1, result.Created, result.RetryAt, delay, stopped)
@@ -167,10 +148,7 @@ stopped_at = now() - interval '1 hour' where id = $1`, uuid.UUID(failed))
 			t.Fatalf("the retried release started %d containers, want 1 at once", created)
 		}
 		dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where release_id = $1 and state = 'pending'", f.release, host)
-		var fresh uuid.UUID
-		if err := pool.QueryRow(t.Context(), "select id from containers where release_id = $1 and state = 'starting'", f.release).Scan(&fresh); err != nil {
-			t.Fatal(err)
-		}
+		fresh := dbtest.One[uuid.UUID](t, pool, "select id from containers where release_id = $1 and state = 'starting'", f.release)
 		const cause = "exit code 1: secret DATABASE_URL is not set"
 		exited(t, e, host, ContainerID(fresh), ContainerExit{Reason: StopCrashed, Message: cause})
 		task, err := e.GetTask(t.Context(), l, f.workspace, first.ID, 0)
@@ -216,7 +194,7 @@ update releases set start_failures = $2 where id = $1`, f.release, failures, ago
 		}
 		failAll(time.Hour, StartFailureLimit)
 		dbtest.Exec(t, pool, "update pod_states set woken_at = now() - interval '1 hour'")
-		view, err := e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
+		view, err := e.PodView(t.Context(), f.workspace, f.workload, notSaving)
 		if err != nil || view.Phase != apitypes.DevboxPhaseFailed || !strings.Contains(view.Reason, reason) || view.Failed == nil {
 			t.Fatalf("view of a release past the start failure limit = %+v, %v", view, err)
 		}

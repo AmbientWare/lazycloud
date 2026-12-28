@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -12,10 +14,12 @@ func TestUnfundedAccountsAreWarnedAndKeepTheirDataForTheRetentionWindow(t *testi
 	f := newFixture(t)
 	owner := f.user()
 	ws := f.workspace(owner)
-	idle := f.user()
+	idle, database := f.user(), f.user()
 	f.workspace(idle)
-	f.account(owner)
-	f.account(idle)
+	f.database(f.workspace(database), 1)
+	for _, user := range []uuid.UUID{owner, idle, database} {
+		f.account(user)
+	}
 	dbtest.Exec(t, f.pool, "insert into volumes (workspace_id, name) values ($1, 'data')", ws)
 	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0")
 
@@ -27,9 +31,9 @@ func TestUnfundedAccountsAreWarnedAndKeepTheirDataForTheRetentionWindow(t *testi
 		}
 		return result
 	}
-	// Only the account that stores data starts a period, once.
-	if result := sweep(); result.Started != 1 {
-		t.Fatalf("started %d periods", result.Started)
+	// Only the accounts that store data start a period, once.
+	if result := sweep(); result.Started != 2 || dbtest.One[bool](t, f.pool, "select exists (select 1 from unfunded_periods where user_id = $1)", idle) {
+		t.Fatalf("started %d periods, want one for the volume's account and one for the database's", result.Started)
 	}
 	if result := sweep(); result.Started != 0 {
 		t.Fatalf("a second sweep started %d periods", result.Started)
@@ -49,7 +53,7 @@ func TestUnfundedAccountsAreWarnedAndKeepTheirDataForTheRetentionWindow(t *testi
 	if result := sweep(); result.Ended != 1 {
 		t.Fatalf("ended %d periods", result.Ended)
 	}
-	if err := f.pool.QueryRow(t.Context(), "select state from email_outbox").Scan(&state); err != nil || state != "discarded" {
+	if err := f.pool.QueryRow(t.Context(), "select state from email_outbox where recipient = $1", f.email(owner)).Scan(&state); err != nil || state != "discarded" {
 		t.Fatalf("warning after credit returned: %s %v", state, err)
 	}
 
@@ -60,7 +64,7 @@ func TestUnfundedAccountsAreWarnedAndKeepTheirDataForTheRetentionWindow(t *testi
 	if expired, err := f.billing.ExpiredUnfunded(t.Context()); err != nil || len(expired) != 0 {
 		t.Fatalf("expired before the window: %+v %v", expired, err)
 	}
-	dbtest.Exec(t, f.pool, "update unfunded_periods set started_at = now() - $1::interval where ended_at is null", UnfundedRetention+time.Minute)
+	dbtest.Exec(t, f.pool, "update unfunded_periods set started_at = now() - $1::interval where user_id = $2 and ended_at is null", UnfundedRetention+time.Minute, owner)
 	// Credit granted on the last day keeps the data before any rollup has
 	// counted it.
 	late := f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:late", amount: 5 * NanosPerUSD, effective: f.now()})

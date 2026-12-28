@@ -3,6 +3,7 @@ package images_test
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -158,9 +159,13 @@ func TestTransientMirrorFailuresBuildAgain(t *testing.T) {
 	if second == first {
 		t.Fatal("a transient failure was not built again")
 	}
-	placeAndStart(t, f, host)
+	container := placeAndStart(t, f, host)
 	expire(second)
 	f.conversionFailure(t, ws, id, reference)
+	if commands, err := f.execution.HostCommands(t.Context(), host); err != nil || !slices.ContainsFunc(commands.Stop,
+		func(stop execution.StopCommand) bool { return stop.Container == container }) {
+		t.Fatalf("the host is not told to stop a build past its deadline: %+v %v", commands, err)
+	}
 
 	_, content := f.pinned(t, ws, "c")
 	f.conversion(t, ws, id, content)

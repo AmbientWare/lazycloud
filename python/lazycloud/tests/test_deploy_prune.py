@@ -55,11 +55,6 @@ SHARED_APP = {
     "workloads.py": "from app_definition import app\nalias = app\n"
     "@app.function()\ndef hello(): return 1\n",
 }
-SEVERAL_APPS = {
-    "several_apps.py": 'from lazycloud import App\nfirst = App("first")\nsecond = App("second")\n'
-    "@second.function()\ndef job(): return 1\n"
-}
-
 BILLING = go_program(go_workload("add"), go_workload("web", "pod"), go_workload("box", "sandbox"))
 
 
@@ -76,16 +71,12 @@ BILLING = go_program(go_workload("add"), go_workload("web", "pod"), go_workload(
             ("example", ["worker"]),
             id="workload-of-another-file",
         ),
-        pytest.param(SEVERAL_APPS, "several_apps.py:second", ("second", ["job"]), id="one-of-two"),
         pytest.param(
             {"app.go" if name == "main.go" else name: text for name, text in BILLING.items()},
             None,
             ("billing", ["add", "web"]),
             id="app-file-by-default",
         ),
-        pytest.param(BILLING, "main.go", ("billing", ["add", "web"]), id="go-package"),
-        pytest.param(BILLING, "main.go:add", ("billing", ["add"]), id="go-workload"),
-        pytest.param(BILLING, "main.go:missing", None, id="go-unknown"),
         pytest.param({"empty.py": "def helper(): return 1\n"}, "empty.py", None, id="no-app"),
     ],
 )

@@ -38,11 +38,6 @@ var _ = app.Endpoint("price", func(_ context.Context, in orderInput) (map[string
 	return map[string]float64{"total": in.Order.total()}, nil
 }, lazycloud.EndpointOptions{Resources: small, HTTPOptions: lazycloud.HTTPOptions{KeepWarm: warm}, Route: "/price"})
 
-var _ = app.Endpoint("slow", func(ctx context.Context, _ lazycloud.None) (lazycloud.None, error) {
-	<-ctx.Done()
-	return lazycloud.None{}, ctx.Err()
-}, lazycloud.EndpointOptions{Resources: small, HTTPOptions: lazycloud.HTTPOptions{KeepWarm: warm, Timeout: 30 * time.Second}})
-
 var _ = app.Endpoint("ready", func(context.Context, lazycloud.None) (map[string]any, error) {
 	return map[string]any{"started": len(started), "secret": os.Getenv("CONFORMANCE_SECRET") != ""}, nil
 }, lazycloud.EndpointOptions{

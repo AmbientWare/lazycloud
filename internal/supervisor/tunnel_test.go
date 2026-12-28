@@ -58,6 +58,7 @@ func (h *controlHarness) dialTunnel(target string) (*tunnelConn, int, []byte) {
 }
 
 func TestPortTunnelSplicesBothWaysWithHalfClose(t *testing.T) {
+	t.Parallel()
 	h := startControl(t, nil)
 	listener := testkit.Listen(t)
 	defer func() { _ = listener.Close() }()
@@ -172,6 +173,7 @@ func (h *controlHarness) sshClient(keys sshKeys, user string, signer ssh.Signer)
 }
 
 func TestSSHAcceptsOnlyAuthorityCertificatesForRoot(t *testing.T) {
+	t.Parallel()
 	keys := newSSHKeys(t)
 	h := startControl(t, keys.identity)
 	if _, err := h.sshClient(keys, "root", certificate(t, keys.ca, "root")); err != nil {
@@ -197,6 +199,7 @@ type endOfInput struct{ ssh.Channel }
 func (e endOfInput) Close() error { return e.CloseWrite() }
 
 func TestSSHSessionsExecShellSignalSFTPAndForwarding(t *testing.T) {
+	t.Parallel()
 	keys := newSSHKeys(t)
 	h := startControl(t, keys.identity)
 	client, err := h.sshClient(keys, "root", certificate(t, keys.ca, "root"))

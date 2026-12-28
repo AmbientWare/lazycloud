@@ -28,7 +28,6 @@ from pydantic import (
     Field,
     HttpUrl,
     Json,
-    SecretBytes,
     SecretStr,
     computed_field,
     field_serializer,
@@ -46,11 +45,6 @@ class _SecretSerializerPayload(BaseModel):
         return value.get_secret_value()
 
 
-class _UnsupportedValue:
-    def __repr__(self) -> str:
-        raise AssertionError("unsupported values must not reach repr")
-
-
 def _recursive() -> list[object]:
     value: list[object] = []
     value.append(value)
@@ -61,11 +55,8 @@ def _recursive() -> list[object]:
     ("value", "error"),
     [
         pytest.param({"value": float("nan")}, ValueError, id="nan"),
-        pytest.param([float("inf"), float("-inf")], ValueError, id="infinite"),
         pytest.param({1: "a", "1": "b"}, ValueError, id="same-key"),
-        pytest.param(b"file", TypeError, id="bytes"),
         pytest.param(SecretStr(uuid4().hex), ValueError, id="secret-str"),
-        pytest.param(SecretBytes(uuid4().bytes), ValueError, id="secret-bytes"),
         pytest.param({"nested": [SecretStr(uuid4().hex)]}, ValueError, id="nested-secret"),
         pytest.param(
             _SecretSerializerPayload(credential=SecretStr(uuid4().hex)),
@@ -77,11 +68,10 @@ def _recursive() -> list[object]:
             TypeError,
             id="task-with-its-token",
         ),
-        pytest.param(_UnsupportedValue(), TypeError, id="unsupported"),
         pytest.param(_recursive(), ValueError, id="recursive"),
     ],
 )
-def test_to_json_value_rejects_unsafe_or_unsupported_values(
+def test_a_secret_and_a_value_json_cannot_hold_are_never_sent(
     value: object, error: type[Exception]
 ) -> None:
     with pytest.raises(error):

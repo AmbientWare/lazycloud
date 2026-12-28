@@ -18,6 +18,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/observability"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type fixture struct {
@@ -112,7 +113,7 @@ func runHub(t *testing.T, pool *pgxpool.Pool, cfg observability.ChangesConfig, w
 		if reason := sub.TakeReset(); reason != observability.ResetMissed {
 			t.Fatalf("first reset %q", reason)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("the hub did not start listening")
 	}
 	return hub, sub
@@ -123,7 +124,7 @@ func nextEvent(t *testing.T, sub *observability.Subscription) (observability.Cha
 	select {
 	case e := <-sub.Events():
 		return e, decodeFrame(t, e.Frame)
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("no change event")
 	}
 	return observability.ChangeEvent{}, apitypes.ChangeEvent{}

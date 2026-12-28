@@ -67,6 +67,8 @@ type httpHarness struct {
 	client *http.Client
 }
 
+// startHTTP's tests run one at a time: a worker's socket is named for its
+// process and slot, and this process runs every test's supervisor.
 func startHTTP(t *testing.T, handler string, kind hostproto.HttpKind, workers int32) *httpHarness {
 	t.Helper()
 	python, err := filepath.Abs("../../.venv/bin/python")
@@ -81,7 +83,6 @@ func startHTTP(t *testing.T, handler string, kind hostproto.HttpKind, workers in
 		t.Skipf("the HTTP runner needs the repository virtual environment (uv sync --group dev): %v", err)
 	}
 	h := startSupervisor(t)
-	t.Setenv("PYTHONPATH", "")
 	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "app.py"), []byte(httpApp), 0o600); err != nil {
 		t.Fatal(err)
@@ -295,29 +296,18 @@ func TestAWorkerThatEndsARequestWithoutAnAnswerIsNotSentItAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []struct {
-		name     string
-		answered int
-	}{
-		{"on a new connection", 0},
-		{"on a connection that answered before", 1},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			h := startHTTP(t, "app:crashing", hostproto.HttpKind_HTTP_KIND_WEB, 1)
-			for range row.answered {
-				if status, _, body := h.get(t, "answer"); status != http.StatusOK {
-					t.Fatalf("a request the worker answers: %d %q", status, body)
-				}
-			}
-			// Busy would tell the edge that nothing reached the workload, and it would send the request elsewhere.
-			status, header, body := h.get(t, "crash")
-			var answer any
-			if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusBadGateway || header.Get(BusyHeader) != "" {
-				t.Fatalf("answered %d busy=%q %q; want 502 and not busy", status, header.Get(BusyHeader), body)
-			}
-			if err := document.Components.Schemas["Error"].Value.VisitJSON(answer); err != nil {
-				t.Fatalf("answered %s, which is not the contract's Error: %v", body, err)
-			}
-		})
+	h := startHTTP(t, "app:crashing", hostproto.HttpKind_HTTP_KIND_WEB, 1)
+	// A connection that answered before is the one a client would retry on.
+	if status, _, body := h.get(t, "answer"); status != http.StatusOK {
+		t.Fatalf("a request the worker answers: %d %q", status, body)
+	}
+	// Busy would tell the edge that nothing reached the workload, and it would send the request elsewhere.
+	status, header, body := h.get(t, "crash")
+	var answer any
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusBadGateway || header.Get(BusyHeader) != "" {
+		t.Fatalf("answered %d busy=%q %q; want 502 and not busy", status, header.Get(BusyHeader), body)
+	}
+	if err := document.Components.Schemas["Error"].Value.VisitJSON(answer); err != nil {
+		t.Fatalf("answered %s, which is not the contract's Error: %v", body, err)
 	}
 }

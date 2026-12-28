@@ -106,52 +106,49 @@ func TestWaitTasksWakesOnAFinishDuringTheWait(t *testing.T) {
 		t.Fatalf("claim: %v, %v", claimed, err)
 	}
 	last := claimed[len(claimed)-1]
-	type got struct {
-		wait TaskWait
-		err  error
-	}
 	wait := afterFirstPass(t, pool, func(e *Execution) {
 		if _, err := e.WaitTasks(t.Context(), l, f.workspace, taskIDs(tasks), 0); err != nil {
 			t.Fatal(err)
 		}
-	}, func(e *Execution) got {
-		found, err := e.WaitTasks(t.Context(), l, f.workspace, taskIDs(tasks), 10*time.Second)
-		return got{found, err}
+	}, func(ctx context.Context, e *Execution) []FinishedTask {
+		found, err := e.WaitTasks(ctx, l, f.workspace, taskIDs(tasks), untilWoken)
+		if err != nil {
+			t.Error(err)
+		}
+		return found.Finished
 	})
 	if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
 		Attempt: last.Attempt, State: AttemptSucceeded, Result: []byte("7"),
 	}}})[0]; err != nil {
 		t.Fatal(err)
 	}
-	r := <-wait
-	if finished := r.wait.Finished; r.err != nil || len(finished) != 1 || finished[0].Task.ID != last.Task ||
+	if finished := <-wait; len(finished) != 1 || finished[0].Task.ID != last.Task ||
 		finished[0].Result == nil || string(finished[0].Result.Value) != "7" {
-		t.Fatalf("finished %+v, %v; want the task completed during the wait, with its result", finished, r.err)
+		t.Fatalf("finished %+v; want the task completed during the wait, with its result", finished)
 	}
 
 	first := claimed[0]
 	if _, err := e.TaskResult(t.Context(), f.workspace, first.Task); !errors.Is(err, ErrTaskNotFinished) {
 		t.Fatalf("result while running: got %v, want ErrTaskNotFinished", err)
 	}
-	type gotTask struct {
-		task Task
-		err  error
-	}
 	single := afterFirstPass(t, pool, func(e *Execution) {
 		if _, err := e.GetTask(t.Context(), l, f.workspace, first.Task, 0); err != nil {
 			t.Fatal(err)
 		}
-	}, func(e *Execution) gotTask {
-		task, err := e.GetTask(t.Context(), l, f.workspace, first.Task, 10*time.Second)
-		return gotTask{task, err}
+	}, func(ctx context.Context, e *Execution) TaskStatus {
+		task, err := e.GetTask(ctx, l, f.workspace, first.Task, untilWoken)
+		if err != nil {
+			t.Error(err)
+		}
+		return task.Status
 	})
 	if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
 		Attempt: first.Attempt, State: AttemptSucceeded, Result: []byte("1"),
 	}}})[0]; err != nil {
 		t.Fatal(err)
 	}
-	if r := <-single; r.err != nil || r.task.Status != TaskSucceeded {
-		t.Fatalf("single-task wait returned %s, %v; want the completion to wake it", r.task.Status, r.err)
+	if got := <-single; got != TaskSucceeded {
+		t.Fatalf("single-task wait returned %s; want the completion to wake it", got)
 	}
 }
 
@@ -170,9 +167,7 @@ func TestWaitTasksReportsTasksOutsideTheWorkspaceAsMissing(t *testing.T) {
 		t.Fatalf("other workspace: %+v, %v; want every task missing", got, err)
 	}
 	unknown := TaskID(uuid.New())
-	beforeWaitEnds, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	got, err = e.WaitTasks(beforeWaitEnds, l, f.workspace, []TaskID{tasks[0].ID, unknown, tasks[1].ID}, time.Hour)
+	got, err = e.WaitTasks(t.Context(), l, f.workspace, []TaskID{tasks[0].ID, unknown, tasks[1].ID}, 0)
 	if err != nil || !slices.Equal(got.Missing, []TaskID{unknown}) ||
 		len(got.Finished) != 1 || got.Finished[0].Task.ID != tasks[1].ID {
 		t.Fatalf("unknown id: %+v, %v", got, err)

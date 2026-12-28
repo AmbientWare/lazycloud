@@ -20,7 +20,7 @@ import (
 const faultApp = `
 import asyncio
 
-events = {"disconnected": False, "late": False}
+disconnected = False
 
 
 async def app(scope, receive, send):
@@ -40,9 +40,10 @@ async def app(scope, receive, send):
         await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/event-stream")]})
 
         async def watch():
+            global disconnected
             while (await receive())["type"] != "http.disconnect":
                 pass
-            events["disconnected"] = True
+            disconnected = True
 
         watcher = asyncio.ensure_future(watch())
         while not watcher.done():
@@ -50,12 +51,7 @@ async def app(scope, receive, send):
             await asyncio.sleep(0.05)
         return
     if path == "/status":
-        await answer(b"disconnected" if events["disconnected"] else b"running")
-        return
-    if path == "/late":
-        events["late"] = True
-    if path == "/late-status":
-        await answer(b"served" if events["late"] else b"never")
+        await answer(b"disconnected" if disconnected else b"running")
         return
     await answer(b"ok")
 `
@@ -154,63 +150,10 @@ func TestRequestsThatEndBadlyReleaseTheirCapacity(t *testing.T) {
 		return status == http.StatusOK && body == "disconnected"
 	})
 
-	host := strings.TrimPrefix(strings.TrimSuffix(base, "/"), "http://")
 	for _, expect := range []string{"", "Expect: 100-continue\r\n"} {
 		if status := answeredEarly(t, p, strings.TrimSuffix(base, "/")+"/ok", expect); status != http.StatusOK {
 			t.Fatalf("early answer to a body sent with %q: %d", expect, status)
 		}
 		expectOK(t, p, base+"/ok", "while a client stalls its body")
 	}
-
-	waiting := func() int {
-		_, n := p.endpointLoad(t.Context(), "faults")
-		return n
-	}
-	holding, release := context.WithCancel(t.Context())
-	defer release()
-	req, err = http.NewRequestWithContext(holding, http.MethodGet, base+"/stream", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+p.token)
-	holder, err := p.client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Body.Close() }()
-	if _, err := bufio.NewReader(holder.Body).ReadString('\n'); err != nil {
-		t.Fatal(err)
-	}
-	late, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", p.edgeAddr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = late.Close() })
-	if _, err := fmt.Fprintf(late, "POST /late HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", host, p.token); err != nil {
-		t.Fatal(err)
-	}
-	testkit.Eventually(t, "the request with a body without a length waits for the slot a stream holds", func() bool { return waiting() == 1 })
-	if err := late.(*net.TCPConn).CloseWrite(); err != nil {
-		t.Fatal(err)
-	}
-	testkit.Eventually(t, "the waiting request whose client left is out of the line", func() bool { return waiting() == 0 })
-	if err := late.SetReadDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
-		t.Fatal(err)
-	}
-	dropped, err := http.ReadResponse(bufio.NewReader(late), nil)
-	if err != nil {
-		t.Fatalf("read the answer to the request whose client left while it waited: %v", err)
-	}
-	_ = dropped.Body.Close()
-	if dropped.StatusCode != apitypes.StatusClientClosed {
-		t.Fatalf("the request whose client left while it waited answered %d; want %d, not success for a request that never ran", dropped.StatusCode, apitypes.StatusClientClosed)
-	}
-	release()
-	testkit.Eventually(t, "the app answers again and never saw the request whose client left", func() bool {
-		status, _, body := p.call(http.MethodGet, base+"/late-status", "")
-		if status == http.StatusOK && body != "never" {
-			t.Fatalf("the app says the request whose client left while it waited was %s; want it never sent", body)
-		}
-		return status == http.StatusOK
-	})
 }

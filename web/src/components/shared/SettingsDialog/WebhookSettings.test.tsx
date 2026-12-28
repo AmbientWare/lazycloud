@@ -1,16 +1,12 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
 import { apiError } from "@/test/fetch";
-import { stubResizeObserver } from "@/test/resize-observer";
-import { stubScrollIntoView } from "@/test/scroll-into-view";
 import { renderInWorkspace } from "@/test/workspace-routes";
 
 import { WebhookSettings } from "./WebhookSettings";
 
 it("creates a webhook with the address, events and apps the form shows", async () => {
-  stubScrollIntoView();
-  stubResizeObserver();
   const created: unknown[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const request = input as Request;
@@ -43,7 +39,7 @@ it("creates a webhook with the address, events and apps the form shows", async (
   fireEvent.click(screen.getByRole("checkbox", { name: /Task failed after its retries/ }));
   fireEvent.click(screen.getByRole("checkbox", { name: /Version stopped starting/ }));
   const addApp = await screen.findByRole("combobox", { name: "Add an app" });
-  await vi.waitFor(() => expect(addApp).toBeEnabled());
+  await waitFor(() => expect(addApp).toBeEnabled());
   fireEvent.keyDown(addApp, { key: "Enter" });
   fireEvent.click(await screen.findByRole("option", { name: "billing" }));
   expect(await screen.findByRole("button", { name: "Remove billing" })).toBeVisible();
@@ -53,7 +49,7 @@ it("creates a webhook with the address, events and apps the form shows", async (
     }),
   );
 
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(created).toEqual([
       {
         url: "https://hooks.acme.dev/lazycloud",

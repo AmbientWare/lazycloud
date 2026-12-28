@@ -16,6 +16,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/callbacks"
 	"github.com/AmbientWare/lazycloud/internal/control"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // A webhook receives the deploy of a function and the failure of its task as
@@ -59,7 +60,7 @@ def total(values: list[int]) -> int:
 		t.Fatal(err)
 	}
 	events := map[string]map[string]any{}
-	deadline := time.After(5 * time.Minute)
+	deadline := time.After(testkit.WaitLimit)
 	for len(events) < 2 {
 		var r received
 		select {

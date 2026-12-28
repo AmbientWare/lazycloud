@@ -5,8 +5,8 @@
 #   LANGUAGE    one directory here, as languages.json names it, or `all`
 #   CASE        the cases whose name matches this pattern, spaces included; each
 #               one that ran is listed
-#   --platform  the cases that start containers too, on the whole platform in
-#               the test VM (deploy/local/test-vm.sh up)
+#   --platform  the cases that need containers instead, on the whole platform
+#               in the test VM (deploy/local/test-vm.sh up)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 platform=

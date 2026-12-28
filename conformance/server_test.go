@@ -48,7 +48,7 @@ type server struct {
 	storage   *storage.Storage
 }
 
-func startServer(t *testing.T) *server {
+func startServer(t *testing.T, observe func(http.Handler) http.Handler) *server {
 	t.Helper()
 	ctx := t.Context()
 	pool := dbtest.New(t)
@@ -111,7 +111,7 @@ func startServer(t *testing.T) *server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	served.Config.Handler = handler
+	served.Config.Handler = observe(handler)
 	served.Start()
 	t.Cleanup(served.Close)
 	return &server{

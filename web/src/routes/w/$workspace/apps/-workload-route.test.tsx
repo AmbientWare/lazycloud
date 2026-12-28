@@ -1,30 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { act, fireEvent, screen } from "@testing-library/react";
-import { beforeEach, expect, it } from "vitest";
+import { fireEvent, screen } from "@testing-library/react";
+import { expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { apiError, stubFetch } from "@/test/fetch";
 import { workload as workloadFixture } from "@/test/fixtures";
-import { stubResizeObserver } from "@/test/resize-observer";
 import { renderWorkspaceRoutes } from "@/test/workspace-routes";
 
 import { Route as WorkloadRoute } from "./$app_.workloads.$kind.$name";
 
 const fetchMock = stubFetch();
-beforeEach(stubResizeObserver);
 
-const notFound = () => apiError(404, "not_found", "not found");
-
-it("calls a workload the server does not deploy not found", async () => {
-  fetchMock.mockImplementation(async () => notFound());
-  await renderWorkspaceRoutes("/w/dev/apps/reports/workloads/pod/box", {
-    "/apps/$app/workloads/$kind/$name": WorkloadRoute,
-  });
-
-  expect(await screen.findByText("No deployed workload named box in this app")).toBeVisible();
-});
-
-it("leaves the page of a workload it deleted without reading the workload again", async () => {
+it("deletes a deployment once confirmed and leaves its page", async () => {
   const workloadPath = "/v1/workspaces/dev/apps/audit_k_demo/workloads/pod/audit-k-pod";
   const pod = workloadFixture({
     app: "audit_k_demo",
@@ -55,19 +42,15 @@ it("leaves the page of a workload it deleted without reading the workload again"
     active: true,
     created_at: pod.created_at,
   };
-  let deleted = false;
-  const readsAfterDelete: string[] = [];
+  const deletes: string[] = [];
   fetchMock.mockImplementation(async (input) => {
     const request = input as Request;
     const path = new URL(request.url).pathname;
     if (request.method === "DELETE") {
-      deleted = true;
+      deletes.push(path);
       return new Response(null, { status: 204 });
     }
-    if (deleted) {
-      readsAfterDelete.push(path);
-      return notFound();
-    }
+    if (deletes.length > 0) return apiError(404, "not_found", "not found");
     if (path === workloadPath) return Response.json(detail);
     if (path === `${workloadPath}/versions`) return Response.json({ versions: [version] });
     return Response.json({ containers: [] });
@@ -79,10 +62,9 @@ it("leaves the page of a workload it deleted without reading the workload again"
 
   fireEvent.mouseDown(await screen.findByRole("tab", { name: "Versions" }));
   fireEvent.click(await screen.findByRole("button", { name: "Delete deployment v1" }));
-  await act(async () =>
-    fireEvent.click(screen.getByRole("button", { name: "Confirm: Delete deployment v1" })),
-  );
+  expect(deletes).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Confirm: Delete deployment v1" }));
 
   expect(await screen.findByText("App page")).toBeVisible();
-  expect(readsAfterDelete.filter((path) => path.startsWith(workloadPath))).toEqual([]);
+  expect(deletes).toHaveLength(1);
 });

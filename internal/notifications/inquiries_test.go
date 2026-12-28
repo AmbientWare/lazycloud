@@ -1,9 +1,10 @@
 package notifications
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -48,34 +49,35 @@ func TestInquiriesAreLimitedPerAddressAndOverall(t *testing.T) {
 	if err := n.SetAdminAlerts(t.Context(), apitypes.AdminAlerts{Email: "ops@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	var (
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		accepted int
-	)
-	for range InquiriesPerAddressDay * 3 {
-		wg.Go(func() {
-			err := n.SubmitInquiry(t.Context(), inquiry("ada@northwind.example"))
-			mu.Lock()
-			defer mu.Unlock()
-			if err == nil {
-				accepted++
-			} else if apitypes.CodeOf(err) != apitypes.RateLimited {
-				t.Error(err)
-			}
-		})
+	for range InquiriesPerAddressDay - 1 {
+		if err := n.SubmitInquiry(t.Context(), inquiry("ada@northwind.example")); err != nil {
+			t.Fatal(err)
+		}
 	}
-	wg.Wait()
-	if accepted != InquiriesPerAddressDay {
-		t.Fatalf("accepted %d from one address, want %d", accepted, InquiriesPerAddressDay)
+	inserts, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inserts.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := inserts.Exec(t.Context(), "lock table enterprise_inquiries in share mode"); err != nil {
+		t.Fatal(err)
+	}
+	last := make(chan error, 2)
+	for range cap(last) {
+		go func() { last <- n.SubmitInquiry(t.Context(), inquiry("ada@northwind.example")) }()
+	}
+	dbtest.WaitForLockWaits(t, pool, cap(last))
+	if err := inserts.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if first, second := <-last, <-last; (first == nil) == (second == nil) || apitypes.CodeOf(errors.Join(first, second)) != apitypes.RateLimited {
+		t.Fatalf("two at once for an address's last inquiry: %v and %v, want one accepted and one limited", first, second)
 	}
 	if err := n.SubmitInquiry(t.Context(), inquiry("lin@example.com")); err != nil {
 		t.Fatalf("another address: %v", err)
 	}
-	if _, err := pool.Exec(t.Context(), `insert into enterprise_inquiries (name, email, company, message)
-		select 'x', 'x' || g || '@example.com', 'x', 'x' from generate_series(1, $1::int) g`, InquiriesPerHour); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, `insert into enterprise_inquiries (name, email, company, message)
+		select 'x', 'x' || g || '@example.com', 'x', 'x' from generate_series(1, $1::int) g`, InquiriesPerHour)
 	if err := n.SubmitInquiry(t.Context(), inquiry("new@example.com")); apitypes.CodeOf(err) != apitypes.RateLimited {
 		t.Fatalf("past the overall limit: %v", err)
 	}

@@ -20,7 +20,7 @@ import (
 func linkedCache(t *testing.T, up *upstream) *frameCache {
 	t.Helper()
 	cfg := testConfig("", up, slog.New(slog.DiscardHandler))
-	cfg.CacheBytes, cfg.LinkDir = 64<<20, filepath.Join(t.TempDir(), "links")
+	cfg.CacheBytes, cfg.LinkDir = 6*volumeFrame, filepath.Join(t.TempDir(), "links")
 	c, err := newFrameCache(t.Context(), t.TempDir(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,8 @@ func TestCompleteVolumeObjectsAreLinkedForWorkloads(t *testing.T) {
 	c.background.Wait()
 	testkit.Eventually(t, "the link to hold the changed object", func() bool { got, err := os.ReadFile(path); return err == nil && bytes.Equal(got, changed) })
 
-	for _, name := range []string{"a", "b", "c", "d"} {
+	others := []string{"a", "b", "c"}
+	for _, name := range others {
 		ts.put(t, name, randomBytes(name[0], 2*volumeFrame))
 		if resp, _ := get(t, base+name, ""); resp.StatusCode != http.StatusOK {
 			t.Fatalf("read %s: %s", name, resp.Status)
@@ -82,7 +83,7 @@ func TestCompleteVolumeObjectsAreLinkedForWorkloads(t *testing.T) {
 		c.background.Wait()
 	}
 	testkit.Eventually(t, "the object to be evicted", func() bool { _, err := os.Stat(path); return err != nil })
-	for _, name := range []string{"a", "b", "c", "d"} {
+	for _, name := range others {
 		testkit.Eventually(t, name+" to be linked", func() bool { _, err := os.Stat(link(c, v, ts, name)); return err == nil })
 	}
 	testkit.Eventually(t, "the cache to fit its limit", func() bool { return diskBytes(t, c.dir) <= c.limit })
@@ -113,7 +114,7 @@ func TestPeersServeCachedFramesToGrantedHosts(t *testing.T) {
 	peerUp := &upstream{}
 	peer, _ := serveVolumes(t, ts, peerUp, linkedCache(t, peerUp))
 	workspace := peer.locked.buckets[ts.bucket].grant.workspace
-	grant := testGrant(t, ts.bucket)
+	grant := ts.grant(ts.bucket)
 	grant.PeerKey = key
 	if err := peer.grant(workspace, grant, testContainer, testKey, nil); err != nil {
 		t.Fatal(err)

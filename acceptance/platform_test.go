@@ -39,9 +39,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/moby/moby/client"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 
-	"github.com/AmbientWare/lazycloud/acceptance/convert"
 	"github.com/AmbientWare/lazycloud/conformance"
 	"github.com/AmbientWare/lazycloud/internal/agent"
 	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
@@ -62,6 +62,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/observability"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 	"github.com/AmbientWare/lazycloud/internal/scheduling"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
@@ -184,7 +185,6 @@ type platform struct {
 
 type serverOptions struct {
 	dist         string
-	hostLoss     bool
 	storeInReach bool
 	databases    bool
 	observe      func(http.Handler) http.Handler
@@ -231,14 +231,19 @@ func pushPythonBase() error {
 
 func (p *platform) finished(id string) apitypes.Task {
 	p.t.Helper()
-	var task apitypes.Task
-	testkit.Eventually(p.t, "task "+id+" to end", func() bool {
-		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/tasks/"+id+"?wait_seconds=60", nil, &task); status != http.StatusOK {
+	ended := conformance.Bounded(p.t)
+	for {
+		var task apitypes.Task
+		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/tasks/"+id+"?wait_seconds=30", nil, &task); status != http.StatusOK {
 			p.t.Fatalf("read the task: %d", status)
 		}
-		return task.Status != apitypes.TaskStatusQueued && task.Status != apitypes.TaskStatusRunning
-	})
-	return task
+		if task.Status != apitypes.TaskStatusQueued && task.Status != apitypes.TaskStatusRunning {
+			return task
+		}
+		if ended.Err() != nil {
+			p.t.Fatalf("task %s is still %s", id, task.Status)
+		}
+	}
 }
 
 func imagesConfig() images.Config {
@@ -248,19 +253,29 @@ func imagesConfig() images.Config {
 	}
 }
 
-// convertImages runs ./convert/cmd outside this binary's race
-// instrumentation, which makes conversion many times slower.
+// convertImages converts the platform images and the managed image into the
+// database every test's own is cloned from.
 func convertImages(ctx context.Context, pool *pgxpool.Pool) error {
 	started := time.Now()
-	spec, err := json.Marshal(convert.Spec{Database: pool.Config().ConnString(), Store: objectStore, Images: imagesConfig(), Python: pythonVersion}) //nolint:staticcheck // objectStore and imagesConfig leave their AWS configs nil, the fields JSON cannot hold.
+	key, err := secrets.NewFileKey(make([]byte, 32))
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "go", "run", "./convert/cmd")
-	cmd.Stdin = bytes.NewReader(spec)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("convert the platform and managed images: %w", err)
+	owner, err := images.NewImages(pool, execution.NewExecution(pool), secrets.NewSecrets(pool, key),
+		storage.NewStorage(pool, objectStore, compute.NewCompute(pool, nil, compute.Config{})), imagesConfig())
+	if err != nil {
+		return err
+	}
+	managed, err := owner.ManagedSource(ctx, pythonVersion)
+	if err != nil {
+		return err
+	}
+	converting, ctx := errgroup.WithContext(ctx)
+	for _, reference := range append(platformimages.All(), managed) {
+		converting.Go(func() error { return owner.ConvertPlatformImage(ctx, reference, runtime.GOARCH) })
+	}
+	if err := converting.Wait(); err != nil {
+		return err
 	}
 	fmt.Printf("converted the platform and managed images once in %s\n", time.Since(started).Round(time.Millisecond))
 	return nil
@@ -445,9 +460,6 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 	wg.Go(func() { _ = relayServer.Serve(relayListener) })
 	wg.Go(func() { _ = edgeServer.Serve(edgeListener) })
 	wg.Go(func() { _ = apiServer.Serve(apiListener) })
-	if opts.hostLoss {
-		wg.Go(func() { _ = compute.RunServerHeartbeat(ctx, pool, logger) })
-	}
 	wg.Go(func() {
 		defer cancelWake()
 		ticker := time.NewTicker(time.Second)
@@ -468,11 +480,6 @@ func serve(t *testing.T, pool *pgxpool.Pool, ws identity.Workspace, token string
 			}
 			if _, err := sched.Place(passCtx); err != nil && ctx.Err() == nil {
 				t.Logf("place: %v", err)
-			}
-			if opts.hostLoss {
-				if err := p.execution.ReleaseLostHosts(passCtx, logger); err != nil && ctx.Err() == nil {
-					t.Logf("host loss: %v", err)
-				}
 			}
 			span.End()
 			select {
@@ -527,10 +534,10 @@ func (p *platform) stop() {
 	p.removeContainers()
 }
 
-func (p *platform) restart(opts serverOptions) *platform {
+func (p *platform) restart() *platform {
 	p.t.Helper()
 	p.stop()
-	next := serve(p.t, p.pool, p.workspace, p.token, opts)
+	next := serve(p.t, p.pool, p.workspace, p.token, serverOptions{})
 	next.runAgent()
 	return next
 }

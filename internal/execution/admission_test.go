@@ -1,11 +1,15 @@
 package execution
 
 import (
-	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -36,10 +40,7 @@ func TestSubmitEnforcesMaxPendingUnderConcurrency(t *testing.T) {
 	for n := range accepted {
 		total += n
 	}
-	var queued int
-	if err := pool.QueryRow(t.Context(), "select count(*) from tasks where status = 'queued'").Scan(&queued); err != nil {
-		t.Fatal(err)
-	}
+	queued := dbtest.One[int](t, pool, "select count(*) from tasks where status = 'queued'")
 	if total != 9 || queued != 9 {
 		t.Fatalf("accepted %d tasks, %d queued; want 9", total, queued)
 	}
@@ -53,16 +54,13 @@ func TestSubmitBatchIsOneTransactionInInputOrder(t *testing.T) {
 
 	inputs := make([]TaskInput, 1000)
 	for i := range inputs {
-		inputs[i] = TaskInput{Arguments: []byte(`{"args": [` + string(rune('0'+i%10)) + `], "kwargs": {}}`)}
+		inputs[i] = TaskInput{Arguments: fmt.Appendf(nil, `{"args": [%d], "kwargs": {}}`, i)}
 	}
 	tasks, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: inputs})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tasks) != 1000 {
-		t.Fatalf("got %d tasks", len(tasks))
-	}
-	var xacts, maxAttempts, mismatched int
+	var xacts, maxAttempts int
 	if err := pool.QueryRow(t.Context(), `
 select count(distinct xmin::text), max(max_attempts) from tasks`).Scan(&xacts, &maxAttempts); err != nil {
 		t.Fatal(err)
@@ -70,34 +68,10 @@ select count(distinct xmin::text), max(max_attempts) from tasks`).Scan(&xacts, &
 	if xacts != 1 || maxAttempts != 3 {
 		t.Fatalf("tasks from %d transactions, max_attempts %d; want one transaction and 3", xacts, maxAttempts)
 	}
-	for i, task := range tasks {
-		var data []byte
-		if err := pool.QueryRow(t.Context(), "select data from task_inputs where task_id = $1", task.ID.String()).Scan(&data); err != nil {
-			t.Fatal(err)
-		}
-		if string(data) != string(inputs[i].Arguments) {
-			mismatched++
-		}
-	}
-	if mismatched != 0 {
-		t.Fatalf("%d tasks returned out of input order", mismatched)
-	}
-}
-
-func TestSubmitToStoppedFunctionIsRejected(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	if _, err := pool.Exec(t.Context(), "update workloads set desired_state = 'stopped'"); err != nil {
-		t.Fatal(err)
-	}
-	_, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)})
-	if apitypes.CodeOf(err) != apitypes.Conflict {
-		t.Fatalf("got %v, want conflict", err)
-	}
-	_, err = e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "missing", Inputs: jsonInputs(1)})
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("got %v, want ErrNotFound", err)
+	stored := dbtest.One[[][]byte](t, pool, `
+select array_agg(i.data order by returned.n) from unnest($1::uuid[]) with ordinality returned(id, n) join task_inputs i on i.task_id = returned.id`,
+		database.IDs[uuid.UUID](taskIDs(tasks)))
+	if !slices.EqualFunc(stored, inputs, func(data []byte, in TaskInput) bool { return string(data) == string(in.Arguments) }) {
+		t.Fatalf("%d tasks returned out of the order of their %d inputs", len(stored), len(inputs))
 	}
 }

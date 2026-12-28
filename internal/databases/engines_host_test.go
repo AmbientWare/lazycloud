@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -60,9 +59,6 @@ type engineNode struct {
 
 func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
 	t.Helper()
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Skip("docker is not installed")
-	}
 	e, err := engineOf(name)
 	if err != nil {
 		t.Fatal(err)
@@ -344,7 +340,7 @@ func (n *engineNode) checkIdentities(enginePID string) {
 	if out, err := n.root("stat -c %u /proc/" + enginePID); err != nil || out != engine {
 		t.Fatalf("the engine runs as %q (%v), want %s", out, err, engine)
 	}
-	if out, err := testkit.Docker(n.b.t, "exec", "-d", "-u", platform, "-e", "LAZYCLOUD_DATABASE_ENGINE_PASSWORD="+n.b.password, n.name, "sleep", "120"); err != nil {
+	if out, err := testkit.Docker(n.b.t, "exec", "-d", "-u", platform, "-e", "LAZYCLOUD_DATABASE_ENGINE_PASSWORD="+n.b.password, n.name, "sleep", "infinity"); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	pid, err := n.root(`for p in /proc/[0-9]*; do [ "$(stat -c %u "$p")" = ` + platform + ` ] && grep -q sleep "$p/cmdline" && echo "${p#/proc/}" && break; done`)
@@ -653,8 +649,6 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 		if out := second.platformSQL("app", "select tableowner from pg_tables where tablename = 'kept'"); out != "postgres" {
 			t.Errorf("the deleted credential's table is owned by %s, want postgres", out)
 		}
-		logs, _ := testkit.Docker(b.t, "logs", first.name)
-		t.Logf("the old primary rejoined: %s", lastLines(logs, "lazycloud:", 3))
 	})
 
 	phase(t, "what an admin credential creates outlasts it in postgres's hands", func() {
@@ -689,16 +683,6 @@ func phase(t *testing.T, name string, run func()) {
 	t.Helper()
 	t.Log("phase: " + name)
 	run()
-}
-
-func lastLines(logs, containing string, n int) string {
-	var kept []string
-	for line := range strings.Lines(logs) {
-		if strings.Contains(line, containing) {
-			kept = append(kept, strings.TrimSpace(line))
-		}
-	}
-	return strings.Join(kept[max(0, len(kept)-n):], " | ")
 }
 
 func (n *engineNode) cli(user, password string, args ...string) (string, error) {

@@ -297,11 +297,6 @@ def prepared() -> dict[str, bool]:
 GREETING = "hello"
 
 
-@app.endpoint(**ONCE, name="slow", timeout_seconds=30)
-def slow() -> None:
-    threading.Event().wait()
-
-
 @app.endpoint(
     **ONCE, name="ready", methods=["GET"], secrets=["CONFORMANCE_SECRET"], on_start=on_start
 )
@@ -611,19 +606,6 @@ def watching() -> dict[str, bool]:
 @app.function(**SMALL)
 def woken() -> None:
     return None
-
-
-@app.function(**SMALL)
-def call_out(target: str, name: str, a: int, b: int) -> object:
-    client = DeploymentClient()
-    return client.submit(client.get(name, app=target), a, kwargs={"b": b}).result(wait=True)
-
-
-@app.function(**SMALL)
-def call_total() -> object:
-    client = DeploymentClient()
-    total = client.get("total", app="conformance_reference")
-    return client.submit(total, 1, 2, 3).result(wait=True)
 
 
 @app.function(**SMALL)

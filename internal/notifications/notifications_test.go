@@ -127,9 +127,7 @@ func read(t *testing.T, pool *pgxpool.Pool, id MessageID) row {
 
 func makeDue(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), "update email_outbox set next_attempt_at = now() where state = 'queued'"); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update email_outbox set next_attempt_at = now() where state = 'queued'")
 }
 
 func TestDeliveryRetriesAndFailures(t *testing.T) {
@@ -207,9 +205,7 @@ func TestLeaseFencesStaleSettle(t *testing.T) {
 		stale <- err
 	}()
 	<-hold.arrived
-	if _, err := pool.Exec(ctx, "update email_outbox set lease_until = now() - interval '1 second'"); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update email_outbox set lease_until = now() - interval '1 second'")
 	if result, err := n.Deliver(ctx); err != nil || result.Sent != 1 {
 		t.Fatalf("second pass %+v %v", result, err)
 	}
@@ -242,10 +238,8 @@ func TestDiscardWithdrawsAndPurgeBlanksSettledBodies(t *testing.T) {
 	if err != nil || states[queued] != StateQueued || states[withdrawn] != StateDiscarded {
 		t.Fatalf("states %v %v", states, err)
 	}
-	if _, err := pool.Exec(ctx, "update email_outbox set settled_at = now() - make_interval(secs => $2) where id = $1",
-		uuid.UUID(withdrawn), (BodyRetention + time.Hour).Seconds()); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update email_outbox set settled_at = now() - make_interval(secs => $2) where id = $1",
+		uuid.UUID(withdrawn), (BodyRetention + time.Hour).Seconds())
 	if purged, err := n.Purge(ctx); err != nil || purged != 1 {
 		t.Fatalf("purge %d %v", purged, err)
 	}

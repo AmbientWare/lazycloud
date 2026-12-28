@@ -11,6 +11,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/rootdisk"
@@ -18,13 +19,11 @@ import (
 
 func account(t *testing.T, pool *pgxpool.Pool, ws identity.WorkspaceID, terms billing.TermsVersion, card bool) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `
+	dbtest.Exec(t, pool, `
 update billing_accounts set complimentary_since = null, terms_version = $2,
        payment_method_attached_at = case when $3 then now() end
 where user_id = (select user_id from workspace_members where workspace_id = $1 and role = 'owner')`,
-		uuid.UUID(ws), string(terms), card); err != nil {
-		t.Fatal(err)
-	}
+		uuid.UUID(ws), string(terms), card)
 }
 
 func devbox(name string, sizeBytes int64) apitypes.WorkloadSpec {
@@ -100,18 +99,14 @@ func TestDeployCountsEachDiskOnce(t *testing.T) {
 	if got := refusedBy(t, c, ws, devbox("box", overFree)); !slices.Equal(got, []string{"box disk_allowance"}) {
 		t.Fatalf("a disk past the Free allowance: %v", got)
 	}
-	if _, err := pool.Exec(t.Context(), "update billing_accounts set complimentary_since = now()"); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = now()")
 	half := int64(team.MaxWorkspaceDiskGiB/2+1) << 30
 	box := devbox("box", half)
 	if got := refusedBy(t, c, ws, box); got != nil {
 		t.Fatalf("complimentary: %v", got)
 	}
 	account(t, pool, ws, billing.TermsTeam, true)
-	if _, err := pool.Exec(t.Context(), "insert into disks (workspace_id, name, size_bytes) values ($1, 'box', $2)", uuid.UUID(ws), half); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "insert into disks (workspace_id, name, size_bytes) values ($1, 'box', $2)", uuid.UUID(ws), half)
 	box.Environment = &map[string]string{"CHANGED": "1"}
 	if got := refusedBy(t, c, ws, box); got != nil {
 		t.Fatalf("redeploy of a disk over half of Team's allowance: %v", got)
@@ -145,26 +140,21 @@ func TestDeployRefusesWhatThePlanCannotRun(t *testing.T) {
 	if got := refusedBy(t, c, ws, specs...); !slices.Equal(got, want) {
 		t.Fatalf("Free without a card refused\n%v\nwant\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	var apps int
-	if err := pool.QueryRow(t.Context(), "select count(*) from apps").Scan(&apps); err != nil || apps != 0 {
-		t.Fatalf("a refused deploy left %d apps, %v", apps, err)
+	if apps := dbtest.One[int](t, pool, "select count(*) from apps"); apps != 0 {
+		t.Fatalf("a refused deploy left %d apps", apps)
 	}
 	account(t, pool, ws, billing.TermsFree, true)
 	want = slices.DeleteFunc(want, func(s string) bool { return s == "model gpu_model" })
 	if got := refusedBy(t, c, ws, specs...); !slices.Equal(got, want) {
 		t.Fatalf("Free with a card refused\n%v\nwant\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if _, err := pool.Exec(t.Context(), "update billing_accounts set complimentary_since = now()"); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = now()")
 	if got := refusedBy(t, c, ws, specs...); got != nil {
 		t.Fatalf("complimentary refused %v", got)
 	}
 
-	if _, err := pool.Exec(t.Context(), `insert into secrets (workspace_id, name, key_id, wrapped_key, nonce, ciphertext)
-values ($1, 'HAVE', 'k', '\x00', '\x000000000000000000000000', '\x00')`, uuid.UUID(ws)); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, `insert into secrets (workspace_id, name, key_id, wrapped_key, nonce, ciphertext)
+values ($1, 'HAVE', 'k', '\x00', '\x000000000000000000000000', '\x00')`, uuid.UUID(ws))
 	keyed := function("keyed")
 	keyed.Secrets = &[]string{"HAVE"}
 	if got := refusedGates(t, c, ws, keyed); got != nil {
@@ -191,12 +181,10 @@ values ($1, 'HAVE', 'k', '\x00', '\x000000000000000000000000', '\x00')`, uuid.UU
 	if got := refusedGates(t, c, ws, joined); got != nil {
 		t.Fatalf("%s on a joined machine: %v", soon, got)
 	}
-	if _, err := pool.Exec(t.Context(), `
+	dbtest.Exec(t, pool, `
 with owner as (select user_id from workspace_members where workspace_id = $1 and role = 'owner'),
      conn as (insert into cloud_connections (account_id, aws_account_id, phase) select user_id, '123456789012', 'ready' from owner returning id)
-update workspaces set connection_id = (select id from conn) where id = $1`, uuid.UUID(ws)); err != nil {
-		t.Fatal(err)
-	}
+update workspaces set connection_id = (select id from conn) where id = $1`, uuid.UUID(ws))
 	if got := refusedGates(t, c, ws, train); got != nil {
 		t.Fatalf("%s in a connected account: %v", soon, got)
 	}
@@ -207,7 +195,7 @@ func TestDeployRefusesARootDiskSmallerThanItsImage(t *testing.T) {
 	pool, ws := fixture(t)
 	c := NewControl(pool)
 	const imageBytes = rootdisk.MinBytes
-	if _, err := pool.Exec(t.Context(), `
+	dbtest.Exec(t, pool, `
 with image as (
     insert into images (digest, id, dockerfile, python_version, architecture, reference, ready_at)
     values (sha256('image'), 'img_000000000000000000000001', '', '3.12', 'amd64', 'registry/repo@sha256:1', now())
@@ -218,17 +206,13 @@ layer as (
     values (gen_random_uuid(), 'sha256:' || repeat('a', 64), 'sha256:' || repeat('b', 64), $2)
     returning id
 )
-insert into image_reference_layers (reference, position, layer_id) select 'registry/repo@sha256:1', 0, id from layer`, uuid.UUID(ws), imageBytes/imagefs.FrameSize); err != nil {
-		t.Fatal(err)
-	}
+insert into image_reference_layers (reference, position, layer_id) select 'registry/repo@sha256:1', 0, id from layer`, uuid.UUID(ws), imageBytes/imagefs.FrameSize)
 	box := devbox("box", imageBytes)
 	box.Image.ImageId = new("img_000000000000000000000001")
 	if got := refusedGates(t, c, ws, box); !slices.Equal(got, []apitypes.DeploymentGate{apitypes.DiskImage}) {
 		t.Fatalf("a root the size of its image: %v", got)
 	}
-	if _, err := pool.Exec(t.Context(), "insert into disks (workspace_id, name, size_bytes) values ($1, 'box', $2)", uuid.UUID(ws), imageBytes); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "insert into disks (workspace_id, name, size_bytes) values ($1, 'box', $2)", uuid.UUID(ws), imageBytes)
 	if got := refusedBy(t, c, ws, box); got != nil {
 		t.Fatalf("a redeploy of a seeded root: %v", got)
 	}

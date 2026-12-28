@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"unicode"
 
@@ -25,12 +26,10 @@ import (
 
 type Platform interface {
 	Call(ctx context.Context, t *testing.T, call Call) Outcome
-	Contract(t *testing.T, workload string) json.RawMessage
 	// URL is where the HTTP workload answers through Client.
 	URL(t *testing.T, workload string) string
 	Client() *http.Client
 	Header() http.Header
-	Caller(t *testing.T) string
 	RequestOutput(t *testing.T, workload, request string) Output
 	API() Client
 }
@@ -48,10 +47,17 @@ type Outcome struct {
 	Output  Output
 }
 
-func limited(t *testing.T) context.Context {
+// Bounded ends in time for t to interrupt its program and report what it
+// printed before the whole run is out of time. A case is many waits, so how
+// long it takes says how fast the machine is, not whether an SDK is right.
+func Bounded(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), testkit.WaitLimit)
-	t.Cleanup(cancel)
+	ctx := t.Context()
+	if end, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end.Add(-2*interruptGrace))
+		t.Cleanup(cancel)
+	}
 	return ctx
 }
 
@@ -63,12 +69,13 @@ func Check(t *testing.T, p Platform, language Language, cases []Case) {
 			case c.Call != nil:
 				checkCall(t, p, *c.Call)
 			case c.Together != nil:
+				// Calls may wait for each other, so -parallel, which is a small
+				// machine's cores, must not hold one back.
+				var calls sync.WaitGroup
 				for _, call := range c.Together {
-					t.Run(string(call.Input), func(t *testing.T) {
-						t.Parallel()
-						checkCall(t, p, call)
-					})
+					calls.Go(func() { t.Run(string(call.Input), func(t *testing.T) { checkCall(t, p, call) }) })
 				}
+				calls.Wait()
 			case c.InOrder != nil:
 				for _, call := range c.InOrder {
 					checkCall(t, p, call)
@@ -84,7 +91,7 @@ func Check(t *testing.T, p Platform, language Language, cases []Case) {
 			case c.Exported != nil:
 				checkExported(t, p, language, c.Exported)
 			case c.Command != nil:
-				ran := p.API().Run(limited(t), language.dir, append([]string{"lazycloud"}, c.Command.Args...)...)
+				ran := p.API().Run(Bounded(t), language.dir, append([]string{"lazycloud"}, c.Command.Args...)...)
 				if c.Command.Fails != "" {
 					checkRefused(t, ran, c.Command.Fails)
 					return
@@ -94,7 +101,7 @@ func Check(t *testing.T, p Platform, language Language, cases []Case) {
 				for definition, mentions := range c.Refused {
 					t.Run(definition, func(t *testing.T) {
 						t.Parallel()
-						ran := p.API().Run(limited(t), filepath.Join(language.dir, "refused"), "env", "CONFORMANCE_REFUSED="+definition, "lazycloud", "deploy")
+						ran := p.API().Run(Bounded(t), filepath.Join(language.dir, "refused"), "env", "CONFORMANCE_REFUSED="+definition, "lazycloud", "deploy")
 						checkRefused(t, ran, mentions)
 					})
 				}
@@ -107,7 +114,7 @@ func Check(t *testing.T, p Platform, language Language, cases []Case) {
 
 func checkLaptop(t *testing.T, p Platform, language Language, c Laptop) {
 	t.Helper()
-	ctx, interrupt := context.WithCancel(limited(t))
+	ctx, interrupt := context.WithCancel(Bounded(t))
 	defer interrupt()
 	command := []string{"env"}
 	for name, value := range c.Env {
@@ -134,7 +141,7 @@ func checkLaptop(t *testing.T, p Platform, language Language, c Laptop) {
 
 func checkExported(t *testing.T, p Platform, language Language, want json.RawMessage) {
 	t.Helper()
-	ctx, program := limited(t), filepath.Join(language.Copy(t), "_exported")
+	ctx, program := Bounded(t), filepath.Join(language.Copy(t), "_exported")
 	site, err := filepath.Abs(filepath.Join(language.dir, "..", "site.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +185,7 @@ func checkRefused(t *testing.T, ran Ran, mentions string) {
 
 func checkCall(t *testing.T, p Platform, c Call) {
 	t.Helper()
-	got := p.Call(limited(t), t, c)
+	got := p.Call(Bounded(t), t, c)
 	switch want := c.Want.Failure; {
 	case want == nil && got.Failure != nil:
 		t.Errorf("failed: %+v; want %s\nstderr: %s", *got.Failure, c.Want.Result, strings.Join(got.Output.Stderr, "\n"))
@@ -236,7 +243,7 @@ func checkContract(t *testing.T, p Platform, c Contract) {
 	var contract struct {
 		Parameters []map[string]json.RawMessage `json:"parameters"`
 	}
-	if err := json.Unmarshal(p.Contract(t, c.Workload), &contract); err != nil {
+	if err := json.Unmarshal(p.API().Workloads(t, AppName)[c.Workload].Contract(t), &contract); err != nil {
 		t.Fatal(err)
 	}
 	stored := map[string]map[string]json.RawMessage{}
@@ -266,11 +273,14 @@ func checkRequest(t *testing.T, p Platform, c Request) {
 	case c.Bytes > 0:
 		body = make([]byte, c.Bytes)
 	}
-	req, err := http.NewRequestWithContext(limited(t), c.Method, strings.TrimSuffix(p.URL(t, c.Workload), "/")+c.Path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(Bounded(t), c.Method, strings.TrimSuffix(p.URL(t, c.Workload), "/")+c.Path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header = p.Header()
+	for name, value := range c.Headers {
+		req.Header.Set(name, value)
+	}
 	resp, err := p.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -310,15 +320,12 @@ func checkRequest(t *testing.T, p Platform, c Request) {
 	if !strings.Contains(string(text), c.Want.Mentions) {
 		t.Errorf("body %q does not mention %q", text, c.Want.Mentions)
 	}
-	if c.Want.Caller && string(text) != p.Caller(t) {
-		t.Errorf("the caller is %q; want %q", text, p.Caller(t))
-	}
 	checkRequestOutput(t, p, c.Workload, resp.Header.Get("X-Request-Id"), c.Want.Stdout, c.Want.Stderr, c.Want.StderrMentions)
 }
 
 func checkSocket(t *testing.T, p Platform, c Socket) {
 	t.Helper()
-	ctx, header := limited(t), p.Header()
+	ctx, header := Bounded(t), p.Header()
 	for name, value := range c.Headers {
 		header.Set(name, value)
 	}

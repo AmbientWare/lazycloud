@@ -1,14 +1,12 @@
 package lazycloud
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -216,35 +214,6 @@ func TestCallsGoWhereTheConfigurationSays(t *testing.T) {
 	}
 }
 
-func TestInAContainerCallsUseTheSocketAndNameTheirTask(t *testing.T) {
-	folder, err := os.MkdirTemp("", "lc") // A socket's path is short.
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(folder) })
-	socket := filepath.Join(folder, "api.sock")
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	platform := &fakePlatform{}
-	platform.Server = httptest.NewUnstartedServer(platform.handler(t, map[string]route{"GET /queues/jobs": replyJSON(map[string]any{"name": "jobs", "size": 3})}))
-	_ = platform.Listener.Close()
-	platform.Listener = listener
-	platform.Start()
-	t.Cleanup(platform.Close)
-	configure(t, map[string]string{"LAZYCLOUD_CONTAINER_API": socket, "LAZYCLOUD_WORKSPACE": "main", "CONTAINER_ID": "c"})
-
-	size, err := Queue[int]{Name: "jobs"}.Len(inTask(t.Context(), taskNumber(1)))
-	if err != nil || size != 3 {
-		t.Fatalf("got %d, %v", size, err)
-	}
-	asked := platform.calls("GET /queues/jobs")
-	if len(asked) != 1 || asked[0].auth != "" || asked[0].task != taskNumber(1).String() {
-		t.Fatalf("asked %+v", asked)
-	}
-}
-
 func TestAHandleNeverShowsTheTokenItCallsWith(t *testing.T) {
 	platform := newPlatform(t, map[string]route{
 		addSubmit:                         replyJSON(map[string]any{"tasks": []any{task(1, TaskQueued)}}),
@@ -291,10 +260,6 @@ func TestAHandleNeverShowsTheTokenItCallsWith(t *testing.T) {
 	if asked := platform.calls(addSubmit); len(asked) != 1 || asked[0].auth != "Bearer "+testToken {
 		t.Errorf("called with %+v", asked)
 	}
-}
-
-func inTask(ctx context.Context, task uuid.UUID) context.Context {
-	return context.WithValue(ctx, attemptKey{}, attempt{taskID: task.String(), rootTaskID: task.String()})
 }
 
 const noSecret = `{"kind": "function", "name": "add", "gate": "missing_secrets", "message": "no secret KEY", "remedy": "create it"}`

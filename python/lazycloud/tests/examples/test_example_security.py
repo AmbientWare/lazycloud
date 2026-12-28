@@ -21,21 +21,7 @@ from fastapi.testclient import TestClient
 
 import lazycloud
 
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "coding_agents" / "python"))
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "company_site" / "python"))
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "image_studio" / "python"))
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "invoice_reader" / "python"))
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "lora_fine_tune" / "python"))
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "purchase_approvals" / "python")
-)
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "revenue_dashboard" / "python")
-)
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "video_highlights" / "python")
-)
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "weekly_reports" / "python"))
+sys.path.extend(map(str, Path(lazycloud.__file__).parent.glob("_examples/*/python")))
 
 from coding_agents.github_events import signature_matches
 from company_site.waitlist import JoinRequest, signup_id

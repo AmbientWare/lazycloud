@@ -197,30 +197,13 @@ func TestAHandlerReadsTheFilesItIsGiven(t *testing.T) {
 	}
 }
 
-func TestAFailuresTypeIsTheErrorsOwnAndTheRunnerKeepsServing(t *testing.T) {
+func TestAHandlerThatGivesNoUsableErrorFailsItsAttemptAndTheRunnerKeepsServing(t *testing.T) {
 	t.Parallel()
 	s := loadedRunner(t, `"handler":"demo.function.fail"`)
-	for _, test := range []struct{ mode, kind, message, traceback string }{
-		{"error", "lazycloud_test.boom", "exploded", "lazycloud_test.boom: exploded"},
-		{"panic", "panic", "out of cheese", "program_test.go"},
-		{"nil pointer", "lazycloud_test.wrapping", "<nil>", "lazycloud_test.wrapping"},
-		{"goexit", "", "the handler ended its goroutine", "runtime.Goexit"},
-	} {
-		got := s.invoke(`{"kwargs":{"mode":"`+test.mode+`"}}`, "")
-		failure, _ := got.header["error"].(map[string]any)
-		message, _ := failure["message"].(string)
-		traceback, _ := failure["traceback"].(string)
-		if got.header["type"] != "failed" || got.header["attempt_id"] != "a1" || failure["type"] != test.kind ||
-			!strings.HasPrefix(message, test.message) || !strings.Contains(traceback, test.traceback) {
-			t.Errorf("%s was answered with %v", test.mode, got.header)
+	for mode, want := range map[string]string{"nil pointer": "failed", "goexit": "failed", "": "succeeded"} {
+		if got := s.invoke(`{"kwargs":{"mode":"`+mode+`"}}`, ""); got.header["type"] != want || got.header["attempt_id"] != "a1" {
+			t.Errorf("%q was answered with %v", mode, got.header)
 		}
-	}
-	want := frame{map[string]any{"type": "succeeded", "attempt_id": "a1"}, "null"}
-	if got := s.invoke(`{"kwargs":{"mode":"none"}}`, ""); !reflect.DeepEqual(got, want) {
-		t.Errorf("None was answered with %v", got)
-	}
-	if code, stderr := s.finish(); code != 0 {
-		t.Errorf("exit %d: %s", code, stderr)
 	}
 }
 

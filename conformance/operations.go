@@ -1,11 +1,13 @@
 package conformance
 
 import (
+	"flag"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/routers"
@@ -97,17 +99,39 @@ func (o *Operations) note(language, operation string) {
 	o.called[language][operation] = true
 }
 
-func (o *Operations) Missing(language string) []string {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	var missing []string
-	for _, item := range o.document.Paths.Map() {
-		for _, operation := range item.Operations() {
-			if id := contractID(operation); operation.Extensions[sdkExtension] == true && !o.called[language][id] {
-				missing = append(missing, id)
+// needContainers are the SDK operations that only the cases with containers
+// reach.
+const needContainers = `
+	prepareRelease getTaskResult rerunTask streamTaskLogs waitTasks
+	createArtifact completeArtifact getArtifact presignArtifact deleteArtifacts
+	buildImage getImage getImageBuild listImages deleteImage createFilesystemImage streamImageBuildLogs
+	createInstance connectContainer getContainer stopContainer streamContainerLogs streamContainerOutput
+	getContainerNetwork setContainerNetwork setContainerTtl listContainerPorts exposeContainerPort
+	startProcess getProcess listProcesses killProcess listSandboxes getSandboxStats snapshotContainer deleteMemorySnapshot
+	listContainerFiles statContainerFile uploadContainerFile downloadContainerFile deleteContainerFile
+	createContainerDirectory deleteContainerDirectory findInContainerFiles replaceInContainerFiles
+	createDatabase updateDatabase deleteDatabase listDatabases getDatabaseOptions startDatabase stopDatabase streamDatabaseLogs
+	createDatabaseCredential rotateDatabaseCredential deleteDatabaseCredential listDatabaseCredentials listDatabaseBackups
+`
+
+// Check fails t once its cases ran if the language's SDK never got an answer
+// from one of the operations that need containers, or from one of the others.
+// It does not when -run chose among the cases.
+func (o *Operations) Check(t *testing.T, language string, containers bool) {
+	t.Helper()
+	t.Cleanup(func() {
+		if strings.Count(flag.Lookup("test.run").Value.String(), "/") > 1 {
+			return
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		for _, item := range o.document.Paths.Map() {
+			for _, operation := range item.Operations() {
+				id := contractID(operation)
+				if operation.Extensions[sdkExtension] == true && slices.Contains(strings.Fields(needContainers), id) == containers && !o.called[language][id] {
+					t.Errorf("the %s SDK never called %s", language, id)
+				}
 			}
 		}
-	}
-	slices.Sort(missing)
-	return missing
+	})
 }

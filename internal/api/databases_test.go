@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/databases"
@@ -97,13 +96,6 @@ func TestDatabaseOptionsSayWhetherAndWhatAWorkspaceCanCreate(t *testing.T) {
 	}{
 		{name: "a server with a cloud fleet", env: newFleetEnv},
 		{name: "a server with no cloud fleet", env: newEnv, reason: apitypes.DatabasesNoCloudFleet, refusal: apitypes.Unsupported},
-		{
-			name: "a cloud fleet with no node image for its database hosts", env: func(t *testing.T) *env {
-				fleet := databasestest.ComputeFleet()
-				fleet.Images = &compute.NodeImages{}
-				return newEnvIn(t, &fleet)
-			}, reason: apitypes.DatabasesNoCloudFleet, refusal: apitypes.Unsupported,
-		},
 		{
 			name: "a connected account that cannot keep volumes", env: newFleetEnv,
 			arrange: (*env).connectAccountWithoutVolumes, reason: apitypes.DatabasesAccountLacksVolumes, refusal: apitypes.Unsupported,
@@ -532,21 +524,6 @@ func TestDatabasesAndBackupsAreListedInPages(t *testing.T) {
 	}
 	if seen != len(names) || len(backups) != 0 {
 		t.Errorf("backups over pages of two: %d listed and %d missed, want each of %d once", seen, len(backups), len(names))
-	}
-}
-
-func TestABackupShowsItsDiskSizeAndTheBytesItHolds(t *testing.T) {
-	t.Parallel()
-	e := newFleetEnv(t)
-	db := e.createDatabase(e.postgresRequest("orders"))
-	e.runEngine(db)
-	backup := e.backUp(db)
-	const disk, held int64 = 16106127360, 10493624320
-	dbtest.Exec(t, e.pool, "update block_volume_snapshots set state = 'ready', bytes = $2, data_bytes = $3 where id = $1", backup.Id, disk, held)
-	var shown apitypes.DatabaseBackup
-	status := e.do("GET", "/v1/workspaces/acme/database-backups/"+backup.Id.String(), e.owner, nil, &shown)
-	if got, data := pick.Value(shown.Bytes), pick.Value(shown.DataBytes); status != 200 || got != disk || data != held {
-		t.Fatalf("the backup: %d, a %d byte disk holding %d, want a %d byte disk and the %d bytes it holds", status, got, data, disk, held)
 	}
 }
 

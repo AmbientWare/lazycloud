@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/google/uuid"
@@ -41,14 +40,17 @@ func (e *env) startReady(s *serverSession, slots int32) string {
 	e.t.Helper()
 	start := e.startCommand("app:handle", slots)
 	id := start.GetStart().GetContainerId()
-	began := time.Now()
 	s.send(e.t, start)
-	report := s.phase(e.t, id, ready)
-	readyAt := report.GetObservedAt().AsTime()
-	s.acked(e.t, start.GetCommandId())
+	s.phase(e.t, id, ready)
+	return id
+}
+
+func reachesReadyInStages(t *testing.T, s *serverSession, id string) {
+	t.Helper()
 	if phases := s.phases(id); !slices.Equal(phases, []hostproto.ContainerPhase{preparing, starting, ready}) {
-		e.t.Fatalf("container %s was reported in %v on its way to READY", id, phases)
+		t.Fatalf("container %s was reported in %v on its way to READY", id, phases)
 	}
+	report := s.phase(t, id, ready)
 	for _, kind := range []hostproto.StartupStageKind{
 		hostproto.StartupStageKind_STARTUP_STAGE_KIND_IMAGE, hostproto.StartupStageKind_STARTUP_STAGE_KIND_SOURCE,
 		hostproto.StartupStageKind_STARTUP_STAGE_KIND_CREATE, hostproto.StartupStageKind_STARTUP_STAGE_KIND_RUNTIME,
@@ -56,13 +58,9 @@ func (e *env) startReady(s *serverSession, slots int32) string {
 		if !slices.ContainsFunc(report.GetStartup(), func(stage *hostproto.StartupStage) bool {
 			return stage.GetKind() == kind && !stage.GetFinishedAt().AsTime().Before(stage.GetStartedAt().AsTime())
 		}) {
-			e.t.Fatalf("container %s reached READY without a %v stage that ends after it starts: %v", id, kind, report.GetStartup())
+			t.Fatalf("container %s reached READY without a %v stage that ends after it starts: %v", id, kind, report.GetStartup())
 		}
 	}
-	startedAt := s.phase(e.t, id, starting).GetObservedAt().AsTime()
-	e.t.Logf("start command to STARTING (image, source download and extract, docker create and start): %s; STARTING to READY (supervisor and %d runners loaded): %s",
-		startedAt.Sub(began), slots, readyAt.Sub(startedAt))
-	return id
 }
 
 func (e *env) workspace(container string) string {
@@ -78,6 +76,7 @@ func TestAgentRunsTasksThenStops(t *testing.T) {
 		t.Fatalf("hello %v", s.hello)
 	}
 	id := e.startReady(s, 2)
+	reachesReadyInStages(t, s, id)
 	inspect, err := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id, client.ContainerInspectOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -90,12 +89,10 @@ func TestAgentRunsTasksThenStops(t *testing.T) {
 		t.Fatalf("container CPU quota %d, want %d for %d threads on %d cores", got, want, topology.Threads, topology.Cores)
 	}
 
-	claimed := time.Now()
 	attempt := e.task(id, `{"args": ["total", [1200, 3500, 800]]}`)
 	if got := result(t, e.completion(attempt)); got != "5500" {
 		t.Fatalf("result %q", got)
 	}
-	t.Logf("queued task to completion on a ready container: %s", time.Since(claimed))
 	if out := e.server.output(attempt); !strings.Contains(out, "summing 3 values") || !strings.Contains(out, "stderr line") {
 		t.Fatalf("attempt output %q", out)
 	}
@@ -218,7 +215,6 @@ func TestAgentAdoptsRunningContainersAfterRestart(t *testing.T) {
 	testkit.Eventually(e.t, "the attempt runs", func() bool { return strings.Contains(e.server.output(attempt), "waiting") })
 	first.stop()
 
-	restarted := time.Now()
 	e.startAgent()
 	s = e.session()
 	if len(s.hello.GetContainers()) != 2 {
@@ -228,7 +224,6 @@ func TestAgentAdoptsRunningContainersAfterRestart(t *testing.T) {
 	if running := report.GetRunningAttempts(); len(running) != 1 || running[0] != attempt {
 		t.Fatalf("running attempts after restart %v", running)
 	}
-	t.Logf("agent restart to adopted container ready: %s", time.Since(restarted))
 	if err := os.WriteFile(filepath.Join(e.workspace(id), "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -258,10 +253,8 @@ func TestAgentKeepsItsContainersAcrossAServerRestart(t *testing.T) {
 	id := e.startReady(e.session(), 1)
 
 	e.grpc.Stop()
-	stopped := time.Now()
 	e.grpc, _ = e.server.serve(t, e.address)
 	s := e.session()
-	t.Logf("server restart to new session: %s", time.Since(stopped))
 	if reports := s.hello.GetContainers(); len(reports) != 1 || reports[0].GetContainerId() != id || reports[0].GetPhase() != ready {
 		t.Fatalf("hello after the server restarted %v", reports)
 	}

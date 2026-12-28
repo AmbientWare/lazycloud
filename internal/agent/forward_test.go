@@ -393,50 +393,35 @@ func TestAHeldRequestToAFullContainerIsRefusedBeforeItsBodyIsSent(t *testing.T) 
 	}
 }
 
-func TestARequestThatIsNotHeldIsAnsweredWithItsResponseFirst(t *testing.T) {
-	t.Parallel()
-	data, c := forwardingAgent(t, &hostproto.HttpServing{}, os.Stderr)
-	supervisorFront(t, c, false)
-	supervisorReady(t, c, true)
-	const size = postedBytes
-	call := data.assign(t, postHead(c.id, false))
-	defer close(call.done)
-	call.sendBody(t, size)
-	first := call.next(t)
-	if first.GetHead().GetStatus() != http.StatusOK {
-		t.Fatalf("a request that was not held was first answered %v; want its response head", first)
-	}
-	if got := call.answer(t); got.body != fmt.Sprintf("read %d", size) {
-		t.Fatalf("the request was answered %q; want all %d bytes of its body read", got.body, size)
-	}
-}
-
-func TestAHeldRequestIsAskedOnlyOfASupervisorThatSaysItAdmits(t *testing.T) {
+func TestOnlyAHeldRequestIsAdmittedAndOnlyASupervisorThatSaysItAdmitsIsAsked(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		admits bool
+		name         string
+		held, admits bool
 	}{
-		{"a supervisor that says it admits", true},
-		{"a supervisor from before admission, in a container adopted or restored", false},
+		{"held, by a supervisor that says it admits", true, true},
+		{"held, by a supervisor from before admission, in a container adopted or restored", true, false},
+		{"not held", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			data, c := forwardingAgent(t, &hostproto.HttpServing{}, os.Stderr)
 			_, asked := supervisorFront(t, c, !row.admits)
 			supervisorReady(t, c, row.admits)
-			const size = postedBytes
-			call := data.assign(t, postHead(c.id, true))
+			call := data.assign(t, postHead(c.id, row.held))
 			defer close(call.done)
-			if first := call.next(t); first.GetAdmitted() == nil {
-				t.Fatalf("a held request was answered %v with none of its body sent; want admitted", first)
+			if row.held {
+				if first := call.next(t); first.GetAdmitted() == nil {
+					t.Fatalf("a held request was answered %v with none of its body sent; want admitted", first)
+				}
 			}
-			call.sendBody(t, size)
-			if got := call.answer(t); got.status != http.StatusOK || got.body != fmt.Sprintf("read %d", size) {
-				t.Fatalf("the request was answered %+v; want 200 with all %d bytes of its body read", got, size)
+			call.sendBody(t, postedBytes)
+			head := call.next(t).GetHead()
+			if got := call.answer(t); head.GetStatus() != http.StatusOK || got.body != fmt.Sprintf("read %d", postedBytes) {
+				t.Fatalf("the request was answered %v then %+v; want 200 first, then all %d bytes of its body read", head, got, postedBytes)
 			}
-			if got := asked.Load() == 1; got != row.admits {
-				t.Fatalf("the supervisor was asked to say when a worker has the request: %v; want %v", got, row.admits)
+			if got, want := asked.Load() == 1, row.held && row.admits; got != want {
+				t.Fatalf("the supervisor was asked to say when a worker has the request: %v; want %v", got, want)
 			}
 		})
 	}

@@ -85,6 +85,9 @@ func (f *faultyAPI) answer(resp *http.Response) error {
 		return fail(resp)
 	case first && operation == f.Lost:
 		return http.ErrAbortHandler
+	case operation == f.Lost && !f.operations.reads(operation):
+		// The program would wait for tasks that nothing runs.
+		return fail(resp)
 	case operation == f.Interrupted && submits(operation):
 		f.interrupt()
 	}

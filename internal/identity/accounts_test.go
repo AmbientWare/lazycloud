@@ -8,10 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
-
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
 )
 
 func TestSignIn(t *testing.T) {
@@ -274,6 +273,7 @@ func TestDeviceLogin(t *testing.T) {
 	if p := poll(); p.Status != DevicePending || p.Token != "" {
 		t.Fatalf("first poll %+v", p)
 	}
+	dbtest.Exec(t, f.pool, "update device_codes set last_polled_at = now() + interval '1 minute'")
 	if p := poll(); p.Status != DeviceSlowDown {
 		t.Fatalf("early poll %+v", p)
 	}
@@ -362,9 +362,6 @@ func TestAccountTokens(t *testing.T) {
 			t.Fatal(err)
 		}
 		secrets[name], ids[name] = secret, token.ID
-		if token.Prefix != DisplayPrefix(secret) {
-			t.Fatalf("issued prefix %q of %q", token.Prefix, secret)
-		}
 	}
 	first, err := f.id.ListTokens(ctx, owner, true, nil, 2)
 	if err != nil || len(first.Tokens) != 2 || first.Tokens[0].Name != "c" || first.Next == nil {

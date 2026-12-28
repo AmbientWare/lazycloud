@@ -521,21 +521,6 @@ var woken = app.Function("woken", func(context.Context, lazycloud.None) (lazyclo
 	return lazycloud.None{}, nil
 }, standard)
 
-type outgoing struct {
-	Target string `json:"target"`
-	Name   string `json:"name"`
-	A      int    `json:"a"`
-	B      int    `json:"b"`
-}
-
-var _ = app.Function("call_out", func(ctx context.Context, in outgoing) (any, error) {
-	return must(lazycloud.Deployments{App: in.Target}.Submit(ctx, in.Name, lazycloud.Args{"a": in.A, "b": in.B})).Get(ctx)
-}, standard)
-
-var _ = app.Function("call_total", func(ctx context.Context, _ lazycloud.None) (any, error) {
-	return must(lazycloud.Deployments{App: "conformance_reference"}.Submit(ctx, "total", lazycloud.Positional{1, 2, 3})).Get(ctx)
-}, standard)
-
 var _ = app.Function("exchange", func(ctx context.Context, _ lazycloud.None) (map[string]any, error) {
 	held := map[string]any{"count": 3.0, "ratio": 0.5, "none": nil, "words": []any{"é", "✓"}}
 	values, jobs := lazycloud.Map[any]{Name: "conformance/exchange"}, lazycloud.Queue[any]{Name: "conformance/exchange"}

@@ -5,7 +5,6 @@ package acceptance
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -46,7 +45,8 @@ func endpointSpec(source, name, handler, route string, methods ...apitypes.HttpM
 }
 
 // An endpoint starts on its first request, answers on each of its URLs and
-// only on its route and methods, and scales to zero once idle.
+// only on its route and methods, and scales to zero once idle. The request
+// is recorded under an id the platform gives it, with what it printed.
 func TestEndpointColdWarmAndScaleToZero(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
@@ -57,8 +57,40 @@ func TestEndpointColdWarmAndScaleToZero(t *testing.T) {
 	if !strings.HasPrefix(w.Url, "http://count-words-") || !strings.HasSuffix(w.Url, "/word-count") {
 		t.Fatalf("deployment URL %s", w.Url)
 	}
-	if status, _, body := p.call(http.MethodPost, w.Url, `{"text": "Run Python on LazyCloud"}`); status != http.StatusOK || body != `{"words": 4}` {
-		t.Fatalf("cold request: %d %s", status, body)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, w.Url, strings.NewReader(`{"text": "Run Python on LazyCloud"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+p.token)
+	req.Header.Set("X-Request-Id", "made-up")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := resp.Header.Get("X-Request-Id")
+	if body := readAll(t, resp); resp.StatusCode != http.StatusOK || body != `{"words": 4}` || id == "" || id == "made-up" {
+		t.Fatalf("cold request: %d %s with X-Request-Id %q", resp.StatusCode, body, id)
+	}
+	requests := testkit.Await(t, "the request's record", func() (apitypes.HttpRequestList, bool) {
+		var list apitypes.HttpRequestList
+		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/apps/api_demo/requests?name=count_words", nil, &list); status != http.StatusOK {
+			t.Fatalf("list requests: %d", status)
+		}
+		return list, len(list.Data) > 0
+	})
+	if got := requests.Data[0]; got.Id.String() != id || got.Status != http.StatusOK || got.Method != http.MethodPost || got.Path != "/word-count" ||
+		got.ContainerId == nil || got.RequestBytes == 0 || got.ResponseBytes == 0 || got.Kind != apitypes.WorkloadKindEndpoint {
+		t.Fatalf("record %+v", got)
+	}
+	output := testkit.Await(t, "the request's output", func() (apitypes.ContainerLogList, bool) {
+		var logs apitypes.ContainerLogList
+		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/requests/"+id+"/logs", nil, &logs); status != http.StatusOK {
+			t.Fatalf("request logs: %d", status)
+		}
+		return logs, len(logs.Data) > 0
+	})
+	if len(output.Data) != 1 || output.Data[0].Data != "counting Run Python on LazyCloud" {
+		t.Fatalf("request logs %+v", output.Data)
 	}
 	for _, url := range []string{w.VersionUrl, w.ReleaseUrl} {
 		if status, _, body := p.call(http.MethodPost, url, `{"text": "a b"}`); status != http.StatusOK || body != `{"words": 2}` {
@@ -66,7 +98,7 @@ func TestEndpointColdWarmAndScaleToZero(t *testing.T) {
 		}
 	}
 
-	resp, err := p.request(http.MethodPost, w.Url, "", strings.NewReader(`{"text": "x"}`))
+	resp, err = p.request(http.MethodPost, w.Url, "", strings.NewReader(`{"text": "x"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,40 +162,23 @@ func TestPublicWorkloadsAnswerWithoutAToken(t *testing.T) {
 	}
 
 	w := p.describe("open", apitypes.WorkloadKindWeb, "echo")
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, w.Url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Basic dXNlcjpwdw==")
-	resp, err := p.client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(body) != "auth=Basic dXNlcjpwdw==" {
-		t.Fatalf("public app: %d %s", resp.StatusCode, body)
-	}
-	req.Header.Set("Authorization", "Bearer "+p.token)
-	resp, err = p.client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ = io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(body) != "auth=" {
-		t.Fatalf("public app with a platform token: %d %s", resp.StatusCode, body)
-	}
-	req.Header.Set("Authorization", "Basic dXNlcjpwdw==")
-	req.Header.Add("Authorization", "Bearer "+p.token)
-	resp, err = p.client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ = io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(body) != "auth=Basic dXNlcjpwdw==" {
-		t.Fatalf("public app with its own and a platform credential: %d %s", resp.StatusCode, body)
+	const own = "Basic dXNlcjpwdw=="
+	for _, c := range []struct {
+		sent []string
+		sees string
+	}{{[]string{own}, own}, {[]string{"Bearer " + p.token}, ""}, {[]string{own, "Bearer " + p.token}, own}} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, w.Url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header["Authorization"] = c.sent
+		resp, err := p.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body := readAll(t, resp); resp.StatusCode != http.StatusOK || body != "auth="+c.sees {
+			t.Fatalf("public app sent %d credentials: %d %s; want only its own", len(c.sent), resp.StatusCode, body)
+		}
 	}
 
 	fn.Authorized = nil

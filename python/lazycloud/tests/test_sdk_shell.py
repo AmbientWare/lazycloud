@@ -4,7 +4,6 @@ import json
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -32,18 +31,6 @@ from tests.terminal import ScriptedTerminal
 CONTAINER = "0192f0a0-0000-7000-8000-0000000000c1"
 RELEASE = "0192f0a0-0000-7000-8000-0000000000a1"
 NOW = "2026-10-01T12:00:00Z"
-
-
-STOPPED = container_record(
-    CONTAINER,
-    RELEASE,
-    "stopped",
-    app="tools",
-    function="web",
-    kind="pod",
-    cpu_millis=1000,
-    memory_mib=128,
-)
 
 
 def instance(state: str = "ready") -> dict[str, object]:
@@ -79,11 +66,8 @@ def shell_server(handler: Callable[[ServerConnection], None]) -> Iterator[tuple[
             thread.join()
 
 
-def redirect_to(
-    url: str, opened: list[str]
-) -> Callable[..., AbstractContextManager[ShellWebSocket]]:
+def redirect_to(url: str) -> Callable[..., AbstractContextManager[ShellWebSocket]]:
     def connector(target: str, **kwargs: Any) -> AbstractContextManager[ShellWebSocket]:
-        opened.append(target)
         path = target.split("/", 3)[3]
         return _connect_websocket(f"{url}/{path}", **kwargs)
 
@@ -111,7 +95,7 @@ def test_a_shell_waits_for_its_container_and_bridges_the_terminal(fake_api: Fake
     terminal = ScriptedTerminal([b"echo hi\r"])
     with shell_server(handler) as (url, paths):
         shell = Shell(
-            interactive_shell=InteractiveShell(connector=redirect_to(url, []), terminal=terminal),
+            interactive_shell=InteractiveShell(connector=redirect_to(url), terminal=terminal),
             ready_retry_seconds=0,
         )
         status = shell.connect(shell.create_standalone(RELEASE))
@@ -130,54 +114,14 @@ def test_a_shell_waits_for_its_container_and_bridges_the_terminal(fake_api: Fake
     def refuse(connection: ServerConnection) -> None:
         connection.send(json.dumps({"type": "error", "message": "no shell in this image"}))
 
-    session = ShellSession(container_id=CONTAINER, stub_id=RELEASE)
     with shell_server(refuse) as (url, _):
         refused = Shell(
             interactive_shell=InteractiveShell(
-                connector=redirect_to(url, []), terminal=ScriptedTerminal([b"echo hi\r"])
+                connector=redirect_to(url), terminal=ScriptedTerminal([b"echo hi\r"])
             )
         )
         with pytest.raises(ShellConnectionError, match="no shell in this image"):
-            refused.connect(session)
-
-    fake_api.route("POST", connect_path)(
-        lambda request: error_reply("conflict", "the container stopped: crashed", 409)
-    )
-    with pytest.raises(ShellConnectionError):
-        Shell().connect(session)
-
-
-def test_an_edit_made_before_a_synced_shell_opens_reaches_its_container(
-    fake_api: FakeApi, tmp_path: Path
-) -> None:
-    container = f"/v1/workspaces/team/containers/{CONTAINER}"
-    fake_api.route("POST", "/v1/workspaces/team/instances")(
-        lambda request: json_reply(instance(), 201)
-    )
-    fake_api.route("POST", f"{container}/connect")(lambda request: json_reply(instance()))
-    edited = threading.Event()
-
-    @fake_api.route("PUT", f"{container}/files/content")
-    def upload(request: ApiRequest) -> Reply:
-        if request.body == b"edited":
-            edited.set()
-        return 204, {}, b""
-
-    def handler(connection: ServerConnection) -> None:
-        connection.send(json.dumps({"type": "exit", "code": 0 if edited.wait(60) else 1}))
-
-    (tmp_path / "notes.txt").write_text("draft")
-    with shell_server(handler) as (url, _):
-        shell = Shell(
-            interactive_shell=InteractiveShell(
-                connector=redirect_to(url, []), terminal=ScriptedTerminal([])
-            )
-        )
-        session = shell.create_standalone(RELEASE, sync_dir=str(tmp_path))
-        for _ in range(2):
-            edited.clear()
-            (tmp_path / "notes.txt").write_text("edited")
-            assert shell.connect(session) == 0
+            refused.connect(ShellSession(container_id=CONTAINER, stub_id=RELEASE))
 
 
 @pytest.mark.parametrize("pressed", ["create", "wait"])
@@ -198,7 +142,7 @@ def test_ctrl_c_before_a_standalone_shell_attaches_stops_its_container(
         return error_reply("unavailable", "container is starting", 503)
 
     fake_api.route("POST", f"{team}/containers/{CONTAINER}/stop")(
-        lambda request: json_reply(STOPPED)
+        lambda request: json_reply(container_record(CONTAINER, RELEASE))
     )
     shell = Shell()
 

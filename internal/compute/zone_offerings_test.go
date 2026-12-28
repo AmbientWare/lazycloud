@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
@@ -29,7 +28,7 @@ func filterValues(call ec2fake.Call, name string) []string {
 
 func TestPurchasesSkipAZoneThatDoesNotOfferTheType(t *testing.T) {
 	t.Parallel()
-	o, emulator, _ := launchFleet(t, compute.Fleet{})
+	o, emulator, _ := launchFleet(t)
 	dbtest.Exec(t, o.pool, `insert into fleet_zone_offerings values ('us-west-1', 'usw1-az3', 'm7i.large', now() - interval '2 hours')`)
 	emulator.On("DescribeInstanceTypeOfferings", func(call ec2fake.Call) ec2fake.Reply {
 		zones := filterValues(call, "location")

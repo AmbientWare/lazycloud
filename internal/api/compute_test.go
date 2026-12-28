@@ -82,56 +82,30 @@ func TestAgentInstallsServePublishedReleaseArchives(t *testing.T) {
 	}
 }
 
-func TestAccountComputeRefusesWorkspaceTokensAndForeignWorkspaces(t *testing.T) {
+func TestAMachineServesOnlyWorkspacesItsAccountOwns(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
 	e := newEnv(t)
-	restricted, err := e.identity.CreateToken(ctx, "owner@example.com", "acme", "ci")
-	if err != nil {
+	if err := e.compute.PublishAgentRelease(t.Context(), compute.AgentRelease{Version: "1.0.0", SHA256: map[string]string{"amd64": strings.Repeat("a", 64)}}); err != nil {
 		t.Fatal(err)
 	}
 	join := map[string]any{"name": "gpu-1", "workspaces": []string{"acme"}}
-	for _, op := range []struct {
-		method, path string
-		body         any
-	}{
-		{"GET", "/v1/aws-connection", nil},
-		{"POST", "/v1/aws-connection", map[string]any{"account_id": "111111111111"}},
-		{"GET", "/v1/machines", nil},
-		{"POST", "/v1/machines/join-command", join},
-		{"DELETE", "/v1/machines/gpu-1", nil},
-		{"GET", "/v1/compute/instances", nil},
-		{"GET", "/v1/billing", nil},
-		{"GET", "/v1/domains", nil},
-		{"POST", "/v1/domains", map[string]string{"hostname": "api.example.com"}},
-		{"DELETE", "/v1/domains/api.example.com", nil},
-		{"PUT", "/v1/billing/preferences", apitypes.BillingPreferences{ReloadThresholdCents: 1000, ReloadAmountCents: 2000}},
-	} {
-		var apiErr apitypes.Error
-		if status := e.do(op.method, op.path, restricted, op.body, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
-			t.Errorf("%s %s with a workspace token: %d %+v, want 403", op.method, op.path, status, apiErr)
-		}
-	}
-	if status := e.do("GET", "/v1/machines", e.owner, nil, nil); status != 200 {
-		t.Fatalf("list machines with an account token: %d", status)
-	}
-	limit := int64(0)
-	var account apitypes.BillingAccount
-	if status := e.do("PUT", "/v1/billing/preferences", e.owner,
-		apitypes.BillingPreferences{MonthlyUsageLimitNanos: &limit, ReloadThresholdCents: 1000, ReloadAmountCents: 2000}, &account); status != 200 ||
-		account.UsageBudget.LimitNanos == nil || *account.UsageBudget.LimitNanos != 0 {
-		t.Fatalf("an account token sets a $0 usage limit: %d %+v, want it kept as a limit", status, account.UsageBudget)
-	}
-
-	var apiErr apitypes.Error
-	if err := e.compute.PublishAgentRelease(ctx, compute.AgentRelease{Version: "1.0.0", SHA256: map[string]string{"amd64": strings.Repeat("a", 64)}}); err != nil {
-		t.Fatal(err)
-	}
-	if status := e.do("POST", "/v1/machines/join-command", e.outsider, join, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
-		t.Fatalf("join serving a workspace the caller does not own: %d %+v, want 400", status, apiErr)
+	var refused apitypes.Error
+	if status := e.do("POST", "/v1/machines/join-command", e.outsider, join, &refused); status != 400 || refused.Code != apitypes.InvalidRequest {
+		t.Fatalf("join serving a workspace the caller does not own: %d %+v, want 400", status, refused)
 	}
 	if status := e.do("POST", "/v1/machines/join-command", e.owner, join, nil); status != 201 {
 		t.Fatalf("owner's join command: %d", status)
+	}
+}
+
+func TestAZeroUsageLimitIsKeptAsALimit(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	var account apitypes.BillingAccount
+	if status := e.do("PUT", "/v1/billing/preferences", e.owner,
+		apitypes.BillingPreferences{MonthlyUsageLimitNanos: new(int64(0)), ReloadThresholdCents: 1000, ReloadAmountCents: 2000}, &account); status != 200 ||
+		account.UsageBudget.LimitNanos == nil || *account.UsageBudget.LimitNanos != 0 {
+		t.Fatalf("setting a $0 usage limit: %d %+v, want it kept as a limit", status, account.UsageBudget)
 	}
 }
 

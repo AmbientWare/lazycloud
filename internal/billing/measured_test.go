@@ -81,8 +81,8 @@ func TestMeteringWaitsForMeasuredUseBeforeClosingAPeriod(t *testing.T) {
 	if got := f.ledger(c); len(got) != 0 {
 		t.Fatalf("entries %+v before the period's use is complete", got)
 	}
-	if b := f.balance(owner); b.accrued != f.expected(base, reserved, 15*time.Minute) {
-		t.Fatalf("accrued %d, want the open period at its reservation", b.accrued)
+	if b := f.balance(owner); b.accrued != f.expected(base, reserved, 15*time.Minute) || b.live != 0 {
+		t.Fatalf("accrued %d over %d live, want the stopped container's open period at its reservation", b.accrued, b.live)
 	}
 
 	// Two cores' worth of samples for the whole period land before the
@@ -99,31 +99,8 @@ from generate_series(0, 179) g`, c, base)
 	if len(got) != 1 || got[0].cost != f.expected(base, used, 15*time.Minute) {
 		t.Fatalf("entries %+v, want one period billed at two cores (%d)", got, f.expected(base, used, 15*time.Minute))
 	}
-}
-
-func TestAccruedCostMovesIntoTheBalanceInOnePass(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	rel := f.release(ws)
-	base := time.Now().UTC().Truncate(time.Hour).Add(-3 * time.Hour)
-	stopped := base.Add(15 * time.Minute)
-	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: base, stopped: &stopped, cpuMillis: 500, memoryBytes: 1 << 30})
-	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", base.Add(10*time.Minute))
-	f.meter()
-	if b := f.balance(owner); b.accrued == 0 || b.live != 0 {
-		t.Fatalf("a stopped container that waits for the watermark: accrued %d over %d live", b.accrued, b.live)
-	}
-
-	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", base.Add(16*time.Minute))
-	f.meter()
-	var cost int64
-	for _, e := range f.ledger(c) {
-		cost += e.cost
-	}
-	if b := f.balance(owner); cost == 0 || b.accrued != 0 || b.balance != TrialNanos-cost {
-		t.Fatalf("once the ledger holds its %d: accrued %d, balance %d, want %d", cost, b.accrued, b.balance, TrialNanos-cost)
+	if b := f.balance(owner); b.accrued != 0 || b.balance != TrialNanos-got[0].cost {
+		t.Fatalf("once the ledger holds its %d: accrued %d, balance %d, want none and %d", got[0].cost, b.accrued, b.balance, TrialNanos-got[0].cost)
 	}
 }
 

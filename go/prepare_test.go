@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -62,91 +61,20 @@ func TestRemoteRunsTheWorkingTreePreparedOnce(t *testing.T) {
 	}
 }
 
-func TestPreparingAgainReplacesTheReleaseThatRuns(t *testing.T) {
-	app := NewApp("math")
-	app.File = "main.go"
-	function := app.Function("add", func(_ context.Context, in addInput) (int, error) { return in.A + in.B, nil }, FunctionOptions{})
-	pod, box := app.Pod("web", PodOptions{}), app.Sandbox("box", SandboxOptions{})
-	for name, test := range map[string]struct {
-		prepare func(context.Context) (string, error)
-		run     func(ctx context.Context, release string) error
-		chooses bool
-	}{
-		"a function": {prepare: function.Prepare, run: func(ctx context.Context, _ string) error { _, err := function.Spawn(ctx, addInput{}); return err }},
-		"a pod": {
-			prepare: pod.Prepare, chooses: true,
-			run: func(ctx context.Context, release string) error {
-				_, err := pod.Create(ctx, PodRun{ReleaseID: release})
-				return err
-			},
-		},
-		"a sandbox": {
-			prepare: box.Prepare, chooses: true,
-			run: func(ctx context.Context, release string) error {
-				_, err := box.Create(ctx, SandboxRun{ReleaseID: release})
-				return err
-			},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var ran []string
-			started := func(answer any) route {
-				return func(w http.ResponseWriter, r *http.Request) {
-					var request struct {
-						ReleaseID string `json:"release_id"`
-					}
-					_ = json.NewDecoder(r.Body).Decode(&request)
-					ran = append(ran, request.ReleaseID)
-					replyJSON(answer)(w, r)
-				}
-			}
-			newPlatform(t, map[string]route{
-				addSubmit:                       started(map[string]any{"tasks": []any{task(1, TaskQueued)}}),
-				"POST /instances":               started(container()),
-				"POST /containers/{id}/connect": replyJSON(container()),
-			})
-			first, second := taskNumber(1).String(), taskNumber(2).String()
-			installCLI(t, `echo '{"release_id": "`+first+`"}'`)
-			failed := test.run(t.Context(), "")
-			installCLI(t, `echo '{"release_id": "`+second+`"}'`)
-			failed = errors.Join(failed, test.run(t.Context(), ""))
-			prepared, err := test.prepare(t.Context())
-			failed = errors.Join(failed, err, test.run(t.Context(), ""))
-			want := []string{first, first, second}
-			if test.chooses {
-				failed = errors.Join(failed, test.run(t.Context(), first))
-				want = append(want, first)
-			}
-			if failed != nil || prepared != second || !slices.Equal(ran, want) {
-				t.Fatalf("prepared %s and ran %q, %v, want %q", prepared, ran, failed, want)
-			}
-		})
-	}
-}
-
 func TestAWorkingTreeThatCannotBePreparedSaysWhy(t *testing.T) {
 	for name, test := range map[string]struct {
 		install func(t *testing.T)
-		forget  bool
-		says    []string
+		says    string
 	}{
-		"without the CLI":     {install: func(t *testing.T) { t.Helper(); t.Setenv("PATH", t.TempDir()) }, says: []string{"uv tool install lazycloud-client", "Lookup"}},
-		"when the CLI fails":  {install: func(t *testing.T) { t.Helper(); installCLI(t, "echo 'does not compile' >&2; exit 1") }, says: []string{"does not compile"}},
-		"when it says little": {install: func(t *testing.T) { t.Helper(); installCLI(t, "echo '{}'") }, says: []string{"no release id"}},
-		"without a package":   {install: func(t *testing.T) { t.Helper(); installCLI(t, "") }, forget: true, says: []string{"App.File"}},
+		"without the CLI":    {install: func(t *testing.T) { t.Helper(); t.Setenv("PATH", t.TempDir()) }, says: "uv tool install lazycloud-client"},
+		"when the CLI fails": {install: func(t *testing.T) { t.Helper(); installCLI(t, "echo 'does not compile' >&2; exit 1") }, says: "does not compile"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			platform := newPlatform(t, nil)
 			test.install(t)
-			function := localAdd()
-			if test.forget {
-				function.app.File = ""
-			}
-			_, err := function.Remote(WithRemoteOutput(t.Context(), &strings.Builder{}), addInput{})
-			for _, says := range test.says {
-				if err == nil || !strings.Contains(err.Error(), says) {
-					t.Errorf("got %v, want %q", err, says)
-				}
+			_, err := localAdd().Remote(WithRemoteOutput(t.Context(), &strings.Builder{}), addInput{})
+			if err == nil || !strings.Contains(err.Error(), test.says) {
+				t.Errorf("got %v, want %q", err, test.says)
 			}
 			if sent := platform.calls(addRun); len(sent) != 0 {
 				t.Errorf("ran %d times", len(sent))

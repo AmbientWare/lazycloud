@@ -125,7 +125,7 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 	select {
 	case <-probe.Reset():
 		probe.Close()
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("the change hub did not start listening")
 	}
 
@@ -148,7 +148,7 @@ func newEnvIn(t *testing.T, cloud *compute.Fleet) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edges, err := edge.NewEdge(pool, id, e, listener, edge.Config{URL: "https://lazycloud.test", TCPURL: tcpURL, SessionPool: pool, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush, MissReloadInterval: edge.MissReloadInterval, PodTicketKey: podTicketSigner}, logger)
+	edges, err := edge.NewEdge(pool, id, e, listener, edge.Config{URL: "https://lazycloud.test", TCPURL: tcpURL, SessionPool: pool, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: 50 * time.Millisecond, MissReloadInterval: edge.MissReloadInterval, PodTicketKey: podTicketSigner}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,6 +388,9 @@ func TestAuthenticationAuthorizationAndValidation(t *testing.T) {
 	}
 	if status := e.do("GET", path, e.owner, nil, &apiErr); status != 404 || apiErr.Code != apitypes.NotFound {
 		t.Fatalf("missing workload: %d %+v", status, apiErr)
+	}
+	if status := e.do("GET", "/v1/workspaces/acme/apps/reports/workloads/web/missing/invoke/", e.owner, nil, &apiErr); status != 404 || apiErr.Code != apitypes.NotFound {
+		t.Fatalf("a call to a missing app: %d %+v", status, apiErr)
 	}
 	if status := e.do("POST", "/v1/workspaces/acme/sources", e.owner,
 		map[string]any{"sha256": "XYZ", "size_bytes": 10, "files": 1, "unpacked_bytes": 10}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
@@ -743,7 +746,7 @@ func TestSubmitWaitFollowLogsAndResult(t *testing.T) {
 		if task.Status != apitypes.TaskStatusSucceeded {
 			t.Fatalf("waited task %+v", task)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("wait did not return after completion")
 	}
 	var result apitypes.Payload

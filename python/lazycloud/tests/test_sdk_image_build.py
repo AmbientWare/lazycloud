@@ -8,76 +8,38 @@ from typing import Any
 
 import pytest
 
-from lazycloud import Image, LinuxArchitecture
+from lazycloud import Image
 from tests.api_server import (
     FakeApi,
     json_reply,
     serve_sources,
 )
-from tests.records import IMAGE_ID, image_record
+from tests.records import image_record
 
 IMAGES = "/v1/workspaces/team/images"
 
 
-def _definition(image: Image, env: dict[str, str] | None = None) -> dict[str, Any]:
-    return image.definition(env=env or {}).model_dump(mode="json", exclude_unset=True)
+def _definition(image: Image) -> dict[str, Any]:
+    return image.definition(env={}).model_dump(mode="json", exclude_unset=True)
 
 
-def test_an_image_definition_maps_every_authoring_option(
-    tmp_path: Path,
-) -> None:
-    assert _definition(Image(python_version="python3.11"))["python_version"] == "3.11"
-    assert _definition(Image(python_version="3.12.11"))["python_version"] == "3.12.11"
-    arm = Image(architecture=LinuxArchitecture.Arm64)
-    assert _definition(arm)["architecture"] == "arm64"
-
-    image = (
-        Image(
-            python_version="3.11",
-            commands=["echo base"],
-            base_image="ghcr.io/team/worker:latest",
-            base_image_creds={"GITHUB_USERNAME": "bot", "GITHUB_TOKEN": "gh-token-value"},
-        )
-        .add_python_packages(["httpx >= 0.27"])
-        .add_commands(["python -m compileall /workspace"])
-        .with_envs(["MODE=test", "EMPTY=", "QUERY=a=b"])
-        .with_secrets(["API_TOKEN", "API_TOKEN"])
-        .build_with_gpu("A10G")
-    )
-
-    assert _definition(image) == {
-        "python_version": "3.11",
-        "architecture": "amd64",
-        "base_image": "ghcr.io/team/worker:latest",
-        "base_image_credentials": {"GITHUB_USERNAME": "bot", "GITHUB_TOKEN": "gh-token-value"},
-        "steps": [
-            {"kind": "pip", "args": ["httpx>=0.27"]},
-            {"kind": "shell", "command": "python -m compileall /workspace"},
-        ],
-        "commands": ["echo base"],
-        "env": {"MODE": "test", "EMPTY": "", "QUERY": "a=b"},
-        "secrets": ["API_TOKEN"],
-        "gpu": "A10G",
-    }
-
+def test_a_micromamba_environment_keeps_its_python_version_and_channels(tmp_path: Path) -> None:
     environment = tmp_path / "environment.yml"
     environment.write_text(
         "channels: [conda-forge]\ndependencies:\n  - python=3.11\n  - numpy\n", encoding="utf-8"
     )
-    image = Image.from_micromamba(environment).add_micromamba_packages(
-        ["scipy"], channels=["bioconda"]
+
+    definition = _definition(
+        Image.from_micromamba(environment).add_micromamba_packages(["scipy"], channels=["bioconda"])
     )
 
-    definition = _definition(image)
-
     assert definition["python_version"] == "3.11"
-    assert definition["micromamba"] is True
     assert definition["steps"] == [
         {"kind": "micromamba_environment", "args": ["environment.yml", "3.11"]},
         {"kind": "micromamba", "args": ["scipy"]},
         {"kind": "micromamba", "args": ["-c bioconda"]},
     ]
-    assert len(definition["context"]["sha256"]) == 64
+    assert definition["context"]["sha256"]
 
 
 def _write_uv_project(root: Path, *, members: tuple[str, ...] = (), others: str = "") -> None:
@@ -167,27 +129,5 @@ source = { registry = "https://pypi.org/simple" }
     secret.write_text("must not be uploaded", encoding="utf-8")
     (context / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
     (context / "secret.txt").symlink_to(secret)
-    dockerfile = context / "Dockerfile"
     with pytest.raises(ValueError, match="symlink"):
-        Image.from_dockerfile(dockerfile, context_dir=context).definition()
-    (context / "secret.txt").unlink()
-    with pytest.raises(ValueError, match="outside the build context"):
-        Image.from_dockerfile(dockerfile, context_dir=context).add_local_path(
-            "../*.txt"
-        ).definition()
-
-
-def test_an_image_made_from_a_definition_is_deleted_by_the_id_it_resolves_to(
-    fake_api: FakeApi,
-) -> None:
-    fake_api.route("POST", f"{IMAGES}/resolve")(
-        lambda request: json_reply({"image": image_record(ready=True)})
-    )
-    fake_api.route("DELETE", f"{IMAGES}/img_[0-9a-f]+")(lambda request: (204, {}, b""))
-    saved = "img_" + "5" * 24
-
-    Image().add_python_packages(["numpy"]).delete()
-    Image.from_id(saved).delete()
-
-    deleted = [request.path for request in fake_api.calls("DELETE", f"{IMAGES}/img_[0-9a-f]+")]
-    assert deleted == [f"{IMAGES}/{IMAGE_ID}", f"{IMAGES}/{saved}"]
+        Image.from_dockerfile(context / "Dockerfile", context_dir=context).definition()

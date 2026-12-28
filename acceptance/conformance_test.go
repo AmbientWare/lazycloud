@@ -7,8 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"flag"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,7 +32,7 @@ func TestEveryLanguageGivesTheSameResultsOnThePlatform(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases, err := conformance.Cases(conformanceDir)
+	cases, err := conformance.Cases(conformanceDir, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,11 +43,7 @@ func TestEveryLanguageGivesTheSameResultsOnThePlatform(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() {
-				if missing := operations.Missing(language.Name); len(missing) > 0 && everyCaseRan() {
-					t.Errorf("the %s SDK never called %s", language.Name, strings.Join(missing, ", "))
-				}
-			})
+			operations.Check(t, language.Name, true)
 			p := startServer(t, serverOptions{storeInReach: true, databases: true, observe: operations.Observe})
 			p.runAgent()
 			p.awaitHost()
@@ -62,11 +56,6 @@ func TestEveryLanguageGivesTheSameResultsOnThePlatform(t *testing.T) {
 			t.Run("a served preview follows every save, those that do not load too, until it is stopped", deployed.previewFollowsEdits)
 		})
 	}
-}
-
-// everyCaseRan is false when -run chose among a language's cases.
-func everyCaseRan() bool {
-	return strings.Count(flag.Lookup("test.run").Value.String(), "/") < 2
 }
 
 func (p *platform) conformanceClient() conformance.Client {
@@ -97,7 +86,7 @@ type deployedApp struct {
 	workloads map[string]conformance.Workload
 }
 
-//nolint:contextcheck // The platform's helpers bound their waits themselves.
+//nolint:contextcheck // The platform's helpers wait as long as the test may.
 func (d deployedApp) Call(_ context.Context, t *testing.T, call conformance.Call) conformance.Outcome {
 	t.Helper()
 	app := conformance.AppName
@@ -142,11 +131,6 @@ func (d deployedApp) outcome(t *testing.T, id string) conformance.Outcome {
 	return outcome
 }
 
-func (d deployedApp) Contract(t *testing.T, workload string) json.RawMessage {
-	t.Helper()
-	return d.workloads[workload].Contract(t)
-}
-
 func (d deployedApp) URL(t *testing.T, workload string) string {
 	t.Helper()
 	return d.workloads[workload].URL
@@ -171,15 +155,6 @@ func (d deployedApp) RequestOutput(t *testing.T, _, request string) conformance.
 		}
 	}
 	return output
-}
-
-func (d deployedApp) Caller(t *testing.T) string {
-	t.Helper()
-	host, _, err := net.SplitHostPort(d.platform.edgeAddr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return host
 }
 
 func (d deployedApp) API() conformance.Client { return d.client }
@@ -208,8 +183,9 @@ func (d deployedApp) previewFollowsEdits(t *testing.T) {
 	program := d.language.Copy(t)
 	client := d.client
 	client.Home = t.TempDir()
+	ctx := conformance.Bounded(t)
 	const greetPreviews = "previews p join releases r on r.id = p.release_id join workloads w on w.id = r.workload_id and w.name = 'greet'"
-	serve := client.Command(t.Context(), program, "lazycloud", "serve", "app:greet")
+	serve := client.Command(ctx, program, "lazycloud", "serve", "app:greet")
 	printed := &printing{}
 	serve.Stdout, serve.Stderr = printed, printed
 	if err := serve.Start(); err != nil {
@@ -250,20 +226,18 @@ func (d deployedApp) previewFollowsEdits(t *testing.T) {
 	greet := func(greeting string) {
 		save(t, source, bytes.Replace(good, []byte("hello"), []byte(greeting), 1))
 	}
-	greet("howdy")
-	testkit.Eventually(t, "the edited handler to answer", answers("bob", "howdy bob"))
-	requested := client.Run(t.Context(), program, append(slices.Clone(d.language.Laptop), "previewed")...)
-	if requested.Err != nil || !strings.Contains(string(requested.Stdout), "howdy eve") {
-		t.Errorf("a program's request did not reach the preview (%v): %s%s", requested.Err, requested.Stdout, requested.Stderr)
-	}
 	said := len(printed.String())
 	save(t, source, append(slices.Clone(good), "\n(((\n"...))
 	testkit.Eventually(t, "lazycloud serve to name the file that is no program", func() bool {
 		running()
 		return strings.Contains(printed.String()[said:], filepath.Base(source))
 	})
-	greet("welcome")
-	testkit.Eventually(t, "the handler to answer after a save that is no program", answers("dan", "welcome dan"))
+	greet("howdy")
+	testkit.Eventually(t, "the handler to answer after a save that is no program", answers("bob", "howdy bob"))
+	requested := client.Run(ctx, program, append(slices.Clone(d.language.Laptop), "previewed")...)
+	if requested.Err != nil || !strings.Contains(string(requested.Stdout), "howdy eve") {
+		t.Errorf("a program's request did not reach the preview (%v): %s%s", requested.Err, requested.Stdout, requested.Stderr)
+	}
 	// The program crashes once the file is gone, so the save after it arrives
 	// while the crash is on its way. It answers nothing until then.
 	runs := func() string {
@@ -273,12 +247,12 @@ func (d deployedApp) previewFollowsEdits(t *testing.T) {
 		}
 		return changes
 	}
-	welcomed := runs()
+	answered := runs()
 	crash := filepath.Join(program, "crash_on_load")
 	save(t, crash, nil)
 	testkit.Eventually(t, "the program that crashes in its container to replace the last", func() bool {
 		running()
-		return runs() != welcomed
+		return runs() != answered
 	})
 	if err := os.Remove(crash); err != nil {
 		t.Fatal(err)

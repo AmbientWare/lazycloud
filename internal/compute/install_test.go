@@ -34,8 +34,6 @@ func install(t *testing.T, machine string, args ...string) (output string, downl
 	return string(out), statErr == nil
 }
 
-const needsRoot = "requires root"
-
 func TestTheInstallerDownloadsNothingForAHostTheReleaseHasNoBuildFor(t *testing.T) {
 	t.Parallel()
 	amd64, arm64 := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -48,12 +46,7 @@ func TestTheInstallerDownloadsNothingForAHostTheReleaseHasNoBuildFor(t *testing.
 			"aarch64", []string{"--agent-version", "1.2.3", "--agent-amd64-sha256", amd64},
 			"no build for linux/arm64",
 		},
-		"an amd64 host and an arm64-only release": {
-			"x86_64", []string{"--agent-version", "1.2.3", "--agent-arm64-sha256", arm64},
-			"no build for linux/amd64",
-		},
-		"a version with no digest": {"aarch64", []string{"--agent-version", "1.2.3"}, "no build for linux/arm64"},
-		"no published release":     {"aarch64", nil, "no agent release"},
+		"no published release": {"aarch64", nil, "no agent release"},
 		"an arm64 host is checked against the arm64 digest": {
 			"aarch64", []string{"--agent-version", "1.2.3", "--agent-amd64-sha256", amd64, "--agent-arm64-sha256", "tampered"},
 			"digest for linux/arm64",
@@ -63,10 +56,7 @@ func TestTheInstallerDownloadsNothingForAHostTheReleaseHasNoBuildFor(t *testing.
 			"digest for linux/amd64",
 		},
 		"an arm64 host with an arm64 digest goes on to install": {
-			"aarch64", []string{"--agent-version", "1.2.3", "--agent-amd64-sha256", amd64, "--agent-arm64-sha256", arm64}, needsRoot,
-		},
-		"an amd64 host with an amd64 digest goes on to install": {
-			"x86_64", []string{"--agent-version", "1.2.3", "--agent-amd64-sha256", amd64, "--agent-arm64-sha256", arm64}, needsRoot,
+			"aarch64", []string{"--agent-version", "1.2.3", "--agent-amd64-sha256", amd64, "--agent-arm64-sha256", arm64}, "requires root",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

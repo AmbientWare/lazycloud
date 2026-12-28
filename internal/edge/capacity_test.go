@@ -8,14 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -30,7 +27,7 @@ import (
 func servingEdge(t *testing.T, pool *pgxpool.Pool) *Edge {
 	t.Helper()
 	listener := testkit.Listen(t)
-	e := newTestEdgeConfig(t, pool, Config{RelayAddress: listener.Addr().String(), RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval})
+	e := newTestEdgeConfig(t, pool, Config{RelayAddress: listener.Addr().String()})
 	relay := grpc.NewServer()
 	hostproto.RegisterEdgeRelayServer(relay, e.RelayServer())
 	var running sync.WaitGroup
@@ -401,95 +398,37 @@ func TestMaxPendingTasksCountsTheRequestsWaitingAtEveryEdge(t *testing.T) {
 	}
 }
 
-func TestAnAgentFromBeforeAdmissionIsSentTheBodyWithTheHead(t *testing.T) {
+func TestARequestRefusedByAnOlderAgentOrContainerWaitsAndArrivesWhole(t *testing.T) {
 	t.Parallel()
-	pool := dbtest.New(t)
-	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-	sharedWorkload(t, pool, hostID, 1)
-	first, second := servingEdge(t, pool), servingEdge(t, pool)
-	host := newBoundedHost()
-	host.connect(t, pool, first, hostID, 4)
+	for _, row := range []struct {
+		name                  string
+		admits, oldContainers bool
+	}{
+		{"an agent that does not admit", false, false},
+		{"a container that refuses after its agent admitted", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, hostID, 1)
+			first, second := servingEdge(t, pool), servingEdge(t, pool)
+			host := newBoundedHost()
+			host.admits, host.oldContainers = row.admits, row.oldContainers
+			host.connect(t, pool, first, hostID, 4)
 
-	held := calling(t, first, answerOnRelease)
-	testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
-	const short, long = shortBodyBytes / 4, 4 * shortBodyBytes
-	waiting := posting(t, second, short)
-	waitingUnanswered(t, pool, waiting, "with a short body, refused by an agent that does not admit,")
-	close(host.release)
-	answered(t, held, http.StatusOK, "that held the slot")
-	answered(t, waiting, http.StatusOK, "with a short body that waited for the slot")
-	for _, e := range []*Edge{first, second} {
-		answered(t, posting(t, e, long), http.StatusOK, "with a long body to a free container of an agent that does not admit")
+			held := calling(t, first, answerOnRelease)
+			testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
+			const short, long = shortBodyBytes / 4, 4 * shortBodyBytes
+			waiting := posting(t, second, short)
+			waitingUnanswered(t, pool, waiting, "with a short body, refused by "+row.name+",")
+			close(host.release)
+			answered(t, held, http.StatusOK, "that held the slot")
+			answered(t, waiting, http.StatusOK, "with a short body that waited for the slot")
+			answered(t, posting(t, second, long), http.StatusOK, "with a long body to the free container")
+			if bodies, broke := host.served(); broke != "" || !slices.Equal(bodies, []int{0, short, long}) {
+				t.Fatalf("the container was sent bodies of %v bytes and the edge broke the protocol by %q; want 0, %d and %d", bodies, broke, short, long)
+			}
+		})
 	}
-	bodies, broke := host.served()
-	if broke != "" || !slices.Contains(bodies, short) || len(bodies) != 4 || bodies[2] != long || bodies[3] != long {
-		t.Fatalf("the container was sent bodies of %v bytes and the edge broke the protocol by %q; want none, %d, %d and %d, each sent with its head",
-			bodies, broke, short, long, long)
-	}
-}
-
-func TestARequestRefusedAfterItWasAdmittedStillWaits(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-	sharedWorkload(t, pool, hostID, 1)
-	first, second := servingEdge(t, pool), servingEdge(t, pool)
-	host := newBoundedHost()
-	host.admits, host.oldContainers = true, true
-	host.connect(t, pool, first, hostID, 4)
-
-	held := calling(t, first, answerOnRelease)
-	testkit.Eventually(t, "the first edge's request fills the container", func() bool { return host.inFlight() == 1 })
-	const short = shortBodyBytes / 4
-	waiting := posting(t, second, short)
-	waitingUnanswered(t, pool, waiting, "with a short body, refused by a container after its agent said admitted,")
-	close(host.release)
-	answered(t, held, http.StatusOK, "that held the slot")
-	answered(t, waiting, http.StatusOK, "with a short body that waited for the slot")
-	if bodies, broke := host.served(); broke != "" || !slices.Contains(bodies, short) {
-		t.Fatalf("the container was sent bodies of %v bytes and the edge broke the protocol by %q; want the %d-byte body whole", bodies, broke, short)
-	}
-}
-
-type lineReads struct {
-	n       atomic.Int64
-	failing atomic.Bool
-}
-
-func (r *lineReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, "WaitingAtOtherEdges") {
-		return ctx
-	}
-	r.n.Add(1)
-	if r.failing.Load() {
-		failed, cancel := context.WithCancel(ctx)
-		cancel()
-		return failed
-	}
-	return ctx
-}
-
-func (*lineReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func TestARequestWaitsWhenWhatTheOtherEdgesPublishedCannotBeRead(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-	sharedWorkload(t, pool, hostID, 1)
-	var reads lineReads
-	reads.failing.Store(true)
-	e := servingEdge(t, dbtest.Traced(t, pool, &reads))
-	host := newBoundedHost()
-	host.connect(t, pool, e, hostID, 4)
-
-	held := calling(t, e, answerOnRelease)
-	testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
-	waiting := calling(t, e, "/")
-	waitingUnanswered(t, pool, waiting, "that had to wait while the other edges' line could not be read")
-	if reads.n.Load() == 0 {
-		t.Fatal("the request that had to wait did not read the line; the test injects nothing")
-	}
-	close(host.release)
-	answered(t, held, http.StatusOK, "that held the slot")
-	answered(t, waiting, http.StatusOK, "that waited while the other edges' line could not be read")
 }

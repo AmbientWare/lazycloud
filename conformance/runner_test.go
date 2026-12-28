@@ -67,15 +67,19 @@ func TestEveryRunnerGivesTheSameResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases, err := conformance.Cases(".")
+	cases, err := conformance.Cases(".", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases = slices.DeleteFunc(cases, func(c conformance.Case) bool { return c.Containers })
 	for _, language := range languages {
 		t.Run(language.Name, func(t *testing.T) {
 			t.Parallel()
-			s := startServer(t)
+			operations, err := conformance.NewOperations()
+			if err != nil {
+				t.Fatal(err)
+			}
+			operations.Check(t, language.Name, false)
+			s := startServer(t, operations.Observe)
 			s.Deploy(t, language.Name)
 			deployed := newRunners(t, s)
 			conformance.Check(t, deployed, language, cases)
@@ -150,11 +154,6 @@ func (r *runners) Call(ctx context.Context, t *testing.T, call conformance.Call)
 	return started.call(ctx, t, call.Input)
 }
 
-func (r *runners) Contract(t *testing.T, workload string) json.RawMessage {
-	t.Helper()
-	return r.deployed[workload].Contract(t)
-}
-
 func (r *runners) URL(t *testing.T, workload string) string {
 	t.Helper()
 	r.started(t, workload)
@@ -175,15 +174,12 @@ func (r *runners) Client() *http.Client {
 	}}}
 }
 
-const caller = "203.0.113.7"
-
 type named struct{ next http.RoundTripper }
 
 func (n named) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
 	id := uuid.NewString()
 	req.Header.Set("X-Request-Id", id)
-	req.Header.Set("X-Forwarded-For", caller)
 	for {
 		resp, err := n.next.RoundTrip(req)
 		if err != nil {
@@ -210,8 +206,6 @@ func (n named) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (r *runners) Header() http.Header { return http.Header{} }
-
-func (r *runners) Caller(*testing.T) string { return caller }
 
 func (r *runners) API() conformance.Client { return r.server.Client }
 

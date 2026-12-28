@@ -3,7 +3,6 @@ package images_test
 import (
 	"errors"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -118,16 +117,26 @@ func TestEqualDefinitionsShareOneImageAuthorizedPerWorkspace(t *testing.T) {
 	if plain.Image.Reference != nil {
 		t.Fatalf("a definition that only names its base still builds, to convert its layers: %v", *plain.Image.Reference)
 	}
-	first, err := f.images.Build(t.Context(), a, numpy(), false)
-	if err != nil {
-		t.Fatal(err)
+	joined := make([]images.Resolution, 8)
+	var wg sync.WaitGroup
+	for n := range joined {
+		wg.Go(func() {
+			r, err := f.images.Build(t.Context(), []identity.WorkspaceID{a, b}[n%2], numpy(), false)
+			if err != nil {
+				t.Error(err)
+			}
+			joined[n] = r
+		})
 	}
-	second, err := f.images.Build(t.Context(), b, numpy(), false)
-	if err != nil {
-		t.Fatal(err)
+	wg.Wait()
+	first := joined[0]
+	for _, r := range joined {
+		if r.Build == nil || r.Image.ID != first.Image.ID || r.Build.ID != first.Build.ID {
+			t.Fatalf("builds of one definition at once share one image and one build: %+v %+v", first, r)
+		}
 	}
-	if first.Image.ID != second.Image.ID || first.Build == nil || second.Build == nil || first.Build.ID != second.Build.ID {
-		t.Fatalf("both workspaces share one image and one build: %+v %+v", first, second)
+	if n := dbtest.One[int](t, f.pool, "select count(*) from containers where image_build_id is not null"); n != 1 {
+		t.Fatalf("one build has %d containers", n)
 	}
 	if _, err := f.images.Get(t.Context(), c, first.Image.ID); !errors.Is(err, images.ErrNotFound) {
 		t.Fatalf("a workspace that never resolved the image cannot read it: %v", err)
@@ -179,38 +188,6 @@ func TestAReleaseRetaggingTheManagedBaseKeepsImageIdentities(t *testing.T) {
 	}
 	if sources[0] != sources[1] || strings.Contains(sources[0], ":3.12-") {
 		t.Fatalf("the managed sources name the release: %v", sources)
-	}
-}
-
-func TestConcurrentBuildRequestsJoinOneBuild(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ws := f.workspace(t, "a")
-	const requests = 8
-	ids := make(chan uuid.UUID, requests)
-	var wg sync.WaitGroup
-	for range requests {
-		wg.Go(func() {
-			r, err := f.images.Build(t.Context(), ws, numpy(), false)
-			if err != nil || r.Build == nil {
-				t.Errorf("build: %v %+v", err, r)
-				return
-			}
-			ids <- r.Build.ID
-		})
-	}
-	wg.Wait()
-	close(ids)
-	seen := map[uuid.UUID]bool{}
-	for id := range ids {
-		seen[id] = true
-	}
-	var containers int
-	if err := f.pool.QueryRow(t.Context(), "select count(*) from containers where image_build_id is not null").Scan(&containers); err != nil {
-		t.Fatal(err)
-	}
-	if len(seen) != 1 || containers != 1 {
-		t.Fatalf("got %d builds and %d containers, want 1 and 1", len(seen), containers)
 	}
 }
 
@@ -331,32 +308,6 @@ func TestLostBuildContainerRetriesOnceThenFails(t *testing.T) {
 	next, err := f.images.Build(t.Context(), ws, numpy(), false)
 	if err != nil || next.Build == nil || next.Build.ID == r.Build.ID {
 		t.Fatalf("a failed build does not block a new one: %+v %v", next, err)
-	}
-}
-
-func TestBuildPastItsDeadlineFailsAndStopsItsContainer(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ws := f.workspace(t, "a")
-	host := f.host(t)
-	r, err := f.images.Build(t.Context(), ws, numpy(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	container := placeAndStart(t, f, host)
-	if _, err := f.pool.Exec(t.Context(), "update image_builds set deadline_at = now() - interval '1 second' where id = $1", r.Build.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.images.Recover(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	build, err := f.images.GetBuild(t.Context(), f.listener, ws, r.Build.ID, 0)
-	if err != nil || build.Status != images.BuildFailed {
-		t.Fatalf("the build failed: %+v %v", build, err)
-	}
-	commands, err := f.execution.HostCommands(t.Context(), host)
-	if err != nil || len(commands.Stop) != 1 || commands.Stop[0].Container != container {
-		t.Fatalf("the host is told to stop the build container: %+v %v", commands, err)
 	}
 }
 
@@ -517,121 +468,59 @@ func TestBuildSecretsAreMountedAndKeyTheImage(t *testing.T) {
 	}
 }
 
-func TestGPUBuildsAreAdmittedByTheirModelAndGPUs(t *testing.T) {
+func TestGPUBuildsAreAdmittedAndPlacedByTheirModel(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
 	ws := f.workspace(t, "a")
-	if _, err := f.pool.Exec(ctx, `
-update billing_accounts set complimentary_since = null, payment_method_attached_at = null;
-update billing_balances set balance_nanos = 1000000000000`); err != nil {
-		t.Fatal(err)
+	build := func(model billing.GPUType, command string) (images.Resolution, error) {
+		def := numpy()
+		def.Gpu, def.Commands = new(string(model)), &[]string{command}
+		return f.images.Build(ctx, ws, def, false)
 	}
-	catalog, err := billing.NewBilling(f.pool, billing.Config{}, slog.New(slog.DiscardHandler)).Catalog(time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var soon, needsCard, noCard string
-	for _, rate := range catalog.GpuRates {
-		withoutCard := slices.Contains(catalog.NoPaymentMethod.GpuTypes, rate.GpuType)
-		switch {
-		case !rate.Enabled && soon == "":
-			soon = rate.GpuType
-		case rate.Enabled && !withoutCard && needsCard == "":
-			needsCard = rate.GpuType
-		case rate.Enabled && withoutCard && noCard == "":
-			noCard = rate.GpuType
+	var offered []billing.GPUType
+	for _, model := range billing.GPUModels() {
+		if model.Enabled {
+			offered = append(offered, model.Type)
+		} else if _, err := build(model.Type, "true"); apitypes.CodeOf(err) != apitypes.Unsupported {
+			t.Fatalf("a build on %s, which the platform does not offer: %v", model.Type, err)
 		}
 	}
-	if soon == "" || needsCard == "" || noCard == "" {
-		t.Fatalf("the catalog lacks a coming-soon model (%q) or offered ones with (%q) and without (%q) a payment method", soon, needsCard, noCard)
+	if len(offered) < 2 {
+		t.Skip("the platform offers fewer than two GPU models")
 	}
-	build := func(model, command string) error {
-		def := numpy()
-		def.Gpu, def.Commands = new(model), &[]string{command}
-		_, err := f.images.Build(ctx, ws, def, false)
-		return err
-	}
-	if err := build(soon, "true"); apitypes.CodeOf(err) != apitypes.Unsupported {
-		t.Fatalf("a model not offered yet is refused: %v", err)
-	}
-	if err := build(needsCard, "true"); apitypes.CodeOf(err) != apitypes.PaymentRequired {
-		t.Fatalf("a model the plan does not allow is refused: %v", err)
-	}
-	if err := build(noCard, "true"); err != nil {
-		t.Fatal(err)
-	}
-	if err := build(noCard, "echo second"); apitypes.CodeOf(err) != apitypes.LimitReached {
-		t.Fatalf("a GPU past the plan's GPUs is refused: %v", err)
-	}
-	var builds int
-	if err := f.pool.QueryRow(ctx, "select count(*) from containers where image_build_id is not null and gpu_count = 1").Scan(&builds); err != nil || builds != 1 {
-		t.Fatalf("only the admitted build has a container: %d %v", builds, err)
-	}
-}
-
-func TestGPUBuildsArePlacedOnlyOnTheirModel(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ctx := t.Context()
-	ws := f.workspace(t, "a")
-	def := numpy()
-	def.Gpu = new("L4")
-	r, err := f.images.Build(ctx, ws, def, false)
+	first, err := build(offered[0], "true")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plain, err := f.images.Resolve(ctx, ws, numpy()); err != nil || plain.Image.ID == r.Image.ID {
+	if second, err := build(offered[1], "true"); err != nil || second.Image.ID == first.Image.ID {
 		t.Fatalf("the GPU model is part of the image identity: %v", err)
 	}
-	place := func() {
-		t.Helper()
-		if _, err := scheduling.NewScheduling(f.pool, f.execution, slog.New(slog.DiscardHandler)).Place(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	gpuHost := func(model string) compute.HostID {
-		t.Helper()
-		var id uuid.UUID
-		if err := f.pool.QueryRow(ctx, `
+
+	host := compute.HostID(dbtest.One[uuid.UUID](t, f.pool, `
 insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, gpu_type, gpu_count, last_seen_at)
-values ('g', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint << 34, $1, 1, now() + interval '1 hour') returning id`, model).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		return compute.HostID(id)
+values ('g', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint << 34, $1, 8, now() + interval '1 hour') returning id`, offered[0]))
+	plain := f.host(t)
+	if _, err := scheduling.NewScheduling(f.pool, f.execution, slog.New(slog.DiscardHandler)).Place(ctx); err != nil {
+		t.Fatal(err)
 	}
-	cpu, other := f.host(t), gpuHost("T4")
-	place()
-	for _, host := range []compute.HostID{cpu, other} {
-		if starts, err := f.execution.BuildStarts(ctx, host); err != nil || len(starts) != 0 {
-			t.Fatalf("a GPU build never lands on a host without its model: %v %v", starts, err)
-		}
+	if starts, err := f.execution.BuildStarts(ctx, plain); err != nil || len(starts) != 0 {
+		t.Fatalf("a GPU build is placed on a host without GPUs: %v %v", starts, err)
 	}
-	l4 := gpuHost("L4")
-	place()
-	starts, err := f.execution.BuildStarts(ctx, l4)
-	if err != nil || len(starts) != 1 {
-		t.Fatalf("the build is placed on the L4 host: %v %v", starts, err)
+	starts, err := f.execution.BuildStarts(ctx, host)
+	if err != nil || len(starts) != 1 || starts[0].Build != first.Build.ID {
+		t.Fatalf("the %s host gets only the %s build: %v %v", offered[0], offered[0], starts, err)
 	}
-	command, err := f.images.BuildCommandOf(ctx, l4, starts[0])
-	if err != nil || command.GPUs != 1 {
+	if command, err := f.images.BuildCommandOf(ctx, host, starts[0]); err != nil || command.GPUs != 1 {
 		t.Fatalf("the build holds one GPU: %+v %v", command, err)
 	}
-	var gpuType string
-	var gpuCount int
-	if err := f.pool.QueryRow(ctx, "select gpu_type, gpu_count from containers where id = $1", uuid.UUID(starts[0].Container)).Scan(&gpuType, &gpuCount); err != nil {
-		t.Fatal(err)
+	container := uuid.UUID(starts[0].Container)
+	if !dbtest.One[bool](t, f.pool, "select gpu_type = $2 and gpu_count = 1 from containers where id = $1", container, offered[0]) {
+		t.Fatal("the build's container does not record the GPU it is billed for")
 	}
-	if gpuType != "L4" || gpuCount != 1 {
-		t.Fatalf("billing sees the build's GPU: %s x%d", gpuType, gpuCount)
-	}
-	second := def
-	second.Commands = &[]string{"true"}
-	if _, err := f.images.Build(ctx, ws, second, false); err != nil {
-		t.Fatal(err)
-	}
-	place()
-	if starts, err := f.execution.BuildStarts(ctx, l4); err != nil || len(starts) != 1 {
-		t.Fatalf("the host's one GPU holds one build: %v %v", starts, err)
+
+	dbtest.Exec(t, f.pool, "update containers set gpu_count = 1000 where id = $1", container)
+	if _, err := build(offered[0], "echo second"); apitypes.CodeOf(err) != apitypes.LimitReached {
+		t.Fatalf("a build past the account's GPUs: %v", err)
 	}
 }

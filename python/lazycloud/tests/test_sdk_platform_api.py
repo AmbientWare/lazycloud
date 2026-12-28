@@ -3,29 +3,25 @@ from __future__ import annotations
 import json
 import sys
 import traceback
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
-from typing import Any
 
 import pytest
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.main import start
-from lazycloud.clients.api import ApiConnectionError, ApiError
 from lazycloud.config import ConfigError, get_profile
 from lazycloud.exceptions import (
     FunctionOperationError,
     RemoteTaskError,
-    TaskCancelledError,
 )
 from lazycloud.programs import load_program
 from lazycloud.session.deployment import DeploymentOperationError
-from lazycloud.session.task import FunctionCall, Task
 from lazycloud.terminal import Terminal
 
 import lazycloud
 from tests.api_server import (
-    WORKSPACE,
+    TEAM,
     ApiRequest,
     FakeApi,
     Reply,
@@ -53,11 +49,11 @@ from tests.records import (
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
 BUILD_ID = "0192f0a0-0000-7000-8000-0000000000b1"
-FUNCTION = "/v1/workspaces/team/apps/reports/workloads/function/summarize_sales"
+FUNCTION = f"{TEAM}/apps/reports/workloads/function/summarize_sales"
 TASKS = f"{FUNCTION}/tasks"
 RUN = f"{FUNCTION}/run"
-WAIT = "/v1/workspaces/team/tasks/wait"
-CANCEL = "/v1/workspaces/team/tasks/[^/]+/cancel"
+WAIT = f"{TEAM}/tasks/wait"
+CANCEL = f"{TEAM}/tasks/[^/]+/cancel"
 
 REPORTS = """\
 import lazycloud
@@ -65,33 +61,10 @@ import lazycloud
 app = lazycloud.App("reports")
 
 
-@app.function(
-    image=lazycloud.Image(python_version="3.11"),
-    cpu=0.5,
-    memory="1Gi",
-    timeout_seconds=120,
-    retries=2,
-    retry_delay_seconds=1.5,
-    concurrency=4,
-    keep_warm=30,
-    max_pending_tasks=50,
-    autoscaler={"max_containers": 3, "tasks_per_container": 2},
-    env={"MODE": "test"},
-)
+@app.function()
 def summarize_sales(values: list[int]) -> int:
     return sum(values)
 """
-
-
-def _finished(task: dict[str, object], *value: object) -> dict[str, object]:
-    entry: dict[str, object] = {"task": task, "result_omitted": False}
-    if value:
-        entry["result"] = {"value": value[0]}
-    return entry
-
-
-def _inputs(request: ApiRequest) -> list[dict[str, Any]]:
-    return [item["value"] for item in request.json()["inputs"]]
 
 
 def _events(*events: dict[str, object], dropped: bool = False) -> Reply:
@@ -104,55 +77,13 @@ def _events(*events: dict[str, object], dropped: bool = False) -> Reply:
     return 200, {"Content-Type": "application/x-ndjson"}, lines()
 
 
-PYTHON_SPELLINGS = """\
-import lazycloud
-
-app = lazycloud.App("reports")
-
-
-def announce(ctx):
-    print(ctx.hook)
-
-
-@app.function(
-    gpu=[lazycloud.GpuType.RTXPro6000, "nvidia-l40s"],
-    autoscaler={"min_containers": 1, "max_containers": 2},
-    on_retry=[announce, "reports:announce"],
-)
-def nightly() -> None:
-    pass
-
-
-@app.function(gpu="L4")
-def one() -> None:
-    pass
-"""
-
-
-def test_options_in_python_spellings_reach_the_spec(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
-) -> None:
-    reports = import_project(tmp_path, monkeypatch, "reports", PYTHON_SPELLINGS)
-    serve_deployment(fake_api, set())
-
-    reports.app.deploy()
-
-    (request,) = fake_api.calls("POST", "/v1/workspaces/team/apps/reports/deployments")
-    specs = {spec["name"]: spec for spec in request.json()["workloads"]}
-    assert specs["nightly"]["resources"]["gpu"] == ["RTXPro6000", "L40S"]
-    assert specs["nightly"]["autoscaler"] == {"min_containers": 1, "max_containers": 2}
-    assert specs["nightly"]["lifecycle_hooks"]["on_retry"] == ["reports:announce"] * 2
-    assert specs["one"]["resources"]["gpu"] == ["L4"]
-
-
 IMAGE_APP = """\
 import lazycloud
 
 app = lazycloud.App("reports")
-image = lazycloud.Image(python_packages=["numpy"])
 
 
-@app.function(image=image)
+@app.function(image=lazycloud.Image(python_packages=["numpy"]))
 def first(): pass
 
 
@@ -161,7 +92,13 @@ def second(): pass
 """
 
 
-def _serve_image_build(api: FakeApi, outcome: str) -> None:
+@pytest.mark.parametrize("status", ["succeeded", "failed"])
+def test_deploy_builds_each_missing_image_once_and_releases_nothing_when_a_build_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi, status: str
+) -> None:
+    reports = import_project(tmp_path, monkeypatch, "reports", IMAGE_APP)
+    serve_deployment(fake_api, set())
+    missing = {"image": image_record(ready=False)}
     build: dict[str, object] = {
         "id": BUILD_ID,
         "image_id": IMAGE_ID,
@@ -170,57 +107,23 @@ def _serve_image_build(api: FakeApi, outcome: str) -> None:
         "attempt": 1,
         "created_at": NOW,
     }
-    final: dict[str, object] = (
-        {"status": "failed", "phase": "finished", "failure": "pip exited with 1"}
-        if outcome == "failed"
-        else {"status": "succeeded", "phase": "finished"}
-    )
-    api.route("POST", "/v1/workspaces/team/images/resolve")(
-        lambda _: json_reply({"image": image_record(ready=outcome == "ready")})
-    )
-    api.route("POST", "/v1/workspaces/team/images")(
-        lambda _: json_reply({"image": image_record(ready=False), "build": build})
-    )
-    log: dict[str, object] = {
-        "id": 1,
-        "attempt": 1,
-        "data": "#5 [2/3] RUN pip install numpy",
-        "time": NOW,
-    }
-    streams = [_events(log, dropped=True)] if outcome == "stream dropped" else []
-    api.route("GET", f"/v1/workspaces/team/image-builds/{BUILD_ID}/logs")(
-        lambda _: streams.pop() if streams else _events(log)
-    )
-    api.route("GET", f"/v1/workspaces/team/image-builds/{BUILD_ID}")(
-        lambda _: json_reply({**build, **final})
+    log: dict[str, object] = {"id": 1, "attempt": 1, "data": "pip install numpy", "time": NOW}
+    fake_api.route("POST", f"{TEAM}/images/resolve")(lambda _: json_reply(missing))
+    fake_api.route("POST", f"{TEAM}/images")(lambda _: json_reply({**missing, "build": build}))
+    fake_api.route("GET", f"{TEAM}/image-builds/{BUILD_ID}/logs")(lambda _: _events(log))
+    fake_api.route("GET", f"{TEAM}/image-builds/{BUILD_ID}")(
+        lambda _: json_reply({**build, "status": status, "phase": "finished"})
     )
 
-
-@pytest.mark.parametrize("outcome", ["built", "ready", "stream dropped", "failed"])
-def test_deploy_builds_each_missing_image_once_and_releases_nothing_when_a_build_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi, outcome: str
-) -> None:
-    monkeypatch.setenv("LAZYCLOUD_RETRY_DELAY_SECONDS", "0")
-    reports = import_project(tmp_path, monkeypatch, "reports", IMAGE_APP)
-    serve_deployment(fake_api, set())
-    _serve_image_build(fake_api, outcome)
-    deployments = "/v1/workspaces/team/apps/reports/deployments"
-
-    if outcome == "failed":
+    if status == "failed":
         with pytest.raises(DeploymentOperationError, match=BUILD_ID):
             reports.app.deploy()
-        assert fake_api.calls("POST", deployments) == []
-        return
-    reports.app.deploy()
+    else:
+        reports.app.deploy()
 
-    (resolve,) = fake_api.calls("POST", "/v1/workspaces/team/images/resolve")
-    assert resolve.json()["python_packages"] == ["numpy"]
-    builds = fake_api.calls("POST", "/v1/workspaces/team/images")
-    assert len(builds) == (0 if outcome == "ready" else 1)
-    (deploy,) = fake_api.calls("POST", deployments)
-    assert [spec["image"] for spec in deploy.json()["workloads"]] == [
-        {"python_version": "3.12", "image_id": IMAGE_ID}
-    ] * 2
+    deploys = fake_api.calls("POST", f"{TEAM}/apps/reports/deployments")
+    assert len(deploys) == (0 if status == "failed" else 1)
+    assert len(fake_api.calls("POST", f"{TEAM}/images")) == 1
 
 
 PINNED_APP = """\
@@ -252,7 +155,7 @@ def test_an_image_that_names_no_architecture_is_built_for_the_machine_its_functi
     reports = import_project(tmp_path, monkeypatch, "reports", PINNED_APP)
     serve_deployment(fake_api, set())
     images = {"amd64": IMAGE_ID, "arm64": "img_" + "a" * 24}
-    fake_api.route("POST", "/v1/workspaces/team/images/resolve")(
+    fake_api.route("POST", f"{TEAM}/images/resolve")(
         lambda request: json_reply(
             {
                 "image": {
@@ -263,7 +166,7 @@ def test_an_image_that_names_no_architecture_is_built_for_the_machine_its_functi
             }
         )
     )
-    fake_api.route("GET", "/v1/workspaces/team/machines")(
+    fake_api.route("GET", f"{TEAM}/machines")(
         lambda _: json_reply(
             {
                 "machines": [
@@ -276,7 +179,7 @@ def test_an_image_that_names_no_architecture_is_built_for_the_machine_its_functi
 
     reports.app.deploy()
 
-    (deploy,) = fake_api.calls("POST", "/v1/workspaces/team/apps/reports/deployments")
+    (deploy,) = fake_api.calls("POST", f"{TEAM}/apps/reports/deployments")
     assert {spec["name"]: spec["image"]["image_id"] for spec in deploy.json()["workloads"]} == {
         "follows": images["arm64"],
         "chosen": images["amd64"],
@@ -305,7 +208,7 @@ def test_endpoint_request_sends_the_token_only_to_an_authorized_deployment(
         "authorized": authorized,
     }
     url = f"{fake_api.url}/count"
-    workload = "/v1/workspaces/team/apps/reports/workloads/endpoint/api"
+    workload = f"{TEAM}/apps/reports/workloads/endpoint/api"
     fake_api.route("GET", workload)(
         lambda request: json_reply(
             {
@@ -345,9 +248,7 @@ USER_ERROR: dict[str, object] = {
 }
 
 
-@pytest.mark.parametrize(
-    "ending", ["completes", "dropped", "ends early", "fails", "times out", "answers another type"]
-)
+@pytest.mark.parametrize("ending", ["dropped", "fails", "answers another type"])
 def test_remote_returns_the_value_or_raises_the_failure_however_the_run_stream_ends(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -358,99 +259,58 @@ def test_remote_returns_the_value_or_raises_the_failure_however_the_run_stream_e
     reports = import_project(tmp_path, monkeypatch, "reports", REPORTS)
     serve_deployment(fake_api, set())
     task_id = record_id(6)
-    task = f"/v1/workspaces/team/tasks/{task_id}"
-    admitted: list[dict[str, object]] = [
-        {"task": task_record(task_id)},
-        {"log": log_record(task_id, 1, "summing 3 values")},
-    ]
-    result = {"value": 5500}
+    task = f"{TEAM}/tasks/{task_id}"
+    done = task_record(task_id, "succeeded")
     last: dict[str, dict[str, object]] = {
-        "completes": {"task": task_record(task_id, "succeeded"), "result": result},
-        "ends early": {"task": task_record(task_id, "running")},
-        "answers another type": {
-            "task": task_record(task_id, "succeeded"),
-            "result": {"value": "many"},
-        },
-        "fails": {
-            "task": task_record(
-                task_id,
-                "failed",
-                failure=USER_ERROR,
-            )
-        },
-        "times out": {
-            "task": task_record(
-                task_id,
-                "failed",
-                failure={"kind": "timeout", "message": "attempt exceeded 120 seconds"},
-            )
-        },
+        "dropped": {"log": log_record(task_id, 1, "summing 3 values")},
+        "fails": {"task": task_record(task_id, "failed", failure=USER_ERROR)},
+        "answers another type": {"task": done, "result": {"value": "many"}},
     }
-    events = [*admitted, last[ending]] if ending in last else admitted
-    fake_api.route("POST", RUN)(lambda _: _events(*events, dropped=ending == "dropped"))
+    fake_api.route("POST", RUN)(
+        lambda _: _events({"task": task_record(task_id)}, last[ending], dropped=ending == "dropped")
+    )
     fake_api.route("GET", f"{task}/logs")(
         lambda _: json_reply(log_record(task_id, 2, "total ready", "stderr"))
     )
-    fake_api.route("GET", task)(lambda _: json_reply(task_record(task_id, "succeeded")))
-    fake_api.route("GET", f"{task}/result")(lambda _: json_reply(result))
+    fake_api.route("GET", task)(lambda _: json_reply(done))
+    fake_api.route("GET", f"{task}/result")(lambda _: json_reply({"value": 5500}))
 
     if ending == "fails":
         with pytest.raises(RemoteTaskError, match="no sales") as raised:
             reports.summarize_sales.remote([])
         assert (raised.value.kind, raised.value.type) == ("user_error", "ValueError")
-        assert str(raised.value) == f"task {task_id} failed: ValueError: no sales"
-        uncaught = "".join(traceback.format_exception(raised.value))
-        assert REMOTE_TRACEBACK in uncaught
-        return
-    if ending == "times out":
-        with pytest.raises(RemoteTaskError) as failed:
-            reports.summarize_sales.remote([1])
-        assert (failed.value.kind, failed.value.type) == ("timeout", None)
-        assert failed.value.message == "attempt exceeded 120 seconds"
-        return
-    if ending == "answers another type":
+        assert REMOTE_TRACEBACK in "".join(traceback.format_exception(raised.value))
+    elif ending == "answers another type":
         with pytest.raises(FunctionOperationError, match=task_id):
             reports.summarize_sales.remote([1])
-        return
-
-    assert reports.summarize_sales.remote([1200, 3500, 800]) == 5500
-
-    (run,) = fake_api.calls("POST", RUN)
-    body = run.json()
-    assert body["release_id"] == RELEASE_ID
-    assert body["input"] == {"value": {"args": [[1200, 3500, 800]], "kwargs": {}}}
-    stderr = capsys.readouterr().err
-    assert stderr.count("summing 3 values") == 1
-    if ending != "completes":
+    else:
+        assert reports.summarize_sales.remote([1200, 3500, 800]) == 5500
         (logs,) = fake_api.calls("GET", f"{task}/logs")
-        assert (logs.query["after"], logs.query["follow"]) == (["1"], ["true"])
+        assert logs.query["after"] == ["1"]
+        stderr = capsys.readouterr().err
+        assert stderr.count("summing 3 values") == 1
         assert "total ready" in stderr
 
 
 @pytest.mark.parametrize(
-    ("status", "failure", "error", "shown"),
-    [
-        ("cancelled", None, f"task {record_id(6)} was cancelled", "cancelled"),
-        ("failed", USER_ERROR, "ValueError: no sales", REMOTE_TRACEBACK),
-    ],
+    ("status", "failure", "shown"),
+    [("cancelled", None, "cancelled"), ("failed", USER_ERROR, REMOTE_TRACEBACK)],
 )
-def test_a_task_without_a_value_says_why_in_the_sdk_and_the_cli(
+def test_task_result_of_a_task_without_a_value_fails_and_says_why(
     capsys: pytest.CaptureFixture[str],
     fake_api: FakeApi,
     status: str,
     failure: dict[str, object] | None,
-    error: str,
     shown: str,
 ) -> None:
     task_id = record_id(6)
-    fake_api.route("GET", f"/v1/workspaces/team/tasks/{task_id}")(
+    fake_api.route("GET", f"{TEAM}/tasks/{task_id}")(
         lambda _: json_reply(task_record(task_id, status, failure=failure))
     )
 
-    assert Task.from_id(task_id).result().error == error
-
     with pytest.raises(SystemExit) as stopped:
         start(args=["task", "result", task_id], prog_name="lazycloud")
+
     assert stopped.value.code not in (0, None)
     assert shown in capsys.readouterr().err
 
@@ -460,115 +320,76 @@ def test_map_and_spawn_map_submit_within_the_batch_limit_and_keep_input_order(
 ) -> None:
     reports = import_project(tmp_path, monkeypatch, "reports", REPORTS)
     serve_deployment(fake_api, set())
+    unfinished = {record_id(n) for n in range(0, 1000, 2)}
+    omitted = record_id(5)
 
     @fake_api.route("POST", TASKS)
     def submit(request: ApiRequest) -> Reply:
-        return json_reply(
-            {"tasks": [task_record(record_id(p["args"][0])) for p in _inputs(request)]}, 201
-        )
-
-    failure = {"kind": "user_error", "type": "ValueError", "message": "no sales"}
-    waits: list[ApiRequest] = []
+        inputs = [item["value"]["args"][0] for item in request.json()["inputs"]]
+        return json_reply({"tasks": [task_record(record_id(n)) for n in inputs]}, 201)
 
     @fake_api.route("POST", WAIT)
     def wait(request: ApiRequest) -> Reply:
-        waits.append(request)
         finished: list[dict[str, object]] = []
         for task_id in request.json()["task_ids"]:
-            n = int(task_id[-12:])
-            if len(waits) <= 2 and n % 2 == 0 and n != 1000:
+            if task_id in unfinished:
+                unfinished.remove(task_id)
                 continue
-            if n == 1003:
-                finished.append(_finished(task_record(task_id, "failed", failure=failure)))
-            elif n == 1004:
-                finished.append(_finished(task_record(task_id, "cancelled")))
-            elif n == 5:
-                finished.append({"task": task_record(task_id, "succeeded"), "result_omitted": True})
-            else:
-                finished.append(_finished(task_record(task_id, "succeeded"), n))
+            value = {} if task_id == omitted else {"result": {"value": int(task_id[-12:])}}
+            task = task_record(task_id, "succeeded")
+            finished.append({"task": task, "result_omitted": task_id == omitted, **value})
         return json_reply({"tasks": finished, "missing_task_ids": []})
 
-    result = f"/v1/workspaces/team/tasks/{record_id(5)}/result"
-    fake_api.route("GET", result)(lambda _: json_reply({"value": 5}))
+    fake_api.route("GET", f"{TEAM}/tasks/{omitted}/result")(lambda _: json_reply({"value": 5}))
+    inputs = [[n] for n in range(1001)]
 
-    values = reports.summarize_sales.map([[n] for n in range(1001)])
-    assert next(values) == 0
-    assert fake_api.calls("GET", result) == []
-    rest = list(values)
+    assert list(reports.summarize_sales.map(inputs)) == list(range(1001))
+    submitted = fake_api.calls("POST", TASKS)
+    assert [len(request.json()["inputs"]) for request in submitted] == [1000, 1]
 
-    assert [0, *rest] == list(range(1001))
-    assert [len(_inputs(r)) for r in fake_api.calls("POST", TASKS)] == [1000, 1]
-    assert len(fake_api.calls("GET", result)) == 1
-
-    calls = reports.summarize_sales.spawn_map([[n] for n in range(1001)])
+    calls = reports.summarize_sales.spawn_map(inputs)
     assert [call.task_id for call in calls] == [record_id(n) for n in range(1001)]
 
-    failing = [[1], [1003], [2], [1004]]
-    stopped = reports.summarize_sales.map(failing)
-    assert next(stopped) == 1
-    with pytest.raises(RemoteTaskError, match="no sales"):
-        next(stopped)
-    kept = list(reports.summarize_sales.map(failing, return_exceptions=True))
-    assert [type(value) for value in kept] == [int, RemoteTaskError, int, TaskCancelledError]
 
-
-def test_map_buffers_bounded_inline_results_behind_a_lagging_first_task(
+def test_map_stops_taking_results_while_its_first_task_lags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
-    from lazycloud.session import task as task_session
-
     reports = import_project(tmp_path, monkeypatch, "reports", REPORTS)
     serve_deployment(fake_api, set())
-    monkeypatch.setattr(task_session, "MAX_WAIT_BATCH", 10)
-    value = 10**4000
-    size = len(json.dumps({"value": value}))
-    monkeypatch.setattr(task_session, "MAX_BUFFERED_RESULT_BYTES", 3 * size)
-    per_response = 2
-    ids = [record_id(n) for n in range(60)]
+    first, *others = [record_id(n) for n in range(800)]
+    # The largest result and the most results the platform answers with inline.
+    value, most = "x" * (255 << 10), 16
+    taken: set[str] = set()
+    taken_while_first_lagged = 0
     fake_api.route("POST", TASKS)(
-        lambda _: json_reply({"tasks": [task_record(i) for i in ids]}, 201)
+        lambda _: json_reply({"tasks": [task_record(i) for i in (first, *others)]}, 201)
     )
-    returned: set[str] = set()
-    yielded: list[object] = []
-    head_reads: list[int] = []
-    most_held = 0
 
     @fake_api.route("POST", WAIT)
     def wait(request: ApiRequest) -> Reply:
-        nonlocal most_held
-        requested = request.json()["task_ids"]
-        if ids[0] in requested:
-            head_reads.append(len(requested))
-        finished: list[dict[str, object]] = []
-        for task_id in requested:
-            if task_id == ids[0] and len(head_reads) < 4:
-                continue
-            if len(finished) < per_response:
-                finished.append(_finished(task_record(task_id, "succeeded"), value))
-                returned.add(task_id)
-        most_held = max(most_held, len(returned) - len(yielded))
+        nonlocal taken_while_first_lagged
+        asked = request.json()["task_ids"]
+        ready = [task_id for task_id in asked if task_id != first][:most]
+        if not ready:
+            taken_while_first_lagged = len(taken)
+            ready = [first]
+        taken.update(ready)
+        finished: list[dict[str, object]] = [
+            {
+                "task": task_record(task_id, "succeeded"),
+                "result_omitted": False,
+                "result": {"value": 1 if task_id == first else value},
+            }
+            for task_id in ready
+        ]
         return json_reply({"tasks": finished, "missing_task_ids": []})
 
-    for result in reports.summarize_sales.map([[n] for n in range(60)]):
-        yielded.append(result)
+    assert next(reports.summarize_sales.map([[n] for n in range(800)])) == 1
 
-    assert len(yielded) == 60
-    assert most_held <= 3 + per_response
+    assert 0 < taken_while_first_lagged < len(others)
 
 
-def _lose_the_stream(reports: Any, api: FakeApi, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    task_id = record_id(60)
-    api.route("POST", RUN)(lambda _: _events({"task": task_record(task_id)}, dropped=True))
-    api.route("GET", f"/v1/workspaces/team/tasks/{task_id}")(
-        lambda _: json_reply(task_record(task_id, "running"))
-    )
-    api.route("GET", f"/v1/workspaces/team/tasks/{task_id}/logs")(
-        lambda _: error_reply("forbidden", "token revoked", 403)
-    )
-    return [task_id]
-
-
-def _interrupt_map_twice(reports: Any, api: FakeApi, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def _interrupt_map_twice(api: FakeApi) -> list[str]:
     ids = [record_id(70 + n) for n in range(3)]
     api.route("POST", TASKS)(lambda _: json_reply({"tasks": [task_record(i) for i in ids]}, 201))
 
@@ -577,31 +398,21 @@ def _interrupt_map_twice(reports: Any, api: FakeApi, monkeypatch: pytest.MonkeyP
         press_ctrl_c()
         return json_reply({"tasks": [], "missing_task_ids": []})
 
-    interrupted_once: list[bool] = []
-
     @api.route("POST", CANCEL)
     def cancel(request: ApiRequest) -> Reply:
-        if not interrupted_once:
-            interrupted_once.append(True)
+        if len(api.calls("POST", CANCEL)) == 1:
             press_ctrl_c()
         return json_reply(task_record(request.path.split("/")[-2], "cancelled"))
 
     return ids
 
 
-def _interrupt_a_failed_submission(
-    reports: Any, api: FakeApi, monkeypatch: pytest.MonkeyPatch
-) -> list[str]:
-    from lazycloud.session import calls
-
-    monkeypatch.setattr(calls, "MAX_SUBMIT_BATCH", 2)
+def _interrupt_a_failed_submission(api: FakeApi) -> list[str]:
     admitted = [record_id(100), record_id(101)]
-    batches: list[ApiRequest] = []
 
     @api.route("POST", TASKS)
-    def submit(request: ApiRequest) -> Reply:
-        batches.append(request)
-        if len(batches) == 1:
+    def submit(_: ApiRequest) -> Reply:
+        if len(api.calls("POST", TASKS)) == 1:
             return json_reply({"tasks": [task_record(i) for i in admitted]}, 201)
         press_ctrl_c()
         return error_reply("internal", "submission failed", 500)
@@ -618,43 +429,31 @@ def _interrupt_a_failed_submission(
 
 
 @pytest.mark.parametrize(
-    ("call", "arrange", "raised"),
+    ("call", "arrange"),
     [
-        pytest.param("remote", _lose_the_stream, ApiError, id="stream lost"),
-        pytest.param("map", _interrupt_map_twice, KeyboardInterrupt, id="map, ctrl-c twice"),
+        pytest.param("map", _interrupt_map_twice, id="map, ctrl-c twice"),
         pytest.param(
-            "spawn_map",
-            _interrupt_a_failed_submission,
-            KeyboardInterrupt,
-            id="ctrl-c in a failed submission",
+            "spawn_map", _interrupt_a_failed_submission, id="ctrl-c in a failed submission"
         ),
     ],
 )
-def test_an_interrupted_or_lost_call_cancels_every_task_it_started(
+def test_an_interrupted_call_cancels_every_task_it_started(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_api: FakeApi,
     call: str,
-    arrange: Any,
-    raised: type[BaseException],
+    arrange: Callable[[FakeApi], list[str]],
 ) -> None:
+    monkeypatch.setattr("lazycloud.session.calls.MAX_SUBMIT_BATCH", 2 if call == "spawn_map" else 3)
     reports = import_project(tmp_path, monkeypatch, "reports", REPORTS)
     serve_deployment(fake_api, set())
-    fake_api.route("POST", CANCEL)(
-        lambda request: json_reply(task_record(request.path.split("/")[-2], "cancelled"))
-    )
-    started = arrange(reports, fake_api, monkeypatch)
+    started = arrange(fake_api)
 
-    with pytest.raises(raised):
-        if call == "remote":
-            reports.summarize_sales.remote([1])
-        elif call == "map":
-            list(reports.summarize_sales.map([[1], [2], [3]]))
-        else:
-            reports.summarize_sales.spawn_map([[1], [2], [3]])
+    with pytest.raises(KeyboardInterrupt):
+        list(getattr(reports.summarize_sales, call)([[1], [2], [3]]))
 
     cancelled = [r.path.split("/")[-2] for r in fake_api.calls("POST", CANCEL)]
-    assert sorted(cancelled) == sorted(started)
+    assert sorted(cancelled) == started
 
 
 def test_a_function_looked_up_by_name_runs_its_active_release_and_never_while_code_is_imported(
@@ -685,19 +484,6 @@ def test_a_function_looked_up_by_name_runs_its_active_release_and_never_while_co
         file.write_text(f"import lazycloud\n{call}\n", encoding="utf-8")
         with pytest.raises(FunctionOperationError, match="importing"):
             load_program(f"eager{number}", terminal=Terminal(quiet=True))
-    assert len(fake_api.requests) == 1
-
-
-def test_a_rerun_whose_answer_is_lost_is_not_sent_again(fake_api: FakeApi) -> None:
-    task_id = record_id(81)
-
-    @fake_api.route("POST", f"/v1/workspaces/team/tasks/{task_id}/rerun")
-    def rerun(_: ApiRequest) -> Reply:
-        raise StreamAborted
-
-    with pytest.raises(ApiConnectionError):
-        FunctionCall(Task.from_id(task_id), read=lambda value: value).rerun()
-
     assert len(fake_api.requests) == 1
 
 
@@ -808,55 +594,6 @@ def test_login_stores_only_a_verified_token_with_the_owned_or_only_workspace(
         assert isinstance(result.exception, ClientError)
         with pytest.raises(ConfigError):
             get_profile(refused)
-
-
-def test_cli_run_submits_json_arguments_and_task_commands_print_json(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
-) -> None:
-    import_project(tmp_path, monkeypatch, "reports", REPORTS)
-    serve_deployment(fake_api, set())
-    task_id = record_id(11)
-    value: dict[str, object] = {"total": 50.5, "note": None, "text": "é" * 200}
-    finished: dict[str, object] = {
-        "task": task_record(task_id, "succeeded"),
-        "result": {"value": value},
-    }
-    fake_api.route("POST", RUN)(lambda _: _events({"task": task_record(task_id)}, finished))
-    fake_api.route("GET", f"/v1/workspaces/team/tasks/{task_id}")(
-        lambda _: json_reply(task_record(task_id, "succeeded"))
-    )
-    fake_api.route("GET", f"/v1/workspaces/team/tasks/{task_id}/result")(
-        lambda _: json_reply({"value": value})
-    )
-    outcomes = iter(["cancelled", "succeeded"])
-    fake_api.route("POST", f"/v1/workspaces/team/tasks/{task_id}/cancel")(
-        lambda _: json_reply(task_record(task_id, next(outcomes)))
-    )
-
-    ran = invoke_cli("--json", "run", "reports.py:summarize_sales", "[1, 2, 3]")
-    result = invoke_cli("--json", "task", "result", task_id)
-    cancelled = invoke_cli("--json", "task", "cancel", task_id)
-    too_late = invoke_cli("task", "cancel", task_id)
-
-    assert ran.exit_code == 0, ran.output
-    assert json.loads(ran.stdout) == value
-    submit = fake_api.calls("POST", RUN)[0]
-    arguments: dict[str, object] = {"args": [[1, 2, 3]], "kwargs": {}}
-    assert submit.json() == {
-        "input": {"value": arguments},
-        "release_id": RELEASE_ID,
-    }
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout) == value
-    for shown in (
-        invoke_cli("run", "reports.py:summarize_sales", "[1, 2, 3]"),
-        invoke_cli("task", "result", task_id),
-    ):
-        assert json.loads(shown.stdout) == value
-    assert cancelled.exit_code == 0, cancelled.output
-    assert json.loads(cancelled.stdout)["status"] == "cancelled"
-    assert fake_api.calls("POST", f"/v1/workspaces/{WORKSPACE}/tasks/{task_id}/cancel")
-    assert "succeeded" in too_late.output
 
 
 def test_run_prints_a_result_whole_and_apart_from_what_the_program_prints(

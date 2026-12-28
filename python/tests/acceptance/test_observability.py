@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-import threading
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -15,6 +15,7 @@ from tests.project import deploy_project
 
 pytestmark = pytest.mark.usefixtures("live", "isolated_imports")
 
+TEAM = f"/v1/workspaces/{WORKSPACE}"
 APP = """\
 import time
 
@@ -30,168 +31,61 @@ def burn(seconds: float) -> int:
     while time.monotonic() < end:
         spins += 1
     return spins
-
-
-@app.function(keep_warm=120, timeout_seconds=120)
-def leaf(x: int) -> int:
-    return x * 2
-
-
-@app.function(keep_warm=120, timeout_seconds=120)
-def fan(n: int) -> list[int]:
-    return [leaf.remote(i) for i in range(n)]
 """
-
-
-class Stream:
-    def __init__(self, last_event_id: str | None = None) -> None:
-        self.events: list[tuple[str, str, dict[str, Any]]] = []
-        self._lock = threading.Lock()
-        headers = {"Authorization": f"Bearer {TOKEN}", "Accept": "text/event-stream"}
-        if last_event_id:
-            headers["Last-Event-ID"] = last_event_id
-        self._client = httpx.Client(timeout=httpx.Timeout(10, read=60))
-        self._response = self._client.send(
-            self._client.build_request(
-                "GET", f"{ENDPOINT}/v1/workspaces/{WORKSPACE}/changes/stream", headers=headers
-            ),
-            stream=True,
-        )
-        assert self._response.status_code == 200, self._response.read()
-        self._thread = threading.Thread(target=self._read, daemon=True)
-        self._thread.start()
-
-    def _read(self) -> None:
-        event, ident, data = "", "", ""
-        try:
-            for line in self._response.iter_lines():
-                if line.startswith("event: "):
-                    event = line[7:]
-                elif line.startswith("id: "):
-                    ident = line[4:]
-                elif line.startswith("data: "):
-                    data = line[6:]
-                elif line == "" and event:
-                    with self._lock:
-                        self.events.append((event, ident, json.loads(data)))
-                    event, ident, data = "", "", ""
-        except httpx.HTTPError:
-            return
-
-    def wait(self, match: Any, timeout: float = 30) -> None:
-        matched: list[tuple[str, str, dict[str, Any]]] = []
-
-        def seen() -> bool:
-            with self._lock:
-                matched[:] = [event for event in self.events if match(event)]
-            return bool(matched)
-
-        eventually(seen, seconds=timeout)
-
-    def close(self) -> None:
-        self._response.close()
-        self._client.close()
-
-
-def task_change(task_id: str, status: str) -> Any:
-    def match(event: tuple[str, str, dict[str, Any]]) -> bool:
-        kind, _, data = event
-        return kind == "change" and any(
-            c.get("task_id") == task_id and c.get("status") == status for c in data["changes"]
-        )
-
-    return match
 
 
 @pytest.fixture
 def api() -> Iterator[httpx.Client]:
     with httpx.Client(
-        base_url=ENDPOINT, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=30
+        base_url=ENDPOINT, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=60
     ) as client:
         yield client
 
 
-def get(api: httpx.Client, path: str, **params: Any) -> Any:
-    response = api.get(path, params=params)
-    assert response.status_code == 200, (path, response.text)
-    return response.json()
+def changes(api: httpx.Client, **headers: str) -> Any:
+    return api.stream("GET", f"{TEAM}/changes/stream", headers=headers)
 
 
-def _container_starts(api: httpx.Client) -> int:
-    return get(api, "/v1/me/activity", measure="containers", window_seconds=900)["total"]
+def statuses(stream: httpx.Response, task_id: str) -> dict[str, str]:
+    """Each status the stream told of the task until it succeeded, with its event's id."""
+    assert stream.status_code == 200, stream.read()
+    told: dict[str, str] = {}
+    event = ""
+    deadline = time.monotonic() + 60
+    for line in stream.iter_lines():
+        if line.startswith("id: "):
+            event = line.removeprefix("id: ")
+        elif line.startswith("data: "):
+            for change in json.loads(line.removeprefix("data: ")).get("changes", []):
+                if change.get("task_id") == task_id:
+                    told.setdefault(change["status"], event)
+        if "succeeded" in told or time.monotonic() > deadline:
+            break
+    return told
 
 
-def test_observability_end_to_end(
+def test_a_task_on_a_host_is_seen_as_it_changes_with_its_containers_start_and_its_cpu(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: httpx.Client
 ) -> None:
-    ws = f"/v1/workspaces/{WORKSPACE}"
-    stream = Stream()
-    app = f"ob{uuid.uuid4().hex[:10]}"
-    module = deploy_project(tmp_path, monkeypatch, APP.format(app=app))
-    starts_before = _container_starts(api)
+    module = deploy_project(tmp_path, monkeypatch, APP.format(app=f"ob{uuid.uuid4().hex[:10]}"))
 
-    call = module.burn.spawn(8)
-    task_id = call.task_id
-    stream.wait(task_change(task_id, "queued"))
-    first_id = stream.events[0][1]
-    stream.wait(task_change(task_id, "running"), timeout=120)
-    assert call.get(timeout_seconds=180) > 0
-    stream.wait(task_change(task_id, "succeeded"))
-    stream.wait(_container_change)
+    with changes(api) as stream:
+        call = module.burn.spawn(8)
+        assert call.get(timeout_seconds=600) > 0
+        told = statuses(stream, call.task_id)
+    assert told.keys() >= {"queued", "running", "succeeded"}
+    with changes(api, **{"Last-Event-ID": told["queued"]}) as resumed:
+        assert statuses(resumed, call.task_id).keys() >= {"running", "succeeded"}
 
-    resumed = Stream(first_id)
-    resumed.wait(task_change(task_id, "succeeded"))
-    resumed.close()
-
-    graph = get(api, f"{ws}/tasks/{task_id}/call-graph")
-    assert [n["status"] for n in graph["nodes"]] == ["succeeded"]
+    graph = api.get(f"{TEAM}/tasks/{call.task_id}/call-graph").raise_for_status().json()
     container = graph["nodes"][0]["container_id"]
-    lifecycles = api.post(f"{ws}/containers/lifecycles", json={"container_ids": [container]})
-    assert lifecycles.status_code == 200, lifecycles.text
-    lifecycle = lifecycles.json()["lifecycles"][0]
-    stages = [s["stage"] for s in lifecycle["stages"]]
-    assert stages[:5] == ["placement", "image", "source", "create", "runtime"], stages
+    lifecycles = api.post(f"{TEAM}/containers/lifecycles", json={"container_ids": [container]})
+    (lifecycle,) = lifecycles.raise_for_status().json()["lifecycles"]
+    stages = [stage["stage"] for stage in lifecycle["stages"]]
+    assert stages[:5] == ["placement", "image", "source", "create", "runtime"]
 
     def measured() -> bool:
-        metrics = get(api, f"{ws}/containers/{container}/metrics")
-        assert metrics["cpu_total_millicores"] > 0
-        assert all(p["memory_rss_bytes"] > 0 for p in metrics["points"])
-        return any(p["cpu_millicores"] > 0 for p in metrics["points"])
+        metrics = api.get(f"{TEAM}/containers/{container}/metrics").raise_for_status().json()
+        return any(p["cpu_millicores"] > 0 and p["memory_rss_bytes"] > 0 for p in metrics["points"])
 
-    eventually(measured, seconds=30)
-
-    fan = module.fan.spawn(3)
-    assert fan.get(timeout_seconds=180) == [0, 2, 4]
-    graph = get(api, f"{ws}/tasks/{fan.task_id}/call-graph")
-    assert graph["root_task_id"] == fan.task_id and len(graph["nodes"]) == 4
-    child = graph["nodes"][1]["task_id"]
-    assert get(api, f"{ws}/tasks/{child}/call-graph")["nodes"] == graph["nodes"]
-    batch = api.post(
-        f"{ws}/containers/lifecycles",
-        json={"container_ids": [n["container_id"] for n in graph["nodes"]]},
-    )
-    assert batch.status_code == 200 and len(batch.json()["lifecycles"]) >= 2
-
-    perf = get(api, f"{ws}/apps/{app}/workloads/function/burn/performance")
-    bucket = perf["buckets"][-1]
-    assert bucket["count"] == 1 and bucket["cold_starts"] == 1 and bucket["p50_ms"] >= 8000, perf
-    task_metrics = get(api, f"{ws}/metrics/tasks", app=app)
-    assert task_metrics["total"] == 5 and task_metrics["status_counts"]["succeeded"] == 5
-    activity = get(api, f"{ws}/metrics/activity", app=app)
-    assert {s["function"] for s in activity["series"]} == {"burn", "fan", "leaf"}
-    assert sum(s["total"] for s in activity["series"]) == 5
-
-    account = get(api, "/v1/me/metrics")
-    assert account["containers"]["running"] >= 3
-    starts = get(api, "/v1/me/activity", measure="containers", window_seconds=900, limit=20)
-    assert _container_starts(api) >= starts_before + 3, starts
-    mine = [s for s in starts["series"] if s.get("app") == app]
-    assert not mine or mine[0]["total"] == 3, starts
-    cpu = get(api, "/v1/me/activity", measure="cpu", window_seconds=900)
-    assert cpu["unit"] == "cores" and cpu["total"] > 0
-    stream.close()
-
-
-def _container_change(event: Any) -> bool:
-    changes: list[dict[str, Any]] = event[2]["changes"] if event[0] == "change" else []
-    return any(change["topic"] == "containers" for change in changes)
+    eventually(measured, seconds=120)

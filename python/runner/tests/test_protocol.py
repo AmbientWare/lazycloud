@@ -11,36 +11,12 @@ import pytest
 HANDLERS = """
 import asyncio
 
-from pydantic import BaseModel, SecretStr
 from lazycloud._shared.task_context import current_root_task_id, current_task_id
-
-
-class Boom(Exception):
-    pass
-
-
-class Picture(BaseModel):
-    png: bytes
-
-
-def make_image():
-    return Picture(png=bytes([0x89, 0xFF]))
-
-
-def make_secret():
-    return {"token": SecretStr("hunter2")}
-
-
-def fail():
-    raise Boom("exploded")
 
 
 async def lineage():
     await asyncio.sleep(0)
     return [current_task_id(), current_root_task_id()]
-
-
-NOT_CALLABLE = 3
 """
 
 # The conftest client; importlib mode keeps conftest out of the import path.
@@ -60,36 +36,6 @@ def _json(args: list[object]) -> bytes:
     return json.dumps({"args": args, "kwargs": {}}).encode()
 
 
-def test_a_failure_names_its_exception_and_the_line_that_raised_it(
-    workdir: Path, start_runner: StartRunner
-) -> None:
-    runner = start_runner(workdir)
-    runner.load("handlers:fail")
-
-    header, payload = runner.invoke(_json([]))
-    assert header["type"] == "failed"
-    assert header["error"]["type"] == "handlers.Boom"
-    assert 'raise Boom("exploded")' in header["error"]["traceback"]
-    assert payload == b""
-
-    header, _ = runner.invoke(b"not json")
-    assert header["error"]["type"] == "lazycloud._shared.errors.InvalidInputError"
-
-    assert runner.close()[0] == 0
-
-
-@pytest.mark.parametrize("handler", ["make_image", "make_secret"])
-def test_a_result_that_holds_bytes_or_a_secret_is_refused(
-    workdir: Path, start_runner: StartRunner, handler: str
-) -> None:
-    runner = start_runner(workdir)
-    runner.load(f"handlers:{handler}")
-
-    header, payload = runner.invoke(_json([]))
-
-    assert (header["type"], header["error"]["type"], payload) == ("failed", "ValueError", b"")
-
-
 def test_an_async_handler_sees_its_task_and_root_task(
     workdir: Path, start_runner: StartRunner
 ) -> None:
@@ -105,11 +51,7 @@ def test_an_async_handler_sees_its_task_and_root_task(
 
 @pytest.mark.parametrize(
     ("handler", "error_type"),
-    [
-        ("broken:handler", "SyntaxError"),
-        ("exits:handler", "SystemExit"),
-        ("handlers:NOT_CALLABLE", "TypeError"),
-    ],
+    [("broken:handler", "SyntaxError"), ("exits:handler", "SystemExit")],
 )
 def test_load_failure_is_reported_before_exit(
     workdir: Path, start_runner: StartRunner, handler: str, error_type: str

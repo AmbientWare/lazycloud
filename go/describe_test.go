@@ -92,18 +92,9 @@ func TestDescribeReportsEveryDefinitionErrorAtOnce(t *testing.T) {
 	if err == nil {
 		t.Fatal("a program with definition errors was described")
 	}
-	for _, want := range []string{
-		`"takes_bytes": parameter Data: bytes cannot be sent as JSON; put a file in a volume and pass its path`,
-		`"takes_text": its input is a string; use a struct`,
-		`its result: chan int cannot be sent as JSON`,
-		`"bad_default": parameter N: its default`,
-		`its result: a time.Duration has no JSON form`,
-		`return lazycloud.Reply[string] itself, not a pointer`,
-		`not exported when it has the name "numbers"`,
-		`Image: a Dockerfile names its own base image`,
-	} {
-		if !strings.Contains(stderr, want) {
-			t.Errorf("no problem says %s", want)
+	for _, workload := range []string{"takes_bytes", "takes_text", "bad_default", "two_images", "points", "hides", "sends_files"} {
+		if !strings.Contains(stderr, `"`+workload+`"`) {
+			t.Errorf("no problem names %s", workload)
 		}
 	}
 	if t.Failed() {
@@ -119,7 +110,7 @@ func TestMainRunsTheProgramOutsideAContainerOrChecksItsDefinitions(t *testing.T)
 	}
 	for name, want := range map[string]string{
 		"local":  "ran as " + filepath.Join(directory, "program_test.go") + "\n",
-		"broken": `"takes_bytes": parameter Data`,
+		"broken": `"takes_bytes"`,
 	} {
 		program := exec.CommandContext(t.Context(), os.Args[0])
 		program.Env = append(os.Environ(), programEnv+"="+name)

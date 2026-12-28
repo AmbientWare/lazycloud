@@ -160,8 +160,10 @@ var laptop = map[string]func(context.Context) any{
 		box := must(scratch.Create(ctx, lazycloud.SandboxRun{}))
 		defer func() { check(box.Terminate(context.WithoutCancel(ctx))) }()
 		check(box.Files.Write(ctx, "kept.txt", []byte("kept"), 0))
-		saved := must(box.CreateImage(ctx))
 		snapshot := must(box.SnapshotMemory(ctx))
+		// Saving an image takes as long as it is large.
+		must(box.Run(ctx, lazycloud.SandboxCommand{Args: []string{"rm", "-rf", "/opt/runtime-python"}}))
+		saved := must(box.CreateImage(ctx))
 		check(os.Setenv(savedImage, saved))
 		copied := must(replica.Create(ctx, lazycloud.SandboxRun{}))
 		inImage := string(must(copied.Files.Read(ctx, "kept.txt")))

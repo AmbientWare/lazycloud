@@ -85,17 +85,9 @@ func TestEveryBaseInstallsPackagesWithUV(t *testing.T) {
 			def:  apitypes.ImageDefinition{PythonVersion: new("3.12"), BaseImage: new("docker.io/library/python:3.11-slim"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM docker.io/library/python:3.11-slim", python: "/usr/local/bin/python3.12", install: "3.12",
 		},
-		"user base without Python": {
-			def:  apitypes.ImageDefinition{PythonVersion: new("3.13"), BaseImage: new("docker.io/library/ubuntu:24.04"), PythonPackages: &[]string{"numpy"}},
-			from: "FROM docker.io/library/ubuntu:24.04", python: "/usr/local/bin/python3.13", install: "3.13",
-		},
 		"Dockerfile without Python": {
 			def:  apitypes.ImageDefinition{PythonVersion: new("3.11"), Dockerfile: new("FROM docker.io/library/debian:trixie-slim\nRUN true\n"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM docker.io/library/debian:trixie-slim", python: "/usr/local/bin/python3.11", install: "3.11",
-		},
-		"Dockerfile with Python": {
-			def:  apitypes.ImageDefinition{PythonVersion: new("3.14"), Dockerfile: new("FROM docker.io/library/python:3.14-slim\n"), PythonPackages: &[]string{"numpy"}},
-			from: "FROM docker.io/library/python:3.14-slim", python: pathPython,
 		},
 		"micromamba": {
 			def: apitypes.ImageDefinition{

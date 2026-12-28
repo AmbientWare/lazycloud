@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -68,8 +69,9 @@ const ReferenceApp = "conformance_reference"
 // Exported, Command and Refused.
 type Case struct {
 	Name string `json:"name"`
-	// Containers marks a case whose workload starts others or uses the
-	// platform from inside its container.
+	// Containers marks a case that only the whole platform can run: its
+	// workload starts others, uses the platform from inside its container or
+	// is reached through the edge.
 	Containers bool              `json:"containers"`
 	Call       *Call             `json:"call"`
 	Together   []Call            `json:"together"`
@@ -83,9 +85,11 @@ type Case struct {
 	Refused    map[string]string `json:"refused"`
 }
 
-func Cases(dir string) ([]Case, error) {
+// Cases are the cases that need containers, or the others.
+func Cases(dir string, containers bool) ([]Case, error) {
 	var cases []Case
-	return cases, read(filepath.Join(dir, "cases.json"), &cases)
+	err := read(filepath.Join(dir, "cases.json"), &cases)
+	return slices.DeleteFunc(cases, func(c Case) bool { return c.Containers != containers }), err
 }
 
 func read(path string, into any) error {
@@ -138,19 +142,19 @@ type Contract struct {
 // Request is one HTTP request. Path is appended to the workload's URL, and
 // Bytes sends a body of that size.
 type Request struct {
-	Workload string          `json:"workload"`
-	Method   string          `json:"method"`
-	Path     string          `json:"path"`
-	JSON     json.RawMessage `json:"json"`
-	Body     string          `json:"body"`
-	Bytes    int             `json:"bytes"`
-	Want     WantResponse    `json:"want"`
+	Workload string            `json:"workload"`
+	Method   string            `json:"method"`
+	Path     string            `json:"path"`
+	Headers  map[string]string `json:"headers"`
+	JSON     json.RawMessage   `json:"json"`
+	Body     string            `json:"body"`
+	Bytes    int               `json:"bytes"`
+	Want     WantResponse      `json:"want"`
 }
 
 // WantResponse leaves unchecked what it does not set. Starts is the beginning
 // of a response that never ends, or that its connection cuts off when Cut is
-// set. Mentions is a part of the body, and Caller says the body is the address
-// the request came from.
+// set. Mentions is a part of the body.
 type WantResponse struct {
 	Status         int               `json:"status"`
 	Headers        map[string]string `json:"headers"`
@@ -159,7 +163,6 @@ type WantResponse struct {
 	Starts         string            `json:"starts"`
 	Cut            bool              `json:"cut"`
 	Mentions       string            `json:"mentions"`
-	Caller         bool              `json:"caller"`
 	Stdout         []string          `json:"stdout"`
 	Stderr         []string          `json:"stderr"`
 	StderrMentions string            `json:"stderr_mentions"`

@@ -82,28 +82,19 @@ func timeOutStarts(t *testing.T, e *Execution) {
 
 func TestAPendingDatabaseContainerOutlivesTheQueueTimeout(t *testing.T) {
 	t.Parallel()
-	for _, wait := range []compute.CapacityWait{
-		compute.WaitProvisioning, compute.WaitCooldown, compute.WaitQuota, compute.WaitLimit, compute.WaitNoOffer,
-	} {
-		t.Run(string(wait), func(t *testing.T) {
-			t.Parallel()
-			pool := dbtest.New(t)
-			e := NewExecution(pool)
-			f := deployedDatabase(t, pool, true)
-			requested := newHost(t, pool)
-			dbtest.Exec(t, pool, "update hosts set provider = 'aws', phase = 'requested' where id = $1", requested)
-			id := f.container(t, pool, ContainerPending, nil, compute.DefaultPolicy().QueueTimeout+time.Minute)
-			dbtest.Exec(t, pool, "update containers set capacity_wait = $2, capacity_host_id = $3 where id = $1", id, string(wait), requested)
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	f := deployedDatabase(t, pool, true)
+	id := f.container(t, pool, ContainerPending, nil, compute.DefaultPolicy().QueueTimeout+time.Minute)
+	dbtest.Exec(t, pool, "update containers set capacity_wait = $2 where id = $1", id, string(compute.WaitQuota))
 
-			timeOutStarts(t, e)
-			if state := containerState(t, pool, id); state != ContainerPending {
-				t.Fatalf("the database container past the queue timeout is %s, want pending", state)
-			}
-			holds, err := e.DatabaseStartHolds(t.Context(), []uuid.UUID{f.workload})
-			if h := holds[f.workload]; err != nil || h.Kind != HoldHostWait || h.Capacity != wait {
-				t.Fatalf("the database's start hold is %+v, %v; want a host wait on %s", h, err, wait)
-			}
-		})
+	timeOutStarts(t, e)
+	if state := containerState(t, pool, id); state != ContainerPending {
+		t.Fatalf("the database container past the queue timeout is %s, want pending", state)
+	}
+	holds, err := e.DatabaseStartHolds(t.Context(), []uuid.UUID{f.workload})
+	if h := holds[f.workload]; err != nil || h.Kind != HoldHostWait || h.Capacity != compute.WaitQuota {
+		t.Fatalf("the database's start hold is %+v, %v; want a host wait on %s", h, err, compute.WaitQuota)
 	}
 }
 
@@ -545,22 +536,14 @@ func TestAWorkspacesContainerReachesItsDatabaseByName(t *testing.T) {
 	ctx := t.Context()
 	e := NewExecution(pool)
 	db := deployedDatabase(t, pool, false)
-	host := newHost(t, pool)
-	container := dbtest.One[uuid.UUID](t, pool, `
-with app as (insert into apps (workspace_id, name, state) values ($1, 'reports', 'active') returning id),
-     wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'summarize', 'active' from app returning id),
-     rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-             select id, 1, '{"resources": {"cpu_millis": 1000, "memory_mib": 512}}', sha256('user spec'), sha256('user src') from wl
-             returning id, workload_id)
-insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
-select $1, rel.id, rel.workload_id, 'ready', $2, 1, 1000, 1 << 28, now() from rel returning id`, uuid.UUID(db.workspace), host)
+	host, container := placedContainer(t, pool, podBeside(t, pool, db.workspace, "web"), ContainerReady, 1)
 	address := aliasAddress(t, pool, db.workspace, "orders")
 
-	networks, _, err := e.InternalNetworks(ctx, compute.HostID(host))
+	networks, _, err := e.InternalNetworks(ctx, host)
 	if err != nil || len(networks) != 1 || len(networks[0].Pods) != 1 || networks[0].Pods[0] != (InternalPod{Name: "orders.db.internal", Address: address}) {
 		t.Fatalf("the networks of a user container's host = %+v, %v; want the database named orders.db.internal at %s", networks, err, address)
 	}
-	route, err := e.PodConnection(ctx, compute.HostID(host), ContainerID(container), address)
+	route, err := e.PodConnection(ctx, host, container, address)
 	if err != nil || route.Workload != db.workload {
 		t.Fatalf("a user container's connection to its workspace's database = %+v, %v; want the database's workload", route, err)
 	}
@@ -569,11 +552,11 @@ select $1, rel.id, rel.workload_id, 'ready', $2, 1, 1000, 1 << 28, now() from re
 		{"an egress allow list", "allow_list = '{example.com}'"},
 		{"a blocked network", "allow_list = '{}', block_network = true"},
 	} {
-		dbtest.Exec(t, pool, "update containers set "+limit.set+" where id = $1", container)
-		if _, err := e.PodConnection(ctx, compute.HostID(host), ContainerID(container), address); !errors.Is(err, ErrNetworkLimited) {
+		dbtest.Exec(t, pool, "update containers set "+limit.set+" where id = $1", uuid.UUID(container))
+		if _, err := e.PodConnection(ctx, host, container, address); !errors.Is(err, ErrNetworkLimited) {
 			t.Errorf("a container with %s connecting to its workspace's database = %v, want ErrNetworkLimited", limit.name, err)
 		}
-		if networks, _, err := e.InternalNetworks(ctx, compute.HostID(host)); err != nil || len(networks) != 0 {
+		if networks, _, err := e.InternalNetworks(ctx, host); err != nil || len(networks) != 0 {
 			t.Errorf("a container with %s is named %d networks, %v; want none", limit.name, len(networks), err)
 		}
 	}

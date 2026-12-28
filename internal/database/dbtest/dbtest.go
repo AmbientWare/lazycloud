@@ -3,6 +3,7 @@
 package dbtest
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -31,27 +32,21 @@ import (
 
 const defaultURL = "postgres://lazycloud:lazycloud@127.0.0.1:15442/postgres?sslmode=disable"
 
-type template struct {
-	once sync.Once
-	name string
-	err  error
-}
-
-var shared template
-
 const staleAfter = 6 * time.Hour
 
 const chainPrefix = "template_chain_"
-
-var swept sync.Once
 
 // New creates an empty migrated database, returns a pool on it and drops it
 // when the test ends. Set LAZYCLOUD_TEST_DATABASE_URL to use another server.
 func New(t testing.TB) *pgxpool.Pool {
 	t.Helper()
-	base, admin := connect(t)
-	defer func() { _ = admin.Close(context.WithoutCancel(t.Context())) }()
-	return clone(t, base, admin, migrated(t, admin, base))
+	return clone(t, server(t), migrated(t))
+}
+
+type template struct {
+	once sync.Once
+	name string
+	err  error
 }
 
 var prepared = struct {
@@ -64,9 +59,7 @@ var prepared = struct {
 // prepare's pool closes before the first clone.
 func NewPrepared(t testing.TB, key string, prepare func(context.Context, *pgxpool.Pool) error) *pgxpool.Pool {
 	t.Helper()
-	base, admin := connect(t)
-	defer func() { _ = admin.Close(context.WithoutCancel(t.Context())) }()
-	chain := migrated(t, admin, base)
+	admin, chain := server(t), migrated(t)
 	prepared.Lock()
 	tmpl, ok := prepared.templates[key]
 	if !ok {
@@ -79,7 +72,7 @@ func NewPrepared(t testing.TB, key string, prepare func(context.Context, *pgxpoo
 		if _, tmpl.err = admin.Exec(t.Context(), fmt.Sprintf("create database %s template %s", tmpl.name, chain)); tmpl.err != nil {
 			return
 		}
-		pool, err := database.Open(t.Context(), withDatabase(base, tmpl.name))
+		pool, err := database.Open(t.Context(), withDatabase(tmpl.name))
 		if err != nil {
 			tmpl.err = err
 			return
@@ -90,77 +83,77 @@ func NewPrepared(t testing.TB, key string, prepare func(context.Context, *pgxpoo
 	if tmpl.err != nil {
 		t.Fatalf("prepare template database %s: %v", key, tmpl.err)
 	}
-	return clone(t, base, admin, tmpl.name)
+	return clone(t, admin, tmpl.name)
 }
 
-func migrated(t testing.TB, admin *pgx.Conn, base string) string {
+func migrated(t testing.TB) string {
 	t.Helper()
-	shared.once.Do(func() { shared.name, shared.err = migrateTemplate(t.Context(), admin, base) })
-	if shared.err != nil {
-		t.Fatalf("migrate template database: %v", shared.err)
+	name, err := chainTemplate()
+	if err != nil {
+		t.Fatalf("migrate template database: %v", err)
 	}
-	return shared.name
+	return name
 }
 
-func connect(t testing.TB) (string, *pgx.Conn) {
+func server(t testing.TB) *pgxpool.Pool {
 	t.Helper()
-	base := os.Getenv("LAZYCLOUD_TEST_DATABASE_URL")
-	if base == "" {
-		base = defaultURL
-	}
-	admin, err := pgx.Connect(t.Context(), base)
+	admin, err := connect()
 	if err != nil {
 		t.Fatalf("connect to test postgres (docker compose -f compose.test.yaml up -d --wait): %v", err)
 	}
-	swept.Do(func() { sweep(t, admin) })
-	return base, admin
+	return admin
+}
+
+// connect opens the pool every test of the binary creates and drops its
+// database through; it stays open until the binary exits.
+var connect = sync.OnceValues(func() (*pgxpool.Pool, error) {
+	ctx := context.Background()
+	admin, err := database.Open(ctx, withDatabase(""))
+	if err != nil {
+		return nil, err
+	}
+	return admin, sweep(ctx, admin)
+})
+
+func serverURL() string {
+	return cmp.Or(os.Getenv("LAZYCLOUD_TEST_DATABASE_URL"), defaultURL)
 }
 
 // sweep drops the databases earlier binaries made more than staleAfter ago
 // and the chain templates unused as long.
-func sweep(t testing.TB, admin *pgx.Conn) {
-	t.Helper()
-	rows, err := admin.Query(t.Context(), "select datname from pg_database where datname ~ '^(template|test)_[0-9]+_'")
-	if err != nil {
-		t.Fatalf("list test databases: %v", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("list test databases: %v", err)
+func sweep(ctx context.Context, admin *pgxpool.Pool) error {
+	var names []string
+	if err := admin.QueryRow(ctx, "select coalesce(array_agg(datname::text), '{}') from pg_database where datname ~ '^(template|test)_[0-9]+_' or starts_with(datname, $1)",
+		chainPrefix).Scan(&names); err != nil {
+		return fmt.Errorf("list test databases: %w", err)
 	}
 	cutoff := time.Now().Add(-staleAfter).Unix()
 	for _, name := range names {
+		if strings.HasPrefix(name, chainPrefix) {
+			if err := dropUnused(ctx, admin, name, cutoff); err != nil {
+				return fmt.Errorf("drop unused chain template %s: %w", name, err)
+			}
+			continue
+		}
 		made, err := strconv.ParseInt(strings.Split(name, "_")[1], 10, 64)
 		if err != nil || made >= cutoff {
 			continue
 		}
-		if _, err := admin.Exec(t.Context(), fmt.Sprintf("drop database if exists %s with (force)", name)); err != nil {
-			t.Fatalf("drop stale test database %s: %v", name, err)
+		if _, err := admin.Exec(ctx, fmt.Sprintf("drop database if exists %s with (force)", name)); err != nil {
+			return fmt.Errorf("drop stale test database %s: %w", name, err)
 		}
 	}
-	rows, err = admin.Query(t.Context(), "select datname from pg_database where starts_with(datname, $1)", chainPrefix)
-	if err != nil {
-		t.Fatalf("list chain templates: %v", err)
-	}
-	chains, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("list chain templates: %v", err)
-	}
-	for _, name := range chains {
-		if err := dropUnused(t.Context(), admin, name, cutoff); err != nil {
-			t.Fatalf("drop unused chain template %s: %v", name, err)
-		}
-	}
+	return nil
 }
 
-func dropUnused(ctx context.Context, admin *pgx.Conn, name string, cutoff int64) error {
-	unlock, err := lockChain(ctx, admin, name)
+func dropUnused(ctx context.Context, admin *pgxpool.Pool, name string, cutoff int64) error {
+	conn, unlock, err := lockChain(ctx, admin, name)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	var used *string
-	if err := admin.QueryRow(ctx, "select shobj_description(oid, 'pg_database') from pg_database where datname = $1", name).Scan(&used); err != nil {
+	if err := conn.QueryRow(ctx, "select shobj_description(oid, 'pg_database') from pg_database where datname = $1", name).Scan(&used); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -171,71 +164,77 @@ func dropUnused(ctx context.Context, admin *pgx.Conn, name string, cutoff int64)
 			return nil
 		}
 	}
-	if _, err := admin.Exec(ctx, fmt.Sprintf("drop database if exists %s with (force)", name)); err != nil {
+	if _, err := conn.Exec(ctx, fmt.Sprintf("drop database if exists %s with (force)", name)); err != nil {
 		return fmt.Errorf("drop: %w", err)
 	}
 	return nil
 }
 
-func lockChain(ctx context.Context, admin *pgx.Conn, name string) (func(), error) {
-	if _, err := admin.Exec(ctx, "select pg_advisory_lock(hashtext($1))", name); err != nil {
-		return nil, fmt.Errorf("lock %s: %w", name, err)
+func lockChain(ctx context.Context, admin *pgxpool.Pool, name string) (*pgxpool.Conn, func(), error) {
+	conn, err := admin.Acquire(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lock %s: %w", name, err)
 	}
-	return func() { _, _ = admin.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock(hashtext($1))", name) }, nil
+	if _, err := conn.Exec(ctx, "select pg_advisory_lock(hashtext($1))", name); err != nil {
+		conn.Release()
+		return nil, nil, fmt.Errorf("lock %s: %w", name, err)
+	}
+	return conn, func() {
+		_, _ = conn.Exec(ctx, "select pg_advisory_unlock(hashtext($1))", name)
+		conn.Release()
+	}, nil
 }
 
-func clone(t testing.TB, base string, admin *pgx.Conn, template string) *pgxpool.Pool {
+func clone(t testing.TB, admin *pgxpool.Pool, template string) *pgxpool.Pool {
 	t.Helper()
 	ctx := t.Context()
 	name := "test_" + randomSuffix()
 	if _, err := admin.Exec(ctx, fmt.Sprintf("create database %s template %s", name, template)); err != nil {
 		t.Fatalf("create test database: %v", err)
 	}
-	pool, err := database.Open(ctx, withDatabase(base, name))
+	pool, err := database.Open(ctx, withDatabase(name))
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
 	}
 	t.Cleanup(func() {
 		pool.Close()
-		ctx := context.Background()
-		conn, err := pgx.Connect(ctx, base)
-		if err != nil {
-			t.Errorf("connect to drop test database: %v", err)
-			return
-		}
-		defer func() { _ = conn.Close(ctx) }()
-		if _, err := conn.Exec(ctx, fmt.Sprintf("drop database if exists %s with (force)", name)); err != nil {
+		if _, err := admin.Exec(context.Background(), fmt.Sprintf("drop database if exists %s with (force)", name)); err != nil {
 			t.Errorf("drop test database: %v", err)
 		}
 	})
 	return pool
 }
 
-// migrateTemplate returns the template of this tree's migration chain,
+// chainTemplate returns the template of this tree's migration chain,
 // which every binary of the chain shares, and records this use for sweep.
 // The first binary migrates it under a sweepable name and publishes it by
 // renaming, so no binary clones a half-migrated template.
-func migrateTemplate(ctx context.Context, admin *pgx.Conn, base string) (string, error) {
+var chainTemplate = sync.OnceValues(func() (string, error) {
+	ctx := context.Background()
+	admin, err := connect()
+	if err != nil {
+		return "", err
+	}
 	digest, err := chainDigest()
 	if err != nil {
 		return "", err
 	}
 	name := chainPrefix + digest
-	unlock, err := lockChain(ctx, admin, name)
+	conn, unlock, err := lockChain(ctx, admin, name)
 	if err != nil {
 		return "", err
 	}
 	defer unlock()
 	var exists bool
-	if err := admin.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", name).Scan(&exists); err != nil {
+	if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", name).Scan(&exists); err != nil {
 		return "", fmt.Errorf("find template: %w", err)
 	}
 	if !exists {
 		building := "template_" + randomSuffix()
-		if _, err := admin.Exec(ctx, "create database "+building); err != nil {
+		if _, err := conn.Exec(ctx, "create database "+building); err != nil {
 			return "", fmt.Errorf("create template: %w", err)
 		}
-		pool, err := database.Open(ctx, withDatabase(base, building))
+		pool, err := database.Open(ctx, withDatabase(building))
 		if err != nil {
 			return "", err
 		}
@@ -244,15 +243,15 @@ func migrateTemplate(ctx context.Context, admin *pgx.Conn, base string) (string,
 		if err != nil {
 			return "", err
 		}
-		if _, err := admin.Exec(ctx, fmt.Sprintf("alter database %s rename to %s", building, name)); err != nil {
+		if _, err := conn.Exec(ctx, fmt.Sprintf("alter database %s rename to %s", building, name)); err != nil {
 			return "", fmt.Errorf("publish template: %w", err)
 		}
 	}
-	if _, err := admin.Exec(ctx, fmt.Sprintf("comment on database %s is '%d'", name, time.Now().Unix())); err != nil {
+	if _, err := conn.Exec(ctx, fmt.Sprintf("comment on database %s is '%d'", name, time.Now().Unix())); err != nil {
 		return "", fmt.Errorf("record template use: %w", err)
 	}
 	return name, nil
-}
+})
 
 func chainDigest() (string, error) {
 	h := sha256.New()
@@ -276,12 +275,15 @@ func chainDigest() (string, error) {
 
 // Four connections per pool keep parallel tests and packages within the
 // server's max_connections.
-func withDatabase(base, name string) string {
+func withDatabase(name string) string {
+	base := serverURL()
 	u, err := url.Parse(base)
 	if err != nil {
 		return base
 	}
-	u.Path = "/" + name
+	if name != "" {
+		u.Path = "/" + name
+	}
 	query := u.Query()
 	query.Set("pool_max_conns", "4")
 	u.RawQuery = query.Encode()

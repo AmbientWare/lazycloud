@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -178,18 +179,32 @@ func TestValuesAreSealedAndBoundToTheirName(t *testing.T) {
 	}
 }
 
-func TestSigningKeyIsCreatedOnce(t *testing.T) {
+func TestCallersAtOnceShareOneSigningKey(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	ctx := t.Context()
 	s := secretstest.New(t, pool)
 	ws := identity.WorkspaceID(dbtest.NewWorkspace(t, pool, "acme"))
-	first, err := s.SigningKey(ctx, ws)
-	if err != nil || first == "" {
-		t.Fatalf("signing key = %q, %v", first, err)
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	second, err := s.SigningKey(ctx, ws)
-	if err != nil || second != first {
-		t.Fatalf("second signing key = %q, %v", second, err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, "lock table secrets in share mode"); err != nil {
+		t.Fatal(err)
+	}
+	keys, errs := make([]string, 2), make([]error, 2)
+	var wg sync.WaitGroup
+	for n := range keys {
+		wg.Go(func() { keys[n], errs[n] = s.SigningKey(ctx, ws) })
+	}
+	dbtest.WaitForLockWaits(t, pool, len(keys))
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	later, err := s.SigningKey(ctx, ws)
+	if err := errors.Join(err, errs[0], errs[1]); err != nil || later == "" || keys[0] != later || keys[1] != later {
+		t.Fatalf("two callers at once hold one signing key %t and a later one the same %t, %v; want one key for all", keys[0] == keys[1], keys[0] == later, err)
 	}
 }

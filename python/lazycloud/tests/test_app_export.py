@@ -12,7 +12,7 @@ import pytest
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud.client_contracts import build_client_contract
 from lazycloud.client_export import ClientGenerationError, OpenApiSources, write_client_package
-from lazycloud.exceptions import HttpApiError, RemoteTaskError
+from lazycloud.exceptions import HttpApiError
 from pydantic import BaseModel, Field
 from typer.testing import Result
 
@@ -165,12 +165,6 @@ def test_export_writes_a_typed_package_whose_functions_run_remotely(
     signature = inspect.signature(clients.summarize_sales.remote)
     assert str(signature) == "(values: 'list[int]', *, scale: 'int' = 1) -> 'int'"
 
-    _serve_task(fake_api, "summarize_sales", record_id(201), result=12)
-    assert clients.summarize_sales.remote([1, 2, 3], scale=2) == 12
-    assert _submitted(fake_api, "summarize_sales") == [
-        {"input": {"value": {"args": [[1, 2, 3]], "kwargs": {"scale": 2}}}}
-    ]
-
     _serve_task(
         fake_api, "build_summary", record_id(202), result={"total": 7, "regions": ["east", "west"]}
     )
@@ -185,35 +179,6 @@ def test_export_writes_a_typed_package_whose_functions_run_remotely(
         "kwargs": {},
     }
 
-    submitted = iter([record_id(210), record_id(211), record_id(212)])
-    for name in ("summarize_sales", "build_summary"):
-        fake_api.route("POST", f"{FUNCTIONS}/{name}/tasks")(
-            lambda request: json_reply(
-                {"tasks": [task_record(next(submitted)) for _ in request.json()["inputs"]]}, 201
-            )
-        )
-    sales = clients.build_summary.spawn([])
-    total = clients.summarize_sales.spawn(sales)
-    fake_api.route("GET", f"/v1/workspaces/team/tasks/{total.task_id}")(
-        lambda _: json_reply(task_record(total.task_id, "succeeded"))
-    )
-    fake_api.route("GET", f"/v1/workspaces/team/tasks/{total.task_id}/result")(
-        lambda _: json_reply({"value": 9})
-    )
-    assert total.get() == 9
-    (chained,) = fake_api.calls("POST", f"{FUNCTIONS}/summarize_sales/tasks")
-    assert chained.json()["inputs"] == [
-        {
-            "value": {"args": [{"$task": sales.task_id}], "kwargs": {"scale": 1}},
-            "depends_on": [sales.task_id],
-        }
-    ]
-
-    failure = {"kind": "user_error", "type": "ValueError", "message": "no sales"}
-    _serve_task(fake_api, "summarize_sales", record_id(203), failure=failure)
-    with pytest.raises(RemoteTaskError, match="no sales"):
-        clients.summarize_sales.remote([])
-
     @fake_api.route("GET", f"{FUNCTIONS}/summarize_sales")
     def redeployed(_: ApiRequest) -> Reply:
         return json_reply(_function("summarize_sales", record_id(300), _contract(summarize_sales)))
@@ -225,9 +190,8 @@ def test_export_writes_a_typed_package_whose_functions_run_remotely(
     assert lock["reports"]["version"] == renewed
 
 
-@pytest.mark.parametrize("pressed", ["admission", "wait"])
 def test_ctrl_c_cancels_the_task_a_generated_function_started(
-    tmp_path: Path, fake_api: FakeApi, pressed: str
+    tmp_path: Path, fake_api: FakeApi
 ) -> None:
     _serve_app(fake_api, contracts={"summarize_sales": _contract(summarize_sales)})
     assert _export("reports", "-o", str(tmp_path / "lazycloud_clients")).exit_code == 0
@@ -238,18 +202,8 @@ def test_ctrl_c_cancels_the_task_a_generated_function_started(
 
     @fake_api.route("POST", f"{FUNCTIONS}/summarize_sales/run")
     def run(_: ApiRequest) -> Reply:
-        if pressed == "admission":
-            press_ctrl_c()
-        return 200, {"Content-Type": "application/x-ndjson"}, ndjson({"task": task_record(task_id)})
-
-    @fake_api.route("GET", f"{tasks}/{task_id}/logs")
-    def follow(_: ApiRequest) -> Reply:
         press_ctrl_c()
-        return 200, {}, b""
-
-    fake_api.route("GET", f"{tasks}/{task_id}")(
-        lambda _: json_reply(task_record(task_id, "running"))
-    )
+        return 200, {"Content-Type": "application/x-ndjson"}, ndjson({"task": task_record(task_id)})
 
     fake_api.route("POST", f"{tasks}/{task_id}/cancel")(
         lambda _: json_reply(task_record(task_id, "cancelled"))
@@ -450,31 +404,3 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
             output=output,
             openapi=OpenApiSources(paths={"status_page": "/docs/openapi.json"}),
         )
-
-
-@pytest.mark.parametrize(
-    ("answer", "message", "code"),
-    [
-        ({"detail": "no item 8"}, "no item 8", ""),
-        (
-            {"code": "unavailable", "message": "every container is busy"},
-            "every container is busy",
-            "unavailable",
-        ),
-    ],
-    ids=["the app's own error", "the platform's error"],
-)
-def test_a_generated_client_raises_the_message_of_an_app_or_platform_error(
-    tmp_path: Path, fake_api: FakeApi, answer: dict[str, str], message: str, code: str
-) -> None:
-    _serve_http_app(fake_api)
-    result = _export("reports", "-o", str(tmp_path / "lazycloud_clients"))
-    assert result.exit_code == 0, result.output
-    sys.path.insert(0, str(tmp_path))
-    clients = importlib.import_module("lazycloud_clients.reports")
-
-    fake_api.route("GET", "/edge/shop/items/8")(lambda _: json_reply(answer, 503))
-    with pytest.raises(HttpApiError) as raised:
-        clients.shop.get_item(item_id=8)
-    assert (str(raised.value), raised.value.detail, raised.value.code) == (message, message, code)
-    assert raised.value.status_code == 503

@@ -566,7 +566,7 @@ func connectionTemplate(t *testing.T) []byte {
 	return body
 }
 
-func TestConnectLinksTheConsoleToThePublishedTemplate(t *testing.T) {
+func TestConnectLinksTheConsoleToTheOnlyPublishedTemplate(t *testing.T) {
 	t.Parallel()
 	store := storagetest.Config(t)
 	o := newOwners(t, fleetConfig(compute.Fleet{
@@ -574,8 +574,17 @@ func TestConnectLinksTheConsoleToThePublishedTemplate(t *testing.T) {
 		AWS:       aws.Config{Region: store.Region, Credentials: credentials.NewStaticCredentialsProvider(store.AccessKeyID, store.SecretAccessKey, "")},
 		Endpoints: compute.Endpoints{S3: store.Endpoint},
 	}))
-	if err := o.compute.PublishConnectionTemplate(t.Context()); err != nil {
-		t.Fatal(err)
+	client := storagetest.Client()
+	const elsewhere = "other/kept.json"
+	for _, older := range []string{"a", "b"} {
+		for _, key := range []string{"connection/" + strings.Repeat(older, 64) + ".json", elsewhere} {
+			if _, err := client.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &store.Bucket, Key: &key, Body: strings.NewReader("{}")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := o.compute.PublishConnectionTemplate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	conn := connect(t, o, newUser(t, o.pool, "alice@example.com"), "111111111111")
 	stack := quickCreateOf(t, *o.compute.View(conn).ConsoleURL)
@@ -585,7 +594,14 @@ func TestConnectLinksTheConsoleToThePublishedTemplate(t *testing.T) {
 	if want := "https://" + store.Bucket + ".s3." + store.Region + ".amazonaws.com/" + key; stack.templateURL != want {
 		t.Fatalf("templateURL %s, want %s", stack.templateURL, want)
 	}
-	out, err := storagetest.Client().GetObject(t.Context(), &s3.GetObjectInput{Bucket: &store.Bucket, Key: &key})
+	listed, err := client.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &store.Bucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if objects := listed.Contents; len(objects) != 2 || *objects[0].Key != key || *objects[1].Key != elsewhere {
+		t.Fatalf("objects after publishing %v, want only the current template %s and the object outside connection/", objects, key)
+	}
+	out, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &store.Bucket, Key: &key})
 	if err != nil {
 		t.Fatalf("read the published template: %v", err)
 	}
@@ -620,55 +636,6 @@ func TestConnectLinksTheConsoleToThePublishedTemplate(t *testing.T) {
 	}
 	if stack.stackName != conn.Pending.StackName || stack.params["ConnectionRoleName"] != conn.Pending.StackName {
 		t.Errorf("stack %s with role %s, want both named %s", stack.stackName, stack.params["ConnectionRoleName"], conn.Pending.StackName)
-	}
-}
-
-func TestPublishingTheTemplateRemovesOlderOnes(t *testing.T) {
-	t.Parallel()
-	store := storagetest.Config(t)
-	o := newOwners(t, fleetConfig(compute.Fleet{
-		PrincipalARN: platformPrincipal, BucketPrefix: "lazycloud-ws-test", TemplateBucket: store.Bucket,
-		AWS:       aws.Config{Region: store.Region, Credentials: credentials.NewStaticCredentialsProvider(store.AccessKeyID, store.SecretAccessKey, "")},
-		Endpoints: compute.Endpoints{S3: store.Endpoint},
-	}))
-	client := storagetest.Client()
-	put := func(key string) {
-		t.Helper()
-		if _, err := client.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &store.Bucket, Key: &key, Body: strings.NewReader("{}")}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	keys := func() []string {
-		t.Helper()
-		out, err := client.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &store.Bucket})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var keys []string
-		for _, o := range out.Contents {
-			keys = append(keys, aws.ToString(o.Key))
-		}
-		return keys
-	}
-	sum := sha256.Sum256(connectionTemplate(t))
-	current := "connection/" + hex.EncodeToString(sum[:]) + ".json"
-
-	put("connection/" + strings.Repeat("a", 64) + ".json")
-	put("connection/" + strings.Repeat("b", 64) + ".json")
-	put("other/kept.json")
-	if err := o.compute.PublishConnectionTemplate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if got := keys(); !slices.Equal(got, []string{current, "other/kept.json"}) {
-		t.Fatalf("objects after publishing %v, want only the current template %s and the object outside connection/", got, current)
-	}
-
-	put("connection/" + strings.Repeat("c", 64) + ".json")
-	if err := o.compute.PublishConnectionTemplate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if got := keys(); !slices.Equal(got, []string{current, "other/kept.json"}) {
-		t.Fatalf("objects after publishing over an existing template %v, want only %s and the object outside connection/", got, current)
 	}
 }
 

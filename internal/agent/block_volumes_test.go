@@ -194,11 +194,20 @@ func TestBlockVolumeIsFormattedOnlyWhenEmptyAndAllowed(t *testing.T) {
 
 func TestBlockVolumeIsReleasedOnlyOnceUnmounted(t *testing.T) {
 	t.Parallel()
+	lease := func(volume testBlockVolume) string {
+		record, err := json.Marshal(heldBlockVolume{VolumeID: volume.id, Epoch: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(record)
+	}
 	cases := []struct {
-		name string
-		hold func(t *testing.T, volume testBlockVolume, container, mountpoint string) (free func())
+		name  string
+		lease func(testBlockVolume) string
+		hold  func(t *testing.T, volume testBlockVolume, container, mountpoint string) (free func())
 	}{
-		{name: "a file on it is open", hold: func(t *testing.T, _ testBlockVolume, _, mountpoint string) func() {
+		{name: "its lease cannot be read", lease: func(testBlockVolume) string { return "{" }},
+		{name: "a file on it is open", lease: lease, hold: func(t *testing.T, _ testBlockVolume, _, mountpoint string) func() {
 			inUse, err := os.Create(filepath.Join(mountpoint, "in-use"))
 			if err != nil {
 				t.Fatal(err)
@@ -210,13 +219,13 @@ func TestBlockVolumeIsReleasedOnlyOnceUnmounted(t *testing.T) {
 				}
 			}
 		}},
-		{name: "the device is mounted elsewhere", hold: func(t *testing.T, volume testBlockVolume, _, _ string) func() {
+		{name: "the device is mounted elsewhere", lease: lease, hold: func(t *testing.T, volume testBlockVolume, _, _ string) func() {
 			elsewhere := t.TempDir()
 			hostTool(t, "mount", volume.device, elsewhere)
 			t.Cleanup(func() { _ = unix.Unmount(elsewhere, unix.MNT_DETACH) })
 			return func() { hostTool(t, "umount", elsewhere) }
 		}},
-		{name: "its container still runs", hold: func(t *testing.T, _ testBlockVolume, container, _ string) func() {
+		{name: "its container still runs", lease: lease, hold: func(t *testing.T, _ testBlockVolume, container, _ string) func() {
 			other := newEnv(t)
 			other.startAgent()
 			session := other.session()
@@ -237,7 +246,10 @@ func TestBlockVolumeIsReleasedOnlyOnceUnmounted(t *testing.T) {
 			volume := e.blockVolume(t)
 			hostTool(t, "mkfs.ext4", "-q", volume.device)
 			container := uuid.NewString()
-			e.server.grantBlockVolume(container, blockGrant{device: volume.device})
+			e.server.grantBlockVolume(container, blockGrant{
+				grant:  &hostproto.AcquireBlockVolumeResponse{Ec2VolumeId: volume.id, Epoch: 3},
+				device: volume.device,
+			})
 			lease := filepath.Join(e.stateDir, "block-volumes", "leases", container+".json")
 			mountpoint := filepath.Join(e.stateDir, "block-volumes", "mounts", container)
 			for _, dir := range []string{filepath.Dir(lease), mountpoint} {
@@ -245,29 +257,26 @@ func TestBlockVolumeIsReleasedOnlyOnceUnmounted(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			record, err := json.Marshal(heldBlockVolume{VolumeID: volume.id, Epoch: 3})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(lease, record, 0o600); err != nil {
+			if err := os.WriteFile(lease, []byte(c.lease(volume)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			hostTool(t, "mount", volume.device, mountpoint)
-			free := c.hold(t, volume, container, mountpoint)
-
 			configure := func(cfg *Config) { cfg.blockDevices = volume.byID }
-			first := e.startAgent(configure)
-			e.server.view.await(t, "the agent finding the volume in use", func() bool {
-				return e.logged("releasing a block volume failed", container) != ""
-			})
-			first.stop()
-			if released := e.blockReleases(); len(released) != 0 {
-				t.Fatalf("a volume in use was released: %v", released)
+			if c.hold != nil {
+				free := c.hold(t, volume, container, mountpoint)
+				first := e.startAgent(configure)
+				e.server.view.await(t, "the agent finding the volume in use", func() bool {
+					return e.logged("releasing a block volume failed", container) != ""
+				})
+				first.stop()
+				if released := e.blockReleases(); len(released) != 0 {
+					t.Fatalf("a volume in use was released: %v", released)
+				}
+				if _, err := os.Stat(lease); err != nil {
+					t.Fatalf("a refused release dropped its lease record: %v", err)
+				}
+				free()
 			}
-			if _, err := os.Stat(lease); err != nil {
-				t.Fatalf("a refused release dropped its lease record: %v", err)
-			}
-			free()
 
 			e.startAgent(configure)
 			e.server.view.await(t, "the release of the block volume", func() bool { return len(e.server.view.blockReleases) > 0 })
@@ -357,35 +366,5 @@ func TestAStoppedContainerReleasesItsBlockVolumeUnmountedBeforeItsExitIsReported
 	hostTool(t, "umount", dir)
 	if err != nil || strings.TrimSpace(string(data)) != "kept" {
 		t.Fatalf("the released volume holds %q, %v; want the container's marker", data, err)
-	}
-}
-
-func TestABlockVolumeWhoseLeaseCannotBeReadIsReleasedAtTheEpochTheServerGranted(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	volume := e.blockVolume(t)
-	hostTool(t, "mkfs.ext4", "-q", volume.device)
-	container := uuid.NewString()
-	e.server.grantBlockVolume(container, blockGrant{
-		grant:  &hostproto.AcquireBlockVolumeResponse{Ec2VolumeId: volume.id, Epoch: 3},
-		device: volume.device,
-	})
-	lease := filepath.Join(e.stateDir, "block-volumes", "leases", container+".json")
-	mountpoint := filepath.Join(e.stateDir, "block-volumes", "mounts", container)
-	for _, dir := range []string{filepath.Dir(lease), mountpoint} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(lease, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	hostTool(t, "mount", volume.device, mountpoint)
-
-	e.startAgent(func(cfg *Config) { cfg.blockDevices = volume.byID })
-	e.server.view.await(t, "the release of the block volume", func() bool { return len(e.server.view.blockReleases) > 0 })
-	released := e.blockReleases()
-	if len(released) != 1 || released[0].request.GetContainerId() != container || released[0].request.GetEpoch() != 3 || released[0].mounted {
-		t.Fatalf("releases %v, want one for the container at epoch 3 with the volume unmounted", released)
 	}
 }

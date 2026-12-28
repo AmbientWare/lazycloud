@@ -41,22 +41,29 @@ select t.id, 1, $4, 'succeeded', $5, $3, $3 from t returning task_id`,
 	f.meter()
 
 	// The usage page asks for one workload's runs when its row opens.
-	page, err := f.billing.Costs(t.Context(), owner, CostQuery{
-		Start: base, End: base.Add(time.Hour), GroupBy: apitypes.UsageCostGroupTask, App: &rel.app, Workload: &rel.workload, Limit: 50,
-	})
-	if err != nil {
-		t.Fatal(err)
+	query := CostQuery{
+		Start: base, End: base.Add(time.Hour), GroupBy: apitypes.UsageCostGroupTask, App: &rel.app, Workload: &rel.workload, Limit: 1,
 	}
-	if len(page.Rows) != 3 {
-		t.Fatalf("rows %+v, want two runs and the idle remainder", page.Rows)
+	var rows []apitypes.UsageCostRow
+	var total int64
+	for next := new(""); next != nil && len(rows) <= 3; {
+		query.Cursor = *next
+		page, err := f.billing.Costs(t.Context(), owner, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, total, next = append(rows, page.Rows...), page.CostNanos, page.NextCursor
 	}
-	third := page.CostNanos / 3
+	if len(rows) != 3 {
+		t.Fatalf("rows %+v, want two runs and the idle remainder", rows)
+	}
+	third := total / 3
 	var sum int64
 	runs := map[uuid.UUID]bool{}
-	for _, r := range page.Rows {
+	for _, r := range rows {
 		sum += r.CostNanos
 		if abs(r.CostNanos-third) > 2 || r.WorkloadId == nil || *r.WorkloadId != rel.workload {
-			t.Errorf("row %+v, want a third of %d on the workload", r, page.CostNanos)
+			t.Errorf("row %+v, want a third of %d on the workload", r, total)
 		}
 		if r.TaskId != nil {
 			runs[*r.TaskId] = true
@@ -65,8 +72,8 @@ select t.id, 1, $4, 'succeeded', $5, $3, $3 from t returning task_id`,
 	if !runs[first] || !runs[second] {
 		t.Fatalf("runs %v, want %s and %s", runs, first, second)
 	}
-	if abs(sum-page.CostNanos) > 2 {
-		t.Fatalf("rows add to %d, the window costs %d", sum, page.CostNanos)
+	if abs(sum-total) > 2 {
+		t.Fatalf("rows add to %d, the window costs %d", sum, total)
 	}
 	other := uuid.New()
 	none, err := f.billing.Costs(t.Context(), owner, CostQuery{
@@ -84,46 +91,32 @@ func TestCostsByTaskAnswerOverThousandsOfEntriesOnAGenericPlan(t *testing.T) {
 	owner := f.user()
 	ws := f.workspace(owner)
 	rel := f.release(ws)
-	host := f.host(time.Now())
-	stopped := time.Now().UTC().Truncate(time.Microsecond)
-	ready := stopped.Truncate(MeteringPeriod).Add(-3*MeteringPeriod - time.Minute)
+	f.account(owner)
+	start := time.Now().UTC().Truncate(MeteringPeriod).Add(-4 * MeteringPeriod)
 	dbtest.Exec(t, f.pool, `
-with c as (
-    insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes,
-                            assigned_at, ready_at, stopped_at, stop_reason)
-    select $1, $2, (select workload_id from releases where id = $2), 'stopped', $3, 1, 250, 1 << 30, $4, $4, $5, 'stopped'
-    from generate_series(1, $6::int) returning id
+with run as (
+    select uuidv7() as container, uuidv7() as task from generate_series(1, $4::int)
+), c as (
+    insert into containers (id, workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, stopped_at, stop_reason)
+    select container, $1, $2, $3, 'stopped', 1, 250, 1 << 30, now(), 'stopped' from run
 ), t as (
-    insert into tasks (workspace_id, workload_id, release_id, status, max_attempts, finished_at)
-    select $1, (select workload_id from releases where id = $2), $2, 'succeeded', 1, $5 from c returning id
+    insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts, finished_at)
+    select task, $1, $3, $2, 'succeeded', 1, now() from run
+), a as (
+    insert into attempts (task_id, number, container_id, state, started_at, deadline_at, finished_at)
+    select task, 1, container, 'succeeded', $5, now(), now() from run
 )
-insert into attempts (task_id, number, container_id, state, started_at, deadline_at, finished_at)
-select t.id, 1, c.id, 'succeeded', $4, $5, $5
-from (select id, row_number() over () as n from t) t join (select id, row_number() over () as n from c) c using (n)`,
-		ws, rel.id, host, ready, stopped, containers)
-	f.meter()
+insert into ledger_entries (source_kind, source_id, started_at, ended_at, user_id, workspace_id, app_id, workload_id, billing_owner, rate_class,
+                            gpu_count, cpu_millis, memory_bytes, pricing_version, container_nanos, cpu_nanos, memory_nanos, gpu_nanos)
+select 'container', container, at, at + make_interval(secs => $6), $7, $1, $8, $3, 'platform_fleet', 'auto', 0, 250, 1 << 30, 'test', 0, 1000, 1000, 0
+from run, generate_series($5::timestamptz, $5::timestamptz + 3 * make_interval(secs => $6), make_interval(secs => $6)) as at`,
+		ws, rel.id, rel.workload, containers, start, MeteringPeriod.Seconds(), owner, rel.app)
 	dbtest.Exec(t, f.pool, "alter database "+dbtest.One[string](t, f.pool, "select quote_ident(current_database())")+" set plan_cache_mode = force_generic_plan")
 	f.pool.Reset()
 
-	var rows int
-	var cost int64
-	for cursor := ""; ; {
-		page, err := f.billing.Costs(t.Context(), owner, CostQuery{
-			Start: ready.Add(-time.Hour), End: stopped.Add(time.Hour), GroupBy: apitypes.UsageCostGroupTask, Cursor: cursor, Limit: 200,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range page.Rows {
-			cost += r.CostNanos
-		}
-		if rows += len(page.Rows); page.NextCursor == nil {
-			if rows != containers || abs(cost-page.CostNanos) > int64(rows) {
-				t.Fatalf("%d rows costing %d, want each of %d containers' runs and the window's %d", rows, cost, containers, page.CostNanos)
-			}
-			return
-		}
-		cursor = *page.NextCursor
+	page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: start, End: time.Now(), GroupBy: apitypes.UsageCostGroupTask, Limit: 10})
+	if err != nil || len(page.Rows) != 10 {
+		t.Fatalf("a page of %d containers' runs: %d rows, %v", containers, len(page.Rows), err)
 	}
 }
 

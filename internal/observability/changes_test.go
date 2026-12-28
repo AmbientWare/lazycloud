@@ -13,6 +13,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/observability"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func smallHub() observability.ChangesConfig {
@@ -99,7 +100,7 @@ func TestChangeStreamResumesAfterLastEventIDOrResets(t *testing.T) {
 	}
 	select {
 	case <-sub.Reset():
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("a subscriber that fell behind was not reset")
 	}
 	if reason := sub.TakeReset(); reason != observability.ResetBehind {

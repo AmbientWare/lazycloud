@@ -70,10 +70,6 @@ type everyType struct {
 	hidden int
 }
 
-type boom struct{ reason string }
-
-func (b *boom) Error() string { return b.reason }
-
 type wrapping struct{ inner error }
 
 func (w *wrapping) Error() string { return "wrapped: " + w.inner.Error() }
@@ -98,18 +94,12 @@ func demoApp() *lazycloud.App {
 	}, lazycloud.FunctionOptions{})
 	app.Function("fail", func(_ context.Context, in modeInput) (any, error) {
 		switch in.Mode {
-		case "error":
-			return nil, &boom{"exploded"}
-		case "panic":
-			panic("out of cheese")
-		case "none":
-			return lazycloud.None{}, nil
 		case "nil pointer":
 			return nil, (*wrapping)(nil)
 		case "goexit":
 			runtime.Goexit()
 		}
-		return func() {}, nil
+		return "served", nil
 	}, lazycloud.FunctionOptions{})
 	app.Function("waits", func(ctx context.Context, _ lazycloud.None) (lazycloud.None, error) {
 		_, _ = fmt.Fprint(lazycloud.Output(ctx), "waiting\n")
@@ -186,6 +176,7 @@ func brokenApps() []*lazycloud.App {
 	}) (lazycloud.None, error) {
 		return lazycloud.None{}, nil
 	}, lazycloud.FunctionOptions{})
+	app.Realtime("sends_files", func(context.Context, string) (<-chan lazycloud.ImageFile, error) { return nil, nil }, lazycloud.WebOptions{})
 	return []*lazycloud.App{app}
 }
 

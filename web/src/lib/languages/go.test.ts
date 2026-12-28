@@ -57,6 +57,7 @@ var resizeImage = lazycloud.Lookup[ResizeImageInput, []string]("thumbs", "resize
 		result, err := resizeImage.Remote(ctx, input)`);
 });
 
-it.each(Object.entries(goNames))("names %s as an exported package does", (name, goName) => {
-  expect(exportedName(name)).toBe(goName);
+it("names every declaration as an exported package does", () => {
+  const names = Object.keys(goNames);
+  expect(Object.fromEntries(names.map((name) => [name, exportedName(name)]))).toEqual(goNames);
 });

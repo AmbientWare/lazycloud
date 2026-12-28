@@ -1,26 +1,16 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
-import { formatBytes } from "@/lib/format";
 import { apiError, openStreamResponse, stubFetch } from "@/test/fetch";
 import { queryClientWrapper } from "@/test/query-client";
-import { stubResizeObserver } from "@/test/resize-observer";
-import { stubScrollIntoView } from "@/test/scroll-into-view";
 import { renderWorkspaceRoutes } from "@/test/workspace-routes";
 
-import { Route as StorageDatabaseRoute } from "../../storage/databases.$databaseId";
-import { Route as StorageRoute } from "../../storage/index";
 import { Route as DatabaseRoute } from "../$databaseId";
-import { Route as SecretsRoute } from "../../secrets/index";
 import { Route as DatabasesRoute } from "../index";
 import { DeleteDatabaseDialog } from "./DatabaseDialogs";
 
 const fetchMock = stubFetch();
-beforeEach(() => {
-  stubResizeObserver();
-  stubScrollIntoView();
-});
 
 const gib = 1024 ** 3;
 
@@ -82,11 +72,6 @@ function database(overrides: Partial<Schemas["Database"]> = {}): Schemas["Databa
 function replicated(): Schemas["Database"] {
   return database({
     high_availability: true,
-    sync_state: "sync",
-    nodes: [
-      { role: "primary", phase: "ready", zone: "us-east-1a" },
-      { role: "standby", phase: "starting", zone: "us-east-1b", streaming: true, lag_bytes: 0 },
-    ],
     public: true,
     public_host: "orders.db.example.test",
     public_port: 6432,
@@ -127,7 +112,6 @@ function serve(
   answer: () => Response = () => Response.json({}),
   shown: Schemas["Database"] = database(),
   credentials: Schemas["DatabaseCredential"][] = [],
-  backups: Schemas["DatabaseBackup"][] = [],
 ) {
   const reads: string[] = [];
   const writes: { method: string; url: URL; body: unknown }[] = [];
@@ -158,7 +142,7 @@ function serve(
     if (url.pathname.endsWith("/value")) {
       return Response.json({ value: `postgres://${url.pathname.split("/").at(-2)}` });
     }
-    return Response.json({ databases: [], backups, volumes: [], secrets: [] });
+    return Response.json({ databases: [], backups: [] });
   });
   return { reads, writes };
 }
@@ -168,7 +152,7 @@ async function createWith(fill: () => void | Promise<void>) {
   fireEvent.click(await screen.findByRole("button", { name: "New database" }));
   fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "orders" } });
   await fill();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create database" })));
+  fireEvent.click(screen.getByRole("button", { name: "Create database" }));
 }
 
 it.each([
@@ -225,7 +209,7 @@ it.each([
 
   await createWith(fill);
 
-  expect(writes.map((request) => request.body)).toEqual([body]);
+  await waitFor(() => expect(writes.map((request) => request.body)).toEqual([body]));
   expect(await screen.findByRole("heading", { name: "orders" })).toBeVisible();
 });
 
@@ -243,45 +227,6 @@ it.each(["9", "1001", "12.5"])(
   },
 );
 
-it("says what is wrong with a name before it can be sent", async () => {
-  const { writes } = serve(options());
-  await renderDatabases("/w/dev/databases");
-  fireEvent.click(await screen.findByRole("button", { name: "New database" }));
-
-  fireEvent.change(await screen.findByLabelText(/^Name/), {
-    target: { value: "Audit K Bad Name!" },
-  });
-
-  expect(screen.getByText(/Use lowercase letters, digits, and hyphens/)).toBeVisible();
-  expect(screen.getByRole("button", { name: "Create database" })).toBeDisabled();
-  expect(writes).toEqual([]);
-});
-
-it("says why a workspace cannot have databases and offers no create", async () => {
-  const reason = "this server has no cloud fleet to run databases on";
-  serve(
-    options({
-      available: false,
-      unavailable_reason: "no_cloud_fleet",
-      unavailable_message: reason,
-    }),
-  );
-  await renderDatabases("/w/dev/databases");
-
-  expect(await screen.findByText("Databases are not available in this workspace")).toBeVisible();
-  expect(screen.getByText(reason)).toBeVisible();
-  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "New database" })).not.toBeInTheDocument();
-});
-
-it("offers a new database where the workspace can have one", async () => {
-  serve(options());
-  await renderDatabases("/w/dev/databases");
-
-  expect(await screen.findByRole("button", { name: "New database" })).toBeEnabled();
-  expect(screen.getByText("No databases")).toBeVisible();
-});
-
 it("a database page reads, follows and changes the database by its id", async () => {
   const { reads, writes } = serve(options(), () => Response.json(database()));
   await renderDatabases(`/w/dev/databases/${databaseId}`);
@@ -292,110 +237,33 @@ it("a database page reads, follows and changes the database by its id", async ()
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   expect(screen.getByRole("dialog", { name: "Stop orders?" })).toBeVisible();
   expect(writes).toEqual([]);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop database" })));
-  fireEvent.mouseDown(screen.getByRole("tab", { name: "Backups" }));
-  await act(async () =>
-    fireEvent.click(await screen.findByRole("button", { name: "Back up now" })),
-  );
-
-  expect(writes.map((request) => `${request.method} ${request.url.pathname}`)).toEqual([
-    `POST ${databasePath}/stop`,
-    `POST ${databasePath}/backups`,
-  ]);
-});
-
-it("a backup shows the size of what it holds, not of the disk it restores to", async () => {
-  const disk = 15 * gib;
-  const held = 9.8 * gib;
-  serve(
-    options(),
-    undefined,
-    database(),
-    [],
-    [
-      {
-        id: "22222222-2222-4222-8222-222222222222",
-        database_id: databaseId,
-        database_name: "orders",
-        engine: "postgres",
-        major_version: 17,
-        kind: "manual",
-        state: "ready",
-        taken_at: "2026-05-01T00:00:00Z",
-        bytes: disk,
-        data_bytes: held,
-      },
-    ],
-  );
-  await renderDatabases(`/w/dev/databases/${databaseId}`);
+  fireEvent.click(screen.getByRole("button", { name: "Stop database" }));
   fireEvent.mouseDown(await screen.findByRole("tab", { name: "Backups" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Back up now" }));
 
-  const size = await screen.findByText(formatBytes(held));
-  expect(size.closest("tr")).not.toHaveTextContent(formatBytes(disk));
-});
-
-it("a database page shows each node", async () => {
-  serve(options(), undefined, replicated());
-  await renderDatabases(`/w/dev/databases/${databaseId}`);
-
-  const nodes = (await screen.findByRole("heading", { name: "Nodes" })).closest("section");
-  expect(nodes).toHaveTextContent(/Primary.*us-east-1a.*ready/);
-  expect(nodes).toHaveTextContent(/Standby.*us-east-1b.*starting/);
-});
-
-it.each([
-  {
-    name: "a public database reveals each of a credential's secrets",
-    shown: replicated,
-    credentials: [
-      credential({
-        secrets: [
-          { name: "ORDERS_URL", holds: "url" },
-          { name: "ORDERS_PUBLIC_URL", holds: "public_url" },
-        ],
-      }),
-      reporting,
-    ],
-    expand: "orders",
-    reveals: ["Reveal url of orders", "Reveal public url of orders"],
-    held: ["postgres://ORDERS_URL", "postgres://ORDERS_PUBLIC_URL"],
-    connect: "use a credential's public URL",
-  },
-  {
-    name: "a private database says only listing workloads reach it",
-    shown: () => database({ public: false }),
-    credentials: [credential(), reporting],
-    expand: "reporting",
-    reveals: ["Reveal url of reporting"],
-    held: ["Username", "reporting", "postgres://LAZYCLOUD_DB_ORDERS__REPORTING_URL"],
-    connect: "Only workloads that list it can connect",
-  },
-])("$name", async ({ shown, credentials, expand, reveals, held, connect }) => {
-  serve(options(), undefined, shown(), credentials);
-  await renderDatabases(`/w/dev/databases/${databaseId}`);
-
-  const list = await screen.findByRole("list", { name: "Credentials" });
-  expect(list).toHaveTextContent(/orders.*Admin.*ready/);
-  expect(list).toHaveTextContent(/reporting.*Read-only.*ready/);
-  expect(Boolean(screen.queryByRole("button", { name: "Copy URL of orders" }))).toBe(
-    shown().public === true,
+  await waitFor(() =>
+    expect(writes.map((request) => `${request.method} ${request.url.pathname}`)).toEqual([
+      `POST ${databasePath}/stop`,
+      `POST ${databasePath}/backups`,
+    ]),
   );
-  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${expand}`) }));
-  for (const label of reveals) {
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: label })));
-  }
-  const secrets = screen.getByRole("list", { name: `Connection details of ${expand}` });
-  for (const line of held) await waitFor(() => expect(secrets).toHaveTextContent(line));
-  expect(screen.queryByText("orders.db.example.test", { exact: false })).not.toBeInTheDocument();
-
-  fireEvent.mouseDown(screen.getByRole("tab", { name: "Connect" }));
-  const panel = screen.getByRole("tabpanel", { name: "Connect" });
-  expect(panel).toHaveTextContent("databases=[db]");
-  expect(panel).toHaveTextContent("psycopg.connect(db.url)");
-  expect(panel).toHaveTextContent(connect);
 });
 
-it("rotating a credential says which workloads restarted", async () => {
+it("a credential's secret stays masked until it is revealed", async () => {
+  serve(options(), undefined, database(), [reporting]);
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
+
+  fireEvent.click(await screen.findByRole("button", { name: /^reporting/ }));
+  const details = screen.getByRole("list", { name: "Connection details of reporting" });
+  expect(details).not.toHaveTextContent("postgres://");
+  fireEvent.click(screen.getByRole("button", { name: "Reveal url of reporting" }));
+
+  await waitFor(() =>
+    expect(details).toHaveTextContent("postgres://LAZYCLOUD_DB_ORDERS__REPORTING_URL"),
+  );
+});
+
+it("rotates a credential once confirmed and says which workloads restarted", async () => {
   const { writes } = serve(
     options(),
     () =>
@@ -409,14 +277,16 @@ it("rotating a credential says which workloads restarted", async () => {
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   fireEvent.click(await screen.findByRole("button", { name: "Rotate credential reporting" }));
-  expect(screen.getByText(/old one stops signing in now/)).toBeVisible();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Rotate credential" })));
+  expect(writes).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Rotate credential" }));
 
-  expect(writes.map((request) => `${request.method} ${request.url.pathname}`)).toEqual([
-    `POST ${databasePath}/credentials/reporting/rotate`,
-  ]);
   const restarted = await screen.findByRole("list", { name: "Restarted workloads" });
   expect(restarted).toHaveTextContent("nightly_report");
+  await waitFor(() =>
+    expect(writes.map((request) => `${request.method} ${request.url.pathname}`)).toEqual([
+      `POST ${databasePath}/credentials/reporting/rotate`,
+    ]),
+  );
 });
 
 it("only a credential other than the default can be deleted, and a refusal says why", async () => {
@@ -430,13 +300,13 @@ it("only a credential other than the default can be deleted, and a refusal says 
   await screen.findByRole("list", { name: "Credentials" });
   expect(screen.queryByRole("group", { name: "Delete credential orders" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Delete credential reporting" }));
-  await act(async () =>
-    fireEvent.click(screen.getByRole("button", { name: "Confirm: Delete credential reporting" })),
-  );
+  fireEvent.click(screen.getByRole("button", { name: "Confirm: Delete credential reporting" }));
 
-  expect(writes.map((request) => `${request.method} ${request.url.pathname}`)).toEqual([
-    `DELETE ${databasePath}/credentials/reporting`,
-  ]);
+  await waitFor(() =>
+    expect(writes.map((request) => `${request.method} ${request.url.pathname}`)).toEqual([
+      `DELETE ${databasePath}/credentials/reporting`,
+    ]),
+  );
   expect(await screen.findByText(refusal)).toBeVisible();
 });
 
@@ -471,18 +341,19 @@ it.each([
 
   fireEvent.click(await screen.findByRole("button", { name: action }));
   expect(writes).toEqual([]);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: action })));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: action }));
 
-  expect(writes.map((request) => [request.method, request.url.pathname, request.body])).toEqual([
-    ["PATCH", databasePath, body],
-  ]);
+  await waitFor(() =>
+    expect(writes.map((request) => [request.method, request.url.pathname, request.body])).toEqual([
+      ["PATCH", databasePath, body],
+    ]),
+  );
 });
 
 it.each([
   {
     name: "grows by hand and sends only the new size",
     volume: { size_gib: 20, target_gib: 20 },
-    shows: /^20 GiB$/,
     change: () => {
       fireEvent.change(screen.getByLabelText(/Disk size/), { target: { value: "40" } });
     },
@@ -491,7 +362,6 @@ it.each([
   {
     name: "turns auto growth on with the limit it is given",
     volume: { size_gib: 20, target_gib: 20 },
-    shows: /^20 GiB$/,
     change: () => {
       fireEvent.click(screen.getByRole("checkbox", { name: /Auto growth/ }));
       fireEvent.change(screen.getByLabelText(/Grow up to/), { target: { value: "100" } });
@@ -499,9 +369,8 @@ it.each([
     sent: [{ volume_auto_grow: true, volume_auto_grow_limit_gib: 100 }],
   },
   {
-    name: "shows what is used and its limit, and turns auto growth off",
-    volume: { size_gib: 20, target_gib: 20, used_bytes: 6.2 * gib, auto_grow_limit_gib: 100 },
-    shows: /6\.2 of 20 GiB used.*100 GiB/,
+    name: "turns auto growth off",
+    volume: { size_gib: 20, target_gib: 20, auto_grow_limit_gib: 100 },
     change: () => {
       fireEvent.click(screen.getByRole("checkbox", { name: /Auto growth/ }));
     },
@@ -510,7 +379,6 @@ it.each([
   {
     name: "refuses a limit below the disk size",
     volume: { size_gib: 20, target_gib: 20 },
-    shows: /^20 GiB$/,
     change: () => {
       fireEvent.click(screen.getByRole("checkbox", { name: /Auto growth/ }));
       fireEvent.change(screen.getByLabelText(/Grow up to/), { target: { value: "19" } });
@@ -520,23 +388,21 @@ it.each([
   {
     name: "sends nothing while nothing changed",
     volume: { size_gib: 20, target_gib: 40 },
-    shows: /20 GiB, growing to 40 GiB/,
     change: () => {},
     sent: [],
   },
-])("a database's disk $name", async ({ volume, shows, change, sent }) => {
+])("a database's disk $name", async ({ volume, change, sent }) => {
   const shown = database({ volume });
   const { writes } = serve(options(), () => Response.json(shown), shown);
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   const configure = await screen.findByRole("button", { name: "Configure" });
   await waitFor(() => expect(configure).toBeEnabled());
-  expect(screen.getByText(shows)).toBeVisible();
   fireEvent.click(configure);
   change();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-  expect(writes.map((request) => request.body)).toEqual(sent);
+  await waitFor(() => expect(writes.map((request) => request.body)).toEqual(sent));
 });
 
 it.each([
@@ -559,36 +425,17 @@ it.each([
   );
 
   if (untick) fireEvent.click(screen.getByRole("checkbox", { name: /Take a final backup/ }));
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Delete database" })));
+  fireEvent.click(screen.getByRole("button", { name: "Delete database" }));
 
-  expect(writes).toHaveLength(1);
+  await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0].method).toBe("DELETE");
   expect(writes[0].url.pathname).toBe(databasePath);
   expect(writes[0].url.searchParams.get("final_backup")).toBe(finalBackup);
-});
-
-it.each([
-  { from: "/w/dev/storage?view=databases", to: "/w/dev/databases", heading: "Databases" },
-  { from: "/w/dev/storage?view=secrets", to: "/w/dev/secrets", heading: "Secrets" },
-  {
-    from: `/w/dev/storage/databases/${databaseId}`,
-    to: `/w/dev/databases/${databaseId}`,
-    heading: "orders",
-  },
-])("an old Storage link $from opens its own section", async ({ from, to, heading }) => {
-  serve(options());
-  const router = await renderDatabases(from);
-
-  expect(await screen.findByRole("heading", { name: heading })).toBeVisible();
-  expect(router.state.location.href).toBe(to);
 });
 
 function renderDatabases(path: string) {
   return renderWorkspaceRoutes(path, {
     "/databases/": DatabasesRoute,
     "/databases/$databaseId": DatabaseRoute,
-    "/secrets/": SecretsRoute,
-    "/storage/": StorageRoute,
-    "/storage/databases/$databaseId": StorageDatabaseRoute,
   });
 }

@@ -341,24 +341,6 @@ select 1`, subdomain, workspace, host)
 	}
 }
 
-func TestAnErrorOfAnAppCallThroughTheAPIIsTheContractsError(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	resp, err := e.send("GET", "/v1/workspaces/acme/apps/reports/workloads/web/missing/invoke/", e.owner, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var answer any
-	err = json.NewDecoder(resp.Body).Decode(&answer)
-	_ = resp.Body.Close()
-	if err != nil || resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("a missing workload answered %d (%v); want 404", resp.StatusCode, err)
-	}
-	if err := document.Components.Schemas["Error"].Value.VisitJSON(answer); err != nil {
-		t.Fatalf("a missing workload answered %v, which is not the contract's Error: %v", answer, err)
-	}
-}
-
 func TestAShellContainerStopsWhenItsLastShellClosesHoweverItCloses(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

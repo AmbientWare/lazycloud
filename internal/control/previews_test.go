@@ -29,9 +29,7 @@ func TestEveryContainerOfAPreviewRunsItsNewestChanges(t *testing.T) {
 	}
 	change := func(changes storage.Digest) {
 		t.Helper()
-		if _, err := pool.Exec(t.Context(), "insert into source_objects (workspace_id, sha256, size_bytes) values ($1, $2, 10) on conflict do nothing", uuid.UUID(ws), changes[:]); err != nil {
-			t.Fatal(err)
-		}
+		dbtest.Exec(t, pool, "insert into source_objects (workspace_id, sha256, size_bytes) values ($1, $2, 10) on conflict do nothing", uuid.UUID(ws), changes[:])
 		if err := c.ChangePreview(t.Context(), ws, preview.Release, changes); err != nil {
 			t.Fatal(err)
 		}
@@ -45,9 +43,7 @@ func TestEveryContainerOfAPreviewRunsItsNewestChanges(t *testing.T) {
 	}
 	starts := func(when string, want storage.Digest) execution.ContainerID {
 		t.Helper()
-		if _, err := pool.Exec(t.Context(), "update containers set state = 'starting', host_id = $1, assigned_at = now() where state = 'pending'", uuid.UUID(host)); err != nil {
-			t.Fatal(err)
-		}
+		dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $1, assigned_at = now() where state = 'pending'", uuid.UUID(host))
 		commands, err := e.HostCommands(t.Context(), host)
 		if err != nil || len(commands.Start) != 1 {
 			t.Fatalf("%s: the host starts %d containers (%v), want 1", when, len(commands.Start), err)

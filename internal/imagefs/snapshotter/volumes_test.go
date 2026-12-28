@@ -13,17 +13,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
-	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
 type upstream struct {
@@ -70,15 +67,6 @@ const (
 	testContainer = "6b8f3c64-0d1e-4b8e-9a51-2a3c9f0e7d11"
 )
 
-func testGrant(t *testing.T, bucket string) *imagefsproto.BucketGrant {
-	t.Helper()
-	cfg := storagetest.Config(t)
-	return &imagefsproto.BucketGrant{
-		Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: bucket, ForcePathStyle: true,
-		AccessKeyId: cfg.AccessKeyID, SecretAccessKey: cfg.SecretAccessKey, ExpiresAt: timestamppb.New(time.Now().Add(time.Hour)),
-	}
-}
-
 func volumeEndpoint(t *testing.T, ts *testStore, up *upstream) (*volumes, string) {
 	t.Helper()
 	return serveVolumes(t, ts, up, newTestCache(t, up, 32<<20))
@@ -88,7 +76,7 @@ func serveVolumes(t *testing.T, ts *testStore, up *upstream, c *frameCache) (*vo
 	t.Helper()
 	ts.prefix = "volumes/" + uuid.NewString() + "/"
 	v := newVolumes(c, &http.Client{Transport: up}, slog.New(slog.DiscardHandler))
-	if err := v.grant(uuid.NewString(), testGrant(t, ts.bucket), testContainer, testKey, nil); err != nil {
+	if err := v.grant(uuid.NewString(), ts.grant(ts.bucket), testContainer, testKey, nil); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(v)
@@ -262,18 +250,6 @@ func TestVolumeWritesPassThrough(t *testing.T) {
 		return body
 	}
 
-	for n := range 64 {
-		name := fmt.Sprintf("small/%02d", n)
-		if _, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: bucket, Key: key(name), Body: bytes.NewReader([]byte(name))}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for n := range 64 {
-		if name := fmt.Sprintf("small/%02d", n); string(read(name)) != name {
-			t.Fatalf("%s reads back otherwise", name)
-		}
-	}
-
 	first, second := randomBytes(7, 5<<20), randomBytes(8, 3<<20)
 	whole := append(append([]byte{}, first...), second...)
 	upload, err := client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: bucket, Key: key("big")})
@@ -371,7 +347,7 @@ func TestTheVolumeEndpointRefusesOtherKeysAndPrefixes(t *testing.T) {
 	v, base := volumeEndpoint(t, ts, &upstream{})
 	ts.put(t, "file", []byte("volume"))
 	bucket := base[:len(base)-len(ts.prefix)]
-	if err := v.grant(uuid.NewString(), testGrant(t, "other-workspace-bucket"), uuid.NewString(), "other-workspace-key-0123", nil); err != nil {
+	if err := v.grant(uuid.NewString(), ts.grant("other-workspace-bucket"), uuid.NewString(), "other-workspace-key-0123", nil); err != nil {
 		t.Fatal(err)
 	}
 	other := bucket[:len(bucket)-len(ts.bucket)-1] + "other-workspace-bucket/"
@@ -399,7 +375,7 @@ func TestTheVolumeEndpointRefusesOtherKeysAndPrefixes(t *testing.T) {
 	}
 
 	released, releasedKey := uuid.NewString(), "other-container-key-0123"
-	if err := v.grant(v.locked.buckets[ts.bucket].grant.workspace, testGrant(t, ts.bucket), released, releasedKey, nil); err != nil {
+	if err := v.grant(v.locked.buckets[ts.bucket].grant.workspace, ts.grant(ts.bucket), released, releasedKey, nil); err != nil {
 		t.Fatal(err)
 	}
 	if resp, _ := send(t, http.MethodGet, base+"file", "", releasedKey); resp.StatusCode != http.StatusOK {

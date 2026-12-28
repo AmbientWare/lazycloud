@@ -35,26 +35,6 @@ func saveArtifact(t *testing.T, f *fixture, task uuid.UUID, name, contentType st
 	return stored
 }
 
-func TestAnArtifactsTypeIsToldFromItsNameUnlessGiven(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, `{}`)
-	task := f.task()
-	for _, c := range []struct {
-		name        string
-		given       *string
-		contentType string
-	}{
-		{name: "PAGE.HTML", contentType: "text/html; charset=utf-8"},
-		{name: "blob", contentType: "application/octet-stream"},
-		{name: "sales.txt", given: new("text/csv"), contentType: "text/csv"},
-	} {
-		upload, err := f.storage.CreateArtifact(t.Context(), f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: c.name, ContentType: c.given, SizeBytes: 1})
-		if err != nil || upload.Artifact.ContentType != c.contentType {
-			t.Errorf("%s is %q, want %q: %v", c.name, upload.Artifact.ContentType, c.contentType, err)
-		}
-	}
-}
-
 func TestArtifactLifecycle(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -74,9 +54,9 @@ func TestArtifactLifecycle(t *testing.T) {
 	}
 	image := saveArtifact(t, f, task, "plot.png", "image/png", []byte("png"))
 
-	short, err := s.CreateArtifact(ctx, f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: "short.bin", SizeBytes: 10})
-	if err != nil {
-		t.Fatal(err)
+	short, err := s.CreateArtifact(ctx, f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: "SHORT.HTML", SizeBytes: 10})
+	if err != nil || short.Artifact.ContentType != "text/html; charset=utf-8" {
+		t.Fatalf("an artifact of no given type: %+v err=%v", short, err)
 	}
 	send(t, short.Upload.Parts[0].Url, []byte("abc"))
 	if _, err := s.CompleteArtifact(ctx, f.ws, short.Artifact.Id, nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
@@ -85,8 +65,8 @@ func TestArtifactLifecycle(t *testing.T) {
 
 	size := int64(64<<20 + 1)
 	big, err := s.CreateArtifact(ctx, f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: "big.bin", SizeBytes: size})
-	if err != nil || big.Upload.UploadId == nil {
-		t.Fatalf("multipart artifact: %+v err=%v", big.Upload, err)
+	if err != nil || big.Upload.UploadId == nil || big.Artifact.ContentType != "application/octet-stream" {
+		t.Fatalf("multipart artifact: %+v err=%v", big, err)
 	}
 	if _, err := s.CompleteArtifact(ctx, f.ws, big.Artifact.Id, nil); err == nil {
 		t.Fatal("a multipart artifact completed without its parts")

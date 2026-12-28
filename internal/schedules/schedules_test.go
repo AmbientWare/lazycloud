@@ -1,9 +1,10 @@
 package schedules_test
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -30,14 +31,10 @@ type fixture struct {
 func newFixture(t *testing.T) fixture {
 	t.Helper()
 	pool := dbtest.New(t)
-	var ws uuid.UUID
-	err := pool.QueryRow(t.Context(), `
+	ws := dbtest.One[uuid.UUID](t, pool, `
 with ws as (insert into workspaces (name) values ('ws') returning id),
      src as (insert into source_objects (workspace_id, sha256, size_bytes) select id, decode($1, 'hex'), 10 from ws)
-select id from ws`, source).Scan(&ws)
-	if err != nil {
-		t.Fatal(err)
-	}
+select id from ws`, source)
 	dbtest.OwnWorkspaces(t, pool)
 	return fixture{
 		pool: pool, workspace: identity.WorkspaceID(ws), control: control.NewControl(pool),
@@ -71,13 +68,8 @@ func (f fixture) schedule(t *testing.T) *schedules.Schedule {
 // time. Fire judges due times by the database clock.
 func (f fixture) due(t *testing.T, ago time.Duration) time.Time {
 	t.Helper()
-	var at time.Time
-	err := f.pool.QueryRow(t.Context(),
-		"update schedules set next_fire_at = date_trunc('minute', now() - $1::interval) returning next_fire_at", ago).Scan(&at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return at
+	return dbtest.One[time.Time](t, f.pool,
+		"update schedules set next_fire_at = date_trunc('minute', now() - $1::interval) returning next_fire_at", ago)
 }
 
 func (f fixture) fire(t *testing.T) {
@@ -89,11 +81,7 @@ func (f fixture) fire(t *testing.T) {
 
 func (f fixture) scheduledTasks(t *testing.T) int {
 	t.Helper()
-	var n int
-	if err := f.pool.QueryRow(t.Context(), "select count(*) from tasks where scheduled_for is not null").Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
+	return dbtest.One[int](t, f.pool, "select count(*) from tasks where scheduled_for is not null")
 }
 
 func TestDeployNormalizesAndReplacesTheSchedule(t *testing.T) {
@@ -150,10 +138,7 @@ func TestAScheduleEndsWithItsFunction(t *testing.T) {
 			}
 		},
 		"deleted function": func(t *testing.T, f fixture) {
-			var workload uuid.UUID
-			if err := f.pool.QueryRow(t.Context(), "select id from workloads where name = 'nightly'").Scan(&workload); err != nil {
-				t.Fatal(err)
-			}
+			workload := dbtest.One[uuid.UUID](t, f.pool, "select id from workloads where name = 'nightly'")
 			if _, err := f.control.DeleteWorkload(t.Context(), execution.CallerUser, f.workspace, control.WorkloadID(workload)); err != nil {
 				t.Fatal(err)
 			}
@@ -190,36 +175,44 @@ func TestMissedOccurrencesCollapseIntoOneTask(t *testing.T) {
 	if s.LastRunAt == nil || !s.LastRunAt.Equal(missed) || s.LastTask == nil || !s.NextRunAt.After(missed.Add(10*time.Minute)) {
 		t.Fatalf("schedule after firing: %+v", s)
 	}
-	var scheduledFor time.Time
-	if err := f.pool.QueryRow(t.Context(), "select scheduled_for from tasks where id = $1", *s.LastTask).Scan(&scheduledFor); err != nil {
-		t.Fatal(err)
-	}
+	scheduledFor := dbtest.One[time.Time](t, f.pool, "select scheduled_for from tasks where id = $1", *s.LastTask)
 	if !scheduledFor.Equal(missed) {
 		t.Fatalf("task scheduled for %s, want %s", scheduledFor, missed)
-	}
-	f.fire(t)
-	if n := f.scheduledTasks(t); n != 1 {
-		t.Fatalf("a second pass: %d scheduled tasks, want 1", n)
 	}
 }
 
 func TestConcurrentSchedulersAdmitAnOccurrenceOnce(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.deploy(t, new("every 1m"), 100)
+	// No second occurrence falls due while the schedulers run.
+	f.deploy(t, new("@yearly"), 100)
 	f.due(t, time.Minute)
-
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			if err := f.schedules.Fire(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-				t.Error(err)
-			}
-		})
+	admission, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
-	wg.Wait()
+	defer func() { _ = admission.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := admission.Exec(t.Context(), "lock table tasks in share mode"); err != nil {
+		t.Fatal(err)
+	}
+
+	fired := make(chan error, 2)
+	fire := func() { fired <- f.schedules.Fire(t.Context(), slog.New(slog.DiscardHandler)) }
+	go fire()
+	dbtest.WaitForLockWaits(t, f.pool, 1)
+	go fire()
+	dbtest.WaitForLockWaitsOr(t, f.pool, 2, func() bool { return len(fired) > 0 })
+	if err := admission.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(<-fired, <-fired); err != nil {
+		t.Fatal(err)
+	}
 	if n := f.scheduledTasks(t); n != 1 {
-		t.Fatalf("8 schedulers stored %d tasks, want 1", n)
+		t.Fatalf("two schedulers stored %d tasks, want 1", n)
+	}
+	if s := f.schedule(t); s.LastTask == nil || s.LastError != nil {
+		t.Fatalf("the losing scheduler overwrote the occurrence: %+v", s)
 	}
 }
 

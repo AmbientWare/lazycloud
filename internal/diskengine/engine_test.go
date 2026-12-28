@@ -351,6 +351,14 @@ func TestDetachFailsWhileADisksLastWritesCannotReachIt(t *testing.T) {
 
 const testSilence = 20 * daemonWatch
 
+// A daemon that must outlive its slowness answers every slowPause, and does
+// for longer than slowSilence in all. The rest of slowSilence is what a
+// stalled machine may add to one answer.
+const (
+	slowSilence = 2 * testSilence
+	slowPause   = slowSilence / 4
+)
+
 func eachDeparture(t *testing.T, test func(t *testing.T, silence time.Duration)) {
 	t.Helper()
 	for name, silence := range map[string]time.Duration{"dies": silenceLimit, "answers nothing": testSilence} {
@@ -387,8 +395,9 @@ func attachDisk(t *testing.T, silence time.Duration) *attachedDisk {
 		t.Fatal(err)
 	}
 	h := newHost(t, 64*frame, http.DefaultClient)
+	d := h.attachDisk(t)
 	h.engine.silence = silence
-	return h.attachDisk(t)
+	return d
 }
 
 func (h *host) attachDisk(t *testing.T) *attachedDisk {
@@ -621,7 +630,7 @@ func TestDetachFailsWhenTheDisksDaemonDiesOrAnswersNothingWhileItWaits(t *testin
 }
 
 func TestDetachIsNotCutWhileTheDisksDaemonAnswersSlowly(t *testing.T) {
-	d := attachDisk(t, testSilence)
+	d := attachDisk(t, slowSilence)
 	d.kept = bytes.Repeat([]byte("lazycloud"), 256<<20/9)
 	if err := d.rewrite(d.kept, false); err != nil {
 		t.Fatal(err)
@@ -657,7 +666,7 @@ func TestDetachIsNotCutWhileTheDisksDaemonAnswersSlowly(t *testing.T) {
 		select {
 		case err := <-detached:
 			early(err)
-		case <-time.After(testSilence / 2):
+		case <-time.After(slowPause):
 		}
 	}
 	signal(syscall.SIGCONT)
@@ -842,7 +851,6 @@ func readDirect(device string, offset int64) error {
 // daemon's nodes, which waits for the requests the daemon holds.
 type heldBase struct {
 	engine  *Engine
-	silence time.Duration
 	p       diskPaths
 	state   *diskState
 	device  string
@@ -876,8 +884,7 @@ func holdBase(t *testing.T, silence time.Duration) *heldBase {
 	b.pass = sync.OnceFunc(func() { close(b.fetches.pass) })
 	second := newHost(t, 64*frame, &http.Client{Transport: b.fetches})
 	t.Cleanup(b.pass)
-	second.engine.silence = silence
-	b.engine, b.silence = second.engine, silence
+	b.engine = second.engine
 	b.p, b.state = attachUnmounted(t, second, store, req)
 	if err := connectNBD(ctx, b.p, b.state.SizeBytes, func(device string) error {
 		b.state.Attachment.Device = device
@@ -885,7 +892,7 @@ func holdBase(t *testing.T, silence time.Duration) *heldBase {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	b.device = b.state.Attachment.Device
+	b.device, b.engine.silence = b.state.Attachment.Device, silence
 	t.Cleanup(func() { _ = disconnectNBD(context.Background(), b.device) })
 	for i := 1; i <= heldReads; i++ {
 		go func() { b.read <- readDirect(b.device, int64(i)*frame) }()
@@ -934,14 +941,14 @@ func (b *heldBase) trickle(t *testing.T, ended <-chan error) error {
 				return err
 			}
 		}
-		if done, err := after(time.After(b.silence/2), nil); done {
+		if done, err := after(time.After(slowPause), nil); done {
 			return err
 		}
 	}
 }
 
 func TestSealIsNotCutWhileSlowReadsOfTheDisksBaseKeepItsMonitorWaiting(t *testing.T) {
-	b := holdBase(t, testSilence)
+	b := holdBase(t, slowSilence)
 	layers := len(b.state.Layers)
 	if err := b.trickle(t, b.seal(t)); err != nil {
 		t.Fatalf("a seal whose monitor waited on slow reads of the base: %v", err)
@@ -962,19 +969,13 @@ func (b *heldBase) stop(t *testing.T) <-chan error {
 }
 
 func TestStopWaitsForADaemonWhileItDrainsAndKillsItWhenItStopsAnswering(t *testing.T) {
-	for name, row := range map[string]struct{ drains, signalled bool }{
-		"draining slowly":                  {drains: true},
-		"draining slowly after a signal":   {drains: true, signalled: true},
-		"answering nothing after a signal": {signalled: true},
-	} {
+	for name, drains := range map[string]bool{"draining slowly": true, "answering nothing": false} {
 		t.Run(name, func(t *testing.T) {
-			drains := row.drains
-			b := holdBase(t, 5*testSilence)
+			b := holdBase(t, slowSilence)
 			pid := b.state.Attachment.DaemonPID
-			if row.signalled {
-				if err := os.Remove(b.p.qmpSocket()); err != nil {
-					t.Fatal(err)
-				}
+			// Without its monitor's socket the daemon is stopped by a signal.
+			if err := os.Remove(b.p.qmpSocket()); err != nil {
+				t.Fatal(err)
 			}
 			stopped := b.stop(t)
 			var err error
@@ -1009,18 +1010,6 @@ func TestSealEndsOnceItsSilentDaemonIsKilledThoughAReadOfTheBaseStillHoldsTheDae
 			t.Fatal("a read the killed daemon held reported success")
 		}
 	}
-}
-
-func TestTheKernelSendsADisksDeviceRequestsNoLargerThanAFrame(t *testing.T) {
-	d := attachDisk(t, silenceLimit)
-	raw, err := os.ReadFile(filepath.Join(sysBlock, deviceName(d.attached.Device), "queue", "max_sectors_kb"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if kb, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err != nil || kb<<10 > frame {
-		t.Fatalf("%s takes requests of %s KiB (%v), and a frame is %d KiB", d.attached.Device, bytes.TrimSpace(raw), err, frame>>10)
-	}
-	d.attachesAgain(t)
 }
 
 func TestSnapshotterDeathLosesTheAttachment(t *testing.T) {

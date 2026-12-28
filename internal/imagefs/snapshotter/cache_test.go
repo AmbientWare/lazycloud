@@ -31,12 +31,21 @@ type testStore struct {
 	bucket  string
 	prefix  string
 	presign *s3.PresignClient
+	grant   func(bucket string) *imagefsproto.BucketGrant
 }
 
 func newTestStore(t *testing.T) *testStore {
 	t.Helper()
-	client := storagetest.Client()
-	return &testStore{client: client, bucket: storagetest.Config(t).Bucket, prefix: "snapshotter-test/" + uuid.NewString() + "/", presign: s3.NewPresignClient(client)}
+	cfg, client := storagetest.Config(t), storagetest.Client()
+	return &testStore{
+		client: client, bucket: cfg.Bucket, prefix: "snapshotter-test/" + uuid.NewString() + "/", presign: s3.NewPresignClient(client),
+		grant: func(bucket string) *imagefsproto.BucketGrant {
+			return &imagefsproto.BucketGrant{
+				Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: bucket, ForcePathStyle: true,
+				AccessKeyId: cfg.AccessKeyID, SecretAccessKey: cfg.SecretAccessKey, ExpiresAt: timestamppb.New(time.Now().Add(time.Hour)),
+			}
+		},
+	}
 }
 
 func (ts *testStore) put(t *testing.T, key string, body []byte) {

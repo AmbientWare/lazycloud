@@ -58,8 +58,7 @@ func TestALaunchHoldsUpNoPreemption(t *testing.T) {
 	exec(`insert into agent_releases (version, sha256_amd64, target) values ('1.0.0', repeat('a', 64), true)`)
 	exec(`insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, instance_type, market)
 values ('launching', 'offline', 'platform', 'aws', 'requested', 2000, 6442450944, 'us-east-2', 'us-east-2a', 'm7i.large', 'on_demand')`)
-	var container uuid.UUID
-	if err := pool.QueryRow(t.Context(), `
+	container := dbtest.One[uuid.UUID](t, pool, `
 with reclaimed as (
     insert into hosts (name, token_hash, state, last_seen_at, kind, provider, phase, capacity_state, interruption_at, cpu_millis, memory_bytes)
     values ('reclaimed', sha256('t'), 'online', now(), 'platform', 'aws', 'draining', 'preempting', now(), 2000, 6442450944) returning id
@@ -70,9 +69,7 @@ with reclaimed as (
            select id, 1, '{}', sha256('spec'), sha256('src') from wl returning id, workload_id)
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
 select ws.id, rel.id, rel.workload_id, 'ready', reclaimed.id, 1, 1000, 1 << 30, now(), now() from ws, rel, reclaimed
-returning id`).Scan(&container); err != nil {
-		t.Fatal(err)
-	}
+returning id`)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -87,10 +84,7 @@ returning id`).Scan(&container); err != nil {
 	}()
 	testkit.Eventually(t, "a launch reaches EC2", func() bool { return len(launching) == 1 })
 	testkit.Await(t, "the reclaimed host's container stops while a launch waits on EC2", func() (string, bool) {
-		var state string
-		if err := pool.QueryRow(t.Context(), "select state from containers where id = $1", container).Scan(&state); err != nil {
-			t.Fatal(err)
-		}
+		state := dbtest.One[string](t, pool, "select state from containers where id = $1", container)
 		return state, state == "stopped"
 	})
 }

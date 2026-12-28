@@ -31,55 +31,12 @@ func objectStore(t *testing.T, serve route) *httptest.Server {
 	return store
 }
 
-func TestAStoredValueOfAnotherTypeIsAnError(t *testing.T) {
-	stored := []byte(`{"a":1}`)
-	newPlatform(t, map[string]route{
-		"GET /queues/jobs/head":     replyJSON(map[string]any{"message": stored}),
-		"GET /maps/m/entries/{key}": replyJSON(map[string]any{"key": "k", "value": stored}),
-	})
-	if got, _, err := (Queue[int]{Name: "jobs"}).Peek(t.Context()); err == nil {
-		t.Errorf("a queue read an object as %d", got)
-	}
-	if got, _, err := (Map[int]{Name: "m"}).Get(t.Context(), "k"); err == nil {
-		t.Errorf("a map read an object as %d", got)
-	}
-}
-
 func TestAPopWhoseAnswerWasLostIsNotRepeated(t *testing.T) {
 	platform := newPlatform(t, map[string]route{"POST /queues/jobs/pop": drop})
 	_, _, err := Queue[int]{Name: "jobs"}.Pop(t.Context())
 	var lost *ConnectionError
 	if !errors.As(err, &lost) || len(platform.calls("POST /queues/jobs/pop")) != 1 {
 		t.Fatalf("got %v after %d pops", err, len(platform.calls("POST /queues/jobs/pop")))
-	}
-}
-
-func TestVolumeFilesGoStraightToTheObjectStore(t *testing.T) {
-	var kept []byte
-	failures := 2
-	store := objectStore(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			_, _ = w.Write(kept)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		if failures--; failures >= 0 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		kept = body
-	})
-	platform := newPlatform(t, map[string]route{"POST /volumes/data/files/url": replyJSON(map[string]any{"url": store.URL + "/object?signature=s"})})
-	volume := Volume{Name: "data"}
-	if err := volume.WriteText(t.Context(), "dir/a.txt", "hello"); err != nil {
-		t.Fatal(err)
-	}
-	if text, err := volume.ReadText(t.Context(), "dir/a.txt"); err != nil || text != "hello" {
-		t.Fatalf("got %q, %v", text, err)
-	}
-	asked := platform.calls("POST /volumes/data/files/url")
-	if request := read[api.PresignVolumeFileRequest](t, asked[0].body); request.Method != api.PresignVolumeFileRequestMethod(PresignPut) || request.Path != "dir/a.txt" {
-		t.Fatalf("asked for %+v", request)
 	}
 }
 

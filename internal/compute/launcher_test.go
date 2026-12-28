@@ -17,10 +17,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func launchFleet(t *testing.T, f compute.Fleet) (owners, *ec2fake.Emulator, compute.AgentRelease) {
+func launchFleet(t *testing.T) (owners, *ec2fake.Emulator, compute.AgentRelease) {
 	t.Helper()
 	emulator := ec2fake.NewEmulator(t)
-	o := newOwners(t, fleetConfig(emulatorFleet(emulator, f)))
+	o := newOwners(t, fleetConfig(emulatorFleet(emulator, compute.Fleet{})))
 	return o, emulator, publish(t, o.compute)
 }
 
@@ -90,7 +90,7 @@ func TestLaunchRunsATaggedIdempotentInstanceThatEnrollsAsItsHost(t *testing.T) {
 	t.Parallel()
 	t.Run("work hosts", func(t *testing.T) {
 		t.Parallel()
-		o, emulator, release := launchFleet(t, compute.Fleet{})
+		o, emulator, release := launchFleet(t)
 		emulator.On("RunInstances", launched(t))
 		alice := newUser(t, o.pool, "alice@example.com")
 		dev := newWorkspace(t, o.pool, "dev", alice)
@@ -239,7 +239,7 @@ func TestARefusedPoolLaunchesTheNextPoolInTheSamePass(t *testing.T) {
 	t.Parallel()
 	refusedOnce := func(t *testing.T) (owners, *ec2fake.Emulator) {
 		t.Helper()
-		o, emulator, _ := launchFleet(t, compute.Fleet{})
+		o, emulator, _ := launchFleet(t)
 		emulator.On("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
 		return o, emulator
 	}
@@ -262,7 +262,7 @@ func TestARefusedPoolLaunchesTheNextPoolInTheSamePass(t *testing.T) {
 	for _, code := range []string{"InsufficientInstanceCapacity", "MaxSpotInstanceCountExceeded", "SpotMaxPriceTooLow"} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
-			o, emulator, _ := launchFleet(t, compute.Fleet{})
+			o, emulator, _ := launchFleet(t)
 			emulator.On("RunInstances", refuseFirstPool(t, code))
 			alice := newUser(t, o.pool, "alice@example.com")
 			host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
@@ -423,7 +423,7 @@ values ('busy', 'online', 'platform', 'aws', 'ready', 1000, 1::bigint << 30, 'us
 
 	t.Run("when every pool refuses the host fails and the next pass buys no cooling pool", func(t *testing.T) {
 		t.Parallel()
-		o, emulator, _ := launchFleet(t, compute.Fleet{})
+		o, emulator, _ := launchFleet(t)
 		emulator.On("RunInstances", refuseCapacity)
 		alice := newUser(t, o.pool, "alice@example.com")
 		refused := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
@@ -457,7 +457,7 @@ values ('busy', 'online', 'platform', 'aws', 'ready', 1000, 1::bigint << 30, 'us
 
 	t.Run("a launch in a pool that was refused ends its cooldown", func(t *testing.T) {
 		t.Parallel()
-		o, emulator, _ := launchFleet(t, compute.Fleet{})
+		o, emulator, _ := launchFleet(t)
 		emulator.On("RunInstances", refuseCapacity)
 		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
 		host := requestedHost(t, o, dev, `{}`)
@@ -487,7 +487,7 @@ func TestALaunchWhoseClaimPassedLeavesTheHostToTheNewHolder(t *testing.T) {
 	for name, refuse := range map[string]bool{"EC2 launched": false, "EC2 refused": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			o, emulator, _ := launchFleet(t, compute.Fleet{})
+			o, emulator, _ := launchFleet(t)
 			alice := newUser(t, o.pool, "alice@example.com")
 			host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
 			succeed := launched(t)
@@ -525,21 +525,6 @@ func TestALaunchWhoseClaimPassedLeavesTheHostToTheNewHolder(t *testing.T) {
 func TestConnectionHostsLaunchTheBakedImageSharedWithTheirAccount(t *testing.T) {
 	t.Parallel()
 	images := &compute.NodeImages{CPU: map[string]string{"us-east-2": "ami-0baked"}}
-
-	t.Run("a platform host launches the baked image of its region", func(t *testing.T) {
-		t.Parallel()
-		o, emulator, _ := launchFleet(t, compute.Fleet{Images: images})
-		emulator.On("RunInstances", launched(t))
-		alice := newUser(t, o.pool, "alice@example.com")
-		host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
-		if n := launch(t, o); n != 1 {
-			t.Fatalf("launched %d, want 1", n)
-		}
-		calls := emulator.Calls("RunInstances")
-		if len(calls) != 1 || calls[0].Form.Get("ClientToken") != host.String() || calls[0].Form.Get("ImageId") != "ami-0baked" {
-			t.Fatalf("RunInstances %v, want the baked us-east-2 image", calls)
-		}
-	})
 
 	t.Run("a connection's host launches it through the connection's role", func(t *testing.T) {
 		t.Parallel()
@@ -642,12 +627,15 @@ func TestARefusedConnectionLaunchWalksOnlyItsOwnNetworks(t *testing.T) {
 		if own == platformSubnet {
 			t.Fatalf("launch into %s through the connection role %t, want each owner only in its own subnets", subnet, own)
 		}
+		if image := c.Form.Get("ImageId"); image != "ami-0baked" {
+			t.Fatalf("launch into %s of image %s, want the region's baked image", subnet, image)
+		}
 	}
 }
 
 func TestLaunchErrorsRetryWithTheSameClientTokenUntilBounded(t *testing.T) {
 	t.Parallel()
-	o, emulator, _ := launchFleet(t, compute.Fleet{})
+	o, emulator, _ := launchFleet(t)
 	var failing atomic.Bool
 	failing.Store(true)
 	succeed := launched(t)
@@ -735,7 +723,7 @@ func TestLaunchesWaitUntilTheTargetReleaseIsTheServedOne(t *testing.T) {
 
 func TestAPurchaseWhoseDemandEndedIsNotLaunched(t *testing.T) {
 	t.Parallel()
-	o, emulator, _ := launchFleet(t, compute.Fleet{})
+	o, emulator, _ := launchFleet(t)
 	emulator.On("RunInstances", launched(t))
 	alice := newUser(t, o.pool, "alice@example.com")
 	host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{"resources": {"gpu": ["`+soldGPU(t)+`"]}}`)

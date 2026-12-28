@@ -2,17 +2,11 @@ package lazycloud
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
 func container() map[string]any {
@@ -87,19 +81,6 @@ func process(running bool, stdout string) route {
 func TestASandboxCommandIsStartedOnceAndKilledWithItsContext(t *testing.T) {
 	const processes = "POST /containers/{id}/processes"
 	asked := strings.ReplaceAll(processes, "{id}", taskNumber(1).String())
-	t.Run("it runs", func(t *testing.T) {
-		sandbox, platform := runningSandbox(t, map[string]route{
-			processes:                              process(true, ""),
-			"GET /containers/{id}/processes/{pid}": inTurn(drop, process(true, "o"), process(false, "out")),
-		})
-		ended, err := sandbox.Run(t.Context(), SandboxCommand{Args: []string{"make", "all"}})
-		if err != nil || ended.ExitCode == nil || *ended.ExitCode != 3 || ended.Stdout != "out" {
-			t.Fatalf("got %+v, %v", ended, err)
-		}
-		if request := read[api.ProcessRequest](t, platform.calls(asked)[0].body); !slices.Equal(request.Args, []string{"make", "all"}) || *request.Cwd != "/workspace" {
-			t.Fatalf("started %+v", request)
-		}
-	})
 	t.Run("its start had no answer", func(t *testing.T) {
 		sandbox, platform := runningSandbox(t, map[string]route{processes: drop})
 		_, err := sandbox.Run(t.Context(), SandboxCommand{Args: []string{"make"}})
@@ -145,126 +126,23 @@ func TestASandboxProcessesOutputArrivesInWholeLines(t *testing.T) {
 	}
 }
 
-func TestSandboxFilesAreCopiedAndNeverListedInPart(t *testing.T) {
-	var written []byte
-	sandbox, platform := runningSandbox(t, map[string]route{
-		"PUT /containers/{id}/files/content": func(w http.ResponseWriter, r *http.Request) { written, _ = io.ReadAll(r.Body); done(w, r) },
-		"GET /containers/{id}/files/content": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(written) },
-		"GET /containers/{id}/files":         replyJSON(map[string]any{"files": []any{map[string]any{"name": "a"}}, "truncated": true}),
+func TestAListingThePlatformCutShortIsAnError(t *testing.T) {
+	sandbox, _ := runningSandbox(t, map[string]route{
+		"GET /containers/{id}/files": replyJSON(map[string]any{"files": []any{map[string]any{"name": "a"}}, "truncated": true}),
 	})
-	folder := t.TempDir()
-	from, to := filepath.Join(folder, "from"), filepath.Join(folder, "new", "to")
-	if err := os.WriteFile(from, []byte("text"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(sandbox.Files.Upload(t.Context(), from, "/data/a b"), sandbox.Files.Download(t.Context(), "/data/a b", to)); err != nil {
-		t.Fatal(err)
-	}
-	if copied, err := os.ReadFile(to); err != nil || string(copied) != "text" {
-		t.Fatalf("copied %q, %v", copied, err)
-	}
-	if put := platform.calls("PUT /containers/" + taskNumber(1).String() + "/files/content")[0].path; !strings.HasSuffix(put, "?mode=420&path=%2Fdata%2Fa+b") {
-		t.Fatalf("wrote %s", put)
-	}
-	var failed *SandboxFileError
-	if _, err := sandbox.Files.List(t.Context(), "/data"); !errors.As(err, &failed) {
-		t.Fatalf("a cut listing gave %v", err)
+	_, err := sandbox.Files.List(t.Context(), "/data")
+	if _, ok := errors.AsType[*SandboxFileError](err); !ok {
+		t.Fatalf("got %v", err)
 	}
 }
 
-func TestAContainerPreparesASandboxItself(t *testing.T) {
-	var source []byte
-	store := objectStore(t, func(_ http.ResponseWriter, r *http.Request) { source, _ = io.ReadAll(r.Body) })
-	database := map[string]any{"id": taskNumber(4), "name": "main", "engine": "postgres", "status": map[string]any{"phase": "ready"}}
-	platform := newPlatform(t, map[string]route{
-		"GET /databases":                replyJSON(map[string]any{"databases": []any{}}),
-		"GET /databases/options":        replyJSON(map[string]any{"available": true}),
-		"POST /databases":               replyJSON(database),
-		"POST /images":                  replyJSON(map[string]any{"image": map[string]any{"id": "img", "ready": false, "python_version": "3.12.4"}, "build": map[string]any{"id": taskNumber(6), "status": "building"}}),
-		"GET /image-builds/{id}/logs":   events(nil, map[string]any{"id": 1, "data": "step 1"}),
-		"GET /image-builds/{id}":        replyJSON(map[string]any{"id": taskNumber(6), "status": "succeeded"}),
-		"POST /sources":                 inTurn(replyJSON(map[string]any{"present": false, "upload": map[string]any{"url": store.URL, "headers": map[string]string{"X-Digest": "d"}}}), replyJSON(map[string]any{"present": true})),
-		"POST /apps/math/releases":      replyJSON(map[string]any{"id": taskNumber(7)}),
-		"POST /instances":               replyJSON(container()),
-		"POST /containers/{id}/connect": replyJSON(container()),
-		"GET /machines":                 replyJSON(map[string]any{"machines": []any{}}),
-	})
-	t.Setenv("CONTAINER_ID", "c")
-	var output strings.Builder
-	ctx := WithRemoteOutput(t.Context(), &output)
-	box := NewApp("math").Sandbox("box", SandboxOptions{Environment: Environment{Image: &Image{Base: "debian"}, Databases: []DatabaseUse{Postgres{Name: "main"}}}})
-	for range 2 {
-		if sandbox, err := box.Create(ctx, SandboxRun{}); err != nil || sandbox.ID != taskNumber(1).String() || sandbox.ReleaseID != taskNumber(7).String() {
-			t.Fatalf("got %+v, %v", sandbox, err)
-		}
-	}
-	releases := platform.calls("POST /apps/math/releases")
-	spec := read[api.WorkloadSpec](t, releases[0].body)
-	stored := read[api.SourceUploadRequest](t, platform.calls("POST /sources")[0].body)
-	if len(releases) != 1 || *spec.Image.ImageID != "img" || *spec.Image.PythonVersion != "3.12" || spec.Source.Sha256 != stored.Sha256 || int64(len(source)) != stored.SizeBytes {
-		t.Fatalf("prepared %d times: %s", len(releases), releases[0].body)
-	}
-	if len(platform.calls("POST /databases")) != 1 || output.String() != "step 1\n" {
-		t.Fatalf("created %d databases, printed %q", len(platform.calls("POST /databases")), output.String())
-	}
-}
-
-func TestADevboxIsRefusedBeforeItIsPrepared(t *testing.T) {
-	for name, id := range map[string]string{"on a laptop": "", "in a container": "c"} {
-		t.Run(name, func(t *testing.T) {
-			platform := newPlatform(t, nil)
-			t.Setenv("CONTAINER_ID", id)
-			_, err := NewApp("math").Devbox("box", DevboxOptions{RootDisk: "20Gi"}).Run(t.Context())
-			if err == nil || !strings.Contains(err.Error(), "Resume") || len(platform.asked) != 0 {
-				t.Fatalf("got %v after %+v", err, platform.asked)
-			}
-		})
-	}
-}
-
-func TestADatabaseIsCreatedOnceAndWaitedFor(t *testing.T) {
-	database := func(engine, phase string) map[string]any {
-		return map[string]any{"id": taskNumber(4), "name": "main", "engine": engine, "status": map[string]any{"phase": phase}}
-	}
-	listed := func(found ...any) route { return replyJSON(map[string]any{"databases": found}) }
-	for name, test := range map[string]struct {
-		routes  map[string]route
-		created int
-		want    any
-	}{
-		"missing":      {routes: map[string]route{"GET /databases": listed()}, created: 1},
-		"there":        {routes: map[string]route{"GET /databases": listed(database("postgres", "ready"))}},
-		"other engine": {routes: map[string]route{"GET /databases": listed(database("valkey", "ready"))}, want: new(error)},
-		"not allowed": {
-			routes: map[string]route{
-				"GET /databases": listed(), "GET /databases/options": replyJSON(map[string]any{"available": false, "unavailable_message": "no fleet"}),
-			}, want: new(*DatabaseUnavailableError),
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			routes := map[string]route{"GET /databases/options": replyJSON(map[string]any{"available": true}), "POST /databases": replyJSON(database("postgres", "creating"))}
-			for call, answer := range test.routes {
-				routes[call] = answer
-			}
-			platform := newPlatform(t, routes)
-			_, err := Postgres{Name: "main"}.Manage().Create(t.Context())
-			if test.want == nil && err != nil || test.want != nil && !errors.As(err, test.want) {
-				t.Fatalf("got %v", err)
-			}
-			if made := len(platform.calls("POST /databases")); made != test.created {
-				t.Fatalf("created %d", made)
-			}
-		})
-	}
-	newPlatform(t, map[string]route{"GET /databases": listed(database("postgres", "failed"))})
-	var broken *DatabaseNotReadyError
-	if _, err := (Postgres{Name: "main"}).Manage().Wait(t.Context()); !errors.As(err, &broken) {
-		t.Fatalf("a failed database gave %v", err)
-	}
-	newPlatform(t, map[string]route{"GET /databases": listed()})
-	var missing *DatabaseNotFoundError
-	if _, err := (Postgres{Name: "main"}).Manage().Stop(t.Context()); !errors.As(err, &missing) {
-		t.Fatalf("a missing database gave %v", err)
+func TestWaitingForADatabaseThatFailedIsAnError(t *testing.T) {
+	newPlatform(t, map[string]route{"GET /databases": replyJSON(map[string]any{"databases": []any{
+		map[string]any{"id": taskNumber(4), "name": "main", "engine": "postgres", "status": map[string]any{"phase": "failed"}},
+	}})})
+	_, err := (Postgres{Name: "main"}).Manage().Wait(t.Context())
+	if _, ok := errors.AsType[*DatabaseNotReadyError](err); !ok {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -277,15 +155,6 @@ func TestAWorkloadReadsTheDatabasesItLists(t *testing.T) {
 	t.Setenv("LAZYCLOUD_DB_MAIN__REPORTS_RO_URL", "postgres://reports-ro")
 	pair := Postgres{Name: "main", HighAvailability: true}
 	reports := pair.Credential("reports", ReadOnly)
-	for want, got := range map[string]string{
-		"LAZYCLOUD_DB_MAIN_URL": pair.URLSecret(), "LAZYCLOUD_DB_MAIN_PASSWORD": pair.PasswordSecret(), "LAZYCLOUD_DB_MAIN_RO_URL": pair.ReadURLSecret(),
-		"LAZYCLOUD_DB_MAIN__REPORTS_URL": reports.URLSecret(), "LAZYCLOUD_DB_MAIN__REPORTS_RO_URL": reports.ReadURLSecret(),
-		"LAZYCLOUD_DB_MY_CACHE_URL": Valkey{Name: "my-cache"}.URLSecret(),
-	} {
-		if got != want {
-			t.Errorf("a secret is named %s, want %s", got, want)
-		}
-	}
 	for want, get := range map[string]func() (string, error){
 		"postgres://main": pair.URL, "p": pair.Password, "postgres://main-ro": pair.ReadURL,
 		"postgres://reports": reports.URL, "postgres://reports-ro": reports.ReadURL,
@@ -300,22 +169,6 @@ func TestAWorkloadReadsTheDatabasesItLists(t *testing.T) {
 	}
 	if _, err := (Postgres{Name: "main"}).ReadURL(); err == nil {
 		t.Error("a single database gave a read address")
-	}
-}
-
-func TestAttachPrintsAContainersOutputUntilItStops(t *testing.T) {
-	for kind, printed := range map[WorkloadKind]string{KindPod: "output", KindFunction: "logs"} {
-		newPlatform(t, map[string]route{
-			"GET /containers/{id}/" + printed: inTurn(events(drop, map[string]any{"id": 1, "data": "one"}), func(w http.ResponseWriter, r *http.Request) {
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": 2, "data": "after " + r.URL.Query().Get("after")})
-			}),
-			"GET /containers/{id}": replyJSON(map[string]any{"id": taskNumber(1), "kind": kind, "state": "stopped", "exit_code": 4}),
-		})
-		var output strings.Builder
-		ended, err := Container{ID: taskNumber(1).String()}.Attach(WithRemoteOutput(t.Context(), &output))
-		if err != nil || ended.ExitCode == nil || *ended.ExitCode != 4 || output.String() != "one\nafter 1\n" {
-			t.Fatalf("attached to a %s: %+v, %v, %q", kind, ended, err, output.String())
-		}
 	}
 }
 

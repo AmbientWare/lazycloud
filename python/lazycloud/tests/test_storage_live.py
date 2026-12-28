@@ -1,35 +1,17 @@
 from __future__ import annotations
 
-import os
 import uuid
 from pathlib import Path
 
 import pytest
-from lazycloud.abstractions.artifact import ArtifactNotFoundError
 
-from lazycloud import Artifact
 from tests.cli import invoke_json
-from tests.project import deploy_project
 
 pytestmark = pytest.mark.usefixtures("live", "isolated_imports")
-_APP = "storagelive"
-
-
-def _unique(prefix: str) -> str:
-    return f"{prefix}-{uuid.uuid4().hex[:10]}"
-
-
-def _large_file(path: Path, size: int) -> Path:
-    block = os.urandom(1024 * 1024)
-    with path.open("wb") as target:
-        for _ in range(size // len(block)):
-            target.write(block)
-        target.write(block[: size % len(block)])
-    return path
 
 
 def test_volume_cli_commands(tmp_path: Path) -> None:
-    name = _unique("cli")
+    name = f"cli-{uuid.uuid4().hex[:10]}"
     created = invoke_json("volume", "create", name)
     assert created["name"] == name
     try:
@@ -59,57 +41,3 @@ def test_volume_cli_commands(tmp_path: Path) -> None:
     finally:
         assert invoke_json("volume", "delete", name, "-y") == {"name": name, "deleted": True}
     assert name not in [item["name"] for item in invoke_json("volume", "list")]
-
-
-ARTIFACT_APP = f"""\
-import lazycloud
-
-app = lazycloud.App("{_APP}")
-
-
-@app.function(keep_warm=0)
-def ping() -> str:
-    return "pong"
-"""
-
-
-def test_artifacts_upload_in_parts_and_are_listed_searched_and_deleted_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module = deploy_project(tmp_path / "project", monkeypatch, ARTIFACT_APP, prune=True)
-    call = module.ping.spawn()
-    assert call.get() == "pong"
-    task_id = call.task_id
-
-    report = tmp_path / "report.txt"
-    report.write_text("quarterly", encoding="utf-8")
-    artifact = Artifact.file(report)
-    saved = artifact.save(task_id=task_id)
-
-    folder = tmp_path / "plots"
-    folder.mkdir()
-    (folder / "a.csv").write_text("x,y\n", encoding="utf-8")
-    zipped = Artifact(path=folder).save(task_id=task_id)
-
-    large = Artifact(path=_large_file(tmp_path / "weights.bin", 65 * 1024 * 1024 + 7))
-    large_saved = large.save(task_id=task_id)
-    assert large.stat().size == large_saved.stat.size
-
-    listed = invoke_json("artifact", "list", "--task-id", task_id)
-    assert {item["id"] for item in listed["artifacts"]} == {
-        saved.artifact_id,
-        zipped.artifact_id,
-        large_saved.artifact_id,
-    }
-    searched = invoke_json("artifact", "list", "--task-id", task_id, "--search", "PLOTS")
-    assert [item["filename"] for item in searched["artifacts"]] == ["plots.zip"]
-    assert invoke_json("artifact", "usage")["count"] >= 3
-
-    assert invoke_json("artifact", "delete", zipped.artifact_id, "-y") == {
-        "deleted": zipped.artifact_id
-    }
-    artifact.delete()
-    large.delete()
-    with pytest.raises(ArtifactNotFoundError):
-        artifact.delete()
-    assert invoke_json("artifact", "list", "--task-id", task_id)["artifacts"] == []

@@ -25,36 +25,22 @@ values ($1, array['reports'], 'https://example.com/hook', array['task.failed', '
 		exited(t, e, uuid.UUID(host), container, ContainerExit{Reason: StopCrashed, Message: "exit code 1"})
 	}
 
-	rows, err := pool.Query(t.Context(), "select event, data from webhook_deliveries order by id")
-	if err != nil {
-		t.Fatal(err)
-	}
 	type delivery struct {
-		event string
-		data  map[string]any
+		Event string
+		Data  map[string]any
 	}
-	var got []delivery
-	for rows.Next() {
-		var d delivery
-		if err := rows.Scan(&d.event, &d.data); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, d)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 || got[0].event != "workload.failed" || got[1].event != "task.failed" {
+	got := dbtest.One[[]delivery](t, pool, "select jsonb_agg(jsonb_build_object('Event', event, 'Data', data) order by id) from webhook_deliveries")
+	if len(got) != 2 || got[0].Event != "workload.failed" || got[1].Event != "task.failed" {
 		t.Fatalf("deliveries %+v, want one workload.failed and one task.failed", got)
 	}
-	if got[0].data["reason"] != string(StopStartFailed) || got[0].data["message"] != "exit code 1" || got[0].data["app"] != "reports" {
-		t.Fatalf("workload.failed data %v", got[0].data)
+	if got[0].Data["reason"] != string(StopStartFailed) || got[0].Data["message"] != "exit code 1" || got[0].Data["app"] != "reports" {
+		t.Fatalf("workload.failed data %v", got[0].Data)
 	}
-	if got[1].data["task_id"] != uuid.UUID(task.ID).String() || got[1].data["status"] != "failed" {
-		t.Fatalf("task.failed data %v", got[1].data)
+	if got[1].Data["task_id"] != uuid.UUID(task.ID).String() || got[1].Data["status"] != "failed" {
+		t.Fatalf("task.failed data %v", got[1].Data)
 	}
 	finished := dbtest.One[time.Time](t, pool, "select finished_at from tasks where id = $1", uuid.UUID(task.ID))
-	if want := finished.UTC().Format(time.RFC3339Nano); got[1].data["finished_at"] != want {
-		t.Fatalf("task.failed finished_at %v; want %s, as the delivery writes its created_at", got[1].data["finished_at"], want)
+	if want := finished.UTC().Format(time.RFC3339Nano); got[1].Data["finished_at"] != want {
+		t.Fatalf("task.failed finished_at %v; want %s, as the delivery writes its created_at", got[1].Data["finished_at"], want)
 	}
 }

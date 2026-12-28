@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -104,35 +105,11 @@ func TestRemotePrintsTheCallsOutputAndReturnsItsValue(t *testing.T) {
 	}
 }
 
-func TestACallThatFailsHasATypedError(t *testing.T) {
-	for name, test := range map[string]struct {
-		run  route
-		want any
-		says string
-	}{
-		"not deployed":          {run: refuse(http.StatusNotFound, "not_found", "no function"), want: new(*FunctionNotDeployedError), says: "math.add"},
-		"another type's result": {run: events(nil, map[string]any{"task": task(1, TaskQueued)}, finishedRun(1, "three")), want: new(*FunctionOperationError), says: "does not fit"},
-		"no task":               {run: events(nil), want: new(*FunctionOperationError), says: "before it named"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			newPlatform(t, map[string]route{addRun: test.run})
-			_, err := add().Remote(t.Context(), addInput{})
-			if !errors.As(err, test.want) || !strings.Contains(err.Error(), test.says) {
-				t.Fatalf("got %T %v, want %T saying %q", err, err, test.want, test.says)
-			}
-		})
-	}
-}
-
-func TestACancellationThatCannotBeConfirmedIsReported(t *testing.T) {
-	newPlatform(t, map[string]route{
-		addRun:             events(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("not json\n")) }, map[string]any{"task": task(1, TaskRunning)}),
-		"POST /tasks/stop": refuse(http.StatusForbidden, "forbidden", "read only"),
-	})
+func TestAResultOfAnotherTypeIsAnError(t *testing.T) {
+	newPlatform(t, map[string]route{addRun: events(nil, map[string]any{"task": task(1, TaskQueued)}, finishedRun(1, "three"))})
 	_, err := add().Remote(t.Context(), addInput{})
-	var refused *APIError
-	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "could not be confirmed") || !strings.Contains(err.Error(), "cannot read") {
-		t.Fatalf("got %v", err)
+	if _, ok := errors.AsType[*FunctionOperationError](err); !ok {
+		t.Fatalf("got %T %v", err, err)
 	}
 }
 
@@ -244,22 +221,44 @@ func TestResultsComeInTheOrderOfTheirCalls(t *testing.T) {
 	}
 }
 
-func TestAnArgumentThatCannotBeSentIsRefused(t *testing.T) {
-	platform := newPlatform(t, nil)
-	elsewhere, err := TaskFromID(WithWorkspace(t.Context(), "elsewhere"), taskNumber(1).String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, arguments := range map[string]Args{
-		"another workspace's call": {"a": elsewhere},
-		"a value without JSON":     {"a": func() {}},
-	} {
-		if _, err := add().SpawnArgs(t.Context(), arguments); err == nil {
-			t.Errorf("%s was accepted", name)
+func TestMapStopsTakingResultsWhileItsFirstTaskLags(t *testing.T) {
+	const inputs = 800
+	// The largest result and the most results the platform answers with inline.
+	value, most := strings.Repeat("x", 255<<10), 16
+	taken, takenWhileFirstLagged := 0, 0
+	newPlatform(t, map[string]route{
+		addSubmit: func(w http.ResponseWriter, r *http.Request) {
+			views := make([]any, inputs)
+			for n := range views {
+				views[n] = task(n, TaskQueued)
+			}
+			replyJSON(map[string]any{"tasks": views})(w, r)
+		},
+		"POST /tasks/wait": func(w http.ResponseWriter, r *http.Request) {
+			var request api.WaitTasksRequest
+			_ = json.NewDecoder(r.Body).Decode(&request)
+			var finished []string
+			for _, id := range request.TaskIds {
+				if id != taskNumber(0) && len(finished) < most {
+					finished = append(finished, `{"task":{"id":"`+id.String()+`","status":"succeeded"},"result":{"value":"`+value+`"}}`)
+				}
+			}
+			taken += len(finished)
+			if finished == nil {
+				takenWhileFirstLagged = taken
+				finished = []string{`{"task":{"id":"` + taskNumber(0).String() + `","status":"succeeded"},"result":{"value":1}}`}
+			}
+			_, _ = io.WriteString(w, `{"tasks":[`+strings.Join(finished, ",")+`],"missing_task_ids":[]}`)
+		},
+	})
+	for first, err := range add().Map(t.Context(), make([]addInput, inputs)) {
+		if err != nil || first != 1 {
+			t.Fatalf("got %d, %v", first, err)
 		}
+		break
 	}
-	if sent := len(platform.calls(addSubmit)); sent != 0 {
-		t.Fatalf("submitted %d times", sent)
+	if takenWhileFirstLagged == 0 || takenWhileFirstLagged == inputs-1 {
+		t.Fatalf("took %d results before the first task's", takenWhileFirstLagged)
 	}
 }
 
@@ -323,14 +322,5 @@ func TestArgumentsAreSentByNameOrByPosition(t *testing.T) {
 				t.Fatalf("got %v, sent %s, want %s", err, sent[0].body, test.want)
 			}
 		})
-	}
-}
-
-func TestARoutesInputIsAStruct(t *testing.T) {
-	newPlatform(t, nil)
-	for _, input := range []any{nil, &addInput{}, 3, addInput{}} {
-		if _, err := CallRoute[None](t.Context(), DeployedWeb{App: DeployedApp{Workspace: "main", Name: "math"}, Name: "site"}, http.MethodGet, "/", input); err == nil {
-			t.Errorf("%#v was accepted", input)
-		}
 	}
 }

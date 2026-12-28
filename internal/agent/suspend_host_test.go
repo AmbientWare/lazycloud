@@ -103,10 +103,8 @@ func TestAgentReconnectsAndReportsTheSleepAfterAResume(t *testing.T) {
 		t.Fatalf("reserve ready %v", ready)
 	}
 
-	for range 4 {
-		s.end()
-		s = e.session()
-	}
+	s.end()
+	e.session()
 	clock.sleep(t, 42*time.Second)
 	s = e.session()
 	if got := s.hello.GetSleepAttemptId(); got != attempt {

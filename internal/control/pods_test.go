@@ -166,9 +166,8 @@ func TestWorkloadsOfEveryKindReadTheirActiveRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var kind string
-	if err := pool.QueryRow(t.Context(), "select w.kind from workloads w join releases r on r.workload_id = w.id where r.id = $1", prepared.Id).Scan(&kind); err != nil || kind != "sandbox" {
-		t.Fatalf("prepared kind %q, %v", kind, err)
+	if kind := dbtest.One[string](t, pool, "select w.kind from workloads w join releases r on r.workload_id = w.id where r.id = $1", prepared.Id); kind != "sandbox" {
+		t.Fatalf("prepared kind %q", kind)
 	}
 }
 
@@ -178,22 +177,8 @@ func TestAPodKeepsItsAddressAndNoOtherPodEverTakesIt(t *testing.T) {
 	c := NewControl(pool)
 	addresses := func() map[string]int {
 		t.Helper()
-		rows, err := pool.Query(t.Context(), `
-select w.name, p.index from pod_addresses p join workloads w on w.id = p.workload_id where p.workspace_id = $1`, uuid.UUID(ws))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		out := map[string]int{}
-		for rows.Next() {
-			var name string
-			var index int
-			if err := rows.Scan(&name, &index); err != nil {
-				t.Fatal(err)
-			}
-			out[name] = index
-		}
-		return out
+		return dbtest.One[map[string]int](t, pool, `
+select jsonb_object_agg(w.name, p.index) from pod_addresses p join workloads w on w.id = p.workload_id where p.workspace_id = $1`, uuid.UUID(ws))
 	}
 	deploy(t, c, ws, false, pod("web", apitypes.PodKindPod), function("summarize"))
 	if got := addresses(); len(got) != 1 || got["web"] != 1 {

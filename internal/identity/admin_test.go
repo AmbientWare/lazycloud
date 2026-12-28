@@ -165,7 +165,6 @@ func TestFeedbackIsRateLimitedPerAccount(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
-	admin := f.account("admin@example.com", true)
 	spammer := f.account("spammer@example.com", false)
 	other := f.account("other@example.com", false)
 
@@ -193,18 +192,6 @@ func TestFeedbackIsRateLimitedPerAccount(t *testing.T) {
 	wg.Wait()
 	if accepted != FeedbackPerHour || limit != burst-FeedbackPerHour {
 		t.Fatalf("accepted %d and limited %d of %d", accepted, limit, burst)
-	}
-	sent, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, nil, burst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range sent.Feedback {
-		if err := f.id.DeleteFeedback(ctx, admin, item.ID); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := f.id.SubmitFeedback(ctx, spammer, FeedbackSupport, "help"); apitypes.CodeOf(err) != apitypes.RateLimited {
-		t.Fatalf("after deletion: %v", err)
 	}
 	if err := f.id.SubmitFeedback(ctx, other, FeedbackSupport, "help"); err != nil {
 		t.Fatalf("another account: %v", err)

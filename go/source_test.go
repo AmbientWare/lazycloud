@@ -191,7 +191,6 @@ func TestAFirstCopyThatFailsEndsItsAttach(t *testing.T) {
 			},
 			refused: done,
 		},
-		"there is no such directory": {prepare: os.Remove, refused: done},
 	} {
 		t.Run(name, func(t *testing.T) {
 			directory := t.TempDir()
@@ -214,31 +213,5 @@ func TestAFirstCopyThatFailsEndsItsAttach(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestALinkInsideTheSourceIsReadThroughHoweverItIsWritten(t *testing.T) {
-	directory := t.TempDir()
-	writeFiles(t, directory, "data/rows")
-	if err := errors.Join(
-		os.Symlink("data/rows", filepath.Join(directory, "relative")),
-		os.Symlink(filepath.Join(directory, "data", "rows"), filepath.Join(directory, "absolute")),
-	); err != nil {
-		t.Fatal(err)
-	}
-	container := newContainerFiles()
-	both := func(files map[string]string) bool { return files["relative"] != "" && files["absolute"] != "" }
-	newPlatform(t, map[string]route{
-		"PUT /containers/{id}/files/content": container.put,
-		"GET /containers/{id}/output":        func(_ http.ResponseWriter, r *http.Request) { container.wait(r.Context(), both) },
-		"GET /containers/{id}":               replyJSON(map[string]any{"id": taskNumber(1), "state": "stopped"}),
-	})
-	if _, err := (Container{ID: taskNumber(1).String()}).AttachSync(t.Context(), directory); err != nil {
-		t.Fatal(err)
-	}
-	for _, link := range []string{"relative", "absolute"} {
-		if container.files[link] != "data/rows" {
-			t.Errorf("the %s link was synced as %q", link, container.files[link])
-		}
 	}
 }

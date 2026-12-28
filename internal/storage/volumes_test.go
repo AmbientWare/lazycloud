@@ -18,6 +18,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing/billingtest"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -261,13 +262,19 @@ func TestVolumeDeletionChecksLiveMounts(t *testing.T) {
 		t.Fatalf("recreated volume files: %v err=%v", paths(listing.Files), err)
 	}
 
-	billingtest.Meter(t, f.pool)
-	if _, err := s.Sweep(ctx, slog.Default()); err != nil {
-		t.Fatal(err)
+	rowsAfterSweep := func() int {
+		t.Helper()
+		if _, err := s.Sweep(ctx, slog.Default()); err != nil {
+			t.Fatal(err)
+		}
+		return dbtest.One[int](t, f.pool, "select count(*)::int from volumes where id = $1", volume.Id)
 	}
-	var left int
-	if err := f.pool.QueryRow(ctx, `select count(*) from volumes where id = $1`, volume.Id).Scan(&left); err != nil || left != 0 {
-		t.Fatalf("deleted volume rows after sweep: %d err=%v", left, err)
+	if rowsAfterSweep() != 1 {
+		t.Fatal("the deleted volume's row went before a metering pass billed it to its end")
+	}
+	billingtest.Meter(t, f.pool)
+	if rowsAfterSweep() != 0 {
+		t.Fatal("the deleted volume's row stayed after its last entry was written")
 	}
 	client := storagetest.Client()
 	bucket := bucketOf(t, f)

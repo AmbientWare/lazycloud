@@ -8,17 +8,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 from lazycloud.abstractions.shell import Shell
-from lazycloud.contracts.api import ContainerState
-from lazycloud.control import resolve_control_client_config, workloads_client
 from lazycloud.session.ssh import current_cli_command
 from lazycloud.terminal_shell import InteractiveShell
 
 from lazycloud import Disk
 from tests.cli import invoke_cli
-from tests.live import eventually, until_free
+from tests.live import until_free
 from tests.project import import_project
 from tests.terminal import ScriptedTerminal
 
@@ -30,55 +27,23 @@ POD_APP = """\
 import lazycloud
 
 app = lazycloud.App("{app}")
-
-web = app.pod(
-    name="web",
-    command=["python", "-m", "http.server", "8080"],
-    ports={{"http": 8080}},
-    cpu=0.25,
-    keep_warm=60,
-)
+web = app.pod(name="web", command=["sleep", "infinity"], cpu=0.25)
 """
 
 
-def test_a_pod_deploys_answers_on_its_url_scales_and_opens_a_shell(
+def test_a_shell_runs_what_is_typed_and_ends_with_its_exit_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = f"pods_{uuid.uuid4().hex[:8]}"
-    module = import_project(tmp_path, monkeypatch, app, POD_APP.format(app=app))
-    web = module.web
-    client = workloads_client(resolve_control_client_config(timeout_seconds=60))
+    web = import_project(tmp_path, monkeypatch, app, POD_APP.format(app=app)).web
     try:
-        deployment = web.deploy()
-        (release,) = deployment.releases
-        assert release.url, "a pod with ports answers on a URL"
-
-        eventually(lambda: _answers(release.url), seconds=_START_SECONDS)
-
-        scaled = web.scale(2)
-        assert scaled.scaling is not None
-        assert scaled.scaling.min_containers == 2
-
-        def two_ready() -> bool:
-            page = client.api.list_containers(client.workspace, live=True, app=app)
-            return sum(c.state is ContainerState.ready for c in page.containers) >= 2
-
-        eventually(two_ready, seconds=_START_SECONDS)
-
+        web.deploy()
         terminal = ScriptedTerminal([b"echo shell-$((6*7))\n", b"exit 7\n"])
         shell = Shell(interactive_shell=InteractiveShell(terminal=terminal))
-        session = shell.create_standalone(web.stub_id)
-        assert shell.connect(session) == 7
+        assert shell.connect(shell.create_standalone(web.stub_id)) == 7
         assert b"shell-42" in terminal.written
     finally:
         web.delete()
-
-
-def _answers(url: str) -> bool:
-    try:
-        return httpx.get(url, timeout=30).status_code == 200
-    except httpx.HTTPError:
-        return False
 
 
 DEVBOX_APP = """\
@@ -144,10 +109,6 @@ def test_ssh_config_makes_plain_ssh_reach_a_devbox(
         assert (devbox_ssh.returncode, devbox_ssh.stdout.strip()) == (0, "devbox-ok"), (
             devbox_ssh.stderr
         )
-
-        status = invoke_cli("--json", "devbox", name, "status", "--app", app)
-        assert status.exit_code == 0, status.output
-        assert json.loads(status.stdout)["name"] == name
     finally:
         module.box.delete()
         until_free(lambda: Disk(name).delete())

@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -123,6 +124,7 @@ func failingHealthCheck(t *testing.T) (port int, pass func()) {
 }
 
 func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
+	t.Parallel()
 	gates := map[string]func(*testing.T) (*hostproto.PodProcess, func()){
 		"port": func(t *testing.T) (*hostproto.PodProcess, func()) {
 			port, listen := refusingPort(t)
@@ -143,6 +145,7 @@ func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
 	}
 	for name, gate := range gates {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			pod, open := gate(t)
 			pod.Command = []string{"sh", "-c", "echo started; exec sleep 100"}
 			h := startSupervisor(t)
@@ -167,6 +170,7 @@ func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
 }
 
 func TestPodCommandGetsItsStopSignalOnEveryStop(t *testing.T) {
+	t.Parallel()
 	stops := map[string]func(*testing.T, *harness, *linkConn){
 		"drain": func(t *testing.T, h *harness, c *linkConn) {
 			c.drain(t)
@@ -181,13 +185,15 @@ func TestPodCommandGetsItsStopSignalOnEveryStop(t *testing.T) {
 			}
 		},
 	}
+	const pastDefault = int(killGrace/time.Second) + 1
 	for name, stop := range stops {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			clean := filepath.Join(t.TempDir(), "clean")
 			h := startSupervisor(t)
 			c := h.accept()
 			c.configurePod(t, &hostproto.PodProcess{
-				Command:    []string{"sh", "-c", `trap "" TERM; trap 'sleep 3; : > "$0"; exit 0' INT; echo started; sleep 100`, clean},
+				Command:    []string{"sh", "-c", fmt.Sprintf(`trap "" TERM; trap 'sleep %d; : > "$0"; exit 0' INT; echo started; sleep 100`, pastDefault), clean},
 				StopSignal: "INT", StopGraceSeconds: int32(testkit.WaitLimit.Seconds()),
 			}, "")
 			c.until(t, said("", "started"))
@@ -200,6 +206,7 @@ func TestPodCommandGetsItsStopSignalOnEveryStop(t *testing.T) {
 }
 
 func TestPodThatFailsItsHealthCommandAfterReadyIsReportedUnhealthy(t *testing.T) {
+	t.Parallel()
 	answering := filepath.Join(t.TempDir(), "answering")
 	if err := os.WriteFile(answering, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -218,6 +225,7 @@ func TestPodThatFailsItsHealthCommandAfterReadyIsReportedUnhealthy(t *testing.T)
 }
 
 func TestIdlePodServesTheControlAPIUntilDrained(t *testing.T) {
+	t.Parallel()
 	h := startSupervisor(t)
 	c := h.accept()
 	socket := filepath.Join(filepath.Dir(h.socket), "control.sock")

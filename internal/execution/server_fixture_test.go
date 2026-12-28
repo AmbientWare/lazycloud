@@ -14,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type releaseFixture struct {
@@ -43,9 +44,7 @@ select ws.id, app.id, wl.id, rel.id from ws, app, wl, rel`, app, kind, name, spe
 	}
 	f.workspace = identity.WorkspaceID(ws)
 	dbtest.OwnWorkspaces(t, pool)
-	if _, err := pool.Exec(t.Context(), "update workloads set active_release_id = $1, next_version = 2 where id = $2", f.release, f.workload); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update workloads set active_release_id = $1, next_version = 2 where id = $2", f.release, f.workload)
 	return f
 }
 
@@ -57,14 +56,10 @@ func newHost(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 func placedContainer(t *testing.T, pool *pgxpool.Pool, f releaseFixture, state ContainerState, slots int) (compute.HostID, ContainerID) {
 	t.Helper()
 	host := newHost(t, pool)
-	var container uuid.UUID
-	err := pool.QueryRow(t.Context(), `
+	container := dbtest.One[uuid.UUID](t, pool, `
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
 values ($1, $2, $3, $4, $5, $6, 1000, 1 << 28, now()) returning id`,
-		uuid.UUID(f.workspace), f.release, f.workload, string(state), host, slots).Scan(&container)
-	if err != nil {
-		t.Fatalf("insert container: %v", err)
-	}
+		uuid.UUID(f.workspace), f.release, f.workload, string(state), host, slots)
 	return compute.HostID(host), ContainerID(container)
 }
 
@@ -97,19 +92,13 @@ func submitInputs(t *testing.T, e *Execution, f releaseFixture, inputs ...TaskIn
 
 func status(t *testing.T, pool *pgxpool.Pool, task TaskID) TaskStatus {
 	t.Helper()
-	var s string
-	if err := pool.QueryRow(t.Context(), "select status from tasks where id = $1", uuid.UUID(task)).Scan(&s); err != nil {
-		t.Fatal(err)
-	}
+	s := dbtest.One[string](t, pool, "select status from tasks where id = $1", uuid.UUID(task))
 	return TaskStatus(s)
 }
 
 func failureKind(t *testing.T, pool *pgxpool.Pool, task TaskID) FailureKind {
 	t.Helper()
-	var kind string
-	if err := pool.QueryRow(t.Context(), "select coalesce(failure->>'kind', '') from tasks where id = $1", uuid.UUID(task)).Scan(&kind); err != nil {
-		t.Fatal(err)
-	}
+	kind := dbtest.One[string](t, pool, "select coalesce(failure->>'kind', '') from tasks where id = $1", uuid.UUID(task))
 	return FailureKind(kind)
 }
 
@@ -137,7 +126,7 @@ func (s *statements) await(t *testing.T, n int64) {
 	for s.n.Load() < n {
 		select {
 		case <-s.done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(testkit.WaitLimit):
 			t.Fatalf("%d of %d statements finished", s.n.Load(), n)
 		}
 	}
@@ -149,13 +138,22 @@ func countedExecution(t *testing.T, pool *pgxpool.Pool) (*Execution, *statements
 	return NewExecution(dbtest.Traced(t, pool, counter)), counter
 }
 
-func afterFirstPass[T any](t *testing.T, pool *pgxpool.Pool, probe func(*Execution), call func(*Execution) T) <-chan T {
+const untilWoken = 2 * testkit.WaitLimit
+
+// afterFirstPass starts call and returns once it has read as much as probe
+// does and waits. call's context ends before untilWoken does, so a wait
+// nothing wakes returns what it first read.
+func afterFirstPass[T any](t *testing.T, pool *pgxpool.Pool, probe func(*Execution), call func(context.Context, *Execution) T) <-chan T {
 	t.Helper()
 	e, counter := countedExecution(t, pool)
 	probe(e)
 	pass := counter.take()
 	out := make(chan T, 1)
-	go func() { out <- call(e) }()
+	go func() {
+		ctx, cancel := context.WithTimeout(t.Context(), testkit.WaitLimit)
+		defer cancel()
+		out <- call(ctx, e)
+	}()
 	counter.await(t, pass)
 	return out
 }
@@ -168,9 +166,7 @@ func notifications(t *testing.T, pool *pgxpool.Pool, channel database.Channel) f
 		// Notifications arrive in commit order, so a later commit's marks
 		// the end of what came before.
 		end := uuid.NewString()
-		if _, err := pool.Exec(t.Context(), "select pg_notify($1, $2)", string(channel), end); err != nil {
-			t.Fatal(err)
-		}
+		dbtest.Exec(t, pool, "select pg_notify($1, $2)", string(channel), end)
 		var got []string
 		for {
 			n := next()

@@ -1,12 +1,14 @@
 package control
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestSubdomainLabelsAreStable(t *testing.T) {
@@ -51,41 +53,26 @@ func TestDeployEndpointResolvesHTTPDefaultsAndClaimsItsSubdomain(t *testing.T) {
 		t.Fatalf("endpoint defaults not resolved: %+v http %+v", spec, h)
 	}
 
-	var kinds []string
-	var subdomains []string
-	rows, err := pool.Query(t.Context(), `select w.kind, r.subdomain from workloads w join http_routes r on r.workload_id = w.id order by w.kind`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var kind, sub string
-		if err := rows.Scan(&kind, &sub); err != nil {
-			t.Fatal(err)
-		}
-		kinds, subdomains = append(kinds, kind), append(subdomains, sub)
-	}
-	if rows.Err() != nil {
-		t.Fatal(rows.Err())
-	}
-	want := []string{Subdomain(uuid.UUID(ws), "reports", "count", apitypes.WorkloadKindEndpoint), Subdomain(uuid.UUID(ws), "reports", "count", apitypes.WorkloadKindFunction)}
-	if len(kinds) != 2 || kinds[0] != "endpoint" || kinds[1] != "function" || subdomains[0] != want[0] || subdomains[1] != want[1] {
-		t.Fatalf("routes %v %v; want endpoint and function with %v", kinds, subdomains, want)
+	routes := dbtest.One[map[string]string](t, pool, "select jsonb_object_agg(w.kind, r.subdomain) from workloads w join http_routes r on r.workload_id = w.id")
+	claimed := Subdomain(uuid.UUID(ws), "reports", "count", apitypes.WorkloadKindFunction)
+	if want := map[string]string{
+		"endpoint": Subdomain(uuid.UUID(ws), "reports", "count", apitypes.WorkloadKindEndpoint), "function": claimed,
+	}; !maps.Equal(routes, want) {
+		t.Fatalf("routes %v; want %v", routes, want)
 	}
 
 	pruned := deploy(t, c, ws, true, endpoint("count", apitypes.HttpSpec{Kind: apitypes.HttpKindEndpoint}))
 	if len(pruned.Pruned) != 1 || pruned.Pruned[0] != "count" {
 		t.Fatalf("pruned %v; want the function count", pruned.Pruned)
 	}
-	var deleted string
-	if err := pool.QueryRow(t.Context(), `select kind from workloads where desired_state = 'deleted'`).Scan(&deleted); err != nil || deleted != "function" {
-		t.Fatalf("deleted workload kind %q (%v); want function", deleted, err)
+	if deleted := dbtest.One[string](t, pool, `select kind from workloads where desired_state = 'deleted'`); deleted != "function" {
+		t.Fatalf("deleted workload kind %q; want function", deleted)
 	}
 
 	deploy(t, c, ws, false, function("count"))
-	var claimed string
-	if err := pool.QueryRow(t.Context(), `select r.subdomain from http_routes r join workloads w on w.id = r.workload_id
-		where w.kind = 'function' and w.desired_state = 'active'`).Scan(&claimed); err != nil || claimed != want[1] {
-		t.Fatalf("redeployed function subdomain %q (%v); want %s", claimed, err, want[1])
+	if again := dbtest.One[string](t, pool, `select r.subdomain from http_routes r join workloads w on w.id = r.workload_id
+		where w.kind = 'function' and w.desired_state = 'active'`); again != claimed {
+		t.Fatalf("redeployed function subdomain %q; want %s", again, claimed)
 	}
 }
 
@@ -101,23 +88,17 @@ func TestDeployCustomDomainNeedsAnOwnerRegistrationAndOneDeployment(t *testing.T
 		t.Fatalf("deploy with an unregistered domain: %v; want a InvalidSpec refusal", err)
 	}
 
-	if _, err := pool.Exec(t.Context(), `
+	dbtest.Exec(t, pool, `
 insert into custom_domains (user_id, hostname, phase)
-select user_id, $2, 'awaiting_verification' from workspace_members where workspace_id = $1 and role = 'owner'`, uuid.UUID(ws), domain); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(t.Context(), `update billing_accounts set complimentary_since = null`); err != nil {
-		t.Fatal(err)
-	}
+select user_id, $2, 'awaiting_verification' from workspace_members where workspace_id = $1 and role = 'owner'`, uuid.UUID(ws), domain)
+	dbtest.Exec(t, pool, `update billing_accounts set complimentary_since = null`)
 	_, err = c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}})
 	if apitypes.CodeOf(err) != apitypes.PaymentRequired {
 		t.Fatalf("deploy a custom domain on the Free plan: %v; want a PaymentRequired refusal", err)
 	}
-	if _, err := pool.Exec(t.Context(), `
+	dbtest.Exec(t, pool, `
 update billing_accounts set terms_version = $2
-where user_id = (select user_id from workspace_members where workspace_id = $1 and role = 'owner')`, uuid.UUID(ws), string(billing.TermsTeam)); err != nil {
-		t.Fatal(err)
-	}
+where user_id = (select user_id from workspace_members where workspace_id = $1 and role = 'owner')`, uuid.UUID(ws), string(billing.TermsTeam))
 	deploy(t, c, ws, false, spec)
 
 	_, err = c.Deploy(t.Context(), ws, "other", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}})

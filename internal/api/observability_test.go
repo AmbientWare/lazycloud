@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type sseEvent struct {
@@ -63,7 +64,7 @@ type streamHead struct {
 
 func (e *env) nextChange(events <-chan sseEvent, topic apitypes.ChangeTopic) (sseEvent, apitypes.ChangeEvent) {
 	e.t.Helper()
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(testkit.WaitLimit)
 	for {
 		select {
 		case ev, ok := <-events:
@@ -131,7 +132,7 @@ func TestChangeStreamOverHTTP(t *testing.T) {
 		if ev.event != "reset" || !strings.Contains(ev.data, `"unknown_cursor"`) {
 			t.Fatalf("stale cursor got %+v", ev)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("no reset for a stale cursor")
 	}
 }

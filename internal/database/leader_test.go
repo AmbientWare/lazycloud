@@ -63,12 +63,10 @@ func TestLeadElectsOneAndHandsOver(t *testing.T) {
 
 	first := leader("one candidate leads", func(int) bool { return true })
 
-	if _, err := pool.Exec(t.Context(), `select pg_terminate_backend(l.pid) from pg_locks l
+	dbtest.Exec(t, pool, `select pg_terminate_backend(l.pid) from pg_locks l
 		join pg_database d on d.oid = l.database
 		where l.locktype = 'advisory' and l.granted and l.pid <> pg_backend_pid()
-		  and d.datname = current_database()`); err != nil {
-		t.Fatal(err)
-	}
+		  and d.datname = current_database()`)
 	// Either candidate may win the lock the ended session released.
 	next := leader("the leader whose session ended steps down and one candidate leads", func(int) bool {
 		return candidates[first].lost.Load() > 0

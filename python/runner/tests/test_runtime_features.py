@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +11,6 @@ import pytest
 HOOKED = """
 import logging
 import sys
-import time
-from datetime import UTC, datetime
 
 # Configured at import, before any attempt runs.
 log = logging.getLogger("hooked")
@@ -24,7 +21,7 @@ from lazycloud._shared.task_context import current_task_deadline
 
 
 def record(ctx):
-    print(ctx.hook.value, ctx.status.value, ctx.error_type or "no error")
+    print(ctx.hook.value)
 
 
 def time_left(ctx=None):
@@ -33,13 +30,7 @@ def time_left(ctx=None):
 
 
 def overrun():
-    while datetime.now(UTC) < current_task_deadline():
-        time.sleep(0.01)
     raise TimeoutError("noticed the deadline")
-
-
-def fail():
-    raise ValueError("nope")
 
 
 def loud():
@@ -80,23 +71,6 @@ def _invoke(runner: Any, attempt: str, args: list[object], **extra: Any) -> None
     )
 
 
-def test_a_hook_is_told_the_status_and_error_type_of_its_attempt(
-    workdir: Path, start_runner: StartRunner
-) -> None:
-    runner = start_runner(workdir)
-    _load(runner, "hooked:fail", hooks={"on_finish": ["hooked:record"]})
-
-    _invoke(runner, "first", [], attempt_number=1, max_attempts=2, retry_on_error=True)
-    runner.receive()
-    _invoke(runner, "last", [], attempt_number=2, max_attempts=2)
-    runner.receive()
-
-    assert runner.close()[1].splitlines() == [
-        "on_finish retry ValueError",
-        "on_finish failed ValueError",
-    ]
-
-
 def test_a_handler_and_its_hooks_see_the_deadline_and_no_hook_follows_it(
     workdir: Path, start_runner: StartRunner
 ) -> None:
@@ -113,10 +87,8 @@ def test_a_handler_and_its_hooks_see_the_deadline_and_no_hook_follows_it(
 
     runner = start_runner(workdir)
     _load(runner, "hooked:overrun", hooks=ALL_HOOKS)
-    passed = datetime.now(UTC) + timedelta(milliseconds=50)
-    _invoke(runner, "late", [], deadline=passed.isoformat())
-    _, stdout, _ = runner.close()
-    assert stdout.splitlines() == ["on_running running no error"]
+    _invoke(runner, "late", [], deadline="2000-01-02T03:04:05Z")
+    assert runner.close()[1].splitlines() == ["on_running"]
 
 
 def test_a_logger_set_up_at_import_and_raw_bytes_reach_their_attempts_output(

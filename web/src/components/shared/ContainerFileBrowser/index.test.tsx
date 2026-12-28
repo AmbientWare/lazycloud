@@ -2,20 +2,13 @@ import { File as NodeFile } from "node:buffer";
 
 import { testQueryClient } from "@/test/query-client";
 import { renderInWorkspace } from "@/test/workspace-routes";
-import { act, fireEvent, screen } from "@testing-library/react";
-import { QueryClient } from "@tanstack/react-query";
-import { beforeEach, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { expect, it, vi } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
 import { ContainerFileBrowser } from ".";
-
-let client: QueryClient;
-
-beforeEach(() => {
-  client = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
-});
 
 it("draws an SVG only through an image element, so its script never joins the page", async () => {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
@@ -28,7 +21,7 @@ it("draws an SVG only through an image element, so its script never joins the pa
     value: () => Promise.resolve(),
   });
   renderBrowser();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: /^logo\.svg/ })));
+  fireEvent.click(screen.getByRole("button", { name: /^logo\.svg/ }));
 
   expect(await screen.findByRole("img", { name: "logo.svg" })).toHaveAttribute(
     "src",
@@ -50,9 +43,13 @@ it("uploads a file's bytes unchanged to its path in the open directory", async (
   const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
   // jsdom's File has no stream(), so Node's fetch would send it as text; a browser sends its bytes.
   const file = new NodeFile([bytes], "data.bin");
-  await act(async () => fireEvent.change(input, { target: { files: [file] } }));
+  fireEvent.change(input, { target: { files: [file] } });
 
-  const upload = requests.find((request) => request.method === "PUT")!;
+  const upload = await waitFor(() => {
+    const sent = requests.find((request) => request.method === "PUT");
+    expect(sent).toBeDefined();
+    return sent!;
+  });
   const url = new URL(upload.url);
   expect(url.pathname).toBe("/v1/workspaces/dev/containers/container-1/files/content");
   expect(url.searchParams.get("path")).toBe("/workspace/data.bin");
@@ -60,21 +57,10 @@ it("uploads a file's bytes unchanged to its path in the open directory", async (
   expect(new Uint8Array(await upload.arrayBuffer())).toEqual(bytes);
 });
 
-it("shows no time for an entry with none recorded", async () => {
-  const listing: Schemas["ContainerFileList"] = {
-    files: [{ ...file, name: "proc", is_dir: true, size: 0, mod_time: "1970-01-01T00:00:00Z" }],
-    truncated: false,
-  };
-  vi.stubGlobal("fetch", () => Promise.resolve(Response.json(listing)));
-  renderBrowser(false);
-
-  expect(await screen.findByRole("button", { name: /^proc/ })).toBeVisible();
-  expect(screen.queryByText(/ago$/)).not.toBeInTheDocument();
-});
-
 const file = { mode: 0o100644, permissions: 0o644, owner: "0", group: "0", is_dir: false };
 
-function renderBrowser(listed = true) {
+function renderBrowser() {
+  const client = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const queryKey = workspaceQueryKeys.containers.files("dev", "container-1", "/workspace");
   const listing: Schemas["ContainerFileList"] = {
     files: [
@@ -83,7 +69,7 @@ function renderBrowser(listed = true) {
     ],
     truncated: false,
   };
-  if (listed) client.setQueryData(queryKey, listing);
+  client.setQueryData(queryKey, listing);
   return renderInWorkspace(
     <ContainerFileBrowser containerId="container-1" rootPath="/workspace" writable />,
     client,

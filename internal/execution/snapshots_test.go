@@ -1,10 +1,9 @@
 package execution
 
 import (
-	"bytes"
 	"errors"
 	"log/slog"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,26 +63,16 @@ func TestAnAutomaticSnapshotNoHostCanTakeSaysWhyOnce(t *testing.T) {
 	cannot := newHost(t, pool)
 	disableCheckpoints(t, pool, cannot)
 	skipped := readyContainer(t, pool, f, cannot, time.Hour)
-	var logged bytes.Buffer
 	take := func() {
 		t.Helper()
-		if err := e.TakeAutomaticSnapshots(t.Context(), slog.New(slog.NewTextHandler(&logged, nil))); err != nil {
+		if err := e.TakeAutomaticSnapshots(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	take()
 	take()
-	var container uuid.UUID
-	var state, failure string
-	if err := pool.QueryRow(t.Context(), `
-select container_id, state, coalesce(failure, '') from memory_snapshots where automatic`).Scan(&container, &state, &failure); err != nil {
-		t.Fatalf("the skipped snapshot's one record: %v", err)
-	}
-	if container != skipped || state != "failed" || failure == "" {
-		t.Fatalf("skipped snapshot of %s is %s %q, want failed for %s with the host's reason", container, state, failure, skipped)
-	}
-	if n := strings.Count(logged.String(), skipped.String()); n != 1 {
-		t.Fatalf("the skip was logged %d times: %s", n, logged.String())
+	if of := dbtest.One[[]uuid.UUID](t, pool, "select array_agg(container_id) from memory_snapshots where automatic and state = 'failed' and failure <> ''"); !slices.Equal(of, []uuid.UUID{skipped}) {
+		t.Fatalf("two passes recorded failed snapshots of %v, want one of %s with the host's reason", of, skipped)
 	}
 
 	later := readyContainer(t, pool, f, newHost(t, pool), time.Second)

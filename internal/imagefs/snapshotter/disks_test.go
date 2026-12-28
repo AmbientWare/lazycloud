@@ -13,17 +13,14 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"golang.org/x/sys/unix"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
-	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
 type storedDisk struct {
@@ -89,11 +86,7 @@ func serveDisks(t *testing.T, transport http.RoundTripper) *disks {
 
 func (d *disks) grantTest(t *testing.T, ts *testStore, id string) {
 	t.Helper()
-	cfg := storagetest.Config(t)
-	if err := d.grant(id, &imagefsproto.BucketGrant{
-		Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: ts.bucket, ForcePathStyle: true,
-		AccessKeyId: cfg.AccessKeyID, SecretAccessKey: cfg.SecretAccessKey, ExpiresAt: timestamppb.New(time.Now().Add(time.Hour)),
-	}); err != nil {
+	if err := d.grant(id, ts.grant(ts.bucket)); err != nil {
 		t.Fatal(err)
 	}
 }

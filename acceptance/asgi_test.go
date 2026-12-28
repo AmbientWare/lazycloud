@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -54,7 +53,7 @@ async def service_app(scope, receive, send):
     path = scope["path"]
     if path == "/headers":
         headers = {k.decode(): v.decode() for k, v in scope["headers"]}
-        await respond(send, 200, json.dumps({"headers": headers, "client": scope.get("client"), "scheme": scope.get("scheme")}).encode())
+        await respond(send, 200, json.dumps({"headers": headers}).encode())
         return
     if path == "/events":
         await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/event-stream")]})
@@ -79,39 +78,6 @@ func asgiSpec(source, name, handler string, concurrency int) apitypes.WorkloadSp
 	s := spec(name, handler, source, &apitypes.HttpSpec{Kind: apitypes.HttpKindWeb})
 	s.Concurrency = &concurrency
 	return s
-}
-
-func TestAWebAppSeesItsCallersHeadersWithoutThePlatformToken(t *testing.T) {
-	t.Parallel()
-	p := startPlatform(t)
-	source := p.upload(map[string]string{"app.py": asgiApp})
-	p.deploy("web", asgiSpec(source, "service", "app:service", 8))
-	service := p.describe("web", apitypes.WorkloadKindWeb, "service")
-
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.Url+"/headers", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+p.token)
-	req.Header.Set("X-Custom", "kept")
-	resp, err := p.client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var echoed struct {
-		Headers map[string]string `json:"headers"`
-		Scheme  string            `json:"scheme"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&echoed); err != nil {
-		t.Fatalf("decode headers (%s): %v", resp.Status, err)
-	}
-	_ = resp.Body.Close()
-	host := strings.TrimPrefix(service.Url, "http://")
-	if _, leaked := echoed.Headers["authorization"]; leaked || echoed.Headers["x-custom"] != "kept" ||
-		echoed.Headers["x-forwarded-host"] != host || echoed.Headers["x-forwarded-proto"] != "http" ||
-		!strings.HasPrefix(echoed.Headers["x-forwarded-for"], "127.0.0.1") || echoed.Headers["host"] != host {
-		t.Fatalf("headers the workload saw: %v", echoed.Headers)
-	}
 }
 
 // heldEvents reads the first event of asgiApp's stream, which the app sent

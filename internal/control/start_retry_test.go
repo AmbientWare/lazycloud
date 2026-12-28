@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 )
 
@@ -56,13 +57,11 @@ func TestResumeAndUnchangedRedeployRestartAStoppedRelease(t *testing.T) {
 
 func stopStarting(t *testing.T, pool *pgxpool.Pool, release uuid.UUID) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `
+	dbtest.Exec(t, pool, `
 with live as (
     update containers set state = 'stopped', stop_reason = 'start_failed', exit_message = 'pull image: not found',
            stopped_at = now() - interval '1 hour'
     where release_id = $1 and state <> 'stopped'
 )
-update releases set start_failures = 100 where id = $1`, release); err != nil {
-		t.Fatal(err)
-	}
+update releases set start_failures = 100 where id = $1`, release)
 }

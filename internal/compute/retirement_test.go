@@ -22,11 +22,6 @@ func cloudHost(t *testing.T, o owners, market compute.Market, instance string) c
 	})
 }
 
-func idleFor(t *testing.T, o owners, host compute.HostID, ago time.Duration) {
-	t.Helper()
-	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - make_interval(secs => $2) where id = $1", uuid.UUID(host), ago.Seconds())
-}
-
 func terminated(e *ec2fake.Emulator) []string {
 	var out []string
 	for _, c := range e.Calls("TerminateInstances") {
@@ -48,10 +43,10 @@ func TestIdleHostsLeaveOnlyBeyondTheWarmTargetAndTerminate(t *testing.T) {
 	idle := cloudHost(t, o, compute.MarketSpot, "i-0000000000000a002")
 	busy := cloudHost(t, o, compute.MarketSpot, "i-0000000000000a003")
 	other := cloudHost(t, o, compute.MarketOnDemand, "i-0000000000000a004")
-	idleFor(t, o, oldest, 48*time.Hour)
-	idleFor(t, o, idle, 24*time.Hour)
-	idleFor(t, o, busy, 48*time.Hour)
-	idleFor(t, o, other, 48*time.Hour)
+	ago(t, o, oldest, "phase_at", 48*time.Hour)
+	ago(t, o, idle, "phase_at", 24*time.Hour)
+	ago(t, o, busy, "phase_at", 48*time.Hour)
+	ago(t, o, other, "phase_at", 48*time.Hour)
 	dbtest.Exec(t, o.pool, `
 insert into containers (id, workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
 values (uuidv7(interval '-1 hour'), $1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1500, 1 << 28, now(), now())`, dev, newRelease(t, o.pool, dev, `{}`), uuid.UUID(busy))
@@ -78,7 +73,7 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 	t.Parallel()
 	t.Run("hosts and the instances no host records", func(t *testing.T) {
 		t.Parallel()
-		o, emulator, _ := launchFleet(t, compute.Fleet{})
+		o, emulator, _ := launchFleet(t)
 		alice := newUser(t, o.pool, "alice@example.com")
 		dev := newWorkspace(t, o.pool, "dev", alice)
 		gone := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseTerminating, Region: "us-east-2", InstanceID: "i-0000000000000b001"})
@@ -207,7 +202,7 @@ values ($1, 'us-east-2', 'us-east-2a', 20, 20, 3000, 125, 'released', $2)`, dev,
 
 	t.Run("a host that never enrolls, a launch EC2 does not list yet and an orphan in another region", func(t *testing.T) {
 		t.Parallel()
-		o, emulator, _ := launchFleet(t, compute.Fleet{})
+		o, emulator, _ := launchFleet(t)
 		stuck := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseJoining, Region: "us-east-2", InstanceID: "i-0000000000000d001"})
 		dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - interval '1 day', launched_at = now() - interval '1 day' where id = $1", uuid.UUID(stuck))
 		terminating := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseTerminating, Region: "us-east-2", InstanceID: "i-0000000000000d002"})

@@ -10,7 +10,7 @@ import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 import { useWorkspaceDeletionController } from "./controller";
 
 describe("workspace deletion controller", () => {
-  it("removes only the accepted workspace and preserves global and sibling state", async () => {
+  it("deletes a workspace once its name is typed and keeps what other workspaces cached", async () => {
     const target = workspace("workspace-2", "research");
     const sibling = workspace("workspace-1", "default");
     const queryClient = testQueryClient();
@@ -34,6 +34,9 @@ describe("workspace deletion controller", () => {
     });
 
     act(() => result.current.begin(target, true));
+    act(() => result.current.setConfirmation("researc"));
+    await act(async () => result.current.submit());
+    expect(deleteCommand).not.toHaveBeenCalled();
     act(() => result.current.setConfirmation(target.name));
     act(() => result.current.submit());
 

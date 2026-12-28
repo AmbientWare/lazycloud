@@ -15,30 +15,14 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 )
 
-type cachedLayers struct {
-	cache  *frameCache
-	layers []*layer
-}
-
-func newCachedLayers(t *testing.T, transport http.RoundTripper, sizes ...int) cachedLayers {
-	t.Helper()
-	ts := newTestStore(t)
-	out := cachedLayers{cache: newTestCache(t, transport, 256<<20)}
-	for _, size := range sizes {
-		l := ts.file(t, "a", random(size))
-		out.layers = append(out.layers, l.grantTo(out.cache))
-	}
-	return out
-}
-
 func digestOf(c byte) imagefs.Digest {
 	return imagefs.Digest("sha256:" + strings.Repeat(string(c), 64))
 }
 
 func TestSharedLayersLeaveNoCompleteTrace(t *testing.T) {
 	t.Parallel()
-	c := newCachedLayers(t, http.DefaultTransport, imagefs.FrameSize)
-	sources := layerSources{cache: c.cache}
+	cache := newTestCache(t, http.DefaultTransport, 256<<20)
+	sources := layerSources{cache: cache}
 	base, appA, appB := string(digestOf('a')), string(digestOf('b')), string(digestOf('c'))
 	grant := func(name string, layers ...string) {
 		t.Helper()
@@ -92,7 +76,7 @@ func TestSharedLayersLeaveNoCompleteTrace(t *testing.T) {
 	if !complete("c1") {
 		t.Fatal("a trace's own grant, a refresh, or another start's grant of other layers left it incomplete")
 	}
-	mounted := c.cache.mount(c.layers[0].index)
+	mounted := cache.mount(newTestStore(t).file(t, "a", random(imagefs.FrameSize)).grantTo(cache).index)
 	trace("c1", string(mounted.digest), appA)
 	if complete("c1") {
 		t.Fatal("a trace started over a mounted layer is complete")

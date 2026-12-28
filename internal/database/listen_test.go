@@ -37,7 +37,7 @@ func woken(t *testing.T, step string, wakes ...<-chan struct{}) {
 	for _, wake := range wakes {
 		select {
 		case <-wake:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testkit.WaitLimit):
 			t.Fatalf("%s: no wake", step)
 		}
 	}
@@ -114,17 +114,11 @@ func TestListenerWakesItsSubscribersWhenItsConnectionDrops(t *testing.T) {
 
 	listening := func() []int32 {
 		t.Helper()
-		var pids []int32
-		if err := pool.QueryRow(t.Context(), `select coalesce(array_agg(pid), '{}') from pg_stat_activity
-			where datname = current_database() and pid <> pg_backend_pid() and state = 'idle' and query ilike 'listen%'`).Scan(&pids); err != nil {
-			t.Fatal(err)
-		}
-		return pids
+		return dbtest.One[[]int32](t, pool, `select coalesce(array_agg(pid), '{}') from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid() and state = 'idle' and query ilike 'listen%'`)
 	}
 	dropped := listening()
-	if _, err := pool.Exec(t.Context(), "select pg_terminate_backend(pid) from unnest($1::int[]) pid", dropped); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "select pg_terminate_backend(pid) from unnest($1::int[]) pid", dropped)
 	woken(t, "after the connection dropped", wake)
 	unwoken(t, "after the connection dropped, a subscriber to notifications only", notified)
 
