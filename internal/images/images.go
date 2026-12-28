@@ -35,6 +35,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
@@ -295,6 +296,9 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 		host, err := registryHost(ref)
 		if err != nil {
 			return "", err
+		}
+		if slices.Contains(platformimages.Builds(), ref) {
+			return ref, nil
 		}
 		if ref != managed {
 			if host == i.config.Registry {
@@ -749,10 +753,7 @@ func (i *Images) BuildCommandOf(ctx context.Context, host compute.HostID, start 
 	var missing *secrets.NotFoundError
 	if errors.As(err, &missing) {
 		reason := fmt.Sprintf("secret %s was deleted before the build started", missing.Name)
-		if err := i.failBuild(ctx, start.Build, row.Digest, buildEnd{failure: reason, stop: true}); err != nil && !errors.Is(err, ErrStaleBuild) {
-			return BuildCommand{}, err
-		}
-		return BuildCommand{}, ErrStaleBuild
+		return BuildCommand{}, i.refuseBuild(ctx, start.Build, row.Digest, buildEnd{failure: reason, stop: true})
 	}
 	if err != nil {
 		return BuildCommand{}, fmt.Errorf("read build secrets: %w", err)
@@ -763,13 +764,23 @@ func (i *Images) BuildCommandOf(ctx context.Context, host compute.HostID, start 
 			return BuildCommand{}, fmt.Errorf("decode registry logins: %w", err)
 		}
 	}
+	dockerfile, copies, err := i.fromPlatformRegistry(ctx, row.Dockerfile, row.Architecture)
+	var unconvertible *ConversionError
+	if errors.As(err, &unconvertible) {
+		return BuildCommand{}, i.refuseBuild(ctx, start.Build, row.Digest, buildEnd{failure: "the platform has no copy of an image it builds with: " + unconvertible.Reason, transient: true, stop: true})
+	}
+	if err != nil {
+		return BuildCommand{}, err
+	}
 	base := dockerfileBase(row.Dockerfile)
 	target := i.config.targetOf(row.PlatformHost, row.WorkspaceID, row.Digest, row.Forced)
 	image := target.repository
 	cache := i.config.cacheRepository(row.WorkspaceID)
 	access := hostAccess{push: []string{image, cache}}
-	if repository, _ := i.config.repositoryOf(base); repository != "" {
-		access.pull = []string{repository}
+	for _, reference := range append(copies, base) {
+		if repository, _ := i.config.repositoryOf(reference); repository != "" {
+			access.pull = append(access.pull, repository)
+		}
 	}
 	platform, err := i.login.host(ctx, access, row.DeadlineAt.Add(time.Minute))
 	if err != nil {
@@ -779,7 +790,7 @@ func (i *Images) BuildCommandOf(ctx context.Context, host compute.HostID, start 
 		auth[i.config.Registry] = *platform
 	}
 	command := BuildCommand{
-		Build: start.Build, Attempt: start.Attempt, Dockerfile: row.Dockerfile,
+		Build: start.Build, Attempt: start.Attempt, Dockerfile: dockerfile,
 		Context: row.ContextSha256, Workspace: identity.WorkspaceID(row.WorkspaceID),
 		Platform:       "linux/" + row.Architecture,
 		PushRepository: i.config.Registry + "/" + image,
@@ -791,6 +802,13 @@ func (i *Images) BuildCommandOf(ctx context.Context, host compute.HostID, start 
 		command.CacheWorkspace = &command.Workspace
 	}
 	return command, nil
+}
+
+func (i *Images) refuseBuild(ctx context.Context, build uuid.UUID, digest []byte, end buildEnd) error {
+	if err := i.failBuild(ctx, build, digest, end); err != nil && !errors.Is(err, ErrStaleBuild) {
+		return err
+	}
+	return ErrStaleBuild
 }
 
 func workspaceBaseCacheTag(workspace uuid.UUID, architecture, base string) string {
@@ -821,7 +839,7 @@ type BuildOutcome struct {
 // has a converted pair. Until then CompleteBuild returns the layers to
 // convert, and the host reports the digest again with them converted.
 func (i *Images) CompleteBuild(ctx context.Context, host compute.HostID, container execution.ContainerID, outcome BuildOutcome) ([]LayerUpload, error) {
-	build, _, err := i.execution.LiveBuildContainer(ctx, host, container)
+	build, attempt, err := i.execution.LiveBuildContainer(ctx, host, container)
 	if err != nil {
 		return nil, err
 	}
@@ -834,6 +852,9 @@ func (i *Images) CompleteBuild(ctx context.Context, host compute.HostID, contain
 			return err
 		}
 		return i.endUploads(ctx, uuid.UUID(container))
+	}
+	if outcome.Transient && attempt < maxAttempts {
+		return nil, i.endUploads(ctx, uuid.UUID(container))
 	}
 	if outcome.Failure != "" {
 		return nil, fail(outcome.Failure, outcome.Transient)

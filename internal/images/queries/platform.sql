@@ -11,6 +11,11 @@ left join hosts h on h.id = q.id
 left join platform_images p
     on (p.reference = any(@refs::text[]) and p.architecture = h.architecture) or p.mirror = any(@mirrors::text[]);
 
+-- name: PlatformSources :many
+select r.reference::text as reference, p.mirror, p.traceparent, p.failure, p.failure_transient, p.failed_at
+from unnest(@refs::text[]) as r (reference)
+left join platform_images p on p.reference = r.reference and p.architecture = @architecture;
+
 -- name: ClaimPlatformImage :one
 -- Takes the conversion lease of a platform image unless another owner
 -- holds it or its last attempt failed within its retry period, and

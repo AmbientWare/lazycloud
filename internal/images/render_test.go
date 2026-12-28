@@ -8,6 +8,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
 )
 
 const (
@@ -33,7 +34,7 @@ func installs(t *testing.T, lines []string) []string {
 	var pythons []string
 	copied := false
 	for _, line := range lines {
-		if strings.HasPrefix(line, "COPY --from="+uvImage+" ") {
+		if strings.HasPrefix(line, "COPY --from="+platformimages.UV+" ") {
 			copied = true
 		}
 		if strings.Contains(line, "pip install") && !strings.Contains(line, "uv pip install") {
@@ -150,5 +151,21 @@ func TestAnImageWithoutPythonGetsNone(t *testing.T) {
 		if _, err := validate(def); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 			t.Errorf("%s without python_version: %v, want an invalid request", name, err)
 		}
+	}
+}
+
+func TestIncludedFilesAreBesideTheCommandsThatReadThem(t *testing.T) {
+	t.Parallel()
+	files := &apitypes.SourceRef{Sha256: strings.Repeat("a", 64)}
+	def := apitypes.ImageDefinition{PythonVersion: new("3.12"), PythonPackages: &[]string{"numpy"}, Commands: &[]string{"ls assets"}, Context: files}
+	dockerfile := strings.Join(renderLines(t, def), "\n")
+	folder, install := strings.Index(dockerfile, "WORKDIR "+workdir), strings.Index(dockerfile, "uv pip install")
+	copied, command := strings.Index(dockerfile, `COPY ["./", "./"]`), strings.Index(dockerfile, "ls assets")
+	if folder < 0 || folder > copied || copied < install || command < copied {
+		t.Errorf("the files are not copied after the packages and before the commands:\n%s", dockerfile)
+	}
+	def = apitypes.ImageDefinition{Dockerfile: new("FROM scratch\nCOPY assets /assets\n"), Commands: &[]string{"ls /assets"}, Context: files}
+	if dockerfile := strings.Join(renderLines(t, def), "\n"); strings.Contains(dockerfile, `COPY ["./"`) {
+		t.Errorf("files a Dockerfile did not copy are in its image:\n%s", dockerfile)
 	}
 }

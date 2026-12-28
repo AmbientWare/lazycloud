@@ -170,6 +170,53 @@ func (q *Queries) PlatformImages(ctx context.Context, arg PlatformImagesParams) 
 	return items, nil
 }
 
+const platformSources = `-- name: PlatformSources :many
+select r.reference::text as reference, p.mirror, p.traceparent, p.failure, p.failure_transient, p.failed_at
+from unnest($1::text[]) as r (reference)
+left join platform_images p on p.reference = r.reference and p.architecture = $2
+`
+
+type PlatformSourcesParams struct {
+	Refs         []string
+	Architecture string
+}
+
+type PlatformSourcesRow struct {
+	Reference        string
+	Mirror           *string
+	Traceparent      *string
+	Failure          *string
+	FailureTransient *bool
+	FailedAt         *time.Time
+}
+
+func (q *Queries) PlatformSources(ctx context.Context, arg PlatformSourcesParams) ([]PlatformSourcesRow, error) {
+	rows, err := q.db.Query(ctx, platformSources, arg.Refs, arg.Architecture)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PlatformSourcesRow
+	for rows.Next() {
+		var i PlatformSourcesRow
+		if err := rows.Scan(
+			&i.Reference,
+			&i.Mirror,
+			&i.Traceparent,
+			&i.Failure,
+			&i.FailureTransient,
+			&i.FailedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const renewPlatformImage = `-- name: RenewPlatformImage :execrows
 update platform_images set leased_until = now() + make_interval(secs => $1::float8)
 where reference = $2 and architecture = $3 and lease_token = $4::uuid

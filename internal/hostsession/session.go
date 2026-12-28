@@ -367,6 +367,9 @@ func (sess *session) syncCommands(ctx context.Context) error {
 		}
 	}
 	sess.endStarts(ctx, starting)
+	if err := sess.syncBuilds(ctx, cache, derived); err != nil {
+		return err
+	}
 	sess.namesStale = sess.namesStale || len(starting) > 0
 	if sess.builds.set(sess.server.listener, slices.Sorted(maps.Keys(cache.waits))...) {
 		select {
@@ -376,9 +379,6 @@ func (sess *session) syncCommands(ctx context.Context) error {
 	}
 	if err := sess.server.images.RecordUses(ctx, cache.started); err != nil {
 		return sess.server.grpcError(ctx, err)
-	}
-	if err := sess.syncBuilds(ctx, derived); err != nil {
-		return err
 	}
 	for _, stop := range commands.Stop {
 		id := "stop:" + stop.Container.String()
@@ -435,8 +435,7 @@ func (sess *session) sendStart(ctx context.Context, cache *syncCache, id string,
 		return true, nil
 	case errors.As(err, &converting):
 		sess.waiting(ctx, start.Container, "platform_conversion", converting.Traceparent)
-		sess.server.convertPlatform(converting.Reference, converting.Architecture, telemetry.TraceParentOf(ctx)) //nolint:contextcheck // Conversions run under the server's lifetime.
-		cache.waits[images.PlatformConverted] = true
+		sess.awaitPlatform(cache, converting.Reference, converting.Architecture, telemetry.TraceParentOf(ctx)) //nolint:contextcheck // Conversions run under the server's lifetime.
 		return true, nil
 	case errors.Is(err, images.ErrNotReady) || errors.Is(err, images.ErrNotConverted):
 		sess.waiting(ctx, start.Container, "image", "")

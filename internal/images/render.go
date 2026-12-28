@@ -19,13 +19,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
 )
 
 const (
-	uvImage            = "ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c"
 	pythonBaseOS       = "docker.io/library/debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
-	defaultBase        = "docker.io/library/buildpack-deps:trixie-curl@sha256:0ef1f7985094f84de459839374fcab108f9d03dd4b324b68bdc6daf7a7905f4c"
-	micromambaImage    = "docker.io/mambaorg/micromamba:2.9.0@sha256:e0a99b0f17a759e14c2f967dc0ca2d3a3c1ca3c62955f4d20bba770eaaf0184d"
 	poetryVersion      = "2.2.1"
 	managedPython      = "/opt/runtime-python"
 	projectEnvironment = "/opt/lazycloud/.venv"
@@ -175,7 +173,7 @@ func validate(def apitypes.ImageDefinition) (spec, error) {
 		case s.stepsUseUV():
 			return spec{}, apitypes.Invalid("Python packages and projects need python_version")
 		case s.base == "" && s.dockerfile == "":
-			s.base = defaultBase
+			s.base = platformimages.BuildBase
 		}
 	}
 	return s, nil
@@ -276,6 +274,14 @@ func cleanStep(step apitypes.ImageStep) (*apitypes.ImageStep, error) {
 	return &out, nil
 }
 
+func (s spec) project() bool {
+	return slices.ContainsFunc(s.steps, func(step apitypes.ImageStep) bool { return projectKind(step.Kind) })
+}
+
+func (s spec) readsContext(step apitypes.ImageStep) bool {
+	return projectKind(step.Kind) || step.Kind == apitypes.Shell && s.context != nil && s.dockerfile == ""
+}
+
 func (s spec) managed() bool { return s.base == "" && s.dockerfile == "" }
 
 func (s spec) baseReference(managedBase string) string {
@@ -294,7 +300,7 @@ func (s spec) render(managedBase string, pin func(string) (string, error)) (stri
 		lines = strings.Split(strings.TrimRight(s.dockerfile, "\n"), "\n")
 	} else {
 		lines = []string{"FROM " + s.baseReference(managedBase)}
-		if slices.ContainsFunc(s.steps, func(step apitypes.ImageStep) bool { return projectKind(step.Kind) }) {
+		if slices.ContainsFunc(s.ordered(), s.readsContext) {
 			lines = append(lines, "WORKDIR "+workdir)
 		}
 	}
@@ -311,7 +317,7 @@ func (s spec) render(managedBase string, pin func(string) (string, error)) (stri
 	for _, cmd := range commands {
 		lines = append(lines, cmd...)
 	}
-	if slices.ContainsFunc(s.steps, func(step apitypes.ImageStep) bool { return projectKind(step.Kind) }) {
+	if s.project() {
 		parts := strings.Split(*s.python, ".")
 		tuple := strings.Join(parts, ", ")
 		check := fmt.Sprintf("import sys; assert sys.version_info[:%d] == (%s), sys.version", len(parts), tuple)
@@ -382,13 +388,13 @@ func (s spec) pythonSetup() (string, []string) {
 	var lines []string
 	if s.micromamba {
 		lines = append(lines,
-			"COPY --from="+micromambaImage+" /bin/micromamba /usr/local/bin/",
+			"COPY --from="+platformimages.Micromamba+" /bin/micromamba /usr/local/bin/",
 			"ENV MAMBA_ROOT_PREFIX=/opt/micromamba",
 			"ENV PATH=${MAMBA_ROOT_PREFIX}/bin:${PATH}",
 		)
 	}
 	if install != "" || s.stepsUseUV() {
-		lines = append(lines, "COPY --from="+uvImage+" /uv /uvx /usr/local/bin/")
+		lines = append(lines, "COPY --from="+platformimages.UV+" /uv /uvx /usr/local/bin/")
 	}
 	if s.micromamba && !slices.ContainsFunc(s.steps, func(step apitypes.ImageStep) bool { return step.Kind == apitypes.MicromambaEnvironment }) {
 		lines = append(lines, "RUN micromamba create -y -n base -c conda-forge python="+*s.python+" pip && micromamba clean --all --yes")
@@ -468,7 +474,7 @@ ENV UV_PYTHON_INSTALL_DIR=` + managedPython + `
 # pip installs into it as into a python image's. The standard library's
 # bytecode uses unchecked hashes: imports never stat the sources, and
 # clamped file times leave it valid.
-RUN --mount=from=` + uvImage + `,source=/uv,target=/usr/local/bin/uv \
+RUN --mount=from=` + platformimages.UV + `,source=/uv,target=/usr/local/bin/uv \
     set -eu; \
     export UV_NO_CACHE=1; \
     uv python install "$PYTHON_VERSION" --managed-python --no-bin; \
@@ -484,7 +490,7 @@ CMD ["python3"]
 `
 }
 
-func (s spec) installCommands(python string) ([][]string, error) {
+func (s spec) ordered() []apitypes.ImageStep {
 	ordered := make([]apitypes.ImageStep, 0, len(s.steps)+len(s.commands)+1)
 	if len(s.packages) > 0 {
 		packages := s.packages
@@ -495,7 +501,10 @@ func (s spec) installCommands(python string) ([][]string, error) {
 		command := c
 		ordered = append(ordered, apitypes.ImageStep{Kind: apitypes.Shell, Command: &command})
 	}
+	return ordered
+}
 
+func (s spec) installCommands(python string) ([][]string, error) {
 	var out [][]string
 	var pendingKind apitypes.ImageStepKind
 	var pending []string
@@ -505,7 +514,13 @@ func (s spec) installCommands(python string) ([][]string, error) {
 		}
 		pendingKind, pending = "", nil
 	}
-	for _, step := range ordered {
+	copied := false
+	for _, step := range s.ordered() {
+		if !copied && s.readsContext(step) {
+			flush()
+			out = append(out, []string{`COPY ["./", "./"]`})
+			copied = true
+		}
 		switch step.Kind {
 		case apitypes.Pip, apitypes.Micromamba:
 			args := *step.Args
@@ -576,7 +591,6 @@ func projectInstall(step apitypes.ImageStep, python string) []string {
 	}
 	if step.Kind == apitypes.MicromambaEnvironment {
 		return []string{
-			`COPY ["./", "./"]`,
 			"RUN " + shellJoin("micromamba", "create", "-y", "-n", "base", "--file", path, "python="+extras[0], "pip") + " && micromamba clean --all --yes",
 		}
 	}
@@ -613,7 +627,6 @@ func projectInstall(step apitypes.ImageStep, python string) []string {
 	case apitypes.Shell, apitypes.Docker, apitypes.Pip, apitypes.Micromamba, apitypes.MicromambaEnvironment:
 	}
 	return []string{
-		`COPY ["./", "./"]`,
 		"ENV UV_PROJECT_ENVIRONMENT=" + projectEnvironment,
 		"RUN export UV_NO_CACHE=1 && " + command,
 		"ENV VIRTUAL_ENV=${UV_PROJECT_ENVIRONMENT}",
@@ -632,7 +645,7 @@ func runShell(command string) (string, error) {
 	return "RUN " + npmCache + " <<'" + delimiter + "'\n" + command + "\n" + delimiter, nil
 }
 
-func toolImage(ref string) bool { return ref == uvImage || ref == micromambaImage }
+func toolImage(ref string) bool { return ref == platformimages.UV || ref == platformimages.Micromamba }
 
 var directive = regexp.MustCompile(`^#\s*[A-Za-z][A-Za-z0-9]*\s*=`)
 

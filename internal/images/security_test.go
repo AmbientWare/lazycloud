@@ -140,6 +140,7 @@ func TestBaseImagesMustBePublicRegistries(t *testing.T) {
 func TestForcedRebuildsAndCachesStayInTheirWorkspace(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.copyBuildImages(t)
 	a, b := f.workspace(t, "a"), f.workspace(t, "b")
 	host := f.host(t)
 	first, err := f.images.Build(t.Context(), a, numpy(), false)
@@ -219,6 +220,7 @@ func TestForcedRebuildsAndCachesStayInTheirWorkspace(t *testing.T) {
 func TestBuildsOnCustomerHostsNeverPublishForOtherWorkspaces(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.copyBuildImages(t)
 	a, b := f.workspace(t, "a"), f.workspace(t, "b")
 	host := f.host(t)
 	first, err := f.images.Build(t.Context(), a, numpy(), false)
