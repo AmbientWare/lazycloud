@@ -508,8 +508,12 @@ var waitForever = app.Function("wait_forever", func(ctx context.Context, _ lazyc
 
 var _ = app.Function("watching", func(ctx context.Context, _ lazycloud.None) (map[string]bool, error) {
 	var seen []lazycloud.PendingProgress
-	watched := lazycloud.WithProgress(ctx, func(pending lazycloud.PendingProgress) { seen = append(seen, pending) })
-	call := must(woken.Spawn(watched, lazycloud.None{}))
+	told := lazycloud.CurrentTaskID(ctx)
+	watched := lazycloud.WithProgress(ctx, func(pending lazycloud.PendingProgress) {
+		seen = append(seen, pending)
+		check(watchers.Set(ctx, told, true))
+	})
+	call := must(woken.SpawnArgs(watched, lazycloud.Args{"told": must(watcherTold.Spawn(ctx, watcher{Name: told}))}))
 	must(call.Get(watched))
 	first, last := seen[0], seen[len(seen)-1]
 	return map[string]bool{
@@ -517,9 +521,28 @@ var _ = app.Function("watching", func(ctx context.Context, _ lazycloud.None) (ma
 	}, nil
 }, standard)
 
-var woken = app.Function("woken", func(context.Context, lazycloud.None) (lazycloud.None, error) {
-	return lazycloud.None{}, nil
-}, standard)
+type watcher struct {
+	Name string `json:"name"`
+}
+
+var (
+	watchers = lazycloud.Map[bool]{Name: "conformance/watchers"}
+
+	// A call that depends on this one stays queued until its caller was told
+	// why, however slowly the caller gets to waiting.
+	watcherTold = app.Function("watcher_told", func(ctx context.Context, in watcher) (bool, error) {
+		for !must(watchers.Has(ctx, in.Name)) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		return true, nil
+	}, standard)
+)
+
+type wake struct {
+	Told bool `json:"told"`
+}
+
+var woken = app.Function("woken", func(_ context.Context, in wake) (bool, error) { return in.Told, nil }, standard)
 
 var _ = app.Function("exchange", func(ctx context.Context, _ lazycloud.None) (map[string]any, error) {
 	held := map[string]any{"count": 3.0, "ratio": 0.5, "none": nil, "words": []any{"é", "✓"}}

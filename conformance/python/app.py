@@ -624,18 +624,37 @@ def wait_forever() -> None:
     threading.Event().wait()
 
 
+watchers = lazycloud.Map("conformance/watchers")
+
+
 @app.function(**SMALL)
 def watching() -> dict[str, bool]:
     seen: list[tuple[str, bool]] = []
-    with lazycloud.progress(lambda pending: seen.append((pending.task_id, bool(pending.reason)))):
-        call = woken.spawn()
+    told = lazycloud.current_task_id()
+
+    def report(pending: lazycloud.PendingProgress) -> None:
+        seen.append((pending.task_id, bool(pending.reason)))
+        watchers[told] = True
+
+    blocker = watcher_told.spawn(told)
+    with lazycloud.progress(report):
+        call = woken.spawn(blocker)
         call.get()
     return {"told": seen[0] == (call.id, True), "cleared": seen[-1] == (call.id, False)}
 
 
 @app.function(**SMALL)
-def woken() -> None:
-    return None
+def watcher_told(name: str) -> bool:
+    # A call that depends on this one stays queued until its caller was told
+    # why, however slowly the caller gets to waiting.
+    while name not in watchers:
+        time.sleep(0.01)
+    return True
+
+
+@app.function(**SMALL)
+def woken(told: bool) -> bool:
+    return told
 
 
 @app.function(**SMALL)

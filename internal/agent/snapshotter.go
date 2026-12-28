@@ -20,7 +20,7 @@ func (a *Agent) replaceSnapshotter(ctx context.Context) error {
 			return fmt.Errorf("list local disks: %w", err)
 		}
 		for _, d := range disks {
-			attached = attached || d.Attached
+			attached = attached || d.Mountpoint != ""
 		}
 	}
 	if len(list) > 0 || attached {

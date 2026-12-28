@@ -54,8 +54,10 @@ func (a *Agent) leaseFile(container string) string {
 	return filepath.Join(a.leaseDir(), container+".json")
 }
 
+func (a *Agent) diskMounts() string { return filepath.Join(a.cfg.StateDir, "disks", "mounts") }
+
 func (a *Agent) diskMount(container, disk string) string {
-	return filepath.Join(a.cfg.StateDir, "disks", "mounts", container, disk)
+	return filepath.Join(a.diskMounts(), container, disk)
 }
 
 type diskLocks struct {
@@ -525,7 +527,8 @@ func (a *Agent) recoverDisks(ctx context.Context) {
 		c.disks.mu.Unlock()
 	}
 	for _, d := range disks {
-		if d.Attached && !running[d.DiskID] {
+		attachedHere := strings.HasPrefix(d.Mountpoint, a.diskMounts()+"/")
+		if attachedHere && !running[d.DiskID] {
 			if err := a.diskEngine.Recover(ctx, d.DiskID); err != nil {
 				a.log.Warn("recovering a disk failed", "disk_id", d.DiskID, "error", err)
 			}
