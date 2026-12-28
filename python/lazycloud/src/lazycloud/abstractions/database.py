@@ -42,7 +42,6 @@ AccessName: TypeAlias = Literal["admin", "read_write", "read_only"]
 
 
 def database_disk_gib(value: str) -> int:
-    """A disk size such as ``"20Gi"`` as whole gibibytes."""
     try:
         mib = parse_memory_mib(value) if isinstance(value, str) else None
     except ValueError:
@@ -106,7 +105,6 @@ def database_update_request(
     high_availability: bool | None = None,
     public: bool | None = None,
 ) -> api.UpdateDatabaseRequest:
-    """The request that changes what is given; an empty `disk_limit` stops auto growth."""
     from lazycloud.contracts.api import UpdateDatabaseRequest
 
     fields: dict[str, object] = {

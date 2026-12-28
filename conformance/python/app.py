@@ -599,7 +599,6 @@ def leaving() -> dict[str, Any]:
 
 
 def attached(container: str) -> tuple[str, int | None]:
-    """What a container printed, and how it ended."""
     with contextlib.redirect_stderr(io.StringIO()) as output, lazycloud.remote_output():
         ended = lazycloud.Container(container).attach()
     return output.getvalue(), ended.exit_code

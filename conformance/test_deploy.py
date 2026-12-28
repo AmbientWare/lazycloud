@@ -38,7 +38,6 @@ LANGUAGES: dict[str, Any] = json.loads((SUITE / "languages.json").read_text())
 EXPECTED: dict[str, Any] = json.loads((SUITE / "options.json").read_text())
 NAMES: dict[str, Any] = json.loads((SUITE / "names.json").read_text())
 Json = dict[str, Any]
-# Every public name by its path, with the arguments of those that take any.
 Surface = dict[str, list[str] | None]
 ABSENT = object()
 SEARCHED = os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]])
@@ -486,7 +485,6 @@ def misnamed_arguments(
 ) -> Iterator[tuple[str, str]]:
     wanted = {arg.strip("*?"): arg for arg in want}
     positional = got[: got.index("*") if "*" in got else None]
-    # A language decides where the argument that takes any number goes.
     given = [arg.strip("?") for arg in positional if arg.strip("?") in wanted]
     if given != (ordered := [arg for arg in wanted if arg in given]):
         yield "", f"takes {', '.join(given)} in this order; want {', '.join(ordered)}"

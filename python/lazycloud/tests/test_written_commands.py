@@ -27,7 +27,6 @@ WRITTEN_IN = (
 )
 READMES = ("*.md", "python/*/README.md", "conformance/README.md")
 
-# Prose, code and scripts each have their own places where a command can start.
 _COMMAND = r"(?:uv run |uvx )?lazycloud (?!\")(?P<rest>[^\n]*)"
 _IN_PROSE = re.compile(rf"(?:^[ \t]*(?:\$ |#+ )?|(?P<quote>`)){_COMMAND}", re.MULTILINE)
 _IN_CODE = re.compile(rf"""(?:^[ \t]*(?://|\#)[ \t]+|(?P<quote>[`"'])){_COMMAND}""", re.MULTILINE)

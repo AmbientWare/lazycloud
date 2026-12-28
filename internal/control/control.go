@@ -32,12 +32,8 @@ import (
 // ErrNotFound means the app or function does not exist.
 var ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
 
-// ErrNothingToDeploy rejects a deploy that lists no workload and does not
-// prune.
 var ErrNothingToDeploy error = apitypes.Invalid("a deploy needs at least one workload unless it prunes")
 
-// workloadLabel names a workload in a message by what its owner deployed, so
-// a devbox is not called a pod.
 func workloadLabel(w apitypes.DeploymentPlanWorkload) string {
 	kind := string(w.Kind)
 	switch {

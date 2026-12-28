@@ -1,5 +1,3 @@
-"""The SDK's names for what the platform answers with."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass

@@ -324,7 +324,6 @@ class Terminal:
 
 
 def sdk_terminal() -> Terminal:
-    """Where the SDK's own calls print: standard error, and nowhere inside a container."""
     return Terminal(default_enabled=is_local())
 
 

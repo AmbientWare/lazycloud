@@ -133,7 +133,6 @@ class _Wait:
         self._deadline = None if timeout is None else time.monotonic() + timeout
 
     def once(self) -> ProcessInfo:
-        """The process once it exited or a few seconds passed; an error at the deadline."""
         hold = PROCESS_WAIT_SECONDS
         if self._deadline is not None:
             hold = max(0.0, min(hold, self._deadline - time.monotonic()))
@@ -148,8 +147,6 @@ class _Wait:
 
 
 class _Unread:
-    """The lines of an output that grows, each once and only when it is whole."""
-
     def __init__(self) -> None:
         self._read = 0
 

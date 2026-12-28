@@ -384,7 +384,6 @@ func idleLimit(seconds int) *int32 {
 	return new(arith.ClampInt32(seconds))
 }
 
-// KeepWarm is how long a container stays up while idle, after a change.
 type KeepWarm struct {
 	Seconds   int
 	ExpiresAt *time.Time

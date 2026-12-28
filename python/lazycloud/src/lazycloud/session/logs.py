@@ -19,7 +19,6 @@ def resumed_stream(
     after: int = 0,
     tail: int | None = None,
 ) -> Iterator[EntryT]:
-    """The entries of a stream that `open_stream(after, tail)` opens again where it dropped."""
     entries: Iterator[EntryT] | None = None
 
     def next_entry() -> EntryT | None:
@@ -43,7 +42,6 @@ def read_logs(
     tail: int | None,
     after: int,
 ) -> Iterator[LogEntry]:
-    """What a `logs(tail, after, follow)` method yields."""
     for entry in resumed_stream(open_stream, after=after, tail=tail):
         yield log_entry(entry)
 

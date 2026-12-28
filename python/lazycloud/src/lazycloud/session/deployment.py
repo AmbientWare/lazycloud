@@ -61,7 +61,6 @@ def plan_app(
     workspace: str,
     source_root: str | Path | None = None,
 ) -> DeploymentPlan:
-    """What a deploy from `source_root` would change, once its code is found there."""
     root = _source_directory(source_root)
     for function in target.functions:
         function.source(root)
@@ -349,7 +348,6 @@ def prepare_workload(
 def resolve_workload(
     client: ApiClient, workspace: str, reference: str, *, app: str | None = None
 ) -> tuple[WorkloadInfo, int | None]:
-    """The workload of a name or id, and the version that "add-v3" names."""
     try:
         workload_id = UUID(reference)
     except ValueError:

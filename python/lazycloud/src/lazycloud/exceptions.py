@@ -229,7 +229,10 @@ class DatabaseNotReadyError(SdkError):
 
 
 class SandboxConnectionError(SdkError):
-    """A sandbox did not start or become ready. It was stopped, unless `cleanup_error` is set."""
+    """A sandbox did not start or become ready, or its snapshot failed.
+
+    One that `create` started was stopped, unless `cleanup_error` says why that failed.
+    """
 
     def __init__(
         self, message: str, *, container_id: str, cleanup_error: Exception | None = None

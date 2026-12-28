@@ -52,8 +52,6 @@ REGIONS = ("us-east", "us-west", "eu-central", "eu-north", "ap-southeast")
 
 @dataclass(kw_only=True, eq=False)
 class WorkloadOptions:
-    """What every kind of workload takes. Options are checked and copied when it is made."""
-
     _app: str = field(repr=False)
     _workspace: str | None = field(default=None, repr=False)
     name: str
@@ -113,8 +111,6 @@ class WorkloadOptions:
 
 @dataclass(kw_only=True, eq=False)
 class HandlerOptions(WorkloadOptions):
-    """The options of what runs the user's own code. Times are in seconds."""
-
     timeout: int | None = None
     concurrency: int | None = None
     keep_warm: int | None = None
@@ -135,8 +131,6 @@ HandlerOptionsT = TypeVar("HandlerOptionsT", bound=HandlerOptions)
 
 
 class OptionsDefinition(Generic[OptionsT]):
-    """A workload's options as deploy and the CLI read them."""
-
     kind: ClassVar[DeploymentKind]
 
     def __init__(self, options: OptionsT) -> None:
@@ -169,7 +163,6 @@ class OptionsDefinition(Generic[OptionsT]):
         return declared_databases(self.options.databases)
 
     def _spec(self, *, source_sha256: str, image: BuiltImage, **own: Any) -> WorkloadSpec:
-        """The workload's definition in the API: its common options and the fields `own` names."""
         from lazycloud._shared.options import option_problems
         from lazycloud.contracts.api import WorkloadSpec
 

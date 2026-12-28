@@ -397,8 +397,6 @@ class App:
     ) -> Callable[[Callable[..., Any]], Realtime]:
         """Register a function to answer the messages of WebSocket connections.
 
-        `concurrency` is then how many connections each worker holds open.
-
         Args:
             name: What it is deployed as.
             domain: A domain of your own to answer on.
@@ -419,7 +417,7 @@ class App:
             disk: The most a container may write outside its volumes and disks.
             gpu, gpu_count: The GPU models that will do, best first, and how many.
             timeout: The most seconds one request may take; 180 unless set.
-            concurrency: How many requests each worker serves at once.
+            concurrency: How many connections each worker holds open at once.
             keep_warm: The seconds an idle container waits for another request; 180 unless set.
             max_pending_tasks: How many may wait before more are refused.
             autoscaler: How many containers run and when more start.
@@ -482,8 +480,8 @@ class App:
             ports: The ports to reach it on, by a name of your own.
             keep_warm: The seconds it stays up without traffic; 600 unless set, and -1 for
                 always.
-            disks: The disks it keeps across restarts; one at ``/`` holds its whole
-                writable root. A pod with a disk runs in one container.
+            disks: The disks it keeps across restarts, mounted away from ``/``. A pod
+                with a disk runs in one container.
             authorized: Whether a request needs a token of the workspace.
             checkpoint: Start containers from the memory of one that is ready. A deploy
                 that also sets `docker` is refused.
@@ -716,7 +714,6 @@ class App:
         return {"_app": self.name, "_workspace": self._workspace}
 
     def _functions(self) -> AppFunctions:
-        """Every workload registered on this app, as deploy and the CLI read them."""
         return AppFunctions(self.name, tuple(self._workloads.values()))
 
     def _deployed(self, *, prune: bool) -> AppFunctions:
@@ -732,7 +729,6 @@ class App:
 
 
 def _options(values: Mapping[str, Any]) -> dict[str, Any]:
-    """The arguments that were given: a workload's own defaults stand for the others."""
     return {
         name: value
         for name, value in values.items()

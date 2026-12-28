@@ -44,8 +44,6 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class BuiltImage:
-    """An image that is ready, as a workload's spec names it."""
-
     architecture: Architecture
     image_id: str
     python_version: str | None = None
@@ -153,12 +151,9 @@ class Image:
         self._id = id
         self._workspace = workspace
         self._architecture = Architecture(architecture or Architecture.Amd64)
-        # Without a chosen architecture an image is built for the joined machine
-        # its workload names, and for amd64 where it names none.
         self._follows_machine = architecture is None and id is None
         self._base = base or None
         self._credentials = credentials
-        # None for an image that installs no Python.
         self._python_version: str | None = normalize_python_version(
             python_version or DEFAULT_PYTHON_VERSION
         )
@@ -259,8 +254,8 @@ class Image:
         image = cls(**options)
         image._context = project.root
         image._include = (*project.context_entries, *image._include)
-        # A project's install may replace what is already there, so the packages
-        # added to it come after.
+        # `uv sync` and `poetry sync` remove what the project does not name, so the
+        # packages added to it come after.
         image._project_steps = (
             project.step,
             *_package_steps(ImageBuildStepKind.Pip, image._python_packages),
@@ -270,7 +265,6 @@ class Image:
 
     @classmethod
     def _from_manifest(cls, declared: app.Image) -> Self:
-        """The image a program described in its manifest, built as one defined here is."""
         from lazycloud.contracts.api import ImageDefinition
 
         if declared.image_id is not None:
@@ -358,11 +352,6 @@ class Image:
         client.delete_image(workspace, image_id)
 
     def _definition(self, context_sha256: str | None = None) -> ImageDefinition:
-        """The API definition of this image.
-
-        Without `context_sha256`, an image with a build context uses the
-        digest of its local archive.
-        """
         fields: dict[str, Any] = {"architecture": self._architecture.value}
         if self._python_version is not None:
             release = normalize_python_version(self._python_version)
@@ -398,7 +387,6 @@ class Image:
             raise ValueError(f"invalid image definition: {rejected_values(exc)}") from exc
 
     def _uploaded_definition(self, client: ApiClient, workspace: str) -> ImageDefinition:
-        """The API definition, once the platform has the build context it names."""
         if self._context is None:
             return self._definition()
         context = self._context_archive()

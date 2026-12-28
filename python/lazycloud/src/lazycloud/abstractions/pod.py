@@ -129,8 +129,6 @@ class PodInstance(Container):
 
 @dataclass(kw_only=True, eq=False)
 class ContainerOptions(WorkloadOptions):
-    """The options of what runs a command in a container of its own."""
-
     command: Iterable[str] = ()
     keep_warm: int | None = None
     authorized: bool = False
@@ -312,7 +310,6 @@ def attach_container(
     terminal: Terminal,
     sync_dir: str | None = None,
 ) -> ContainerInfo:
-    """Hand every line of a container's output to `write` until it stops."""
     from lazycloud.abstractions.workspace_sync import ContainerWorkspaceSyncer
     from lazycloud.contracts.api import ContainerState
 

@@ -25,7 +25,6 @@ def api_session(
 
 
 def app_name(client: ApiClient, workspace: str, app: str) -> str:
-    """The name of an app given by name or ID; only an ID costs a request."""
     return client.get_app(workspace, app).name if is_id(app) else app
 
 

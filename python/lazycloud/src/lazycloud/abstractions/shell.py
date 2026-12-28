@@ -21,7 +21,6 @@ def shell_of_release(
     sync_dir: str | None = None,
     interactive: InteractiveShell | None = None,
 ) -> int:
-    """Open a shell in a container of its own, which stops when the shell ends."""
     request = CreateInstanceRequest(release_id=release_id, shell=True)
     instance, interrupted = uninterrupted(lambda: client.create_instance(request))
     try:
@@ -39,7 +38,6 @@ def shell_of_container(
     sync_dir: str | None = None,
     interactive: InteractiveShell | None = None,
 ) -> int:
-    """Open a shell on this terminal in a container and return its exit status."""
     wait_until_ready(
         client,
         container_id,

@@ -15,8 +15,6 @@ from lazycloud._shared.errors import InvalidInputError, rejected_values
 
 
 class DecoratedCallable(ABC):
-    """What the SDK's decorators put in place of a user's function, as the runner uses it."""
-
     _func: Callable[..., Any]
 
 

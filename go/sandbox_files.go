@@ -133,7 +133,8 @@ func (f SandboxFiles) CreateDir(ctx context.Context, path string, mode fs.FileMo
 	return f.failure("create directory", path, f.conn.tell(ctx, r))
 }
 
-// DeleteDir deletes a directory.
+// DeleteDir deletes a directory and everything in it. A missing one is no
+// error.
 func (f SandboxFiles) DeleteDir(ctx context.Context, path string) error {
 	return f.failure("delete directory", path, f.conn.tell(ctx, f.request(http.MethodDelete, path, "directories")))
 }

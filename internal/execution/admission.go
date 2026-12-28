@@ -27,8 +27,7 @@ import (
 var (
 	// ErrNotFound means the function or task does not exist in the
 	// workspace.
-	ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
-	// ErrContainerStopped refuses a change to a container that has stopped.
+	ErrNotFound         error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
 	ErrContainerStopped error = &apitypes.Error{Code: apitypes.Conflict, Message: "the container has stopped"}
 	ErrSystemContainer  error = &apitypes.Error{Code: apitypes.Conflict, Message: "the container runs a database; manage it as a database"}
 	// ErrPayloadTooLarge means an input or result exceeds MaxPayloadBytes.

@@ -38,8 +38,6 @@ _WAITING_SUMMARIES = frozenset(
 
 @dataclass(frozen=True)
 class ResolvedImage:
-    """The platform's answer about an image, and the definition it asks to build."""
-
     verification: ImageVerification
     image: ImageInfo | None = None
     definition: ImageDefinition | None = None
@@ -118,7 +116,6 @@ class ImageBuildOperation:
     def _failed(self, reason: str, *, image_id: str, build_id: str = "") -> ImageBuildError:
         self.step.fail("failed")
         if build_id and self.step.terminal.enabled:
-            # The step printed the rest of a build's log.
             reason = reason.partition("\n")[0]
         return ImageBuildError(reason, image_id=image_id, build_id=build_id)
 
@@ -168,7 +165,6 @@ class ImageBuildOperation:
 
 
 def resolve_image(image: Image, client: ApiClient, workspace: str) -> ResolvedImage:
-    """Ask the platform about an image, after uploading its build context."""
     if image._id is not None:
         return _resolve_id(client, workspace, image._id)
     definition = image._uploaded_definition(client, workspace)

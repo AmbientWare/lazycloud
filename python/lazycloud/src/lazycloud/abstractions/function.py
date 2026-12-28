@@ -37,8 +37,6 @@ R = TypeVar("R")
 
 
 class TypedHandler(DecoratedHandler, Generic[P, R]):
-    """A Python function whose arguments and result cross the platform as JSON."""
-
     _func: Callable[P, R]
     inputs: SchemaInput
     outputs: SchemaInput

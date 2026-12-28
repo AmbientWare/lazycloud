@@ -7,8 +7,6 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 )
 
-// operationAccess is who may call an operation, as the contract declares
-// beside it.
 type operationAccess struct {
 	account             bool
 	identity            bool

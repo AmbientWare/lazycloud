@@ -251,8 +251,6 @@ type SSHPod struct {
 	Spec     apitypes.WorkloadSpec
 }
 
-// ErrPodNotDeployed and ErrPodWithoutSSH refuse a tunnel to a pod that
-// cannot take one.
 var (
 	ErrPodNotDeployed error = &apitypes.Error{Code: apitypes.Conflict, Message: "the pod is not deployed; deploy it to connect"}
 	ErrPodWithoutSSH  error = &apitypes.Error{Code: apitypes.Conflict, Message: "the pod does not serve SSH; deploy it with ssh turned on"}

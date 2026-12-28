@@ -15,8 +15,6 @@ DEPLOY_TIMEOUT_SECONDS = 60.0
 
 
 class Deployable:
-    """What a workload that is deployed on its own can do."""
-
     _workspace: str | None
     _definition: WorkloadDefinition
 

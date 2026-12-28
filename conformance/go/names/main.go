@@ -1,4 +1,3 @@
-// Prints the public names of the Go SDK in the form names.json has them.
 package main
 
 import (
@@ -20,10 +19,8 @@ import (
 )
 
 type object struct {
-	New    []string `json:"new"`
-	Fields []string `json:"fields"`
-	// Reads are methods that take nothing, context included: what a language
-	// with properties may have as a field.
+	New     []string            `json:"new"`
+	Fields  []string            `json:"fields"`
 	Reads   []string            `json:"reads"`
 	Methods map[string][]string `json:"methods"`
 }
@@ -41,10 +38,8 @@ type surface struct {
 }
 
 type sdk struct {
-	types map[string]*doc.Type
-	// given are the structs a caller receives, or puts in another value.
-	given map[string]bool
-	// passed are the structs that are themselves an argument.
+	types  map[string]*doc.Type
+	given  map[string]bool
 	passed map[string]bool
 }
 
@@ -205,7 +200,6 @@ func (s sdk) sortStructs(pkg *doc.Package) {
 	}
 }
 
-// isOptions is whether a struct only carries the named arguments of a call.
 func (s sdk) isOptions(name string) bool {
 	return s.isPassed(name) && !s.given[name]
 }
@@ -300,7 +294,6 @@ func (s sdk) fields(name string) []string {
 	return found
 }
 
-// arguments are in order; those after "*" are given by name.
 func (s sdk) arguments(function *ast.FuncType) []string {
 	arguments, named := []string{}, []string{}
 	for _, parameter := range function.Params.List {

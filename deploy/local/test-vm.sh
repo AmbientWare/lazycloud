@@ -88,6 +88,9 @@ mount_checkout() {
 }
 
 setup() {
+  # The virtiofs share stops answering for good when its interrupt moves to
+  # another CPU, which irqbalance does under load.
+  shell systemctl mask --now irqbalance
   mount_checkout
   node_image
   shell touch "$host_test_marker"

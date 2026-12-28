@@ -160,7 +160,6 @@ class ImageProject:
 
 
 def project_context_files(root: Path, entries: Sequence[str]) -> list[Path]:
-    """The files `entries` name: files, folders without what they ignore, or patterns."""
     files: set[Path] = set()
     for entry in entries:
         source = root / entry

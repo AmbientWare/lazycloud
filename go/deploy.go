@@ -19,7 +19,8 @@ type DeployOptions struct {
 
 // WorkloadDeployOptions configures the deploy of one workload.
 type WorkloadDeployOptions struct {
-	// SourceRoot is as in DeployOptions.
+	// SourceRoot is the directory sent along with the program; the working
+	// directory when empty.
 	SourceRoot string
 }
 

@@ -73,7 +73,6 @@ func (e *Execution) cancelAttemptsThenDependents(ctx context.Context, tx pgx.Tx,
 	return e.finishTasks(ctx, tx, CallbackCancelled, tasks, cascadeDependents)
 }
 
-// CancelResult says which requested tasks were cancelled.
 type CancelResult struct {
 	Cancelled []TaskID
 	// Skipped were already finished or are not in the workspace.

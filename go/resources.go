@@ -100,7 +100,6 @@ type databaseUse struct {
 	err        error
 }
 
-// database is what a Postgres and a Valkey have in common.
 type database[E engine] struct {
 	Name string
 	// Size is a size GetDatabaseOptions names; "small" when empty.

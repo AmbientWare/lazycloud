@@ -13,8 +13,6 @@ if TYPE_CHECKING:
 
 @dataclass(kw_only=True, eq=False)
 class HttpOptions(Previewable, HandlerOptions):
-    """The options of what answers HTTP requests."""
-
     domain: str | None = None
     workers: int | None = None
     checkpoint: bool = False

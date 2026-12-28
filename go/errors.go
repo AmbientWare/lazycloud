@@ -264,8 +264,8 @@ func (e *DatabaseNotListedError) Error() string {
 	return fmt.Sprintf("%s is not set: list %s in this workload's Databases", e.Secret, e.Listing)
 }
 
-// SandboxConnectionError means a sandbox did not start or become ready. It
-// was stopped, unless CleanupError says why that failed.
+// SandboxConnectionError means a sandbox did not start or become ready. One
+// that Create started was stopped, unless CleanupError says why that failed.
 type SandboxConnectionError struct {
 	ContainerID  string
 	Err          error

@@ -36,7 +36,7 @@ class AttemptContext(StartupContext):
     attempt: int
     max_attempts: int
     duration: float = 0.0
-    """Seconds the handler ran, once it returned."""
+    """Seconds the handler ran, once it returned or raised."""
     error: BaseException | None = None
     """What the handler raised."""
     retrying: bool = False

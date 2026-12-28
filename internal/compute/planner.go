@@ -50,8 +50,6 @@ const (
 	WaitNoOffer CapacityWait = "no_offer"
 )
 
-// Message is the sentence the fleet page names for the wait. It describes
-// planning, so only operators read it.
 func (w CapacityWait) Message() string {
 	switch w {
 	case WaitNone:
@@ -81,9 +79,8 @@ func (w CapacityWait) Message() string {
 	return "no offer fits"
 }
 
-// CustomerMessage is what the owner of waiting work reads of the wait.
 func (w CapacityWait) CustomerMessage() string {
-	switch w { //nolint:exhaustive // every other wait is planning, which customers do not see
+	switch w {
 	case WaitNone:
 		return ""
 	case WaitProvisioning:

@@ -33,8 +33,6 @@ class _InWorkspace:
 
 @dataclass(slots=True)
 class WorkspaceObject(_InWorkspace, ABC, Generic[ClientT]):
-    """Something in the workspace chosen when it is made, and the client that reaches it."""
-
     _connected: ClientT | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     @property
@@ -92,7 +90,6 @@ def endpoint_url(endpoint: str, *, tls: bool) -> str:
 
 
 def api_session(workspace: str | None, *, timeout_seconds: float = 10.0) -> tuple[ApiClient, str]:
-    """A client of the platform, and the workspace a call that names `workspace` acts in."""
     config = resolve_control_client_config(workspace=workspace, timeout_seconds=timeout_seconds)
     return api_client(config), require_workspace(config)
 

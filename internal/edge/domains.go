@@ -45,8 +45,7 @@ type ProviderHostname struct {
 var (
 	// ErrDomainsUnavailable means no provider is configured.
 	ErrDomainsUnavailable error = &apitypes.Error{Code: apitypes.Unavailable, Message: "custom domains are not available here"}
-	// ErrDomainNotFound means the caller has no domain of that hostname.
-	ErrDomainNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "domain not found"}
+	ErrDomainNotFound     error = &apitypes.Error{Code: apitypes.NotFound, Message: "domain not found"}
 )
 
 var exactHostname = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)

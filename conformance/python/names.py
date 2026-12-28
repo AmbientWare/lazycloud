@@ -1,5 +1,3 @@
-"""Prints the public names of the Python SDK in the form names.json has them."""
-
 from __future__ import annotations
 
 import ast
@@ -32,7 +30,6 @@ def own(value: object) -> bool:
 
 
 def arguments(function: Callable[..., Any]) -> list[str]:
-    """The arguments in order; those after "*" are given by name."""
     kinds = inspect.Parameter
     parameters = [
         parameter
@@ -81,7 +78,6 @@ def assigned(cls: type[Any]) -> Iterator[str]:
 
 
 def members(cls: type[Any]) -> Names:
-    """Every public member by name: a function for a method, or else None."""
     found: Names = dict.fromkeys(assigned(cls))
     for base in reversed(bases(cls)):
         found |= dict.fromkeys(vars(base).get("__annotations__", {}))
@@ -112,7 +108,6 @@ def described(cls: type[Any]) -> Names:
 
 @cache
 def scope(module: str) -> Names:
-    """The names of a module, with those it imports only for type checking."""
     found = dict(vars(sys.modules[module]))
     for node in ast.parse(inspect.getsource(sys.modules[module])).body:
         if not (isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test)):

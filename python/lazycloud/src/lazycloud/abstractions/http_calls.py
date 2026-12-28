@@ -31,8 +31,6 @@ _REQUEST_MARGIN_SECONDS = 30.0
 
 @dataclass(frozen=True, slots=True)
 class RequestTarget:
-    """Which running copy of a workload answers a request."""
-
     via: Via = "any"
     name: str | None = None
     version: int | None = None
@@ -81,12 +79,10 @@ def is_json(response: Response) -> bool:
 
 
 def answer_value(response: Response) -> JsonValue:
-    """The answer's JSON, or its text when it is not JSON."""
     return response.json() if is_json(response) else response.body.decode("utf-8")
 
 
 def successful(response: Response) -> Response:
-    """The answer, unless its status says the request failed, which raises ApiError."""
     if 200 <= response.status_code < 300:
         return response
     from pydantic import ValidationError
@@ -129,7 +125,6 @@ def send_to_workload(
     body: bytes | str | None = None,
     json: object | None = None,
 ) -> Response:
-    """Send one request to the copy of an app's own workload that `target` chooses."""
     config = resolve_control_client_config(workspace=workload._workspace, timeout_seconds=30)
     client = api_client(config)
     workspace = require_workspace(config)
@@ -180,7 +175,6 @@ def deployed_address(
     name: str,
     version: int | None = None,
 ) -> tuple[str, bool]:
-    """A deployed workload's URL, and whether requests to it need a token."""
     from lazycloud.contracts.api import WorkloadKind
 
     try:

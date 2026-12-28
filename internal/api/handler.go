@@ -229,8 +229,6 @@ func nameOperation(next StrictHandlerFunc, operationID string) StrictHandlerFunc
 	}
 }
 
-// waitFor is how long the caller asked for its answer to be held, zero when it
-// did not. The slow request log allows the request that long.
 func waitFor(ctx context.Context, seconds *int) time.Duration {
 	wait := time.Duration(pick.Value(seconds)) * time.Second
 	telemetry.SetWait(ctx, wait)

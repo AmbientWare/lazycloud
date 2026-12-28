@@ -46,8 +46,9 @@ TERMINAL_STATUSES = frozenset({TaskStatus.succeeded, TaskStatus.failed, TaskStat
 class TaskResult(Generic[R]):
     """A task as it was read, with its value once it succeeded.
 
-    `error` is why there is no value: a RemoteTaskError, a TaskCancelledError, or
-    that the task has not finished. It is None when the task succeeded.
+    `error` is why there is no value: a RemoteTaskError, a TaskCancelledError, or a
+    FunctionOperationError while the task has not finished. It is None when the task
+    succeeded.
     """
 
     task: TaskInfo
@@ -92,7 +93,10 @@ class Call(Generic[R]):
         return self._value(finished)
 
     def wait(self, timeout: float | None = None) -> TaskResult[R]:
-        """`get` for a caller that wants the task's state too, and its failure as a value."""
+        """Wait for the call to finish and return the task with its value or its error.
+
+        TimeoutError means `timeout` seconds passed first; the task keeps running.
+        """
         return self._result(self._wait(timeout))
 
     def result(self) -> TaskResult[R]:
