@@ -7,6 +7,7 @@ package execution
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -46,13 +47,19 @@ func (q *Queries) DrainLockedContainers(ctx context.Context, ids []uuid.UUID) ([
 
 const lockLiveContainersOfReleases = `-- name: LockLiveContainersOfReleases :many
 select id from containers
-where release_id = any($1::uuid[]) and state in ('starting', 'ready')
+where release_id = any($1::uuid[]) and purpose = 'serve' and state in ('starting', 'ready')
+  and ($2::timestamptz is null or created_at < $2)
 order by id
 for update
 `
 
-func (q *Queries) LockLiveContainersOfReleases(ctx context.Context, releaseIds []uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, lockLiveContainersOfReleases, releaseIds)
+type LockLiveContainersOfReleasesParams struct {
+	ReleaseIds    []uuid.UUID
+	CreatedBefore *time.Time
+}
+
+func (q *Queries) LockLiveContainersOfReleases(ctx context.Context, arg LockLiveContainersOfReleasesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockLiveContainersOfReleases, arg.ReleaseIds, arg.CreatedBefore)
 	if err != nil {
 		return nil, err
 	}

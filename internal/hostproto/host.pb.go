@@ -1582,7 +1582,11 @@ type Hello struct {
 	Features []AgentFeature `protobuf:"varint,113,rep,packed,name=features,proto3,enum=lazycloud.host.v1.AgentFeature" json:"features,omitempty"`
 	// What the host's setup lets its containers do. Unset by an agent that
 	// does not say, which the server takes as neither yes nor no.
-	Abilities     *HostAbilities `protobuf:"bytes,114,opt,name=abilities,proto3" json:"abilities,omitempty"`
+	Abilities *HostAbilities `protobuf:"bytes,114,opt,name=abilities,proto3" json:"abilities,omitempty"`
+	// The host's processor, by which a memory snapshot is restored only where
+	// it can be: two hosts that name the same one restore each other's. Empty
+	// when the agent does not know it.
+	Processor     string `protobuf:"bytes,115,opt,name=processor,proto3" json:"processor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1727,6 +1731,13 @@ func (x *Hello) GetAbilities() *HostAbilities {
 		return x.Abilities
 	}
 	return nil
+}
+
+func (x *Hello) GetProcessor() string {
+	if x != nil {
+		return x.Processor
+	}
+	return ""
 }
 
 type HostAbilities struct {
@@ -6641,9 +6652,11 @@ func (x *TaskSuccess) GetResult() []byte {
 }
 
 type TaskFailure struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          AttemptFailureKind     `protobuf:"varint,1,opt,name=kind,proto3,enum=lazycloud.host.v1.AttemptFailureKind" json:"kind,omitempty"`
-	Error         *RunnerError           `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Kind  AttemptFailureKind     `protobuf:"varint,1,opt,name=kind,proto3,enum=lazycloud.host.v1.AttemptFailureKind" json:"kind,omitempty"`
+	Error *RunnerError           `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	// No attempt can succeed, so none follows this one.
+	Final         bool `protobuf:"varint,4,opt,name=final,proto3" json:"final,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6690,6 +6703,13 @@ func (x *TaskFailure) GetError() *RunnerError {
 		return x.Error
 	}
 	return nil
+}
+
+func (x *TaskFailure) GetFinal() bool {
+	if x != nil {
+		return x.Final
+	}
+	return false
 }
 
 // TaskUnstarted hands an attempt back because no loaded runner was free to
@@ -9143,7 +9163,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\fInterruption\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x129\n" +
 	"\n" +
-	"reclaim_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\treclaimAt\"\xca\x05\n" +
+	"reclaim_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\treclaimAt\"\xe8\x05\n" +
 	"\x05Hello\x12\x17\n" +
 	"\aboot_id\x18\x01 \x01(\tR\x06bootId\x127\n" +
 	"\bcapacity\x18\x02 \x01(\v2\x1b.lazycloud.host.v1.CapacityR\bcapacity\x12B\n" +
@@ -9163,7 +9183,8 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\x17running_platform_images\x18o \x03(\tR\x15runningPlatformImages\x12#\n" +
 	"\rdatabase_host\x18p \x01(\bR\fdatabaseHost\x12;\n" +
 	"\bfeatures\x18q \x03(\x0e2\x1f.lazycloud.host.v1.AgentFeatureR\bfeatures\x12>\n" +
-	"\tabilities\x18r \x01(\v2 .lazycloud.host.v1.HostAbilitiesR\tabilities\"G\n" +
+	"\tabilities\x18r \x01(\v2 .lazycloud.host.v1.HostAbilitiesR\tabilities\x12\x1c\n" +
+	"\tprocessor\x18s \x01(\tR\tprocessor\"G\n" +
 	"\rHostAbilities\x12\x16\n" +
 	"\x06docker\x18\x01 \x01(\bR\x06docker\x12\x1e\n" +
 	"\n" +
@@ -9576,10 +9597,11 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\tunstarted\x18\x05 \x01(\v2 .lazycloud.host.v1.TaskUnstartedH\x00R\tunstartedB\t\n" +
 	"\aoutcome\"1\n" +
 	"\vTaskSuccess\x12\x16\n" +
-	"\x06result\x18\x02 \x01(\fR\x06resultJ\x04\b\x01\x10\x02J\x04\b\x03\x10\x04\"\x84\x01\n" +
+	"\x06result\x18\x02 \x01(\fR\x06resultJ\x04\b\x01\x10\x02J\x04\b\x03\x10\x04\"\x9a\x01\n" +
 	"\vTaskFailure\x129\n" +
 	"\x04kind\x18\x01 \x01(\x0e2%.lazycloud.host.v1.AttemptFailureKindR\x04kind\x124\n" +
-	"\x05error\x18\x02 \x01(\v2\x1e.lazycloud.host.v1.RunnerErrorR\x05errorJ\x04\b\x03\x10\x04\"\x0f\n" +
+	"\x05error\x18\x02 \x01(\v2\x1e.lazycloud.host.v1.RunnerErrorR\x05error\x12\x14\n" +
+	"\x05final\x18\x04 \x01(\bR\x05finalJ\x04\b\x03\x10\x04\"\x0f\n" +
 	"\rTaskUnstarted\"\x16\n" +
 	"\x14CompleteTaskResponse\"h\n" +
 	"\x11AppendLogsRequest\x12!\n" +

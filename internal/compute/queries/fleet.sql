@@ -2,7 +2,7 @@
 update hosts
 set instance_type = @instance_type, region = @region, availability_zone = @availability_zone,
     availability_zone_id = @availability_zone_id, hourly_micros = @hourly_micros,
-    cpu_millis = @cpu_millis, memory_bytes = @memory_bytes, launch_pools = launch_pools + 1, launch_attempts = 0,
+    cpu_millis = @cpu_millis, memory_bytes = @memory_bytes, processor = nullif(@processor::text, ''), launch_pools = launch_pools + 1, launch_attempts = 0,
     launch_lease_until = now() + make_interval(secs => @lease_seconds::float8),
     updated_at = now()
 where id = @id and action_token = @token and phase = 'requested';
@@ -14,9 +14,11 @@ select coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(dp.avoid_zone, '')::text as avoid_zone,
        coalesce(dp.spot, (r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        coalesce(jsonb_array_length(r.spec -> 'disks'), 0)::int as disks,
+       coalesce(ms.processor, '')::text as processor,
        sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes
 from containers c
 left join releases r on r.id = c.release_id
+left join memory_snapshots ms on ms.id = c.snapshot_id
 cross join lateral (select volume_read_bytes(c.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = c.workspace_id and vb.bytes is not null
 left join databases d on d.workload_id = c.workload_id

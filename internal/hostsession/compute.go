@@ -66,7 +66,7 @@ func sessionOpenIn(hello *hostproto.Hello) compute.SessionOpen {
 	open := compute.SessionOpen{
 		BootID: hello.GetBootId(), Capacity: capacityIn(hello.GetCapacity()), AgentVersion: hello.GetAgentVersion(),
 		AgentUpdatable: hello.GetUpdatable(), SleptSeconds: hello.GetSleptSeconds(), PeerAddress: hello.GetPeerAddress(),
-		DatabaseHost: hello.GetDatabaseHost(),
+		DatabaseHost: hello.GetDatabaseHost(), Processor: cpu.Processor(hello.GetProcessor()),
 	}
 	if open.DatabaseHost {
 		open.PeerAddress = ""

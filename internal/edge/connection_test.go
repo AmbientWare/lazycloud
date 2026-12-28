@@ -566,6 +566,7 @@ func TestARequestPastItsTimeoutIsToldWhetherItReachedAContainer(t *testing.T) {
 			pool := dbtest.New(t)
 			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
 			sharedWorkload(t, pool, hostID, 1)
+			dbtest.OwnWorkspaces(t, pool)
 			dbtest.Exec(t, pool, `update releases set spec = spec || '{"timeout_seconds": 1}'`)
 			dbtest.Exec(t, pool, row.change)
 			e := servingEdge(t, pool)
@@ -576,12 +577,12 @@ func TestARequestPastItsTimeoutIsToldWhetherItReachedAContainer(t *testing.T) {
 			host.mu.Lock()
 			defer host.mu.Unlock()
 			// On a slow machine the timeout can pass before the request is sent on.
-			want := http.StatusServiceUnavailable
+			want := "no container became ready"
 			if len(host.heads) > 0 {
-				want = http.StatusGatewayTimeout
+				want = "did not answer"
 			}
-			if w.Code != want {
-				t.Fatalf("a request sent to %d containers by its timeout answered %d; want %d", len(host.heads), w.Code, want)
+			if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), want) {
+				t.Fatalf("a request sent to %d containers by its timeout answered %d %s; want 503 saying %q", len(host.heads), w.Code, w.Body, want)
 			}
 		})
 	}

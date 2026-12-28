@@ -27,7 +27,7 @@ func TestStartSendsAWorkspaceGrantFirst(t *testing.T) {
 	host, ctx := h.enroll()
 	ws, container := h.startingWith(host, `{"runtime": "python", "handler": "reports:summarize", "image": {"python_version": "3.12"},
 		"resources": {"cpu_millis": 1000, "memory_mib": 256, "disk_mib": 2048},
-		"volumes": [{"name": "data", "mount_path": "models", "read_only": true}]}`)
+		"volumes": [{"name": "data", "mount_path": "/volumes/models", "read_only": true}]}`)
 	stream := open(t, ctx, h.client)
 
 	grant := receive(t, stream).GetStorageGrant()
@@ -63,7 +63,7 @@ func TestUnacknowledgedGrantsAreSentAgain(t *testing.T) {
 	h := start(t, func(c *hostsession.Config) { c.GrantAckWait = time.Millisecond })
 	host, ctx := h.enroll()
 	_, container := h.startingWith(host, `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"},
-		"volumes": [{"name": "data", "mount_path": "data"}]}`)
+		"volumes": [{"name": "data", "mount_path": "/volumes/data"}]}`)
 	stream := open(t, ctx, h.client)
 	first := receive(t, stream)
 	if first.GetStorageGrant() == nil {

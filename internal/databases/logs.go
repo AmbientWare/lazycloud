@@ -17,13 +17,6 @@ import (
 
 const logSourceCheck = 15 * time.Second
 
-type LogQuery struct {
-	After     int64
-	Tail      int
-	Follow    bool
-	Heartbeat time.Duration
-}
-
 type LogSource struct {
 	workspace identity.WorkspaceID
 	id        ID
@@ -46,7 +39,7 @@ func (d *Databases) LogSource(ctx context.Context, workspace identity.WorkspaceI
 // lines. A followed stream ends within logSourceCheck of the database
 // changing size or being deleted. The listener must listen on
 // execution.ChannelContainerLog.
-func (d *Databases) StreamLogs(ctx context.Context, listener *database.Listener, source LogSource, query LogQuery, emit func([]execution.ContainerLogEntry) error) error {
+func (d *Databases) StreamLogs(ctx context.Context, listener *database.Listener, source LogSource, query execution.LogQuery, emit func([]execution.ContainerLogEntry) error) error {
 	after := query.After
 	if query.Tail > 0 {
 		tail, err := d.execution.ReleaseLogTail(ctx, source.release, query.Tail)

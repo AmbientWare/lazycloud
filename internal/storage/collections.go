@@ -49,7 +49,7 @@ func (s *Storage) queueID(ctx context.Context, workspace identity.WorkspaceID, n
 		return uuid.UUID{}, fmt.Errorf("read queue: %w", err)
 	}
 	if !create {
-		return uuid.UUID{}, ErrNotFound
+		return uuid.UUID{}, apitypes.Missing(ErrNotFound, "queue %s", name)
 	}
 	id, err = s.queries.InsertQueue(ctx, InsertQueueParams{WorkspaceID: uuid.UUID(workspace), Name: name})
 	if err != nil {
@@ -218,7 +218,7 @@ func (s *Storage) mapID(ctx context.Context, q *Queries, workspace identity.Work
 		return uuid.UUID{}, fmt.Errorf("read map: %w", err)
 	}
 	if !create {
-		return uuid.UUID{}, ErrNotFound
+		return uuid.UUID{}, apitypes.Missing(ErrNotFound, "map %s", name)
 	}
 	id, err = q.InsertMap(ctx, InsertMapParams{WorkspaceID: uuid.UUID(workspace), Name: name})
 	if err != nil {
@@ -325,7 +325,7 @@ func (s *Storage) GetMapEntry(ctx context.Context, workspace identity.WorkspaceI
 	}
 	row, err := s.queries.MapEntry(ctx, MapEntryParams{MapID: id, Key: key})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.MapEntry{}, ErrNotFound
+		return apitypes.MapEntry{}, apitypes.Missing(ErrNotFound, "key %s of map %s", key, name)
 	}
 	if err != nil {
 		return apitypes.MapEntry{}, fmt.Errorf("read map entry: %w", err)
@@ -361,7 +361,7 @@ func (s *Storage) DeleteMapEntry(ctx context.Context, workspace identity.Workspa
 			return conflict("key %q changed since revision %s", key, *ifRevision)
 		}
 	}
-	return ErrNotFound
+	return apitypes.Missing(ErrNotFound, "key %s of map %s", key, name)
 }
 
 // ListMapKeys returns live keys in byte order.

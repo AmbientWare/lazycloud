@@ -56,7 +56,7 @@ async def app(scope, receive, send):
 
 func holdSpec(source, name string, concurrency, maxContainers, maxPending int) apitypes.WorkloadSpec {
 	s := webSpec(source, name, "app:app", concurrency)
-	timeout := 2 * int(testkit.WaitLimit.Seconds())
+	timeout := int(control.RequestTimeout.Seconds())
 	s.TimeoutSeconds, s.MaxPendingTasks = &timeout, &maxPending
 	s.Autoscaler = &apitypes.Autoscaler{MaxContainers: &maxContainers, TasksPerContainer: &concurrency}
 	// Three containers of the test's workloads fit a one-core host.

@@ -93,7 +93,7 @@ func TestVolumeTracesComeBackWithTheirWorkload(t *testing.T) {
 	h := start(t)
 	host, ctx := h.enroll()
 	elsewhere, _ := h.enroll()
-	spec := `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"}, "volumes": [{"name": "data", "mount_path": "data"}]}`
+	spec := `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"}, "volumes": [{"name": "data", "mount_path": "/volumes/data"}]}`
 	_, mine := h.startingWith(host, spec)
 	theirWorkspace, theirs := h.startingWith(elsewhere, spec)
 	theirMounts, err := h.store.MountVolumes(t.Context(), theirWorkspace, theirs, []apitypes.VolumeMountSpec{{Name: "data"}})
@@ -156,7 +156,7 @@ func TestVolumePeersStayInTheirRegionAndWorkspace(t *testing.T) {
 	elsewhere, elsewhereCtx := h.enroll()
 	other, otherCtx := h.enroll()
 	dbtest.Exec(t, h.pool, `update hosts set region = case when id = $1 then 'us-west-2' else 'us-east-2' end`, uuid.UUID(elsewhere))
-	spec := `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"}, "volumes": [{"name": "data", "mount_path": "data"}]}`
+	spec := `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"}, "volumes": [{"name": "data", "mount_path": "/volumes/data"}]}`
 	ws, mine := h.startingWith(host, spec)
 	for _, on := range []compute.HostID{sibling, elsewhere} {
 		dbtest.Exec(t, h.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)

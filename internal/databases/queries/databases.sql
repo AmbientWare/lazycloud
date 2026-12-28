@@ -46,15 +46,15 @@ left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.
 where f.workspace_id = @workspace_id and f.id = @id and f.replica_of is null;
 
 -- name: DatabaseNodeFacts :many
-select sqlc.embed(f), (f.id = root.primary_id)::bool as is_primary,
+select sqlc.embed(f), root.id as root_id, (f.id = root.primary_id)::bool as is_primary,
        coalesce(rep.role, '')::text as reported_role,
        coalesce(rep.peer_connected, false)::bool as peer_connected,
        coalesce(rep.lag_bytes, 0)::bigint as lag_bytes
 from databases root
 join database_facts f on coalesce(f.replica_of, f.id) = root.id
 left join database_node_reports rep on rep.database_id = f.id and rep.container_id = f.container_id
-where root.workspace_id = @workspace_id and root.id = @id and root.replica_of is null and root.deleted_at is null
-order by f.replica_of nulls first, f.id;
+where root.workspace_id = @workspace_id and root.id = any(@ids::uuid[]) and root.replica_of is null and root.deleted_at is null
+order by root.id, is_primary desc, f.id;
 
 -- name: DatabasePrimary :one
 select n.id, n.name, n.workload_id, n.block_volume_id

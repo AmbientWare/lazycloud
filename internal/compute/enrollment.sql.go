@@ -234,13 +234,14 @@ set session_epoch = session_epoch + 1,
     agent_features = $10::text[],
     runs_docker = $11,
     checkpoints = $12,
-    peer_address = $13,
-    pod_address = $14,
-    pod_certificate = $15,
+    processor = $13,
+    peer_address = $14,
+    pod_address = $15,
+    pod_certificate = $16,
     updating_until = null,
     last_seen_at = now(),
     updated_at = now()
-where id = $16 and state <> 'retired'
+where id = $17 and state <> 'retired'
 returning session_epoch
 `
 
@@ -257,6 +258,7 @@ type OpenHostSessionParams struct {
 	AgentFeatures        []string
 	RunsDocker           *bool
 	Checkpoints          *bool
+	Processor            *string
 	PeerAddress          string
 	PodAddress           *string
 	PodCertificate       []byte
@@ -277,6 +279,7 @@ func (q *Queries) OpenHostSession(ctx context.Context, arg OpenHostSessionParams
 		arg.AgentFeatures,
 		arg.RunsDocker,
 		arg.Checkpoints,
+		arg.Processor,
 		arg.PeerAddress,
 		arg.PodAddress,
 		arg.PodCertificate,

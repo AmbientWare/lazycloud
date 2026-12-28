@@ -22,6 +22,7 @@ const PreviewLease = time.Minute
 
 type Preview struct {
 	Release   uuid.UUID
+	Workload  uuid.UUID
 	App, Name string
 	Kind      apitypes.PreviewKind
 	Spec      apitypes.WorkloadSpec
@@ -76,7 +77,7 @@ func (c *Control) CreatePreview(ctx context.Context, workspace identity.Workspac
 		if err != nil {
 			return fmt.Errorf("insert preview: %w", err)
 		}
-		out.Release, out.LeaseExpiresAt, out.DeadlineAt, out.CreatedAt = release.ID, lease.LeaseExpiresAt, lease.DeadlineAt, lease.CreatedAt
+		out.Release, out.Workload, out.LeaseExpiresAt, out.DeadlineAt, out.CreatedAt = release.ID, workload.ID, lease.LeaseExpiresAt, lease.DeadlineAt, lease.CreatedAt
 		return database.Notify(ctx, tx, database.ChannelExecution, release.ID.String())
 	})
 	if err != nil {
@@ -88,13 +89,13 @@ func (c *Control) CreatePreview(ctx context.Context, workspace identity.Workspac
 func (c *Control) GetPreview(ctx context.Context, workspace identity.WorkspaceID, release uuid.UUID) (Preview, error) {
 	row, err := c.queries.PreviewRow(ctx, PreviewRowParams{ReleaseID: release, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Preview{}, ErrNotFound
+		return Preview{}, apitypes.Missing(ErrNotFound, "preview %s", release)
 	}
 	if err != nil {
 		return Preview{}, fmt.Errorf("read preview: %w", err)
 	}
 	out := Preview{
-		Release: row.ReleaseID, App: row.AppName, Name: row.Name, Kind: apitypes.PreviewKind(row.Kind), Live: row.Live,
+		Release: row.ReleaseID, Workload: row.WorkloadID, App: row.AppName, Name: row.Name, Kind: apitypes.PreviewKind(row.Kind), Live: row.Live,
 		LeaseExpiresAt: row.LeaseExpiresAt, DeadlineAt: row.DeadlineAt, CreatedAt: row.CreatedAt, Spec: row.Spec,
 	}
 	return out, nil

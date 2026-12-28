@@ -116,7 +116,7 @@ func (c *Control) FindWorkload(ctx context.Context, workspace identity.Workspace
 		WorkspaceID: uuid.UUID(workspace), AppName: ref.App, Kind: string(ref.Kind), Name: ref.Name,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return WorkloadID{}, ErrNotFound
+		return WorkloadID{}, apitypes.Missing(ErrNotFound, "%s %s of app %s", ref.Kind, ref.Name, ref.App)
 	}
 	if err != nil {
 		return WorkloadID{}, fmt.Errorf("find workload: %w", err)
@@ -210,7 +210,7 @@ func (c *Control) StartWorkload(ctx context.Context, caller execution.Caller, wo
 			}
 			row.ActiveReleaseID = &release
 		} else if row.ActiveReleaseID == nil {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "workload %s", uuid.UUID(id))
 		}
 		if _, err := execution.RetryStarts(ctx, tx, []uuid.UUID{*row.ActiveReleaseID}); err != nil {
 			return err
@@ -255,19 +255,19 @@ func changeWorkloadIn(ctx context.Context, tx pgx.Tx, q *Queries, caller executi
 ) error {
 	row, err := q.LockWorkload(ctx, LockWorkloadParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
+		return apitypes.Missing(ErrNotFound, "workload %s", uuid.UUID(id))
 	}
 	if err != nil {
 		return fmt.Errorf("lock workload: %w", err)
 	}
 	if WorkloadState(row.DesiredState) == WorkloadDeleted || AppState(row.AppState) == AppDeleted {
-		return ErrNotFound
+		return apitypes.Missing(ErrNotFound, "workload %s", uuid.UUID(id))
 	}
 	if row.System != (caller == execution.CallerDatabases) {
 		if row.System {
 			return reserved(row.AppName)
 		}
-		return ErrNotFound
+		return apitypes.Missing(ErrNotFound, "workload %s", uuid.UUID(id))
 	}
 	if err := change(ctx, tx, q, row); err != nil {
 		return err
@@ -291,7 +291,7 @@ func applyWorkloadState(ctx context.Context, q *Queries, row LockWorkloadRow, st
 func (c *Control) workloadView(ctx context.Context, q *Queries, workspace identity.WorkspaceID, id WorkloadID) (DeployedWorkload, error) {
 	row, err := q.WorkloadView(ctx, WorkloadViewParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return DeployedWorkload{}, ErrNotFound
+		return DeployedWorkload{}, apitypes.Missing(ErrNotFound, "workload %s", uuid.UUID(id))
 	}
 	if err != nil {
 		return DeployedWorkload{}, fmt.Errorf("read workload: %w", err)
@@ -358,15 +358,18 @@ func (c *Control) ListVersions(ctx context.Context, workspace identity.Workspace
 // PlanDeployment previews a deploy of workloads to app: each listed workload
 // is added or redeployed, with what would refuse it, and each deployed
 // workload the request omits is retained, or removed with prune.
-func (c *Control) PlanDeployment(ctx context.Context, workspace identity.WorkspaceID, app string, req apitypes.DeploymentPlanRequest) (apitypes.DeploymentPlan, error) {
+func (c *Control) PlanDeployment(ctx context.Context, workspace identity.WorkspaceID, app string, req apitypes.DeploymentRequest) (apitypes.DeploymentPlan, error) {
+	functions, err := resolveFunctions(req.Workloads)
+	if err != nil {
+		return apitypes.DeploymentPlan{}, err
+	}
+	if err := refuseDatabases(functions); err != nil {
+		return apitypes.DeploymentPlan{}, err
+	}
 	type key struct{ kind, name string }
 	listed := map[key]bool{}
 	for _, w := range req.Workloads {
-		k := key{string(w.Kind), w.Name}
-		if listed[k] {
-			return apitypes.DeploymentPlan{}, apitypes.Invalid("%s: listed more than once", workloadLabel(w))
-		}
-		listed[k] = true
+		listed[key{string(w.Kind), w.Name}] = true
 	}
 	prune := req.Prune != nil && *req.Prune
 	current := map[key]int{}

@@ -37,7 +37,7 @@ type MetricsQuery struct {
 func (o *Observability) ContainerMetrics(ctx context.Context, ws identity.WorkspaceID, id execution.ContainerID, q MetricsQuery) (apitypes.ContainerMetrics, error) {
 	scope, err := o.queries.ContainerMetricsScope(ctx, ContainerMetricsScopeParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(ws)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.ContainerMetrics{}, ErrNotFound
+		return apitypes.ContainerMetrics{}, apitypes.Missing(ErrNotFound, "container %s", id)
 	}
 	if err != nil {
 		return apitypes.ContainerMetrics{}, fmt.Errorf("read container: %w", err)

@@ -170,6 +170,7 @@ type Agent struct {
 	identity        identity
 	capacity        *hostproto.Capacity
 	topology        cpu.Topology
+	processor       cpu.Processor
 	bootID          string
 	sources         *sourceCache
 	images          *imageCache
@@ -360,6 +361,7 @@ func Run(ctx context.Context, cfg Config) error {
 		identity:        id,
 		capacity:        offered.capacity,
 		topology:        machine.topology,
+		processor:       machine.processor,
 		gpus:            gpuPool{offered: offered.gpus},
 		bootID:          bootID(),
 		sources:         &sourceCache{dir: filepath.Join(cfg.StateDir, "sources"), http: httpClient},

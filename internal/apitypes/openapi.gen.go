@@ -1415,6 +1415,27 @@ func (e FeedbackKind) Valid() bool {
 	}
 }
 
+// Defines values for FilesystemImageState.
+const (
+	FilesystemImageStateFailed     FilesystemImageState = "failed"
+	FilesystemImageStatePublished  FilesystemImageState = "published"
+	FilesystemImageStatePublishing FilesystemImageState = "publishing"
+)
+
+// Valid indicates whether the value is a known member of the FilesystemImageState enum.
+func (e FilesystemImageState) Valid() bool {
+	switch e {
+	case FilesystemImageStateFailed:
+		return true
+	case FilesystemImageStatePublished:
+		return true
+	case FilesystemImageStatePublishing:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for FleetNodeProvider.
 const (
 	FleetNodeAgent FleetNodeProvider = "agent"
@@ -4317,32 +4338,6 @@ type DeploymentPlanItem struct {
 	Versions int `json:"versions"`
 }
 
-// DeploymentPlanRequest defines model for DeploymentPlanRequest.
-type DeploymentPlanRequest struct {
-	Prune     *bool                    `json:"prune,omitempty"`
-	Workloads []DeploymentPlanWorkload `json:"workloads"`
-}
-
-// DeploymentPlanWorkload A workload the deploy lists, with the parts of its definition that the account's plan and the workspace must allow, so the plan reports what would refuse it before any image builds.
-type DeploymentPlanWorkload struct {
-	Autoscaler *Autoscaler      `json:"autoscaler,omitempty"`
-	Disks      *[]DiskMountSpec `json:"disks,omitempty"`
-
-	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
-	Kind WorkloadKind `json:"kind"`
-	Name WorkloadName `json:"name"`
-
-	// Placement Where a workload's containers may run.
-	Placement *Placement `json:"placement,omitempty"`
-
-	// PodKind A devbox is a pod reached over SSH whose root filesystem is a disk. A database is the engine of a managed database; a deploy cannot name it.
-	PodKind *PodKind `json:"pod_kind,omitempty"`
-
-	// Resources Reservations the container always keeps. CPU counts physical cores, two hardware threads (vCPUs) each on LazyCloud hosts. CPU above the reservation is shared up to `cpu_limit_millis`, by default the reservation plus 8 CPUs. Memory above the reservation is allowed up to `memory_limit_mib`, by default four times the reservation, at least 1 GiB and at most 8 GiB above it; the container is killed beyond it.
-	Resources *Resources    `json:"resources,omitempty"`
-	Secrets   *[]SecretName `json:"secrets,omitempty"`
-}
-
 // DeploymentRefusal A reason a deploy fails before it changes anything: a plan limit, a secret it names that the workspace lacks, or a disk too small.
 type DeploymentRefusal struct {
 	Gate DeploymentGate `json:"gate"`
@@ -4664,8 +4659,19 @@ type FileMatches struct {
 
 // FilesystemImage defines model for FilesystemImage.
 type FilesystemImage struct {
-	ImageId ImageId `json:"image_id"`
+	// Failure Why a failed publish failed.
+	Failure *string `json:"failure,omitempty"`
+
+	// Id What reads this publish; the image itself is `image_id`.
+	Id openapi_types.UUID `json:"id"`
+
+	// ImageId The image, once published.
+	ImageId *ImageId             `json:"image_id,omitempty"`
+	State   FilesystemImageState `json:"state"`
 }
+
+// FilesystemImageState defines model for FilesystemImageState.
+type FilesystemImageState string
 
 // FindInFilesRequest defines model for FindInFilesRequest.
 type FindInFilesRequest struct {
@@ -5174,10 +5180,11 @@ type KeepWarmRequest struct {
 
 // KillRequest defines model for KillRequest.
 type KillRequest struct {
+	// Signal Sent alone. Without one the process gets TERM, and KILL if it still runs after 2 seconds.
 	Signal *KillRequestSignal `json:"signal,omitempty"`
 }
 
-// KillRequestSignal defines model for KillRequest.Signal.
+// KillRequestSignal Sent alone. Without one the process gets TERM, and KILL if it still runs after 2 seconds.
 type KillRequestSignal string
 
 // LifecycleHooks Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. on_stop runs once per runner process when its container is told to stop or a preview reloads its code, after the running work ended. It has 2 seconds, its failures are logged, and a runner that is killed or crashes does not run it. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome.
@@ -5391,12 +5398,16 @@ type MemberRoleRequest struct {
 
 // MemorySnapshot defines model for MemorySnapshot.
 type MemorySnapshot struct {
-	ContainerId openapi_types.UUID  `json:"container_id"`
+	// ContainerId The container it is of; absent once that container's record is deleted.
+	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
 	CreatedAt   time.Time           `json:"created_at"`
-	Id          openapi_types.UUID  `json:"id"`
-	ReleaseId   openapi_types.UUID  `json:"release_id"`
-	SizeBytes   *int64              `json:"size_bytes,omitempty"`
-	State       MemorySnapshotState `json:"state"`
+
+	// Failure Why a failed snapshot failed.
+	Failure   *string             `json:"failure,omitempty"`
+	Id        openapi_types.UUID  `json:"id"`
+	ReleaseId openapi_types.UUID  `json:"release_id"`
+	SizeBytes *int64              `json:"size_bytes,omitempty"`
+	State     MemorySnapshotState `json:"state"`
 }
 
 // MemorySnapshotState defines model for MemorySnapshotState.
@@ -6614,7 +6625,7 @@ type VolumeFilePath = string
 type VolumeMountSpec struct {
 	CloudBucket *CloudBucketSpec `json:"cloud_bucket,omitempty"`
 
-	// MountPath Absolute, or relative to /volumes; the default is /volumes/<name>.
+	// MountPath Absolute; the default is /volumes/<name>.
 	MountPath *string    `json:"mount_path,omitempty"`
 	Name      VolumeName `json:"name"`
 	ReadOnly  *bool      `json:"read_only,omitempty"`
@@ -6882,7 +6893,7 @@ type WorkloadSpec struct {
 	Secrets *[]SecretName `json:"secrets,omitempty"`
 	Source  SourceRef     `json:"source"`
 
-	// TimeoutSeconds 180 when absent for an endpoint or a web app, and 3600 for any other workload.
+	// TimeoutSeconds One attempt's limit: 3600 when absent. For an endpoint or a web app it bounds the wait until the answer starts, and is 120 when absent and at most 120.
 	TimeoutSeconds *int               `json:"timeout_seconds,omitempty"`
 	Volumes        *[]VolumeMountSpec `json:"volumes,omitempty"`
 }
@@ -6958,6 +6969,9 @@ type DatabasePath = openapi_types.UUID
 
 // DiskPath defines model for DiskPath.
 type DiskPath = DiskName
+
+// FilesystemImagePath defines model for FilesystemImagePath.
+type FilesystemImagePath = openapi_types.UUID
 
 // ImageBuildPath defines model for ImageBuildPath.
 type ImageBuildPath = openapi_types.UUID
@@ -7447,6 +7461,12 @@ type ListDisksParams struct {
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// GetFilesystemImageParams defines parameters for GetFilesystemImage.
+type GetFilesystemImageParams struct {
+	// WaitSeconds Hold the request until the image is no longer being published or this many seconds pass.
+	WaitSeconds *int `form:"wait_seconds,omitempty" json:"wait_seconds,omitempty"`
+}
+
 // GetImageBuildParams defines parameters for GetImageBuild.
 type GetImageBuildParams struct {
 	// WaitSeconds Hold the request until the build finishes or this many seconds pass.
@@ -7501,6 +7521,12 @@ type ListMapKeysParams struct {
 	// Cursor The next_cursor of the previous page.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetMemorySnapshotParams defines parameters for GetMemorySnapshot.
+type GetMemorySnapshotParams struct {
+	// WaitSeconds Hold the request until the snapshot is no longer pending or this many seconds pass.
+	WaitSeconds *int `form:"wait_seconds,omitempty" json:"wait_seconds,omitempty"`
 }
 
 // GetTaskActivityParams defines parameters for GetTaskActivity.
@@ -7778,7 +7804,7 @@ type RenameWorkspaceJSONRequestBody = WorkspaceRequest
 type UpdateAppJSONRequestBody = AppUpdate
 
 // PlanDeploymentJSONRequestBody defines body for PlanDeployment for application/json ContentType.
-type PlanDeploymentJSONRequestBody = DeploymentPlanRequest
+type PlanDeploymentJSONRequestBody = DeploymentRequest
 
 // DeployAppJSONRequestBody defines body for DeployApp for application/json ContentType.
 type DeployAppJSONRequestBody = DeploymentRequest

@@ -450,10 +450,10 @@ func TestAHostsFeaturesAndAbilitiesAreWhatItsAgentLastSaidOrUnknown(t *testing.T
 	said := func() string {
 		t.Helper()
 		return dbtest.One[string](t, h.pool, `
-select agent_features::text || ' ' || coalesce(runs_docker::text, 'unknown') || ' ' || coalesce(checkpoints::text, 'unknown') from hosts where id = $1`, uuid.UUID(host))
+select agent_features::text || ' ' || coalesce(runs_docker::text, 'unknown') || ' ' || coalesce(checkpoints::text, 'unknown') || ' ' || coalesce(processor, 'unknown') from hosts where id = $1`, uuid.UUID(host))
 	}
-	if got := said(); got != "{} unknown unknown" {
-		t.Fatalf("a host that has not connected has features, docker and checkpoint %q, want none and both unknown", got)
+	if got := said(); got != "{} unknown unknown unknown" {
+		t.Fatalf("a host that has not connected has features, docker, checkpoint and processor %q, want none and the rest unknown", got)
 	}
 	for _, c := range []struct {
 		name  string
@@ -462,15 +462,15 @@ select agent_features::text || ' ' || coalesce(runs_docker::text, 'unknown') || 
 	}{
 		{"a host that runs Docker workloads and database nodes as their own uids", &hostproto.Hello{
 			Features: []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY}, Abilities: &hostproto.HostAbilities{Docker: true},
-		}, "{" + string(compute.AgentDatabaseIdentity) + "} true false"},
-		{"a host that only checkpoints", &hostproto.Hello{Abilities: &hostproto.HostAbilities{Checkpoint: true}}, "{} false true"},
-		{"an agent that does not say", &hostproto.Hello{}, "{} unknown unknown"},
+		}, "{" + string(compute.AgentDatabaseIdentity) + "} true false unknown"},
+		{"a host that only checkpoints", &hostproto.Hello{Abilities: &hostproto.HostAbilities{Checkpoint: true}, Processor: "AuthenticAMD-25-1"}, "{} false true AuthenticAMD-25-1"},
+		{"an agent that does not say", &hostproto.Hello{}, "{} unknown unknown unknown"},
 	} {
 		sessionCtx, cancel := context.WithCancel(ctx)
 		c.hello.BootId, c.hello.AgentVersion = "boot-1", "v1"
 		h.helloSettled(sessionCtx, host, c.hello)
 		if got := said(); got != c.want {
-			t.Errorf("%s: features, docker and checkpoint are %q, want %q", c.name, got, c.want)
+			t.Errorf("%s: features, docker, checkpoint and processor are %q, want %q", c.name, got, c.want)
 		}
 		cancel()
 	}
@@ -620,7 +620,7 @@ func TestUnstartableContainersFailAlone(t *testing.T) {
 		h := serveWith(t, dbtest.New(t), cfg)
 		host, ctx := h.enroll()
 		_, volume := h.startingWith(host, `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"},
-			"volumes": [{"name": "data", "mount_path": "data"}]}`)
+			"volumes": [{"name": "data", "mount_path": "/volumes/data"}]}`)
 		_, disk := h.startingWith(host, `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"},
 			"disks": [{"name": "root", "size_bytes": 1073741824, "mount_path": "/data"}]}`)
 		_, plain := h.startingWith(host, `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"}}`)

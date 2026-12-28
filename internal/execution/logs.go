@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -222,16 +223,24 @@ func (e *Execution) StreamWorkloadOutput(ctx context.Context, listener *database
 			rows, err := e.queries.WorkloadOutputAfter(ctx, WorkloadOutputAfterParams{
 				WorkloadID: &workload, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: LogPage,
 			})
-			lines := make([]storedLine[ContainerLogEntry], len(rows))
+			lines := make([]PreviewOutputAfterRow, len(rows))
 			for n, row := range rows {
-				lines[n] = storedLine[ContainerLogEntry]{
-					entry: ContainerLogEntry{ID: row.ID, Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt},
-					at:    logPosition{writer: row.Writer, id: row.ID}, settled: row.Settled,
-				}
+				lines[n] = PreviewOutputAfterRow(row)
 			}
-			return lines, err
+			return outputLines(lines), err
 		},
 	}, emit)
+}
+
+func outputLines(rows []PreviewOutputAfterRow) []storedLine[ContainerLogEntry] {
+	lines := make([]storedLine[ContainerLogEntry], len(rows))
+	for n, row := range rows {
+		lines[n] = storedLine[ContainerLogEntry]{
+			entry: ContainerLogEntry{ID: row.ID, Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt},
+			at:    logPosition{writer: row.Writer, id: row.ID}, settled: row.Settled,
+		}
+	}
+	return lines
 }
 
 // storedLine is an entry at its position in its source's (writer, id) order.
@@ -502,7 +511,7 @@ func (e *Execution) logSourceFinished(ctx context.Context, workspace identity.Wo
 		return false, fmt.Errorf("unknown log source %q", source.Kind)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrNotFound
+		return false, apitypes.Missing(ErrNotFound, "%s %s", source.Kind, source.ID)
 	}
 	if err != nil {
 		return false, fmt.Errorf("read log source: %w", err)

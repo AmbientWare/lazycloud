@@ -166,21 +166,27 @@ func (s *server) SyncPreviewFiles(ctx context.Context, req SyncPreviewFilesReque
 }
 
 func (s *server) StreamPreviewOutput(ctx context.Context, req StreamPreviewOutputRequestObject) (StreamPreviewOutputResponseObject, error) {
-	_, p, err := s.preview(ctx, req.Preview)
+	ws, p, err := s.preview(ctx, req.Preview)
 	if err != nil {
 		return nil, err
 	}
 	var renewed time.Time
-	done := func(ctx context.Context) (bool, error) {
-		if time.Since(renewed) < renewEvery {
-			return false, nil
+	finished := func(ctx context.Context) (bool, error) {
+		if time.Since(renewed) >= renewEvery {
+			if _, err := s.owners.Control.RenewPreview(ctx, p.Release); err != nil {
+				return false, err
+			}
+			renewed = time.Now()
 		}
-		live, err := s.owners.Control.RenewPreview(ctx, p.Release)
-		renewed = time.Now()
-		return !live, err
+		now, err := s.owners.Control.GetPreview(ctx, ws.ID, p.Release)
+		if err != nil || now.Live {
+			return false, err
+		}
+		_, running, err := s.owners.Execution.NewestContainer(ctx, p.Release)
+		return !running, err
 	}
-	after, follow := pick.Value(req.Params.After), pick.Value(req.Params.Follow)
+	query := execution.LogQuery{After: pick.Value(req.Params.After), Follow: pick.Value(req.Params.Follow), Heartbeat: logHeartbeat}
 	return ndjson(s, ctx, containerLogOut, func(emit func([]execution.ContainerLogEntry) error) error {
-		return s.owners.Execution.StreamReleaseLogs(ctx, s.owners.Listener, p.Release, after, follow, logHeartbeat, done, emit)
+		return s.owners.Execution.StreamPreviewOutput(ctx, s.owners.Listener, p.Workload, p.Release, query, finished, emit)
 	}, "preview output stream", "preview", p.Release.String()), nil
 }

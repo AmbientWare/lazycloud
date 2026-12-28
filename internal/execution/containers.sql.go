@@ -32,25 +32,6 @@ func (q *Queries) ChangesSuperseded(ctx context.Context, arg ChangesSupersededPa
 	return column_1, err
 }
 
-const clearServedDatabaseStartFailures = `-- name: ClearServedDatabaseStartFailures :exec
-update releases r
-set start_failures = 0
-from containers c
-where c.id = $1 and r.id = c.release_id and r.start_failures <> 0
-  and database_of(r.workload_id) is not null
-  and c.ready_at <= now() - make_interval(secs => $2::float8)
-`
-
-type ClearServedDatabaseStartFailuresParams struct {
-	ContainerID   uuid.UUID
-	SteadySeconds float64
-}
-
-func (q *Queries) ClearServedDatabaseStartFailures(ctx context.Context, arg ClearServedDatabaseStartFailuresParams) error {
-	_, err := q.db.Exec(ctx, clearServedDatabaseStartFailures, arg.ContainerID, arg.SteadySeconds)
-	return err
-}
-
 const containerDatabase = `-- name: ContainerDatabase :one
 select database_root(c.workload_id)::uuid as database_id
 from containers c
@@ -162,7 +143,8 @@ func (q *Queries) HostsOfRelease(ctx context.Context, releaseID uuid.UUID) ([]uu
 
 const lockContainer = `-- name: LockContainer :one
 select c.id, c.release_id, c.image_build_id, c.state, c.host_id, c.volume_wait_at, c.volume_ready_at, c.ready_at, c.changes_sha256,
-       coalesce((select w.kind from workloads w where w.id = c.workload_id), '')::text as workload_kind
+       coalesce((select w.kind from workloads w where w.id = c.workload_id), '')::text as workload_kind,
+       (database_of(c.workload_id) is not null)::bool as database
 from containers c where c.id = $1
 for update of c
 `
@@ -178,6 +160,7 @@ type LockContainerRow struct {
 	ReadyAt       *time.Time
 	ChangesSha256 []byte
 	WorkloadKind  string
+	Database      bool
 }
 
 func (q *Queries) LockContainer(ctx context.Context, id uuid.UUID) (LockContainerRow, error) {
@@ -194,6 +177,7 @@ func (q *Queries) LockContainer(ctx context.Context, id uuid.UUID) (LockContaine
 		&i.ReadyAt,
 		&i.ChangesSha256,
 		&i.WorkloadKind,
+		&i.Database,
 	)
 	return i, err
 }

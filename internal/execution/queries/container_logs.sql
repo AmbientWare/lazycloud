@@ -23,6 +23,30 @@ where c.release_id = @release_id::uuid and l.id > @after
 order by l.id
 limit @max_entries;
 
+-- name: PreviewOutputCursor :one
+select l.writer::text::bigint as writer from container_logs l
+join containers c on c.id = l.container_id
+where l.id = @id and c.release_id = @release_id::uuid
+union all
+select l.writer::text::bigint from task_logs l
+join containers c on c.id = l.container_id
+where l.id = @id and c.release_id = @release_id::uuid;
+
+-- name: PreviewOutputAfter :many
+select l.id, l.stream, l.data, l.logged_at, l.writer::text::bigint as writer,
+       (l.writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
+from containers c
+cross join lateral (
+    select o.id, o.stream, o.data, o.logged_at, o.writer from container_logs o
+    where o.container_id = c.id and (o.writer, o.id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)
+    union all
+    select t.id, t.stream, t.data, t.logged_at, t.writer from task_logs t
+    where t.container_id = c.id and (t.writer, t.id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)
+) l
+where c.release_id = @release_id::uuid
+order by l.writer, l.id
+limit @max_entries;
+
 -- name: ReleaseContainer :one
 select c.id, c.state,
        exists (select 1 from previews p where p.release_id = c.release_id and p.changes_sha256 is distinct from c.changes_sha256)::bool as changes_due

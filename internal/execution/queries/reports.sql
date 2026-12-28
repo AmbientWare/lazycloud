@@ -24,7 +24,7 @@ returning host_id;
 
 -- name: ResetStartFailures :exec
 update releases set start_failures = 0, load_error = null
-where id = @id and (start_failures <> 0 or load_error is not null) and database_of(workload_id) is null;
+where id = @id and (start_failures <> 0 or load_error is not null);
 
 -- name: LiveContainersOnHost :many
 select id, state from containers where host_id = @host_id and state <> 'stopped' order by id;

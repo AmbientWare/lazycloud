@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -92,6 +93,36 @@ func TestWorkIsPlacedOnlyOnAHostThatMeetsItsConstraints(t *testing.T) {
 		}
 		if got[3] != nil || got[4] != nil {
 			t.Errorf("work whose region and zone no host matches went to %v and %v", got[3], got[4])
+		}
+	})
+	t.Run("the processor a memory snapshot was taken on", func(t *testing.T) {
+		t.Parallel()
+		o := newOwners(t, compute.Config{})
+		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+		amd, intel, other := cpu.X86("AuthenticAMD", 25, 1, true), cpu.X86("GenuineIntel", 6, 143, true), cpu.X86("GenuineIntel", 6, 106, true)
+		tight, roomy := compute.TestHost{CPU: 4000, Memory: 8 * gib}, compute.TestHost{CPU: 64000, Memory: 256 * gib}
+		onAMD, onIntel := compute.NewTestHost(t, o.pool, tight), compute.NewTestHost(t, o.pool, roomy)
+		dbtest.Exec(t, o.pool, "update hosts set processor = case when id = $1 then $2 else $3 end", uuid.UUID(onAMD), string(amd), string(intel))
+		release := newRelease(t, o.pool, dev, `{}`)
+		cases := []struct {
+			name      string
+			container uuid.UUID
+			want      *compute.HostID
+		}{
+			{"taken on Intel", pendingRestore(t, o.pool, dev, release, intel), &onIntel},
+			{"taken on AMD", pendingRestore(t, o.pool, dev, release, amd), &onAMD},
+			{"taken on a processor no host has", pendingRestore(t, o.pool, dev, release, other), nil},
+			{"taken before processors were recorded", pendingRestore(t, o.pool, dev, release, ""), &onAMD},
+		}
+		place(t, o)
+		for _, c := range cases {
+			if got := containerHost(t, o.pool, c.container); (got == nil) != (c.want == nil) || c.want != nil && !on(got, *c.want) {
+				t.Errorf("the restore of a snapshot %s went to %v, want %v", c.name, got, c.want)
+			}
+		}
+		dbtest.Exec(t, o.pool, "update hosts set processor = null")
+		if got := constrained(t, o, dev, `{}`); got[0] == nil {
+			t.Error("work that restores nothing waits on hosts that have not said their processor")
 		}
 	})
 	t.Run("CPU work stays off fleet GPU instances but runs on GPU machines", func(t *testing.T) {

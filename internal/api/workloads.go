@@ -97,7 +97,7 @@ func (s *server) devbox(ctx context.Context, ws identity.Workspace, deployment u
 		return apitypes.Devbox{}, err
 	}
 	if view.Spec.Pod == nil || view.Spec.Pod.Kind != apitypes.PodKindDevbox {
-		return apitypes.Devbox{}, execution.ErrNotFound
+		return apitypes.Devbox{}, apitypes.Missing(execution.ErrNotFound, "devbox %s", deployment)
 	}
 	if disk == nil {
 		if disk, err = s.rootDisk(ctx, ws.ID, view.Spec); err != nil {
@@ -392,18 +392,23 @@ func (s *server) SnapshotContainer(ctx context.Context, req SnapshotContainerReq
 	if err != nil {
 		return nil, err
 	}
-	wait, cancel := context.WithTimeout(ctx, execution.SnapshotDeadline)
-	defer cancel()
-	if snap, err = s.owners.Execution.WaitSnapshot(wait, s.owners.Listener, snap.ID); err != nil {
+	return SnapshotContainer201JSONResponse(memorySnapshotOut(snap)), nil
+}
+
+func (s *server) GetMemorySnapshot(ctx context.Context, req GetMemorySnapshotRequestObject) (GetMemorySnapshotResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	snap, err := s.owners.Execution.WaitSnapshot(ctx, s.owners.Listener, ws.ID, req.Snapshot, waitFor(ctx, req.Params.WaitSeconds))
+	if err != nil {
 		return nil, err
 	}
-	if snap.State == apitypes.MemorySnapshotStateFailed {
-		return nil, execution.SnapshotFailure(snap)
+	return GetMemorySnapshot200JSONResponse(memorySnapshotOut(snap)), nil
+}
+
+func memorySnapshotOut(s execution.Snapshot) apitypes.MemorySnapshot {
+	return apitypes.MemorySnapshot{
+		Id: s.ID, ContainerId: s.Container, ReleaseId: s.Release, State: s.State, Failure: s.Failure,
+		SizeBytes: s.SizeBytes, CreatedAt: s.CreatedAt,
 	}
-	return SnapshotContainer201JSONResponse{
-		Id: snap.ID, ContainerId: req.Container, ReleaseId: snap.Release, State: snap.State,
-		SizeBytes: snap.SizeBytes, CreatedAt: snap.CreatedAt,
-	}, nil
 }
 
 func (s *server) DeleteMemorySnapshot(ctx context.Context, req DeleteMemorySnapshotRequestObject) (DeleteMemorySnapshotResponseObject, error) {
@@ -420,20 +425,16 @@ func (s *server) CreateFilesystemImage(ctx context.Context, req CreateFilesystem
 	if err != nil {
 		return nil, err
 	}
-	wait, cancel := context.WithTimeout(ctx, execution.PublishDeadline)
-	defer cancel()
-	image, err := s.owners.Execution.WaitFilesystemImage(wait, s.owners.Listener, id)
+	return CreateFilesystemImage201JSONResponse{Id: id, State: apitypes.FilesystemImageStatePublishing}, nil
+}
+
+func (s *server) GetFilesystemImage(ctx context.Context, req GetFilesystemImageRequestObject) (GetFilesystemImageResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	image, err := s.owners.Execution.WaitFilesystemImage(ctx, s.owners.Listener, ws.ID, req.FilesystemImage, waitFor(ctx, req.Params.WaitSeconds))
 	if err != nil {
 		return nil, err
 	}
-	if image.ImageID == nil {
-		reason := "publishing the filesystem failed"
-		if image.Failure != nil {
-			reason += ": " + *image.Failure
-		}
-		return nil, &apitypes.Error{Code: apitypes.Conflict, Message: reason}
-	}
-	return CreateFilesystemImage201JSONResponse{ImageId: *image.ImageID}, nil
+	return GetFilesystemImage200JSONResponse{Id: image.ID, State: image.State, ImageId: image.ImageID, Failure: image.Failure}, nil
 }
 
 var errFromContainer error = &apitypes.Error{Code: apitypes.Forbidden, Message: "this operation is not available from inside a container"}

@@ -37,7 +37,7 @@ func (f *fixture) nodes(id databases.ID) []databases.Node {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return nodes
+	return nodes[id]
 }
 
 func (f *fixture) run(n databases.Node) *node {
@@ -186,8 +186,7 @@ func TestAStandbyIsANodeOfItsDatabaseAndNotADatabaseOfItsOwn(t *testing.T) {
 
 	size := largest()
 	for name, call := range map[string]func() error{
-		"get":   func() error { _, err := f.databases.Get(ctx, f.ws, node); return err },
-		"nodes": func() error { _, err := f.databases.Nodes(ctx, f.ws, node); return err },
+		"get": func() error { _, err := f.databases.Get(ctx, f.ws, node); return err },
 		"update": func() error {
 			_, err := f.databases.Update(ctx, f.ws, node, databases.UpdateRequest{Size: &size})
 			return err

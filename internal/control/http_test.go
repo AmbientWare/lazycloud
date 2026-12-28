@@ -3,6 +3,7 @@ package control
 import (
 	"maps"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -104,5 +105,17 @@ where user_id = (select user_id from workspace_members where workspace_id = $1 a
 	_, err = c.Deploy(t.Context(), ws, "other", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}})
 	if apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("second deployment of %s: %v; want a RouteConflict refusal", domain, err)
+	}
+}
+
+func TestAnHTTPWorkloadsTimeoutStaysUnderWhatItsAddressAllows(t *testing.T) {
+	t.Parallel()
+	longest := int(RequestTimeout / time.Second)
+	slow := endpoint("slow", apitypes.HttpSpec{Kind: apitypes.HttpKindEndpoint})
+	for seconds, refused := range map[int]bool{longest: false, longest + 1: true} {
+		slow.TimeoutSeconds = &seconds
+		if _, err := Resolve(slow); (apitypes.CodeOf(err) == apitypes.InvalidRequest) != refused || (err != nil) != refused {
+			t.Errorf("an endpoint with a timeout of %d seconds: %v; want refused %v", seconds, err, refused)
+		}
 	}
 }

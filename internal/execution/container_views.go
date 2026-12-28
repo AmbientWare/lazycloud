@@ -113,7 +113,7 @@ func (e *Execution) GetContainer(ctx context.Context, workspace identity.Workspa
 		return Container{}, err
 	}
 	if len(containers) == 0 {
-		return Container{}, ErrNotFound
+		return Container{}, apitypes.Missing(ErrNotFound, "container %s", id)
 	}
 	return containers[0], nil
 }
@@ -185,7 +185,7 @@ func (e *Execution) stopContainer(ctx context.Context, tx pgx.Tx, workspace iden
 	q := e.queries.WithTx(tx)
 	row, err := q.LockContainerInWorkspace(ctx, LockContainerInWorkspaceParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
+		return apitypes.Missing(ErrNotFound, "container %s", id)
 	}
 	if err != nil {
 		return fmt.Errorf("lock container: %w", err)

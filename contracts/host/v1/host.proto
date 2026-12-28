@@ -256,6 +256,10 @@ message Hello {
   // What the host's setup lets its containers do. Unset by an agent that
   // does not say, which the server takes as neither yes nor no.
   HostAbilities abilities = 114;
+  // The host's processor, by which a memory snapshot is restored only where
+  // it can be: two hosts that name the same one restore each other's. Empty
+  // when the agent does not know it.
+  string processor = 115;
 }
 
 message HostAbilities {
@@ -1084,6 +1088,8 @@ message TaskFailure {
   AttemptFailureKind kind = 1;
   RunnerError error = 2;
   reserved 3;
+  // No attempt can succeed, so none follows this one.
+  bool final = 4;
 }
 
 // TaskUnstarted hands an attempt back because no loaded runner was free to

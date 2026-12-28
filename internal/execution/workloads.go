@@ -98,10 +98,11 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		q := e.queries.WithTx(tx)
 		release := req.Release
+		var processor cpu.Processor
 		if req.Snapshot != nil {
 			snap, err := q.SnapshotOfWorkspace(ctx, SnapshotOfWorkspaceParams{ID: *req.Snapshot, WorkspaceID: uuid.UUID(workspace)})
 			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
+				return apitypes.Missing(ErrNotFound, "snapshot %s", *req.Snapshot)
 			}
 			if err != nil {
 				return fmt.Errorf("read snapshot: %w", err)
@@ -112,14 +113,14 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 			if release != nil && *release != snap.ReleaseID {
 				return apitypes.Invalid("the snapshot belongs to another release")
 			}
-			release = &snap.ReleaseID
+			release, processor = &snap.ReleaseID, cpu.Processor(snap.Processor)
 		}
 		if release == nil {
 			return apitypes.Invalid("a container needs a release_id or a snapshot_id")
 		}
 		row, err := q.InstanceRelease(ctx, InstanceReleaseParams{ReleaseID: *release, WorkspaceID: uuid.UUID(workspace)})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "release %s", *release)
 		}
 		if err != nil {
 			return fmt.Errorf("read release: %w", err)
@@ -140,6 +141,9 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 			return err
 		}
 		if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(workspace), spec); err != nil {
+			return err
+		}
+		if err := compute.CheckMachineRestores(ctx, tx, uuid.UUID(workspace), spec, processor); err != nil {
 			return err
 		}
 		if req.Snapshot != nil && DockerEnabled(spec) {
@@ -225,7 +229,7 @@ func instanceParams(workspace identity.WorkspaceID, row InstanceReleaseRow, spec
 func (e *Execution) Instance(ctx context.Context, workspace identity.WorkspaceID, id ContainerID) (Instance, error) {
 	row, err := e.queries.InstanceView(ctx, InstanceViewParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Instance{}, ErrNotFound
+		return Instance{}, apitypes.Missing(ErrNotFound, "container %s", id)
 	}
 	if err != nil {
 		return Instance{}, fmt.Errorf("read instance: %w", err)
@@ -536,7 +540,7 @@ func (e *Execution) NetworkApplied(ctx context.Context, host compute.HostID, con
 func (e *Execution) Network(ctx context.Context, workspace identity.WorkspaceID, container ContainerID) (NetworkPolicy, error) {
 	row, err := e.queries.ContainerNetwork(ctx, ContainerNetworkParams{ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return NetworkPolicy{}, ErrNotFound
+		return NetworkPolicy{}, apitypes.Missing(ErrNotFound, "container %s", container)
 	}
 	if err != nil {
 		return NetworkPolicy{}, fmt.Errorf("read network: %w", err)
@@ -591,7 +595,7 @@ func (e *Execution) RouteFor(ctx context.Context, caller Caller, workspace ident
 		return ContainerRoute{}, err
 	}
 	if route.Workspace != workspace {
-		return ContainerRoute{}, ErrNotFound
+		return ContainerRoute{}, apitypes.Missing(ErrNotFound, "container %s", container)
 	}
 	return route, caller.admits(system)
 }
@@ -599,7 +603,7 @@ func (e *Execution) RouteFor(ctx context.Context, caller Caller, workspace ident
 func (e *Execution) route(ctx context.Context, container ContainerID) (ContainerRoute, bool, error) {
 	row, err := e.queries.ContainerRoute(ctx, uuid.UUID(container))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ContainerRoute{}, false, ErrNotFound
+		return ContainerRoute{}, false, apitypes.Missing(ErrNotFound, "container %s", container)
 	}
 	if err != nil {
 		return ContainerRoute{}, false, fmt.Errorf("read container route: %w", err)

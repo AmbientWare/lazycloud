@@ -64,7 +64,7 @@ func (i *Images) Delete(ctx context.Context, workspace identity.WorkspaceID, id 
 		q := i.queries.WithTx(tx)
 		held, err := q.LockWorkspaceImage(ctx, LockWorkspaceImageParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "image %s", id)
 		}
 		if err != nil {
 			return fmt.Errorf("lock image: %w", err)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -359,5 +360,59 @@ where a.id = $1`, w.attempt).Scan(&phase, &container, &attempt, &task, &preempti
 	if phase != string(compute.PhaseDraining) || container != "stopped" || attempt != "lost" || task != "queued" || preemptions != 1 {
 		t.Errorf("host %s, container %s, attempt %s, task %s after %d preemptions; want draining, stopped, lost, queued after one",
 			phase, container, attempt, task, preemptions)
+	}
+}
+
+func TestCapacityBuysTheProcessorASnapshotRestoresOn(t *testing.T) {
+	t.Parallel()
+	for _, typ := range compute.FleetCatalog() {
+		if typ.Processor == "" {
+			t.Errorf("the catalog names no processor for %s, so no snapshot taken there gets a host", typ.Name)
+		}
+	}
+	processorOf := func(name string) cpu.Processor {
+		t.Helper()
+		typ, sold := compute.CatalogTypeNamed(name)
+		if !sold {
+			t.Fatalf("no catalog type %s", name)
+		}
+		return typ.Processor
+	}
+	amd, intel := processorOf("m6a.2xlarge"), processorOf("m7i.large")
+	const hostProcessor = "select coalesce(h.processor, '') from containers c join hosts h on h.id = c.capacity_host_id where c.id = $1"
+
+	o := newOwners(t, fleetConfig(compute.Fleet{}))
+	dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+	release := newRelease(t, o.pool, dev, `{}`)
+	onAMD, onIntel := pendingRestore(t, o.pool, dev, release, amd), pendingRestore(t, o.pool, dev, release, intel)
+	nowhere := pendingRestore(t, o.pool, dev, release, cpu.X86("GenuineIntel", 6, 1, true))
+	unserved := pendingRestore(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"region": "eu-central"}}`), amd)
+	if result := planCapacity(t, o); result.Requested != 2 {
+		t.Fatalf("result %+v, want one host for each processor", result)
+	}
+	for container, want := range map[uuid.UUID]cpu.Processor{onAMD: amd, onIntel: intel} {
+		bought := dbtest.One[string](t, o.pool, "select h.instance_type from containers c join hosts h on h.id = c.capacity_host_id where c.id = $1", container)
+		if got := processorOf(bought); got != want {
+			t.Errorf("bought %s with %s for a snapshot taken on %s", bought, got, want)
+		}
+	}
+	if w := capacityWait(t, o, nowhere); w != string(compute.WaitProcessor) {
+		t.Errorf("a restore no sold type can run waits %q, want %q", w, compute.WaitProcessor)
+	}
+	if w := capacityWait(t, o, unserved); w != string(compute.WaitNoOffer) {
+		t.Errorf("a restore in a region with no type at all waits %q, want %q", w, compute.WaitNoOffer)
+	}
+
+	const offer = "select region || '/' || instance_type || '/' || market from hosts where id = $1"
+	bought := *capacityHost(t, o, onIntel)
+	first := dbtest.One[string](t, o.pool, offer, bought)
+	dbtest.Exec(t, o.pool, `update hosts set phase = 'ready', state = 'online', last_seen_at = now() + interval '1 hour', token_hash = sha256('t'),
+	                processor = $2 where id = $1`, bought, string(amd))
+	planCapacity(t, o)
+	if again := *capacityHost(t, o, onIntel); again == bought || dbtest.One[string](t, o.pool, offer, again) == first {
+		t.Errorf("the host bought for the snapshot came with another processor and the restore still waits for %s", first)
+	}
+	if got := dbtest.One[string](t, o.pool, hostProcessor, onIntel); got != string(intel) {
+		t.Errorf("the next host has %q, want %s", got, intel)
 	}
 }

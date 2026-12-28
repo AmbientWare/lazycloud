@@ -133,7 +133,7 @@ func (s *Storage) GetBlockVolumeSnapshot(ctx context.Context, workspace identity
 		return BlockVolumeSnapshot{}, fmt.Errorf("read block volume snapshot: %w", err)
 	}
 	if len(rows) == 0 {
-		return BlockVolumeSnapshot{}, ErrNotFound
+		return BlockVolumeSnapshot{}, apitypes.Missing(ErrNotFound, "backup %s", id)
 	}
 	return snapshotOut(rows[0]), nil
 }
@@ -144,7 +144,7 @@ func (s *Storage) DeleteBlockVolumeSnapshot(ctx context.Context, workspace ident
 		// Locked before the check below, so a restore that reads this
 		// backup at the same time is seen by it or sees the backup gone.
 		if _, err := q.LockBlockVolumeSnapshot(ctx, LockBlockVolumeSnapshotParams{ID: id, WorkspaceID: uuid.UUID(workspace)}); errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "backup %s", id)
 		} else if err != nil {
 			return err
 		}
@@ -158,7 +158,7 @@ func (s *Storage) DeleteBlockVolumeSnapshot(ctx context.Context, workspace ident
 				return err
 			}
 			if len(rows) == 0 {
-				return ErrNotFound
+				return apitypes.Missing(ErrNotFound, "backup %s", id)
 			}
 			return conflict("a database is being restored from backup %s", id)
 		}

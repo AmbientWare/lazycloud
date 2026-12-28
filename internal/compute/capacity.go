@@ -26,7 +26,8 @@ type Requirement struct {
 	// Region is a product region such as us-east; empty takes any.
 	Region string
 	// Zone is an availability zone name or id; empty takes any.
-	Zone string
+	Zone      string
+	Processor cpu.Processor
 	// Preemptible allows Spot capacity.
 	Preemptible bool
 	// GPUs are accepted models in preference order; GPUAny takes any.
@@ -75,6 +76,8 @@ func (r Requirement) GPUsNeeded() int {
 	return r.GPUCount
 }
 
+func (r Requirement) runsOn(p cpu.Processor) bool { return r.Processor == "" || r.Processor == p }
+
 // HostCapacity is a host's offer and its unreserved resources. Every
 // container that is not stopped reserves its resources on its host.
 type HostCapacity struct {
@@ -92,6 +95,7 @@ type HostCapacity struct {
 	Market     Market
 	GPUType    string
 	GPUCount   int
+	Processor  cpu.Processor
 
 	CPUMillis       cpu.Millis
 	MemoryBytes     int64
@@ -109,7 +113,7 @@ type HostCapacity struct {
 }
 
 func (h HostCapacity) Accepts(r Requirement) bool {
-	if h.DatabasePool != r.Database {
+	if h.DatabasePool != r.Database || !r.runsOn(h.Processor) {
 		return false
 	}
 	switch {
@@ -306,6 +310,7 @@ func AvailableCapacity(ctx context.Context, tx pgx.Tx) ([]HostCapacity, error) {
 			Market:          marketOf(row.Market),
 			GPUType:         row.GpuType,
 			GPUCount:        int(row.GpuCount),
+			Processor:       cpu.Processor(row.Processor),
 			CPUMillis:       row.CpuMillis,
 			MemoryBytes:     row.MemoryBytes,
 			FreeCPUMillis:   cpu.Millis(row.FreeCpuMillis),

@@ -862,7 +862,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/DeploymentPlanRequest" }
+            schema: { $ref: "#/components/schemas/DeploymentRequest" }
       responses:
         "200":
           description: One item per listed or deployed workload
@@ -2893,7 +2893,7 @@ paths:
       - $ref: "#/components/parameters/PreviewPath"
     get:
       operationId: streamPreviewOutput
-      summary: The preview container's output after a cursor, one JSON ContainerLogEntry per line
+      summary: What the preview's containers printed after a cursor, during calls too, one JSON ContainerLogEntry per line
       description: >-
         A followed stream keeps the preview alive, writes a blank line after
         15 seconds without entries and ends when the preview stops. Without a
@@ -4395,15 +4395,15 @@ paths:
       tags: [workloads]
       summary: Checkpoint the container's memory and filesystem; it keeps running
       description: >-
-        Answers once the snapshot is stored, or with its failure. A host that
-        cannot checkpoint fails it with `unsupported`.
+        Answers with the pending snapshot; read it until its state changes. A
+        host that cannot checkpoint refuses it with `unsupported`.
       requestBody:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/SnapshotRequest" }
       responses:
         "201":
-          description: The stored snapshot
+          description: The snapshot being taken
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MemorySnapshot" }
@@ -4413,6 +4413,24 @@ paths:
     parameters:
       - $ref: "#/components/parameters/WorkspacePath"
       - $ref: "#/components/parameters/MemorySnapshotPath"
+    get:
+      operationId: getMemorySnapshot
+      x-lazycloud-containers: refused
+      x-lazycloud-sdk: true
+      tags: [workloads]
+      summary: Read a memory snapshot, optionally waiting until it is stored or failed
+      parameters:
+        - name: wait_seconds
+          in: query
+          description: Hold the request until the snapshot is no longer pending or this many seconds pass.
+          schema: { type: integer, minimum: 0, maximum: 60, default: 0 }
+      responses:
+        "200":
+          description: The snapshot
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemorySnapshot" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteMemorySnapshot
       x-lazycloud-containers: refused
@@ -4437,9 +4455,34 @@ paths:
       x-lazycloud-sdk: true
       tags: [workloads]
       summary: Publish the container's filesystem, without its mounts, as an image
-      description: Answers once the image is published. An image declared by its ID reuses it.
+      description: >-
+        Answers with the image being published; read it until its state
+        changes. An image declared by its `image_id` reuses it.
       responses:
         "201":
+          description: The image being published
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FilesystemImage" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/filesystem-images/{filesystem_image}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/FilesystemImagePath"
+    get:
+      operationId: getFilesystemImage
+      x-lazycloud-containers: refused
+      x-lazycloud-sdk: true
+      tags: [workloads]
+      summary: Read a filesystem image, optionally waiting until it is published or failed
+      parameters:
+        - name: wait_seconds
+          in: query
+          description: Hold the request until the image is no longer being published or this many seconds pass.
+          schema: { type: integer, minimum: 0, maximum: 60, default: 0 }
+      responses:
+        "200":
           description: The image
           content:
             application/json:
@@ -4715,6 +4758,11 @@ components:
       schema: { $ref: "#/components/schemas/DatabaseCredentialName" }
     MemorySnapshotPath:
       name: snapshot
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    FilesystemImagePath:
+      name: filesystem_image
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -5404,7 +5452,10 @@ components:
         resources:
           $ref: "#/components/schemas/Resources"
         timeout_seconds:
-          description: 180 when absent for an endpoint or a web app, and 3600 for any other workload.
+          description: >-
+            One attempt's limit: 3600 when absent. For an endpoint or a web
+            app it bounds the wait until the answer starts, and is 120 when
+            absent and at most 120.
           type: integer
           minimum: 1
           maximum: 86400
@@ -6145,9 +6196,10 @@ components:
         name: { $ref: "#/components/schemas/VolumeName" }
         mount_path:
           description: >-
-            Absolute, or relative to /volumes; the default is /volumes/<name>.
+            Absolute; the default is /volumes/<name>.
           type: string
           maxLength: 1024
+          pattern: "^/"
         read_only:
           type: boolean
           default: false
@@ -6161,6 +6213,7 @@ components:
           type: string
           minLength: 3
           maxLength: 63
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]$"
         prefix:
           description: A key prefix ending in `/`, or empty for the whole bucket.
           type: string
@@ -6171,6 +6224,7 @@ components:
           description: An S3-compatible endpoint URL; AWS S3 when absent.
           type: string
           maxLength: 1024
+          pattern: "^https?://[^/?#]+"
         force_path_style:
           type: boolean
           default: false
@@ -7205,42 +7259,6 @@ components:
         pod; a sandbox runs instances its owner creates.
       type: string
       enum: [function, endpoint, web, pod, sandbox]
-
-    DeploymentPlanRequest:
-      type: object
-      required: [workloads]
-      properties:
-        workloads:
-          type: array
-          maxItems: 200
-          items: { $ref: "#/components/schemas/DeploymentPlanWorkload" }
-        prune:
-          type: boolean
-          default: false
-
-    DeploymentPlanWorkload:
-      description: >-
-        A workload the deploy lists, with the parts of its definition that the
-        account's plan and the workspace must allow, so the plan reports what
-        would refuse it before any image builds.
-      type: object
-      required: [kind, name]
-      properties:
-        kind: { $ref: "#/components/schemas/WorkloadKind" }
-        name: { $ref: "#/components/schemas/WorkloadName" }
-        pod_kind: { $ref: "#/components/schemas/PodKind" }
-        resources: { $ref: "#/components/schemas/Resources" }
-        autoscaler: { $ref: "#/components/schemas/Autoscaler" }
-        placement: { $ref: "#/components/schemas/Placement" }
-        disks:
-          type: array
-          maxItems: 8
-          items: { $ref: "#/components/schemas/DiskMountSpec" }
-        secrets:
-          type: array
-          maxItems: 100
-          uniqueItems: true
-          items: { $ref: "#/components/schemas/SecretName" }
 
     DeploymentRefusal:
       description: >-
@@ -10034,9 +10052,11 @@ components:
       type: object
       properties:
         signal:
+          description: >-
+            Sent alone. Without one the process gets TERM, and KILL if it
+            still runs after 2 seconds.
           type: string
           enum: [TERM, KILL, INT, HUP, QUIT, USR1, USR2]
-          default: TERM
 
     ContainerFile:
       type: object
@@ -10182,20 +10202,40 @@ components:
 
     MemorySnapshot:
       type: object
-      required: [id, container_id, release_id, state, created_at]
+      required: [id, release_id, state, created_at]
       properties:
         id: { type: string, format: uuid }
-        container_id: { type: string, format: uuid }
+        container_id:
+          description: The container it is of; absent once that container's record is deleted.
+          type: string
+          format: uuid
         release_id: { type: string, format: uuid }
         state: { $ref: "#/components/schemas/MemorySnapshotState" }
+        failure:
+          description: Why a failed snapshot failed.
+          type: string
         size_bytes: { type: integer, format: int64 }
         created_at: { type: string, format: date-time }
 
+    FilesystemImageState:
+      type: string
+      enum: [publishing, published, failed]
+
     FilesystemImage:
       type: object
-      required: [image_id]
+      required: [id, state]
       properties:
-        image_id: { $ref: "#/components/schemas/ImageId" }
+        id:
+          description: What reads this publish; the image itself is `image_id`.
+          type: string
+          format: uuid
+        state: { $ref: "#/components/schemas/FilesystemImageState" }
+        image_id:
+          description: The image, once published.
+          allOf: [{ $ref: "#/components/schemas/ImageId" }]
+        failure:
+          description: Why a failed publish failed.
+          type: string
 
     SandboxStatus:
       type: string

@@ -176,7 +176,10 @@ type Arguments struct {
 type Failed struct {
 	AttemptId string      `json:"attempt_id"`
 	Error     RunnerError `json:"error"`
-	Type      FailedType  `json:"type"`
+
+	// Final The handler does not accept the arguments, so no attempt can succeed and none is retried.
+	Final *bool      `json:"final,omitempty"`
+	Type  FailedType `json:"type"`
 }
 
 // FailedType defines model for Failed.Type.

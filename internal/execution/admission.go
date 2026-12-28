@@ -134,7 +134,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			WorkspaceID: uuid.UUID(req.Workspace), AppName: req.App, Name: req.Function, ReleaseID: req.Release,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "function %s of app %s", req.Function, req.App)
 		}
 		if err != nil {
 			return fmt.Errorf("read function: %w", err)

@@ -62,6 +62,11 @@ func (s *server) DeleteApp(ctx context.Context, req DeleteAppRequestObject) (Del
 
 func (s *server) PlanDeployment(ctx context.Context, req PlanDeploymentRequestObject) (PlanDeploymentResponseObject, error) {
 	ws := workspaceFrom(ctx)
+	for _, spec := range req.Body.Workloads {
+		if err := s.owners.Compute.CheckPlacement(ctx, ws.ID, spec); err != nil {
+			return nil, err
+		}
+	}
 	plan, err := s.owners.Control.PlanDeployment(ctx, ws.ID, req.App, *req.Body)
 	if err != nil {
 		return nil, err

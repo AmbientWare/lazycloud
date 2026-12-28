@@ -234,7 +234,7 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	}
 	connCtx, cancelConn := context.WithCancel(ctx)
 	defer cancelConn()
-	container, host, err := e.podContainer(connCtx, t, time.Now().Add(PodConnectTimeout))
+	container, host, err := e.podContainer(connCtx, t, time.Now().Add(podConnectTimeout))
 	if err != nil {
 		e.logger.InfoContext(ctx, "tcp connection found no container", "sni", sni, "error", err)
 		return

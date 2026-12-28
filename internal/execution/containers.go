@@ -21,6 +21,31 @@ import (
 // restarts of a release.
 const StartFailureLimit = 3
 
+const (
+	podStartedAfter      = time.Minute
+	databaseStartedAfter = 10 * time.Minute
+)
+
+func (r LockContainerRow) pod() bool { return r.WorkloadKind == string(apitypes.WorkloadKindPod) }
+
+func (r LockContainerRow) started() bool {
+	after := podStartedAfter
+	if r.Database {
+		after = databaseStartedAfter
+	}
+	return r.ReadyAt != nil && time.Since(*r.ReadyAt) >= after
+}
+
+func clearFailuresOfStarted(ctx context.Context, q *Queries, row LockContainerRow) error {
+	if !row.pod() || !row.started() {
+		return nil
+	}
+	if err := q.ResetStartFailures(ctx, *row.ReleaseID); err != nil {
+		return fmt.Errorf("clear the start failures of a pod that ran: %w", err)
+	}
+	return nil
+}
+
 // ContainerExit describes why a container stopped.
 type ContainerExit struct {
 	Reason  StopReason
@@ -48,7 +73,7 @@ func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container Co
 		return e.notifyStopped(ctx, tx, row.HostID, row.ReleaseID, row.ImageBuildID)
 	}
 	release := *row.ReleaseID
-	if err := e.clearServedDatabaseStartFailures(ctx, q, row); err != nil {
+	if err := clearFailuresOfStarted(ctx, q, row); err != nil {
 		return err
 	}
 	if err := notifyDatabase(ctx, tx, q, row.ID); err != nil {
@@ -56,8 +81,8 @@ func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container Co
 	}
 
 	reason := exit.Reason
-	podLoadsNothing := row.WorkloadKind == string(apitypes.WorkloadKindPod) && reason == StopLoadError
-	if podLoadsNothing || exitedBeforeReady(ContainerState(row.State), reason) {
+	podLoadsNothing := row.pod() && reason == StopLoadError
+	if podLoadsNothing || row.failedToStart(reason) {
 		reason = StopStartFailed
 	}
 	if exit.Superseded && (reason == StopLoadError || reason == StopStartFailed) {
@@ -174,8 +199,18 @@ func (exit ContainerExit) attemptFailure() *Failure {
 
 func (r LockContainerRow) buildContainer() bool { return r.ReleaseID == nil }
 
-func exitedBeforeReady(state ContainerState, reason StopReason) bool {
-	return state == ContainerStarting && (reason == StopCrashed || reason == StopOutOfMemory || reason == StopExited)
+func (r LockContainerRow) failedToStart(reason StopReason) bool {
+	if reason != StopCrashed && reason != StopOutOfMemory && reason != StopExited {
+		return false
+	}
+	switch ContainerState(r.State) {
+	case ContainerStarting:
+		return true
+	case ContainerReady:
+		return r.pod() && !r.Database && !r.started()
+	case ContainerPending, ContainerDraining, ContainerStopped:
+	}
+	return false
 }
 
 func notifyDatabase(ctx context.Context, tx pgx.Tx, q *Queries, container uuid.UUID) error {

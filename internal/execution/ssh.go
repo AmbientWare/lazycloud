@@ -260,7 +260,7 @@ var (
 func (e *Execution) PodForSSH(ctx context.Context, workspace identity.WorkspaceID, app, name string) (SSHPod, error) {
 	row, err := e.queries.PodByName(ctx, PodByNameParams{WorkspaceID: uuid.UUID(workspace), App: app, Name: name})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return SSHPod{}, ErrNotFound
+		return SSHPod{}, apitypes.Missing(ErrNotFound, "pod %s of app %s", name, app)
 	}
 	if err != nil {
 		return SSHPod{}, fmt.Errorf("read pod: %w", err)

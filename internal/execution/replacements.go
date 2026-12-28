@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -10,12 +11,14 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
-func (e *Execution) ReplaceContainersOfReleases(ctx context.Context, tx pgx.Tx, releases []uuid.UUID) error {
+// ReplaceServingContainers drains the serving containers of releases, those
+// created before createdBefore or, when it is nil, all of them.
+func ReplaceServingContainers(ctx context.Context, tx pgx.Tx, releases []uuid.UUID, createdBefore *time.Time) error {
 	if len(releases) == 0 {
 		return nil
 	}
-	q := e.queries.WithTx(tx)
-	locked, err := q.LockLiveContainersOfReleases(ctx, releases)
+	q := New(tx)
+	locked, err := q.LockLiveContainersOfReleases(ctx, LockLiveContainersOfReleasesParams{ReleaseIds: releases, CreatedBefore: createdBefore})
 	if err != nil {
 		return fmt.Errorf("lock the containers of the releases: %w", err)
 	}

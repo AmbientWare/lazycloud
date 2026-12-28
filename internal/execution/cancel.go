@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -36,7 +37,7 @@ func (e *Execution) cancelTask(ctx context.Context, tx pgx.Tx, workspace *identi
 	}
 	task, err := q.LockTaskForCancel(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrNotFound
+		return false, apitypes.Missing(ErrNotFound, "task %s", id)
 	}
 	if err != nil {
 		return false, fmt.Errorf("lock task: %w", err)

@@ -163,7 +163,7 @@ func (s AppScope) Reaches(app string) bool {
 func (s AppScope) Require(apps ...string) error {
 	for _, app := range apps {
 		if !s.Reaches(app) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "app %s", app)
 		}
 	}
 	return nil

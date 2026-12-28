@@ -93,10 +93,10 @@ func (s *server) taskInReach(ctx context.Context, ws identity.Workspace, id exec
 	if err != nil {
 		return err
 	}
-	if p, _ := principalFrom(ctx); task.SubmittedBy == nil || *task.SubmittedBy != p.User {
-		return identity.ErrNotFound
+	if p, _ := principalFrom(ctx); task.SubmittedBy == nil || *task.SubmittedBy != p.User || !ws.Apps.Reaches(task.App) {
+		return apitypes.Missing(identity.ErrNotFound, "task %s", id)
 	}
-	return ws.Apps.Require(task.App)
+	return nil
 }
 
 func submitterFrom(ctx context.Context) *identity.UserID {

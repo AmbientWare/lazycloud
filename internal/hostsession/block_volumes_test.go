@@ -213,7 +213,7 @@ func TestADatabaseHostIsSentNoWorkspaceStorageGrant(t *testing.T) {
 	h := start(t)
 	host, ctx := h.enroll()
 	db := h.databaseWith(host, `{"name": "orders", "image": {},
-		"volumes": [{"name": "data", "mount_path": "data"}], "secrets": ["LAZYCLOUD_DB_ORDERS_PASSWORD"],
+		"volumes": [{"name": "data", "mount_path": "/volumes/data"}], "secrets": ["LAZYCLOUD_DB_ORDERS_PASSWORD"],
 		"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432},
 		        "database": {"engine": "postgres", "size": "small", "durable": true}}}`)
 	h.issuePassword(db)
@@ -369,7 +369,7 @@ func TestADatabaseHostIsNeverAVolumePeer(t *testing.T) {
 	reader, readerCtx := h.enroll()
 	dbtest.Exec(t, h.pool, "update hosts set region = 'us-east-2'")
 	db := h.database(bound)
-	spec := `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"}, "volumes": [{"name": "data", "mount_path": "data"}]}`
+	spec := `{"runtime": "python", "handler": "a:b", "image": {"python_version": "3.12"}, "volumes": [{"name": "data", "mount_path": "/volumes/data"}]}`
 	release := dbtest.One[uuid.UUID](t, h.pool, `
 with wl as (insert into workloads (app_id, kind, name, desired_state)
             select w.app_id, 'function', 'reader', 'active' from workloads w join containers c on c.workload_id = w.id where c.id = $1 returning id),

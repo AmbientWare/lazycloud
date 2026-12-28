@@ -173,6 +173,7 @@ type UpdateRequest struct {
 type Deleted struct {
 	FinalBackup *uuid.UUID
 	KeptBackup  *uuid.UUID
+	dropped     []string
 }
 
 type plan struct {
@@ -745,8 +746,10 @@ func (d *Databases) Delete(ctx context.Context, workspace identity.WorkspaceID, 
 	var out Deleted
 	err := d.change(ctx, workspace, id, "delete", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
 		var err error
-		out, err = d.remove(ctx, tx, q, row, finalBackup)
-		return err
+		if out, err = d.remove(ctx, tx, q, row, finalBackup); err != nil {
+			return err
+		}
+		return d.refuseReceived(ctx, tx, workspace, out.dropped)
 	})
 	return out, err
 }
@@ -812,9 +815,11 @@ func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 		}
 	}
 	for _, name := range names {
-		if err := d.dropCredentialSecrets(ctx, tx, q, workspace, row.Name, name); err != nil {
+		dropped, err := d.dropCredentialSecrets(ctx, tx, q, workspace, row.Name, name)
+		if err != nil {
 			return Deleted{}, err
 		}
+		out.dropped = append(out.dropped, dropped...)
 	}
 	if err := q.DeleteCredentials(ctx, row.ID); err != nil {
 		return Deleted{}, fmt.Errorf("delete the credentials: %w", err)

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -729,10 +730,25 @@ func (v *volumes) start(ctx context.Context, m *mounter, image string, spec moun
 	}
 	output := cmp.Or(v.a.containerOutput(context.WithoutCancel(ctx), m.name), "it printed nothing")
 	err := fmt.Errorf("%s %s: %s", spec.what, failure, output)
-	if untrusted {
+	switch {
+	case untrusted:
 		return tell(reasonf("%s %s", spec.what, failure), err)
+	case spec.usersBucket:
+		return tell(reasonf("%s %s; the last it reported: %s", spec.what, failure, lastReport(output)), err)
 	}
 	return err
+}
+
+// GeeseFS starts each report with its time and level; an answer of the
+// store may take several lines, of which the first says what is wrong.
+var mounterReport = regexp.MustCompile(`(?m)^\S+ \S+ \w+\.[A-Z]+ (.+)$`)
+
+func lastReport(output string) string {
+	reports := mounterReport.FindAllStringSubmatch(output, -1)
+	if len(reports) == 0 {
+		return output
+	}
+	return reports[len(reports)-1][1]
 }
 
 func (v *volumes) printedSince(ctx context.Context, name string, since time.Time, text string) bool {
@@ -752,6 +768,7 @@ type mountSpec struct {
 	what, creds              string
 	source, endpoint, region string
 	pathStyle, readOnly      bool
+	usersBucket              bool
 }
 
 // HostTrustBundle is the CA bundle the host's own TLS uses, found as Go

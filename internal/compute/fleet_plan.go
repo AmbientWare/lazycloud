@@ -7,9 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AmbientWare/lazycloud/internal/billing"
-
 	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/cpu"
 )
 
 const (
@@ -28,6 +29,7 @@ type FleetHost struct {
 	ZoneID                string
 	Market                Market
 	GPU                   string
+	Processor             cpu.Processor
 	Usable                FleetCapacity
 	State                 FleetState
 	Load, Packed          FleetCapacity
@@ -66,7 +68,7 @@ func (h FleetHost) capacity() HostCapacity {
 	free := h.room()
 	room := HostCapacity{
 		Host: h.ID, Kind: KindPlatform, Provider: ProviderAWS, Region: h.Region, Zone: h.Zone, ZoneID: h.ZoneID,
-		Market: h.Market, GPUType: h.GPU, GPUCount: h.Usable.GPUs,
+		Market: h.Market, GPUType: h.GPU, GPUCount: h.Usable.GPUs, Processor: h.Processor,
 		CPUMillis: h.Usable.CPUMillis, MemoryBytes: h.Usable.MemoryBytes,
 		FreeCPUMillis: free.CPUMillis, FreeMemoryBytes: free.MemoryBytes, FreeGPUs: free.GPUs, HandsBack: h.HandsBack,
 		Packed: h.Packed,
@@ -609,9 +611,8 @@ func (ps *pass) resumeTime(need Requirement) time.Duration {
 }
 
 func (ps *pass) reserveFits(it coverItem) bool {
-	shape := reservedShape(it.need)
 	return slices.ContainsFunc(ps.hosts, func(h FleetHost) bool {
-		return h.market() == it.market && ps.ready(h, true) && h.Usable.Covers(shape) && ps.room(it.market) > 0
+		return h.market() == it.market && ps.ready(h, true) && h.capacity().Fits(it.need) && ps.room(it.market) > 0
 	})
 }
 
@@ -700,8 +701,8 @@ func (ps *pass) spotCooling(h FleetHost) bool {
 }
 
 func (ps *pass) classKey(need Requirement) (Requirement, string) {
-	c := Requirement{Region: need.Region, Zone: need.Zone, Preemptible: need.Preemptible, GPUs: need.GPUs}
-	key := "demand/" + c.Region + "/" + c.Zone + "/" + boolKey(c.Preemptible) + "/" + strings.Join(c.GPUs, ",")
+	c := Requirement{Region: need.Region, Zone: need.Zone, Processor: need.Processor, Preemptible: need.Preemptible, GPUs: need.GPUs}
+	key := "demand/" + c.Region + "/" + c.Zone + "/" + string(c.Processor) + "/" + boolKey(c.Preemptible) + "/" + strings.Join(c.GPUs, ",")
 	if need.Read != nil {
 		key += "/" + need.Read.Region
 		c.Read = &VolumeRead{Region: need.Read.Region, Bytes: ps.classReads[key]}
@@ -1107,8 +1108,19 @@ func (ps *pass) shortReason(m ReserveMarket, need Requirement, reserve bool) Cap
 		return WaitQuota
 	case offered(func(in *OfferInputs) { in.OwnerPays = true }):
 		return WaitMargin
+	case ps.onlyOtherProcessors(need, reserve):
+		return WaitProcessor
 	}
 	return WaitNoOffer
+}
+
+func (ps *pass) onlyOtherProcessors(need Requirement, reserve bool) bool {
+	in := ps.s.Offers
+	in.Cooldowns, in.Quotas, in.OwnerPays = nil, nil, true
+	sold := func(need Requirement) bool { return len(RankOffers(ps.p, need, reserve, in)) > 0 }
+	elsewhere := need
+	elsewhere.Processor = ""
+	return need.Processor != "" && !sold(need) && sold(elsewhere)
 }
 
 func (ps *pass) warmFree(v *marketView) FleetCapacity {

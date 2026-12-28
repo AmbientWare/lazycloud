@@ -84,6 +84,47 @@ func TestExitsBeforeReadyCountAsStartFailures(t *testing.T) {
 	}
 }
 
+func TestAPodWhoseCommandEndsAtOnceStopsRestarting(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	f := deployedPod(t, pool, "devbox", 600)
+	host := newHost(t, pool)
+	ends := func(ran time.Duration) (failures int) {
+		t.Helper()
+		dbtest.Exec(t, pool, "update containers set stopped_at = now() - interval '1 hour' where state = 'stopped'")
+		planPods(t, e)
+		started := startOnHost(t, e, f, host)
+		if len(started) != 1 {
+			t.Fatalf("planning started %d containers, want 1", len(started))
+		}
+		if _, err := e.ApplyReport(t.Context(), compute.HostID(host), ContainerReport{Container: started[0], Phase: ReportReady}); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.Exec(t, pool, "update containers set ready_at = now() - make_interval(secs => $2) where id = $1", uuid.UUID(started[0]), ran.Seconds())
+		exited(t, e, host, started[0], ContainerExit{Reason: StopExited, ExitCode: new(9), Message: "exit code 9"})
+		return dbtest.One[int](t, pool, "select start_failures from releases where id = $1", f.release)
+	}
+	if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		ran  time.Duration
+		want int
+	}{{0, 1}, {podStartedAfter, 0}, {0, 1}, {0, 2}, {0, StartFailureLimit}} {
+		if got := ends(step.ran); got != step.want {
+			t.Fatalf("a command that ran for %s left %d failed starts, want %d", step.ran, got, step.want)
+		}
+	}
+	if reason, err := e.PodStartFailure(t.Context(), f.workload, time.Now().Add(-time.Minute)); err != nil || !strings.Contains(reason, "exit code 9") {
+		t.Fatalf("a caller waiting for the pod is told %q, %v; want how its command ended", reason, err)
+	}
+	dbtest.Exec(t, pool, "update containers set stopped_at = now() - interval '1 hour'")
+	if created := planPods(t, e).Created; created != 0 {
+		t.Fatalf("a pod past the start failure limit started %d containers", created)
+	}
+}
+
 // After a failed start the next container waits, longer after each
 // consecutive failure, and the plan names when it may start.
 func TestFailedStartsBackOff(t *testing.T) {

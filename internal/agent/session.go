@@ -199,6 +199,7 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 		RunningPlatformImages: running,
 		Features:              a.features(),
 		Abilities:             &hostproto.HostAbilities{Docker: a.dockerRefusal == "", Checkpoint: a.checkpoints},
+		Processor:             string(a.processor),
 	}}}, exited
 }
 

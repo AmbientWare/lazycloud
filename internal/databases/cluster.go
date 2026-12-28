@@ -70,45 +70,43 @@ type Node struct {
 	LagBytes     int64
 }
 
-func (d *Databases) Nodes(ctx context.Context, workspace identity.WorkspaceID, id ID) ([]Node, error) {
-	rows, err := d.queries.DatabaseNodeFacts(ctx, DatabaseNodeFactsParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)})
+func (d *Databases) Nodes(ctx context.Context, workspace identity.WorkspaceID, ids ...ID) (map[ID][]Node, error) {
+	rows, err := d.queries.DatabaseNodeFacts(ctx, DatabaseNodeFactsParams{WorkspaceID: uuid.UUID(workspace), Ids: database.IDs[uuid.UUID](ids)})
 	if err != nil {
-		return nil, fmt.Errorf("read the nodes of database %s: %w", id, err)
-	}
-	if len(rows) == 0 {
-		return nil, ErrNotFound
+		return nil, fmt.Errorf("read the nodes of the databases: %w", err)
 	}
 	facts := make([]DatabaseFact, len(rows))
-	var behind *int64
+	behind := map[uuid.UUID]int64{}
 	for n, row := range rows {
 		facts[n] = row.DatabaseFact
 		if row.IsPrimary && Role(row.ReportedRole) == RolePrimary && row.PeerConnected {
-			behind = &row.LagBytes
+			behind[row.RootID] = row.LagBytes
 		}
 	}
 	statuses, err := d.statuses(ctx, facts)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Node, len(rows))
+	out := make(map[ID][]Node, len(ids))
 	for n, row := range rows {
 		f := row.DatabaseFact
-		out[n] = Node{
+		node := Node{
 			ID: ID(f.ID), Name: f.Name, Role: RoleStandby, Workload: control.WorkloadID(f.WorkloadID),
 			Container: (*execution.ContainerID)(f.ContainerID), Region: f.Region, Zone: f.Zone, Status: statuses[n],
 		}
 		switch {
 		case row.IsPrimary:
-			out[n].Role = RolePrimary
+			node.Role = RolePrimary
 		case Role(row.ReportedRole) == RoleStandby && row.PeerConnected:
-			out[n].Streaming, out[n].LagBytes = true, row.LagBytes
-			if behind != nil {
-				out[n].LagBytes = *behind
+			node.Streaming, node.LagBytes = true, row.LagBytes
+			if lag, ok := behind[row.RootID]; ok {
+				node.LagBytes = lag
 			}
 		}
 		if f.BlockVolumeID != nil {
-			out[n].Volume = &Volume{SizeGiB: int(f.VolumeGib), TargetGiB: int(f.VolumeTargetGib)}
+			node.Volume = &Volume{SizeGiB: int(f.VolumeGib), TargetGiB: int(f.VolumeTargetGib)}
 		}
+		out[ID(row.RootID)] = append(out[ID(row.RootID)], node)
 	}
 	return out, nil
 }
@@ -372,7 +370,7 @@ func (d *Databases) replaceContainer(ctx context.Context, tx pgx.Tx, n ClusterNo
 	if n.ServingReleaseID == nil {
 		return nil
 	}
-	return d.execution.ReplaceContainersOfReleases(ctx, tx, []uuid.UUID{*n.ServingReleaseID})
+	return execution.ReplaceServingContainers(ctx, tx, []uuid.UUID{*n.ServingReleaseID}, nil)
 }
 
 func (d *Databases) promote(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {

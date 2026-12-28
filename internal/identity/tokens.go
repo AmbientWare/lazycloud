@@ -118,7 +118,7 @@ func (i *Identity) RevokeToken(ctx context.Context, p Principal, id TokenID) err
 			return err
 		}
 		if revoked == 0 {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "token %s", uuid.UUID(id))
 		}
 		return database.Notify(ctx, tx, ChannelAccess, p.User.String())
 	})

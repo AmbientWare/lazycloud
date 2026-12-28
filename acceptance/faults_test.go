@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -58,7 +59,7 @@ async def app(scope, receive, send):
 
 func faultSpec(source string) apitypes.WorkloadSpec {
 	s := spec("faults", "app:app", source, &apitypes.HttpSpec{Kind: apitypes.HttpKindWeb})
-	one, timeout := 1, 2*int(testkit.WaitLimit.Seconds())
+	one, timeout := 1, int(control.RequestTimeout.Seconds())
 	s.Concurrency, s.TimeoutSeconds = &one, &timeout
 	return s
 }

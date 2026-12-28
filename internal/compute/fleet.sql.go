@@ -500,9 +500,11 @@ select coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(dp.avoid_zone, '')::text as avoid_zone,
        coalesce(dp.spot, (r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        coalesce(jsonb_array_length(r.spec -> 'disks'), 0)::int as disks,
+       coalesce(ms.processor, '')::text as processor,
        sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes
 from containers c
 left join releases r on r.id = c.release_id
+left join memory_snapshots ms on ms.id = c.snapshot_id
 cross join lateral (select volume_read_bytes(c.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = c.workspace_id and vb.bytes is not null
 left join databases d on d.workload_id = c.workload_id
@@ -517,6 +519,7 @@ type HostWaitersRow struct {
 	AvoidZone      string
 	Preemptible    bool
 	Disks          int32
+	Processor      string
 	ReadRegion     *string
 	ReadBytes      int64
 }
@@ -537,6 +540,7 @@ func (q *Queries) HostWaiters(ctx context.Context, hostID *uuid.UUID) ([]HostWai
 			&i.AvoidZone,
 			&i.Preemptible,
 			&i.Disks,
+			&i.Processor,
 			&i.ReadRegion,
 			&i.ReadBytes,
 		); err != nil {
@@ -686,10 +690,10 @@ const moveLaunchPool = `-- name: MoveLaunchPool :execrows
 update hosts
 set instance_type = $1, region = $2, availability_zone = $3,
     availability_zone_id = $4, hourly_micros = $5,
-    cpu_millis = $6, memory_bytes = $7, launch_pools = launch_pools + 1, launch_attempts = 0,
-    launch_lease_until = now() + make_interval(secs => $8::float8),
+    cpu_millis = $6, memory_bytes = $7, processor = nullif($8::text, ''), launch_pools = launch_pools + 1, launch_attempts = 0,
+    launch_lease_until = now() + make_interval(secs => $9::float8),
     updated_at = now()
-where id = $9 and action_token = $10 and phase = 'requested'
+where id = $10 and action_token = $11 and phase = 'requested'
 `
 
 type MoveLaunchPoolParams struct {
@@ -700,6 +704,7 @@ type MoveLaunchPoolParams struct {
 	HourlyMicros       *int64
 	CpuMillis          cpu.Millis
 	MemoryBytes        int64
+	Processor          string
 	LeaseSeconds       float64
 	ID                 uuid.UUID
 	Token              uuid.UUID
@@ -714,6 +719,7 @@ func (q *Queries) MoveLaunchPool(ctx context.Context, arg MoveLaunchPoolParams) 
 		arg.HourlyMicros,
 		arg.CpuMillis,
 		arg.MemoryBytes,
+		arg.Processor,
 		arg.LeaseSeconds,
 		arg.ID,
 		arg.Token,

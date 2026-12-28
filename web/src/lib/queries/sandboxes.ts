@@ -87,25 +87,57 @@ export function killSandboxProcessMutationOptions(workspace: string, containerId
   });
 }
 
+const SAVE_WAIT_SECONDS = 25;
+
 export function createSandboxImageMutationOptions(workspace: string, containerId: string) {
   return mutationOptions({
-    mutationFn: () =>
-      ok(
+    mutationFn: async () => {
+      let image = await ok(
         api.POST("/v1/workspaces/{workspace}/containers/{container}/filesystem-images", {
           params: { path: { workspace, container: containerId } },
         }),
-      ),
+      );
+      while (image.state === "publishing") {
+        image = await ok(
+          api.GET("/v1/workspaces/{workspace}/filesystem-images/{filesystem_image}", {
+            params: {
+              path: { workspace, filesystem_image: image.id },
+              query: { wait_seconds: SAVE_WAIT_SECONDS },
+            },
+          }),
+        );
+      }
+      if (!image.image_id) {
+        throw new Error(image.failure ?? "The image could not be published");
+      }
+      return image.image_id;
+    },
   });
 }
 
 export function snapshotSandboxMemoryMutationOptions(workspace: string, containerId: string) {
   return mutationOptions({
-    mutationFn: () =>
-      ok(
+    mutationFn: async () => {
+      let snapshot = await ok(
         api.POST("/v1/workspaces/{workspace}/containers/{container}/snapshots", {
           params: { path: { workspace, container: containerId } },
           body: {},
         }),
-      ),
+      );
+      while (snapshot.state === "pending") {
+        snapshot = await ok(
+          api.GET("/v1/workspaces/{workspace}/memory-snapshots/{snapshot}", {
+            params: {
+              path: { workspace, snapshot: snapshot.id },
+              query: { wait_seconds: SAVE_WAIT_SECONDS },
+            },
+          }),
+        );
+      }
+      if (snapshot.state === "failed") {
+        throw new Error(snapshot.failure ?? "The snapshot failed");
+      }
+      return snapshot.id;
+    },
   });
 }

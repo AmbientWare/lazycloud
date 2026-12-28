@@ -591,6 +591,19 @@ func TestABucketPrefixStaysInsideItsMount(t *testing.T) {
 	}
 }
 
+func TestAStartNamesTheBucketItCannotMount(t *testing.T) {
+	t.Parallel()
+	e, s, store := volumeEnv(t)
+	store.secretKey = "wrong"
+	start := cloudBucketStart(e, store.bucketMount("/models", ""))
+	s.send(t, start)
+	r := s.settle(t, start.GetStart().GetContainerId())
+	if r.GetPhase() != exited || r.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
+		!strings.Contains(r.GetExit().GetMessage(), store.bucket) {
+		t.Fatalf("a start with a bucket its key cannot read: %v", r)
+	}
+}
+
 func TestAdoptKeepsLiveMountsAndRemovesOrphans(t *testing.T) {
 	t.Parallel()
 	e, s, store := volumeEnv(t)

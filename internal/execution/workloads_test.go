@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -13,10 +14,13 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const podSpec = `{"name": "web", "source": {"sha256": "00"}, "image": {"python_version": "3.12"},
@@ -295,6 +299,19 @@ where workload_id = $1 and purpose = 'serve' and state in ('pending', 'starting'
 	plan()
 	if n := len(serve()); n != 0 {
 		t.Fatalf("a pod scaled to 0 has %d", n)
+	}
+	if _, err := e.WakePod(t.Context(), f.workspace, f.workload); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("a wake of a pod scaled to 0: %v, want it refused", err)
+	}
+
+	unwaive(t, pool, f, billing.NanosPerUSD)
+	limit := noCardContainerLimit(t, pool)
+	if err := e.ScalePod(t.Context(), f.workspace, f.workload, limit); err != nil {
+		t.Fatalf("scale to the account's container limit: %v", err)
+	}
+	var refused *apitypes.Error
+	if err := e.ScalePod(t.Context(), f.workspace, f.workload, limit+1); !errors.As(err, &refused) || refused.Code != apitypes.LimitReached {
+		t.Fatalf("scale past the account's container limit: %v, want it refused", err)
 	}
 
 	dbtest.Exec(t, pool, "update pod_states set replicas = null")
@@ -624,12 +641,13 @@ func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := e.Snapshot(t.Context(), snap.ID)
-	if err != nil || got.State != apitypes.MemorySnapshotStateFailed {
+	listener := dbtest.NewListener(t, pool, database.ChannelContainerOp)
+	got, err := e.WaitSnapshot(t.Context(), listener, f.workspace, snap.ID, testkit.WaitLimit)
+	if err != nil || got.State != apitypes.MemorySnapshotStateFailed || pick.Value(got.Failure) != "the sandbox did not save" {
 		t.Fatalf("snapshot = %+v, %v", got, err)
 	}
-	if failure := SnapshotFailure(got); apitypes.CodeOf(failure) != apitypes.Conflict {
-		t.Fatalf("failure = %v", failure)
+	if _, err := e.WaitSnapshot(t.Context(), listener, fn.workspace, snap.ID, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another workspace read the snapshot: %v", err)
 	}
 	if err := e.CompleteSnapshot(t.Context(), compute.HostID(host), SnapshotOutcome{Snapshot: snap.ID, Container: inst.ID, SizeBytes: 1, SHA256: strings.Repeat("a", 64)}); err == nil {
 		t.Fatal("a finished snapshot was completed again")

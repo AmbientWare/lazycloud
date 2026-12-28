@@ -2432,7 +2432,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The preview container's output after a cursor, one JSON ContainerLogEntry per line
+         * What the preview's containers printed after a cursor, during calls too, one JSON ContainerLogEntry per line
          * @description A followed stream keeps the preview alive, writes a blank line after 15 seconds without entries and ends when the preview stops. Without a follower the preview stops a minute later.
          */
         get: operations["streamPreviewOutput"];
@@ -3714,7 +3714,7 @@ export interface paths {
         put?: never;
         /**
          * Checkpoint the container's memory and filesystem; it keeps running
-         * @description Answers once the snapshot is stored, or with its failure. A host that cannot checkpoint fails it with `unsupported`.
+         * @description Answers with the pending snapshot; read it until its state changes. A host that cannot checkpoint refuses it with `unsupported`.
          */
         post: operations["snapshotContainer"];
         delete?: never;
@@ -3733,7 +3733,8 @@ export interface paths {
             };
             cookie?: never;
         };
-        get?: never;
+        /** Read a memory snapshot, optionally waiting until it is stored or failed */
+        get: operations["getMemorySnapshot"];
         put?: never;
         post?: never;
         /**
@@ -3760,9 +3761,29 @@ export interface paths {
         put?: never;
         /**
          * Publish the container's filesystem, without its mounts, as an image
-         * @description Answers once the image is published. An image declared by its ID reuses it.
+         * @description Answers with the image being published; read it until its state changes. An image declared by its `image_id` reuses it.
          */
         post: operations["createFilesystemImage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/filesystem-images/{filesystem_image}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                filesystem_image: components["parameters"]["FilesystemImagePath"];
+            };
+            cookie?: never;
+        };
+        /** Read a filesystem image, optionally waiting until it is published or failed */
+        get: operations["getFilesystemImage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4259,7 +4280,7 @@ export interface components {
             source: components["schemas"]["SourceRef"];
             image: components["schemas"]["ImageSpec"];
             resources: components["schemas"]["Resources"];
-            /** @description 180 when absent for an endpoint or a web app, and 3600 for any other workload. */
+            /** @description One attempt's limit: 3600 when absent. For an endpoint or a web app it bounds the wait until the answer starts, and is 120 when absent and at most 120. */
             timeout_seconds?: number;
             retry_policy?: components["schemas"]["RetryPolicy"];
             /**
@@ -4679,7 +4700,7 @@ export interface components {
         /** @description A volume, or with `cloud_bucket` an S3 bucket, mounted into every container of the workload. A platform volume is created on first use. */
         VolumeMountSpec: {
             name: components["schemas"]["VolumeName"];
-            /** @description Absolute, or relative to /volumes; the default is /volumes/<name>. */
+            /** @description Absolute; the default is /volumes/<name>. */
             mount_path?: string;
             /** @default false */
             read_only?: boolean;
@@ -5379,22 +5400,6 @@ export interface components {
          * @enum {string}
          */
         WorkloadKind: "function" | "endpoint" | "web" | "pod" | "sandbox";
-        DeploymentPlanRequest: {
-            workloads: components["schemas"]["DeploymentPlanWorkload"][];
-            /** @default false */
-            prune?: boolean;
-        };
-        /** @description A workload the deploy lists, with the parts of its definition that the account's plan and the workspace must allow, so the plan reports what would refuse it before any image builds. */
-        DeploymentPlanWorkload: {
-            kind: components["schemas"]["WorkloadKind"];
-            name: components["schemas"]["WorkloadName"];
-            pod_kind?: components["schemas"]["PodKind"];
-            resources?: components["schemas"]["Resources"];
-            autoscaler?: components["schemas"]["Autoscaler"];
-            placement?: components["schemas"]["Placement"];
-            disks?: components["schemas"]["DiskMountSpec"][];
-            secrets?: components["schemas"]["SecretName"][];
-        };
         /** @description A reason a deploy fails before it changes anything: a plan limit, a secret it names that the workspace lacks, or a disk too small. */
         DeploymentRefusal: {
             kind: components["schemas"]["WorkloadKind"];
@@ -7360,7 +7365,7 @@ export interface components {
         };
         KillRequest: {
             /**
-             * @default TERM
+             * @description Sent alone. Without one the process gets TERM, and KILL if it still runs after 2 seconds.
              * @enum {string}
              */
             signal?: "TERM" | "KILL" | "INT" | "HUP" | "QUIT" | "USR1" | "USR2";
@@ -7452,18 +7457,34 @@ export interface components {
         MemorySnapshot: {
             /** Format: uuid */
             id: string;
-            /** Format: uuid */
-            container_id: string;
+            /**
+             * Format: uuid
+             * @description The container it is of; absent once that container's record is deleted.
+             */
+            container_id?: string;
             /** Format: uuid */
             release_id: string;
             state: components["schemas"]["MemorySnapshotState"];
+            /** @description Why a failed snapshot failed. */
+            failure?: string;
             /** Format: int64 */
             size_bytes?: number;
             /** Format: date-time */
             created_at: string;
         };
+        /** @enum {string} */
+        FilesystemImageState: "publishing" | "published" | "failed";
         FilesystemImage: {
-            image_id: components["schemas"]["ImageId"];
+            /**
+             * Format: uuid
+             * @description What reads this publish; the image itself is `image_id`.
+             */
+            id: string;
+            state: components["schemas"]["FilesystemImageState"];
+            /** @description The image, once published. */
+            image_id?: components["schemas"]["ImageId"];
+            /** @description Why a failed publish failed. */
+            failure?: string;
         };
         /** @enum {string} */
         SandboxStatus: "pending" | "running" | "stopping" | "stopped" | "failed";
@@ -7577,6 +7598,7 @@ export interface components {
         DatabasePath: string;
         DatabaseCredentialPath: components["schemas"]["DatabaseCredentialName"];
         MemorySnapshotPath: string;
+        FilesystemImagePath: string;
         DatabaseBackupPath: string;
         /** @description Return entries with an id greater than this. */
         LogAfter: number;
@@ -8732,7 +8754,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DeploymentPlanRequest"];
+                "application/json": components["schemas"]["DeploymentRequest"];
             };
         };
         responses: {
@@ -13301,8 +13323,35 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The stored snapshot */
+            /** @description The snapshot being taken */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemorySnapshot"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getMemorySnapshot: {
+        parameters: {
+            query?: {
+                /** @description Hold the request until the snapshot is no longer pending or this many seconds pass. */
+                wait_seconds?: number;
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                snapshot: components["parameters"]["MemorySnapshotPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The snapshot */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13347,8 +13396,35 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The image */
+            /** @description The image being published */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilesystemImage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getFilesystemImage: {
+        parameters: {
+            query?: {
+                /** @description Hold the request until the image is no longer being published or this many seconds pass. */
+                wait_seconds?: number;
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                filesystem_image: components["parameters"]["FilesystemImagePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The image */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };

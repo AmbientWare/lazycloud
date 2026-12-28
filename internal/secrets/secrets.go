@@ -359,6 +359,20 @@ func Missing(ctx context.Context, db DBTX, workspace uuid.UUID, names []string) 
 	return missing, nil
 }
 
+func UserSecretsChangedAt(ctx context.Context, db DBTX, workspace uuid.UUID, names []string) (*time.Time, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	at, err := New(db).SecretsChangedAt(ctx, SecretsChangedAtParams{WorkspaceID: workspace, Names: names, DatabasePrefix: DatabasePrefix})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read when secrets changed: %w", err)
+	}
+	return &at, nil
+}
+
 func OfDatabase(name string) bool { return strings.HasPrefix(name, DatabasePrefix) }
 
 // Resolve returns the values of names in workspace for a container start.
@@ -425,5 +439,6 @@ func Used(spec apitypes.WorkloadSpec) []string {
 			names = append(names, b.AccessKeySecret, b.SecretKeySecret)
 		}
 	}
-	return names
+	slices.Sort(names)
+	return slices.Compact(names)
 }

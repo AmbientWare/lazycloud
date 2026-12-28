@@ -111,7 +111,7 @@ const podFailure = `-- name: PodFailure :one
 select c.id, coalesce(c.exit_message, c.stop_reason)::text as reason
 from containers c
 where c.workload_id = $1::uuid and c.purpose = 'serve' and c.state = 'stopped'
-  and c.stop_reason in ('start_failed', 'crashed', 'out_of_memory', 'load_error')
+  and c.stop_reason in ('start_failed', 'crashed', 'out_of_memory', 'load_error', 'exited')
   and ($2::timestamptz is null or c.stopped_at > $2)
 order by c.stopped_at desc
 limit 1

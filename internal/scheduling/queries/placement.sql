@@ -21,12 +21,13 @@ select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.conne
         order by d.released_at desc nulls first
         limit 1) as warm_disk_host,
        q.bought, sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes,
-       coalesce(q.purpose = 'serve' and release_packs(r.spec), false)::bool as packs
+       coalesce(q.purpose = 'serve' and release_packs(r.spec), false)::bool as packs,
+       coalesce(ms.processor, '')::text as processor
 from (
     select p.id, p.workspace_id, p.release_id, p.image_build_id, p.purpose, p.cpu_millis, p.memory_bytes, p.connection_id,
-           p.machine, p.database_id, p.bought, p.turn, p.created_at
+           p.machine, p.database_id, p.bought, p.turn, p.created_at, p.snapshot_id
     from (
-        select c.id, c.workspace_id, c.release_id, c.image_build_id, c.purpose, c.cpu_millis, c.memory_bytes, c.created_at,
+        select c.id, c.workspace_id, c.release_id, c.image_build_id, c.purpose, c.cpu_millis, c.memory_bytes, c.created_at, c.snapshot_id,
                cw.connection_id, c.capacity_host_id as bought, db.id as database_id,
                coalesce(r.spec -> 'placement' ->> 'machine', '')::text as machine,
                row_number() over (partition by c.workspace_id order by c.created_at, c.id) as turn
@@ -48,6 +49,7 @@ from (
     limit @batch_size
 ) q
 left join releases r on r.id = q.release_id
+left join memory_snapshots ms on ms.id = q.snapshot_id
 cross join lateral (select volume_read_bytes(q.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = q.workspace_id and vb.bytes is not null
 left join database_places dp on dp.database_id = q.database_id

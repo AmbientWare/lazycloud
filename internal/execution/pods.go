@@ -205,7 +205,7 @@ func (e *Execution) lockPod(ctx context.Context, q *Queries, workspace identity.
 	}
 	row, err := q.PodWorkload(ctx, PodWorkloadParams{ID: workload, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return row, ErrNotFound
+		return row, apitypes.Missing(ErrNotFound, "pod %s", workload)
 	}
 	if err != nil {
 		return row, fmt.Errorf("read pod: %w", err)
@@ -232,6 +232,9 @@ func (e *Execution) ScalePod(ctx context.Context, workspace identity.WorkspaceID
 		case containers == 0 && row.AlwaysOn:
 			return apitypes.Invalid("an always-on pod cannot be scaled to zero")
 		}
+		if err := admitScale(ctx, tx, q, workspace, row, containers); err != nil {
+			return err
+		}
 		if err := q.SetPodReplicas(ctx, SetPodReplicasParams{WorkloadID: workload, Replicas: new(arith.ClampInt32(containers))}); err != nil {
 			return fmt.Errorf("set replicas: %w", err)
 		}
@@ -246,6 +249,36 @@ func (e *Execution) ScalePod(ctx context.Context, workspace identity.WorkspaceID
 	return nil
 }
 
+func admitScale(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, row PodWorkloadRow, containers int) error {
+	spec, active, err := activeSpec(ctx, q, row)
+	if err != nil || !active {
+		return err
+	}
+	allowance, err := billing.ReadAllowance(ctx, tx, uuid.UUID(workspace), billing.Replacing{
+		App: row.AppName, Workloads: []billing.WorkloadKey{{Kind: row.Kind, Name: row.Name}},
+	})
+	if err != nil {
+		return err
+	}
+	scaled := billing.DeclaredBy(&spec.Resources, spec.Placement, spec.Autoscaler)
+	scaled.MinContainers = containers
+	return allowance.ScaleRefusal(scaled.WarmFloors())
+}
+
+func activeSpec(ctx context.Context, q *Queries, row PodWorkloadRow) (spec apitypes.WorkloadSpec, active bool, err error) {
+	if row.ActiveReleaseID == nil {
+		return spec, false, nil
+	}
+	releases, err := q.ReleaseSpecs(ctx, []uuid.UUID{*row.ActiveReleaseID})
+	if err != nil {
+		return spec, false, fmt.Errorf("read release spec: %w", err)
+	}
+	if len(releases) == 0 {
+		return spec, false, nil
+	}
+	return releases[0].Spec, true, nil
+}
+
 // AdmitPod returns billing's refusal to start a container of the pod's
 // active release, leaving aside the account's concurrency limit, which a
 // wake waits out.
@@ -253,21 +286,17 @@ func (e *Execution) AdmitPod(ctx context.Context, workspace identity.WorkspaceID
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		q := e.queries.WithTx(tx)
 		row, err := e.lockPod(ctx, q, workspace, workload)
-		if err != nil || row.ActiveReleaseID == nil {
+		if err != nil {
 			return err
 		}
-		releases, err := q.ReleaseSpecs(ctx, []uuid.UUID{*row.ActiveReleaseID})
-		if err != nil {
-			return fmt.Errorf("read release spec: %w", err)
+		spec, active, err := activeSpec(ctx, q, row)
+		if err != nil || !active {
+			return err
 		}
-		for _, r := range releases {
-			req := billing.DeclaredBy(&r.Spec.Resources, r.Spec.Placement, r.Spec.Autoscaler).Request(uuid.UUID(workspace))
-			req.Database = r.Spec.Pod != nil && r.Spec.Pod.Kind == apitypes.PodKindDatabase
-			if _, err := billing.Admit(ctx, tx, req); err != nil {
-				return err
-			}
-		}
-		return nil
+		req := billing.DeclaredBy(&spec.Resources, spec.Placement, spec.Autoscaler).Request(uuid.UUID(workspace))
+		req.Database = spec.Pod != nil && spec.Pod.Kind == apitypes.PodKindDatabase
+		_, err = billing.Admit(ctx, tx, req)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("admit pod: %w", err)
@@ -288,6 +317,14 @@ func (e *Execution) WakePod(ctx context.Context, workspace identity.WorkspaceID,
 		}
 		if err := Refusal(row.AppName, row.Name, row.AppState, row.DesiredState); err != nil {
 			return err
+		}
+		state, err := q.PodState(ctx, workload)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read pod state: %w", err)
+		}
+		if state.Replicas != nil && *state.Replicas == 0 {
+			return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
+				"%s is scaled to 0; scale it with `lazycloud workload scale %s --app %s --containers 1`", row.Name, row.Name, row.AppName)}
 		}
 		if err := q.WakePod(ctx, workload); err != nil {
 			return fmt.Errorf("wake pod: %w", err)

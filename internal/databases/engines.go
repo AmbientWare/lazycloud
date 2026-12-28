@@ -60,8 +60,7 @@ exec < /dev/null
 //
 // A platform session's commits do not wait for the standby. One that did
 // would hang while the standby is away, and with it the order to commit
-// without the standby. Every apply writes them again on the primary of the
-// moment, so a failover loses none.
+// without the standby.
 const postgresOptions = `-c search_path=pg_catalog,pg_temp -c role=none -c local_preload_libraries= ` +
 	`-c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0 -c idle_session_timeout=0 ` +
 	`-c idle_in_transaction_session_timeout=0 -c transaction_timeout=0 -c default_transaction_isolation=read\ committed ` +

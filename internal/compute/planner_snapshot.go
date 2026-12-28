@@ -233,7 +233,7 @@ func fleetHostOf(h PlannerHostsRow, now time.Time) FleetHost {
 	}
 	return FleetHost{
 		ID: HostID(h.ID), InstanceType: h.InstanceType, Region: h.Region, Zone: h.AvailabilityZone, ZoneID: h.AvailabilityZoneID,
-		Market: market, GPU: h.GpuType, State: fleetStateOf(h.standing(now)),
+		Market: market, GPU: h.GpuType, Processor: cpu.Processor(h.Processor), State: fleetStateOf(h.standing(now)),
 		Usable:     FleetCapacity{CPUMillis: h.CpuMillis, MemoryBytes: h.MemoryBytes, GPUs: int(h.GpuCount)},
 		Load:       FleetCapacity{CPUMillis: cpu.Millis(h.UsedCpu), MemoryBytes: h.UsedMemory, GPUs: int(h.UsedGpus)},
 		Containers: int(h.Containers), UsedDisks: int(h.UsedDisks), Protected: h.InterruptionAt != nil,
@@ -296,7 +296,7 @@ func pendingGroups(rows []PendingDemandRow) ([]pendingGroup, []databaseDemand, e
 			return nil, nil, fmt.Errorf("decode the GPUs pending containers ask for: %w", err)
 		}
 		g := pendingGroup{connection: r.ConnectionID, group: DemandGroup{Need: Requirement{
-			Region: r.Region, Zone: r.Zone, Preemptible: r.Preemptible, GPUs: gpus, GPUCount: int(r.GpuCount),
+			Region: r.Region, Zone: r.Zone, Processor: cpu.Processor(r.Processor), Preemptible: r.Preemptible, GPUs: gpus, GPUCount: int(r.GpuCount),
 			CPUMillis: cpu.Millis(r.CpuMillis), MemoryBytes: r.MemoryBytes, Disks: int(r.Disks),
 			Read: VolumeReadOf(r.ReadRegion, r.ReadBytes), Packs: r.Packs,
 		}}}
