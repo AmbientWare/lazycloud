@@ -60,12 +60,12 @@ check_python() {
     generate in_python datamodel-codegen --profile "$profile"
   done
   if [ -n "$fix" ]; then
-    in_python ruff format python conformance
-    in_python ruff check --fix python conformance
+    in_python ruff format python conformance examples
+    in_python ruff check --fix python conformance examples
   fi
-  in_python ruff format --check python conformance
-  in_python ruff check python conformance
-  in_python basedpyright python conformance
+  in_python ruff format --check python conformance examples
+  in_python ruff check python conformance examples
+  in_python basedpyright python conformance examples
   # The SDK and runner against the oldest Python they support.
   in_python basedpyright -p pyrightconfig.oldest.json
 }

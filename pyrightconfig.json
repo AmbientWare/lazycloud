@@ -3,11 +3,13 @@
   "typeCheckingMode": "standard",
   "include": [
     "python",
+    "examples",
     "conformance"
   ],
   "exclude": [
     "**/__pycache__",
     "**/node_modules",
+    "python/lazycloud/src/lazycloud/_examples",
     "conformance/python/_exported",
     ".venv",
     ".pytest_cache",
@@ -29,10 +31,7 @@
       ]
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/coding_agents/python",
-      "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/coding_agents/python"
-      ],
+      "root": "examples/coding-agents/python",
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
       "reportUnknownMemberType": "none",
@@ -40,10 +39,7 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/company_site/python",
-      "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/company_site/python"
-      ],
+      "root": "examples/company-site/python",
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
       "reportUnknownMemberType": "none",
@@ -51,10 +47,7 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/image_studio/python",
-      "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/image_studio/python"
-      ],
+      "root": "examples/image-studio/python",
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
       "reportUnknownMemberType": "none",
@@ -62,10 +55,7 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/invoice_reader/python",
-      "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/invoice_reader/python"
-      ],
+      "root": "examples/invoice-reader/python",
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
       "reportUnknownMemberType": "none",
@@ -73,10 +63,7 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/lora_fine_tune/python",
-      "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/lora_fine_tune/python"
-      ],
+      "root": "examples/lora-fine-tune/python",
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
       "reportUnknownMemberType": "none",
@@ -84,10 +71,7 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/purchase_approvals/python",
-      "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/purchase_approvals/python"
-      ],
+      "root": "examples/purchase-approvals/python",
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
       "reportUnknownMemberType": "none",
@@ -95,10 +79,7 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/python",
-      "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/python"
-      ],
+      "root": "examples/revenue-dashboard/python",
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
       "reportUnknownMemberType": "none",
@@ -106,10 +87,7 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/video_highlights/python",
-      "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/video_highlights/python"
-      ],
+      "root": "examples/video-highlights/python",
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
       "reportUnknownMemberType": "none",
@@ -117,10 +95,7 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/weekly_reports/python",
-      "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/weekly_reports/python"
-      ],
+      "root": "examples/weekly-reports/python",
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
       "reportUnknownMemberType": "none",
@@ -130,15 +105,15 @@
     {
       "root": "python/lazycloud/tests/examples",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/coding_agents/python",
-        "python/lazycloud/src/lazycloud/_examples/company_site/python",
-        "python/lazycloud/src/lazycloud/_examples/image_studio/python",
-        "python/lazycloud/src/lazycloud/_examples/invoice_reader/python",
-        "python/lazycloud/src/lazycloud/_examples/lora_fine_tune/python",
-        "python/lazycloud/src/lazycloud/_examples/purchase_approvals/python",
-        "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/python",
-        "python/lazycloud/src/lazycloud/_examples/video_highlights/python",
-        "python/lazycloud/src/lazycloud/_examples/weekly_reports/python"
+        "examples/coding-agents/python",
+        "examples/company-site/python",
+        "examples/image-studio/python",
+        "examples/invoice-reader/python",
+        "examples/lora-fine-tune/python",
+        "examples/purchase-approvals/python",
+        "examples/revenue-dashboard/python",
+        "examples/video-highlights/python",
+        "examples/weekly-reports/python"
       ]
     }
   ]

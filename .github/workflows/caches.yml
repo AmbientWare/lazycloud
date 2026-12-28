@@ -14,6 +14,7 @@ on:
       - go/go.sum
       - "**.go"
       - "!python/**"
+      - "!examples/**"
       - "**/.terraform.lock.hcl"
       - .github/workflows/caches.yml
   workflow_dispatch:

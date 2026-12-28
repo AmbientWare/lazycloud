@@ -60,6 +60,21 @@ class App:
 
         Everything registered on it acts in `workspace`, by default the one you logged
         in to.
+
+        ```python
+        from lazycloud import App
+
+        app = App("shop")
+
+
+        @app.function(cpu=1, memory="256Mi")
+        def total(prices: list[float], tax_rate: float = 0.2) -> float:
+            return sum(prices) * (1 + tax_rate)
+
+
+        if __name__ == "__main__":
+            print(total.remote([2.5, 4], tax_rate=0.1))
+        ```
         """
         self.name = validate_app_name(name)
         self._workspace = workspace
@@ -112,6 +127,23 @@ class App:
         machine: str | None = None,
     ) -> Function[P, R] | Callable[[Callable[P, R]], Function[P, R]]:
         """Register a Python function to run remotely.
+
+        ```python
+        from lazycloud import App
+
+        app = App("reports")
+
+
+        @app.function(cpu=2, memory="1Gi", retries=2)
+        def count_words(text: str) -> int:
+            return len(text.split())
+
+
+        if __name__ == "__main__":
+            print(count_words.local("in this process"), count_words.remote("in the cloud"))
+            for words in count_words.map(["many at once", "each in its own task"]):
+                print(words)
+        ```
 
         Args:
             func: The function, which `@app.function` passes.
@@ -207,6 +239,22 @@ class App:
         machine: str | None = None,
     ) -> Endpoint[P, R] | Callable[[Callable[P, R]], Endpoint[P, R]]:
         """Register a Python function to answer HTTP requests.
+
+        ```python
+        from lazycloud import App
+
+        app = App("orders")
+
+
+        @app.endpoint(route="/orders", methods=["POST"])
+        def create_order(item: str, quantity: int) -> dict[str, str | int]:
+            return {"item": item, "quantity": quantity}
+
+
+        if __name__ == "__main__":
+            response = create_order.request("tea", quantity=2)
+            print(response.status_code, response.json())
+        ```
 
         Args:
             func: The function, which `@app.endpoint` passes.
@@ -317,6 +365,26 @@ class App:
 
         A function that takes one argument gets a `RealtimeContext`.
 
+        ```python
+        from fastapi import FastAPI
+        from lazycloud import App, Image
+
+        app = App("site")
+        api = FastAPI()
+
+
+        @api.get("/health", status_code=204)
+        def health() -> None: ...
+
+
+        site = app.web(
+            "site", image=Image(python_packages=["fastapi"]), concurrency=16, authorized=False
+        )(api)
+
+        if __name__ == "__main__":
+            print(site.request(method="GET", path="/health").status_code)
+        ```
+
         Args:
             name: What it is deployed as.
             domain: A domain of your own to answer on.
@@ -395,6 +463,19 @@ class App:
     ) -> Callable[[Callable[..., Any]], Realtime]:
         """Register a function to answer the messages of WebSocket connections.
 
+        ```python
+        from collections.abc import Iterator
+
+        from lazycloud import App
+
+        app = App("chat")
+
+
+        @app.realtime("talk")
+        def talk(message: str) -> Iterator[str]:
+            yield from message.split()  # each word is sent as its own message
+        ```
+
         Args:
             name: What it is deployed as.
             domain: A domain of your own to answer on.
@@ -472,6 +553,24 @@ class App:
     ) -> Pod:
         """Register a container that runs your own command.
 
+        ```python
+        from lazycloud import App, Image
+
+        app = App("tools")
+
+        server = app.pod(
+            "files",
+            image=Image(python_version="3.12"),
+            command=["python", "-m", "http.server", "8080"],
+            ports={"http": 8080},
+        )
+
+        if __name__ == "__main__":
+            instance = server.create()
+            print(instance.url)
+            instance.stop()
+        ```
+
         Args:
             name: What it is deployed as.
             command: The command and its arguments, by default the image's own. One text is
@@ -544,6 +643,15 @@ class App:
 
         What is written to it outlasts a stop, a redeploy and a move to another host.
         ``lazycloud ssh <name>`` connects, and an open connection keeps it running.
+
+        ```python
+        from lazycloud import App
+
+        app = App("dev")
+
+        # Once deployed, `lazycloud ssh box` opens a shell in it.
+        box = app.devbox("box", root_disk="100Gi", cpu=4, memory="16Gi", keep_warm=3600)
+        ```
 
         Args:
             name: What it is deployed as, and the name of its root disk.
@@ -621,6 +729,23 @@ class App:
         machine: str | None = None,
     ) -> Sandbox:
         """Register a sandbox: containers you start, and run commands in, one by one.
+
+        ```python
+        from lazycloud import App, Image
+
+        app = App("agents")
+
+        sandbox = app.sandbox("worker", image=Image(python_version="3.12"))
+
+        if __name__ == "__main__":
+            instance = sandbox.create()
+            try:
+                instance.files.write("/workspace/hello.py", b"print('hello')")
+                result = instance.run(["python", "hello.py"])
+                print(result.exit_code, result.stdout)
+            finally:
+                instance.stop()
+        ```
 
         Args:
             name: What its containers are listed as.

@@ -9,7 +9,7 @@ from lazycloud._terminal.cards import result_card
 from lazycloud._terminal.streams import console
 from lazycloud.cli.components.options import language_option
 from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
-from lazycloud.example_catalog import example_catalog, write_projects
+from lazycloud.example_catalog import example_catalog, examples_url, write_projects
 from lazycloud.programs.languages import DEFAULT_LANGUAGE
 
 example_app = typer.Typer(help="List and download standalone example projects.")
@@ -26,6 +26,7 @@ def example_download(
     force: Annotated[bool, typer.Option("--force", help="Overwrite example files.")] = False,
 ) -> None:
     catalog = example_catalog()
+    url = examples_url()
     target = output or Path("examples" if name == "all" else name)
     if name == "all":
         selected = {
@@ -42,17 +43,25 @@ def example_download(
                 f"{name} has no {language} project; it comes in {', '.join(projects)}"
             )
         selected = {target: projects[language]}
+        url = f"{catalog[name].url}/{language}"
     try:
         written = write_projects(selected, force=force)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     emit(
         ctx,
-        payload={"name": name, "language": language, "path": str(target), "files": written},
+        payload={
+            "name": name,
+            "language": language,
+            "path": str(target),
+            "files": written,
+            "url": url,
+        },
         view=result_card(
             {
                 "path": str(target),
                 "files": len(written),
+                "source": url,
                 "next": (
                     "Choose a project directory and follow its README.md."
                     if name == "all"
@@ -80,9 +89,10 @@ def example_list(
             ctx,
             [
                 {
-                    "name": example.manifest.name,
-                    "description": example.manifest.description,
+                    "name": example.name,
+                    "description": example.description,
                     "languages": list(example.projects),
+                    "url": example.url,
                     "size_bytes": example.projects[
                         language or next(iter(example.projects))
                     ].size_bytes,
@@ -97,14 +107,15 @@ def example_list(
             ["name", "languages", "description"],
             [
                 [
-                    example.manifest.name,
+                    example.name,
                     ", ".join(example.projects),
-                    example.manifest.description,
+                    example.description,
                 ]
                 for example in examples
             ],
         )
     )
+    console.print(f"Source: {examples_url()}")
 
 
 __all__ = ["example_app"]

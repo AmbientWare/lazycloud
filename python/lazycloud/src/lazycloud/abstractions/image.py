@@ -101,6 +101,20 @@ class Image:
     The rest is built in this order: `base` or `dockerfile`, Python and
     `python_packages`, Docker, then `commands`.
 
+    ```python
+    import subprocess
+
+    from lazycloud import App, Image
+
+    app = App("media")
+    image = Image(commands=["apt-get update && apt-get install -y ffmpeg"])
+
+
+    @app.function(image=image)
+    def ffmpeg_version() -> str:
+        return subprocess.check_output(["ffmpeg", "-version"], text=True)
+    ```
+
     Args:
         id: An image the workspace built or published.
         base: A registry image to start from.

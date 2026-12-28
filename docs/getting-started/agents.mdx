@@ -74,6 +74,22 @@ lazycloud stack update
 own rules belong outside the markers or in a skill of your own. The
 [`stack` reference](/cli/stack) covers both commands.
 
+## Install the plugin
+
+Claude Code and Codex can install the same skills once for every project, from the
+[`lazycloud-connector`](https://github.com/AmbientWare/lazycloud-connector)
+repository. The plugin adds nothing to your project's files.
+
+```bash
+claude plugin marketplace add AmbientWare/lazycloud-connector
+claude plugin install lazycloud@lazycloud
+```
+
+```bash
+codex plugin marketplace add AmbientWare/lazycloud-connector
+codex plugin add lazycloud@lazycloud
+```
+
 ## Run the agent in the cloud
 
 A devbox installs Codex, Claude Code, OpenCode and Pi when its image builds,

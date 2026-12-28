@@ -45,6 +45,9 @@ again.
   <Step title="Download">
     <ExampleSetup />
 
+    The same files are
+    [on GitHub](https://github.com/AmbientWare/lazycloud-examples/tree/main/company-site).
+
     <CodeGroup>
 
     ```bash Python
@@ -137,7 +140,7 @@ site = app.web(
 
 ```go Go
 // app.go
-var _ = app.Web("site", web.New(signups, queueConfirmation), lazycloud.WebOptions{
+var _ = app.Web("site", web.New(pages, signups, queueConfirmation), lazycloud.WebOptions{
 	CPU:         0.25,
 	Memory:      "256Mi",
 	Concurrency: 16,
@@ -151,9 +154,9 @@ var _ = app.Web("site", web.New(signups, queueConfirmation), lazycloud.WebOption
 
 ## Pages from a folder
 
-The pages are plain HTML and CSS files in a `site` folder that reaches the
+The pages are plain HTML and CSS files in a `pages` folder that reaches the
 container with your code. Python [uploads the project
-folder](/concepts#what-gets-uploaded) and the web app mounts `site` from it; Go
+folder](/concepts#what-gets-uploaded) and the web app mounts `pages` from it; Go
 compiles the files into the program. Both serve `index.html` for `/` and
 `pricing/index.html` for `/pricing/`. To change the site, edit the files and
 deploy again.
@@ -163,14 +166,14 @@ deploy again.
 ```python Python
 # company_site/web.py
     # Mounted last so /waitlist matches first.
-    site.mount("/", StaticFiles(directory=SITE_DIR, html=True), name="pages")
+    site.mount("/", StaticFiles(directory=PAGES_DIR, html=True), name="pages")
     return site
 ```
 
 ```go Go
-// internal/web/web.go
-//go:embed site
-var embedded embed.FS
+// app.go
+//go:embed pages pages/404.html
+var pages embed.FS
 ```
 
 </CodeGroup>
@@ -179,27 +182,13 @@ The form sends the address to `/waitlist` with a few lines of JavaScript in
 the page. The line under the input then says "You are on the list", or
 shows the reason the route gave for refusing the address.
 
-<CodeGroup>
-
-```html Python
-<!-- company_site/site/index.html -->
+```html pages/index.html
         const response = await fetch("/waitlist", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: form.email.value }),
         }).catch(() => null);
 ```
-
-```html Go
-<!-- internal/web/site/index.html -->
-        const response = await fetch("/waitlist", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: form.email.value }),
-        }).catch(() => null);
-```
-
-</CodeGroup>
 
 ## The waitlist route
 
@@ -390,9 +379,8 @@ var _ = app.Function("list-signups", func(ctx context.Context, _ lazycloud.None)
 
 ## Adapt it
 
-- The pages and the stylesheet are in the `site` folder, under `company_site` or
-  `internal/web`. The colors, typefaces and spacing are
-  variables at the top of `styles.css`, and each page loads its typefaces from
+- The pages and the stylesheet are in the `pages` folder. The colors, typefaces and
+  spacing are variables at the top of `styles.css`, and each page loads its typefaces from
   Google Fonts with one `<link>`. The company's name and the words of the
   email are at the top of `resend.py` or `resend.go`.
 - A public form attracts bots. Before you share the link widely, add a CAPTCHA

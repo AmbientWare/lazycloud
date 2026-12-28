@@ -55,8 +55,6 @@ jobs:
             pyproject.toml
             uv.lock
             :!*.md
-            :!python/lazycloud/src/lazycloud/_examples
-            :!python/lazycloud/src/lazycloud/_guidance
       # The host suites use no SDK and none of the CLI.
       - id: host
         uses: ./.github/actions/changed
@@ -83,7 +81,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
           persist-credentials: false
       - uses: ./.github/actions/go
       - run: ./check.sh go
@@ -153,7 +150,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
           persist-credentials: false
           # The release this change replaces builds from its base.
           fetch-depth: 0

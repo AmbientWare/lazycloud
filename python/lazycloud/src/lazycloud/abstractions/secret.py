@@ -13,7 +13,26 @@ if TYPE_CHECKING:
 @dataclass(slots=True)
 class Secret(WorkspaceObject[tuple["ApiClient", str]]):
     """A workspace secret. Workloads that list it in `secrets=` receive its
-    value as an environment variable of the same name."""
+    value as an environment variable of the same name.
+
+    ```python
+    import os
+
+    from lazycloud import App, Secret
+
+    app = App("mail")
+    api_key = Secret("MAIL_API_KEY")
+
+
+    @app.function(secrets=[api_key.name])
+    def has_key() -> bool:
+        return bool(os.environ[api_key.name])
+
+
+    if __name__ == "__main__":
+        api_key.set(os.environ[api_key.name])
+    ```
+    """
 
     name: str
     workspace: str | None = field(default=None, kw_only=True)

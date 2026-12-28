@@ -62,16 +62,6 @@ func ImageRegistry(t testing.TB) string {
 	return strings.TrimPrefix(server.URL, "http://")
 }
 
-// FreeAddr is a loopback address nothing listens on.
-func FreeAddr(t testing.TB) string {
-	t.Helper()
-	l := Listen(t)
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return l.Addr().String()
-}
-
 // Get reads url with the given request headers and returns the response's
 // status, body and headers.
 func Get(t testing.TB, url string, header http.Header) (int, []byte, http.Header) {

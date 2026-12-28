@@ -9,7 +9,16 @@ from lazycloud.values import decode_value, encode_value
 
 @dataclass(slots=True)
 class Queue(StorageObject):
-    """A first-in, first-out queue of JSON values, created on the first put."""
+    """A first-in, first-out queue of JSON values, created on the first put.
+
+    ```python
+    from lazycloud import Queue
+
+    jobs = Queue("jobs")
+    jobs.put("resize a.png")
+    print(jobs.pop())
+    ```
+    """
 
     name: str
     workspace: str | None = field(default=None, kw_only=True)

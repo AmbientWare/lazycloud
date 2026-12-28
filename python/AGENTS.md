@@ -30,11 +30,8 @@ containers. `lazycloud.contracts` and `lazycloud._shared` load in both.
   never sends the project's own `.lazycloud/`, where a built program goes in
   the archive. Only public sync entry points create a missing
   `.lazycloudignore`; nothing else writes into source directories.
-- Examples under `_examples` use only the public SDK and CLI and match the
-  docs. `EXAMPLES.md` covers the catalog.
-- The skills and rules `lazycloud stack` installs are the submodule
-  `lazycloud/src/lazycloud/_guidance`. Edit them in its repository,
-  `lazycloud-connector`, then move the pin.
+- `lazycloud/src/lazycloud/_guidance` and `_examples` link to `connector/`
+  and `examples/` at the root, so both ship inside the package.
 
 ## Runner
 

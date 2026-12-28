@@ -228,58 +228,8 @@ rest of the batch goes on past an input that fails.
 
 ### GPU model over HTTP
 
-<CodeGroup>
-
-```python Python
-MODEL = {}
-
-
-def load_model(context: object) -> None:
-    MODEL["embedder"] = ...  # load weights once per worker process
-
-
-@app.endpoint(
-    gpu=GpuType.A10G,
-    memory="16Gi",
-    workers=1,
-    concurrency=8,
-    on_start=load_model,
-    autoscaler=Autoscaler(min_containers=1, max_containers=6, tasks_per_container=8),
-)
-def embed(texts: list[str]) -> list[list[float]]:
-    ...
-```
-
-```go Go
-var model *Model
-
-func loadModel(ctx context.Context, start lazycloud.StartupContext) error {
-	// Load weights once per worker process.
-	var err error
-	model, err = openModel("/weights/embedder")
-	return err
-}
-
-type EmbedInput struct {
-	Texts []string `json:"texts"`
-}
-
-var embed = app.Endpoint("embed", func(ctx context.Context, in EmbedInput) ([][]float64, error) {
-	return model.Embed(ctx, in.Texts)
-}, lazycloud.EndpointOptions{
-	GPU:         []lazycloud.GPUType{lazycloud.A10G},
-	Memory:      "16Gi",
-	Workers:     1,
-	Concurrency: 8,
-	OnStart:     []lazycloud.StartHook{loadModel},
-	Autoscaler:  &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: new(6), TasksPerContainer: 8},
-})
-```
-
-</CodeGroup>
-
-One worker loads the model once, eight requests share it, and one container
-stays warm for the first request of the day.
+One worker loads the model once and several requests share it, with one container
+kept warm. [Cold starts](/concepts/cold-starts) has the endpoint.
 
 ### CPU API with steady traffic
 

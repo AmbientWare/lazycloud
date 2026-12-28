@@ -1,6 +1,6 @@
 ---
 title: "Examples"
-description: "Nine working projects built on LazyCloud: websites, business tools and reports, and GPU and agent systems."
+description: "Working projects built on LazyCloud: websites, business tools and reports, and GPU and agent systems."
 ---
 
 Each guide shows one working project, which workloads it is made of, why each
@@ -8,7 +8,9 @@ one runs where it does, and how to run it. What you read is what you
 download. Several guides open with the request a person gave their coding
 agent, then walk through what the agent wrote. Each project comes in Python and
 in Go, except the image studio and the LoRA fine-tune: the model libraries they
-use exist for Python, and an app in any language can call what they deploy.
+use exist for Python, and an app in any language can call what they deploy. You
+can read them all [on GitHub](https://github.com/AmbientWare/lazycloud-examples) before
+downloading one.
 
 <CardGroup cols={2}>
   <Card
@@ -109,8 +111,9 @@ on your machine; uv fetches the version of Python the others need. GPU libraries
 install only in remote images, so your machine needs no GPU. With several
 workspaces, `lazycloud workspace use <name>` picks one. GPU examples need credit
 and GPU access, both under Settings, then Billing. Volumes and artifacts outlast
-a run, and each guide ends with the commands that remove them.
+a run, and each guide ends with the commands that remove them. The projects are
+under the Apache License 2.0, so you can change and ship what you build from them.
 
-The catalog also has `quickstart`, with its own README.
+The catalog also has the [quickstart](/getting-started/quickstart).
 `lazycloud example download all` writes every Python project, and with
 `--language go` every Go one.

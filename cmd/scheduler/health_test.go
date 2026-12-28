@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
-	"io"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,43 +99,74 @@ func schedulerEnv(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-func runScheduler(ctx context.Context, t *testing.T, ticks ticks) (stopped func()) {
+type logBuffer struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.String()
+}
+
+type scheduler struct {
+	metrics string
+	stop    func()
+}
+
+// runScheduler starts a scheduler on ports the kernel picks and returns once
+// it is ready.
+func runScheduler(t *testing.T, ticks ticks) scheduler {
 	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Setenv("LAZYCLOUD_HEALTH_ADDR", "127.0.0.1:0")
+	t.Setenv("LAZYCLOUD_METRICS_ADDR", "127.0.0.1:0")
+	var logs logBuffer
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, slog.New(slog.DiscardHandler), ticks) }()
-	return func() {
-		t.Helper()
-		if err := awaitDone(t, "the scheduler stops", done); err != nil {
-			t.Fatalf("run: %v", err)
-		}
-	}
-}
-
-func waitOK(t *testing.T, url string) {
-	t.Helper()
-	testkit.Await(t, "GET "+url+" returns 200", func() (string, bool) {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return err.Error(), false
-		}
-		body, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		return string(body), resp.StatusCode == http.StatusOK
-	})
-}
-
-func awaitDone(t *testing.T, what string, done <-chan error) error {
-	t.Helper()
-	return testkit.Await(t, what, func() (error, bool) {
+	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), ticks) }()
+	addrs := map[string]string{}
+	testkit.Await(t, "the scheduler is ready", func() (string, bool) {
 		select {
 		case err := <-done:
-			return err, true
+			t.Fatalf("the scheduler stopped before it was ready: %v\n%s", err, logs.String())
 		default:
-			return nil, false
 		}
+		for line := range strings.Lines(logs.String()) {
+			var entry struct {
+				Msg  string `json:"msg"`
+				Addr string `json:"addr"`
+			}
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Addr != "" {
+				addrs[entry.Msg] = "http://" + entry.Addr
+			}
+		}
+		health, metrics := addrs["serving health"], addrs["serving metrics"]
+		if health == "" || metrics == "" {
+			return logs.String(), false
+		}
+		status, body, _ := testkit.Get(t, health+"/readyz", nil)
+		return string(body), status == http.StatusOK
 	})
+	return scheduler{metrics: addrs["serving metrics"] + "/metrics", stop: func() {
+		t.Helper()
+		cancel()
+		err := testkit.Await(t, "the scheduler stops", func() (error, bool) {
+			select {
+			case err := <-done:
+				return err, true
+			default:
+				return nil, false
+			}
+		})
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+	}}
 }

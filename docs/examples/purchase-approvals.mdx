@@ -39,6 +39,9 @@ only `notify-decision`. Nothing runs while nobody uses the page.
   <Step title="Download">
     <ExampleSetup />
 
+    The same files are
+    [on GitHub](https://github.com/AmbientWare/lazycloud-examples/tree/main/purchase-approvals).
+
     <CodeGroup>
 
     ```bash Python
@@ -289,11 +292,7 @@ var _ = app.Web("approvals", web.New(&purchase.Ledger{Requests: requests}, queue
 The page has one "Your name" field. A few lines of script keep it in the
 browser and copy it into whichever form is sent.
 
-<CodeGroup>
-
-```python Python
-# purchase_approvals/pages.py
-REMEMBER_NAME = """
+```js assets/remember-name.js
 const who = document.getElementById("name");
 who.value = localStorage.getItem("name") || "";
 who.addEventListener("input", () => localStorage.setItem("name", who.value));
@@ -301,23 +300,7 @@ document.addEventListener("submit", (event) => {
   if (who.reportValidity()) event.target.elements.namedItem("name").value = who.value;
   else event.preventDefault();
 });
-"""
 ```
-
-```html Go
-<!-- internal/web/pages.html -->
-      <script>
-        const who = document.getElementById("name");
-        who.value = localStorage.getItem("name") || "";
-        who.addEventListener("input", () => localStorage.setItem("name", who.value));
-        document.addEventListener("submit", (event) => {
-          if (who.reportValidity()) event.target.elements.namedItem("name").value = who.value;
-          else event.preventDefault();
-        });
-      </script>
-```
-
-</CodeGroup>
 
 ## A Slack message that retries
 

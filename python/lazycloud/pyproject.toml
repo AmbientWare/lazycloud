@@ -3,7 +3,14 @@
 # The bare name on PyPI belongs to an unrelated project.
 name = "lazycloud-client"
 version = "0.1.0"
-description = "LazyCloud Python SDK and client CLI."
+description = "The LazyCloud SDK for Python, and the lazycloud CLI."
+readme = "README.md"
+license = "Apache-2.0 AND MIT"
+license-files = [
+    "LICENSE",
+    "src/lazycloud/_guidance/LICENSE",
+    "src/lazycloud/_guidance/THIRD_PARTY_NOTICES.md",
+]
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.28,<1",
@@ -22,11 +29,16 @@ dependencies = [
     "websockets>=17,<18",
 ]
 
+[project.urls]
+Homepage = "https://lazycloud.dev"
+Documentation = "https://docs.lazycloud.dev"
+Examples = "https://github.com/AmbientWare/lazycloud-examples"
+
 [project.scripts]
 lazycloud = "lazycloud.cli.main:start"
 
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -34,7 +46,7 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-lazycloud = ["py.typed", "_examples/**/*", "_examples/**/.*", "_guidance/skills/**/*", "_guidance/stack/*", "_guidance/THIRD_PARTY_NOTICES.md"]
+lazycloud = ["py.typed", "_examples/*/**/*", "_examples/*/**/.*", "_guidance/skills/**/*", "_guidance/stack/*", "_guidance/THIRD_PARTY_NOTICES.md"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["**/__pycache__/*", "**/*.pyc"]

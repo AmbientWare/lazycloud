@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -30,18 +29,12 @@ func TestQueuedCallbacksWakeAnIdleScheduler(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(receiver.Close)
-	health, scrape := testkit.FreeAddr(t), testkit.FreeAddr(t)
-	t.Setenv("LAZYCLOUD_HEALTH_ADDR", health)
-	t.Setenv("LAZYCLOUD_METRICS_ADDR", scrape)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	ticks := testTicks()
 	ticks.safety = 2 * testkit.WaitLimit
-	stopped := runScheduler(ctx, t, ticks)
-	waitOK(t, "http://"+health+"/readyz")
+	running := runScheduler(t, ticks)
 	release()
 	testkit.Await(t, "every loop finishes its first pass and the one it runs on leading", func() (map[string]int, bool) {
-		counts := passes(t, "http://"+scrape+"/metrics")
+		counts := passes(t, running.metrics)
 		return counts, len(counts) > 0 && slices.Min(slices.Collect(maps.Values(counts))) >= 2
 	})
 
@@ -64,6 +57,5 @@ select id, workspace_id, $1, 'succeeded', 1, 1 from task`, receiver.URL+"/hook")
 		t.Fatal(err)
 	}
 	testkit.Eventually(t, "the idle scheduler delivers the queued callback", delivered.Load)
-	cancel()
-	stopped()
+	running.stop()
 }

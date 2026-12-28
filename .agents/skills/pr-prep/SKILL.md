@@ -55,7 +55,7 @@ uncommitted work included. `/pr-prep [title]` gives the PR title.
      `generated`), an SDK, the CLI, a runner, a doc or a deploy probe calls it;
      a host message only when the agent or server sends it.
    - **Reported by tools.** `uvx vulture python/lazycloud/src python/runner/src
-     --exclude '*/_examples/*,*_models.py' --min-confidence 60` and, in `web/`,
+     --exclude '*_models.py' --min-confidence 60` and, in `web/`,
      `bunx knip --exclude enumMembers`. Fix or explain hits in files the branch
      touched; the public SDK's API shows as unused and stays.
    - **Left behind.** Scratch files, debug logs, and plans, notes or summaries

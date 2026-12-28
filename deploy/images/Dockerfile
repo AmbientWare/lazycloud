@@ -61,6 +61,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e5975500
 WORKDIR /src
 COPY pyproject.toml uv.lock ./
 COPY python python
+# The client package links to them.
+COPY connector connector
+COPY examples examples
 COPY deploy/local/build-runtime.sh deploy/local/build-runtime.sh
 ARG SOURCE_DATE_EPOCH
 ARG PYTHON_VERSIONS

@@ -9,6 +9,8 @@
 !pyproject.toml
 !uv.lock
 !python/
+!connector/
+!examples/
 !deploy/local/build-runtime.sh
 !deploy/local/fetch-geesefs.sh
 !deploy/agent/volume-cache/volume_cache.c
@@ -27,4 +29,7 @@ web/test-results/
 **/build/
 **/*.egg-info/
 **/tests/
+!connector/skills/tests/
 **/*_test.go
+# The coding-agents example grades agents with Go test files.
+!examples/**/*_test.go

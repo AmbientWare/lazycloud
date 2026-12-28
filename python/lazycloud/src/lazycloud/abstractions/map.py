@@ -18,7 +18,17 @@ _MISSING = object()
 
 @dataclass(slots=True)
 class Map(StorageObject, MutableMapping[str, Any]):
-    """A dictionary of JSON values with per-key expiry, created on the first write."""
+    """A dictionary of JSON values with per-key expiry, created on the first write.
+
+    ```python
+    from lazycloud import Map
+
+    stock = Map("stock")
+    stock["tea"] = 12
+    stock.set("milk", 3, ttl=3600)
+    print(stock.get("tea"))
+    ```
+    """
 
     name: str
     workspace: str | None = field(default=None, kw_only=True)

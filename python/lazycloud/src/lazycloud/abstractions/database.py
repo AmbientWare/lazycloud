@@ -476,7 +476,25 @@ def credential_request(name: str, access: str) -> api.CreateDatabaseCredentialRe
 
 @dataclass(frozen=True, slots=True)
 class Postgres(_ManagedDatabase):
-    """A managed Postgres database with a durable disk."""
+    """A managed Postgres database with a durable disk.
+
+    ```python
+    from lazycloud import App, Image, Postgres
+
+    app = App("notes")
+    db = Postgres("notes", disk="20Gi")
+
+
+    # Deploying creates the database if it is missing.
+    @app.function(image=Image(python_packages=["psycopg[binary]"]), databases=[db])
+    def count_notes() -> int:
+        import psycopg
+
+        with psycopg.connect(db.url) as connection:
+            connection.execute("create table if not exists notes (body text)")
+            return connection.execute("select count(*) from notes").fetchone()[0]
+    ```
+    """
 
     _engine: ClassVar[Literal["postgres", "valkey"]] = "postgres"
 
@@ -492,6 +510,20 @@ class Valkey(_ManagedDatabase):
 
     Durable by default, on a disk. With ``cache=True`` it has no disk and
     starts empty after every restart.
+
+    ```python
+    from lazycloud import App, Image, Valkey
+
+    app = App("hits")
+    cache = Valkey("hits", cache=True)
+
+
+    @app.function(image=Image(python_packages=["valkey"]), databases=[cache])
+    def count_hit() -> int:
+        import valkey
+
+        return valkey.Valkey.from_url(cache.url).incr("hits")
+    ```
     """
 
     _engine: ClassVar[Literal["postgres", "valkey"]] = "valkey"
