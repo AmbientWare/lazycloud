@@ -45,7 +45,7 @@ export function containersQueryOptions(
 
 const LIVE_CONTAINER_PAGE = 1000;
 
-export function liveContainersQueryOptions(workspace: string, enabled: boolean) {
+export function liveContainersQueryOptions(workspace: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.containers.live(workspace),
     queryFn: ({ signal }) =>
@@ -61,7 +61,6 @@ export function liveContainersQueryOptions(workspace: string, enabled: boolean) 
         );
         return { items: page.containers, next: page.next_cursor };
       }),
-    enabled,
     meta: criticalLiveQueryMeta,
   });
 }

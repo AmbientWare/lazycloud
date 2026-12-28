@@ -112,6 +112,22 @@ const volumePath = (workspace: string, volume: string) => ({
   params: { path: { workspace, volume } },
 });
 
+export function allDisksQueryOptions(workspace: string) {
+  return queryOptions({
+    queryKey: workspaceQueryKeys.storage.allDisks(workspace),
+    queryFn: () =>
+      allPages(async (cursor) => {
+        const page = await ok(
+          api.GET("/v1/workspaces/{workspace}/disks", {
+            params: { path: { workspace }, query: { limit: 100, cursor } },
+          }),
+        );
+        return { items: page.disks, next: page.next_cursor };
+      }),
+    meta: criticalLiveQueryMeta,
+  });
+}
+
 export function volumesQueryOptions(workspace: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.storage.volumes(workspace),
