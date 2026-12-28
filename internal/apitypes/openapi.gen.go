@@ -371,33 +371,6 @@ func (e AwsSetupStep) Valid() bool {
 	}
 }
 
-// Defines values for BilledDimension.
-const (
-	BilledDimensionComputeRuntime BilledDimension = "compute_runtime"
-	BilledDimensionDisk           BilledDimension = "disk"
-	BilledDimensionNetworkEgress  BilledDimension = "network_egress"
-	BilledDimensionSeats          BilledDimension = "seats"
-	BilledDimensionVolumeStorage  BilledDimension = "volume_storage"
-)
-
-// Valid indicates whether the value is a known member of the BilledDimension enum.
-func (e BilledDimension) Valid() bool {
-	switch e {
-	case BilledDimensionComputeRuntime:
-		return true
-	case BilledDimensionDisk:
-		return true
-	case BilledDimensionNetworkEgress:
-		return true
-	case BilledDimensionSeats:
-		return true
-	case BilledDimensionVolumeStorage:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for BillingOwner.
 const (
 	ConnectedCloud BillingOwner = "connected_cloud"
@@ -2632,6 +2605,8 @@ func (e UsageCostCategory) Valid() bool {
 
 // Defines values for UsageCostComponentKind.
 const (
+	UsageCostComponentKindArtifacts     UsageCostComponentKind = "artifacts"
+	UsageCostComponentKindBackup        UsageCostComponentKind = "backup"
 	UsageCostComponentKindContainerTime UsageCostComponentKind = "container_time"
 	UsageCostComponentKindCpu           UsageCostComponentKind = "cpu"
 	UsageCostComponentKindDisk          UsageCostComponentKind = "disk"
@@ -2645,6 +2620,10 @@ const (
 // Valid indicates whether the value is a known member of the UsageCostComponentKind enum.
 func (e UsageCostComponentKind) Valid() bool {
 	switch e {
+	case UsageCostComponentKindArtifacts:
+		return true
+	case UsageCostComponentKindBackup:
+		return true
 	case UsageCostComponentKindContainerTime:
 		return true
 	case UsageCostComponentKindCpu:
@@ -2681,6 +2660,33 @@ func (e UsageCostGroup) Valid() bool {
 	case UsageCostGroupTask:
 		return true
 	case UsageCostGroupWorkload:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsageCostSection.
+const (
+	UsageCostSectionApp        UsageCostSection = "app"
+	UsageCostSectionDatabase   UsageCostSection = "database"
+	UsageCostSectionImageBuild UsageCostSection = "image-build"
+	UsageCostSectionSeats      UsageCostSection = "seats"
+	UsageCostSectionStorage    UsageCostSection = "storage"
+)
+
+// Valid indicates whether the value is a known member of the UsageCostSection enum.
+func (e UsageCostSection) Valid() bool {
+	switch e {
+	case UsageCostSectionApp:
+		return true
+	case UsageCostSectionDatabase:
+		return true
+	case UsageCostSectionImageBuild:
+		return true
+	case UsageCostSectionSeats:
+		return true
+	case UsageCostSectionStorage:
 		return true
 	default:
 		return false
@@ -3301,9 +3307,6 @@ type AwsReconnectRequest struct {
 
 // AwsSetupStep Where the customer's creation of a managed authorization's stack stands while the authorization has never validated.
 type AwsSetupStep string
-
-// BilledDimension The invoice line a component rolls up into.
-type BilledDimension string
 
 // BillingAccount defines model for BillingAccount.
 type BillingAccount struct {
@@ -6424,37 +6427,32 @@ type UsageCostCategory string
 
 // UsageCostComponent defines model for UsageCostComponent.
 type UsageCostComponent struct {
-	// Component What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage and disk in GiB-seconds, gpu in card-seconds, egress in GiB, seats in seat-seconds. A disk's cost includes its declared size while held.
+	// Component What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage, artifacts, backup and disk in GiB-seconds, gpu in card-seconds, egress in GiB, seats in seat-seconds. A disk's cost includes its declared size while held.
 	Component UsageCostComponentKind `json:"component"`
 	CostNanos int64                  `json:"cost_nanos"`
-
-	// Dimension The invoice line a component rolls up into.
-	Dimension BilledDimension `json:"dimension"`
-	Quantity  float32         `json:"quantity"`
+	Quantity  float32                `json:"quantity"`
 }
 
-// UsageCostComponentKind What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage and disk in GiB-seconds, gpu in card-seconds, egress in GiB, seats in seat-seconds. A disk's cost includes its declared size while held.
+// UsageCostComponentKind What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage, artifacts, backup and disk in GiB-seconds, gpu in card-seconds, egress in GiB, seats in seat-seconds. A disk's cost includes its declared size while held.
 type UsageCostComponentKind string
-
-// UsageCostDimension defines model for UsageCostDimension.
-type UsageCostDimension struct {
-	CostNanos int64 `json:"cost_nanos"`
-
-	// Dimension The invoice line a component rolls up into.
-	Dimension BilledDimension `json:"dimension"`
-}
 
 // UsageCostGroup defines model for UsageCostGroup.
 type UsageCostGroup string
 
 // UsageCostInterval defines model for UsageCostInterval.
 type UsageCostInterval struct {
-	CostNanos int64 `json:"cost_nanos"`
+	// Components Only the components that cost something in the interval.
+	Components []UsageCostIntervalComponent `json:"components"`
+	CostNanos  int64                        `json:"cost_nanos"`
+	EndedAt    time.Time                    `json:"ended_at"`
+	StartedAt  time.Time                    `json:"started_at"`
+}
 
-	// Dimensions Only the invoice lines metered in the interval.
-	Dimensions []UsageCostDimension `json:"dimensions"`
-	EndedAt    time.Time            `json:"ended_at"`
-	StartedAt  time.Time            `json:"started_at"`
+// UsageCostIntervalComponent defines model for UsageCostIntervalComponent.
+type UsageCostIntervalComponent struct {
+	// Component What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage, artifacts, backup and disk in GiB-seconds, gpu in card-seconds, egress in GiB, seats in seat-seconds. A disk's cost includes its declared size while held.
+	Component UsageCostComponentKind `json:"component"`
+	CostNanos int64                  `json:"cost_nanos"`
 }
 
 // UsageCostPage defines model for UsageCostPage.
@@ -6521,6 +6519,17 @@ type UsageCostRow struct {
 	WorkspaceName *string             `json:"workspace_name,omitempty"`
 }
 
+// UsageCostSection The parts of the bill; all usage is in one. app holds every app and usage outside any app, storage the disks and volumes, and database all a database bills, its disks and backups included.
+type UsageCostSection string
+
+// UsageCostSectionTotal defines model for UsageCostSectionTotal.
+type UsageCostSectionTotal struct {
+	CostNanos int64 `json:"cost_nanos"`
+
+	// Section The parts of the bill; all usage is in one. app holds every app and usage outside any app, storage the disks and volumes, and database all a database bills, its disks and backups included.
+	Section UsageCostSection `json:"section"`
+}
+
 // UsageCostSeries defines model for UsageCostSeries.
 type UsageCostSeries struct {
 	Bucket    UsageCostBucket     `json:"bucket"`
@@ -6528,9 +6537,12 @@ type UsageCostSeries struct {
 	Currency  string              `json:"currency"`
 	End       time.Time           `json:"end"`
 	Intervals []UsageCostInterval `json:"intervals"`
-	Start     time.Time           `json:"start"`
 
-	// SubscriptionCreditNanos Usage in the window that subscription credit covered.
+	// Sections The parts of the bill with usage in the window, free usage included.
+	Sections []UsageCostSectionTotal `json:"sections"`
+	Start    time.Time               `json:"start"`
+
+	// SubscriptionCreditNanos The account's usage in the window that subscription credit covered, whatever the filters.
 	SubscriptionCreditNanos int64 `json:"subscription_credit_nanos"`
 }
 
@@ -6952,8 +6964,14 @@ type ContainerPath = openapi_types.UUID
 // CostEnd defines model for CostEnd.
 type CostEnd = time.Time
 
+// CostSection The parts of the bill; all usage is in one. app holds every app and usage outside any app, storage the disks and volumes, and database all a database bills, its disks and backups included.
+type CostSection = UsageCostSection
+
 // CostStart defines model for CostStart.
 type CostStart = time.Time
+
+// CostWithoutApp defines model for CostWithoutApp.
+type CostWithoutApp = bool
 
 // Cursor defines model for Cursor.
 type Cursor = string
@@ -7081,8 +7099,17 @@ type GetCostSeriesParams struct {
 	Start CostStart `form:"start" json:"start"`
 
 	// End After start, and at most 400 days later.
-	End    CostEnd          `form:"end" json:"end"`
-	Bucket *UsageCostBucket `form:"bucket,omitempty" json:"bucket,omitempty"`
+	End         CostEnd             `form:"end" json:"end"`
+	Bucket      *UsageCostBucket    `form:"bucket,omitempty" json:"bucket,omitempty"`
+	WorkspaceId *openapi_types.UUID `form:"workspace_id,omitempty" json:"workspace_id,omitempty"`
+	AppId       *openapi_types.UUID `form:"app_id,omitempty" json:"app_id,omitempty"`
+	WorkloadId  *openapi_types.UUID `form:"workload_id,omitempty" json:"workload_id,omitempty"`
+
+	// Section Only this part of the bill.
+	Section *CostSection `form:"section,omitempty" json:"section,omitempty"`
+
+	// WithoutApp Only usage that belongs to no app.
+	WithoutApp *CostWithoutApp `form:"without_app,omitempty" json:"without_app,omitempty"`
 }
 
 // ListCostsParams defines parameters for ListCosts.
@@ -7099,7 +7126,12 @@ type ListCostsParams struct {
 
 	// WorkloadId Only this workload's usage, such as its runs by task.
 	WorkloadId *openapi_types.UUID `form:"workload_id,omitempty" json:"workload_id,omitempty"`
-	Category   *UsageCostCategory  `form:"category,omitempty" json:"category,omitempty"`
+
+	// Section Only this part of the bill.
+	Section *CostSection `form:"section,omitempty" json:"section,omitempty"`
+
+	// WithoutApp Only usage that belongs to no app.
+	WithoutApp *CostWithoutApp `form:"without_app,omitempty" json:"without_app,omitempty"`
 
 	// Cursor The next_cursor of the previous page.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`

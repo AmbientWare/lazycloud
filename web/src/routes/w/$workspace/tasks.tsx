@@ -24,7 +24,7 @@ import {
 } from "@/lib/queries/tasks";
 import { workloadsQueryOptions } from "@/lib/queries/deployments";
 import { useWorkspace } from "@/lib/workspace-context";
-import { pickOption } from "@/lib/utils";
+import { pickOption, pickText } from "@/lib/utils";
 
 const TASK_STATUSES: readonly Schemas["TaskStatus"][] = [
   "queued",
@@ -44,8 +44,8 @@ type TasksSearch = {
 export const Route = createFileRoute("/w/$workspace/tasks")({
   validateSearch: (search: Record<string, unknown>): TasksSearch => ({
     status: pickOption(search.status, TASK_STATUSES),
-    app: typeof search.app === "string" && search.app ? search.app : undefined,
-    workload: typeof search.workload === "string" && search.workload ? search.workload : undefined,
+    app: pickText(search.app),
+    workload: pickText(search.workload),
     version:
       typeof search.version === "number" && Number.isInteger(search.version) && search.version > 0
         ? search.version

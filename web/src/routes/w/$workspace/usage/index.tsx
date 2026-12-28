@@ -2,30 +2,35 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
-import { Panel } from "@/components/shared/Panel";
+import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { RangeControl } from "@/components/shared/RangeControl";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { accountCostSeriesQueryOptions } from "@/lib/queries/usage";
-import { pickOption } from "@/lib/utils";
+import { pickOption, pickText } from "@/lib/utils";
 
-import { UsageCostBreakdown } from "./-components/UsageCostBreakdown";
+import type { UsagePlace } from "./-components/place";
 import {
   usageRange,
   usageRangeKeys,
   usageRangeOptions,
   type UsageRangeKey,
 } from "./-components/ranges";
-import { SpendChart } from "./-components/SpendChart";
+import { SECTION_KEYS } from "./-components/sections";
+import { SectionTabs, SectionTabsSkeleton } from "./-components/SectionTabs";
 import { SpendTotals } from "./-components/SpendTotals";
+import { UsageBreakdown } from "./-components/UsageBreakdown";
 
-type UsageSearch = {
-  range: UsageRangeKey;
-};
+type UsageSearch = UsagePlace & { range: UsageRangeKey };
 
 export const Route = createFileRoute("/w/$workspace/usage/")({
   validateSearch: (search: Record<string, unknown>): UsageSearch => ({
     range: pickOption(search.range, usageRangeKeys) ?? "month",
+    section: pickOption(search.section, SECTION_KEYS),
+    workspaceId: pickText(search.workspaceId),
+    appId: pickText(search.appId),
+    workloadId: pickText(search.workloadId),
   }),
   component: UsagePage,
   errorComponent: RouteErrorFallback,
@@ -35,7 +40,10 @@ function UsagePage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const range = useMemo(() => usageRange(search.range, new Date()), [search.range]);
-  const series = useQuery(accountCostSeriesQueryOptions(range.window, range.bucket));
+  const bill = useQuery(accountCostSeriesQueryOptions(range.window, range.bucket));
+  const used = bill.data?.sections.map((total) => total.section) ?? [];
+  const sections = SECTION_KEYS.filter((key) => used.includes(key) || key === search.section);
+  const section = search.section ?? sections[0];
 
   return (
     <WorkspacePage
@@ -44,30 +52,34 @@ function UsagePage() {
         <RangeControl
           options={usageRangeOptions}
           value={range.key}
-          onChange={(next) => void navigate({ search: { range: next }, replace: true })}
+          onChange={(next) =>
+            void navigate({ search: (current) => ({ ...current, range: next }), replace: true })
+          }
         />
       }
-      contentClassName="flex min-h-0 flex-col gap-3 overflow-y-auto lg:overflow-hidden"
+      headerDetails={bill.data || bill.isPending ? <SpendTotals series={bill.data} /> : undefined}
+      contentClassName="overflow-y-auto lg:overflow-hidden"
     >
-      <section aria-label="Spend" className="panel shrink-0 overflow-hidden rounded-md">
-        <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3 px-4 pt-3 pb-2">
-          <SpendTotals series={series.data} error={series.error} />
-        </header>
-        <div className="h-40 px-3 pb-2 sm:h-44">
-          <SpendChart window={range.window} bucket={range.bucket} caption={range.caption} />
-        </div>
-      </section>
-      <Panel
-        title="Usage by app"
-        className="min-h-0 shrink-0 lg:flex-1"
-        contentClassName="flex min-h-0 flex-col overflow-hidden"
-      >
-        <UsageCostBreakdown
-          key={`${range.window.start}:${range.window.end}`}
-          window={range.window}
-          caption={range.caption}
-        />
-      </Panel>
+      <div className="panel flex min-h-full flex-col lg:h-full">
+        {bill.data ? (
+          section ? (
+            <SectionTabs sections={sections} selected={section} series={bill.data} />
+          ) : (
+            <PanelEmpty message={`No usage during ${range.caption}`} className="flex-1" />
+          )
+        ) : bill.isError ? (
+          <ApiErrorNotice
+            title="Could not load the bill"
+            error={bill.error}
+            onRetry={() => void bill.refetch()}
+            retrying={bill.isFetching}
+            className="border-b border-border"
+          />
+        ) : (
+          <SectionTabsSkeleton />
+        )}
+        {section ? <UsageBreakdown range={range} section={section} place={search} /> : null}
+      </div>
     </WorkspacePage>
   );
 }

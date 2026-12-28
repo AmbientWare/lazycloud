@@ -7047,22 +7047,21 @@ export interface components {
          */
         UsageCostCategory: "database" | "image-build" | "disk" | "volume" | "seats" | "unattributed" | "network";
         /**
+         * @description The parts of the bill; all usage is in one. app holds every app and usage outside any app, storage the disks and volumes, and database all a database bills, its disks and backups included.
+         * @enum {string}
+         */
+        UsageCostSection: "app" | "database" | "storage" | "image-build" | "seats";
+        /**
          * @default day
          * @enum {string}
          */
         UsageCostBucket: "hour" | "day";
         /**
-         * @description The invoice line a component rolls up into.
+         * @description What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage, artifacts, backup and disk in GiB-seconds, gpu in card-seconds, egress in GiB, seats in seat-seconds. A disk's cost includes its declared size while held.
          * @enum {string}
          */
-        BilledDimension: "compute_runtime" | "network_egress" | "volume_storage" | "disk" | "seats";
-        /**
-         * @description What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage and disk in GiB-seconds, gpu in card-seconds, egress in GiB, seats in seat-seconds. A disk's cost includes its declared size while held.
-         * @enum {string}
-         */
-        UsageCostComponentKind: "container_time" | "cpu" | "memory" | "gpu" | "volume_storage" | "disk" | "egress" | "seats";
+        UsageCostComponentKind: "container_time" | "cpu" | "memory" | "gpu" | "volume_storage" | "artifacts" | "backup" | "disk" | "egress" | "seats";
         UsageCostComponent: {
-            dimension: components["schemas"]["BilledDimension"];
             component: components["schemas"]["UsageCostComponentKind"];
             quantity: number;
             /** Format: int64 */
@@ -7144,11 +7143,16 @@ export interface components {
             ended_at: string;
             /** Format: int64 */
             cost_nanos: number;
-            /** @description Only the invoice lines metered in the interval. */
-            dimensions: components["schemas"]["UsageCostDimension"][];
+            /** @description Only the components that cost something in the interval. */
+            components: components["schemas"]["UsageCostIntervalComponent"][];
         };
-        UsageCostDimension: {
-            dimension: components["schemas"]["BilledDimension"];
+        UsageCostIntervalComponent: {
+            component: components["schemas"]["UsageCostComponentKind"];
+            /** Format: int64 */
+            cost_nanos: number;
+        };
+        UsageCostSectionTotal: {
+            section: components["schemas"]["UsageCostSection"];
             /** Format: int64 */
             cost_nanos: number;
         };
@@ -7163,9 +7167,11 @@ export interface components {
             cost_nanos: number;
             /**
              * Format: int64
-             * @description Usage in the window that subscription credit covered.
+             * @description The account's usage in the window that subscription credit covered, whatever the filters.
              */
             subscription_credit_nanos: number;
+            /** @description The parts of the bill with usage in the window, free usage included. */
+            sections: components["schemas"]["UsageCostSectionTotal"][];
             intervals: components["schemas"]["UsageCostInterval"][];
         };
         /**
@@ -7627,6 +7633,10 @@ export interface components {
         CostStart: string;
         /** @description After start, and at most 400 days later. */
         CostEnd: string;
+        /** @description Only this part of the bill. */
+        CostSection: components["schemas"]["UsageCostSection"];
+        /** @description Only usage that belongs to no app. */
+        CostWithoutApp: boolean;
     };
     requestBodies: never;
     headers: never;
@@ -11953,7 +11963,10 @@ export interface operations {
                 app_id?: string;
                 /** @description Only this workload's usage, such as its runs by task. */
                 workload_id?: string;
-                category?: components["schemas"]["UsageCostCategory"];
+                /** @description Only this part of the bill. */
+                section?: components["parameters"]["CostSection"];
+                /** @description Only usage that belongs to no app. */
+                without_app?: components["parameters"]["CostWithoutApp"];
                 /** @description The next_cursor of the previous page. */
                 cursor?: components["parameters"]["Cursor"];
                 limit?: number;
@@ -11983,6 +11996,13 @@ export interface operations {
                 /** @description After start, and at most 400 days later. */
                 end: components["parameters"]["CostEnd"];
                 bucket?: components["schemas"]["UsageCostBucket"];
+                workspace_id?: string;
+                app_id?: string;
+                workload_id?: string;
+                /** @description Only this part of the bill. */
+                section?: components["parameters"]["CostSection"];
+                /** @description Only usage that belongs to no app. */
+                without_app?: components["parameters"]["CostWithoutApp"];
             };
             header?: never;
             path?: never;

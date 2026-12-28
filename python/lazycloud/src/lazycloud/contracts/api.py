@@ -2858,17 +2858,17 @@ class UsageCostCategory(StrEnum):
     network = "network"
 
 
+class UsageCostSection(StrEnum):
+    app = "app"
+    database = "database"
+    storage = "storage"
+    image_build = "image-build"
+    seats = "seats"
+
+
 class UsageCostBucket(StrEnum):
     hour = "hour"
     day = "day"
-
-
-class BilledDimension(StrEnum):
-    compute_runtime = "compute_runtime"
-    network_egress = "network_egress"
-    volume_storage = "volume_storage"
-    disk = "disk"
-    seats = "seats"
 
 
 class UsageCostComponentKind(StrEnum):
@@ -2877,13 +2877,14 @@ class UsageCostComponentKind(StrEnum):
     memory = "memory"
     gpu = "gpu"
     volume_storage = "volume_storage"
+    artifacts = "artifacts"
+    backup = "backup"
     disk = "disk"
     egress = "egress"
     seats = "seats"
 
 
 class UsageCostComponent(APIModel):
-    dimension: BilledDimension
     component: UsageCostComponentKind
     quantity: float
     cost_nanos: int
@@ -2935,8 +2936,13 @@ class UsageCostPage(APIModel):
     next_cursor: Annotated[str | None, Field(description="Present when more rows follow.")] = None
 
 
-class UsageCostDimension(APIModel):
-    dimension: BilledDimension
+class UsageCostIntervalComponent(APIModel):
+    component: UsageCostComponentKind
+    cost_nanos: int
+
+
+class UsageCostSectionTotal(APIModel):
+    section: UsageCostSection
     cost_nanos: int
 
 
@@ -3995,9 +4001,9 @@ class UsageCostInterval(APIModel):
     started_at: AwareDatetime
     ended_at: AwareDatetime
     cost_nanos: int
-    dimensions: Annotated[
-        list[UsageCostDimension],
-        Field(description="Only the invoice lines metered in the interval."),
+    components: Annotated[
+        list[UsageCostIntervalComponent],
+        Field(description="Only the components that cost something in the interval."),
     ]
 
 
@@ -4008,7 +4014,14 @@ class UsageCostSeries(APIModel):
     bucket: UsageCostBucket
     cost_nanos: int
     subscription_credit_nanos: Annotated[
-        int, Field(description="Usage in the window that subscription credit covered.")
+        int,
+        Field(
+            description="The account's usage in the window that subscription credit covered, whatever the filters."
+        ),
+    ]
+    sections: Annotated[
+        list[UsageCostSectionTotal],
+        Field(description="The parts of the bill with usage in the window, free usage included."),
     ]
     intervals: list[UsageCostInterval]
 

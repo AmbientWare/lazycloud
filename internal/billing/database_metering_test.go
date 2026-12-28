@@ -322,8 +322,15 @@ values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, 
 	if kinds != 3 {
 		t.Fatalf("charged %d over %d kinds of source, want the containers, the volumes and the backup", charged, kinds)
 	}
+	scope := CostScope{Start: stopped.Add(-6 * time.Hour), End: stopped.Add(time.Hour)}
+	f.bills(owner, scope, map[apitypes.UsageCostSection][]apitypes.UsageCostComponentKind{
+		apitypes.UsageCostSectionDatabase: {
+			apitypes.UsageCostComponentKindBackup, apitypes.UsageCostComponentKindCpu,
+			apitypes.UsageCostComponentKindDisk, apitypes.UsageCostComponentKindMemory,
+		},
+	})
 	for _, group := range []apitypes.UsageCostGroup{apitypes.UsageCostGroupApp, apitypes.UsageCostGroupWorkload} {
-		page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: stopped.Add(-6 * time.Hour), End: stopped.Add(time.Hour), GroupBy: group, Limit: 50})
+		page, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: scope, GroupBy: group, Limit: 50})
 		if err != nil {
 			t.Fatal(err)
 		}

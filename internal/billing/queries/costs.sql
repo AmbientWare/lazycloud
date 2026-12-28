@@ -17,15 +17,8 @@ with entry as (
       and (sqlc.narg(workspace_id)::uuid is null or e.workspace_id = sqlc.narg(workspace_id)::uuid)
       and (sqlc.narg(app_id)::uuid is null or e.app_id = sqlc.narg(app_id)::uuid)
       and (sqlc.narg(workload_id)::uuid is null or e.workload_id = sqlc.narg(workload_id)::uuid)
-      and (@category::text = ''
-           or (@category::text = 'image-build' and e.category = 'image-build')
-           or (@category::text = 'disk' and e.category = 'disk')
-           or (@category::text = 'volume' and e.category = 'volume')
-           or (@category::text = 'seats' and e.category = 'seats')
-           or (@category::text = 'network' and e.source_kind = 'egress')
-           or (@category::text = 'database' and e.database_id is not null)
-           or (@category::text = 'unattributed' and e.app_id is null
-               and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
+      and (@section::text = '' or cost_section(e.category, e.database_id) = @section::text)
+      and (not @without_app::bool or e.app_id is null)
 ), container as (
     select distinct e.source_id as id
     from entry e
@@ -88,6 +81,8 @@ select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.wor
        round(sum(g.memory_nanos))::bigint as memory_nanos,
        round(sum(g.gpu_nanos))::bigint as gpu_nanos,
        round(sum(g.volume_nanos))::bigint as volume_nanos,
+       round(sum(g.artifact_nanos))::bigint as artifact_nanos,
+       round(sum(g.backup_nanos))::bigint as backup_nanos,
        round(sum(g.disk_nanos))::bigint as disk_nanos,
        round(sum(g.egress_nanos))::bigint as egress_nanos,
        round(sum(g.seat_nanos))::bigint as seat_nanos,
@@ -97,6 +92,8 @@ select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.wor
        sum(g.gib_seconds)::float8 as gib_seconds,
        sum(g.card_seconds)::float8 as card_seconds,
        sum(g.volume_gib_seconds)::float8 as volume_gib_seconds,
+       sum(g.artifact_gib_seconds)::float8 as artifact_gib_seconds,
+       sum(g.backup_gib_seconds)::float8 as backup_gib_seconds,
        sum(g.disk_gib_seconds)::float8 as disk_gib_seconds,
        sum(g.seat_seconds)::float8 as seat_seconds
 from (
@@ -118,7 +115,9 @@ from (
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as build_key,
            e.cost_nanos * e.share as cost_nanos, e.container_nanos * e.share as container_nanos,
            e.cpu_nanos * e.share as cpu_nanos, e.memory_nanos * e.share as memory_nanos, e.gpu_nanos * e.share as gpu_nanos,
-           (case when e.source_kind in ('volume', 'artifacts', 'database_backup') then e.storage_nanos else 0 end) * e.share as volume_nanos,
+           (case when e.source_kind = 'volume' then e.storage_nanos else 0 end) * e.share as volume_nanos,
+           (case when e.source_kind = 'artifacts' then e.storage_nanos else 0 end) * e.share as artifact_nanos,
+           (case when e.source_kind = 'database_backup' then e.storage_nanos else 0 end) * e.share as backup_nanos,
            (case when e.source_kind in ('disk', 'database_volume')
                  then e.storage_nanos + e.attached_nanos else 0 end) * e.share as disk_nanos,
            e.egress_nanos * e.share as egress_nanos, e.egress_bytes / 1073741824.0 * e.share as egress_gib,
@@ -127,8 +126,12 @@ from (
            e.cpu_millis / 1000.0 * extract(epoch from e.ended_at - e.started_at) * e.share as core_seconds,
            e.memory_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) * e.share as gib_seconds,
            e.gpu_count * extract(epoch from e.ended_at - e.started_at) * e.share as card_seconds,
-           (case when e.source_kind in ('volume', 'artifacts', 'database_backup')
+           (case when e.source_kind = 'volume'
                  then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * e.share as volume_gib_seconds,
+           (case when e.source_kind = 'artifacts'
+                 then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * e.share as artifact_gib_seconds,
+           (case when e.source_kind = 'database_backup'
+                 then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * e.share as backup_gib_seconds,
            (case when e.source_kind in ('disk', 'database_volume')
                  then e.stored_bytes / 1073741824.0 * extract(epoch from e.ended_at - e.started_at) else 0 end) * e.share as disk_gib_seconds,
            e.seats * extract(epoch from e.ended_at - e.started_at) * e.share as seat_seconds
@@ -181,27 +184,29 @@ where e.user_id = @user_id and e.started_at >= @start_at and e.started_at < @end
   and (sqlc.narg(workspace_id)::uuid is null or e.workspace_id = sqlc.narg(workspace_id)::uuid)
   and (sqlc.narg(app_id)::uuid is null or e.app_id = sqlc.narg(app_id)::uuid)
   and (sqlc.narg(workload_id)::uuid is null or e.workload_id = sqlc.narg(workload_id)::uuid)
-  and (@category::text = ''
-       or (@category::text = 'image-build' and e.category = 'image-build')
-       or (@category::text = 'disk' and e.category = 'disk')
-       or (@category::text = 'volume' and e.category = 'volume')
-       or (@category::text = 'seats' and e.category = 'seats')
-       or (@category::text = 'network' and e.source_kind = 'egress')
-       or (@category::text = 'database' and e.database_id is not null)
-       or (@category::text = 'unattributed' and e.app_id is null
-           and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')));
+  and (@section::text = '' or cost_section(e.category, e.database_id) = @section::text)
+  and (not @without_app::bool or e.app_id is null);
 
 -- name: CostBuckets :many
--- Cost per whole bucket from the window's start and invoice line; only
--- buckets with cost.
 select floor(extract(epoch from e.started_at - @start_at::timestamptz) / @width_seconds::float8)::int as bucket,
-       (case e.source_kind when 'container' then 'compute_runtime' when 'disk' then 'disk' when 'database_volume' then 'disk'
-             when 'egress' then 'network_egress' when 'seats' then 'seats' else 'volume_storage' end)::text as dimension,
-       sum(e.cost_nanos)::bigint as cost_nanos
+       cost_section(e.category, e.database_id)::text as section, e.source_kind,
+       sum(e.cost_nanos)::bigint as cost_nanos,
+       sum(e.container_nanos)::bigint as container_nanos,
+       sum(e.cpu_nanos)::bigint as cpu_nanos,
+       sum(e.memory_nanos)::bigint as memory_nanos,
+       sum(e.gpu_nanos)::bigint as gpu_nanos,
+       sum(e.storage_nanos + e.attached_nanos)::bigint as storage_nanos,
+       sum(e.egress_nanos)::bigint as egress_nanos,
+       sum(e.seat_nanos)::bigint as seat_nanos
 from ledger_entries e
 where e.user_id = @user_id and e.started_at >= @start_at::timestamptz and e.started_at < @end_at::timestamptz
-group by 1, 2
-order by 1, 2;
+  and (sqlc.narg(workspace_id)::uuid is null or e.workspace_id = sqlc.narg(workspace_id)::uuid)
+  and (sqlc.narg(app_id)::uuid is null or e.app_id = sqlc.narg(app_id)::uuid)
+  and (sqlc.narg(workload_id)::uuid is null or e.workload_id = sqlc.narg(workload_id)::uuid)
+  and (@section::text = '' or cost_section(e.category, e.database_id) = @section::text)
+  and (not @without_app::bool or e.app_id is null)
+group by 1, 2, 3
+order by 1, 2, 3;
 
 -- name: SubscriptionCovered :one
 select coalesce(sum(subscription_nanos), 0)::bigint

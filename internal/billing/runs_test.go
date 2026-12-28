@@ -41,9 +41,7 @@ select t.id, 1, $4, 'succeeded', $5, $3, $3 from t returning task_id`,
 	f.meter()
 
 	// The usage page asks for one workload's runs when its row opens.
-	query := CostQuery{
-		Start: base, End: base.Add(time.Hour), GroupBy: apitypes.UsageCostGroupTask, App: &rel.app, Workload: &rel.workload, Limit: 1,
-	}
+	query := CostQuery{CostScope: CostScope{Start: base, End: base.Add(time.Hour), App: &rel.app, Workload: &rel.workload}, GroupBy: apitypes.UsageCostGroupTask, Limit: 1}
 	var rows []apitypes.UsageCostRow
 	var total int64
 	for next := new(""); next != nil && len(rows) <= 3; {
@@ -76,9 +74,7 @@ select t.id, 1, $4, 'succeeded', $5, $3, $3 from t returning task_id`,
 		t.Fatalf("rows add to %d, the window costs %d", sum, total)
 	}
 	other := uuid.New()
-	none, err := f.billing.Costs(t.Context(), owner, CostQuery{
-		Start: base, End: base.Add(time.Hour), GroupBy: apitypes.UsageCostGroupTask, Workload: &other, Limit: 50,
-	})
+	none, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: CostScope{Start: base, End: base.Add(time.Hour), Workload: &other}, GroupBy: apitypes.UsageCostGroupTask, Limit: 50})
 	if err != nil || len(none.Rows) != 0 || none.CostNanos != 0 {
 		t.Fatalf("another workload's runs %+v %v, want none", none, err)
 	}
@@ -114,7 +110,7 @@ from run, generate_series($5::timestamptz, $5::timestamptz + 3 * make_interval(s
 	dbtest.Exec(t, f.pool, "alter database "+dbtest.One[string](t, f.pool, "select quote_ident(current_database())")+" set plan_cache_mode = force_generic_plan")
 	f.pool.Reset()
 
-	page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: start, End: time.Now(), GroupBy: apitypes.UsageCostGroupTask, Limit: 10})
+	page, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: CostScope{Start: start, End: time.Now()}, GroupBy: apitypes.UsageCostGroupTask, Limit: 10})
 	if err != nil || len(page.Rows) != 10 {
 		t.Fatalf("a page of %d containers' runs: %d rows, %v", containers, len(page.Rows), err)
 	}
@@ -135,7 +131,7 @@ func TestACostReadStoppedAtItsBoundAsksForAShorterWindow(t *testing.T) {
 	}
 	read := make(chan error, 1)
 	go func() {
-		_, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: time.Now().Add(-time.Hour), End: time.Now(), GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
+		_, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: CostScope{Start: time.Now().Add(-time.Hour), End: time.Now()}, GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
 		read <- err
 	}()
 	dbtest.WaitForLockWaits(t, f.pool, 1)

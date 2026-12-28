@@ -22,6 +22,16 @@ export function formatCostNanos(
   }).format(dollars);
 }
 
+const TINY_COST_NANOS = 10_000;
+
+export function formatCompactCostNanos(nanos: number, currency = "USD"): string {
+  if (nanos <= 0 || nanos >= NANOS_PER_DOLLAR / CENTS_PER_DOLLAR)
+    return formatCostNanos(nanos, currency);
+  if (nanos < TINY_COST_NANOS) return `<${formatCostNanos(TINY_COST_NANOS, currency)}`;
+  const twoDigits = 10 ** (Math.floor(Math.log10(nanos)) - 1);
+  return formatCostNanos(Math.round(nanos / twoDigits) * twoDigits, currency);
+}
+
 export function formatWholeDollars(nanos: number): string {
   return formatCostNanos(nanos, undefined, 0);
 }

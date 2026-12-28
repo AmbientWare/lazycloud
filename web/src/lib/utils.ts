@@ -15,6 +15,10 @@ export function pickOption<T extends string>(value: unknown, options: readonly T
     : undefined;
 }
 
+export function pickText(value: unknown): string | undefined {
+  return typeof value === "string" && value ? value : undefined;
+}
+
 export function isEditableTarget(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLInputElement ||

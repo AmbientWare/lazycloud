@@ -64,6 +64,7 @@ test("times show on the viewer's clock, and results, durations and money as the 
         currency: "USD",
         cost_nanos: spent,
         subscription_credit_nanos: 0,
+        sections: [],
         intervals: [],
       } satisfies Schemas["UsageCostSeries"],
     });
