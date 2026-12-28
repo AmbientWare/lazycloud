@@ -244,7 +244,7 @@ lazycloud app export quickstart --language go
 ```python Python
 from lazycloud_clients.quickstart import greet
 
-print(greet.request("LazyCloud").greeting)
+print(greet.call("LazyCloud").greeting)
 ```
 
 ```go Go
@@ -260,7 +260,7 @@ import (
 
 func main() {
 	in := quickstart.GreetInput{Name: "LazyCloud"}
-	greeting, err := quickstart.Greet.Request(context.Background(), in)
+	greeting, err := quickstart.Greet.Call(context.Background(), in)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -5,11 +5,10 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any
-from uuid import UUID
 
 import pytest
 from lazycloud.abstractions.shell import shell_of_container, shell_of_release
-from lazycloud.control import resolve_control_client_config, workloads_client
+from lazycloud.control import workloads_client
 from lazycloud.exceptions import SdkError
 from lazycloud.terminal_shell import (
     InteractiveShell,
@@ -97,8 +96,8 @@ def test_a_shell_waits_for_its_container_and_bridges_the_terminal(fake_api: Fake
     terminal = ScriptedTerminal([b"echo hi\r"])
     with shell_server(handler) as (url, paths):
         status = shell_of_release(
-            workloads_client(resolve_control_client_config()),
-            UUID(RELEASE),
+            workloads_client(None),
+            RELEASE,
             interactive=InteractiveShell(connector=redirect_to(url), terminal=terminal),
         )
 
@@ -121,8 +120,8 @@ def test_a_shell_waits_for_its_container_and_bridges_the_terminal(fake_api: Fake
         pytest.raises(SdkError, match="no shell in this image"),
     ):
         shell_of_container(
-            workloads_client(resolve_control_client_config()),
-            UUID(CONTAINER),
+            workloads_client(None),
+            CONTAINER,
             interactive=InteractiveShell(
                 connector=redirect_to(url), terminal=ScriptedTerminal([b"echo hi\r"])
             ),
@@ -151,6 +150,6 @@ def test_ctrl_c_before_a_standalone_shell_attaches_stops_its_container(
     )
 
     with pytest.raises(KeyboardInterrupt):
-        shell_of_release(workloads_client(resolve_control_client_config()), UUID(RELEASE))
+        shell_of_release(workloads_client(None), RELEASE)
 
     assert len(fake_api.calls("POST", f"{team}/containers/{CONTAINER}/stop")) == 1

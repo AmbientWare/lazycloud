@@ -25,12 +25,11 @@ from lazycloud.cli.components.output import (
     table,
 )
 from lazycloud.cli.components.prompts import confirm_destructive
-from lazycloud.cli.control import api_session, selected_app
+from lazycloud.cli.control import selected_app
 from lazycloud.cli.logs import print_logs
-from lazycloud.clients.api import ApiClient, pages
+from lazycloud.clients.api import ApiClient
+from lazycloud.control import api_session
 from lazycloud.session.deployment import Workloads
-
-PAGE_ROWS = 1000
 
 workload_app = typer.Typer(help="Manage deployed workloads.")
 
@@ -38,7 +37,7 @@ WorkloadArgument = Annotated[str, typer.Argument(metavar="WORKLOAD", help="Workl
 
 
 def _workloads(app: str | None, workspace: str | None) -> tuple[ApiClient, str, Workloads]:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     return client, selected, Workloads(selected_app(client, selected, app), workspace=selected)
 
 
@@ -49,19 +48,15 @@ def workload_list(
     limit: LimitOption = 100,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     name = selected_app(client, selected, app)
     workloads = first_rows(
-        pages(
-            lambda cursor: client.list_workloads(
-                selected, app=name, limit=min(PAGE_ROWS, limit), cursor=cursor
-            )
-        ),
+        lambda cursor, size: client.list_workloads(selected, app=name, limit=size, cursor=cursor),
         lambda page: page.workloads,
         limit,
     )
     rows: list[list[object]] = [
-        [item.name, item.app, item.kind, item.version, item.state.value, item.url, str(item.id)]
+        [item.name, item.app, item.kind, item.version, item.state.value, item.url, item.id]
         for item in workloads.items
     ]
     columns = ["name", "app", "kind", "version", "status", "url", "id"]
@@ -96,6 +91,8 @@ def workload_stop(
     workspace: WorkspaceOption = None,
 ) -> None:
     _, _, workloads = _workloads(app, workspace)
+    for reference in references:
+        workloads.get(reference)
     stopped = [workloads.stop(reference) for reference in references]
     emit_list(
         ctx,

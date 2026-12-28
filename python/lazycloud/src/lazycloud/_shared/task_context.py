@@ -29,16 +29,15 @@ def task_context(
 
 
 def current_task_id() -> str:
-    """The invocation this code is running for, or empty outside one."""
+    """The id of the task this code runs for, or empty outside one."""
 
     return _TASK_ID.get() or os.environ.get(TASK_ID_ENV, "").strip()
 
 
 def current_root_task_id() -> str:
-    """The root of the call graph this invocation belongs to.
+    """The id of the task whose call led to this one, through any number of others.
 
-    Falls back to the invocation itself, because a call nobody spawned is the
-    root of its own graph.
+    A task no other one submitted is its own root.
     """
 
     return _ROOT_TASK_ID.get() or os.environ.get(ROOT_TASK_ID_ENV, "").strip() or current_task_id()

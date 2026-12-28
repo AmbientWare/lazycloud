@@ -15,6 +15,7 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import parse_qs
@@ -354,15 +355,17 @@ def reply(kind: str) -> Any:
     if kind == "bytes":
         return b"raw"
     if kind == "custom":
-        return "<p>", 201, {"X-Kind": "custom", "content-type": "text/html"}
+        return lazycloud.Reply("<p>", 201, {"X-Kind": "custom", "content-type": "text/html"})
     if kind == "created":
-        return {"made": True}, 201, {"X-Made": "yes"}
+        return lazycloud.Reply({"made": True}, 201, {"X-Made": "yes"})
+    if kind == "pair":
+        return lazycloud.Reply((10, 200), 202)
     if kind == "empty":
         return None, 204
     if kind == "informational":
-        return "", 103
+        return lazycloud.Reply("", 103)
     if kind == "beyond":
-        return "", 600
+        return lazycloud.Reply("", 600)
     if kind == "opaque":
         return threading.Lock()
     if kind == "child":
@@ -473,7 +476,7 @@ def chat(context: lazycloud.RealtimeContext, message: str) -> Any:
     if message == "break":
         raise ValueError("broken")
     if message == "count":
-        return (f"{n}" for n in range(3))
+        return map(str, range(3))
     if message == "object":
         return {"heard": message}
     return f"heard {message}"
@@ -491,7 +494,7 @@ def lineage() -> dict[str, bool]:
     submitted: Any = lazycloud.Workloads("conformance").submit("parentage").get()
     return {
         "root": seen["root"] == lazycloud.current_task_id(),
-        "parent": str(child.info().parent_task_id) == lazycloud.current_task_id(),
+        "parent": child.info().parent_task_id == lazycloud.current_task_id(),
         "task": seen["task"] == child.id,
         "submitted": submitted["root"] == lazycloud.current_task_id(),
     }
@@ -593,7 +596,8 @@ def closing() -> str:
 def leaving() -> dict[str, Any]:
     call = parting.spawn()
     call.get()
-    container = str(call.info().container_id)
+    container = call.info().container_id
+    assert container is not None
     output, _ = attached(container)
     return {"output": output, "stopped": endings.get(container)}
 
@@ -739,6 +743,10 @@ def volumes() -> dict[str, Any]:
         refusal(lambda: volume.files.write("a/../../outside.txt", b"")),
         refusal(lambda: volume.files.delete("../outside.txt")),
     ]
+    whole = [
+        refusal(partial(volume.files.delete, path))
+        for path in ("", ".", "./", "notes/..", "/", "..")
+    ]
     tree = Path("/tmp") / str(uuid4())
     (tree / "sub").mkdir(parents=True)
     copy = tree.with_name(f"{tree.name}.txt")
@@ -761,6 +769,7 @@ def volumes() -> dict[str, Any]:
         "size": volume.files.stat("notes/b.bin").size_bytes,
         "missing": missing,
         "outside": outside,
+        "whole": whole,
         "copied": copy.read_text(),
         "removed": sorted(volume.files.delete("tree")),
     }
@@ -794,9 +803,9 @@ def presigned() -> dict[str, Any]:
         lazycloud.CompletedPart(number=part.number, etag=_send(part.url, _section(body, part)))
         for part in plan.parts
     ]
-    volume.complete_multipart_upload(plan.upload_id, "parts.bin", parts)
+    volume.complete_multipart_upload("parts.bin", plan.upload_id, parts)
     dropped = volume.create_multipart_upload("dropped.bin", 1)
-    volume.abort_multipart_upload(dropped.upload_id, "dropped.bin")
+    volume.abort_multipart_upload("dropped.bin", dropped.upload_id)
     seen: dict[str, Any] = {
         "read": volume.files.read("put.txt").decode(),
         "parts": len(parts),

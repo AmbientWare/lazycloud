@@ -33,10 +33,10 @@ const (
 	ReasonNone              Reason = ""
 	ReasonWaitingForHost    Reason = "waiting_for_host"
 	ReasonHostFailed        Reason = "host_failed"
-	ReasonWaitingForVolume  Reason = "waiting_for_volume"
+	ReasonWaitingForDisk    Reason = "waiting_for_disk"
 	ReasonPreviousContainer Reason = "previous_container_not_stopping"
-	ReasonVolumeLost        Reason = "volume_lost"
-	ReasonVolumeFailed      Reason = "volume_failed"
+	ReasonDiskLost          Reason = "disk_lost"
+	ReasonDiskFailed        Reason = "disk_failed"
 	ReasonStartFailed       Reason = "start_failed"
 	ReasonRestoring         Reason = "restoring"
 	ReasonPaymentRequired   Reason = "payment_required"
@@ -77,15 +77,15 @@ func settled(f DatabaseFact) (Status, bool) {
 	case !wanted:
 		return Status{Phase: PhaseStopped}, true
 	case lost:
-		return Status{Phase: PhaseFailed, Reason: ReasonVolumeLost, Message: ErrVolumeLost.Error()}, true
+		return Status{Phase: PhaseFailed, Reason: ReasonDiskLost, Message: ErrVolumeLost.Error()}, true
 	case ready && f.VolumeFailureCode != "":
-		return Status{Phase: PhaseReady, Reason: ReasonVolumeFailed, Message: f.VolumeFailureMessage}, true
+		return Status{Phase: PhaseReady, Reason: ReasonDiskFailed, Message: f.VolumeFailureMessage}, true
 	case ready:
 		return Status{Phase: PhaseReady}, true
 	case unsupported:
 		return Status{Phase: PhaseFailed, Reason: ReasonEngineUnsupported, Message: engineGone(f.Engine, f.MajorVersion)}, true
 	case f.VolumeFailureCode != "":
-		return Status{Phase: PhaseFailed, Reason: ReasonVolumeFailed, Message: f.VolumeFailureMessage}, true
+		return Status{Phase: PhaseFailed, Reason: ReasonDiskFailed, Message: f.VolumeFailureMessage}, true
 	case f.StartFailures >= execution.StartFailureLimit:
 		return Status{Phase: PhaseFailed, Reason: ReasonStartFailed, Message: f.StartFailure}, true
 	}
@@ -157,11 +157,11 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 		case execution.HoldContainerLimit:
 			s.Reason = ReasonContainerLimit
 		case execution.HoldVolumeUnavailable:
-			s.Phase, s.Reason = PhaseFailed, ReasonVolumeFailed
+			s.Phase, s.Reason = PhaseFailed, ReasonDiskFailed
 		case execution.HoldOldContainer:
 			s.Reason = ReasonPreviousContainer
 		case execution.HoldVolumeWait:
-			s.Reason = ReasonWaitingForVolume
+			s.Reason = ReasonWaitingForDisk
 		case execution.HoldHostWait:
 			s.Reason = ReasonWaitingForHost
 			if failure, failing := failures[f.ID]; failing {

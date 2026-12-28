@@ -523,7 +523,7 @@ func (d *definition) agents(image *Image, agents []Agent) {
 	if image != nil && image.ID != "" {
 		d.failf("Agents are installed while an image builds, and Image.ID names a built one; set Agents to an empty list to skip them")
 	}
-	d.workload.Image.AgentHarnesses = &names
+	d.workload.Image.Agents = &names
 }
 
 func (d *definition) seconds(option string, value time.Duration) *int {

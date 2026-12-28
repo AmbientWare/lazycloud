@@ -18,17 +18,13 @@ from lazycloud.abstractions.http_calls import (
     QueryParameters,
     Response,
     call_body,
-    deployed_address,
+    lookup_connection,
+    read_answer,
     request_method,
-    send_request,
+    send_to_workload,
 )
 from lazycloud.aio import to_thread
-from lazycloud.control import (
-    api_client,
-    api_session,
-    require_workspace,
-    resolve_control_client_config,
-)
+from lazycloud.control import ApiConnection
 from lazycloud.env import refuse_on_import
 from lazycloud.session.calls import FunctionCaller, map_arguments
 from lazycloud.session.task import Call
@@ -58,22 +54,25 @@ class DeployedFunction(Generic[R]):
     workspace: str | None = field(default=None, kw_only=True)
     returns: Any = field(default=Any, kw_only=True)
     """What its results are read as, by default plain JSON values."""
+    _connection: ApiConnection = field(
+        default_factory=ApiConnection, init=False, repr=False, compare=False
+    )
 
-    def remote(self, *args: Any, **kwargs: Any) -> R:
+    def remote(self, /, *args: Any, **kwargs: Any) -> R:
         """Run one task, print its output as it arrives and return its value."""
         caller = self._caller()
         return caller.run(caller.input(args, kwargs))
 
-    async def async_remote(self, *args: Any, **kwargs: Any) -> R:
+    async def async_remote(self, /, *args: Any, **kwargs: Any) -> R:
         """`remote` for asyncio code."""
         return await to_thread(self.remote, *args, **kwargs)
 
-    def spawn(self, *args: Any, **kwargs: Any) -> Call[R]:
+    def spawn(self, /, *args: Any, **kwargs: Any) -> Call[R]:
         """Submit one task and return its call without waiting for it."""
         caller = self._caller()
         return caller.spawn([caller.input(args, kwargs)])[0]
 
-    async def async_spawn(self, *args: Any, **kwargs: Any) -> Call[R]:
+    async def async_spawn(self, /, *args: Any, **kwargs: Any) -> Call[R]:
         """`spawn` for asyncio code."""
         return await to_thread(self.spawn, *args, **kwargs)
 
@@ -99,8 +98,8 @@ class DeployedFunction(Generic[R]):
         )
 
     def _caller(self) -> FunctionCaller[R]:
-        refuse_on_import("remote function invocation")
-        client, workspace = api_session(self.workspace)
+        refuse_on_import("a remote call")
+        client, workspace = self._connection.session(self.workspace)
         return FunctionCaller(
             client,
             workspace,
@@ -133,7 +132,7 @@ def lookup(
 
 
 @dataclass(frozen=True, slots=True)
-class DeployedEndpoint:
+class DeployedEndpoint(Generic[R]):
     """An endpoint another program deployed."""
 
     app: str
@@ -143,17 +142,37 @@ class DeployedEndpoint:
     timeout: int | None = None
     """The seconds one request may take; 180 when left out."""
     workspace: str | None = field(default=None, kw_only=True)
+    returns: Any = field(default=Any, kw_only=True)
+    """What `call` reads an answer as, by default plain JSON values."""
+    _connection: ApiConnection = field(
+        default_factory=lookup_connection, init=False, repr=False, compare=False
+    )
 
-    def request(self, *args: Any, **kwargs: Any) -> Response:
-        """Call the endpoint with these arguments as JSON."""
-        return _send(
-            self,
+    def call(self, /, *args: Any, **kwargs: Any) -> R:
+        """Call the endpoint with these arguments and return its answer.
+
+        One that is not a success raises `ApiError`.
+        """
+        return read_answer(self.request(*args, **kwargs), self.returns)
+
+    async def async_call(self, /, *args: Any, **kwargs: Any) -> R:
+        """`call` for asyncio code."""
+        return await to_thread(self.call, *args, **kwargs)
+
+    def request(self, /, *args: Any, **kwargs: Any) -> Response:
+        """Send these arguments as JSON and return the response, whatever its status."""
+        return send_to_workload(
+            self._connection,
             "endpoint",
+            self.app,
+            self.name,
+            workspace=self.workspace,
+            timeout=self.timeout,
             method=request_method(self.methods),
             json=call_body(args, kwargs, reference=_file_argument),
         )
 
-    async def async_request(self, *args: Any, **kwargs: Any) -> Response:
+    async def async_request(self, /, *args: Any, **kwargs: Any) -> Response:
         """`request` for asyncio code."""
         return await to_thread(self.request, *args, **kwargs)
 
@@ -167,6 +186,9 @@ class DeployedWeb:
     timeout: int | None = None
     """The seconds one request may take; 180 when left out."""
     workspace: str | None = field(default=None, kw_only=True)
+    _connection: ApiConnection = field(
+        default_factory=lookup_connection, init=False, repr=False, compare=False
+    )
 
     def request(
         self,
@@ -179,9 +201,13 @@ class DeployedWeb:
         json: object | None = None,
     ) -> Response:
         """Send one request to the web app."""
-        return _send(
-            self,
+        return send_to_workload(
+            self._connection,
             "web",
+            self.app,
+            self.name,
+            workspace=self.workspace,
+            timeout=self.timeout,
             method=method,
             path=path,
             query=query,
@@ -210,35 +236,6 @@ class DeployedWeb:
             body=body,
             json=json,
         )
-
-
-def _send(
-    workload: DeployedEndpoint | DeployedWeb,
-    kind: Literal["endpoint", "web"],
-    *,
-    method: str,
-    path: str = "",
-    query: QueryParameters | None = None,
-    headers: Mapping[str, object] | None = None,
-    body: bytes | str | None = None,
-    json: object | None = None,
-) -> Response:
-    config = resolve_control_client_config(workspace=workload.workspace)
-    with api_client(config) as client:
-        url, authorized = deployed_address(
-            client, require_workspace(config), workload.app, kind, workload.name
-        )
-    return send_request(
-        url,
-        method=method,
-        path=path,
-        query=query,
-        headers=headers,
-        body=body,
-        json=json,
-        token=config.token if authorized else None,
-        timeout=workload.timeout,
-    )
 
 
 __all__ = ["DeployedEndpoint", "DeployedFunction", "DeployedWeb", "FileContent", "lookup"]

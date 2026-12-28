@@ -4437,7 +4437,7 @@ paths:
       x-lazycloud-sdk: true
       tags: [workloads]
       summary: Publish the container's filesystem, without its mounts, as an image
-      description: Answers once the image is published; `Image.from_id` reuses it.
+      description: Answers once the image is published. An image declared by its ID reuses it.
       responses:
         "201":
           description: The image
@@ -5404,10 +5404,10 @@ components:
         resources:
           $ref: "#/components/schemas/Resources"
         timeout_seconds:
+          description: 180 when absent for an endpoint or a web app, and 3600 for any other workload.
           type: integer
           minimum: 1
           maximum: 86400
-          default: 3600
         retry_policy:
           $ref: "#/components/schemas/RetryPolicy"
         concurrency:
@@ -5835,15 +5835,6 @@ components:
         - capacity_limit
         - provisioning_compute
         - starting_container
-      x-enum-varnames:
-        - Queued
-        - Dependencies
-        - Retry
-        - CapacityBusy
-        - CapacityUnavailable
-        - CapacityLimit
-        - ProvisioningCompute
-        - StartingContainer
 
     FailureKind:
       type: string
@@ -5962,7 +5953,6 @@ components:
         repeated start failures.
       type: string
       enum: [task.succeeded, task.failed, task.cancelled, workload.deployed, workload.failed]
-      x-enum-varnames: [WebhookTaskSucceeded, WebhookTaskFailed, WebhookTaskCancelled, WebhookWorkloadDeployed, WebhookWorkloadFailed]
 
     WebhookUrl:
       description: An http or https URL whose host resolves to public addresses.
@@ -6044,7 +6034,6 @@ components:
     WebhookDeliveryState:
       type: string
       enum: [pending, delivered, failed]
-      x-enum-varnames: [WebhookDeliveryPending, WebhookDeliveryDelivered, WebhookDeliveryFailed]
 
     WebhookDelivery:
       type: object
@@ -6469,7 +6458,7 @@ components:
       enum: [postgres, valkey]
 
     DatabaseMode:
-      description: A durable database keeps its data on a volume; a cache keeps none.
+      description: A durable database keeps its data on a disk; a cache keeps none.
       type: string
       enum: [durable, cache]
 
@@ -6486,29 +6475,16 @@ components:
       enum:
         - waiting_for_host
         - host_failed
-        - waiting_for_volume
+        - waiting_for_disk
         - previous_container_not_stopping
-        - volume_lost
-        - volume_failed
+        - disk_lost
+        - disk_failed
         - start_failed
         - restoring
         - payment_required
         - container_limit
         - resizing
         - engine_unsupported
-      x-enum-varnames:
-        - DatabaseWaitingForHost
-        - DatabaseHostFailed
-        - DatabaseWaitingForVolume
-        - DatabasePreviousContainerNotStopping
-        - DatabaseVolumeLost
-        - DatabaseVolumeFailed
-        - DatabaseStartFailed
-        - DatabaseRestoring
-        - DatabasePaymentRequired
-        - DatabaseContainerLimit
-        - DatabaseResizing
-        - DatabaseEngineUnsupported
 
     DatabaseStatus:
       type: object
@@ -6517,7 +6493,7 @@ components:
         phase: { $ref: "#/components/schemas/DatabasePhase" }
         reason:
           allOf: [{ $ref: "#/components/schemas/DatabaseStatusReason" }]
-          description: Why it is not serving, or what is wrong with a ready one's volume.
+          description: Why it is not serving, or what is wrong with a ready one's disk.
         message:
           description: The reason in words, for people.
           type: string
@@ -6530,13 +6506,13 @@ components:
           type: string
           format: date-time
 
-    DatabaseVolume:
+    DatabaseDisk:
       type: object
       required: [size_gib, target_gib]
       properties:
         size_gib: { type: integer }
         target_gib:
-          description: Larger than size_gib while the volume is growing.
+          description: Larger than size_gib while the disk is growing.
           type: integer
         used_bytes:
           description: >-
@@ -6545,7 +6521,7 @@ components:
           type: integer
           format: int64
         auto_grow_limit_gib:
-          description: Present while the volume grows by itself; it never grows past this.
+          description: Present while the disk grows by itself; it never grows past this.
           type: integer
 
     DatabaseSyncState:
@@ -6561,14 +6537,14 @@ components:
       enum: [primary, standby]
 
     DatabaseNode:
-      description: One machine of the database, with its own engine and volume.
+      description: One machine of the database, with its own engine and disk.
       type: object
       required: [role, phase]
       properties:
         role: { $ref: "#/components/schemas/DatabaseNodeRole" }
         phase: { $ref: "#/components/schemas/DatabasePhase" }
-        zone:
-          description: The availability zone of the node's volume, once it has one.
+        availability_zone:
+          description: The availability zone of the node's disk, once it has one.
           type: string
         streaming:
           description: Whether a standby is receiving the primary's changes.
@@ -6593,12 +6569,12 @@ components:
           type: string
         cpu_millis: { type: integer }
         memory_bytes: { type: integer, format: int64 }
-        volume:
-          allOf: [{ $ref: "#/components/schemas/DatabaseVolume" }]
+        disk:
+          allOf: [{ $ref: "#/components/schemas/DatabaseDisk" }]
           description: Absent for a cache.
         status: { $ref: "#/components/schemas/DatabaseStatus" }
         high_availability:
-          description: Whether a standby in another zone takes over on failure and serves reads.
+          description: Whether a standby in another availability zone takes over on failure and serves reads.
           type: boolean
         sync_state:
           allOf: [{ $ref: "#/components/schemas/DatabaseSyncState" }]
@@ -6637,7 +6613,7 @@ components:
       description: >-
         An empty database names its engine. A database restored from a backup
         names the backup instead and takes its engine from it; it is durable,
-        and its volume is at least the backup's size.
+        and its disk is at least the backup's size.
       type: object
       required: [name, size]
       additionalProperties: false
@@ -6650,7 +6626,7 @@ components:
         mode:
           allOf: [{ $ref: "#/components/schemas/DatabaseMode" }]
           description: Durable when absent. Only Valkey runs as a cache.
-        volume_gib:
+        disk_gib:
           description: The options' default when absent; refused for a cache.
           type: integer
           format: int32
@@ -6659,7 +6635,7 @@ components:
           type: string
           format: uuid
         high_availability:
-          description: A standby in another zone that takes over on failure and serves reads.
+          description: A standby in another availability zone that takes over on failure and serves reads.
           type: boolean
           default: false
         public:
@@ -6675,14 +6651,14 @@ components:
         size:
           description: The name of a DatabaseSize.
           type: string
-        volume_gib:
-          description: At least the volume's current size.
+        disk_gib:
+          description: At least the disk's current size.
           type: integer
           format: int32
-        volume_auto_grow:
-          description: True grows the volume by itself as it fills; false stops that.
+        disk_auto_grow:
+          description: True grows the disk by itself as it fills; false stops that.
           type: boolean
-        volume_auto_grow_limit_gib:
+        disk_auto_grow_limit_gib:
           description: Where growing by itself stops; needed to turn it on, at least the size.
           type: integer
           format: int32
@@ -6708,7 +6684,6 @@ components:
         Valkey. read_only: reads data.
       type: string
       enum: [admin, read_write, read_only]
-      x-enum-varnames: [CredentialAdmin, CredentialReadWrite, CredentialReadOnly]
 
     DatabaseCredentialState:
       description: >-
@@ -6717,7 +6692,6 @@ components:
         the message says why.
       type: string
       enum: [applying, ready, failed]
-      x-enum-varnames: [CredentialApplying, CredentialReady, CredentialFailed]
 
     DatabaseCredential:
       description: >-
@@ -6834,24 +6808,24 @@ components:
           type: integer
         port: { type: integer }
 
-    DatabaseVolumeOptions:
+    DatabaseDiskOptions:
       type: object
       required: [min_gib, max_gib, default_gib, auto_grow]
       properties:
         min_gib: { type: integer }
         max_gib: { type: integer }
         default_gib:
-          description: The volume of a durable database created without one.
+          description: The disk of a durable database created without one.
           type: integer
-        auto_grow: { $ref: "#/components/schemas/DatabaseVolumeAutoGrow" }
+        auto_grow: { $ref: "#/components/schemas/DatabaseDiskAutoGrow" }
 
-    DatabaseVolumeAutoGrow:
-      description: How a volume that grows by itself does.
+    DatabaseDiskAutoGrow:
+      description: How a disk that grows by itself does.
       type: object
       required: [at_percent, step_percent, step_min_gib, wait_hours]
       properties:
         at_percent:
-          description: How full a node's volume is when it grows.
+          description: How full a node's disk is when it grows.
           type: integer
         step_percent:
           description: How much of its size one growth adds.
@@ -6860,22 +6834,21 @@ components:
           description: The least one growth adds.
           type: integer
         wait_hours:
-          description: How long after any growth the volume cannot grow again.
+          description: How long after any growth the disk cannot grow again.
           type: integer
 
     DatabaseUnavailableReason:
       description: >-
-        no_cloud_fleet: the server runs no cloud fleet. account_lacks_volumes:
+        no_cloud_fleet: the server runs no cloud fleet. account_lacks_disks:
         the workspace's connected AWS account does not let LazyCloud keep
-        database volumes. account_not_authorized: that account's connection
+        database disks. account_not_authorized: that account's connection
         has no working authorization.
       type: string
-      enum: [no_cloud_fleet, account_lacks_volumes, account_not_authorized]
-      x-enum-varnames: [DatabasesNoCloudFleet, DatabasesAccountLacksVolumes, DatabasesAccountNotAuthorized]
+      enum: [no_cloud_fleet, account_lacks_disks, account_not_authorized]
 
     DatabaseOptions:
       type: object
-      required: [available, sizes, engines, volume]
+      required: [available, sizes, engines, disk]
       properties:
         available:
           description: Whether the workspace can create a database.
@@ -6893,7 +6866,7 @@ components:
         engines:
           type: array
           items: { $ref: "#/components/schemas/DatabaseEngineOption" }
-        volume: { $ref: "#/components/schemas/DatabaseVolumeOptions" }
+        disk: { $ref: "#/components/schemas/DatabaseDiskOptions" }
 
     DatabasePage:
       type: object
@@ -6916,7 +6889,7 @@ components:
     DatabaseBackup:
       description: A backup outlives its database until it expires or is deleted.
       type: object
-      required: [id, database_id, database_name, engine, major_version, kind, state, taken_at]
+      required: [id, database_id, database_name, engine, major_version, kind, state, created_at]
       properties:
         id: { type: string, format: uuid }
         database_id: { type: string, format: uuid }
@@ -6925,9 +6898,9 @@ components:
         major_version: { type: integer }
         kind: { $ref: "#/components/schemas/DatabaseBackupKind" }
         state: { $ref: "#/components/schemas/DatabaseBackupState" }
-        taken_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }
-        bytes:
+        size_bytes:
           description: The disk size the backup restores to. Present once the backup is ready.
           type: integer
           format: int64
@@ -7274,10 +7247,13 @@ components:
         A reason a deploy fails before it changes anything: a plan limit, a
         secret it names that the workspace lacks, or a disk too small.
       type: object
-      required: [kind, name, gate, message, remedy]
+      required: [kind, name, label, gate, message, remedy]
       properties:
         kind: { $ref: "#/components/schemas/WorkloadKind" }
         name: { $ref: "#/components/schemas/WorkloadName" }
+        label:
+          description: The workload as a message names it, such as `devbox box`.
+          type: string
         gate: { $ref: "#/components/schemas/DeploymentGate" }
         message:
           description: The limit or requirement the workload breaks.
@@ -7481,8 +7457,8 @@ components:
         exit_code:
           description: How the container's command exited, once it has.
           type: integer
-        host:
-          description: The name of the host the container was placed on.
+        machine:
+          description: The name of the machine the container was placed on.
           type: string
         gpu_count: { type: integer }
         expires_at:
@@ -7496,7 +7472,6 @@ components:
         instance or shell was started on request and has its own lifetime.
       type: string
       enum: [serve, instance, shell]
-      x-enum-varnames: [ContainerPurposeServe, ContainerPurposeInstance, ContainerPurposeShell]
 
     ContainerPage:
       type: object
@@ -8121,8 +8096,8 @@ components:
         state: { $ref: "#/components/schemas/ContainerState" }
         stop_reason: { $ref: "#/components/schemas/StopReason" }
         exit_message: { type: string }
-        host:
-          description: The name of the host the container was placed on.
+        machine:
+          description: The name of the machine the container was placed on.
           type: string
         created_at: { type: string, format: date-time }
         assigned_at: { type: string, format: date-time }
@@ -8442,7 +8417,6 @@ components:
         provider:
           type: string
           enum: [agent]
-          x-enum-varnames: [MachineAgent]
         lifecycle: { $ref: "#/components/schemas/MachineLifecycle" }
         lifecycle_message: { type: string }
         lifecycle_failure: { $ref: "#/components/schemas/MachineFailure" }
@@ -8545,7 +8519,6 @@ components:
         provider:
           type: string
           enum: [aws]
-          x-enum-varnames: [InstanceAws]
         region: { type: string }
         availability_zone: { type: string }
         instance_id: { type: string }
@@ -8654,7 +8627,6 @@ components:
     AwsConnectionAction:
       type: string
       enum: [authorize, validate, reconnect, cancel_reconnect, remove, retry, forget]
-      x-enum-varnames: [AwsAuthorize, AwsValidate, AwsReconnect, AwsCancelReconnect, AwsRemove, AwsRetry, AwsForget]
 
     AwsAuthorizationPhase:
       type: string
@@ -8845,8 +8817,6 @@ components:
       type: string
       enum: [serving, starting, draining, preparing, stopping, unavailable, terminating, stopped,
              hibernate_unverified, image_saved]
-      x-enum-varnames: [FleetServing, FleetStarting, FleetDraining, FleetPreparing, FleetStopping, FleetUnavailable,
-                        FleetTerminating, FleetStopped, FleetHibernateUnverified, FleetImageSaved]
 
     FleetStateCapacity:
       type: object
@@ -8934,7 +8904,6 @@ components:
         provider:
           type: string
           enum: [agent, aws]
-          x-enum-varnames: [FleetNodeAgent, FleetNodeAws]
         region: { type: string }
         instance_type: { type: string }
         preemptible: { type: boolean }
@@ -10067,7 +10036,6 @@ components:
         signal:
           type: string
           enum: [TERM, KILL, INT, HUP, QUIT, USR1, USR2]
-          x-enum-varnames: [SignalTERM, SignalKILL, SignalINT, SignalHUP, SignalQUIT, SignalUSR1, SignalUSR2]
           default: TERM
 
     ContainerFile:
@@ -10220,7 +10188,6 @@ components:
         container_id: { type: string, format: uuid }
         release_id: { type: string, format: uuid }
         state: { $ref: "#/components/schemas/MemorySnapshotState" }
-        failure: { type: string }
         size_bytes: { type: integer, format: int64 }
         created_at: { type: string, format: date-time }
 

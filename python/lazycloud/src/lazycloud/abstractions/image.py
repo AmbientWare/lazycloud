@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Self, TypedDict, Unpack
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from lazycloud._shared.errors import rejected_values
+from lazycloud._shared.gpu import gpu_model
 from lazycloud._shared.image_building import load_requirements_file, sanitize_python_packages
 from lazycloud._shared.image_building.authoring import (
     DEFAULT_PYTHON_VERSION,
@@ -150,7 +151,7 @@ class Image:
             raise ValueError("a Dockerfile names its own base image; set dockerfile or base")
         self._id = id
         self._workspace = workspace
-        self._architecture = Architecture(architecture or Architecture.Amd64)
+        self._architecture = Architecture(architecture or Architecture.amd64)
         self._follows_machine = architecture is None and id is None
         self._base = base or None
         self._credentials = credentials
@@ -160,12 +161,12 @@ class Image:
         self._python_packages = _python_packages(python_packages)
         self._project_steps: tuple[ImageBuildStep, ...] = ()
         self._steps = (
-            *([ImageBuildStep(kind=ImageBuildStepKind.Docker)] if docker else []),
+            *([ImageBuildStep(kind=ImageBuildStepKind.docker)] if docker else []),
             *_shell_steps(commands),
         )
         self._env = dict(env or {})
         self._secrets = tuple(secrets)
-        self._gpu = gpu
+        self._gpu = None if gpu is None else gpu_model(gpu)
         self._agents: tuple[Agent, ...] = ()
         self._dockerfile: str | None = None
         self._context: Path | None = None
@@ -188,7 +189,9 @@ class Image:
         **options: Unpack[ProjectImageOptions],
     ) -> Self:
         """The locked dependencies of a uv project, with the other options of `Image`."""
-        return cls._from_python_project(ImageBuildStepKind.UvProject, path, extras, groups, options)
+        return cls._from_python_project(
+            ImageBuildStepKind.uv_project, path, extras, groups, options
+        )
 
     @classmethod
     def from_poetry(
@@ -201,7 +204,7 @@ class Image:
     ) -> Self:
         """The locked dependencies of a Poetry project, with the other options of `Image`."""
         return cls._from_python_project(
-            ImageBuildStepKind.PoetryProject, path, extras, groups, options
+            ImageBuildStepKind.poetry_project, path, extras, groups, options
         )
 
     @classmethod
@@ -214,7 +217,7 @@ class Image:
         **options: Unpack[ProjectImageOptions],
     ) -> Self:
         """The dependencies a pyproject.toml lists, with the other options of `Image`."""
-        return cls._from_python_project(ImageBuildStepKind.Pyproject, path, extras, groups, options)
+        return cls._from_python_project(ImageBuildStepKind.pyproject, path, extras, groups, options)
 
     @classmethod
     def from_micromamba(
@@ -258,7 +261,7 @@ class Image:
         # packages added to it come after.
         image._project_steps = (
             project.step,
-            *_package_steps(ImageBuildStepKind.Pip, image._python_packages),
+            *_package_steps(ImageBuildStepKind.pip, image._python_packages),
         )
         image._python_packages = ()
         return image
@@ -292,7 +295,7 @@ class Image:
             *_shell_steps([command.root for command in definition.commands or ()]),
         )
         image._dockerfile = definition.dockerfile
-        image._agents = tuple(Agent(agent) for agent in declared.agent_harnesses or ())
+        image._agents = tuple(Agent(agent) for agent in declared.agents or ())
         if declared.context is not None:
             image._context = Path(declared.context.directory)
             image._include = tuple(declared.context.include or ())
@@ -307,22 +310,23 @@ class Image:
         self._project_steps = (
             *self._project_steps,
             *_package_steps(
-                ImageBuildStepKind.Micromamba,
+                ImageBuildStepKind.micromamba,
                 [*_python_packages(packages), *(f"-c {channel}" for channel in channels)],
             ),
         )
         return self
 
     def build(self) -> ImageInfo:
-        """Make the image ready, building it unless it already is.
+        """Make the image ready, building it unless it already is, and print the build's log.
 
         Raises ImageBuildError when the platform refuses it or its build fails.
         """
         from lazycloud.abstractions.image_build import ImageBuildOperation
         from lazycloud.control import api_session
+        from lazycloud.terminal import Terminal
 
         client, workspace = api_session(self._workspace)
-        with ImageBuildOperation(self, client, workspace) as operation:
+        with ImageBuildOperation(self, client, workspace, Terminal()) as operation:
             operation.verify()
             return operation.finish()
 
@@ -378,7 +382,7 @@ class Image:
         if secrets := dedupe_names(self._secrets):
             fields["secrets"] = secrets
         if self._gpu:
-            fields["gpu"] = self._gpu
+            fields["gpu"] = self._gpu.value
         from lazycloud.contracts.api import ImageDefinition
 
         try:
@@ -461,7 +465,7 @@ def images(*, workspace: str | None = None) -> Iterator[ImageInfo]:
 
 def _shell_steps(commands: Sequence[str]) -> tuple[ImageBuildStep, ...]:
     return tuple(
-        ImageBuildStep(kind=ImageBuildStepKind.Shell, command=command) for command in commands
+        ImageBuildStep(kind=ImageBuildStepKind.shell, command=command) for command in commands
     )
 
 

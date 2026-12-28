@@ -14,8 +14,8 @@ RETRY_KINDS: tuple[RetryKind, ...] = get_args(RetryKind)
 
 
 class Backoff(StrEnum):
-    Fixed = "fixed"
-    Exponential = "exponential"
+    fixed = "fixed"
+    exponential = "exponential"
 
 
 class RetryPolicy(ContractModel):
@@ -25,7 +25,7 @@ class RetryPolicy(ContractModel):
     """Attempts including the first; the workload's own default unless set."""
 
     delay: float = Field(default=0.0, ge=0)
-    backoff: Backoff = Backoff.Fixed
+    backoff: Backoff = Backoff.fixed
     max_delay: float | None = Field(default=None, ge=0)
     retry_on: tuple[RetryKind, ...] = Field(default=RETRY_KINDS, min_length=1)
     """The failures another attempt follows; every kind unless set."""

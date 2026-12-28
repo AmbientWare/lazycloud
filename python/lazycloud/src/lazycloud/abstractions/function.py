@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
-from functools import cached_property, update_wrapper
+from dataclasses import dataclass
+from functools import update_wrapper
 from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, TypeVar, overload
 
 from lazycloud._invocation import encode_arguments, prepare_arguments, serialize_result
@@ -10,7 +10,7 @@ from lazycloud._shared.callables import DecoratedHandler, result_reader
 from lazycloud._shared.deployment_records import DEFAULT_FUNCTION_RETRIES
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.tasks import RetryPolicy
-from lazycloud.abstractions.deployable import Previewable
+from lazycloud.abstractions.deployable import Preparable, Previewable
 from lazycloud.abstractions.metadata import (
     HandlerDefinition,
     HandlerOptions,
@@ -20,14 +20,10 @@ from lazycloud.abstractions.metadata import (
     retry_policy_spec,
 )
 from lazycloud.aio import to_thread
-from lazycloud.control import api_session
 from lazycloud.env import refuse_on_import
 
 if TYPE_CHECKING:
-    from uuid import UUID
-
     from lazycloud.abstractions.image import BuiltImage
-    from lazycloud.clients.api import ApiClient
     from lazycloud.contracts.api import ClientContract, TaskInput, WorkloadSpec
     from lazycloud.session.calls import FunctionCaller
     from lazycloud.session.task import Call
@@ -41,7 +37,7 @@ class TypedHandler(DecoratedHandler, Generic[P, R]):
     inputs: SchemaInput
     outputs: SchemaInput
 
-    def local(self, *args: P.args, **kwargs: P.kwargs) -> R:
+    def local(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         """Run the function in this process."""
         if self.inputs is None:
             return serialize_result(self._func, self._func(*args, **kwargs), self.outputs)
@@ -61,7 +57,7 @@ class TypedHandler(DecoratedHandler, Generic[P, R]):
 
 
 @dataclass(kw_only=True, eq=False)
-class Function(Previewable, TypedHandler[P, R], HandlerOptions):
+class Function(Preparable, Previewable, TypedHandler[P, R], HandlerOptions):
     """A Python function that runs remotely, as `App.function` registers it."""
 
     _func: Callable[P, R]
@@ -78,7 +74,6 @@ class Function(Previewable, TypedHandler[P, R], HandlerOptions):
     on_finish: HookInput = ()
     inputs: SchemaInput = None
     outputs: SchemaInput = None
-    _release_id: UUID | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -91,18 +86,10 @@ class Function(Previewable, TypedHandler[P, R], HandlerOptions):
         )
         self._definition = FunctionDefinition(self, self._func)
 
-    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
+    def __call__(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         return self.local(*args, **kwargs)
 
-    def prepare(self) -> str:
-        """Upload the working tree and return the id of the release that runs it.
-
-        Calls from this process run on that release until it is prepared again.
-        """
-        self._release_id = self._prepared().id
-        return str(self._release_id)
-
-    def remote(self, *args: P.args, **kwargs: P.kwargs) -> R:
+    def remote(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         """Run one task remotely, print its output as it arrives and return its value.
 
         From a laptop the call runs the working tree, which is uploaded on the
@@ -113,17 +100,17 @@ class Function(Previewable, TypedHandler[P, R], HandlerOptions):
         caller = self._caller()
         return caller.run(self._input(caller, args, kwargs))
 
-    async def async_remote(self, *args: P.args, **kwargs: P.kwargs) -> R:
+    async def async_remote(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         """`remote` for asyncio code."""
         return await to_thread(self.remote, *args, **kwargs)
 
     @overload
-    def spawn(self, *args: P.args, **kwargs: P.kwargs) -> Call[R]: ...
+    def spawn(self, /, *args: P.args, **kwargs: P.kwargs) -> Call[R]: ...
 
     @overload
-    def spawn(self, *args: Any, **kwargs: Any) -> Call[R]: ...
+    def spawn(self, /, *args: Any, **kwargs: Any) -> Call[R]: ...
 
-    def spawn(self, *args: Any, **kwargs: Any) -> Call[R]:
+    def spawn(self, /, *args: Any, **kwargs: Any) -> Call[R]:
         """Submit one task and return its call without waiting for it.
 
         The task is detached: Ctrl-C while waiting on the call leaves it running,
@@ -133,12 +120,12 @@ class Function(Previewable, TypedHandler[P, R], HandlerOptions):
         return caller.spawn([self._input(caller, args, kwargs)])[0]
 
     @overload
-    async def async_spawn(self, *args: P.args, **kwargs: P.kwargs) -> Call[R]: ...
+    async def async_spawn(self, /, *args: P.args, **kwargs: P.kwargs) -> Call[R]: ...
 
     @overload
-    async def async_spawn(self, *args: Any, **kwargs: Any) -> Call[R]: ...
+    async def async_spawn(self, /, *args: Any, **kwargs: Any) -> Call[R]: ...
 
-    async def async_spawn(self, *args: Any, **kwargs: Any) -> Call[R]:
+    async def async_spawn(self, /, *args: Any, **kwargs: Any) -> Call[R]:
         """`spawn` for asyncio code."""
         return await to_thread(self.spawn, *args, **kwargs)
 
@@ -190,8 +177,8 @@ class Function(Previewable, TypedHandler[P, R], HandlerOptions):
         from lazycloud.session.calls import FunctionCaller, called_release
         from lazycloud.terminal import sdk_terminal
 
-        refuse_on_import("remote function invocation")
-        client, workspace = self._session
+        refuse_on_import("a remote call")
+        client, workspace = self._connection.session(self._workspace)
         return FunctionCaller(
             client,
             workspace,
@@ -204,18 +191,9 @@ class Function(Previewable, TypedHandler[P, R], HandlerOptions):
             terminal=sdk_terminal(),
         )
 
-    def _working_release(self) -> UUID:
-        if self._release_id is None:
-            self._release_id = self._prepared().id
-        return self._release_id
-
-    @cached_property
-    def _session(self) -> tuple[ApiClient, str]:
-        return api_session(self._workspace)
-
 
 class FunctionDefinition(HandlerDefinition[Function[..., Any]]):
-    kind = DeploymentKind.Function
+    kind = DeploymentKind.function
 
     def client_contract(self) -> ClientContract:
         return self.options._contract(self.kind)

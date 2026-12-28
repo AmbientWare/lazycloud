@@ -382,7 +382,7 @@ var _ = app.Function("lineage", func(ctx context.Context, _ lazycloud.None) (map
 	var under map[string]string
 	check(json.Unmarshal(submitted, &under))
 	return map[string]bool{
-		"root": seen["root"] == lazycloud.CurrentTaskID(ctx), "parent": must(child.Info(ctx)).ParentTaskID.String() == lazycloud.CurrentTaskID(ctx), "task": seen["task"] == child.ID(), "submitted": under["root"] == lazycloud.CurrentTaskID(ctx),
+		"root": seen["root"] == lazycloud.CurrentTaskID(ctx), "parent": *must(child.Info(ctx)).ParentTaskID == lazycloud.CurrentTaskID(ctx), "task": seen["task"] == child.ID(), "submitted": under["root"] == lazycloud.CurrentTaskID(ctx),
 	}, nil
 }, standard)
 
@@ -486,7 +486,7 @@ var parting = app.Function("parting", func(context.Context, lazycloud.None) (laz
 var _ = app.Function("leaving", func(ctx context.Context, _ lazycloud.None) (map[string]any, error) {
 	call := must(parting.Spawn(ctx, lazycloud.None{}))
 	must(call.Get(ctx))
-	container := lazycloud.Container{ID: must(call.Info(ctx)).ContainerID.String()}
+	container := lazycloud.Container{ID: *must(call.Info(ctx)).ContainerID}
 	var output bytes.Buffer
 	must(container.Attach(lazycloud.WithRemoteOutput(ctx, &output), lazycloud.AttachOptions{}))
 	return map[string]any{"output": output.String(), "stopped": orNull(endings.Get(ctx, container.ID))}, nil

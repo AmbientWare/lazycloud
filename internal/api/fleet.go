@@ -30,7 +30,7 @@ func (s *server) GetFleet(ctx context.Context, _ GetFleetRequestObject) (GetFlee
 			market := apitypes.FleetMarket{
 				Preemptible: m.Preemptible, GpuType: m.GPUType, WarmFree: fleetCapacityOut(m.WarmFree),
 				WarmTarget: fleetCapacityOut(m.WarmTarget), ReserveReady: fleetCapacityOut(m.ReserveReady),
-				ReserveTarget: fleetCapacityOut(m.StoppedTarget), States: []apitypes.FleetStateCapacity{}, Reason: m.Reason.Message(),
+				ReserveTarget: fleetCapacityOut(m.StoppedTarget), States: []apitypes.FleetStateCapacity{}, Reason: m.Reason.OperatorMessage(),
 			}
 			var allocated compute.FleetCapacity
 			for _, st := range m.States {

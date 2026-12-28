@@ -7,11 +7,10 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from contextvars import copy_context
 from dataclasses import dataclass
-from functools import cached_property
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
+from lazycloud._shared.ids import canonical_id
 from lazycloud._shared.image_building.authoring import Architecture
 from lazycloud._shared.resources import binary_size
 from lazycloud._terminal.formatting import short_id
@@ -23,7 +22,7 @@ from lazycloud.contracts.api import (
     DeploymentRequest,
     WorkloadSpec,
 )
-from lazycloud.control import api_session
+from lazycloud.control import ApiConnection
 from lazycloud.exceptions import (
     AmbiguousWorkloadError,
     ApiError,
@@ -111,6 +110,7 @@ class Workloads:
     def __init__(self, app: str | None = None, *, workspace: str | None = None) -> None:
         self._app = app
         self._workspace = workspace
+        self._connection = ApiConnection()
 
     def list(self) -> Iterator[WorkloadInfo]:
         """Every deployed workload."""
@@ -154,7 +154,7 @@ class Workloads:
             )
         return client.delete_workload(workspace, found.app, found.kind, found.name)
 
-    def submit(self, reference: str, *args: Any, **kwargs: Any) -> Task:
+    def submit(self, reference: str, /, *args: Any, **kwargs: Any) -> Task:
         """Submit one task of a deployed function, whatever language it is written in."""
         client, workspace = self._session
         found, version = self._find(reference)
@@ -163,7 +163,6 @@ class Workloads:
             workspace,
             found.app,
             found.name,
-            read=lambda value: value,
             release_id=found.release_id if version is not None else None,
         )
         return caller.spawn([caller.input(args, kwargs)])[0]
@@ -179,7 +178,7 @@ class Workloads:
             ).release
         except ApiError as exc:
             if exc.code is ErrorCode.not_found:
-                raise WorkloadNotFoundError(found.name, version=version) from exc
+                raise WorkloadNotFoundError(reference) from exc
             raise
         named: dict[str, Any] = {
             "version": version,
@@ -201,9 +200,9 @@ class Workloads:
         client, workspace = self._session
         return resolve_workload(client, workspace, reference, app=self._app)
 
-    @cached_property
+    @property
     def _session(self) -> tuple[ApiClient, str]:
-        return api_session(self._workspace)
+        return self._connection.session(self._workspace)
 
 
 def deploy_functions(
@@ -302,7 +301,7 @@ def _prune_omitted_workloads(
                 )
             done = deployments[n]
             assert done is not None
-            step.done(f"{done.removed_versions} deployment versions removed")
+            step.done(f"{done.removed_versions} versions deleted")
 
 
 def prepare_release(
@@ -310,13 +309,10 @@ def prepare_release(
     *,
     client: ApiClient,
     workspace: str,
-    source_root: str | Path | None = None,
     terminal: Terminal | None = None,
 ) -> Release:
     terminal = terminal or Terminal(quiet=True)
-    spec = prepare_workload(
-        function, client=client, workspace=workspace, source_root=source_root, terminal=terminal
-    ).spec
+    spec = prepare_workload(function, client=client, workspace=workspace, terminal=terminal).spec
     with terminal.step("Runtime", function.resource_name) as step:
         release = client.prepare_release(workspace, function.app, spec)
         _runtime_done(step, function.resource_name, release)
@@ -348,9 +344,8 @@ def prepare_workload(
 def resolve_workload(
     client: ApiClient, workspace: str, reference: str, *, app: str | None = None
 ) -> tuple[WorkloadInfo, int | None]:
-    try:
-        workload_id = UUID(reference)
-    except ValueError:
+    workload_id = canonical_id(reference)
+    if workload_id is None:
         named = _workload_named(client, workspace, reference, app)
     else:
         found = client.list_workloads(workspace, app=app, workload_id=workload_id).workloads

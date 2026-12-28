@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable, Mapping
-from typing import Any, get_origin, get_type_hints
+from typing import Any, cast, get_origin, get_type_hints
 
 from pydantic import (
     JsonValue,
@@ -15,6 +15,7 @@ from pydantic_core import core_schema
 from typing_inspection.typing_objects import is_newtype, is_typealiastype, is_typevar
 
 from lazycloud._shared.deployments import DeploymentKind
+from lazycloud._shared.replies import Reply
 from lazycloud._shared.serialization import to_json_value
 from lazycloud.abstractions.metadata import SchemaInput, schema_metadata
 from lazycloud.contracts.api import ClientContract, ClientParameter, ParameterKind
@@ -49,7 +50,7 @@ def build_client_contract(
         func,
         hints=hints,
         outputs=outputs,
-        contract=_ResponseSchema if kind is DeploymentKind.Endpoint else _ResultSchema,
+        contract=_ResponseSchema if kind is DeploymentKind.endpoint else _ResultSchema,
     )
     return ClientContract(parameters=parameters, return_schema=return_schema)
 
@@ -184,7 +185,14 @@ class _ResultSchema(_ValueSchema):
 
 
 class _ResponseSchema(_ResultSchema):
-    """An endpoint may answer with bytes, which are its response body."""
+    """An endpoint may answer with bytes, which are its response body, or choose it in a Reply."""
+
+    def dataclass_schema(self, schema: core_schema.DataclassSchema) -> dict[str, Any]:
+        if schema["cls"] is Reply:
+            args = cast("core_schema.DataclassArgsSchema", schema["schema"])
+            body = next(field for field in args["fields"] if field["name"] == "body")
+            return self.generate_inner(body["schema"])
+        return super().dataclass_schema(schema)
 
     def bytes_schema(self, schema: core_schema.BytesSchema) -> dict[str, Any]:
         return GenerateJsonSchema.bytes_schema(self, schema)

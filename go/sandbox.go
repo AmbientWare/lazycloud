@@ -8,7 +8,6 @@ import (
 	"iter"
 	"net/http"
 	"time"
-	"uuid"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -81,7 +80,7 @@ func (s *Sandbox) Prepare(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return prepared(s.release(ctx, c, true))
+	return s.release(ctx, c, true)
 }
 
 // Create starts a sandbox and waits until it is ready. Outside a container
@@ -96,9 +95,11 @@ func (s *Sandbox) Create(ctx context.Context, run SandboxRun) (*SandboxInstance,
 	if err != nil {
 		return nil, err
 	}
-	release, err := chosenRelease(run.ReleaseID, func() (uuid.UUID, error) { return s.release(ctx, c, false) })
-	if err != nil {
-		return nil, err
+	release := run.ReleaseID
+	if release == "" {
+		if release, err = s.release(ctx, c, false); err != nil {
+			return nil, err
+		}
 	}
 	return s.start(ctx, c, api.CreateInstanceRequest{ReleaseID: &release}, limit)
 }
@@ -115,14 +116,10 @@ func (s *Sandbox) CreateFromSnapshot(ctx context.Context, snapshotID string, rea
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := uuid.Parse(snapshotID)
-	if err != nil {
-		return nil, fmt.Errorf("snapshot %q: %w", snapshotID, err)
-	}
-	return s.start(ctx, c, api.CreateInstanceRequest{SnapshotID: &snapshot}, limit)
+	return s.start(ctx, c, api.CreateInstanceRequest{SnapshotID: &snapshotID}, limit)
 }
 
-func (s *Sandbox) release(ctx context.Context, c platform, again bool) (uuid.UUID, error) {
+func (s *Sandbox) release(ctx context.Context, c platform, again bool) (string, error) {
 	if IsLocal() {
 		return s.app.workingTree(ctx, c, selector(s.identity()), again)
 	}
@@ -136,7 +133,7 @@ func (s *Sandbox) start(ctx context.Context, c platform, request api.CreateInsta
 	if err != nil {
 		return nil, err
 	}
-	id := started.ID.String()
+	id := started.ID
 	ready, err := c.sandboxReady(ctx, id, limit)
 	instance := newSandboxInstance(c, ready)
 	for _, port := range s.options.Ports {
@@ -183,8 +180,8 @@ type SandboxInstance struct {
 }
 
 func newSandboxInstance(c platform, ready instance) *SandboxInstance {
-	id := ready.ID.String()
-	s := &SandboxInstance{Container: Container{ID: id, conn: c}, ReleaseID: ready.ReleaseID.String(), Files: SandboxFiles{conn: c, id: id}}
+	id := ready.ID
+	s := &SandboxInstance{Container: Container{ID: id, conn: c}, ReleaseID: ready.ReleaseID, Files: SandboxFiles{conn: c, id: id}}
 	s.Docker = &SandboxDocker{sandbox: s}
 	return s
 }
@@ -252,13 +249,10 @@ func (s *SandboxInstance) Snapshot(ctx context.Context) (string, error) {
 	r := s.request(http.MethodPost, "snapshots")
 	r.hold = publishTime
 	taken, err := fetch[api.MemorySnapshot](ctx, s.conn, r)
-	if err == nil && taken.Failure != nil && *taken.Failure != "" {
-		err = fmt.Errorf("snapshot sandbox %s: %s", s.ID, *taken.Failure)
-	}
 	if err != nil {
 		return "", err
 	}
-	return taken.ID.String(), nil
+	return taken.ID, nil
 }
 
 // CreateImage saves the sandbox's files as an image and returns its id.

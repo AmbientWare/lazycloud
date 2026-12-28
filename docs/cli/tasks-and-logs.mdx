@@ -13,7 +13,7 @@ background, or a request to an endpoint or web app.
 
 ```bash
 lazycloud task list [--app APP] [--limit N]        # recent tasks, 100 by default
-lazycloud task show TASK_ID                        # status, timing, version, container
+lazycloud task show TASK_ID                        # status, timing, attempts, container
 lazycloud task result TASK_ID [--no-wait] [--timeout SECONDS] [--output FILE]
 lazycloud task logs TASK_ID                        # what it printed
 lazycloud task cancel TASK_ID...                   # cancel queued or running tasks

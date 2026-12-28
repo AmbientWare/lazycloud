@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -26,11 +26,10 @@ def importing_user_code() -> Iterator[None]:
         _IMPORTING_USER_CODE.reset(token)
 
 
-def importing_user_code_now(env: Mapping[str, str] | None = None) -> bool:
+def importing_user_code_now() -> bool:
     if _IMPORTING_USER_CODE.get():
         return True
-    source = env if env is not None else os.environ
-    return source.get(IMPORTING_USER_CODE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+    return os.environ.get(IMPORTING_USER_CODE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 __all__ = [

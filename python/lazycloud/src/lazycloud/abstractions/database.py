@@ -5,11 +5,10 @@ import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal, TypeAlias
-from uuid import UUID
 
 from lazycloud._shared.disks import DISK_NAME_PATTERN
-from lazycloud._shared.resources import parse_memory_mib
-from lazycloud.control import databases_client, resolve_control_client_config
+from lazycloud._shared.resources import parse_mebibytes
+from lazycloud.control import databases_client
 from lazycloud.exceptions import (
     ConfigurationError,
     DatabaseNotFoundError,
@@ -42,18 +41,13 @@ AccessName: TypeAlias = Literal["admin", "read_write", "read_only"]
 
 
 def database_disk_gib(value: str) -> int:
-    try:
-        mib = parse_memory_mib(value) if isinstance(value, str) else None
-    except ValueError:
-        mib = None
-    if mib is None:
-        raise ValueError(f"database disk size is not a size such as 20Gi: {value!r}")
+    mib = parse_mebibytes(value)
     if mib < _GIB_MIB or mib % _GIB_MIB:
         raise ValueError(f"database disk size must be whole gibibytes, not {value!r}")
     return mib // _GIB_MIB
 
 
-def database_volume_gib(disk: str | None, *, cache: bool = False) -> int | None:
+def requested_disk_gib(disk: str | None, *, cache: bool = False) -> int | None:
     """The disk a database asks for in whole gibibytes; a cache has none."""
     if cache:
         if disk is not None:
@@ -68,8 +62,8 @@ def database_request(
     *,
     engine: str | None = None,
     mode: str | None = None,
-    volume_gib: int | None = None,
-    restore_from: UUID | None = None,
+    disk_gib: int | None = None,
+    restore_from: str | None = None,
     high_availability: bool = False,
     public: bool = False,
 ) -> api.CreateDatabaseRequest:
@@ -81,8 +75,8 @@ def database_request(
     )
 
     request = CreateDatabaseRequest(name=name, size=size)
-    if volume_gib is not None:
-        request.volume_gib = volume_gib
+    if disk_gib is not None:
+        request.disk_gib = disk_gib
     if high_availability:
         request.high_availability = True
     if public:
@@ -109,14 +103,14 @@ def database_update_request(
 
     fields: dict[str, object] = {
         "size": size,
-        "volume_gib": None if disk is None else database_disk_gib(disk),
+        "disk_gib": None if disk is None else database_disk_gib(disk),
         "high_availability": high_availability,
         "public": public,
     }
     if disk_limit is not None:
-        fields["volume_auto_grow"] = bool(disk_limit)
+        fields["disk_auto_grow"] = bool(disk_limit)
         if disk_limit:
-            fields["volume_auto_grow_limit_gib"] = database_disk_gib(disk_limit)
+            fields["disk_auto_grow_limit_gib"] = database_disk_gib(disk_limit)
     changes = {name: value for name, value in fields.items() if value is not None}
     if not changes:
         raise ValueError(
@@ -223,34 +217,34 @@ class _ManagedDatabase:
 
     def create(self) -> DatabaseInfo:
         """Create the database, or return the one that already has this name."""
-        client = _client(self.workspace)
+        client = databases_client(self.workspace)
         found = client.find_database(self.name)
         if found is None:
             return create_database(client, self._request())
         return _runs(found, self._engine)
 
-    def restore(self, backup_id: UUID | str) -> DatabaseInfo:
+    def restore(self, backup_id: str) -> DatabaseInfo:
         """Create this database from a backup; the name must be free.
 
         The disk is at least as large as the backup's data.
         """
-        client = _client(self.workspace)
-        backup = client.get_backup(UUID(str(backup_id)))
+        client = databases_client(self.workspace)
+        backup = client.get_backup(backup_id)
         if backup.engine.value != self._engine:
             raise ConfigurationError(
                 f"backup {backup.id} is a {backup.engine.value} backup, not {self._engine}"
             )
         return create_database(client, self._request(restore_from=backup.id))
 
-    def get(self) -> DatabaseInfo:
+    def info(self) -> DatabaseInfo:
         """The database as it is now: its status, size, disk and connection."""
         return self._found()[1]
 
     def wait(self, *, timeout: float | None = None) -> DatabaseInfo:
         """Wait until the database serves and return it.
 
-        Raises `DatabaseNotReadyError` when it fails or stops instead, or when
-        `timeout` seconds pass first; the error carries the last status.
+        Raises `DatabaseNotReadyError` when it fails or stops instead, and
+        `TimeoutError` when `timeout` seconds pass first.
         """
         from lazycloud.terminal import Terminal
 
@@ -375,20 +369,20 @@ class _ManagedDatabase:
     def _mode(self) -> Literal["durable", "cache"]:
         return "durable"
 
-    def _request(self, *, restore_from: UUID | None = None) -> api.CreateDatabaseRequest:
+    def _request(self, *, restore_from: str | None = None) -> api.CreateDatabaseRequest:
         return database_request(
             self.name,
             self.size,
             engine=self._engine,
             mode=self._mode(),
-            volume_gib=self._disk_gib(),
+            disk_gib=self._disk_gib(),
             restore_from=restore_from,
             high_availability=self.high_availability,
             public=self.public,
         )
 
     def _found(self) -> tuple[DatabasesClient, api.Database]:
-        client = _client(self.workspace)
+        client = databases_client(self.workspace)
         found = client.find_database(self.name)
         if found is None:
             raise DatabaseNotFoundError(self.name)
@@ -489,7 +483,7 @@ class Postgres(_ManagedDatabase):
     disk: str | None = None
 
     def _disk_gib(self) -> int | None:
-        return database_volume_gib(self.disk)
+        return requested_disk_gib(self.disk)
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,7 +500,7 @@ class Valkey(_ManagedDatabase):
     cache: bool = False
 
     def _disk_gib(self) -> int | None:
-        return database_volume_gib(self.disk, cache=self.cache)
+        return requested_disk_gib(self.disk, cache=self.cache)
 
     def _mode(self) -> Literal["durable", "cache"]:
         return "cache" if self.cache else "durable"
@@ -602,7 +596,10 @@ def wait_ready(
             if phase in (DatabasePhase.stopping, DatabasePhase.stopped):
                 raise DatabaseNotReadyError(database, "is stopped")
             if deadline is not None and time.monotonic() >= deadline:
-                raise DatabaseNotReadyError(database, f"is still {phase.value}")
+                raise TimeoutError(
+                    f"database {database.name} is still {status_text(database)} "
+                    f"after {timeout:g} seconds"
+                )
             step.update(f"{database.name} · {status_text(database)}")
             time.sleep(READY_POLL_SECONDS)
             database = retry_transient(
@@ -619,19 +616,19 @@ def databases(*, workspace: str | None = None) -> Iterator[DatabaseInfo]:
     """Every database in the workspace, by name."""
     from lazycloud.clients.api import pages
 
-    client = _client(workspace)
+    client = databases_client(workspace)
     for page in pages(lambda cursor: client.list_databases(cursor=cursor)):
         yield from page.databases
 
 
 def get_database_options(*, workspace: str | None = None) -> DatabaseOptions:
     """Whether the workspace can have databases, and the sizes, engines and disk range."""
-    return _client(workspace).get_options()
+    return databases_client(workspace).get_options()
 
 
-def delete_database_backup(id: UUID | str, *, workspace: str | None = None) -> None:
+def delete_database_backup(id: str, *, workspace: str | None = None) -> None:
     """Delete a backup; refused while a database is being restored from it."""
-    _client(workspace).delete_backup(UUID(str(id)))
+    databases_client(workspace).delete_backup(id)
 
 
 def declared_databases(databases: Iterable[DatabaseUse]) -> list[DatabaseDeclaration]:
@@ -642,10 +639,6 @@ def workload_secrets(secrets: Iterable[str] | None, databases: Iterable[Database
     names = [str(secret) for secret in secrets or ()]
     names += [secret for use in databases for secret in use._secrets]
     return list(dict.fromkeys(names))
-
-
-def _client(workspace: str | None) -> DatabasesClient:
-    return databases_client(resolve_control_client_config(workspace=workspace))
 
 
 __all__ = [
@@ -660,12 +653,12 @@ __all__ = [
     "database_disk_gib",
     "database_request",
     "database_update_request",
-    "database_volume_gib",
     "databases",
     "declared_databases",
     "delete_database_backup",
     "ensure_databases",
     "get_database_options",
+    "requested_disk_gib",
     "status_text",
     "wait_ready",
     "workload_secrets",

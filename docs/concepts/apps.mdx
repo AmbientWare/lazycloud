@@ -324,8 +324,9 @@ func printStats(ctx context.Context) error {
 
 </CodeGroup>
 
-Functions have `remote()`, `spawn()`, `map()` and `spawn_map()`, and endpoints have
-`request()`. A web app has a method for each route in its OpenAPI schema, read
+Functions have `remote()`, `spawn()`, `map()` and `spawn_map()`. Endpoints have
+`call()`, which returns the typed result and fails on an error status, and
+`request()`, which returns the response whatever its status. A web app has a method for each route in its OpenAPI schema, read
 from `/openapi.json` unless `--openapi-path` or `--openapi` points elsewhere.
 Leave an optional argument out and the workload's default applies.
 

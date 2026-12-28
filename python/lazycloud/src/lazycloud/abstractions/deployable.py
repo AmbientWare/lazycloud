@@ -1,23 +1,54 @@
 from __future__ import annotations
 
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from lazycloud.control import api_session, resolve_control_client_config, workloads_client
+from lazycloud.control import (
+    DEPLOY_TIMEOUT_SECONDS,
+    ApiConnection,
+    api_session,
+    workloads_client,
+)
 from lazycloud.env import refuse_on_import
 
 if TYPE_CHECKING:
+    from lazycloud.clients.workloads import WorkloadsClient
     from lazycloud.contracts.api import Release
     from lazycloud.programs import WorkloadDefinition
     from lazycloud.results import Deployment
 
-DEPLOY_TIMEOUT_SECONDS = 60.0
 
-
-class Deployable:
+class _Defined:
     _workspace: str | None
     _definition: WorkloadDefinition
 
+
+class Preparable(_Defined):
+    _connection: ApiConnection
+
+    def prepare(self) -> str:
+        """Upload the working tree and return the id of the release that runs it.
+
+        What this process then calls or starts runs on that release until it is
+        prepared again.
+        """
+        client, release = _release_working_tree(self._definition, self._workspace)
+        self._releases[client.api.endpoint, client.workspace] = release.id
+        return release.id
+
+    def _working_release(self) -> str:
+        client, workspace = self._connection.session(self._workspace)
+        if (client.endpoint, workspace) not in self._releases:
+            self.prepare()
+        return self._releases[client.endpoint, workspace]
+
+    @cached_property
+    def _releases(self) -> dict[tuple[str, str], str]:
+        return {}
+
+
+class Deployable(_Defined):
     def deploy(self, *, source_root: str | Path | None = None) -> Deployment:
         """Deploy this workload into its app without touching the app's other workloads.
 
@@ -45,19 +76,8 @@ class Deployable:
         """
         from lazycloud.abstractions.shell import shell_of_release
 
-        release = self._prepared()
-        client = workloads_client(resolve_control_client_config(workspace=self._workspace))
+        client, release = _release_working_tree(self._definition, self._workspace)
         return shell_of_release(client, release.id, sync_dir=sync_dir)
-
-    def _prepared(self) -> Release:
-        from lazycloud.session.deployment import prepare_release
-        from lazycloud.terminal import sdk_terminal
-
-        refuse_on_import("preparing a release")
-        client, workspace = api_session(self._workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS)
-        return prepare_release(
-            self._definition, client=client, workspace=workspace, terminal=sdk_terminal()
-        )
 
 
 class Previewable(Deployable):
@@ -80,4 +100,18 @@ class Previewable(Deployable):
         )
 
 
-__all__ = ["Deployable", "Previewable"]
+def _release_working_tree(
+    definition: WorkloadDefinition, workspace: str | None
+) -> tuple[WorkloadsClient, Release]:
+    from lazycloud.session.deployment import prepare_release
+    from lazycloud.terminal import sdk_terminal
+
+    refuse_on_import("preparing a release")
+    client = workloads_client(workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS)
+    release = prepare_release(
+        definition, client=client.api, workspace=client.workspace, terminal=sdk_terminal()
+    )
+    return client, release
+
+
+__all__ = ["Deployable", "Preparable", "Previewable"]

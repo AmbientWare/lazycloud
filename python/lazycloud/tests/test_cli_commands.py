@@ -218,6 +218,7 @@ COMMANDS = [
         "POST",
         f"{BOX}/stop",
         container_record(CONTAINER_ID, RELEASE_ID, "draining"),
+        reads={BOX: container_record(CONTAINER_ID, RELEASE_ID, "ready", kind="pod")},
     ),
     Command(
         ("container", "snapshot", "create", CONTAINER_ID),
@@ -358,7 +359,7 @@ COMMANDS = [
             "name": "orders",
             "engine": "postgres",
             "size": "medium",
-            "volume_gib": 50,
+            "disk_gib": 50,
             "high_availability": True,
             "public": True,
         },
@@ -389,9 +390,9 @@ COMMANDS = [
         ORDERS,
         body={
             "size": "medium",
-            "volume_gib": 50,
-            "volume_auto_grow": True,
-            "volume_auto_grow_limit_gib": 200,
+            "disk_gib": 50,
+            "disk_auto_grow": True,
+            "disk_auto_grow_limit_gib": 200,
         },
         reads=ORDERS_LISTED,
     ),
@@ -400,7 +401,7 @@ COMMANDS = [
         "PATCH",
         ORDERS_PATH,
         ORDERS,
-        body={"volume_auto_grow": False, "high_availability": False, "public": False},
+        body={"disk_auto_grow": False, "high_availability": False, "public": False},
         reads=ORDERS_LISTED,
     ),
     Command(
@@ -462,6 +463,33 @@ def test_a_command_sends_the_request_it_names(fake_api: FakeApi, command: Comman
     else:
         assert request.json() == command.body
     assert {name: request.query.get(name, []) for name in command.query} == command.query
+
+
+def test_a_stop_of_several_containers_stops_none_when_one_is_missing(fake_api: FakeApi) -> None:
+    fake_api.route("GET", BOX)(
+        lambda _: json_reply(container_record(CONTAINER_ID, RELEASE_ID, "ready", kind="pod"))
+    )
+
+    result = invoke_cli("container", "stop", CONTAINER_ID, record_id(99))
+
+    assert result.exit_code != 0
+    assert not fake_api.calls("POST", f"{BOX}/stop")
+
+
+@pytest.mark.parametrize("width", ["", "80"], ids=["redirected", "narrow"])
+def test_a_list_shows_whole_ids(
+    fake_api: FakeApi, monkeypatch: pytest.MonkeyPatch, width: str
+) -> None:
+    if width:
+        monkeypatch.setenv("COLUMNS", width)
+    listed = workload_record(
+        WORKLOAD_ID, "nightly-report", url="https://nightly-report.example.com/v1"
+    )
+    fake_api.route("GET", f"{TEAM}/workloads")(lambda _: json_reply({"workloads": [listed]}))
+
+    result = invoke_cli("workload", "list")
+
+    assert WORKLOAD_ID in result.output
 
 
 @pytest.mark.parametrize(

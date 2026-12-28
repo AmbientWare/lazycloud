@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"time"
-	"uuid"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -139,7 +138,7 @@ func (u databaseUse) restore(ctx context.Context, backupID string) (DatabaseInfo
 	}
 	request := u.request
 	if request.Engine != nil && string(*request.Engine) != string(backup.Engine) {
-		return DatabaseInfo{}, fmt.Errorf("backup %s is a %s backup, not %s", backupID, backup.Engine, *request.Engine)
+		return DatabaseInfo{}, &ConfigurationError{Message: fmt.Sprintf("backup %s is a %s backup, not %s", backupID, backup.Engine, *request.Engine)}
 	}
 	request.Engine, request.Mode, request.RestoreFrom = nil, nil, &backup.ID
 	return createDatabase(ctx, c, request)
@@ -153,7 +152,7 @@ func createDatabase(ctx context.Context, c platform, request api.CreateDatabaseR
 	if !options.Available {
 		unavailable := &DatabaseUnavailableError{Message: cmp.Or(valueOr(options.UnavailableMessage, ""), "this workspace cannot create databases")}
 		if options.UnavailableReason != nil {
-			unavailable.Reason = string(*options.UnavailableReason)
+			unavailable.Reason = *options.UnavailableReason
 		}
 		return DatabaseInfo{}, unavailable
 	}
@@ -175,7 +174,7 @@ func (u databaseUse) find(ctx context.Context, c platform) (DatabaseInfo, error)
 	}
 	found := page.Databases[n]
 	if engine := u.request.Engine; engine != nil && string(*engine) != string(found.Engine) {
-		return DatabaseInfo{}, fmt.Errorf("database %s runs %s, not %s", name, found.Engine, *engine)
+		return DatabaseInfo{}, &ConfigurationError{Message: fmt.Sprintf("database %s runs %s, not %s", name, found.Engine, *engine)}
 	}
 	return found, nil
 }
@@ -195,12 +194,12 @@ func act[T any](ctx context.Context, u databaseUse, r apiRequest) (T, error) {
 		var none T
 		return none, err
 	}
-	r.path = append([]string{"databases", found.ID.String()}, r.path...)
+	r.path = append([]string{"databases", found.ID}, r.path...)
 	return fetch[T](ctx, c, r)
 }
 
-// Get is the database as it is now.
-func (d database[E]) Get(ctx context.Context) (DatabaseInfo, error) {
+// Info is the database as it is now.
+func (d database[E]) Info(ctx context.Context) (DatabaseInfo, error) {
 	_, found, err := d.use().locate(ctx)
 	return found, err
 }
@@ -221,7 +220,7 @@ func (d database[E]) Wait(ctx context.Context) (DatabaseInfo, error) {
 			break
 		}
 		found, err = retry(ctx, c.reads(), func() (DatabaseInfo, error) {
-			return fetch[DatabaseInfo](ctx, c, apiRequest{method: http.MethodGet, path: []string{"databases", found.ID.String()}})
+			return fetch[DatabaseInfo](ctx, c, apiRequest{method: http.MethodGet, path: []string{"databases", found.ID}})
 		})
 	}
 	return found, err
@@ -253,6 +252,9 @@ type DatabaseChange struct {
 
 // Update changes a running database.
 func (d database[E]) Update(ctx context.Context, change DatabaseChange) (DatabaseInfo, error) {
+	if change == (DatabaseChange{}) {
+		return DatabaseInfo{}, errors.New("a DatabaseChange sets at least one field")
+	}
 	request := api.UpdateDatabaseRequest{
 		Size: change.Size, HighAvailability: change.HighAvailability, Public: change.Public,
 	}
@@ -261,17 +263,17 @@ func (d database[E]) Update(ctx context.Context, change DatabaseChange) (Databas
 		if err != nil {
 			return DatabaseInfo{}, fmt.Errorf("DatabaseChange.Disk: %w", err)
 		}
-		request.VolumeGib = &size
+		request.DiskGib = &size
 	}
 	if change.DiskLimit != nil {
-		request.VolumeAutoGrow = new(*change.DiskLimit != "")
+		request.DiskAutoGrow = new(*change.DiskLimit != "")
 	}
 	if limit := valueOr(change.DiskLimit, ""); limit != "" {
 		size, err := databaseDiskGiB(limit)
 		if err != nil {
 			return DatabaseInfo{}, fmt.Errorf("DatabaseChange.DiskLimit: %w", err)
 		}
-		request.VolumeAutoGrowLimitGib = &size
+		request.DiskAutoGrowLimitGib = &size
 	}
 	return act[DatabaseInfo](ctx, d.use(), apiRequest{method: http.MethodPatch, body: request})
 }
@@ -292,13 +294,13 @@ func (d database[E]) Backup(ctx context.Context) (DatabaseBackup, error) {
 // Backups yields the database's backups, newest first.
 func (d database[E]) Backups(ctx context.Context) iter.Seq2[DatabaseBackup, error] {
 	return func(yield func(DatabaseBackup, error) bool) {
-		found, err := d.Get(ctx)
+		found, err := d.Info(ctx)
 		if err != nil {
 			yield(DatabaseBackup{}, err)
 			return
 		}
 		list(ctx, apiRequest{
-			method: http.MethodGet, path: []string{"database-backups"}, query: query("database_id", found.ID.String()),
+			method: http.MethodGet, path: []string{"database-backups"}, query: query("database_id", found.ID),
 		}, func(page databaseBackupPage) ([]DatabaseBackup, *string) { return page.Backups, page.NextCursor })(yield)
 	}
 }
@@ -311,14 +313,14 @@ func (d database[E]) Logs(ctx context.Context, q LogQuery) iter.Seq2[LogEntry, e
 			yield(LogEntry{}, err)
 			return
 		}
-		c.logs(ctx, q, "databases", found.ID.String(), "logs")(yield)
+		c.logs(ctx, q, "databases", found.ID, "logs")(yield)
 	}
 }
 
 // Credentials yields the database's credentials, the default one first.
 func (d database[E]) Credentials(ctx context.Context) iter.Seq2[DatabaseCredentialInfo, error] {
 	return func(yield func(DatabaseCredentialInfo, error) bool) {
-		found, err := d.Get(ctx)
+		found, err := d.Info(ctx)
 		if err != nil {
 			yield(DatabaseCredentialInfo{}, err)
 			return
@@ -327,8 +329,8 @@ func (d database[E]) Credentials(ctx context.Context) iter.Seq2[DatabaseCredenti
 	}
 }
 
-func credentialsOf(ctx context.Context, database uuid.UUID) iter.Seq2[DatabaseCredentialInfo, error] {
-	return list(ctx, apiRequest{method: http.MethodGet, path: []string{"databases", database.String(), "credentials"}},
+func credentialsOf(ctx context.Context, database string) iter.Seq2[DatabaseCredentialInfo, error] {
+	return list(ctx, apiRequest{method: http.MethodGet, path: []string{"databases", database, "credentials"}},
 		func(page databaseCredentialPage) ([]DatabaseCredentialInfo, *string) {
 			return page.Credentials, page.NextCursor
 		})
@@ -360,7 +362,7 @@ func (d database[E]) DeleteCredential(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	return c.tell(ctx, apiRequest{method: http.MethodDelete, path: []string{"databases", found.ID.String(), "credentials", name}})
+	return c.tell(ctx, apiRequest{method: http.MethodDelete, path: []string{"databases", found.ID, "credentials", name}})
 }
 
 func ensureDatabases(ctx context.Context, uses []DatabaseUse) error {
@@ -371,7 +373,7 @@ func ensureDatabases(ctx context.Context, uses []DatabaseUse) error {
 			return err
 		}
 		if use.request.HighAvailability != nil && *use.request.HighAvailability && !found.HighAvailability {
-			return fmt.Errorf("database %s has no high availability, and this workload reads its standby; turn it on with Update", found.Name)
+			return &ConfigurationError{Message: fmt.Sprintf("database %s has no high availability, and this workload reads its standby; turn it on with Update", found.Name)}
 		}
 		if use.credential == nil {
 			continue
@@ -394,7 +396,7 @@ func ensureCredential(ctx context.Context, use databaseUse, found DatabaseInfo) 
 			continue
 		}
 		if credential.Access != access {
-			return fmt.Errorf("credential %s of database %s has %s access, not %s; delete it to create it again", wanted.Name, found.Name, credential.Access, access)
+			return &ConfigurationError{Message: fmt.Sprintf("credential %s of database %s has %s access, not %s; delete it to create it again", wanted.Name, found.Name, credential.Access, access)}
 		}
 		return nil
 	}

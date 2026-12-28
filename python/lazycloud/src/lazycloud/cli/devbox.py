@@ -22,16 +22,16 @@ from lazycloud.cli.components.output import (
     write_stream,
 )
 from lazycloud.cli.components.progress import CONNECTING_POLL_SECONDS
-from lazycloud.cli.control import selected_app, workloads
+from lazycloud.cli.control import selected_app
 from lazycloud.cli.disks import disk_failure
 from lazycloud.cli.ssh import (
     cancel_devbox_start,
     ssh_connection,
     unreachable_pod,
 )
-from lazycloud.clients.api import pages
 from lazycloud.clients.workloads import WorkloadsClient
 from lazycloud.contracts.api import Devbox, DevboxPhase, DevboxState, PodRole, SshHost
+from lazycloud.control import workloads_client
 from lazycloud.session.agent_login import LoginOutcome, login_agent
 from lazycloud.session.interrupts import uninterrupted
 from lazycloud.session.ssh import run_ssh
@@ -50,16 +50,15 @@ def devbox_list(
     workspace: WorkspaceOption = None,
 ) -> None:
     """List deployed devboxes without starting them."""
-    client = workloads(workspace=workspace)
+    client = workloads_client(workspace)
     app = selected_app(client.api, client.workspace, app)
     rows = first_rows(
-        pages(
-            lambda cursor: client.ssh_hosts(
-                app=app, role=PodRole.devbox, limit=min(SSH_HOST_LIST_LIMIT, limit), cursor=cursor
-            )
+        lambda cursor, size: client.ssh_hosts(
+            app=app, role=PodRole.devbox, limit=size, cursor=cursor
         ),
         lambda page: page.hosts,
         limit,
+        page_size=SSH_HOST_LIST_LIMIT,
     )
     view = table("devboxes", ["name", "app"], [[host.pod, host.app] for host in rows.items])
     emit_rows(ctx, rows, view)
@@ -77,11 +76,11 @@ def devbox_login(
     refuse_json(ctx, "an interactive login")
     installation = AGENT_INSTALLATIONS[agent]
     label = installation.name
-    if agent is Agent.Pi:
+    if agent is Agent.pi:
         write_stream(
             "In Pi, run /login and choose your provider's browser login. Exit Pi when done.\n"
         )
-    elif agent is Agent.OpenCode:
+    elif agent is Agent.opencode:
         write_stream("Choose your provider and its browser login method.\n")
     with ssh_connection(name, app=app, workspace=workspace, role=PodRole.devbox) as (
         access,
@@ -168,7 +167,7 @@ def devbox_show(
     workspace: WorkspaceOption = None,
 ) -> None:
     """Show live state and resources without starting a devbox."""
-    client = workloads(workspace=workspace)
+    client = workloads_client(workspace)
     host = _devbox_host(client, name, app)
     box = client.devbox(host.app, host.pod)
     resources = box.resources
@@ -210,7 +209,7 @@ def devbox_start(
     workspace: WorkspaceOption = None,
 ) -> None:
     """Start a devbox and wait until it runs. Ctrl-C while it starts stops it."""
-    client = workloads(workspace=workspace)
+    client = workloads_client(workspace)
     host = _devbox_host(client, name, app)
     box, interrupted = uninterrupted(lambda: client.start_devbox(host.app, host.pod))
     try:
@@ -238,7 +237,7 @@ def devbox_stop(
 
     `workload stop` instead refuses connections until `workload start`.
     """
-    client = workloads(workspace=workspace)
+    client = workloads_client(workspace)
     host = _devbox_host(client, name, app)
     box = client.stop_devbox(host.app, host.pod)
     emit(

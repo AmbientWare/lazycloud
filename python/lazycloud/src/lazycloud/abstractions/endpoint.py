@@ -31,6 +31,16 @@ P = ParamSpec("P")
 R = TypeVar("R")
 
 
+_METHODS = ("DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE")
+
+
+def _method(value: str) -> str:
+    name = value.strip().upper()
+    if name not in _METHODS:
+        raise ValueError(f"methods: {value!r} is not one of {', '.join(_METHODS)}")
+    return name
+
+
 @dataclass(kw_only=True, eq=False)
 class Endpoint(TypedHandler[P, R], HttpOptions):
     """A Python function that answers HTTP requests, as `App.endpoint` registers it."""
@@ -47,7 +57,7 @@ class Endpoint(TypedHandler[P, R], HttpOptions):
     def __post_init__(self) -> None:
         super().__post_init__()
         update_wrapper(self, self._func)
-        self.methods = [name for method in self.methods if (name := method.strip().upper())]
+        self.methods = [_method(method) for method in self.methods]
         self._retry_policy = retry_policy_config(
             self.retry_policy,
             retries=self.retries,
@@ -57,7 +67,7 @@ class Endpoint(TypedHandler[P, R], HttpOptions):
         refuse_file_outputs(self.outputs)
         self._definition = EndpointDefinition(self, self._func)
 
-    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
+    def __call__(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         if is_local():
             raise FunctionOperationError(
                 f"{self.name} is an endpoint: call it with .request(...), "
@@ -65,7 +75,7 @@ class Endpoint(TypedHandler[P, R], HttpOptions):
             )
         return self.local(*args, **kwargs)
 
-    def request(self, *args: P.args, **kwargs: P.kwargs) -> Response:
+    def request(self, /, *args: P.args, **kwargs: P.kwargs) -> Response:
         """Call the running preview, or else the deployment, with these arguments as JSON."""
         return self.target().request(*args, **kwargs)
 
@@ -88,23 +98,28 @@ class TargetedEndpoint(Generic[P, R]):
     _endpoint: Endpoint[P, R] = field(repr=False)
     _target: RequestTarget
 
-    def request(self, *args: P.args, **kwargs: P.kwargs) -> Response:
+    def request(self, /, *args: P.args, **kwargs: P.kwargs) -> Response:
         """Call the endpoint with these arguments as JSON."""
         endpoint = self._endpoint
         encoded_args, encoded_kwargs = encode_arguments(
             endpoint._func, args, kwargs, endpoint.inputs
         )
         return send_to_workload(
-            endpoint,
+            endpoint._connection,
             "endpoint",
-            self._target,
+            endpoint._app,
+            endpoint.name,
+            workspace=endpoint._workspace,
+            timeout=endpoint.timeout,
+            target=self._target,
+            authorized=endpoint.authorized,
             method=request_method(endpoint.methods),
             json=call_body(encoded_args, encoded_kwargs),
         )
 
 
 class EndpointDefinition(HttpDefinition[Endpoint[..., Any]]):
-    kind = DeploymentKind.Endpoint
+    kind = DeploymentKind.endpoint
     http_kind = "endpoint"
 
     def client_contract(self) -> ClientContract:

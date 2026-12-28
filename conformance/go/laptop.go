@@ -62,7 +62,7 @@ var laptop = map[string]func(context.Context) any{
 		_, shared := lazycloud.Workloads{}.Get(ctx, "add")
 		seen := map[string]any{
 			"got":      []any{first.Name, first.Kind, first.Version},
-			"by_id":    must(lazycloud.Workloads{}.Get(ctx, first.ID.String())).Name,
+			"by_id":    must(lazycloud.Workloads{}.Get(ctx, first.ID)).Name,
 			"deployed": []any{second.Version, get("spare-v1").Version},
 			"called":   []any{call.Version, call.ReleaseID == *first.ReleaseID},
 			"unknown": []bool{
@@ -102,7 +102,7 @@ var laptop = map[string]func(context.Context) any{
 		_, err := add.Spawn(ctx, addition{A: 1, B: 1})
 		call := must(add.Spawn(ctx, addition{A: 1, B: 1}))
 		ran := must(call.Cancel(ctx)).ReleaseID
-		return map[string]any{"failed": refusal(err), "next": ran.String() == os.Getenv("CONFORMANCE_PREVIEW")}
+		return map[string]any{"failed": refusal(err), "next": ran == os.Getenv("CONFORMANCE_PREVIEW")}
 	},
 	"synced": func(ctx context.Context) any {
 		_, err := lazycloud.Container{ID: os.Args[2]}.Attach(ctx, lazycloud.AttachOptions{SyncDir: os.Args[3]})
@@ -149,7 +149,7 @@ var laptop = map[string]func(context.Context) any{
 		opened := must(box.SetNetwork(ctx, lazycloud.Network{}))
 		check(box.SetKeepWarm(ctx, 10*time.Minute))
 		listed := slices.ContainsFunc(all(lazycloud.Sandboxes(ctx, "conformance")),
-			func(info lazycloud.SandboxInfo) bool { return info.ID.String() == box.ID })
+			func(info lazycloud.SandboxInfo) bool { return info.ID == box.ID })
 		return map[string]any{
 			"blocked": []bool{blocked.BlockNetwork, opened.BlockNetwork, must(box.Network(ctx)).BlockNetwork},
 			"listed":  listed,
@@ -277,9 +277,9 @@ var laptop = map[string]func(context.Context) any{
 	},
 	"databases": func(ctx context.Context) any {
 		orders := lazycloud.Postgres{Name: "laptop-orders", Disk: "20Gi"}
-		_, unknown := orders.Get(ctx)
+		_, unknown := orders.Info(ctx)
 		made := must(orders.Create(ctx))
-		_, engine := lazycloud.Valkey{Name: "laptop-orders"}.Get(ctx)
+		_, engine := lazycloud.Valkey{Name: "laptop-orders"}.Info(ctx)
 		must(orders.CreateCredential(ctx, "reader", lazycloud.ReadOnly))
 		credentials := func() [][]any {
 			var found [][]any
@@ -299,7 +299,7 @@ var laptop = map[string]func(context.Context) any{
 		seen := map[string]any{
 			"available": must(lazycloud.GetDatabaseOptions(ctx)).Available,
 			"unknown":   isA[*lazycloud.DatabaseNotFoundError](unknown),
-			"made":      []any{made.Engine, made.Status.Phase, made.Volume.SizeGib},
+			"made":      []any{made.Engine, made.Status.Phase, made.Disk.SizeGib},
 			"again":     must(orders.Create(ctx)).ID == made.ID,
 			"engine":    refusal(engine),
 			"listed": slices.ContainsFunc(all(lazycloud.Databases(ctx)),
@@ -311,10 +311,10 @@ var laptop = map[string]func(context.Context) any{
 			},
 			"stopped": []any{stopped.Status.Phase == lazycloud.DatabaseStopping || stopped.Status.Phase == lazycloud.DatabaseStopped, isA[*lazycloud.DatabaseNotReadyError](waited)},
 			"started": must(orders.Start(ctx)).Status.Phase,
-			"grown":   must(orders.Update(ctx, lazycloud.DatabaseChange{Disk: new("30Gi")})).Volume.TargetGib,
+			"grown":   must(orders.Update(ctx, lazycloud.DatabaseChange{Disk: new("30Gi")})).Disk.TargetGib,
 		}
 		must(orders.Delete(ctx, false))
-		_, gone := orders.Get(ctx)
+		_, gone := orders.Info(ctx)
 		seen["deleted"] = isA[*lazycloud.DatabaseNotFoundError](gone)
 		return seen
 	},

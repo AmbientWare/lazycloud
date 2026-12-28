@@ -111,15 +111,15 @@ def result_reader(target: Callable[..., Any]) -> Callable[[Any], Any]:
     """Turns the JSON a call answered with into the type `target` says it returns."""
     annotation = type_hints(target).get("return", Any)
     if annotation is Any:
-        return _unchanged
+        return unchanged
     try:
         adapter = TypeAdapter(annotation)
     except PydanticSchemaGenerationError:
-        return _unchanged
+        return unchanged
     return partial(read_result, adapter)
 
 
-def _unchanged(value: Any) -> Any:
+def unchanged(value: Any) -> Any:
     return value
 
 
@@ -140,5 +140,6 @@ __all__ = [
     "read_bound_arguments",
     "result_reader",
     "type_hints",
+    "unchanged",
     "undecorated",
 ]

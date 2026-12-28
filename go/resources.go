@@ -74,7 +74,7 @@ type Disk struct {
 	Name string
 	// Size is such as "50Gi", its default.
 	Size string
-	// MountPath is "/" when empty, which keeps the whole root filesystem.
+	// MountPath is "/disks/<name>" when empty.
 	MountPath string
 }
 

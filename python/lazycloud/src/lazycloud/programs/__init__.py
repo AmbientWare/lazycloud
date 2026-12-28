@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from lazycloud.contracts.api import ClientContract, WorkloadSpec
     from lazycloud.terminal import Terminal
 
-PREVIEWED_KINDS = frozenset({DeploymentKind.Function, DeploymentKind.Endpoint, DeploymentKind.Web})
+PREVIEWED_KINDS = frozenset({DeploymentKind.function, DeploymentKind.endpoint, DeploymentKind.web})
 
 
 class BuiltProgram(Protocol):
@@ -52,6 +52,11 @@ class WorkloadDefinition(Protocol):
     def app(self) -> str: ...
 
     @property
+    def workspace(self) -> str | None:
+        """The one the app names, if any."""
+        ...
+
+    @property
     def image(self) -> Image: ...
 
     @property
@@ -77,6 +82,7 @@ class AppFunctions:
     app: str
     functions: tuple[WorkloadDefinition, ...]
     prune: bool = False
+    workspace: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +96,8 @@ class Selection:
     def definitions(self) -> tuple[AppFunctions, ...]:
         if self.workload is None:
             return self.apps
-        return (AppFunctions(self.workload.app, (self.workload,)),)
+        workload = self.workload
+        return (AppFunctions(workload.app, (workload,), workspace=workload.workspace),)
 
     def only(
         self, command: str, kinds: Collection[DeploymentKind] = tuple(DeploymentKind)
@@ -213,23 +220,25 @@ def _full_name(workload: WorkloadDefinition) -> str:
 
 
 def deployed_apps(defined: Iterable[AppFunctions], *, prune: bool = False) -> list[AppFunctions]:
-    """What a deploy of these definitions makes current, one entry for each app name.
+    """What a deploy of these definitions makes current, one entry for each app of a workspace.
 
     Sandboxes are never deployed; each start of one prepares its own release. An
     app of nothing else is left out while another has something to deploy.
     """
-    combined: dict[str, dict[tuple[DeploymentKind, str], WorkloadDefinition]] = {}
+    combined: dict[
+        tuple[str | None, str], dict[tuple[DeploymentKind, str], WorkloadDefinition]
+    ] = {}
     for app in defined:
-        workloads = combined.setdefault(app.app, {})
+        workloads = combined.setdefault((app.workspace, app.app), {})
         for workload in app.functions:
-            if workload.kind is DeploymentKind.Sandbox:
+            if workload.kind is DeploymentKind.sandbox:
                 continue
             key = (workload.kind, workload.resource_name)
             if workloads.setdefault(key, workload) is not workload:
                 raise ProgramError(f"app {app.app} defines {key[0].value} {key[1]} twice")
     apps = [
-        AppFunctions(name, tuple(workloads.values()), prune=prune)
-        for name, workloads in combined.items()
+        AppFunctions(name, tuple(workloads.values()), prune=prune, workspace=workspace)
+        for (workspace, name), workloads in combined.items()
     ]
     return [app for app in apps if app.functions or prune] or apps
 

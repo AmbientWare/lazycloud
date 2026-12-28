@@ -3,6 +3,7 @@ package lazycloud
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"net/http"
@@ -87,6 +88,9 @@ func (v Volume) presign(ctx context.Context, c platform, path string, options Pr
 		Path: clean, Method: api.PresignVolumeFileRequestMethod(cmp.Or(options.Method, PresignGet)),
 		ExpiresSeconds: &seconds,
 	}
+	if (options.UploadID == "") != (options.PartNumber == 0) {
+		return PresignedURL{}, errors.New("PresignOptions' UploadID and PartNumber go together")
+	}
 	if options.UploadID != "" {
 		request.UploadID, request.PartNumber = &options.UploadID, &options.PartNumber
 	}
@@ -104,21 +108,21 @@ func (v Volume) CreateMultipartUpload(ctx context.Context, path string, size, pa
 }
 
 // CompleteMultipartUpload makes the uploaded parts the file.
-func (v Volume) CompleteMultipartUpload(ctx context.Context, uploadID, path string, parts []CompletedPart) (VolumeFile, error) {
+func (v Volume) CompleteMultipartUpload(ctx context.Context, path, uploadID string, parts []CompletedPart) (VolumeFile, error) {
 	c, err := connect(ctx)
 	if err != nil {
 		return VolumeFile{}, err
 	}
-	return v.completeUpload(ctx, c, uploadID, path, parts)
+	return v.completeUpload(ctx, c, path, uploadID, parts)
 }
 
 // AbortMultipartUpload drops an upload and its parts.
-func (v Volume) AbortMultipartUpload(ctx context.Context, uploadID, path string) error {
+func (v Volume) AbortMultipartUpload(ctx context.Context, path, uploadID string) error {
 	c, err := connect(ctx)
 	if err != nil {
 		return err
 	}
-	return v.abortUpload(ctx, c, uploadID, path)
+	return v.abortUpload(ctx, c, path, uploadID)
 }
 
 func (v Volume) startUpload(ctx context.Context, c platform, path string, size, partSize int64) (MultipartUpload, error) {
@@ -133,7 +137,7 @@ func (v Volume) startUpload(ctx context.Context, c platform, path string, size, 
 	return fetch[MultipartUpload](ctx, c, apiRequest{method: http.MethodPost, path: v.path("uploads"), body: request})
 }
 
-func (v Volume) completeUpload(ctx context.Context, c platform, uploadID, path string, parts []CompletedPart) (VolumeFile, error) {
+func (v Volume) completeUpload(ctx context.Context, c platform, path, uploadID string, parts []CompletedPart) (VolumeFile, error) {
 	clean, err := volumePath(path)
 	if err != nil {
 		return VolumeFile{}, err
@@ -144,7 +148,7 @@ func (v Volume) completeUpload(ctx context.Context, c platform, uploadID, path s
 	})
 }
 
-func (v Volume) abortUpload(ctx context.Context, c platform, uploadID, path string) error {
+func (v Volume) abortUpload(ctx context.Context, c platform, path, uploadID string) error {
 	clean, err := volumePath(path)
 	if err != nil {
 		return err

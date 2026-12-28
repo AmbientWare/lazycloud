@@ -46,7 +46,7 @@ type DeploymentRefusedError struct{ Refusals []Refusal }
 func (e *DeploymentRefusedError) Error() string {
 	lines := make([]string, len(e.Refusals))
 	for i, refusal := range e.Refusals {
-		lines[i] = fmt.Sprintf("%s %s: %s; %s", refusal.Kind, refusal.Name, refusal.Message, refusal.Remedy)
+		lines[i] = fmt.Sprintf("%s: %s; %s", refusal.Label, refusal.Message, refusal.Remedy)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -238,7 +238,10 @@ type DatabaseNotFoundError struct{ Name string }
 func (e *DatabaseNotFoundError) Error() string { return "database not found: " + e.Name }
 
 // DatabaseUnavailableError means the workspace cannot have databases.
-type DatabaseUnavailableError struct{ Reason, Message string }
+type DatabaseUnavailableError struct {
+	Reason  DatabaseUnavailableReason
+	Message string
+}
 
 func (e *DatabaseUnavailableError) Error() string { return e.Message }
 
@@ -298,16 +301,3 @@ func (e *SandboxProcessError) Error() string {
 	return fmt.Sprintf("sandbox %s: %s: %v", e.ContainerID, e.Command, e.Err)
 }
 func (e *SandboxProcessError) Unwrap() error { return e.Err }
-
-// SandboxFileError means an operation on a sandbox's files failed.
-type SandboxFileError struct {
-	ContainerID string
-	Operation   string
-	Path        string
-	Err         error
-}
-
-func (e *SandboxFileError) Error() string {
-	return fmt.Sprintf("sandbox %s: %s %s: %v", e.ContainerID, e.Operation, e.Path, e.Err)
-}
-func (e *SandboxFileError) Unwrap() error { return e.Err }

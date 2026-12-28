@@ -7,9 +7,8 @@ from itertools import chain
 from pathlib import Path
 
 from lazycloud.cli.main import build_public_cli
-from typer._click import Command
 from typer.core import TyperArgument, TyperGroup, TyperOption
-from typer.main import get_command
+from typer.main import get_group
 
 ROOT = Path(__file__).parents[3]
 PYTHON = "python/lazycloud/src/lazycloud"
@@ -86,7 +85,7 @@ def _words(written: str) -> list[str]:
         return spelled.split()
 
 
-def _problem(cli: Command, written: str) -> str | None:
+def _problem(cli: TyperGroup, written: str) -> str | None:
     words = [word for word in _words(written) if word not in _GLOBAL_FLAGS]
     command = cli
     while isinstance(command, TyperGroup):
@@ -123,7 +122,7 @@ def _problem(cli: Command, written: str) -> str | None:
 
 
 def test_every_command_we_write_for_users_exists_in_the_cli() -> None:
-    cli = get_command(build_public_cli())
+    cli = get_group(build_public_cli())
     wrong = [
         f"{path.relative_to(ROOT)}:{line}: `lazycloud {written.strip()}`: {problem}"
         for path in _files()

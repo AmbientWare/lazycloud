@@ -32,13 +32,13 @@ func main() {
 		ID: "o-1", Lines: []conformance.Line{{Sku: "a", Quantity: 2, Price: 1.25}}, PlacedAt: lazycloud.DateTime{Time: placed},
 		Priority: new(conformance.OrderPriorityHigh),
 	}}))
-	_, err := conformance.Greet.Request(ctx, conformance.GreetInput{Times: new(0)})
+	_, err := conformance.Greet.Call(ctx, conformance.GreetInput{Times: new(0)})
 	failed, _ := errors.AsType[*lazycloud.APIError](err)
 	check(json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"receipt":  []any{bill.Order, bill.Total, bill.PlacedAt.Equal(placed), bill.Priority, bill.Note},
 		"contents": must(conformance.Contents.Remote(ctx, conformance.ContentsInput{File: lazycloud.File{Data: []byte{0x89, 0xff, 0}}})),
 		"total":    must(conformancereference.Total.Remote(ctx, conformancereference.TotalInput{Start: 1, Amounts: []int{2, 3}})),
-		"greet":    must(conformance.Greet.Request(ctx, conformance.GreetInput{Name: new("ada")})),
+		"greet":    must(conformance.Greet.Call(ctx, conformance.GreetInput{Name: new("ada")})),
 		"shelve": must(conformance.Site.Shelve(ctx, conformance.SiteShelveInput{
 			Shelf: "a/b", Tags: []string{"x", "y"}, Body: conformance.Item{Name: "lamp", Size: jsontext.Value(`"L"`)},
 		})),

@@ -2,7 +2,7 @@ package lazycloud
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -27,27 +27,19 @@ func (f SandboxFiles) request(method, path string, operation ...string) apiReque
 	return apiRequest{method: method, path: append([]string{"containers", f.id}, operation...), query: query("path", path)}
 }
 
-func (f SandboxFiles) failure(operation, path string, err error) error {
-	if err == nil {
-		return nil
-	}
-	return &SandboxFileError{ContainerID: f.id, Operation: operation, Path: path, Err: err}
-}
-
 // Stat describes a file or directory.
 func (f SandboxFiles) Stat(ctx context.Context, path string) (FileInfo, error) {
-	file, err := fetch[FileInfo](ctx, f.conn, f.request(http.MethodGet, path, "files", "stat"))
-	return file, f.failure("stat", path, err)
+	return fetch[FileInfo](ctx, f.conn, f.request(http.MethodGet, path, "files", "stat"))
 }
 
 // List is a directory's entries. One with more than 10,000 is an error.
 func (f SandboxFiles) List(ctx context.Context, path string) ([]FileInfo, error) {
 	listed, err := fetch[containerFileList](ctx, f.conn, f.request(http.MethodGet, path, "files"))
 	if err == nil && listed.Truncated {
-		err = errors.New("the directory holds more entries than one listing returns")
+		err = fmt.Errorf("%s holds more entries than one listing returns", path)
 	}
 	if err != nil {
-		return nil, f.failure("list", path, err)
+		return nil, err
 	}
 	return listed.Files, nil
 }
@@ -78,10 +70,10 @@ func (f SandboxFiles) download(ctx context.Context, path string, read func(io.Re
 	r.hold = transferWait
 	response, err := f.conn.open(ctx, r, answerWait)
 	if err != nil {
-		return f.failure("read", path, err)
+		return err
 	}
 	defer func() { _ = response.Body.Close() }()
-	return f.failure("read", path, read(response.Body))
+	return read(response.Body)
 }
 
 // Write writes a whole file and the directories above it; mode is 0644 when
@@ -101,7 +93,7 @@ func (f SandboxFiles) Upload(ctx context.Context, localPath, path string) error 
 }
 
 func (f SandboxFiles) write(ctx context.Context, path string, body content, mode fs.FileMode) error {
-	return f.failure("write", path, f.put(ctx, path, body, mode))
+	return f.put(ctx, path, body, mode)
 }
 
 func (f SandboxFiles) put(ctx context.Context, path string, body content, mode fs.FileMode) error {
@@ -120,7 +112,7 @@ func withMode(r apiRequest, mode, standard fs.FileMode) apiRequest {
 
 // Delete deletes a file. A missing one is no error; a directory is.
 func (f SandboxFiles) Delete(ctx context.Context, path string) error {
-	return f.failure("delete", path, f.remove(ctx, path))
+	return f.remove(ctx, path)
 }
 
 func (f SandboxFiles) remove(ctx context.Context, path string) error {
@@ -130,29 +122,27 @@ func (f SandboxFiles) remove(ctx context.Context, path string) error {
 // CreateDir makes a directory; mode is 0755 when zero.
 func (f SandboxFiles) CreateDir(ctx context.Context, path string, mode fs.FileMode) error {
 	r := withMode(f.request(http.MethodPost, path, "directories"), mode, defaultDirectoryMode)
-	return f.failure("create directory", path, f.conn.tell(ctx, r))
+	return f.conn.tell(ctx, r)
 }
 
 // DeleteDir deletes a directory and everything in it. A missing one is no
 // error.
 func (f SandboxFiles) DeleteDir(ctx context.Context, path string) error {
-	return f.failure("delete directory", path, f.conn.tell(ctx, f.request(http.MethodDelete, path, "directories")))
+	return f.conn.tell(ctx, f.request(http.MethodDelete, path, "directories"))
 }
 
 // Find is where the text files under a path hold a literal text.
 func (f SandboxFiles) Find(ctx context.Context, path, text string) (FileMatches, error) {
-	matches, err := fetch[FileMatches](ctx, f.conn, apiRequest{
+	return fetch[FileMatches](ctx, f.conn, apiRequest{
 		method: http.MethodPost, path: []string{"containers", f.id, "files", "find"}, body: api.FindInFilesRequest{Path: path, Pattern: text},
 	})
-	return matches, f.failure("find in", path, err)
 }
 
 // Replace puts another text in place of a literal one in the text files under
 // a path.
 func (f SandboxFiles) Replace(ctx context.Context, path, old, new string) (ReplacedFiles, error) {
-	replaced, err := fetch[ReplacedFiles](ctx, f.conn, apiRequest{
+	return fetch[ReplacedFiles](ctx, f.conn, apiRequest{
 		method: http.MethodPost, path: []string{"containers", f.id, "files", "replace"},
 		body: api.ReplaceInFilesRequest{Path: path, Pattern: old, Replacement: new},
 	})
-	return replaced, f.failure("replace in", path, err)
 }

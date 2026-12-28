@@ -142,7 +142,7 @@ from lazycloud import Backoff, RetryPolicy
     retry_policy=RetryPolicy(
         max_attempts=4,
         delay=2,
-        backoff=Backoff.Exponential,
+        backoff=Backoff.exponential,
         max_delay=30,
         retry_on=("user_error", "lost"),
     ),

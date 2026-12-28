@@ -5,6 +5,7 @@ from typing import Annotated, Any
 
 import typer
 
+from lazycloud.cli.result_output import result_path
 from lazycloud.programs.languages import LANGUAGES
 
 _app = typer.Option("--app", metavar="APP", help="App name or ID.")
@@ -38,6 +39,7 @@ ResultOutputOption = Annotated[
         help="Save the result to a .json or .txt file.",
         dir_okay=False,
         writable=True,
+        callback=result_path,
     ),
 ]
 

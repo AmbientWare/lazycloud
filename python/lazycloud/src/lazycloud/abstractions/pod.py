@@ -3,29 +3,24 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import cached_property
 from typing import TYPE_CHECKING, Any, TypeVar
-from uuid import UUID
 
 from pydantic import ValidationError
 
+from lazycloud._shared.commands import command_words
 from lazycloud._shared.deployment_records import DEFAULT_POD_CPU
-from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.disks import DISK_ROOT_MOUNT_PATH
-from lazycloud.abstractions.deployable import Deployable
+from lazycloud._shared.deployments import DeploymentKind, workload_label
+from lazycloud._shared.disks import DISK_ROOT_MOUNT_PATH, validate_disk_name
+from lazycloud.abstractions.deployable import Deployable, Preparable
 from lazycloud.abstractions.disk import Disk, disk_mounts
 from lazycloud.abstractions.metadata import OptionsDefinition, WorkloadOptions
-from lazycloud.control import (
-    ControlClientConfig,
-    WorkspaceObject,
-    resolve_control_client_config,
-    workloads_client,
-)
+from lazycloud.control import WorkspaceObject
 from lazycloud.env import refuse_on_import
-from lazycloud.exceptions import SdkError
+from lazycloud.exceptions import ProgramError, SdkError
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.image import BuiltImage
+    from lazycloud.clients.api import ApiClient
     from lazycloud.clients.workloads import WorkloadsClient
     from lazycloud.contracts.api import DiskMountSpec, WorkloadSpec
     from lazycloud.results import ContainerInfo, WorkloadInfo
@@ -85,18 +80,18 @@ class Container(WorkspaceObject["WorkloadsClient"]):
     def info(self) -> ContainerInfo:
         """The container as the platform has it now."""
         client = self._client
-        return client.api.get_container(client.workspace, UUID(self.id))
+        return client.api.get_container(client.workspace, self.id)
 
     def attach(self, *, sync_dir: str | None = None) -> ContainerInfo:
         """Print the container's output until it stops, and return how it ended.
 
         `sync_dir` is a local folder copied into it and kept up to date meanwhile.
         """
-        from lazycloud.terminal import sdk_terminal
+        from lazycloud.terminal import Terminal
 
-        terminal = sdk_terminal()
+        terminal = Terminal()
         return attach_container(
-            self._client, UUID(self.id), write=terminal.write, terminal=terminal, sync_dir=sync_dir
+            self._client, self.id, write=terminal.write, terminal=terminal, sync_dir=sync_dir
         )
 
     def shell(self, *, sync_dir: str | None = None) -> int:
@@ -106,15 +101,17 @@ class Container(WorkspaceObject["WorkloadsClient"]):
         """
         from lazycloud.abstractions.shell import shell_of_container
 
-        return shell_of_container(self._client, UUID(self.id), sync_dir=sync_dir)
+        return shell_of_container(self._client, self.id, sync_dir=sync_dir)
 
     def stop(self) -> None:
         """Stop the container."""
         client = self._client
-        client.api.stop_container(client.workspace, UUID(self.id))
+        client.api.stop_container(client.workspace, self.id)
 
-    def _connect(self, config: ControlClientConfig) -> WorkloadsClient:
-        return workloads_client(config)
+    def _connect(self, client: ApiClient, workspace: str) -> WorkloadsClient:
+        from lazycloud.clients.workloads import WorkloadsClient
+
+        return WorkloadsClient(client, workspace)
 
 
 @dataclass(slots=True)
@@ -129,7 +126,7 @@ class PodInstance(Container):
 
 @dataclass(kw_only=True, eq=False)
 class ContainerOptions(WorkloadOptions):
-    command: Iterable[str] = ()
+    command: str | Iterable[str] = ()
     keep_warm: int | None = None
     authorized: bool = False
     block_network: bool = False
@@ -137,7 +134,7 @@ class ContainerOptions(WorkloadOptions):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        self.command = tuple(self.command)
+        self.command = command_words(self.command)
         if self.allow_list is not None:
             self.allow_list = tuple(self.allow_list)
 
@@ -173,7 +170,7 @@ class ContainerDefinition(OptionsDefinition[ContainerOptionsT]):
 
 
 @dataclass(kw_only=True, eq=False)
-class Pod(Deployable, ContainerOptions):
+class Pod(Preparable, Deployable, ContainerOptions):
     """A container that runs your own command, as `App.pod` or `App.devbox` registers it."""
 
     cpu: float = DEFAULT_POD_CPU
@@ -185,25 +182,19 @@ class Pod(Deployable, ContainerOptions):
     ssh: bool = False
     _devbox: bool = field(default=False, repr=False)
     _root_disk_bytes: int | None = field(default=None, repr=False)
-    _release_id: UUID | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         super().__post_init__()
         self.ports = dict(self.ports)
         self.disks = tuple(self.disks)
+        disk_mounts(self.disks)
+        if self._devbox:
+            validate_disk_name(self.name)
         self._definition = PodDefinition(self)
-
-    def prepare(self) -> str:
-        """Upload the working tree and return the id of the release that runs this pod.
-
-        The containers this process creates run that release until it is prepared again.
-        """
-        self._release_id = self._prepared().id
-        return str(self._release_id)
 
     def create(
         self,
-        command: Iterable[str] = (),
+        command: str | Iterable[str] = (),
         *,
         keep_warm: int | None = None,
         release_id: str | None = None,
@@ -217,9 +208,14 @@ class Pod(Deployable, ContainerOptions):
         from lazycloud.contracts.api import CreateInstanceRequest
 
         refuse_on_import("starting a pod")
-        release = release_id or self._release_id or self.prepare()
+        if self._devbox:
+            raise ProgramError(
+                f"devbox {self._app}.{self.name} runs one container: "
+                "deploy it, then use start and stop"
+            )
+        release = release_id or self._working_release()
         fields: dict[str, Any] = {"release_id": release}
-        if words := list(command):
+        if words := command_words(command):
             fields["command"] = words
         if keep_warm is not None:
             fields["keep_warm_seconds"] = keep_warm
@@ -230,9 +226,9 @@ class Pod(Deployable, ContainerOptions):
         client = self._client
         instance = client.create_instance(request)
         return PodInstance(
-            str(instance.id),
+            instance.id,
             workspace=client.workspace,
-            release_id=str(instance.release_id),
+            release_id=instance.release_id,
             url=instance.url or "",
             expires_at=instance.expires_at,
             _connected=client,
@@ -255,9 +251,11 @@ class Pod(Deployable, ContainerOptions):
         """Delete the deployed pod and every version of it."""
         return self._deployed.delete(self.name)
 
-    @cached_property
+    @property
     def _client(self) -> WorkloadsClient:
-        return workloads_client(resolve_control_client_config(workspace=self._workspace))
+        from lazycloud.clients.workloads import WorkloadsClient
+
+        return WorkloadsClient(*self._connection.session(self._workspace))
 
     @property
     def _deployed(self) -> Workloads:
@@ -267,7 +265,13 @@ class Pod(Deployable, ContainerOptions):
 
 
 class PodDefinition(ContainerDefinition[Pod]):
-    kind = DeploymentKind.Pod
+    kind = DeploymentKind.pod
+
+    @property
+    def label(self) -> str:
+        return (
+            workload_label("devbox", self.resource_name) if self.options._devbox else super().label
+        )
 
     def workload_spec(self, *, source_sha256: str, image: BuiltImage) -> WorkloadSpec:
         from lazycloud.contracts.api import DiskMountSpec, PodKind
@@ -304,7 +308,7 @@ class PodDefinition(ContainerDefinition[Pod]):
 
 def attach_container(
     client: WorkloadsClient,
-    container_id: UUID,
+    container_id: str,
     *,
     write: Callable[[str], None],
     terminal: Terminal,
@@ -317,7 +321,7 @@ def attach_container(
     syncer = None
     if sync_dir:
         syncer = ContainerWorkspaceSyncer(
-            container_id=str(container_id), local_dir=sync_dir, client=client, terminal=terminal
+            container_id=container_id, local_dir=sync_dir, client=client, terminal=terminal
         )
         syncer.sync_once()
         syncer.start()

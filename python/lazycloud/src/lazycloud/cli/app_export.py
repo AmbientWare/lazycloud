@@ -9,12 +9,13 @@ from pydantic import JsonValue
 from lazycloud._terminal.cards import result_card
 from lazycloud.cli.components.options import WorkspaceOption, language_option
 from lazycloud.cli.components.output import emit
-from lazycloud.cli.control import api_session, app_name
+from lazycloud.cli.control import app_name
 from lazycloud.client_export import (
     ClientGenerationError,
     OpenApiSources,
     write_client_package,
 )
+from lazycloud.control import api_session
 from lazycloud.programs.languages import DEFAULT_LANGUAGE, LANGUAGES
 
 _DIRECTORIES = ", or ".join(
@@ -60,7 +61,7 @@ def app_export(
         ),
     ] = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     files = _by_web_app(openapi, option="--openapi", value="path")
     paths = _by_web_app(openapi_path, option="--openapi-path", value="/path")
     try:

@@ -118,7 +118,7 @@
     },
     "deployed_endpoint": {
       "new": ["app", "name", "methods?", "timeout?"],
-      "methods": {"request": ["input"]}
+      "methods": {"call": ["input"], "request": ["input"]}
     },
     "deployed_web": {
       "new": ["app", "name", "timeout?"],
@@ -272,8 +272,8 @@
         "path": [],
         "presigned_url": ["path", "method?", "expires?", "upload_id?", "part_number?"],
         "create_multipart_upload": ["path", "size", "part_size?"],
-        "complete_multipart_upload": ["upload_id", "path", "parts"],
-        "abort_multipart_upload": ["upload_id", "path"]
+        "complete_multipart_upload": ["path", "upload_id", "parts"],
+        "abort_multipart_upload": ["path", "upload_id"]
       }
     },
     "volume_files": {
@@ -325,7 +325,7 @@
       "methods": {
         "create": [],
         "restore": ["backup_id"],
-        "get": [],
+        "info": [],
         "wait": [],
         "start": [],
         "stop": [],
@@ -371,15 +371,15 @@
       "fields": [
         "id", "app", "name", "release_id", "version", "state", "stop_reason", "exit_message", "slots",
         "running_tasks", "cpu_millis", "memory_mib", "image", "created_at", "ready_at", "stopped_at", "kind",
-        "purpose", "exit_code", "host", "gpu_count", "expires_at"
+        "purpose", "exit_code", "machine", "gpu_count", "expires_at"
       ]
     },
     "credential_rotation": {"fields": ["credential", "restarted_workloads"]},
     "credential_secret": {"fields": ["name", "holds"]},
     "database_backup": {
       "fields": [
-        "id", "database_id", "database_name", "engine", "major_version", "kind", "state", "taken_at", "expires_at",
-        "bytes", "data_bytes"
+        "id", "database_id", "database_name", "engine", "major_version", "kind", "state", "created_at", "expires_at",
+        "size_bytes", "data_bytes"
       ]
     },
     "database_credential_info": {
@@ -392,22 +392,22 @@
     "database_engine_option": {"fields": ["engine", "major_version", "port"]},
     "database_info": {
       "fields": [
-        "id", "name", "engine", "major_version", "mode", "size", "cpu_millis", "memory_bytes", "volume", "status",
+        "id", "name", "engine", "major_version", "mode", "size", "cpu_millis", "memory_bytes", "disk", "status",
         "high_availability", "sync_state", "nodes", "public", "public_host", "public_port", "public_read_host",
         "restored_from", "workload_id", "container_id", "created_at"
       ]
     },
-    "database_node": {"fields": ["role", "phase", "zone", "streaming", "lag_bytes"]},
+    "database_node": {"fields": ["role", "phase", "availability_zone", "streaming", "lag_bytes"]},
     "database_options": {
-      "fields": ["available", "unavailable_reason", "unavailable_message", "sizes", "engines", "volume"]
+      "fields": ["available", "unavailable_reason", "unavailable_message", "sizes", "engines", "disk"]
     },
     "database_size": {
       "fields": ["name", "cpu_millis", "memory_bytes", "monthly_nanos", "high_availability_monthly_nanos"]
     },
     "database_status": {"fields": ["phase", "reason", "message", "since", "retry_at"]},
-    "database_volume": {"fields": ["size_gib", "target_gib", "auto_grow_limit_gib", "used_bytes"]},
-    "database_volume_auto_grow": {"fields": ["at_percent", "step_percent", "step_min_gib", "wait_hours"]},
-    "database_volume_options": {"fields": ["default_gib", "min_gib", "max_gib", "auto_grow"]},
+    "database_disk": {"fields": ["size_gib", "target_gib", "auto_grow_limit_gib", "used_bytes"]},
+    "database_disk_auto_grow": {"fields": ["at_percent", "step_percent", "step_min_gib", "wait_hours"]},
+    "database_disk_options": {"fields": ["default_gib", "min_gib", "max_gib", "auto_grow"]},
     "deployment": {"fields": ["app", "releases", "pruned", "removed_versions"]},
     "deployment_plan": {"fields": ["app", "prune", "items"]},
     "deployment_plan_item": {"fields": ["kind", "name", "action", "versions", "refusals"]},
@@ -433,7 +433,7 @@
         "stderr_truncated", "expires_at"
       ]
     },
-    "refusal": {"fields": ["kind", "name", "gate", "message", "remedy"]},
+    "refusal": {"fields": ["kind", "name", "label", "gate", "message", "remedy"]},
     "release": {"fields": ["id", "name", "version", "created_at", "spec", "url", "invoke_path"]},
     "replaced_files": {"fields": ["files", "replacements"]},
     "sandbox_created_bucket": {"fields": ["timestamp", "count"]},
@@ -486,12 +486,12 @@
     "database_node_role": ["primary", "standby"],
     "database_phase": ["creating", "starting", "ready", "stopping", "stopped", "failed"],
     "database_status_reason": [
-      "waiting_for_host", "host_failed", "waiting_for_volume", "previous_container_not_stopping", "volume_lost",
-      "volume_failed", "start_failed", "restoring", "payment_required", "container_limit", "resizing",
+      "waiting_for_host", "host_failed", "waiting_for_disk", "previous_container_not_stopping", "disk_lost",
+      "disk_failed", "start_failed", "restoring", "payment_required", "container_limit", "resizing",
       "engine_unsupported"
     ],
     "database_sync_state": ["solo", "sync"],
-    "database_unavailable_reason": ["no_cloud_fleet", "account_lacks_volumes", "account_not_authorized"],
+    "database_unavailable_reason": ["no_cloud_fleet", "account_lacks_disks", "account_not_authorized"],
     "disk_operation": ["publish", "release"],
     "disk_status": ["detached", "attached", "saving"],
     "error_code": [
@@ -544,7 +544,6 @@
     "map_submission_error": ["submitted", "requested"],
     "remote_task_error": ["task_id", "kind", "type", "message", "traceback"],
     "sandbox_connection_error": ["container_id", "cleanup_error"],
-    "sandbox_file_error": ["container_id", "operation", "path"],
     "sandbox_process_error": ["container_id", "command"],
     "storage_transfer_error": ["action"],
     "task_cancelled_error": ["task_id"],
@@ -564,6 +563,7 @@
       "app.endpoint.inputs": "a Go handler's types say this",
       "app.endpoint.outputs": "a Go handler's types say this",
       "schema": "a Go handler's types say this",
+      "*.async_call": "asyncio",
       "*.async_remote": "asyncio",
       "*.async_spawn": "asyncio",
       "*.async_request": "asyncio",
@@ -576,13 +576,13 @@
       "valkey.wait.timeout": "Go bounds a wait with its context",
       "sandbox_instance.run.timeout": "Go bounds a wait with its context",
       "sandbox_process.wait.timeout": "Go bounds a wait with its context",
-      "sandbox_process_timeout_error": "Go bounds a wait with its context",
       "current_task_deadline": "a Go context has its own Deadline",
       "function.map.return_exceptions": "a Go iterator yields each error",
       "deployed_function.map.return_exceptions": "a Go iterator yields each error",
       "gather.return_exceptions": "a Go caller waits for each call to read each error",
       "lookup.returns": "Go says the result's type as a type argument",
       "deployed_function.returns": "Go says the result's type as a type argument",
+      "deployed_endpoint.returns": "Go says the result's type as a type argument",
       "endpoint.target": "the keywords of request are the handler's own inputs",
       "web.target": "the same way of choosing as on an endpoint",
       "targeted_endpoint": "what target returns",

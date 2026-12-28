@@ -6,7 +6,6 @@ import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import UUID
 
 import httpx
 
@@ -38,16 +37,15 @@ from lazycloud.contracts.api import (
     PreviewRequest,
     PreviewState,
 )
-from lazycloud.control import api_session
+from lazycloud.control import DEPLOY_TIMEOUT_SECONDS, api_session
 from lazycloud.exceptions import ApiConnectionError, ApiError, ProgramError, SdkError
 from lazycloud.programs import WorkloadDefinition, WorkloadSource
 from lazycloud.session.interrupts import uninterrupted
 from lazycloud.source_sync import source_archive
 from lazycloud.terminal import Terminal
 
-DEFAULT_PREVIEW_RECORD_TTL_SECONDS = 24 * 60 * 60
+PREVIEW_RECORD_SECONDS = 24 * 60 * 60
 SYNC_WAIT_SECONDS = 5
-SERVE_TIMEOUT_SECONDS = 60.0
 
 
 class PreviewStoppedError(ProgramError):
@@ -112,7 +110,6 @@ def write_serve_preview(
     preview_id: str,
     container_id: str,
     url: str,
-    ttl_seconds: float = DEFAULT_PREVIEW_RECORD_TTL_SECONDS,
 ) -> ServePreviewRecord:
     now = time.time()
     record = ServePreviewRecord(
@@ -125,7 +122,7 @@ def write_serve_preview(
         container_id=container_id,
         url=url,
         created_at=now,
-        expires_at=now + ttl_seconds,
+        expires_at=now + PREVIEW_RECORD_SECONDS,
     )
     path = _preview_record_path(
         kind=kind, name=name, app=app, workspace=workspace, endpoint=endpoint
@@ -158,7 +155,7 @@ def read_serve_preview(
         record = None
     if record is not None and record.expires_at > time.time():
         try:
-            preview = get_preview(client, workspace, UUID(record.preview_id))
+            preview = get_preview(client, workspace, record.preview_id)
         except ApiError as exc:
             if exc.code is not ErrorCode.not_found:
                 raise
@@ -226,7 +223,7 @@ class WorkspaceSyncer(DirectorySync):
         *,
         client: ApiClient,
         workspace: str,
-        preview: UUID,
+        preview: str,
         source: WorkloadSource,
         architecture: Architecture,
         inputs: Collection[Path],
@@ -408,7 +405,7 @@ def serve_workload(
 ) -> None:
     from lazycloud.session.deployment import prepare_workload
 
-    client, selected = api_session(workspace, timeout_seconds=SERVE_TIMEOUT_SECONDS)
+    client, selected = api_session(workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS)
     root = Path(sync_dir or ".").expanduser().resolve()
     program = workload.source(root).program
     inputs = program.inputs(workload.image._architecture) if program is not None else ()
@@ -444,8 +441,8 @@ def serve_workload(
         app=app,
         workspace=selected,
         endpoint=client.endpoint,
-        preview_id=str(preview.id),
-        container_id=str(preview.container_id or ""),
+        preview_id=preview.id,
+        container_id=preview.container_id or "",
         url=preview.url,
     )
     ServePreviewSession(
@@ -454,7 +451,7 @@ def serve_workload(
         preview=preview,
         terminal=terminal,
         http=spec.http,
-        authorized=workload.kind is DeploymentKind.Function or spec.authorized is not False,
+        authorized=workload.kind is DeploymentKind.function or spec.authorized is not False,
         token_configured=bool(client.token),
         syncer=WorkspaceSyncer(
             root,

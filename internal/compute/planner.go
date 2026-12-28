@@ -50,7 +50,7 @@ const (
 	WaitNoOffer CapacityWait = "no_offer"
 )
 
-func (w CapacityWait) Message() string {
+func (w CapacityWait) OperatorMessage() string {
 	switch w {
 	case WaitNone:
 		return ""
@@ -80,10 +80,10 @@ func (w CapacityWait) Message() string {
 }
 
 func (w CapacityWait) CustomerMessage() string {
-	switch w {
-	case WaitNone:
+	if w == WaitNone {
 		return ""
-	case WaitProvisioning:
+	}
+	if w == WaitProvisioning {
 		return "a machine is starting for it"
 	}
 	return "no machine that fits is available yet"

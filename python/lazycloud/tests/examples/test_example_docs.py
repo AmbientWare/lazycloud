@@ -11,6 +11,7 @@ import pytest
 from lazycloud.cli.execution import DEFAULT_PROGRAM
 from lazycloud.cli.main import build_public_cli
 from lazycloud.example_catalog import Example, ExampleProject, example_catalog, write_projects
+from lazycloud.exceptions import ProgramError
 from lazycloud.programs import Selection, load_program
 from lazycloud.terminal import Terminal
 from typer.testing import CliRunner
@@ -133,8 +134,13 @@ def load(target: str, project: ExampleProject, monkeypatch: pytest.MonkeyPatch) 
     while True:
         try:
             return load_program(target, terminal=Terminal(quiet=True))
-        except ModuleNotFoundError as missing:
-            if not missing.name or missing.name.partition(".")[0] in top_level_modules(project):
+        except ProgramError as failed:
+            missing = failed.__cause__
+            if (
+                not isinstance(missing, ModuleNotFoundError)
+                or not missing.name
+                or missing.name.partition(".")[0] in top_level_modules(project)
+            ):
                 raise
             monkeypatch.setitem(sys.modules, missing.name, MagicMock())
 

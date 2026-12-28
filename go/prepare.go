@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"uuid"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -21,9 +20,9 @@ import (
 const maxRecordBytes = 1 << 20
 
 type preview struct {
-	ID        uuid.UUID `json:"preview_id"`
-	URL       string    `json:"url"`
-	ExpiresAt float64   `json:"expires_at"`
+	ID        string  `json:"preview_id"`
+	URL       string  `json:"url"`
+	ExpiresAt float64 `json:"expires_at"`
 }
 
 func previewRecord(c platform, app string, kind api.PreviewKind, name string) (string, error) {
@@ -54,7 +53,7 @@ func (c platform) runningPreview(ctx context.Context, app string, kind api.Previ
 	}
 	running = json.Unmarshal(data, &found) == nil && found.ExpiresAt > float64(time.Now().Unix())
 	if running {
-		state, err := fetch[api.Preview](ctx, c, apiRequest{method: http.MethodGet, path: []string{"previews", found.ID.String()}})
+		state, err := fetch[api.Preview](ctx, c, apiRequest{method: http.MethodGet, path: []string{"previews", found.ID}})
 		if err != nil && !hasCode(err, CodeNotFound) {
 			return found, false, err
 		}
@@ -79,7 +78,7 @@ type releaseKey struct{ endpoint, workspace, reference string }
 
 type preparedRelease struct {
 	turn chan struct{}
-	id   uuid.UUID
+	id   string
 }
 
 func (p *preparedReleases) entry(key releaseKey) *preparedRelease {
@@ -94,18 +93,18 @@ func (p *preparedReleases) entry(key releaseKey) *preparedRelease {
 	return p.releases[key]
 }
 
-func (p *preparedReleases) release(ctx context.Context, c platform, reference string, again bool, prepare func() (uuid.UUID, error)) (uuid.UUID, error) {
+func (p *preparedReleases) release(ctx context.Context, c platform, reference string, again bool, prepare func() (string, error)) (string, error) {
 	entry := p.entry(releaseKey{endpoint: c.endpoint, workspace: c.workspace, reference: reference})
 	select {
 	case entry.turn <- struct{}{}:
 	case <-ctx.Done():
-		return uuid.Nil(), cause(ctx)
+		return "", cause(ctx)
 	}
 	defer func() { <-entry.turn }()
-	if again || entry.id == uuid.Nil() {
+	if again || entry.id == "" {
 		id, err := prepare()
 		if err != nil {
-			return uuid.Nil(), err
+			return "", err
 		}
 		entry.id = id
 	}
@@ -120,16 +119,16 @@ func (a *App) reference(selected string) (string, error) {
 	return a.File + ":" + a.name + "." + selected, nil
 }
 
-func (a *App) workingTree(ctx context.Context, c platform, selected string, again bool) (uuid.UUID, error) {
+func (a *App) workingTree(ctx context.Context, c platform, selected string, again bool) (string, error) {
 	reference, err := a.reference(selected)
 	if err != nil {
-		return uuid.Nil(), err
+		return "", err
 	}
-	return a.prepared.release(ctx, c, reference, again, func() (uuid.UUID, error) {
+	return a.prepared.release(ctx, c, reference, again, func() (string, error) {
 		release, err := askCLI[struct {
-			ID uuid.UUID `json:"release_id"`
+			ID string `json:"release_id"`
 		}](ctx, "prepare", reference)
-		if err == nil && release.ID == uuid.Nil() {
+		if err == nil && release.ID == "" {
 			err = &CLIError{Command: "prepare " + reference, Message: "it gave no release id; update the CLI"}
 		}
 		return release.ID, err
@@ -144,26 +143,26 @@ type containerWorkload struct {
 	sync      bool
 }
 
-func (w containerWorkload) release(ctx context.Context, c platform, again bool) (uuid.UUID, error) {
+func (w containerWorkload) release(ctx context.Context, c platform, again bool) (string, error) {
 	defined, err := define(w.app, w.workload)
 	if err != nil {
-		return uuid.Nil(), err
+		return "", err
 	}
 	reference := w.app.name + ":" + string(defined.spec.Kind) + ":" + defined.name
-	return w.app.prepared.release(ctx, c, reference, again, func() (uuid.UUID, error) { return w.prepare(ctx, c, defined.spec) })
+	return w.app.prepared.release(ctx, c, reference, again, func() (string, error) { return w.prepare(ctx, c, defined.spec) })
 }
 
-func (w containerWorkload) prepare(ctx context.Context, c platform, spec api.WorkloadSpec) (uuid.UUID, error) {
+func (w containerWorkload) prepare(ctx context.Context, c platform, spec api.WorkloadSpec) (string, error) {
 	if err := ensureDatabases(ctx, w.databases); err != nil {
-		return uuid.Nil(), err
+		return "", err
 	}
 	image, err := w.machineImage(ctx, spec.Placement)
 	if err != nil {
-		return uuid.Nil(), err
+		return "", err
 	}
 	built, err := image.build(ctx, c)
 	if err != nil {
-		return uuid.Nil(), err
+		return "", err
 	}
 	spec.Image.ImageID = &built.ID
 	if built.PythonVersion != nil {
@@ -173,16 +172,16 @@ func (w containerWorkload) prepare(ctx context.Context, c platform, spec api.Wor
 	}
 	directory, err := os.Getwd()
 	if err != nil {
-		return uuid.Nil(), fmt.Errorf("find the working directory: %w", err)
+		return "", fmt.Errorf("find the working directory: %w", err)
 	}
 	var files []string
 	if w.sync {
 		if files, err = sourceFiles(directory); err != nil {
-			return uuid.Nil(), err
+			return "", err
 		}
 	}
 	if spec.Source.Sha256, err = c.storeFiles(ctx, directory, files); err != nil {
-		return uuid.Nil(), err
+		return "", err
 	}
 	release, err := fetch[Release](ctx, c, apiRequest{method: http.MethodPost, path: []string{"apps", w.app.name, "releases"}, body: spec})
 	return release.ID, err

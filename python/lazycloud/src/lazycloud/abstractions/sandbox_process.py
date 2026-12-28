@@ -1,17 +1,16 @@
 from __future__ import annotations
 
-import shlex
 import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from io import StringIO
 from typing import TypeVar
-from uuid import UUID
 
+from lazycloud._shared.commands import command_words
 from lazycloud.aio import AsyncTwin, threaded, to_thread
 from lazycloud.clients.workloads import PROCESS_WAIT_SECONDS, WorkloadsClient
 from lazycloud.contracts.api import ProcessRequest
-from lazycloud.exceptions import SandboxProcessError, SandboxProcessTimeoutError, SdkError
+from lazycloud.exceptions import SandboxProcessError, SdkError
 from lazycloud.results import ProcessInfo
 from lazycloud.session.task import retry_transient
 
@@ -28,7 +27,7 @@ class SandboxProcess:
     pid: int
     command: str
     _id: str = field(repr=False)
-    _container: UUID = field(repr=False)
+    _container: str = field(repr=False)
     _client: WorkloadsClient = field(repr=False)
     _ended: ProcessInfo | None = field(default=None, init=False, repr=False)
 
@@ -42,7 +41,7 @@ class SandboxProcess:
     def wait(self, timeout: float | None = None) -> ProcessInfo:
         """The process once it exited, whatever its exit code.
 
-        Raises `SandboxProcessTimeoutError` when `timeout` seconds pass first; the
+        Raises `TimeoutError` when `timeout` seconds pass first; the
         process keeps running.
         """
         waited = _Wait(self, timeout)
@@ -90,7 +89,7 @@ class SandboxProcess:
         except SdkError as exc:
             raise SandboxProcessError(
                 f"process {self.pid} ({self.command}): {exc}",
-                container_id=str(self._container),
+                container_id=self._container,
                 command=self.command,
             ) from exc
 
@@ -138,10 +137,9 @@ class _Wait:
             hold = max(0.0, min(hold, self._deadline - time.monotonic()))
         info = self._process._read(hold)
         if info.running and self._deadline is not None and time.monotonic() >= self._deadline:
-            raise SandboxProcessTimeoutError(
-                f"process {self._process.pid} did not exit within {self._timeout} seconds",
-                container_id=str(self._process._container),
-                command=self._process.command,
+            raise TimeoutError(
+                f"process {self._process.pid} ({self._process.command}) "
+                f"did not exit within {self._timeout} seconds"
             )
         return info
 
@@ -160,24 +158,24 @@ class _Unread:
 
 def start_process(
     client: WorkloadsClient,
-    container_id: UUID,
+    container_id: str,
     command: str | Iterable[str],
     *,
     cwd: str,
     env: Mapping[str, str] | None,
 ) -> SandboxProcess:
-    words = shlex.split(command) if isinstance(command, str) else [str(word) for word in command]
+    words = command_words(command)
     line = " ".join(words)
     try:
         if not words:
             raise ValueError("the command is empty")
         request = ProcessRequest.model_validate(
-            {"args": words, "cwd": cwd, **({"env": dict(env)} if env else {})}
+            {"args": list(words), "cwd": cwd, **({"env": dict(env)} if env else {})}
         )
         started = client.start_process(container_id, request)
     except (SdkError, ValueError) as exc:
         raise SandboxProcessError(
-            f"start {line!r}: {exc}", container_id=str(container_id), command=line
+            f"start {line!r}: {exc}", container_id=container_id, command=line
         ) from exc
     return SandboxProcess(started.pid, line, started.process_id, container_id, client)
 

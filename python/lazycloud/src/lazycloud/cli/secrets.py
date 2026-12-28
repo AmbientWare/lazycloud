@@ -14,9 +14,9 @@ from lazycloud.cli.components.output import (
     table,
 )
 from lazycloud.cli.components.prompts import confirm_destructive
-from lazycloud.cli.control import api_session
 from lazycloud.clients.api import pages
 from lazycloud.contracts.api import Secret, SecretValue
+from lazycloud.control import api_session
 
 MASKED_SECRET_VALUE = "********"
 
@@ -31,7 +31,7 @@ def secret_list(
     ctx: typer.Context,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     secrets = [
         item
         for page in pages(lambda cursor: client.list_secrets(selected, cursor=cursor, limit=100))
@@ -52,7 +52,7 @@ def secret_create(
     value: ValueArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     secret = client.set_secret(selected, name, value, exists=False)
     emit(
         ctx,
@@ -68,7 +68,7 @@ def secret_update(
     value: ValueArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     secret = client.set_secret(selected, name, value, exists=True)
     emit(
         ctx,
@@ -90,7 +90,7 @@ def secret_delete(
         consequence="Workloads that name this secret cannot deploy or start without it.",
         yes=yes,
     )
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     client.delete_secret(selected, name)
     emit_deleted(ctx, name, key="name")
 
@@ -105,7 +105,7 @@ def secret_show(
     ] = False,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     secret: Secret | SecretValue
     if reveal:
         secret = client.get_secret_value(selected, name)
@@ -128,9 +128,9 @@ def secret_show(
     )
 
 
-def _secret_payload(secret: Secret, *, value: str = MASKED_SECRET_VALUE) -> dict[str, object]:
+def _secret_payload(secret: Secret) -> dict[str, object]:
     payload: dict[str, object] = secret.model_dump(mode="json")
-    payload["value"] = value
+    payload["value"] = MASKED_SECRET_VALUE
     return payload
 
 

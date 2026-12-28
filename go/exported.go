@@ -75,13 +75,18 @@ type DeployedEndpoint[In, Out any] struct {
 	Timeout time.Duration
 }
 
-// Request calls the endpoint and reads its answer. An answer that is not a
-// success is an APIError, except when Out is *Response, which holds any.
-func (e DeployedEndpoint[In, Out]) Request(ctx context.Context, in In) (Out, error) {
+// Call calls the endpoint and reads its answer. An answer that is not a
+// success is an APIError.
+func (e DeployedEndpoint[In, Out]) Call(ctx context.Context, in In) (Out, error) {
+	return readAnswer[Out](e.Request(ctx, in))
+}
+
+// Request calls the endpoint and returns its answer, whatever its status.
+func (e DeployedEndpoint[In, Out]) Request(ctx context.Context, in In) (*Response, error) {
 	endpoint := Endpoint[In, Out]{app: NewApp(e.App.Name), name: e.Name, options: EndpointOptions{
 		Methods: e.Methods, HTTPOptions: HTTPOptions{Timeout: e.Timeout},
 	}}
-	return readAnswer[Out](endpoint.Request(e.App.in(ctx), in, Target{Via: ViaDeployed}))
+	return endpoint.Request(e.App.in(ctx), in, Target{Via: ViaDeployed})
 }
 
 // DeployedWeb is a web app of a DeployedApp.
@@ -196,6 +201,10 @@ func readAnswer[Out any](response *Response, err error) (Out, error) {
 	case *None:
 	case *[]byte:
 		*into = response.Body
+	case *jsontext.Value:
+		if *into = response.Body; !response.isJSON() {
+			*into, err = jsontext.AppendQuote(nil, response.Body)
+		}
 	default:
 		target := reflect.ValueOf(into).Elem()
 		if !response.isJSON() && readsText(target.Type()) {

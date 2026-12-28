@@ -30,13 +30,11 @@ from lazycloud.cli.components.output import (
     table,
 )
 from lazycloud.cli.components.results import emit_result
-from lazycloud.cli.control import api_session, selected_app
+from lazycloud.cli.control import selected_app
 from lazycloud.cli.logs import print_logs
-from lazycloud.clients.api import pages
+from lazycloud.control import api_session
 from lazycloud.exceptions import ApiError
 from lazycloud.session.task import TERMINAL_STATUSES, task_from_id
-
-PAGE_ROWS = 1000
 
 task_app = typer.Typer(help="Inspect and manage tasks.")
 
@@ -50,19 +48,17 @@ def task_list(
     app: AppOption = None,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     name = selected_app(client, selected_workspace, app)
     tasks = first_rows(
-        pages(
-            lambda cursor: client.list_tasks(
-                selected_workspace, app=name, limit=min(PAGE_ROWS, limit), cursor=cursor
-            )
+        lambda cursor, size: client.list_tasks(
+            selected_workspace, app=name, limit=size, cursor=cursor
         ),
         lambda page: page.tasks,
         limit,
     )
     rows: list[list[object]] = [
-        [item.function, item.status.value, timestamp(item.created_at), str(item.id)]
+        [item.function, item.status.value, timestamp(item.created_at), item.id]
         for item in tasks.items
     ]
     emit_rows(ctx, tasks, table("Tasks", ["workload", "status", "created", "id"], rows))
@@ -74,7 +70,7 @@ def task_show(
     task_id: TaskIdArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     task = client.get_task(selected_workspace, parse_id(task_id, "TASK_ID"))
     summary: dict[str, JsonValue] = {
         "workload": task.function,
@@ -90,7 +86,7 @@ def task_show(
     if task.finished_at is not None:
         summary["finished"] = timestamp(task.finished_at)
     if task.container_id is not None:
-        summary["container"] = str(task.container_id)
+        summary["container"] = task.container_id
     if task.failure is not None:
         failure = task.failure
         summary["error"] = f"{failure.type}: {failure.message}" if failure.type else failure.message
@@ -131,7 +127,7 @@ def task_result(
                 hint=f"Run `lazycloud task result {task_id}` to wait for it.",
             ),
         )
-        return
+        raise typer.Exit(code=1)
     if result.error is not None:
         raise result.error
     emit_result(ctx, result.value, output=output)
@@ -146,7 +142,7 @@ def task_logs(
     timestamps: TimestampsOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     stream = partial(client.stream_task_logs, selected_workspace, parse_id(task_id, "TASK_ID"))
     print_logs(ctx, stream, tail=tail, follow=follow, timestamps=timestamps)
 
@@ -157,7 +153,7 @@ def task_rerun(
     task_id: TaskIdArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     task = client.rerun_task(selected_workspace, parse_id(task_id, "TASK_ID"))
     emit(
         ctx,
@@ -176,7 +172,7 @@ def task_cancel(
     task_ids: Annotated[list[str], typer.Argument(metavar="TASK_ID", help="IDs of the tasks.")],
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     response = client.cancel_tasks(
         selected_workspace, list(dict.fromkeys(parse_id(item, "TASK_ID") for item in task_ids))
     )
@@ -184,11 +180,11 @@ def task_cancel(
     unknown: list[str] = []
     for task_id in response.skipped:
         try:
-            finished[str(task_id)] = client.get_task(selected_workspace, task_id).status.value
+            finished[task_id] = client.get_task(selected_workspace, task_id).status.value
         except ApiError as exc:
             if exc.status_code != 404:
                 raise
-            unknown.append(str(task_id))
+            unknown.append(task_id)
     summary: dict[str, JsonValue] = {"cancelled": len(response.cancelled)}
     if finished:
         summary["already finished"] = finished

@@ -263,7 +263,7 @@ type PodOptions struct {
 	SSH bool
 }
 
-// DevboxOptions configures a development machine. RootDisk is its disk, so
+// DevboxOptions configures a devbox. RootDisk is its disk, so
 // Resources.Disk is refused.
 type DevboxOptions struct {
 	Resources

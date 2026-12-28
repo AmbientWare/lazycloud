@@ -147,7 +147,7 @@ var (
 	_ = app.Function("nested", func(context.Context, lazycloud.None) (Branch, error) { return Branch{}, nil }, lazycloud.FunctionOptions{})
 
 	_ = app.Function("media", func(_ context.Context, in struct {
-		Photo lazycloud.ImageFile `json:"photo" schema:"formats=png,max=1024x1024"`
+		Photo lazycloud.ImageFile `json:"photo" schema:"allowed_formats=png,max_size=1024x1024"`
 		Notes lazycloud.File      `json:"notes"`
 	}) (any, error) {
 		return in.Photo, nil

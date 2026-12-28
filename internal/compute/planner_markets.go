@@ -45,7 +45,7 @@ func publishedMarket(mp MarketPlan, actions []FleetAction) PublishedMarket {
 	out.Decision = fmt.Sprintf("load %s, running free %s of %s, starting %s, reserve ready %s of %s, preparing %s, short %s and %s, actions [%s], reason %q",
 		describe(mp.Load), describe(mp.WarmFree), describe(mp.WarmTarget), describe(mp.WarmPending), describe(mp.ReserveReady),
 		describe(mp.StoppedTarget), describe(mp.ReservePending), describe(mp.Shortfall), describe(mp.StoppedShortfall),
-		strings.Join(names, ", "), mp.Reason.Message())
+		strings.Join(names, ", "), mp.Reason.OperatorMessage())
 	return out
 }
 

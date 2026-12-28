@@ -82,24 +82,20 @@ def resolve_login_endpoint(endpoint: str | None, existing: ClientProfile) -> str
 
 
 class LoginTokenSource(StrEnum):
-    Provided = "provided"
-    Environment = "environment"
-    Device = "device"
+    provided = "provided"
+    environment = "environment"
+    device = "device"
 
 
 def resolve_login_token(token: str | None) -> tuple[str, LoginTokenSource]:
     if token is not None:
-        if _requests_device_login(token):
-            return "", LoginTokenSource.Device
-        return token.strip(), LoginTokenSource.Provided
+        if not token.strip():
+            raise typer.BadParameter("the token is empty", param_hint="--token")
+        return token.strip(), LoginTokenSource.provided
     environment_token = settings().token.strip()
     if environment_token:
-        return environment_token, LoginTokenSource.Environment
-    return "", LoginTokenSource.Device
-
-
-def _requests_device_login(token: str) -> bool:
-    return not token.strip()
+        return environment_token, LoginTokenSource.environment
+    return "", LoginTokenSource.device
 
 
 def device_login_client_name() -> str:
@@ -112,17 +108,17 @@ def device_login(
     *,
     client_name: str,
     announce: Callable[[DeviceLogin], None],
-    sleep: Callable[[float], None] | None = None,
-    timeout_seconds: float = DEVICE_LOGIN_TIMEOUT_SECONDS,
 ) -> DeviceLoginResult:
     with ApiClient(endpoint=endpoint, token="") as client:
         try:
             started = client.start_device_login(client_name)
             announce(started)
-            deadline = monotonic() + min(timeout_seconds, float(started.expires_in_seconds))
+            deadline = monotonic() + min(
+                DEVICE_LOGIN_TIMEOUT_SECONDS, float(started.expires_in_seconds)
+            )
             interval = float(max(started.poll_interval_seconds, 1))
             while monotonic() < deadline:
-                (sleep or time.sleep)(interval)
+                time.sleep(interval)
                 claim = client.poll_device_login(started.device_code)
                 interval = float(max(claim.poll_interval_seconds, 1))
                 if claim.status in (DeviceTokenStatus.pending, DeviceTokenStatus.slow_down):
@@ -219,7 +215,7 @@ def login(
     selected_tls = tls if tls is not None else existing.tls
     selected_token, token_source = resolve_login_token(token)
     selected_endpoint_url = endpoint_url(selected_endpoint, tls=selected_tls)
-    if token_source is LoginTokenSource.Device:
+    if token_source is LoginTokenSource.device:
         try:
             result = device_login(
                 selected_endpoint_url,
@@ -410,10 +406,9 @@ def _stored_profile_or_default(name: str) -> ClientProfile:
         return ClientProfile(name=name)
 
 
-def profile_payload(profile: ClientProfile, *, include_token: bool = False) -> dict[str, object]:
+def profile_payload(profile: ClientProfile) -> dict[str, object]:
     payload = profile.model_dump(mode="json")
-    token = profile.token.get_secret_value()
-    payload["token"] = token if include_token else ("set" if token else "")
+    payload["token"] = "set" if profile.token.get_secret_value() else ""
     return payload
 
 

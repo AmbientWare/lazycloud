@@ -16,9 +16,8 @@ from lazycloud.cli.components.output import (
     table,
 )
 from lazycloud.cli.components.prompts import confirm_destructive
-from lazycloud.cli.control import workspace_storage
-from lazycloud.clients.api import pages
 from lazycloud.contracts.api import ErrorCode
+from lazycloud.control import storage_client
 from lazycloud.exceptions import ApiError
 
 artifact_app = typer.Typer(help="Browse artifacts, inspect storage usage, and delete files.")
@@ -36,12 +35,15 @@ def artifact_list(
     limit: LimitOption = 100,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client = workspace_storage(workspace=workspace)
+    client = storage_client(workspace)
     task = parse_id(task_id, "--task-id") if task_id is not None else None
     artifacts = first_rows(
-        pages(lambda cursor: client.list_artifacts(task_id=task, search=search, cursor=cursor)),
+        lambda cursor, size: client.list_artifacts(
+            task_id=task, search=search, limit=size, cursor=cursor
+        ),
         lambda page: page.artifacts,
         limit,
+        page_size=100,
     )
     rows: list[list[object]] = [
         [
@@ -49,7 +51,7 @@ def artifact_list(
             item.state.value,
             binary_size(item.size_bytes),
             timestamp(item.created_at),
-            str(item.id),
+            item.id,
         ]
         for item in artifacts.items
     ]
@@ -58,9 +60,7 @@ def artifact_list(
 
 @artifact_app.command("usage", help="Show how much artifacts store.")
 def artifact_usage(ctx: typer.Context, workspace: WorkspaceOption = None) -> None:
-    print_payload(
-        ctx, workspace_storage(workspace=workspace).get_artifact_summary().model_dump(mode="json")
-    )
+    print_payload(ctx, storage_client(workspace).get_artifact_summary().model_dump(mode="json"))
 
 
 @artifact_app.command("delete", help="Delete an artifact.")
@@ -77,7 +77,7 @@ def artifact_delete(
         consequence="This permanently removes the artifact and settles its storage charges.",
         yes=yes,
     )
-    if not workspace_storage(workspace=workspace).delete_artifacts([selected]):
+    if not storage_client(workspace).delete_artifacts([selected]):
         raise ApiError(status_code=404, code=ErrorCode.not_found, message="artifact not found")
     emit_deleted(ctx, selected, key="id")
 

@@ -28,4 +28,10 @@ def serve(
     terminal = command_terminal()
     with control_workspace_scope(workspace or ""):
         workload = load_program(reference, terminal=terminal).only("serve", PREVIEWED_KINDS)
-        serve_workload(workload, timeout=timeout or 0, sync_dir=sync_dir, terminal=terminal)
+        serve_workload(
+            workload,
+            timeout=timeout or 0,
+            sync_dir=sync_dir,
+            workspace=workspace or workload.workspace,
+            terminal=terminal,
+        )

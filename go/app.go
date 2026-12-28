@@ -161,7 +161,7 @@ func (a *App) Pod(name string, options PodOptions) *Pod {
 	return p
 }
 
-// Devbox registers a development machine: a pod reached over SSH whose root
+// Devbox registers a devbox: a pod reached over SSH whose root
 // filesystem is a disk, so everything written outside a volume survives a stop
 // or a move to another host.
 func (a *App) Devbox(name string, options DevboxOptions) *Pod {

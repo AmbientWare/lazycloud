@@ -6,11 +6,12 @@ import os
 import shutil
 import sys
 import tomllib
+import traceback
 from pathlib import Path
 
 from lazycloud._shared.env import importing_user_code
 from lazycloud.abstractions.app import App
-from lazycloud.exceptions import ProgramError
+from lazycloud.exceptions import ProgramError, SdkError
 from lazycloud.programs import AppFunctions
 from lazycloud.references import module_name
 from lazycloud.self_update import runs_as_a_tool
@@ -25,7 +26,10 @@ def load_module(file: Path) -> tuple[AppFunctions, ...]:
     if current_directory not in sys.path:
         sys.path.insert(0, current_directory)
     with importing_user_code(), contextlib.redirect_stdout(sys.stderr):
-        module = importlib.import_module(name)
+        try:
+            module = importlib.import_module(name)
+        except Exception as exc:
+            raise _located(exc) from exc
     if Path(module.__file__ or "").resolve() != file.resolve():
         raise ProgramError(
             f"{file} has the name of another Python module, {name}", hint="Rename the file."
@@ -37,6 +41,31 @@ def load_module(file: Path) -> tuple[AppFunctions, ...]:
             hint='Create one with lazycloud.App("name"), or import the one its workloads use.',
         )
     return tuple(app._functions() for app in apps.values())
+
+
+def _located(error: Exception) -> ProgramError:
+    message = f"{type(error).__name__}: {error}"
+    if isinstance(error, SdkError):
+        message = str(error)
+    elif isinstance(error, SyntaxError):
+        message = f"{type(error).__name__}: {error.msg}"
+    lines = [
+        (Path(frame.filename), frame.lineno)
+        for frame in traceback.extract_tb(error.__traceback__)
+        if frame.filename.endswith(".py")
+    ]
+    if isinstance(error, SyntaxError) and error.filename:
+        lines.append((Path(error.filename), error.lineno))
+    here = Path.cwd()
+    own = [
+        (path.relative_to(here), line)
+        for path, line in lines
+        if path.is_relative_to(here) and not {"site-packages", ".venv"} & set(path.parts)
+    ]
+    if own:
+        path, line = own[-1]
+        message = f"{path}:{line}: {message}"
+    return ProgramError(message, hint=error.hint if isinstance(error, ProgramError) else "")
 
 
 def _enter_project(file: Path) -> None:

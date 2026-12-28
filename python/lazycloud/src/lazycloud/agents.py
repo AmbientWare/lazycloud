@@ -14,10 +14,10 @@ from lazycloud.exceptions import ImageBuildError
 class Agent(StrEnum):
     """A coding agent a devbox can install."""
 
-    Codex = "codex"
-    ClaudeCode = "claude"
-    OpenCode = "opencode"
-    Pi = "pi"
+    codex = "codex"
+    claude = "claude"
+    opencode = "opencode"
+    pi = "pi"
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ class AgentInstallation:
 
 
 AGENT_INSTALLATIONS = {
-    Agent.Codex: AgentInstallation(
+    Agent.codex: AgentInstallation(
         "Codex",
         "@openai/codex",
         ("codex", "login"),
@@ -47,20 +47,20 @@ AGENT_INSTALLATIONS = {
         ("codex", "login", "status"),
         (AgentSystemDependency("ps", "procps"),),
     ),
-    Agent.ClaudeCode: AgentInstallation(
+    Agent.claude: AgentInstallation(
         "Claude Code",
         "@anthropic-ai/claude-code",
         ("claude", "auth", "login"),
         "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json",
         ("claude", "auth", "status"),
     ),
-    Agent.OpenCode: AgentInstallation(
+    Agent.opencode: AgentInstallation(
         "OpenCode",
         "opencode-ai",
         ("opencode", "auth", "login"),
         "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json",
     ),
-    Agent.Pi: AgentInstallation(
+    Agent.pi: AgentInstallation(
         "Pi",
         "@earendil-works/pi-coding-agent",
         ("pi",),
@@ -70,11 +70,11 @@ AGENT_INSTALLATIONS = {
 
 _NODE_VERSION = "22.23.3"
 _NODE_RELEASES = {
-    Architecture.Amd64: (
+    Architecture.amd64: (
         "x64",
         "df450af89261115ef9f9e3830c3eeb2cc9213b63c720b1af623cb5dcbe2e02de",
     ),
-    Architecture.Arm64: (
+    Architecture.arm64: (
         "arm64",
         "a44aeb94849a299b22df10b9e622ec2f605c2183501bc40590705131de7c740f",
     ),
@@ -120,7 +120,7 @@ def agent_install_commands(agents: Iterable[Agent], architecture: Architecture) 
     )
     return [
         "command -v apt-get >/dev/null || "
-        "{ echo 'Agent harness installation requires a Debian or Ubuntu image' >&2; exit 1; }; "
+        "{ echo 'Installing an agent requires a Debian or Ubuntu image' >&2; exit 1; }; "
         "apt-get update && "
         "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "
         f"ca-certificates curl git xz-utils libstdc++6 libatomic1 {system_packages} "

@@ -10,8 +10,8 @@ from lazycloud.abstractions.disk import disks
 from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import emit_deleted, emit_list, table
 from lazycloud.cli.components.prompts import confirm_destructive
-from lazycloud.cli.control import workspace_storage
 from lazycloud.contracts import api
+from lazycloud.control import storage_client
 
 disk_app = typer.Typer(help="Manage durable disks.")
 
@@ -71,5 +71,5 @@ def disk_delete(
         consequence="Deleting this disk removes everything written to it.",
         yes=yes,
     )
-    workspace_storage(workspace=workspace).delete_disk(name)
+    storage_client(workspace).delete_disk(name)
     emit_deleted(ctx, name, key="name")

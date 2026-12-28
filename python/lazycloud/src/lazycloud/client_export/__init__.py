@@ -13,7 +13,7 @@ from typing import TypedDict
 from lazycloud._shared.app_name import validate_app_name
 from lazycloud.client_export.contracts import OpenApiSources, ResourceKind, read_app
 from lazycloud.client_export.schemas import ClientGenerationError
-from lazycloud.control import api_client, require_workspace, resolve_control_client_config
+from lazycloud.control import api_session
 from lazycloud.json_contracts import JsonValue, parse_json_object, validate_json_object
 from lazycloud.programs.languages import DEFAULT_LANGUAGE, LANGUAGES
 
@@ -49,9 +49,8 @@ def write_client_package(
     name = validate_app_name(app)
     output = output or LANGUAGES[language].clients
     lock = _read_lock(output, language)
-    config = resolve_control_client_config(workspace=workspace)
-    selected_workspace = require_workspace(config)
-    with api_client(config) as client:
+    client, selected_workspace = api_session(workspace)
+    with client:
         exported = read_app(
             client,
             selected_workspace,
@@ -84,14 +83,14 @@ def write_client_package(
                 "name": item.name,
                 "kind": item.kind.value,
                 "deployment_version": item.deployment_version,
-                "release_id": str(item.release_id),
+                "release_id": item.release_id,
             }
             for item in manifests
         ],
         "web_without_schema": [
             item.manifest.name
             for item in exported.resources
-            if item.manifest.kind is ResourceKind.Web and item.routes is None
+            if item.manifest.kind is ResourceKind.web and item.routes is None
         ],
     }
 

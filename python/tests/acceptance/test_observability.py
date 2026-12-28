@@ -86,6 +86,6 @@ def test_a_task_on_a_host_is_seen_as_it_changes_with_its_containers_start_and_it
 
     def measured() -> bool:
         metrics = api.get(f"{TEAM}/containers/{container}/metrics").raise_for_status().json()
-        return any(p["cpu_millicores"] > 0 and p["memory_rss_bytes"] > 0 for p in metrics["points"])
+        return any(p["cpu_millis"] > 0 and p["memory_rss_bytes"] > 0 for p in metrics["points"])
 
     eventually(measured, seconds=120)

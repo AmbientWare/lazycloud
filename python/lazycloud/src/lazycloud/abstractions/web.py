@@ -47,14 +47,14 @@ class _Application(DecoratedApplication, HttpOptions):
         super().__post_init__()
         update_wrapper(self, self._func)
 
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+    def __call__(self, /, *args: Any, **kwargs: Any) -> Any:
         if is_local():
             raise FunctionOperationError(
                 f"{self.name} answers over HTTP; call .local(...) to run it in this process"
             )
         return self.local(*args, **kwargs)
 
-    def local(self, *args: Any, **kwargs: Any) -> Any:
+    def local(self, /, *args: Any, **kwargs: Any) -> Any:
         """Call what the decorator wraps, in this process."""
         if len(args) == 3 and not kwargs and isinstance(args[0], Mapping):
             return self._serve(args[0], args[1], args[2])
@@ -119,10 +119,16 @@ class TargetedWeb:
         json: object | None = None,
     ) -> Response:
         """Send one request to the web app."""
+        web = self._web
         return send_to_workload(
-            self._web,
+            web._connection,
             "web",
-            self._target,
+            web._app,
+            web.name,
+            workspace=web._workspace,
+            timeout=web.timeout,
+            target=self._target,
+            authorized=web.authorized,
             method=method,
             path=path,
             query=query,
@@ -151,12 +157,12 @@ class Realtime(_Application):
 
 
 class WebDefinition(HttpDefinition[Web]):
-    kind = DeploymentKind.Web
+    kind = DeploymentKind.web
     http_kind = "web"
 
 
 class RealtimeDefinition(HttpDefinition[Realtime]):
-    kind = DeploymentKind.Web
+    kind = DeploymentKind.web
     http_kind = "realtime"
 
 

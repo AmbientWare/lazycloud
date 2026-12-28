@@ -1,52 +1,39 @@
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypeVar
-from uuid import UUID
-
-from pydantic import ValidationError
 
 from lazycloud.aio import AsyncTwin, threaded
 from lazycloud.clients.workloads import WorkloadsClient
 from lazycloud.contracts.api import FindInFilesRequest, ReplaceInFilesRequest
-from lazycloud.exceptions import SandboxFileError, SdkError
+from lazycloud.exceptions import SdkError
 from lazycloud.results import FileInfo, FileMatches, ReplacedFiles
-
-T = TypeVar("T")
 
 
 @dataclass(frozen=True, slots=True)
 class SandboxFiles:
     """A sandbox's files. A relative path is one under /workspace."""
 
-    _container: UUID = field(repr=False)
+    _container: str = field(repr=False)
     _client: WorkloadsClient = field(repr=False)
 
     def stat(self, path: str | Path) -> FileInfo:
-        return self._call("stat", path, self._client.stat_file)
+        return self._client.stat_file(self._container, str(path))
 
     def list(self, path: str | Path) -> builtins.list[FileInfo]:
         """A directory's entries. One with more than 10,000 is an error."""
-        listed = self._call("list", path, self._client.list_files)
+        listed = self._client.list_files(self._container, str(path))
         if listed.truncated:
-            raise self._failure(
-                "list", path, "the directory holds more entries than one listing returns"
-            )
+            raise SdkError(f"{path} holds more entries than one listing returns")
         return listed.files
 
     def read(self, path: str | Path) -> bytes:
-        return self._call("read", path, self._client.download_file).data
+        return self._client.download_file(self._container, str(path)).data
 
     def write(self, path: str | Path, data: bytes, *, mode: int = 0o644) -> None:
         """Write a whole file and the directories above it."""
-        self._call(
-            "write",
-            path,
-            lambda container, name: self._client.upload_file(container, name, data, mode=mode),
-        )
+        self._client.upload_file(self._container, str(path), data, mode=mode)
 
     def upload(self, local_path: str | Path, path: str | Path) -> None:
         self.write(path, Path(local_path).read_bytes())
@@ -59,56 +46,28 @@ class SandboxFiles:
 
     def delete(self, path: str | Path) -> None:
         """Delete a file. A missing one is no error; a directory is."""
-        self._call("delete", path, self._client.delete_file)
+        self._client.delete_file(self._container, str(path))
 
     def create_dir(self, path: str | Path, *, mode: int = 0o755) -> None:
-        self._call(
-            "create directory",
-            path,
-            lambda container, name: self._client.create_directory(container, name, mode=mode),
-        )
+        self._client.create_directory(self._container, str(path), mode=mode)
 
     def delete_dir(self, path: str | Path) -> None:
         """Delete a directory and everything in it. A missing one is no error."""
-        self._call("delete directory", path, self._client.delete_directory)
+        self._client.delete_directory(self._container, str(path))
 
     def find(self, path: str | Path, text: str) -> FileMatches:
         """Where the text files under a path hold a literal text."""
-        return self._call(
-            "find in",
-            path,
-            lambda container, name: self._client.find_in_files(
-                container, FindInFilesRequest(path=name, pattern=text)
-            ),
-        )
+        request = FindInFilesRequest(path=str(path), pattern=text)
+        return self._client.find_in_files(self._container, request)
 
     def replace(self, path: str | Path, old: str, new: str) -> ReplacedFiles:
         """Put another text in place of a literal one in the text files under a path."""
-        return self._call(
-            "replace in",
-            path,
-            lambda container, name: self._client.replace_in_files(
-                container, ReplaceInFilesRequest(path=name, pattern=old, replacement=new)
-            ),
-        )
+        request = ReplaceInFilesRequest(path=str(path), pattern=old, replacement=new)
+        return self._client.replace_in_files(self._container, request)
 
     @property
     def aio(self) -> AsyncSandboxFiles:
         return AsyncSandboxFiles(self)
-
-    def _call(self, operation: str, path: str | Path, call: Callable[[UUID, str], T]) -> T:
-        try:
-            return call(self._container, str(path))
-        except (SdkError, ValidationError) as exc:
-            raise self._failure(operation, path, exc) from exc
-
-    def _failure(self, operation: str, path: str | Path, reason: object) -> SandboxFileError:
-        return SandboxFileError(
-            f"{operation} {path}: {reason}",
-            container_id=str(self._container),
-            operation=operation,
-            path=str(path),
-        )
 
 
 class AsyncSandboxFiles(AsyncTwin[SandboxFiles]):

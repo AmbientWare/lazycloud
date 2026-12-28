@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from uuid import UUID
 
 from lazycloud.clients.api import ApiClient, _query, pages, workspace_path
 from lazycloud.contracts.api import (
@@ -44,7 +43,7 @@ class DatabasesClient:
         found = self.list_databases(name=name).databases
         return found[0] if found else None
 
-    def get_database(self, database: UUID) -> Database:
+    def get_database(self, database: str) -> Database:
         return self.api._send(Database, "GET", self._database(database))
 
     def create_database(self, request: CreateDatabaseRequest) -> Database:
@@ -52,10 +51,10 @@ class DatabasesClient:
             Database, "POST", workspace_path(self.workspace, "databases"), body=request
         )
 
-    def update_database(self, database: UUID, request: UpdateDatabaseRequest) -> Database:
+    def update_database(self, database: str, request: UpdateDatabaseRequest) -> Database:
         return self.api._send(Database, "PATCH", self._database(database), body=request)
 
-    def delete_database(self, database: UUID, *, final_backup: bool = True) -> DatabaseDeletion:
+    def delete_database(self, database: str, *, final_backup: bool = True) -> DatabaseDeletion:
         return self.api._send(
             DatabaseDeletion,
             "DELETE",
@@ -63,14 +62,14 @@ class DatabasesClient:
             params=None if final_backup else {"final_backup": "false"},
         )
 
-    def start_database(self, database: UUID) -> Database:
+    def start_database(self, database: str) -> Database:
         return self.api._send(Database, "POST", self._database(database, "start"))
 
-    def stop_database(self, database: UUID) -> Database:
+    def stop_database(self, database: str) -> Database:
         return self.api._send(Database, "POST", self._database(database, "stop"))
 
     def stream_database_logs(
-        self, database: UUID, *, after: int = 0, tail: int | None = None, follow: bool = False
+        self, database: str, *, after: int = 0, tail: int | None = None, follow: bool = False
     ) -> Iterator[ContainerLogEntry]:
         return self.api._stream_lines(
             ContainerLogEntry,
@@ -81,7 +80,7 @@ class DatabasesClient:
         )
 
     def list_credentials(
-        self, database: UUID, *, cursor: str | None = None
+        self, database: str, *, cursor: str | None = None
     ) -> DatabaseCredentialPage:
         return self.api._send(
             DatabaseCredentialPage,
@@ -90,37 +89,37 @@ class DatabasesClient:
             params=_query(cursor=cursor),
         )
 
-    def all_credentials(self, database: UUID) -> Iterator[DatabaseCredential]:
+    def all_credentials(self, database: str) -> Iterator[DatabaseCredential]:
         for page in pages(lambda cursor: self.list_credentials(database, cursor=cursor)):
             yield from page.credentials
 
-    def get_credential(self, database: UUID, credential: str) -> DatabaseCredential:
+    def get_credential(self, database: str, credential: str) -> DatabaseCredential:
         return self.api._send(
             DatabaseCredential, "GET", self._database(database, "credentials", credential)
         )
 
     def create_credential(
-        self, database: UUID, request: CreateDatabaseCredentialRequest
+        self, database: str, request: CreateDatabaseCredentialRequest
     ) -> DatabaseCredential:
         return self.api._send(
             DatabaseCredential, "POST", self._database(database, "credentials"), body=request
         )
 
-    def delete_credential(self, database: UUID, credential: str) -> None:
+    def delete_credential(self, database: str, credential: str) -> None:
         self.api._send(None, "DELETE", self._database(database, "credentials", credential))
 
-    def rotate_credential(self, database: UUID, credential: str) -> DatabaseCredentialRotation:
+    def rotate_credential(self, database: str, credential: str) -> DatabaseCredentialRotation:
         return self.api._send(
             DatabaseCredentialRotation,
             "POST",
             self._database(database, "credentials", credential, "rotate"),
         )
 
-    def create_backup(self, database: UUID) -> DatabaseBackup:
+    def create_backup(self, database: str) -> DatabaseBackup:
         return self.api._send(DatabaseBackup, "POST", self._database(database, "backups"))
 
     def list_backups(
-        self, *, database: UUID | None = None, cursor: str | None = None
+        self, *, database: str | None = None, cursor: str | None = None
     ) -> DatabaseBackupPage:
         return self.api._send(
             DatabaseBackupPage,
@@ -131,17 +130,17 @@ class DatabasesClient:
             ),
         )
 
-    def get_backup(self, backup: UUID) -> DatabaseBackup:
+    def get_backup(self, backup: str) -> DatabaseBackup:
         return self.api._send(
             DatabaseBackup, "GET", workspace_path(self.workspace, "database-backups", str(backup))
         )
 
-    def delete_backup(self, backup: UUID) -> None:
+    def delete_backup(self, backup: str) -> None:
         self.api._send(
             None, "DELETE", workspace_path(self.workspace, "database-backups", str(backup))
         )
 
-    def _database(self, database: UUID, *segments: str) -> str:
+    def _database(self, database: str, *segments: str) -> str:
         return workspace_path(self.workspace, "databases", str(database), *segments)
 
 

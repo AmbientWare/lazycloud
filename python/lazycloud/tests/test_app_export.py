@@ -79,7 +79,7 @@ def _function(name: str, release_id: str, contract: dict[str, Any] | None) -> di
 
 
 def _contract(func: Callable[..., Any]) -> dict[str, Any]:
-    contract = build_client_contract(func, kind=DeploymentKind.Function)
+    contract = build_client_contract(func, kind=DeploymentKind.function)
     assert contract is not None
     return contract.model_dump(mode="json")
 
@@ -319,7 +319,7 @@ def _http_detail(
 
 
 def _serve_http_app(api: FakeApi) -> None:
-    endpoint = build_client_contract(score_text, kind=DeploymentKind.Endpoint)
+    endpoint = build_client_contract(score_text, kind=DeploymentKind.endpoint)
     assert endpoint is not None
     details = {
         "score_text": _http_detail(
@@ -355,19 +355,25 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
     assert payload["web_without_schema"] == ["status_page"]
     sys.path.insert(0, str(tmp_path))
     clients = importlib.import_module("lazycloud_clients.reports")
-    assert str(inspect.signature(clients.score_text.request)) == (
+    assert str(inspect.signature(clients.score_text.call)) == (
         "(text: 'str', *, threshold: 'float' = 0.5) -> '_ScoreTextScore'"
     )
 
     fake_api.route("POST", "/edge/score_text")(
         lambda _: json_reply({"label": "spam", "confidence": 0.9})
     )
-    assert clients.score_text.request("buy now", threshold=0.7) == clients.score_text.Score(
+    assert clients.score_text.call("buy now", threshold=0.7) == clients.score_text.Score(
         label="spam", confidence=0.9
     )
     sent = fake_api.calls("POST", "/edge/score_text")[0]
     assert sent.json() == {"args": ["buy now"], "kwargs": {"threshold": 0.7}}
     assert sent.headers["authorization"] == f"Bearer {TOKEN}"
+
+    fake_api.route("POST", "/edge/score_text")(lambda _: json_reply({"detail": "busy"}, 503))
+    refused = clients.score_text.request("buy now")
+    assert (refused.status_code, refused.headers["CONTENT-TYPE"]) == (503, ["application/json"])
+    with pytest.raises(ApiError, match="busy"):
+        clients.score_text.call("buy now")
 
     fake_api.route("GET", "/edge/shop/items/7")(
         lambda _: json_reply({"name": "lamp", "price": 12.5})

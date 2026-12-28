@@ -6,7 +6,6 @@ from io import BytesIO
 from pathlib import Path
 from typing import Literal, Protocol, TypeVar, overload
 from urllib.parse import quote
-from uuid import UUID
 from zipfile import ZipFile
 
 import httpx
@@ -62,7 +61,6 @@ from lazycloud.contracts.api import (
     Task,
     TaskPage,
     TaskRunEvent,
-    TaskStatus,
     UploadTarget,
     WaitTasksRequest,
     WaitTasksResponse,
@@ -84,6 +82,7 @@ from lazycloud.contracts.api import (
 from lazycloud.exceptions import (
     ApiConnectionError,
     ApiError,
+    ConfigurationError,
     DeploymentRefusedError,
     SdkError,
 )
@@ -287,41 +286,35 @@ class ApiClient:
         )
 
     def run_task(
-        self,
-        workspace: str,
-        app: str,
-        function: str,
-        request: RunTaskRequest,
-        *,
-        wait_seconds: int | None = None,
+        self, workspace: str, app: str, function: str, request: RunTaskRequest
     ) -> Generator[TaskRunEvent, None, None]:
         return self._stream_ndjson(
             TaskRunEvent,
             "POST",
             workload_path(workspace, app, WorkloadKind.function, function, "run"),
-            params={"wait_seconds": wait_seconds} if wait_seconds is not None else {},
+            params={},
             body=request,
             follow=True,
         )
 
-    def get_task(self, workspace: str, task_id: UUID, *, wait_seconds: int = 0) -> Task:
+    def get_task(self, workspace: str, task_id: str, *, wait_seconds: int = 0) -> Task:
         return self._send(
             Task,
             "GET",
-            workspace_path(workspace, "tasks", str(task_id)),
+            workspace_path(workspace, "tasks", task_id),
             params={"wait_seconds": wait_seconds} if wait_seconds else None,
             read_timeout=wait_seconds + _WAIT_READ_MARGIN_SECONDS if wait_seconds else None,
         )
 
-    def get_task_result(self, workspace: str, task_id: UUID) -> Payload:
+    def get_task_result(self, workspace: str, task_id: str) -> Payload:
         return self._send(
             Payload,
             "GET",
-            workspace_path(workspace, "tasks", str(task_id), "result"),
+            workspace_path(workspace, "tasks", task_id, "result"),
         )
 
     def wait_tasks(
-        self, workspace: str, task_ids: Sequence[UUID], *, wait_seconds: int = 0
+        self, workspace: str, task_ids: Sequence[str], *, wait_seconds: int = 0
     ) -> WaitTasksResponse:
         return self._send(
             WaitTasksResponse,
@@ -331,11 +324,11 @@ class ApiClient:
             read_timeout=wait_seconds + _WAIT_READ_MARGIN_SECONDS if wait_seconds else None,
         )
 
-    def cancel_task(self, workspace: str, task_id: UUID) -> Task:
+    def cancel_task(self, workspace: str, task_id: str) -> Task:
         return self._send(
             Task,
             "POST",
-            workspace_path(workspace, "tasks", str(task_id), "cancel"),
+            workspace_path(workspace, "tasks", task_id, "cancel"),
         )
 
     def list_tasks(
@@ -343,21 +336,13 @@ class ApiClient:
         workspace: str,
         *,
         app: str | None = None,
-        function: str | None = None,
-        status: TaskStatus | None = None,
-        limit: int = 100,
+        limit: int,
         cursor: str | None = None,
     ) -> TaskPage:
-        params = _query(
-            app=app,
-            function=function,
-            status=status.value if status is not None else None,
-            limit=limit,
-            cursor=cursor,
-        )
+        params = _query(app=app, limit=limit, cursor=cursor)
         return self._send(TaskPage, "GET", workspace_path(workspace, "tasks"), params=params)
 
-    def cancel_tasks(self, workspace: str, task_ids: Sequence[UUID]) -> CancelTasksResponse:
+    def cancel_tasks(self, workspace: str, task_ids: Sequence[str]) -> CancelTasksResponse:
         return self._send(
             CancelTasksResponse,
             "POST",
@@ -365,20 +350,17 @@ class ApiClient:
             body=CancelTasksRequest(task_ids=list(task_ids)),
         )
 
-    def rerun_task(self, workspace: str, task_id: UUID) -> Task:
-        return self._send(Task, "POST", workspace_path(workspace, "tasks", str(task_id), "rerun"))
+    def rerun_task(self, workspace: str, task_id: str) -> Task:
+        return self._send(Task, "POST", workspace_path(workspace, "tasks", task_id, "rerun"))
 
     def list_apps(
         self,
         workspace: str,
         *,
         state: LiveAppState | None = None,
-        limit: int = 100,
         cursor: str | None = None,
     ) -> AppPage:
-        params = _query(
-            state=state.value if state is not None else None, limit=limit, cursor=cursor
-        )
+        params = _query(state=state.value if state is not None else None, cursor=cursor)
         return self._send(AppPage, "GET", workspace_path(workspace, "apps"), params=params)
 
     def get_app(self, workspace: str, app: str) -> App:
@@ -420,7 +402,7 @@ class ApiClient:
         app: str | None = None,
         kind: WorkloadKind | None = None,
         name: str | None = None,
-        workload_id: UUID | None = None,
+        workload_id: str | None = None,
         limit: int = 100,
         cursor: str | None = None,
     ) -> WorkloadPage:
@@ -428,7 +410,7 @@ class ApiClient:
             app=app,
             kind=kind.value if kind is not None else None,
             name=name,
-            id=str(workload_id) if workload_id is not None else None,
+            id=workload_id,
             limit=limit,
             cursor=cursor,
         )
@@ -473,37 +455,31 @@ class ApiClient:
         return self._send(Workload, "DELETE", workload_path(workspace, app, kind, name))
 
     def list_containers(
-        self,
-        workspace: str,
-        *,
-        live: bool = False,
-        app: str | None = None,
-        limit: int = 100,
-        cursor: str | None = None,
+        self, workspace: str, *, limit: int, cursor: str | None = None
     ) -> ContainerPage:
-        params = _query(live="true" if live else None, app=app, limit=limit, cursor=cursor)
+        params = _query(limit=limit, cursor=cursor)
         return self._send(
             ContainerPage, "GET", workspace_path(workspace, "containers"), params=params
         )
 
-    def get_container(self, workspace: str, container_id: UUID) -> Container:
+    def get_container(self, workspace: str, container_id: str) -> Container:
         return self._send(
             Container,
             "GET",
-            workspace_path(workspace, "containers", str(container_id)),
+            workspace_path(workspace, "containers", container_id),
         )
 
-    def stop_container(self, workspace: str, container_id: UUID) -> Container:
+    def stop_container(self, workspace: str, container_id: str) -> Container:
         return self._send(
             Container,
             "POST",
-            workspace_path(workspace, "containers", str(container_id), "stop"),
+            workspace_path(workspace, "containers", container_id, "stop"),
         )
 
     def stream_task_logs(
         self,
         workspace: str,
-        task_id: UUID,
+        task_id: str,
         *,
         after: int = 0,
         tail: int | None = None,
@@ -511,7 +487,7 @@ class ApiClient:
     ) -> Iterator[LogEntry]:
         return self._stream_lines(
             LogEntry,
-            workspace_path(workspace, "tasks", str(task_id), "logs"),
+            workspace_path(workspace, "tasks", task_id, "logs"),
             after=after,
             tail=tail,
             follow=follow,
@@ -527,7 +503,7 @@ class ApiClient:
         follow: bool = False,
     ) -> Iterator[LogEntry | ContainerLogEntry]:
         path = (
-            workspace_path(workspace, "containers", str(source.id))
+            workspace_path(workspace, "containers", source.id)
             if isinstance(source, Container)
             else workload_path(workspace, source.app, source.kind, source.name)
         )
@@ -547,15 +523,12 @@ class ApiClient:
             body=definition,
         )
 
-    def build_image(
-        self, workspace: str, definition: ImageDefinition, *, force: bool = False
-    ) -> ImageResolution:
+    def build_image(self, workspace: str, definition: ImageDefinition) -> ImageResolution:
         return self._send(
             ImageResolution,
             "POST",
             workspace_path(workspace, "images"),
             body=definition,
-            params={"force": "true"} if force else None,
         )
 
     def prepare_image(self, workspace: str, image_id: str) -> ImageResolution:
@@ -577,12 +550,12 @@ class ApiClient:
         self._send(None, "DELETE", workspace_path(workspace, "images", image_id))
 
     def get_image_build(
-        self, workspace: str, build_id: UUID, *, wait_seconds: int = 0
+        self, workspace: str, build_id: str, *, wait_seconds: int = 0
     ) -> ImageBuild:
         return self._send(
             ImageBuild,
             "GET",
-            workspace_path(workspace, "image-builds", str(build_id)),
+            workspace_path(workspace, "image-builds", build_id),
             params={"wait_seconds": wait_seconds} if wait_seconds else None,
             read_timeout=wait_seconds + _WAIT_READ_MARGIN_SECONDS if wait_seconds else None,
         )
@@ -590,12 +563,12 @@ class ApiClient:
     def stream_image_build_logs(
         self,
         workspace: str,
-        build_id: UUID,
+        build_id: str,
         *,
         after: int = 0,
         follow: bool = False,
     ) -> Iterator[ImageBuildLogEntry]:
-        path = workspace_path(workspace, "image-builds", str(build_id), "logs")
+        path = workspace_path(workspace, "image-builds", build_id, "logs")
         return self._stream_lines(ImageBuildLogEntry, path, after=after, tail=None, follow=follow)
 
     def _stream_lines(
@@ -718,7 +691,7 @@ class ApiClient:
     def update_webhook(
         self,
         workspace: str,
-        webhook: UUID,
+        webhook: str,
         *,
         url: str | None = None,
         apps: Sequence[str] | None = None,
@@ -744,10 +717,10 @@ class ApiClient:
             body=WebhookUpdate.model_validate(fields),
         )
 
-    def delete_webhook(self, workspace: str, webhook: UUID) -> None:
+    def delete_webhook(self, workspace: str, webhook: str) -> None:
         self._send(None, "DELETE", workspace_path(workspace, "webhooks", str(webhook)))
 
-    def test_webhook(self, workspace: str, webhook: UUID) -> WebhookDelivery:
+    def test_webhook(self, workspace: str, webhook: str) -> WebhookDelivery:
         return self._send(
             WebhookDelivery,
             "POST",
@@ -757,7 +730,7 @@ class ApiClient:
     def list_webhook_deliveries(
         self,
         workspace: str,
-        webhook: UUID,
+        webhook: str,
         *,
         cursor: str | None = None,
         limit: int | None = None,
@@ -924,6 +897,9 @@ def _query(**values: str | int | None) -> dict[str, str | int]:
 
 
 def _path(*segments: str) -> str:
+    for segment in segments:
+        if segment in ("", ".", ".."):
+            raise ConfigurationError(f'"{segment}" is not a name or an ID')
     return "/" + "/".join(quote(segment, safe="") for segment in segments)
 
 

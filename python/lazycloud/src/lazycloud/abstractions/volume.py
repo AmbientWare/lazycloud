@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Literal, TypeAlias
 from pydantic import JsonValue
 
 from lazycloud._shared.paths import path_within
-from lazycloud.control import StorageObject, resolve_control_client_config, storage_client
+from lazycloud.control import StorageObject, storage_client
 
 if TYPE_CHECKING:
     from lazycloud.clients.storage import StorageClient
@@ -130,7 +130,7 @@ class Volume(StorageObject):
         from lazycloud.contracts.api import PresignVolumeFileRequest
 
         fields: dict[str, object] = {
-            "path": _file_path(path),
+            "path": _path(path),
             "method": method,
             "expires_seconds": expires,
         }
@@ -150,7 +150,7 @@ class Volume(StorageObject):
         """
         from lazycloud.contracts.api import CreateVolumeUploadRequest
 
-        request = CreateVolumeUploadRequest(path=_file_path(path), size_bytes=size)
+        request = CreateVolumeUploadRequest(path=_path(path), size_bytes=size)
         if part_size is not None:
             request = CreateVolumeUploadRequest(
                 path=request.path, size_bytes=size, part_size_bytes=part_size
@@ -158,22 +158,22 @@ class Volume(StorageObject):
         return self._client.create_volume_upload(self.name, request)
 
     def complete_multipart_upload(
-        self, upload_id: str, path: str | Path, parts: Sequence[CompletedPart]
+        self, path: str | Path, upload_id: str, parts: Sequence[CompletedPart]
     ) -> VolumeFile:
         """Make the uploaded parts the file."""
         from lazycloud.contracts.api import CompleteVolumeUploadRequest
 
         request = CompleteVolumeUploadRequest(
-            path=_file_path(path), upload_id=upload_id, parts=list(parts)
+            path=_path(path), upload_id=upload_id, parts=list(parts)
         )
         return self._client.complete_volume_upload(self.name, request)
 
-    def abort_multipart_upload(self, upload_id: str, path: str | Path) -> None:
+    def abort_multipart_upload(self, path: str | Path, upload_id: str) -> None:
         """Drop an upload and the parts it has."""
         from lazycloud.contracts.api import AbortVolumeUploadRequest
 
         self._client.abort_volume_upload(
-            self.name, AbortVolumeUploadRequest(path=_file_path(path), upload_id=upload_id)
+            self.name, AbortVolumeUploadRequest(path=_path(path), upload_id=upload_id)
         )
 
     def _mount(self) -> VolumeMount:
@@ -225,7 +225,7 @@ class VolumeFiles:
         if not source.exists():
             raise FileNotFoundError(source)
         if source.is_file():
-            self._upload_file(source, _file_path(path))
+            self._upload_file(source, _path(path))
             return
         target = Path(_path(path))
         for file in sorted(item for item in source.rglob("*") if item.is_file()):
@@ -242,15 +242,13 @@ class VolumeFiles:
     def delete(self, path: str | Path) -> builtins.list[str]:
         """Delete a file, or a directory and everything in it, and return the files deleted.
 
-        The top of the volume is refused; `Volume.delete` deletes everything.
+        The platform refuses the top of the volume; `Volume.delete` deletes everything.
         """
-        return self._client.delete_volume_files(self._volume.name, _file_path(path)).deleted
+        return self._client.delete_volume_files(self._volume.name, _path(path)).deleted
 
     def move(self, source: str | Path, destination: str | Path) -> VolumeFile:
         """Rename a file or directory."""
-        return self._client.move_volume_file(
-            self._volume.name, _file_path(source), _file_path(destination)
-        )
+        return self._client.move_volume_file(self._volume.name, _path(source), _path(destination))
 
     def _upload_file(self, source: Path, path: str) -> None:
         from lazycloud.clients.storage import upload_file_parts
@@ -265,9 +263,9 @@ class VolumeFiles:
         )
         try:
             parts = upload_file_parts(source, upload.parts)
-            volume.complete_multipart_upload(upload.upload_id, path, parts)
+            volume.complete_multipart_upload(path, upload.upload_id, parts)
         except BaseException:
-            volume.abort_multipart_upload(upload.upload_id, path)
+            volume.abort_multipart_upload(path, upload.upload_id)
             raise
 
 
@@ -275,7 +273,7 @@ def volumes(*, workspace: str | None = None) -> Iterator[VolumeInfo]:
     """Every volume in the workspace, by name."""
     from lazycloud.clients.api import pages
 
-    client = storage_client(resolve_control_client_config(workspace=workspace))
+    client = storage_client(workspace)
     for page in pages(lambda cursor: client.list_volumes(cursor=cursor)):
         yield from page.volumes
 
@@ -293,13 +291,6 @@ def _path(path: str | Path) -> str:
     inside = path_within(str(path))
     if inside is None:
         raise ValueError(f'volume path "{path}" must be relative and stay inside the volume')
-    return inside
-
-
-def _file_path(path: str | Path) -> str:
-    inside = _path(path)
-    if inside == ".":
-        raise ValueError(f'volume path "{path}" is the whole volume, not something in it')
     return inside
 
 

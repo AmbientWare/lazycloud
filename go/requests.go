@@ -119,6 +119,9 @@ type httpWorkload struct {
 }
 
 func (w httpWorkload) address(ctx context.Context, c platform, target Target) (string, bool, error) {
+	if target.Via != "" && target.Via != ViaAny && target.Via != ViaDeployed && target.Via != ViaPreview {
+		return "", false, fmt.Errorf("a Target's Via is ViaDeployed or ViaPreview, not %q", target.Via)
+	}
 	deployment := target.Name != "" || target.Version != 0
 	if deployment && target.Via == ViaPreview {
 		return "", false, errors.New("a Target's Name and Version choose a deployment; leave them out with ViaPreview")
@@ -133,23 +136,25 @@ func (w httpWorkload) address(ctx context.Context, c platform, target Target) (s
 		}
 	}
 	if target.Via == ViaPreview {
-		return "", false, fmt.Errorf("no preview of %s %s.%s is running; start one with `lazycloud serve`", w.kind, w.app, w.name)
+		return "", false, &ConfigurationError{Message: fmt.Sprintf("no preview of %s %s.%s is running; start one with `lazycloud serve`", w.kind, w.app, w.name)}
 	}
 	name, version := cmp.Or(target.Name, w.name), ""
+	reference := w.app + "." + name
 	if target.Version != 0 {
 		version = strconv.Itoa(target.Version)
+		reference += "-v" + version
 	}
 	deployed, err := fetch[api.WorkloadDetail](ctx, c, apiRequest{
 		method: http.MethodGet, path: []string{"apps", w.app, "workloads", string(w.kind), name}, query: query("version", version),
 	})
 	if hasCode(err, CodeNotFound) {
-		return "", false, &WorkloadNotFoundError{Reference: w.app + "." + name}
+		return "", false, &WorkloadNotFoundError{Reference: reference}
 	}
 	if err != nil {
 		return "", false, err
 	}
 	if deployed.HTTP == nil {
-		return "", false, fmt.Errorf("%s %s.%s has no HTTP address", w.kind, w.app, name)
+		return "", false, &FunctionOperationError{Message: fmt.Sprintf("%s %s.%s has no HTTP address", w.kind, w.app, name)}
 	}
 	authorized := deployed.Release.Spec.Authorized
 	address := deployed.HTTP.URL

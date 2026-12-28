@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias, cast, get_args
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from functools import partial
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast, get_args
 from urllib.parse import urlencode
 
 from pydantic import JsonValue
 
+from lazycloud._shared.arguments import read_result
 from lazycloud._shared.serialization import Reference, no_reference, to_json_value
-from lazycloud.control import api_client, require_workspace, resolve_control_client_config
+from lazycloud.control import ApiConnection
 from lazycloud.env import is_local
 from lazycloud.exceptions import (
     ApiConnectionError,
@@ -27,6 +29,9 @@ Via: TypeAlias = Literal["any", "preview", "deployed"]
 QueryParameters: TypeAlias = Mapping[str, object] | Iterable[tuple[str, object]]
 
 _REQUEST_MARGIN_SECONDS = 30.0
+_LOOKUP_SECONDS = 30.0
+
+lookup_connection = partial(ApiConnection, timeout_seconds=_LOOKUP_SECONDS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,30 +51,45 @@ class RequestTarget:
         return self.name is not None or self.version is not None
 
 
+DEPLOYED = RequestTarget("deployed")
+
+
+class ResponseHeaders(Mapping[str, list[str]]):
+    """The values of each header, by its name in any case."""
+
+    __slots__ = ("_values",)
+
+    def __init__(self, headers: Iterable[tuple[str, str]]) -> None:
+        self._values: dict[str, list[str]] = {}
+        for name, value in headers:
+            self._values.setdefault(name.lower(), []).append(value)
+
+    def __getitem__(self, name: str) -> list[str]:
+        return self._values[name.lower()]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __repr__(self) -> str:
+        return repr(self._values)
+
+
 @dataclass(frozen=True, slots=True)
 class Response:
     """What a workload answered."""
 
     status_code: int
     headers: Mapping[str, list[str]]
+    """The values of each header, by its name in any case."""
     body: bytes
     url: str
 
     def json(self) -> JsonValue:
         """The body read as JSON."""
         return parse_json_value(self.body.decode("utf-8"))
-
-
-@dataclass(frozen=True, slots=True)
-class Reply:
-    """What an endpoint returns to choose its status or headers.
-
-    `body` is sent as a plain result is: text and bytes as they are, the rest as JSON.
-    """
-
-    body: Any
-    status_code: int = 200
-    headers: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 def is_json(response: Response) -> bool:
@@ -80,6 +100,16 @@ def is_json(response: Response) -> bool:
 
 def answer_value(response: Response) -> JsonValue:
     return response.json() if is_json(response) else response.body.decode("utf-8")
+
+
+def read_answer(response: Response, returns: Any) -> Any:
+    from pydantic import TypeAdapter
+
+    body = successful(response).body
+    if returns is bytes:
+        return body
+    value = answer_value(response) if body else "" if returns is str else None
+    return read_result(TypeAdapter(returns), value)
 
 
 def successful(response: Response) -> Response:
@@ -105,19 +135,16 @@ def successful(response: Response) -> Response:
     raise ApiError(status_code=response.status_code, code=code, message=message)
 
 
-class HttpWorkload(Protocol):
-    _app: str
-    _workspace: str | None
-    name: str
-    timeout: int | None
-    authorized: bool
-
-
 def send_to_workload(
-    workload: HttpWorkload,
+    connection: ApiConnection,
     kind: Literal["endpoint", "web"],
-    target: RequestTarget,
+    app: str,
+    name: str,
     *,
+    workspace: str | None,
+    timeout: int | None,
+    target: RequestTarget = DEPLOYED,
+    authorized: bool = True,
     method: str,
     path: str = "",
     query: QueryParameters | None = None,
@@ -125,17 +152,17 @@ def send_to_workload(
     body: bytes | str | None = None,
     json: object | None = None,
 ) -> Response:
-    config = resolve_control_client_config(workspace=workload._workspace, timeout_seconds=30)
-    client = api_client(config)
-    workspace = require_workspace(config)
-    url = _preview_url(workload, kind, target, client=client, workspace=workspace)
-    if url is not None:
-        authorized = workload.authorized
-    else:
-        url, authorized = deployed_address(
-            client, workspace, workload._app, kind, target.name or workload.name, target.version
+    """Send one request to what `target` chooses; `authorized` says whether a preview needs a token.
+
+    A deployment says that itself.
+    """
+    client, selected = connection.session(workspace)
+    url = _preview_url(kind, app, name, target, client=client, workspace=selected)
+    if url is None:
+        url, authorized = _deployed_address(
+            client, selected, app, kind, target.name or name, target.version
         )
-    return send_request(
+    return _send_request(
         url,
         method=method,
         path=path,
@@ -143,37 +170,36 @@ def send_to_workload(
         headers=headers,
         body=body,
         json=json,
-        token=config.token if authorized else None,
-        timeout=workload.timeout,
+        token=client.token if authorized else None,
+        timeout=timeout,
     )
 
 
 def _preview_url(
-    workload: HttpWorkload, kind: str, target: RequestTarget, *, client: ApiClient, workspace: str
+    kind: str, app: str, name: str, target: RequestTarget, *, client: ApiClient, workspace: str
 ) -> str | None:
     from lazycloud.abstractions.serve import read_serve_preview
 
     if target.via != "deployed" and not target.names_deployment and is_local():
         preview = read_serve_preview(
-            kind=kind, name=workload.name, app=workload._app, workspace=workspace, client=client
+            kind=kind, name=name, app=app, workspace=workspace, client=client
         )
         if preview is not None:
             return preview.url
     if target.via == "preview":
         raise ConfigurationError(
-            f"no preview of {kind} {workload._app}.{workload.name} is running; "
-            "start one with `lazycloud serve`"
+            f"no preview of {kind} {app}.{name} is running; start one with `lazycloud serve`"
         )
     return None
 
 
-def deployed_address(
+def _deployed_address(
     client: ApiClient,
     workspace: str,
     app: str,
     kind: Literal["endpoint", "web"],
     name: str,
-    version: int | None = None,
+    version: int | None,
 ) -> tuple[str, bool]:
     from lazycloud.contracts.api import WorkloadKind
 
@@ -181,7 +207,8 @@ def deployed_address(
         workload = client.get_workload(workspace, app, WorkloadKind(kind), name, version=version)
     except ApiError as exc:
         if exc.status_code == 404:
-            raise WorkloadNotFoundError(f"{app}.{name}", version=version) from exc
+            reference = f"{app}.{name}" + (f"-v{version}" if version is not None else "")
+            raise WorkloadNotFoundError(reference) from exc
         raise
     if workload.http is None:
         raise FunctionOperationError(f"{kind} {app}.{name} has no HTTP address")
@@ -212,7 +239,7 @@ def parameter_texts(value: object) -> list[str]:
     ]
 
 
-def send_request(
+def _send_request(
     url: str,
     *,
     method: str,
@@ -253,12 +280,9 @@ def send_request(
         )
     except httpx.HTTPError as exc:
         raise ApiConnectionError(method.upper(), address, str(exc) or type(exc).__name__) from exc
-    grouped: dict[str, list[str]] = {}
-    for key, value in response.headers.multi_items():
-        grouped.setdefault(key, []).append(value)
     return Response(
         status_code=response.status_code,
-        headers=grouped,
+        headers=ResponseHeaders(response.headers.multi_items()),
         body=response.content,
         url=str(response.url),
     )
@@ -266,17 +290,16 @@ def send_request(
 
 __all__ = [
     "QueryParameters",
-    "Reply",
     "RequestTarget",
     "Response",
     "Via",
     "answer_value",
     "call_body",
-    "deployed_address",
     "is_json",
+    "lookup_connection",
     "parameter_texts",
+    "read_answer",
     "request_method",
-    "send_request",
     "send_to_workload",
     "successful",
 ]

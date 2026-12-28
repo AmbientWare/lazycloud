@@ -1,22 +1,17 @@
 from __future__ import annotations
 
-import time
-from uuid import UUID
-
 from lazycloud.abstractions.workspace_sync import ContainerWorkspaceSyncer
-from lazycloud.clients.workloads import CONNECT_WAIT_SECONDS, WorkloadsClient
-from lazycloud.contracts.api import CreateInstanceRequest, ErrorCode
-from lazycloud.exceptions import ApiError, SdkError
+from lazycloud.clients.workloads import WorkloadsClient
+from lazycloud.contracts.api import CreateInstanceRequest
 from lazycloud.session.interrupts import stop_interrupted_container, uninterrupted
 from lazycloud.terminal_shell import InteractiveShell
 
 SHELL_READY_TIMEOUT_SECONDS = 600.0
-SHELL_READY_RETRY_SECONDS = 0.5
 
 
 def shell_of_release(
     client: WorkloadsClient,
-    release_id: UUID,
+    release_id: str,
     *,
     sync_dir: str | None = None,
     interactive: InteractiveShell | None = None,
@@ -28,26 +23,21 @@ def shell_of_release(
             raise interrupted
         return shell_of_container(client, instance.id, sync_dir=sync_dir, interactive=interactive)
     except KeyboardInterrupt as exc:
-        stop_interrupted_container(client, str(instance.id), exc)
+        stop_interrupted_container(client, instance.id, exc)
 
 
 def shell_of_container(
     client: WorkloadsClient,
-    container_id: UUID,
+    container_id: str,
     *,
     sync_dir: str | None = None,
     interactive: InteractiveShell | None = None,
 ) -> int:
-    wait_until_ready(
-        client,
-        container_id,
-        timeout_seconds=SHELL_READY_TIMEOUT_SECONDS,
-        retry_seconds=SHELL_READY_RETRY_SECONDS,
-    )
+    client.wait_until_ready(container_id, timeout_seconds=SHELL_READY_TIMEOUT_SECONDS)
     syncer = None
     if sync_dir:
         syncer = ContainerWorkspaceSyncer(
-            container_id=str(container_id), local_dir=sync_dir, client=client
+            container_id=container_id, local_dir=sync_dir, client=client
         )
         syncer.sync_once()
         syncer.start()
@@ -68,33 +58,4 @@ def shell_of_container(
     return status
 
 
-def wait_until_ready(
-    client: WorkloadsClient,
-    container_id: UUID,
-    *,
-    timeout_seconds: float,
-    retry_seconds: float,
-) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    while True:
-        remaining = deadline - time.monotonic()
-        try:
-            client.connect(
-                container_id, wait_seconds=max(0, int(min(CONNECT_WAIT_SECONDS, remaining)))
-            )
-        except ApiError as exc:
-            if exc.code is ErrorCode.conflict:
-                raise SdkError(f"container {container_id} stopped: {exc.message}") from exc
-            if exc.code is not ErrorCode.unavailable:
-                raise
-            if deadline - time.monotonic() <= 0:
-                raise SdkError(
-                    f"container {container_id} did not become ready within "
-                    f"{timeout_seconds:g} seconds: {exc.message}"
-                ) from exc
-            time.sleep(min(retry_seconds, max(0.0, deadline - time.monotonic())))
-            continue
-        return
-
-
-__all__ = ["shell_of_container", "shell_of_release", "wait_until_ready"]
+__all__ = ["shell_of_container", "shell_of_release"]

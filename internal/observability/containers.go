@@ -290,7 +290,7 @@ func (o *Observability) ContainerLifecycles(ctx context.Context, ws identity.Wor
 func lifecycleOut(r ContainerLifecyclesRow, reported []ContainerStartupStage) apitypes.ContainerLifecycle {
 	out := apitypes.ContainerLifecycle{
 		ContainerId: r.ID, App: &r.AppName, Name: &r.FunctionName,
-		State: apitypes.ContainerState(r.State), ExitMessage: r.ExitMessage, Host: r.HostName,
+		State: apitypes.ContainerState(r.State), ExitMessage: r.ExitMessage, Machine: r.HostName,
 		CreatedAt: r.CreatedAt, AssignedAt: r.AssignedAt, ReadyAt: r.ReadyAt, StoppedAt: r.StoppedAt,
 		Stages: []apitypes.LifecycleStage{},
 	}

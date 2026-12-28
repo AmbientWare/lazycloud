@@ -12,7 +12,7 @@ from lazycloud._shared.gpu import GpuInput
 from lazycloud._shared.tasks import RetryPolicy
 from lazycloud.abstractions.metadata import HookInput, SchemaInput
 from lazycloud.agents import Agent
-from lazycloud.control import api_session
+from lazycloud.control import DEPLOY_TIMEOUT_SECONDS, api_session
 from lazycloud.exceptions import ProgramError
 from lazycloud.programs import PREVIEWED_KINDS, AppFunctions, WorkloadDefinition, deployed_apps
 
@@ -27,8 +27,6 @@ if TYPE_CHECKING:
     from lazycloud.abstractions.volume import CloudBucket, Volume
     from lazycloud.abstractions.web import Realtime, Web
     from lazycloud.results import Deployment, DeploymentPlan
-
-DEPLOY_TIMEOUT_SECONDS = 60.0
 
 
 RegisteredT = TypeVar(
@@ -442,7 +440,7 @@ class App:
         self,
         name: str,
         *,
-        command: Iterable[str] | None = None,
+        command: str | Iterable[str] | None = None,
         ports: Mapping[str, int] | None = None,
         keep_warm: int | None = None,
         disks: Iterable[Disk] | None = None,
@@ -476,12 +474,13 @@ class App:
 
         Args:
             name: What it is deployed as.
-            command: The command and its arguments, by default the image's own.
+            command: The command and its arguments, by default the image's own. One text is
+                split into words as a shell would.
             ports: The ports to reach it on, by a name of your own.
             keep_warm: The seconds it stays up without traffic; 600 unless set, and -1 for
                 always.
-            disks: The disks it keeps across restarts, mounted away from ``/``. A pod
-                with a disk runs in one container.
+            disks: The disks it keeps across restarts, each at ``/disks/<name>``
+                unless it says otherwise. A pod with a disk runs in one container.
             authorized: Whether a request needs a token of the workspace.
             checkpoint: Start containers from the memory of one that is ready. A deploy
                 that also sets `docker` is refused.
@@ -525,7 +524,7 @@ class App:
         gpu: GpuInput = None,
         gpu_count: int = 0,
         agents: Iterable[Agent | str] = tuple(Agent),
-        command: Iterable[str] | None = None,
+        command: str | Iterable[str] | None = None,
         ports: Mapping[str, int] | None = None,
         keep_warm: int | None = None,
         disks: Iterable[Disk] | None = None,
@@ -541,7 +540,7 @@ class App:
         availability_zone: str | None = None,
         machine: str | None = None,
     ) -> Pod:
-        """Register a dev machine: a pod you reach over SSH whose root is a disk.
+        """Register a devbox: a pod you reach over SSH whose root is a disk.
 
         What is written to it outlasts a stop, a redeploy and a move to another host.
         ``lazycloud ssh <name>`` connects, and an open connection keeps it running.
@@ -557,10 +556,11 @@ class App:
             gpu, gpu_count: The GPU models that will do, best first, and how many.
             agents: The coding agents to install, by default all of them. They need a
                 Debian or Ubuntu image. Each build installs their latest releases.
-            command: The command to run, by default one that only keeps it running.
+            command: The command to run, by default one that only keeps it running. One text
+                is split into words as a shell would.
             ports: The ports to reach it on, by a name of your own.
             keep_warm: The seconds it stays up without a connection; 1800 unless set.
-            disks: More disks, mounted away from ``/``.
+            disks: More disks, each at ``/disks/<name>`` unless it says otherwise.
             image: What the containers run; a small Debian without Python unless set.
             env, secrets: Environment variables, and the names of the workspace secrets
                 to add to them.
@@ -593,7 +593,7 @@ class App:
         self,
         name: str,
         *,
-        command: Iterable[str] | None = None,
+        command: str | Iterable[str] | None = None,
         ports: Iterable[int] | None = None,
         keep_warm: int | None = None,
         authorized: bool = False,
@@ -624,12 +624,13 @@ class App:
 
         Args:
             name: What its containers are listed as.
-            command: The command each runs, by default one that only keeps it running.
+            command: The command each runs, by default one that only keeps it running. One
+                text is split into words as a shell would.
             ports: The ports each exposes.
             keep_warm: The seconds each stays up without use; 600 unless set, and -1 for
                 always.
             authorized: Whether a request to its ports needs a token of the workspace.
-            sync_local_dir: Copy the current folder into /workspace.
+            sync_local_dir: Copy the current folder into /workspace, which is empty without it.
             ready_timeout: The seconds `create` waits for one to be ready; 120 unless set.
             image: What the containers run; a small Python image unless set.
             env, secrets: Environment variables, and the names of the workspace secrets
@@ -714,7 +715,7 @@ class App:
         return {"_app": self.name, "_workspace": self._workspace}
 
     def _functions(self) -> AppFunctions:
-        return AppFunctions(self.name, tuple(self._workloads.values()))
+        return AppFunctions(self.name, tuple(self._workloads.values()), workspace=self._workspace)
 
     def _deployed(self, *, prune: bool) -> AppFunctions:
         return deployed_apps([self._functions()], prune=prune)[0]
@@ -723,7 +724,7 @@ class App:
         definition = workload._definition
         key = (definition.kind, definition.resource_name)
         if key in self._workloads:
-            raise ProgramError(f"app {self.name} has two of kind {key[0].value} named {key[1]}")
+            raise ProgramError(f"app {self.name} defines {key[0].value} {key[1]} twice")
         self._workloads[key] = definition
         return workload
 

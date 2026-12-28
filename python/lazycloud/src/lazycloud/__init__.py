@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from lazycloud._shared.gpu import GpuType
     from lazycloud._shared.image_building.authoring import Architecture
     from lazycloud._shared.lifecycle import AttemptContext, StartupContext
+    from lazycloud._shared.replies import Reply
     from lazycloud._shared.task_context import (
         current_root_task_id,
         current_task_deadline,
@@ -32,7 +33,7 @@ if TYPE_CHECKING:
     from lazycloud.abstractions.disk import Disk, disks
     from lazycloud.abstractions.endpoint import Endpoint, TargetedEndpoint
     from lazycloud.abstractions.function import Function
-    from lazycloud.abstractions.http_calls import Reply, Response, Via
+    from lazycloud.abstractions.http_calls import Response, Via
     from lazycloud.abstractions.image import Image, ImageVerification, images
     from lazycloud.abstractions.map import MAX_MAP_TTL, Map
     from lazycloud.abstractions.pod import (
@@ -101,9 +102,7 @@ if TYPE_CHECKING:
         ProgramError,
         RemoteTaskError,
         SandboxConnectionError,
-        SandboxFileError,
         SandboxProcessError,
-        SandboxProcessTimeoutError,
         SdkError,
         StorageTransferError,
         TaskCancelledError,
@@ -131,6 +130,9 @@ if TYPE_CHECKING:
         DatabaseBackup,
         DatabaseCredentialInfo,
         DatabaseDeletion,
+        DatabaseDisk,
+        DatabaseDiskAutoGrow,
+        DatabaseDiskOptions,
         DatabaseEngine,
         DatabaseEngineOption,
         DatabaseInfo,
@@ -144,9 +146,6 @@ if TYPE_CHECKING:
         DatabaseStatusReason,
         DatabaseSyncState,
         DatabaseUnavailableReason,
-        DatabaseVolume,
-        DatabaseVolumeAutoGrow,
-        DatabaseVolumeOptions,
         Deployment,
         DeploymentPlan,
         DeploymentPlanItem,
@@ -228,7 +227,8 @@ _MODULES: dict[str, tuple[str, ...]] = {
     "lazycloud.abstractions.disk": ("Disk", "disks"),
     "lazycloud.abstractions.endpoint": ("Endpoint", "TargetedEndpoint"),
     "lazycloud.abstractions.function": ("Function",),
-    "lazycloud.abstractions.http_calls": ("Reply", "Response", "Via"),
+    "lazycloud._shared.replies": ("Reply",),
+    "lazycloud.abstractions.http_calls": ("Response", "Via"),
     "lazycloud.abstractions.image": ("Image", "ImageVerification", "images"),
     "lazycloud.abstractions.map": ("MAX_MAP_TTL", "Map"),
     "lazycloud.abstractions.pod": ("Checkpoint", "Container", "HealthCheck", "Pod", "PodInstance"),
@@ -276,9 +276,7 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "ProgramError",
         "RemoteTaskError",
         "SandboxConnectionError",
-        "SandboxFileError",
         "SandboxProcessError",
-        "SandboxProcessTimeoutError",
         "SdkError",
         "StorageTransferError",
         "TaskCancelledError",
@@ -319,9 +317,9 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "DatabaseStatusReason",
         "DatabaseSyncState",
         "DatabaseUnavailableReason",
-        "DatabaseVolume",
-        "DatabaseVolumeAutoGrow",
-        "DatabaseVolumeOptions",
+        "DatabaseDisk",
+        "DatabaseDiskAutoGrow",
+        "DatabaseDiskOptions",
         "Deployment",
         "DeploymentPlan",
         "DeploymentPlanItem",
@@ -433,6 +431,9 @@ __all__ = [
     "DatabaseCredential",
     "DatabaseCredentialInfo",
     "DatabaseDeletion",
+    "DatabaseDisk",
+    "DatabaseDiskAutoGrow",
+    "DatabaseDiskOptions",
     "DatabaseEngine",
     "DatabaseEngineOption",
     "DatabaseInfo",
@@ -450,9 +451,6 @@ __all__ = [
     "DatabaseSyncState",
     "DatabaseUnavailableError",
     "DatabaseUnavailableReason",
-    "DatabaseVolume",
-    "DatabaseVolumeAutoGrow",
-    "DatabaseVolumeOptions",
     "DeployedEndpoint",
     "DeployedFunction",
     "DeployedWeb",
@@ -516,13 +514,11 @@ __all__ = [
     "SandboxConnectionError",
     "SandboxCreatedBucket",
     "SandboxDocker",
-    "SandboxFileError",
     "SandboxFiles",
     "SandboxInfo",
     "SandboxInstance",
     "SandboxProcess",
     "SandboxProcessError",
-    "SandboxProcessTimeoutError",
     "SandboxStats",
     "SandboxStatus",
     "SavedArtifact",

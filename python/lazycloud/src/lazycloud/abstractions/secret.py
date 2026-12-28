@@ -3,12 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from lazycloud.control import (
-    ControlClientConfig,
-    WorkspaceObject,
-    api_client,
-    require_workspace,
-)
+from lazycloud.control import WorkspaceObject
 
 if TYPE_CHECKING:
     from lazycloud.clients.api import ApiClient
@@ -23,8 +18,8 @@ class Secret(WorkspaceObject[tuple["ApiClient", str]]):
     name: str
     workspace: str | None = field(default=None, kw_only=True)
 
-    def _connect(self, config: ControlClientConfig) -> tuple[ApiClient, str]:
-        return api_client(config), require_workspace(config)
+    def _connect(self, client: ApiClient, workspace: str) -> tuple[ApiClient, str]:
+        return client, workspace
 
     def create(self, value: str) -> None:
         """Create the secret; an existing one is an error."""

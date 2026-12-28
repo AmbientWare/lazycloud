@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from itertools import islice
-from uuid import UUID
 
 from lazycloud.clients.api import ApiClient, _path, _query, pages, workspace_path
 from lazycloud.contracts.api import (
@@ -30,7 +29,7 @@ def create_preview(client: ApiClient, workspace: str, app: str, request: Preview
 
 
 def get_preview(
-    client: ApiClient, workspace: str, preview: UUID, *, wait_seconds: int = 0
+    client: ApiClient, workspace: str, preview: str, *, wait_seconds: int = 0
 ) -> Preview:
     return client._send(
         Preview,
@@ -41,12 +40,12 @@ def get_preview(
     )
 
 
-def stop_preview(client: ApiClient, workspace: str, preview: UUID) -> Preview:
+def stop_preview(client: ApiClient, workspace: str, preview: str) -> Preview:
     return client._send(Preview, "DELETE", workspace_path(workspace, "previews", str(preview)))
 
 
 def sync_preview_files(
-    client: ApiClient, workspace: str, preview: UUID, source: str, *, wait_seconds: int = 0
+    client: ApiClient, workspace: str, preview: str, source: str, *, wait_seconds: int = 0
 ) -> Preview:
     return client._send(
         Preview,
@@ -59,7 +58,7 @@ def sync_preview_files(
 
 
 def stream_preview_output(
-    client: ApiClient, workspace: str, preview: UUID, *, after: int = 0, follow: bool = False
+    client: ApiClient, workspace: str, preview: str, *, after: int = 0, follow: bool = False
 ) -> Iterator[ContainerLogEntry]:
     path = workspace_path(workspace, "previews", str(preview), "output")
     return client._stream_lines(ContainerLogEntry, path, after=after, tail=None, follow=follow)
@@ -84,7 +83,7 @@ def list_http_requests(
     return list(islice((item for found in pages(page) for item in found.requests), limit))
 
 
-def http_request_logs(client: ApiClient, workspace: str, request: UUID) -> list[ContainerLogEntry]:
+def http_request_logs(client: ApiClient, workspace: str, request: str) -> list[ContainerLogEntry]:
     entries: list[ContainerLogEntry] = []
     after = 0
     while True:

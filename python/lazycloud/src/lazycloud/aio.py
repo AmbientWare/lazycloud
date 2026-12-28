@@ -9,7 +9,7 @@ R = TypeVar("R")
 OwnerT = TypeVar("OwnerT")
 
 
-async def to_thread(func: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+async def to_thread(func: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs) -> R:
     import asyncio
 
     return await asyncio.to_thread(func, *args, **kwargs)
@@ -26,7 +26,7 @@ def threaded(
     method: Callable[Concatenate[OwnerT, P], R],
 ) -> Callable[Concatenate[Any, P], Coroutine[Any, Any, R]]:
     @wraps(method)
-    async def call(self: AsyncTwin[OwnerT], *args: P.args, **kwargs: P.kwargs) -> R:
+    async def call(self: AsyncTwin[OwnerT], /, *args: P.args, **kwargs: P.kwargs) -> R:
         return await to_thread(method, self._twin, *args, **kwargs)
 
     return call

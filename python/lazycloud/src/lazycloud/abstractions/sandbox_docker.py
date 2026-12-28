@@ -11,7 +11,7 @@ from pydantic import BaseModel, ValidationError
 
 from lazycloud.abstractions.sandbox_process import SANDBOX_DIR, SandboxProcess
 from lazycloud.aio import AsyncTwin, threaded
-from lazycloud.exceptions import SandboxFileError, SandboxProcessError
+from lazycloud.exceptions import ConfigurationError, SandboxProcessError
 from lazycloud.results import ProcessInfo
 
 if TYPE_CHECKING:
@@ -221,17 +221,11 @@ class ComposeStack:
         import yaml
 
         path = posixpath.join(self.cwd, self.file)
-        sandbox = self._docker._sandbox
-        text = sandbox.files.read(path)
+        text = self._docker._sandbox.files.read(path)
         try:
             described = _ComposeFile.model_validate(yaml.safe_load(text) or {})
         except (ValidationError, yaml.YAMLError) as exc:
-            raise SandboxFileError(
-                f"read compose file {path}: {exc}",
-                container_id=sandbox.id,
-                operation="read compose file",
-                path=path,
-            ) from exc
+            raise ConfigurationError(f"{path} is not a compose file: {exc}") from exc
         return sorted(described.services or ())
 
     @property

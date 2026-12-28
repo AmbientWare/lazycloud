@@ -5,7 +5,7 @@ import inspect
 import sys
 import traceback
 import types
-from collections.abc import AsyncIterable, AsyncIterator, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from functools import cached_property, partial
@@ -76,7 +76,7 @@ class RealtimeApp:
             async for item in cast("AsyncIterable[Any]", output):
                 if answer := _realtime_answer(await _resolve_awaitable(item)):
                     yield answer
-        elif isinstance(output, types.GeneratorType):
+        elif isinstance(output, Iterator):
             while (item := await run(next, output, _STREAM_ENDED)) is not _STREAM_ENDED:
                 if answer := _realtime_answer(await _resolve_awaitable(item)):
                     yield answer

@@ -224,8 +224,8 @@ function DatabaseNodes({ database }: { database: Database }) {
           >
             <span className="text-muted-foreground">{NODE_ROLE_LABELS[node.role]}</span>
             <span className="min-w-0">
-              {node.zone ? (
-                <span className="font-mono block truncate">{node.zone}</span>
+              {node.availability_zone ? (
+                <span className="font-mono block truncate">{node.availability_zone}</span>
               ) : (
                 <span className="block text-muted-foreground">Not placed yet</span>
               )}
@@ -271,7 +271,7 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
     null,
   );
   const options = useQuery(databaseOptionsQueryOptions(workspace)).data;
-  const { volume } = database;
+  const { disk } = database;
   const close = () => setEditing(null);
 
   return (
@@ -297,7 +297,7 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
       <FactRow
         label="Disk"
         action={
-          volume ? (
+          disk ? (
             <Button
               type="button"
               variant="outline"
@@ -311,8 +311,8 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
           ) : null
         }
       >
-        {volume ? (
-          diskLabel(volume)
+        {disk ? (
+          diskLabel(disk)
         ) : (
           <span className="text-muted-foreground">None. A cache keeps its data in memory.</span>
         )}
@@ -332,7 +332,7 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
         }
       >
         {database.high_availability ? (
-          "A standby in another zone"
+          "A standby in another availability zone"
         ) : (
           <span className="text-muted-foreground">Off</span>
         )}
@@ -366,12 +366,12 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
           onClose={close}
         />
       ) : null}
-      {editing === "disk" && volume && options ? (
+      {editing === "disk" && disk && options ? (
         <ConfigureDiskDialog
           workspace={workspace}
           database={database}
-          volume={volume}
-          options={options.volume}
+          disk={disk}
+          options={options.disk}
           onClose={close}
         />
       ) : null}
@@ -414,7 +414,7 @@ function FactRow({
 function DatabaseInspector({ workspace, database }: { workspace: string; database: Database }) {
   const queryClient = useQueryClient();
   const [view, setView] = useState("logs");
-  const durable = database.volume !== undefined;
+  const durable = database.disk !== undefined;
   const backups = useQuery({
     ...databaseBackupsQueryOptions(workspace, database.id),
     enabled: durable,

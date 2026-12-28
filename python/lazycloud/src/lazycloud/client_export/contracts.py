@@ -8,7 +8,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
@@ -33,9 +32,9 @@ _METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"
 
 
 class ResourceKind(StrEnum):
-    Function = "function"
-    Endpoint = "endpoint"
-    Web = "web"
+    function = "function"
+    endpoint = "endpoint"
+    web = "web"
 
 
 class ResourceManifest(BaseModel):
@@ -44,18 +43,18 @@ class ResourceManifest(BaseModel):
     app: str
     name: str
     kind: ResourceKind
-    deployment_id: UUID
+    deployment_id: str
     deployment_version: int
-    release_id: UUID
+    release_id: str
     client_contract: ClientContract | None = None
     methods: tuple[str, ...] = ()
     timeout_seconds: int | None = None
 
 
 _EXPORTED_KINDS = {
-    WorkloadKind.function: ResourceKind.Function,
-    WorkloadKind.endpoint: ResourceKind.Endpoint,
-    WorkloadKind.web: ResourceKind.Web,
+    WorkloadKind.function: ResourceKind.function,
+    WorkloadKind.endpoint: ResourceKind.endpoint,
+    WorkloadKind.web: ResourceKind.web,
 }
 
 
@@ -99,7 +98,7 @@ def read_app(
     client: ApiClient, workspace: str, app: str, *, openapi: OpenApiSources
 ) -> ExportedApp:
     manifests = _deployed_resources(client, workspace, app)
-    web = {item.name for item in manifests if item.kind is ResourceKind.Web}
+    web = {item.name for item in manifests if item.kind is ResourceKind.web}
     unknown = (openapi.files.keys() | openapi.paths.keys()) - web
     if unknown:
         raise ClientGenerationError("unknown web apps: " + ", ".join(sorted(unknown)))
@@ -108,7 +107,7 @@ def read_app(
     for manifest in manifests:
         document = (
             _openapi_document(manifest, openapi, workspace=workspace)
-            if manifest.kind is ResourceKind.Web
+            if manifest.kind is ResourceKind.web
             else None
         )
         if document is None:
@@ -145,8 +144,8 @@ def _deployed_resources(client: ApiClient, workspace: str, app: str) -> list[Res
             label = f"{kind.value}:{workload.name}"
             if release.version is None:
                 raise ClientGenerationError(f"{label} has no deployed version")
-            contract = None if kind is ResourceKind.Web else release.spec.client_contract
-            if contract is None and kind is not ResourceKind.Web:
+            contract = None if kind is ResourceKind.web else release.spec.client_contract
+            if contract is None and kind is not ResourceKind.web:
                 stale.append(f"{label}@v{release.version}")
                 continue
             resources.append(
@@ -179,7 +178,7 @@ def _deployed_resources(client: ApiClient, workspace: str, app: str) -> list[Res
 
 
 def _http_manifest(detail: WorkloadDetail, kind: ResourceKind) -> dict[str, object]:
-    if kind is ResourceKind.Function:
+    if kind is ResourceKind.function:
         return {}
     spec = detail.release.spec
     return {

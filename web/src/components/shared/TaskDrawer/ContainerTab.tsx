@@ -77,7 +77,7 @@ function ContainerDetails({
   const facts = [
     { label: "Container ID", value: <CopyId value={container.id} className="-ml-1.5" /> },
     { label: "Image", value: container.image || "None", mono: true },
-    { label: "Machine", value: lifecycle.data?.host || "None", mono: true },
+    { label: "Machine", value: lifecycle.data?.machine || "None", mono: true },
     ...(container.exit_code === undefined
       ? []
       : [{ label: "Exit code", value: String(container.exit_code), mono: true }]),

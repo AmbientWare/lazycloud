@@ -15,8 +15,8 @@ lazycloud [--json] [--debug] <command> [arguments]
 is one JSON document as the last line of stderr with a nonzero exit, and
 log commands with `--follow` print one JSON record per line. The interactive commands
 `shell` and `serve` reject it. `--debug` shows full tracebacks. `-h` or
-`--help` works on every command. Without `--json`, output is for humans, unstyled
-when redirected.
+`--help` works on every command. Without `--json`, output is for humans, with
+no colors and every list row on one line when redirected.
 `lazycloud --version` prints the installed version.
 
 [Core concepts](/concepts) explains when `run`, `serve`, and

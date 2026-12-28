@@ -14,7 +14,7 @@ stamp = conformance.site.stamp(
     at=placed, fresh=True, since=placed, exact=False, x_seen=placed, x_quiet=True
 )
 try:
-    conformance.greet.request(times=0)
+    conformance.greet.call(times=0)
     failed = 0
 except ApiError as error:
     failed = error.status_code
@@ -25,7 +25,7 @@ print(
             "receipt": [bill.order, bill.total, bill.placed_at == placed, bill.priority, bill.note],
             "contents": conformance.contents.remote(b"\x89\xff\x00"),
             "total": conformance_reference.total.remote(1, 2, 3),
-            "greet": conformance.greet.request(name="ada"),
+            "greet": conformance.greet.call(name="ada"),
             "stamp": stamp.model_dump(),
             "shelve": shelved.model_dump(),
             "failed": failed,

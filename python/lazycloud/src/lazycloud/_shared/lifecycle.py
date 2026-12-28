@@ -5,14 +5,14 @@ from enum import StrEnum
 
 
 class LifecycleHookName(StrEnum):
-    Start = "on_start"
-    Running = "on_running"
-    Success = "on_success"
-    Error = "on_error"
-    Retry = "on_retry"
-    Failure = "on_failure"
-    Finish = "on_finish"
-    Stop = "on_stop"
+    on_start = "on_start"
+    on_running = "on_running"
+    on_success = "on_success"
+    on_error = "on_error"
+    on_retry = "on_retry"
+    on_failure = "on_failure"
+    on_finish = "on_finish"
+    on_stop = "on_stop"
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

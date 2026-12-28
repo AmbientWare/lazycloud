@@ -27,7 +27,16 @@ type field struct {
 	omitted  bool
 	fallback jsontext.Value
 	hints    schemaHints
+	place    argumentPlace
 }
+
+type argumentPlace string
+
+const (
+	placeByName     argumentPlace = ""
+	placeByPosition argumentPlace = "position"
+	placeRest       argumentPlace = "rest"
+)
 
 type schemaHints struct {
 	enum   []string
@@ -73,6 +82,12 @@ func memberFields(f reflect.StructField) ([]field, error) {
 		return fields, err
 	}
 	result := field{name: name, index: f.Index, goType: f.Type, required: f.Type.Kind() != reflect.Pointer}
+	result.place = argumentPlace(f.Tag.Get("args"))
+	switch result.place {
+	case placeByName, placeByPosition, placeRest:
+	default:
+		return nil, fmt.Errorf("the args tag %q is not position or rest", result.place)
+	}
 	if name == "" {
 		result.name = f.Name
 	}
@@ -103,7 +118,7 @@ func memberFields(f reflect.StructField) ([]field, error) {
 			result.hints.enum = strings.Split(value, "|")
 		case "format":
 			result.hints.format = value
-		case "formats", "min", "max":
+		case "allowed_formats", "min_size", "max_size":
 			if result.hints.image == nil {
 				result.hints.image = &imageLimits{}
 			}
@@ -111,7 +126,7 @@ func memberFields(f reflect.StructField) ([]field, error) {
 				return nil, err
 			}
 		default:
-			return nil, fmt.Errorf("the schema tag %q is not enum=a|b or format=name, nor formats=png|webp, min=16x16 or max=4096x4096 on an ImageFile", hint)
+			return nil, fmt.Errorf("the schema tag %q is not enum=a|b or format=name, nor allowed_formats=png|webp, min_size=16x16 or max_size=4096x4096 on an ImageFile", hint)
 		}
 	}
 	return []field{result}, nil
@@ -236,7 +251,7 @@ func (b *schemaBuilder) value(t reflect.Type, hints schemaHints) (jsonSchema, er
 		return schema, err
 	}
 	if hints.image != nil && t != reflect.TypeFor[ImageFile]() {
-		return nil, errors.New("formats, min and max in a schema tag describe an ImageFile")
+		return nil, errors.New("allowed_formats, min_size and max_size in a schema tag describe an ImageFile")
 	}
 	schema, err := b.plain(t)
 	if err != nil || len(hints.enum) == 0 && hints.format == "" {

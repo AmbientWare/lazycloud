@@ -635,7 +635,7 @@ for backup, err := range db.Backups(ctx) { // newest first
 	if err != nil {
 		return err
 	}
-	restored, err := lazycloud.Postgres{Name: "shop-restored"}.Restore(ctx, backup.ID.String())
+	restored, err := lazycloud.Postgres{Name: "shop-restored"}.Restore(ctx, backup.ID)
 	if err != nil {
 		return err
 	}

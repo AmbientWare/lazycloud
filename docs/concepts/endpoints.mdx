@@ -72,8 +72,9 @@ use. `route` defaults to `/` and `methods` to `GET` and `POST`. The token is an
 code previews with [`lazycloud serve`](/concepts#develop-test-deploy).
 
 A returned string goes out as text and bytes as they are. To set the status or
-headers, return a `lazycloud.Reply`, such as `Reply({"queued": True}, status_code=202)`
-in Python. An error your function raises or returns answers `500`
+headers, return a `lazycloud.Reply`: `Reply({"queued": True}, status_code=202)` in
+Python, `lazycloud.Reply[Queued]{Body: queued, StatusCode: 202}` in Go. Its type
+parameter, as in `Reply[Queued]`, is what typed clients get. An error your function raises or returns answers `500`
 with the error's type and text in the body, so set a status yourself for a failure
 the caller should read differently. A request still unanswered at the endpoint's
 `timeout` gets `504`; see

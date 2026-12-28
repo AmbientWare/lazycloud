@@ -6,10 +6,9 @@ from contextlib import AbstractContextManager, nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
-from uuid import UUID
 
+from lazycloud._shared.callables import unchanged
 from lazycloud._shared.serialization import Reference, is_list, is_tuple, no_reference
-from lazycloud._terminal.formatting import short_id
 from lazycloud.clients.api import ApiClient, is_transient
 from lazycloud.contracts.api import LogEntry as TaskLogEntry
 from lazycloud.contracts.api import (
@@ -58,8 +57,8 @@ def called_release(
     *,
     client: ApiClient,
     workspace: str,
-    prepare: Callable[[], UUID],
-) -> UUID | None:
+    prepare: Callable[[], str],
+) -> str | None:
     """The release a call runs from here.
 
     Outside a container it is the preview `serve` runs, or the working tree's,
@@ -76,7 +75,7 @@ def called_release(
         workspace=workspace,
         client=client,
     )
-    return UUID(preview.preview_id) if preview is not None else prepare()
+    return preview.preview_id if preview is not None else prepare()
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,8 +91,8 @@ class FunctionCaller(Generic[R]):
     workspace: str
     app: str
     name: str
-    read: Callable[[Any], R]
-    release_id: UUID | None = None
+    read: Callable[[Any], R] = unchanged
+    release_id: str | None = None
     terminal: Terminal | None = None
     replace: Reference = no_reference
 
@@ -121,7 +120,7 @@ class FunctionCaller(Generic[R]):
                 events.close()
                 self._cancel(call, step)
                 raise interrupted
-            step.update(f"{short_id(call.id)} {admitted.task.status.value}")
+            step.update(f"{call.id} {admitted.task.status.value}")
             return self._follow(call, step, events)
 
     def spawn(self, inputs: Sequence[TaskInput]) -> list[Call[R]]:
@@ -172,12 +171,12 @@ class FunctionCaller(Generic[R]):
                 value = exc
             yield value
 
-    def _target(self) -> dict[str, UUID]:
+    def _target(self) -> dict[str, str]:
         named = {"release_id": self.release_id, "parent_task_id": parent_task_id()}
         return {name: value for name, value in named.items() if value is not None}
 
     def _call(self, task: TaskInfo) -> Call[R]:
-        return Call(str(task.id), self.workspace, self.client, self.read)
+        return Call(task.id, self.workspace, self.client, self.read)
 
     def _follow(
         self, call: Call[R], step: TerminalStep, events: Generator[TaskRunEvent, None, None]
@@ -208,7 +207,7 @@ class FunctionCaller(Generic[R]):
                 raise FunctionOperationError(msg) from exc
             raise
         reporter.update(call.id, None)
-        step.update(f"{short_id(call.id)} {task.status.value}")
+        step.update(f"{call.id} {task.status.value}")
         if result is not None and task.status is TaskStatus.succeeded:
             return call._decoded(result.value)
         return call._value(call._finished(task))
@@ -216,7 +215,7 @@ class FunctionCaller(Generic[R]):
     def _cancel(self, call: Call[R], step: TerminalStep) -> list[Exception]:
         failures = cancel_tasks([call])
         outcome = "cancellation not confirmed" if failures else TaskStatus.cancelled.value
-        step.update(f"{short_id(call.id)} {outcome}")
+        step.update(f"{call.id} {outcome}")
         return failures
 
     def _read_run(
@@ -280,14 +279,14 @@ class _QueuedTaskWatcher:
         status: TaskStatus | None = None
         while not self._stopped.wait(QUEUED_POLL_SECONDS):
             try:
-                task = call._client.get_task(call._workspace, call._uuid)
+                task = call._client.get_task(call._workspace, call._known_id)
             except Exception as exc:
                 if not is_transient(exc):
                     return
             else:
                 if task.status is not status:
                     status = task.status
-                    self.step.update(f"{short_id(call.id)} {status.value}")
+                    self.step.update(f"{call.id} {status.value}")
                 self.reporter.update(call.id, task.pending)
                 if task.status is not TaskStatus.queued:
                     return

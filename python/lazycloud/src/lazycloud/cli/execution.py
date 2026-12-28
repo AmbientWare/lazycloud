@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from functools import partial
 from typing import Annotated, Any
 
@@ -26,7 +27,6 @@ from lazycloud.cli.components.options import (
 from lazycloud.cli.components.output import emit, refuse_json, table
 from lazycloud.cli.components.progress import ConnectingIndicator, command_terminal
 from lazycloud.cli.components.results import emit_result
-from lazycloud.cli.control import api_session, workloads
 from lazycloud.contracts.api import (
     ClientContract,
     CreateInstanceRequest,
@@ -36,7 +36,13 @@ from lazycloud.contracts.api import (
     PodKind,
     Release,
 )
-from lazycloud.control import control_workspace_scope
+from lazycloud.control import (
+    DEPLOY_TIMEOUT_SECONDS,
+    api_session,
+    control_workspace_scope,
+    resolve_control_client_config,
+    workloads_client,
+)
 from lazycloud.exceptions import DeploymentRefusedError, ProgramError
 from lazycloud.programs import AppFunctions, WorkloadDefinition, deployed_apps, load_program
 from lazycloud.session.calls import FunctionCaller, called_release
@@ -49,7 +55,7 @@ from lazycloud.terminal import Terminal
 from lazycloud.terminal_shell import InteractiveShell
 
 DEFAULT_PROGRAM = "app"
-RUN_KINDS = frozenset({DeploymentKind.Function, DeploymentKind.Pod})
+RUN_KINDS = frozenset({DeploymentKind.function, DeploymentKind.pod})
 
 
 def deploy(
@@ -86,11 +92,18 @@ def deploy(
         if prune and single is not None:
             raise typer.BadParameter("--prune requires complete apps")
         targets = deployed_apps(
-            (app for item in selected for app in item.definitions()), prune=prune
+            (
+                _in_workspace(app, workspace or app.workspace)
+                for item in selected
+                for app in item.definitions()
+            ),
+            prune=prune,
         )
         if not targets:
             raise ProgramError(f"{', '.join(references)} defines no app")
-        client, selected_workspace = api_session(workspace=workspace, timeout_seconds=60)
+        client, selected_workspace = api_session(
+            _only_workspace(targets), timeout_seconds=DEPLOY_TIMEOUT_SECONDS
+        )
         if plan:
             _emit_plans(
                 ctx,
@@ -123,6 +136,21 @@ def deploy(
             tone="success",
         )
     emit(ctx, payload=_by_app(deployments), view=view)
+
+
+def _in_workspace(app: AppFunctions, workspace: str | None) -> AppFunctions:
+    return replace(app, workspace=resolve_control_client_config(workspace=workspace).workspace)
+
+
+def _only_workspace(targets: Sequence[AppFunctions]) -> str | None:
+    workspaces = {target.workspace for target in targets}
+    if len(workspaces) > 1:
+        named = ", ".join(f"{target.app} in {target.workspace}" for target in targets)
+        raise ProgramError(
+            f"one deploy goes to one workspace, and these apps are in several: {named}",
+            hint="Deploy them one at a time, or pass --workspace to put them all in one.",
+        )
+    return workspaces.pop()
 
 
 def _by_app(items: Sequence[Deployment] | Sequence[DeploymentPlan]) -> dict[str, JsonValue]:
@@ -210,10 +238,9 @@ def run(
     terminal = command_terminal()
     with control_workspace_scope(workspace or ""):
         workload = load_program(reference, terminal=terminal).only("run", RUN_KINDS)
-        result = (
-            _start_pod(workload, arguments, workspace=workspace, terminal=terminal)
-            if workload.kind is DeploymentKind.Pod
-            else _call_function(workload, arguments, workspace=workspace, terminal=terminal)
+        execute = _start_pod if workload.kind is DeploymentKind.pod else _call_function
+        result = execute(
+            workload, arguments, workspace=workspace or workload.workspace, terminal=terminal
         )
     emit_result(ctx, result, output=output)
 
@@ -221,7 +248,7 @@ def run(
 def _start_pod(
     workload: WorkloadDefinition, command: list[str], *, workspace: str | None, terminal: Terminal
 ) -> JsonValue:
-    client = workloads(workspace=workspace, timeout_seconds=60)
+    client = workloads_client(workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS)
     release = prepare_release(
         workload, client=client.api, workspace=client.workspace, terminal=terminal
     )
@@ -241,7 +268,7 @@ def _call_function(
     terminal: Terminal,
 ) -> JsonValue:
     values = _call_arguments(workload, arguments)
-    client, selected = api_session(workspace=workspace, timeout_seconds=60)
+    client, selected = api_session(workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS)
     release = called_release(
         workload,
         client=client,
@@ -255,7 +282,6 @@ def _call_function(
         selected,
         workload.app,
         workload.resource_name,
-        read=lambda value: value,
         release_id=release,
         terminal=terminal,
     )
@@ -308,9 +334,11 @@ def prepare(
     terminal = command_terminal()
     with control_workspace_scope(workspace or ""):
         workload = load_program(reference, terminal=terminal).only("prepare")
-        client, selected = api_session(workspace=workspace, timeout_seconds=60)
+        client, selected = api_session(
+            workspace or workload.workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS
+        )
         release = prepare_release(workload, client=client, workspace=selected, terminal=terminal)
-    emit(ctx, payload={"release_id": str(release.id)}, view=str(release.id))
+    emit(ctx, payload={"release_id": release.id}, view=release.id)
 
 
 def shell(
@@ -327,7 +355,7 @@ def shell(
         if reference is not None:
             raise typer.BadParameter("give REFERENCE or --container-id, not both")
         container = parse_id(container_id, "--container-id")
-        client = workloads(workspace=workspace)
+        client = workloads_client(workspace)
         _open_shell(
             short_id(container_id, 12),
             partial(shell_of_container, client, container, sync_dir=sync_dir),
@@ -340,7 +368,9 @@ def shell(
             if reference is None
             else load_program(reference, terminal=terminal).only("shell")
         )
-        client = workloads(workspace=workspace, timeout_seconds=60)
+        client = workloads_client(
+            workspace or workload.workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS
+        )
         release = prepare_release(
             workload, client=client.api, workspace=client.workspace, terminal=terminal
         )

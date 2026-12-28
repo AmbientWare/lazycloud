@@ -37,7 +37,7 @@ func installCLI(t *testing.T, script string) string {
 
 func TestRemoteRunsTheWorkingTreePreparedOnce(t *testing.T) {
 	platform := newPlatform(t, map[string]route{addSubmit: replyJSON(map[string]any{"tasks": []any{task(1, TaskQueued)}})})
-	runs := installCLI(t, `echo '{"release_id": "`+taskNumber(7).String()+`"}'; echo preparing >&2`)
+	runs := installCLI(t, `echo '{"release_id": "`+taskNumber(7)+`"}'; echo preparing >&2`)
 	var output strings.Builder
 	ctx := WithRemoteOutput(t.Context(), &output)
 	function := localAdd()
@@ -111,7 +111,7 @@ func TestACallRunsTheWorkingTreeOnceItsPreviewEnded(t *testing.T) {
 				addSubmit:            replyJSON(map[string]any{"tasks": []any{task(1, TaskQueued)}}),
 				"GET /previews/{id}": test.state,
 			})
-			installCLI(t, `echo '{"release_id": "`+taskNumber(7).String()+`"}'`)
+			installCLI(t, `echo '{"release_id": "`+taskNumber(7)+`"}'`)
 			path := recordPreview(t, platform, "function", "add", "", test.expires)
 			if _, err := localAdd().Spawn(t.Context(), addInput{}); err != nil {
 				t.Fatal(err)

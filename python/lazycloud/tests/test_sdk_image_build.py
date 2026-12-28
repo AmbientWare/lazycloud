@@ -20,22 +20,38 @@ from tests.records import image_record
 IMAGES = "/v1/workspaces/team/images"
 
 
-def _definition(image: Image) -> dict[str, Any]:
-    return image._definition().model_dump(mode="json", exclude_unset=True)
+@pytest.fixture
+def images(fake_api: FakeApi) -> FakeApi:
+    serve_sources(fake_api, set())
+    fake_api.route("POST", f"{IMAGES}/resolve")(
+        lambda _: json_reply({"image": image_record(ready=True)})
+    )
+    return fake_api
 
 
-def _archived(image: Image) -> list[str]:
-    return zipfile.ZipFile(io.BytesIO(image._context_archive().data)).namelist()
+def _asked_for(api: FakeApi, image: Image) -> dict[str, Any]:
+    assert image.verify().ready is True
+    return api.calls("POST", f"{IMAGES}/resolve")[-1].json()
 
 
-def test_a_micromamba_environment_keeps_its_python_version_and_channels(tmp_path: Path) -> None:
+def _uploaded(api: FakeApi) -> list[str]:
+    upload = api.calls("PUT", "/upload/.*")[-1]
+    return zipfile.ZipFile(io.BytesIO(upload.body)).namelist()
+
+
+def test_a_micromamba_environment_keeps_its_python_version_and_channels(
+    tmp_path: Path, images: FakeApi
+) -> None:
     environment = tmp_path / "environment.yml"
     environment.write_text(
         "channels: [conda-forge]\ndependencies:\n  - python=3.11\n  - numpy\n", encoding="utf-8"
     )
 
-    definition = _definition(
-        Image.from_micromamba(environment).add_micromamba_packages(["scipy"], channels=["bioconda"])
+    definition = _asked_for(
+        images,
+        Image.from_micromamba(environment).add_micromamba_packages(
+            ["scipy"], channels=["bioconda"]
+        ),
     )
 
     assert definition["python_version"] == "3.11"
@@ -49,7 +65,7 @@ def test_a_micromamba_environment_keeps_its_python_version_and_channels(tmp_path
 
 @pytest.mark.parametrize("kind", ["uv", "poetry", "pyproject", "micromamba"])
 def test_a_projects_image_takes_every_other_option_and_installs_the_project_first(
-    kind: str, tmp_path: Path
+    kind: str, tmp_path: Path, images: FakeApi
 ) -> None:
     _write_uv_project(tmp_path)
     (tmp_path / "poetry.lock").write_text("", encoding="utf-8")
@@ -78,9 +94,9 @@ def test_a_projects_image_takes_every_other_option_and_installs_the_project_firs
         case _:
             image, step = Image.from_micromamba(environment, **options), "micromamba_environment"
 
-    definition = _definition(image)
+    definition = _asked_for(images, image)
 
-    assert "src/app.py" in _archived(image)
+    assert "src/app.py" in _uploaded(images)
     del definition["context"]
     project = definition["steps"].pop(0)
     assert project["kind"] == step
@@ -121,7 +137,7 @@ def _write_uv_project(root: Path, *, members: tuple[str, ...] = (), others: str 
 
 
 def test_an_image_context_holds_only_manifests_and_members_inside_the_root_uploaded_once(
-    tmp_path: Path, fake_api: FakeApi
+    tmp_path: Path, images: FakeApi
 ) -> None:
     root = tmp_path / "root"
     vendored = """
@@ -148,17 +164,12 @@ source = { registry = "https://pypi.org/simple" }
     (member / ".lazycloudignore").write_text("scratch/\n", encoding="utf-8")
     (member / "scratch").mkdir()
     (member / "scratch" / "big.bin").write_bytes(b"\0" * 16)
-    serve_sources(fake_api, set())
-    fake_api.route("POST", f"{IMAGES}/resolve")(
-        lambda _: json_reply({"image": image_record(ready=True)})
-    )
     image = Image.from_uv(root)
-    before = _definition(image)
 
-    assert image.verify().ready is True
-    assert image.verify().ready is True
+    before = _asked_for(images, image)
+    again = _asked_for(images, image)
 
-    (upload,) = fake_api.calls("PUT", "/upload/.*")
+    (upload,) = images.calls("PUT", "/upload/.*")
     sha = upload.path.rsplit("/", 1)[1]
     assert hashlib.sha256(upload.body).hexdigest() == sha
     assert sorted(zipfile.ZipFile(io.BytesIO(upload.body)).namelist()) == [
@@ -169,15 +180,14 @@ source = { registry = "https://pypi.org/simple" }
         "uv.lock",
         "wheels/vendored-1.0-py3-none-any.whl",
     ]
-    resolves = fake_api.calls("POST", f"{IMAGES}/resolve")
-    assert [request.json()["context"] for request in resolves] == [{"sha256": sha}] * 2
+    assert [before["context"], again["context"]] == [{"sha256": sha}] * 2
 
     (root / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
     (root / "notes.md").write_text("scratch\n", encoding="utf-8")
-    assert _definition(Image.from_uv(root)) == before, "a source edit rebuilds the image"
+    assert _asked_for(images, Image.from_uv(root)) == before, "a source edit rebuilds the image"
     with (root / "uv.lock").open("a", encoding="utf-8") as lock:
         lock.write("\n[[package]]\nname = 'httpx'\n")
-    assert _definition(Image.from_uv(root))["context"] != before["context"]
+    assert _asked_for(images, Image.from_uv(root))["context"] != before["context"]
 
     outside = tmp_path / "outside"
     _write_uv_project(outside, members=("../root/packages/member",))

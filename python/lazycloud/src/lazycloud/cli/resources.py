@@ -12,6 +12,7 @@ import typer
 from pydantic import JsonValue
 from rich.text import Text
 
+from lazycloud._shared.ids import canonical_id
 from lazycloud._shared.serialization import to_json_value
 from lazycloud._shared.timestamps import utc_now
 from lazycloud._terminal.cards import notice_card, result_card
@@ -19,7 +20,8 @@ from lazycloud._terminal.formatting import duration
 from lazycloud._terminal.streams import console
 from lazycloud._terminal.theme import state_style, styled
 from lazycloud.abstractions.pod import attach_container
-from lazycloud.cli.components.ids import is_id, parse_id
+from lazycloud.cli.components.errors import ClientError
+from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.options import (
     DEFAULT_TAIL,
     FollowOption,
@@ -42,10 +44,8 @@ from lazycloud.cli.components.output import (
     write_stream,
 )
 from lazycloud.cli.components.prompts import confirm_destructive
-from lazycloud.cli.control import api_session
 from lazycloud.cli.logs import print_logs
 from lazycloud.cli.machine_join import agent_join_interrupted, build_machine_join_command
-from lazycloud.clients.api import pages
 from lazycloud.clients.compute import ComputeApi
 from lazycloud.contracts.api import (
     AwsConnection,
@@ -62,6 +62,7 @@ from lazycloud.contracts.api import (
 )
 from lazycloud.control import (
     api_client,
+    api_session,
     resolve_control_client_config,
     workloads_client,
 )
@@ -75,8 +76,6 @@ cloud_app = typer.Typer(help="Connect and manage this account's cloud connection
 cloud_connect_app = typer.Typer(help="Connect a cloud provider account.")
 cloud_app.add_typer(cloud_connect_app, name="connect")
 compute_app = typer.Typer(help="Inspect compute capacity.")
-
-PAGE_ROWS = 1000
 
 ContainerIdArgument = Annotated[
     str, typer.Argument(metavar="CONTAINER_ID", help="ID of the container.")
@@ -106,7 +105,7 @@ def compute_status(
     ctx: typer.Context,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     response = ComputeApi(client).summary(selected)
     if json_output_enabled(ctx):
         print_payload(ctx, response.model_dump(mode="json"))
@@ -151,7 +150,7 @@ def compute_workloads(
     ctx: typer.Context,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     workloads = ComputeApi(client).workloads(selected)
     rows = [[item.name, item.kind.value, item.machine] for item in workloads]
     emit_list(ctx, workloads, table("Compute workloads", ["name", "kind", "machine"], rows))
@@ -197,7 +196,7 @@ def cloud_authorize(
     connection = _account().aws_connection()
     if (
         connection is None
-        or AwsConnectionAction.AwsAuthorize not in connection.available_actions
+        or AwsConnectionAction.authorize not in connection.available_actions
         or connection.customer_action is None
     ):
         raise RuntimeError("there is no pending AWS authorization to complete in the AWS Console")
@@ -260,6 +259,13 @@ def cloud_status(
     compute = _account()
     response = compute.aws_connection()
     if response is None:
+        if until is not None:
+            raise ClientError(
+                f"no cloud account is connected, so none can reach {until.value}",
+                type="not_connected",
+                title="No cloud account",
+                hint="Connect one with `lazycloud cloud connect aws`.",
+            )
         emit(
             ctx,
             payload={"connection": None},
@@ -516,13 +522,9 @@ def container_list(
     limit: LimitOption = 100,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     containers = first_rows(
-        pages(
-            lambda cursor: client.list_containers(
-                selected_workspace, limit=min(PAGE_ROWS, limit), cursor=cursor
-            )
-        ),
+        lambda cursor, size: client.list_containers(selected_workspace, limit=size, cursor=cursor),
         lambda page: page.containers,
         limit,
     )
@@ -531,7 +533,7 @@ def container_list(
             item.name,
             item.state.value,
             item.stop_reason.value if item.stop_reason is not None else None,
-            str(item.id),
+            item.id,
         ]
         for item in containers.items
     ]
@@ -546,7 +548,7 @@ def container_attach(
     container_id: ContainerIdArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client = workloads_client(resolve_control_client_config(workspace=workspace))
+    client = workloads_client(workspace)
     json_output = json_output_enabled(ctx)
     output: list[str] = []
     finished = attach_container(
@@ -583,7 +585,7 @@ def container_logs(
     timestamps: TimestampsOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     container = client.get_container(selected, parse_id(container_id, "CONTAINER_ID"))
     stream = partial(client.stream_output, selected, container)
     print_logs(ctx, stream, tail=tail, follow=follow, timestamps=timestamps)
@@ -595,7 +597,7 @@ def snapshot_create(
     container_id: ContainerIdArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client = workloads_client(resolve_control_client_config(workspace=workspace))
+    client = workloads_client(workspace)
     snapshot = client.snapshot(parse_id(container_id, "CONTAINER_ID"))
     emit(
         ctx,
@@ -618,7 +620,7 @@ def snapshot_delete(
         consequence="Nothing can be restored from this snapshot afterwards.",
         yes=yes,
     )
-    workloads_client(resolve_control_client_config(workspace=workspace)).delete_snapshot(snapshot)
+    workloads_client(workspace).delete_snapshot(snapshot)
     emit_deleted(ctx, snapshot, key="id", notice=f"Deleted snapshot {snapshot}.")
 
 
@@ -630,9 +632,10 @@ def container_stop(
     ],
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     ids = [parse_id(item, "CONTAINER_ID") for item in container_ids]
-    stopped = [client.stop_container(selected, container) for container in ids]
+    found = [client.get_container(selected, container) for container in ids]
+    stopped = [client.stop_container(selected, container.id) for container in found]
     emit_list(
         ctx,
         stopped,
@@ -648,7 +651,7 @@ def machine_list(
     ctx: typer.Context,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     machines = ComputeApi(client).machines(selected)
     rows: list[list[str]] = [
         [
@@ -656,7 +659,7 @@ def machine_list(
             ", ".join(item.workspaces),
             _machine_phase(item),
             _machine_hardware(item),
-            str(item.id),
+            item.id,
         ]
         for item in machines
     ]
@@ -790,7 +793,7 @@ def machine_delete(ctx: typer.Context, machine: MachineArgument, yes: YesOption 
         yes=yes,
     )
     _account().delete_machine(machine)
-    emit_deleted(ctx, machine, key="id" if is_id(machine) else "name")
+    emit_deleted(ctx, machine, key="id" if canonical_id(machine) else "name")
 
 
 __all__ = ["cloud_app", "compute_app", "container_app", "machine_app"]

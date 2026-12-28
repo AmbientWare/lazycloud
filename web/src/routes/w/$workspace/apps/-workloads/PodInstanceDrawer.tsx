@@ -136,7 +136,7 @@ function PodInstanceDrawerBody({
           aria-label="Container summary"
         >
           <FactGrid columns={4} className="gap-x-5 p-4">
-            <Fact label="Placement" value={podInstancePlacement(record)} title={record.host} />
+            <Fact label="Placement" value={podInstancePlacement(record)} title={record.machine} />
             <Fact label="Uptime" value={podInstanceUptime(record)} mono />
             <Fact label="CPU allocation" value={cpuAllocation(resources)} mono />
             <Fact label="Memory allocation" value={memoryAllocation(resources)} mono />

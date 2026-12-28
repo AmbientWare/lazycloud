@@ -82,7 +82,7 @@ def versions() -> dict[str, Any]:
     one = workloads.submit("spare-v1").info()
     seen: dict[str, Any] = {
         "got": [first.name, first.kind.value, first.version],
-        "by_id": lazycloud.Workloads().get(str(first.id)).name,
+        "by_id": lazycloud.Workloads().get(first.id).name,
         "deployed": [second.version, get("spare-v1").version],
         "called": [one.version, one.release_id == first.release_id],
         "unknown": [
@@ -203,7 +203,7 @@ def sandboxes() -> dict[str, Any]:
         blocked = box.set_network(block_network=True).block_network
         opened = box.set_network().block_network
         box.set_keep_warm(600)
-        listed = [str(item.id) for item in lazycloud.sandboxes("conformance")]
+        listed = [item.id for item in lazycloud.sandboxes("conformance")]
         return {
             "blocked": [blocked, opened, box.network().block_network],
             "listed": box.id in listed,
@@ -358,9 +358,9 @@ def volumes() -> list[list[str]]:
 
 def databases() -> dict[str, Any]:
     orders = lazycloud.Postgres("laptop-orders", disk="20Gi")
-    unknown = refused(lazycloud.DatabaseNotFoundError, orders.get)
+    unknown = refused(lazycloud.DatabaseNotFoundError, orders.info)
     made = orders.create()
-    assert made.volume is not None
+    assert made.disk is not None
     orders.create_credential("reader", "read_only")
 
     def credentials() -> list[list[str]]:
@@ -369,13 +369,13 @@ def databases() -> dict[str, Any]:
     shared = credentials()
     rotated = orders.rotate_credential("reader").credential.name
     orders.delete_credential("reader")
-    nothing = uuid4()
+    nothing = str(uuid4())
     seen: dict[str, Any] = {
         "available": lazycloud.get_database_options().available,
         "unknown": unknown,
-        "made": [made.engine.value, made.status.phase.value, made.volume.size_gib],
+        "made": [made.engine.value, made.status.phase.value, made.disk.size_gib],
         "again": orders.create().id == made.id,
-        "engine": refusal(lazycloud.Valkey("laptop-orders").get),
+        "engine": refusal(lazycloud.Valkey("laptop-orders").info),
         "listed": made.id in [item.id for item in lazycloud.databases()],
         "credentials": [shared, rotated, credentials()],
         "logged": len(list(orders.logs())),
@@ -391,10 +391,10 @@ def databases() -> dict[str, Any]:
         ],
         "started": orders.start().status.phase.value,
     }
-    grown = orders.update(disk="30Gi").volume
+    grown = orders.update(disk="30Gi").disk
     seen["grown"] = grown.target_gib if grown is not None else None
     orders.delete(final_backup=False)
-    return {**seen, "deleted": refused(lazycloud.DatabaseNotFoundError, orders.get)}
+    return {**seen, "deleted": refused(lazycloud.DatabaseNotFoundError, orders.info)}
 
 
 PARTS: list[Callable[..., Any]] = [

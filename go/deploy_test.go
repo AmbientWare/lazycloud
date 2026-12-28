@@ -149,7 +149,7 @@ func TestADurationIsRoundedUpAndNeverBecomesNone(t *testing.T) {
 	})
 	runs := installCLI(t, "")
 	app := localAdd().app
-	saved := SavedArtifact{ID: taskNumber(5).String()}
+	saved := SavedArtifact{ID: taskNumber(5)}
 	last := func(call string) string {
 		if asked := platform.calls(call); len(asked) > 0 {
 			return string(asked[len(asked)-1].body)
@@ -165,7 +165,7 @@ func TestADurationIsRoundedUpAndNeverBecomesNone(t *testing.T) {
 		"a sandbox's keep warm time": {act: sandbox.SetKeepWarm, call: "PUT /containers/" + sandbox.ID + "/keep-warm", sent: `"keep_warm_seconds":2`, zeroRefused: true},
 		"a pod's keep warm time": {
 			act: func(ctx context.Context, of time.Duration) error {
-				_, err := app.Pod("web", PodOptions{}).Create(ctx, PodRun{ReleaseID: taskNumber(7).String(), KeepWarm: &of})
+				_, err := app.Pod("web", PodOptions{}).Create(ctx, PodRun{ReleaseID: taskNumber(7), KeepWarm: &of})
 				return err
 			}, call: "POST /instances", sent: `"keep_warm_seconds":2`, zeroRefused: true,
 		},

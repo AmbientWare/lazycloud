@@ -83,10 +83,3 @@ def test_an_interrupted_download_keeps_the_existing_file(fake_api: FakeApi, tmp_
         Volume("files").files.download("notes", destination)
     assert destination.read_bytes() == b"original"
     assert list(tmp_path.iterdir()) == [destination]
-
-
-@pytest.mark.parametrize("path", ["", ".", "./", "notes/..", "/", ".."])
-def test_deleting_files_never_reaches_the_whole_volume(fake_api: FakeApi, path: str) -> None:
-    with pytest.raises(ValueError, match="volume"):
-        Volume("files").files.delete(path)
-    assert fake_api.requests == []

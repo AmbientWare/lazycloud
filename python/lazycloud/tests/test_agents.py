@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import httpx
 import pytest
 from lazycloud.agents import Agent
@@ -7,9 +9,12 @@ from lazycloud.exceptions import ImageBuildError
 
 import lazycloud
 from lazycloud import agents
+from tests.api_server import TEAM, FakeApi, serve_deployment
 
 
-def test_a_devbox_installs_the_agents_released_at_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_devbox_installs_the_agents_released_at_deploy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
+) -> None:
     released = {"@anthropic-ai/claude-code": "9.1.0"}
     requested: list[str] = []
 
@@ -24,16 +29,16 @@ def test_a_devbox_installs_the_agents_released_at_deploy(monkeypatch: pytest.Mon
 
     monkeypatch.setattr("httpx.get", get)
     monkeypatch.setattr(agents, "latest_version", agents.latest_version.__wrapped__)
-    box = lazycloud.App("agents").devbox(
-        "box",
-        image=lazycloud.Image(),
-        root_disk="10Gi",
-        memory="2Gi",
-        agents=[Agent.ClaudeCode],
-    )
+    monkeypatch.chdir(tmp_path)
+    serve_deployment(fake_api, set())
+    app = lazycloud.App("agents")
+    box = app.devbox("box", root_disk="10Gi", memory="2Gi", agents=[Agent.claude])
     assert requested == [], "defining a devbox reads nothing; containers import the app too"
 
-    commands = [step.command or "" for step in box._definition.image._definition().steps or []]
+    box.deploy()
+
+    (image,) = fake_api.calls("POST", f"{TEAM}/images/resolve")
+    commands = [step["command"] for step in image.json()["steps"]]
     assert any("@anthropic-ai/claude-code@9.1.0" in command for command in commands), commands
     with pytest.raises(ImageBuildError, match="@openai/codex"):
-        agents.agent_install_commands([Agent.Codex], lazycloud.Image()._architecture)
+        app.devbox("other", root_disk="10Gi", memory="2Gi", agents=[Agent.codex]).deploy()

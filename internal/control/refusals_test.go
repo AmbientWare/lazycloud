@@ -15,6 +15,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/rootdisk"
+	"github.com/AmbientWare/lazycloud/internal/secrets"
 )
 
 func account(t *testing.T, pool *pgxpool.Pool, ws identity.WorkspaceID, terms billing.TermsVersion, card bool) {
@@ -163,6 +164,13 @@ values ($1, 'HAVE', 'k', '\x00', '\x000000000000000000000000', '\x00')`, uuid.UU
 	keyed.Secrets = &[]string{"HAVE", "TOKEN"}
 	if got := refusedGates(t, c, ws, keyed); !slices.Equal(got, []apitypes.DeploymentGate{apitypes.MissingSecrets}) {
 		t.Fatalf("a secret the workspace lacks: %v", got)
+	}
+
+	keyed.Secrets = &[]string{secrets.DatabasePrefix + "SHOP_URL"}
+	if plan, err := c.PlanDeployment(t.Context(), ws, "shop", apitypes.DeploymentPlanRequest{
+		Workloads: []apitypes.DeploymentPlanWorkload{{Kind: keyed.Kind, Name: keyed.Name, Secrets: keyed.Secrets}},
+	}); err != nil || plan.Items[0].Refusals != nil {
+		t.Fatalf("a plan refuses the database its deploy creates: %+v, %v", plan, err)
 	}
 
 	soon, offered := comingSoonGPU(t)

@@ -264,8 +264,8 @@ class SshAccess:
         return self.clock() < valid_after + (valid_before - valid_after) / 2
 
 
-def install_ssh_include(paths: SshPaths, *, user_config: Path | None = None) -> bool:
-    target = user_config or Path.home() / ".ssh" / "config"
+def install_ssh_include(paths: SshPaths) -> bool:
+    target = Path.home() / ".ssh" / "config"
     include = f"Include {_config_path(paths.config)}"
     existing = target.read_text(encoding="utf-8") if target.exists() else ""
     for line in existing.splitlines():

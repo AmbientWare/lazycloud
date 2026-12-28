@@ -95,7 +95,7 @@ box = app.devbox(
     image=Image(python_version="3.12"),
     root_disk="100Gi",
     memory="16Gi",
-    agents=[Agent.Codex],
+    agents=[Agent.codex],
 )
 ```
 
@@ -209,11 +209,11 @@ lazycloud ssh-config --prune
 Stopping or deleting the devbox keeps its disk; deleting the disk deletes its
 files.
 
-## The same thing as a pod
+## A pod you can SSH into
 
-A devbox is a [pod](/concepts/pods) with a role. A pod with SSH, a root disk and a
-command that keeps it up is the same container with pod defaults, for when you need
-ports beside SSH or several named disks:
+Use a [pod](/concepts/pods) with SSH and a command that keeps it up when you need
+ports beside SSH. It keeps the files on its disks, here `/disks/box-files`, and
+only a devbox keeps the rest of the filesystem:
 
 <CodeGroup>
 
@@ -221,7 +221,7 @@ ports beside SSH or several named disks:
 box = app.pod(
     "box",
     ssh=True,
-    disks=[Disk("box-root", size="100Gi")],
+    disks=[Disk("box-files", size="100Gi")],
     command=["sleep", "infinity"],
 )
 ```
@@ -229,7 +229,7 @@ box = app.pod(
 ```go Go
 var box = app.Pod("box", lazycloud.PodOptions{
 	SSH:     true,
-	Disks:   []lazycloud.Disk{{Name: "box-root", Size: "100Gi"}},
+	Disks:   []lazycloud.Disk{{Name: "box-files", Size: "100Gi"}},
 	Command: []string{"sleep", "infinity"},
 })
 ```

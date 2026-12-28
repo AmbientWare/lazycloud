@@ -7,7 +7,6 @@ import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
 import pytest
 from lazycloud.abstractions.shell import shell_of_release
@@ -41,7 +40,7 @@ def test_a_shell_runs_what_is_typed_and_ends_with_its_exit_code(
         web.deploy()
         terminal = ScriptedTerminal([b"echo shell-$((6*7))\n", b"exit 7\n"])
         status = shell_of_release(
-            web._client, UUID(web.prepare()), interactive=InteractiveShell(terminal=terminal)
+            web._client, web.prepare(), interactive=InteractiveShell(terminal=terminal)
         )
         assert status == 7
         assert b"shell-42" in terminal.written

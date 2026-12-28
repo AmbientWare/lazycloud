@@ -22,7 +22,7 @@ app = App("dev")
 box = app.pod(
     "box",
     command=["sleep", "infinity"],
-    disks=[Disk("box-root", size="100Gi")],
+    disks=[Disk("workspace", size="100Gi")],
 )
 ```
 
@@ -35,7 +35,7 @@ var app = lazycloud.NewApp("dev")
 
 var box = app.Pod("box", lazycloud.PodOptions{
 	Command: []string{"sleep", "infinity"},
-	Disks:   []lazycloud.Disk{{Name: "box-root", Size: "100Gi"}},
+	Disks:   []lazycloud.Disk{{Name: "workspace", Size: "100Gi"}},
 })
 
 func main() { lazycloud.Main(nil, app) }
@@ -58,13 +58,13 @@ memory does, from `1Gi` to `1Ti`, and defaults to `50Gi`. Deploying a larger siz
 restarts the pod with the disk grown to it. A deploy with a smaller size leaves the
 disk as it is, because a disk never shrinks.
 
-The mount path defaults to `/`, which makes the disk hold the container's whole
-writable filesystem: packages installed with `apt-get`, files in `/root`, and
-anything else written outside a volume. The image still comes from the
-deployed version, so a deploy with a new image keeps what was written on top of
-it. A `mount_path` such as `/cache` mounts it at one directory instead. A
-[devbox](/concepts/devboxes) gets a root disk named after it
-without declaring one; it needs at least `10Gi` and room for the image.
+The disk is mounted at `/disks/<name>`, here `/disks/workspace`, unless you give
+it a `mount_path` such as `/cache`. Everything else the pod writes goes when its
+container does.
+
+To keep the whole filesystem, packages installed with `apt-get` and files in
+`/root` included, use a [devbox](/concepts/devboxes). It makes its own root disk,
+named after it, of at least `10Gi` plus room for the image.
 
 ## How it persists
 
@@ -91,7 +91,7 @@ and a redeploy's new container waits for the old one to hand the disk over.
 
 ```bash
 lazycloud disk list
-lazycloud disk delete box-root
+lazycloud disk delete workspace
 ```
 
 Deleting a pod never deletes its disk, and deleting the disk

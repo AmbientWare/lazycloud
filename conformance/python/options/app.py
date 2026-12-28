@@ -54,7 +54,7 @@ def resourced() -> None: ...
     retry_policy=lazycloud.RetryPolicy(
         max_attempts=2,
         delay=1.5,
-        backoff=lazycloud.Backoff.Exponential,
+        backoff=lazycloud.Backoff.exponential,
         max_delay=30,
         retry_on=("timeout",),
     ),
@@ -243,8 +243,8 @@ def simple() -> str:
 
 
 @app.endpoint(name="download")
-def download() -> bytes:
-    return b""
+def download() -> lazycloud.Reply[bytes]:
+    return lazycloud.Reply(b"")
 
 
 async def _pages(scope: Any, receive: Any, send: Any) -> None: ...
@@ -269,7 +269,7 @@ pages = app.web(
 app.pod(name="bare")
 app.pod(
     name="server",
-    command=["serve", "--port", "8080"],
+    command="serve --port '8080'",
     ports={"http": 8080, "admin": 9090},
     keep_warm=120,
     disks=[lazycloud.Disk("state", size="20Gi", mount_path="/state")],
@@ -313,7 +313,7 @@ app.devbox(
     image=lazycloud.Image(base="debian:trixie"),
     root_disk="100Gi",
     memory="4Gi",
-    agents=[lazycloud.Agent.Codex],
+    agents=[lazycloud.Agent.codex],
     command=["sleep", "infinity"],
     ports={"web": 3000},
     keep_warm=900,

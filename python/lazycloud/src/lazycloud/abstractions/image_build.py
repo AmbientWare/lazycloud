@@ -4,7 +4,6 @@ import re
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Self
-from uuid import UUID
 
 from lazycloud.abstractions.image import Image, ImageVerification
 from lazycloud.clients.api import ApiClient
@@ -48,15 +47,14 @@ class ImageBuildOperation:
     image: Image
     client: ApiClient
     workspace: str
-    terminal: Terminal | None = None
+    terminal: Terminal
     _step: TerminalStep | None = field(default=None, init=False, repr=False)
     _resolved: ResolvedImage | None = field(default=None, init=False, repr=False)
     _stage: str = field(default="", init=False)
     _attempt: int = field(default=1, init=False)
 
     def __enter__(self) -> Self:
-        terminal = self.terminal or Terminal(quiet=True)
-        self._step = terminal.step("Image", "preparing")
+        self._step = self.terminal.step("Image", "preparing")
         self._step.__enter__()
         return self
 
@@ -108,7 +106,7 @@ class ImageBuildOperation:
         build = self._follow(resolution.build)
         if build.status is not ImageBuildStatus.succeeded:
             raise self._failed(
-                build.failure or "the build failed", image_id=image.id, build_id=str(build.id)
+                build.failure or "the build failed", image_id=image.id, build_id=build.id
             )
         self.step.done(f"{_runtime_label(image)}built")
         return image.model_copy(update={"ready": True, "ready_at": build.finished_at})
@@ -134,7 +132,7 @@ class ImageBuildOperation:
                 return build
             self._show_build(build)
 
-    def _follow_logs(self, build_id: UUID, cursor: int) -> int:
+    def _follow_logs(self, build_id: str, cursor: int) -> int:
         for entry in resumed_stream(
             lambda after, tail: self.client.stream_image_build_logs(
                 self.workspace, build_id, after=after, follow=True
@@ -175,7 +173,7 @@ def resolve_image(image: Image, client: ApiClient, workspace: str) -> ResolvedIm
             raise
         return ResolvedImage(ImageVerification("", False, False, exc.message))
     known = resolution.image
-    build_id = str(resolution.build.id) if resolution.build is not None else ""
+    build_id = resolution.build.id if resolution.build is not None else ""
     return ResolvedImage(
         ImageVerification(known.id, True, known.ready, build_id=build_id), known, definition
     )

@@ -180,7 +180,7 @@ func TestLifecycleCombinesTransitionsAndHostStages(t *testing.T) {
 	if *image.DurationMs != 1000 || image.Cached == nil || !*image.Cached || *lifecycle.Stages[0].DurationMs != 1000 {
 		t.Fatalf("image stage %+v, placement %+v", image, lifecycle.Stages[0])
 	}
-	if draining := lifecycle.Stages[3]; draining.FinishedAt != nil || lifecycle.State != apitypes.ContainerStateDraining || *lifecycle.Host != "h1" {
+	if draining := lifecycle.Stages[3]; draining.FinishedAt != nil || lifecycle.State != apitypes.ContainerStateDraining || *lifecycle.Machine != "h1" {
 		t.Fatalf("draining lifecycle %+v", lifecycle)
 	}
 	otherWS, _, _, _ := f.addFunction("other", "reports", "summarize", `{}`)

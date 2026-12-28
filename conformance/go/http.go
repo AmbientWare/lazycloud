@@ -143,6 +143,8 @@ var _ = app.Endpoint("reply", func(ctx context.Context, in replying) (any, error
 		return lazycloud.Reply[string]{StatusCode: http.StatusCreated, Headers: http.Header{"X-Kind": {"custom"}, "content-type": {"text/html"}}, Body: "<p>"}, nil
 	case "created":
 		return lazycloud.Reply[map[string]bool]{StatusCode: http.StatusCreated, Headers: http.Header{"X-Made": {"yes"}}, Body: map[string]bool{"made": true}}, nil
+	case "pair":
+		return lazycloud.Reply[[]int]{StatusCode: http.StatusAccepted, Body: []int{10, 200}}, nil
 	case "empty":
 		return lazycloud.Reply[any]{StatusCode: http.StatusNoContent}, nil
 	case "informational":

@@ -191,6 +191,7 @@ def main() -> None:
     sections = ("objects", "functions", "aliases", "enums", "errors")
     found: Names = {section: {} for section in sections}
     constants: list[str] = []
+    misnamed: list[str] = []
     for name, value in exported.items():
         key = snake(name)
         origin = typing.get_origin(value) or value
@@ -207,11 +208,21 @@ def main() -> None:
                 found["objects"][key] = {}
         elif issubclass(value, enum.Enum):
             found["enums"][key] = [member.value for member in value]
+            misnamed += [
+                f"{name}.{member.name} is not named after its value {member.value}"
+                for member in value
+                if member.name != re.sub(r"\W", "_", member.value)
+            ]
         elif issubclass(value, BaseException):
             found["errors"][key] = sorted(members(value))
         else:
             found["objects"][key] = described(exported[name])
-    problems = [*unexported(exported), *outside_the_family(exported), *unlike_their_twin(exported)]
+    problems = [
+        *misnamed,
+        *unexported(exported),
+        *outside_the_family(exported),
+        *unlike_their_twin(exported),
+    ]
     print(json.dumps({**found, "constants": constants, "problems": sorted(set(problems))}))
 
 

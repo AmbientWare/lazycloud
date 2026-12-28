@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 from lazycloud.abstractions.deployable import Previewable
+from lazycloud.abstractions.http_calls import lookup_connection
 from lazycloud.abstractions.metadata import HandlerDefinition, HandlerOptions
+from lazycloud.control import ApiConnection
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.image import BuiltImage
@@ -16,6 +18,7 @@ class HttpOptions(Previewable, HandlerOptions):
     domain: str | None = None
     workers: int | None = None
     checkpoint: bool = False
+    _connection: ApiConnection = field(default_factory=lookup_connection, init=False, repr=False)
 
 
 HttpOptionsT = TypeVar("HttpOptionsT", bound=HttpOptions)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from lazycloud import SandboxInstance, SandboxProcessTimeoutError
+from lazycloud import SandboxInstance
 from pydantic import BaseModel
 
 from coding_agents.agent import (
@@ -132,7 +132,7 @@ def run_tests(instance: SandboxInstance) -> SuiteResult:
             env=AGENT_ENV,
             timeout=TEST_TIMEOUT_SECONDS,
         )
-    except SandboxProcessTimeoutError:
+    except TimeoutError:
         return SuiteResult(passed=False, output=f"Stopped after {TEST_TIMEOUT_SECONDS} seconds.")
     return SuiteResult(
         passed=response.exit_code == 0, output=(response.stdout + response.stderr)[-3000:]

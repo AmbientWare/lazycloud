@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from lazycloud.exceptions import ConfigurationError
@@ -22,7 +22,29 @@ _CONTROL_WORKSPACE: ContextVar[str | None] = ContextVar(
     "lazycloud_control_workspace",
     default=None,
 )
+DEPLOY_TIMEOUT_SECONDS = 60.0
 ClientT = TypeVar("ClientT")
+
+
+class ApiConnection:
+    """One API client, kept while the endpoint and the credentials stay what they are.
+
+    Each `session` works out the workspace anew, so a call goes to the one chosen now.
+    """
+
+    def __init__(self, *, timeout_seconds: float = 10.0) -> None:
+        self._timeout_seconds = timeout_seconds
+        self._opened: tuple[ControlClientConfig, ApiClient] | None = None
+
+    def session(self, workspace: str | None) -> tuple[ApiClient, str]:
+        config = resolve_control_client_config(
+            workspace=workspace, timeout_seconds=self._timeout_seconds
+        )
+        target = replace(config, workspace="")
+        opened = self._opened
+        if opened is None or opened[0] != target:
+            opened = self._opened = (target, api_client(config))
+        return opened[1], require_workspace(config)
 
 
 class _InWorkspace:
@@ -34,21 +56,26 @@ class _InWorkspace:
 @dataclass(slots=True)
 class WorkspaceObject(_InWorkspace, ABC, Generic[ClientT]):
     _connected: ClientT | None = field(default=None, kw_only=True, repr=False, compare=False)
+    _connection: ApiConnection = field(
+        default_factory=ApiConnection, init=False, repr=False, compare=False
+    )
 
     @property
     def _client(self) -> ClientT:
-        if self._connected is None:
-            self._connected = self._connect(resolve_control_client_config(workspace=self.workspace))
-        return self._connected
+        if self._connected is not None:
+            return self._connected
+        return self._connect(*self._connection.session(self.workspace))
 
     @abstractmethod
-    def _connect(self, config: ControlClientConfig) -> ClientT: ...
+    def _connect(self, client: ApiClient, workspace: str) -> ClientT: ...
 
 
 @dataclass(slots=True)
 class StorageObject(WorkspaceObject["StorageClient"]):
-    def _connect(self, config: ControlClientConfig) -> StorageClient:
-        return storage_client(config)
+    def _connect(self, client: ApiClient, workspace: str) -> StorageClient:
+        from lazycloud.clients.storage import StorageClient
+
+        return StorageClient(client, workspace)
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,8 +117,7 @@ def endpoint_url(endpoint: str, *, tls: bool) -> str:
 
 
 def api_session(workspace: str | None, *, timeout_seconds: float = 10.0) -> tuple[ApiClient, str]:
-    config = resolve_control_client_config(workspace=workspace, timeout_seconds=timeout_seconds)
-    return api_client(config), require_workspace(config)
+    return ApiConnection(timeout_seconds=timeout_seconds).session(workspace)
 
 
 def api_client(config: ControlClientConfig) -> ApiClient:
@@ -105,37 +131,37 @@ def api_client(config: ControlClientConfig) -> ApiClient:
         )
     if not config.token:
         raise ConfigurationError(
-            "no access token is configured; run `lazycloud login --token <token>`"
+            "no access token is configured; run `lazycloud login` or set LAZYCLOUD_TOKEN"
         )
     return ApiClient(
         endpoint=config.endpoint, token=config.token, timeout_seconds=config.timeout_seconds
     )
 
 
-def storage_client(config: ControlClientConfig) -> StorageClient:
+def storage_client(workspace: str | None) -> StorageClient:
     from lazycloud.clients.storage import StorageClient
 
-    return StorageClient(api_client(config), require_workspace(config))
+    return StorageClient(*api_session(workspace))
 
 
-def databases_client(config: ControlClientConfig) -> DatabasesClient:
+def databases_client(workspace: str | None) -> DatabasesClient:
     from lazycloud.clients.databases import DatabasesClient
 
-    return DatabasesClient(api_client(config), require_workspace(config))
+    return DatabasesClient(*api_session(workspace))
 
 
-def workloads_client(config: ControlClientConfig) -> WorkloadsClient:
+def workloads_client(workspace: str | None, *, timeout_seconds: float = 10.0) -> WorkloadsClient:
     from lazycloud.clients.workloads import WorkloadsClient
 
-    return WorkloadsClient(api_client(config), require_workspace(config))
+    return WorkloadsClient(*api_session(workspace, timeout_seconds=timeout_seconds))
 
 
 def require_workspace(config: ControlClientConfig) -> str:
     workspace = config.workspace.strip()
     if not workspace:
         raise ConfigurationError(
-            "no workspace is selected; pass --workspace or run "
-            "`lazycloud login --token <token> --workspace <name>`"
+            "no workspace is selected; give `workspace`, set LAZYCLOUD_WORKSPACE "
+            "or run `lazycloud login`"
         )
     return workspace
 
@@ -154,6 +180,8 @@ def control_workspace_scope(workspace: str) -> Iterator[None]:
 
 
 __all__ = [
+    "DEPLOY_TIMEOUT_SECONDS",
+    "ApiConnection",
     "ControlClientConfig",
     "StorageObject",
     "WorkspaceObject",

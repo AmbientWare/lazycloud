@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from lazycloud.clients.api import ApiClient
 from lazycloud.clients.workloads import WorkloadsClient
-from lazycloud.exceptions import SandboxConnectionError, SandboxFileError
+from lazycloud.exceptions import SandboxConnectionError, SdkError
 
 from lazycloud import SandboxInstance
 from tests.api_server import (
@@ -93,7 +93,7 @@ def test_a_listing_the_server_cut_short_is_an_error_and_not_a_partial_result(
 ) -> None:
     fake_api.route("GET", f"{BOX}/files")(lambda _: json_reply({"files": [], "truncated": True}))
 
-    with pytest.raises(SandboxFileError):
+    with pytest.raises(SdkError, match="more entries"):
         _sandbox(fake_api).files.list("big")
 
 

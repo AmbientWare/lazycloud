@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import IO, Any, Generic, Literal, TypeVar
 
@@ -14,7 +14,7 @@ from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.streams import console, error_console
 from lazycloud.cli.components.tables import resource_table
-from lazycloud.clients.api import CursorPage
+from lazycloud.clients.api import CursorPage, pages
 
 ItemT = TypeVar("ItemT", bound=BaseModel)
 PageT = TypeVar("PageT", bound=CursorPage)
@@ -54,10 +54,18 @@ class Rows(Generic[ItemT]):
 
 
 def first_rows(
-    pages: Iterable[PageT], items: Callable[[PageT], list[ItemT]], limit: int
+    fetch: Callable[[str | None, int], PageT],
+    items: Callable[[PageT], list[ItemT]],
+    limit: int,
+    *,
+    page_size: int = 1000,
 ) -> Rows[ItemT]:
+    """The first `limit` rows. `fetch` reads one page after a cursor, of at most `page_size` rows.
+
+    `page_size` is the most the operation answers with at once.
+    """
     found: list[ItemT] = []
-    for page in pages:
+    for page in pages(lambda cursor: fetch(cursor, min(page_size, limit))):
         found += items(page)
         if len(found) >= limit:
             return Rows(found[:limit], more=len(found) > limit or bool(page.next_cursor))

@@ -7,9 +7,9 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol
-from uuid import UUID
 
 from lazycloud._shared.app_identity import NAME
+from lazycloud._shared.ids import canonical_id
 from lazycloud._shared.task_context import current_task_id
 from lazycloud.clients.storage import StorageClient, upload_file_parts
 from lazycloud.contracts.api import (
@@ -18,7 +18,7 @@ from lazycloud.contracts.api import (
     ErrorCode,
     PresignArtifactRequest,
 )
-from lazycloud.control import StorageObject, resolve_control_client_config, storage_client
+from lazycloud.control import StorageObject, storage_client
 from lazycloud.exceptions import (
     ApiError,
     ArtifactNotFoundError,
@@ -111,11 +111,10 @@ class Artifact:
             raise FileNotFoundError(self.path)
         if not self.task_id:
             return SavedArtifact("", workspace=self.workspace, _path=self._packed())
-        try:
-            task = UUID(self.task_id)
-        except ValueError as exc:
-            raise TaskNotFoundError(self.task_id) from exc
-        client = storage_client(resolve_control_client_config(workspace=self.workspace))
+        task = canonical_id(self.task_id)
+        if task is None:
+            raise TaskNotFoundError(self.task_id)
+        client = storage_client(self.workspace)
         packed = self._packed()
         try:
             artifact_id = self._upload(client, task, packed)
@@ -124,7 +123,7 @@ class Artifact:
                 shutil.rmtree(packed.parent, ignore_errors=True)
         return SavedArtifact(artifact_id, workspace=self.workspace)
 
-    def _upload(self, client: StorageClient, task: UUID, file: Path) -> str:
+    def _upload(self, client: StorageClient, task: str, file: Path) -> str:
         request = CreateArtifactRequest(
             task_id=task, filename=self.name or file.name, size_bytes=file.stat().st_size
         )
@@ -138,7 +137,7 @@ class Artifact:
             if created.upload.upload_id is not None
             else CompleteArtifactRequest(),
         )
-        return str(created.artifact.id)
+        return created.artifact.id
 
     def _packed(self) -> Path:
         if self.path.is_file():
@@ -166,7 +165,7 @@ class SavedArtifact(StorageObject):
         return self._path
 
     def info(self) -> ArtifactInfo:
-        artifact = self._uuid()
+        artifact = self._known_id()
         try:
             return self._client.get_artifact(artifact)
         except ApiError as exc:
@@ -185,7 +184,7 @@ class SavedArtifact(StorageObject):
 
         It ends with the artifact's own retention at the latest.
         """
-        artifact = self._uuid()
+        artifact = self._known_id()
         try:
             return self._client.presign_artifact(
                 artifact, PresignArtifactRequest(expires_seconds=expires)
@@ -194,18 +193,18 @@ class SavedArtifact(StorageObject):
             raise self._refused(exc) from exc
 
     def delete(self) -> None:
-        if not self._client.delete_artifacts([self._uuid()]):
+        if not self._client.delete_artifacts([self._known_id()]):
             raise ArtifactNotFoundError(self.id)
 
-    def _uuid(self) -> UUID:
+    def _known_id(self) -> str:
         if not self.id:
             raise ConfigurationError(
                 "the artifact was saved outside a task, so the platform does not have it"
             )
-        try:
-            return UUID(self.id)
-        except ValueError as exc:
-            raise ArtifactNotFoundError(self.id) from exc
+        known = canonical_id(self.id)
+        if known is None:
+            raise ArtifactNotFoundError(self.id)
+        return known
 
     def _refused(self, exc: ApiError) -> Exception:
         return ArtifactNotFoundError(self.id) if exc.code is ErrorCode.not_found else exc

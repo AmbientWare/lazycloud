@@ -15,14 +15,15 @@ from pydantic import BaseModel, ValidationError
 
 DISTRIBUTION = "lazycloud-client"
 PYPI_RELEASE_URL = f"https://pypi.org/pypi/{DISTRIBUTION}/json"
+_PYPI_TIMEOUT_SECONDS = 10
 
 
 class InstallerKind(StrEnum):
-    UV_PROJECT = "uv project"
-    UV_TOOL = "uv tool"
-    PIPX = "pipx"
-    UV = "uv pip"
-    PIP = "pip"
+    uv_project = "uv project"
+    uv_tool = "uv tool"
+    pipx = "pipx"
+    uv_pip = "uv pip"
+    pip = "pip"
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,14 +75,14 @@ def detect_installation(
     resolved_prefix = prefix.resolve()
     if _within(resolved_prefix, _uv_tool_dir(environ, home)):
         return Installation(
-            InstallerKind.UV_TOOL,
+            InstallerKind.uv_tool,
             ("uv", "tool", "upgrade", DISTRIBUTION),
             resolved_prefix,
             executable,
         )
     if any(_within(resolved_prefix, root) for root in _pipx_venv_dirs(environ, home)):
         return Installation(
-            InstallerKind.PIPX,
+            InstallerKind.pipx,
             ("pipx", "upgrade", DISTRIBUTION),
             resolved_prefix,
             executable,
@@ -89,7 +90,7 @@ def detect_installation(
     project = _uv_project(resolved_prefix, cwd, environ)
     if project is not None:
         return Installation(
-            InstallerKind.UV_PROJECT,
+            InstallerKind.uv_project,
             (
                 "uv",
                 "sync",
@@ -105,13 +106,13 @@ def detect_installation(
         )
     if installer.strip().lower() == "uv":
         return Installation(
-            InstallerKind.UV,
+            InstallerKind.uv_pip,
             ("uv", "pip", "install", "--upgrade", "--python", str(executable), DISTRIBUTION),
             resolved_prefix,
             executable,
         )
     return Installation(
-        InstallerKind.PIP,
+        InstallerKind.pip,
         (str(executable), "-m", "pip", "install", "--upgrade", DISTRIBUTION),
         resolved_prefix,
         executable,
@@ -162,10 +163,10 @@ def installed_version() -> str:
         raise SelfUpdateError(msg) from exc
 
 
-def latest_version(*, timeout_seconds: float = 10.0) -> str:
+def latest_version() -> str:
     request = urllib.request.Request(PYPI_RELEASE_URL, headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+        with urllib.request.urlopen(request, timeout=_PYPI_TIMEOUT_SECONDS) as response:
             raw = response.read()
     except (urllib.error.URLError, TimeoutError) as exc:
         msg = f"could not read the latest {DISTRIBUTION} release from PyPI: {exc}"

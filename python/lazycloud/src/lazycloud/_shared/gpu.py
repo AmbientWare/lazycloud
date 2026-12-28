@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from enum import StrEnum
-
-NO_GPU = ""
-GPU_ANY = "any"
 
 GpuInput = str | Sequence[str] | None
 """What a caller may write for `gpu=`: one model, an ordered list, or nothing."""
@@ -13,9 +9,9 @@ GpuInput = str | Sequence[str] | None
 
 class GpuType(StrEnum):
     """GPU models with scheduling and billing contracts, on the platform fleet or
-    customer hardware, and `Any` for whichever has capacity."""
+    customer hardware, and `any` for whichever has capacity."""
 
-    Any = GPU_ANY
+    any = "any"
     T4 = "T4"
     A10G = "A10G"
     L4 = "L4"
@@ -25,104 +21,30 @@ class GpuType(StrEnum):
     H100 = "H100"
 
 
-SUPPORTED_GPU_NAMES: frozenset[str] = frozenset(gpu.value for gpu in GpuType) - {GPU_ANY}
-
-
-_GPU_ALIASES: tuple[tuple[str, str], ...] = (
-    ("RTXPRO6000", "RTXPro6000"),
-    ("RTX6000ADA", "RTX6000Ada"),
-    ("RTX4000ADA", "RTX4000Ada"),
-    ("RTX6000", "RTX6000"),
-    ("RTX5090", "RTX5090"),
-    ("RTX4090", "RTX4090"),
-    ("RTX3090", "RTX3090"),
-    ("V10032G", "V100-32"),
-    ("V10032", "V100-32"),
-    ("V100", "V100"),
-    ("GAUDI2", "GAUDI2"),
-    ("GH200", "GH200"),
-    ("B300", "B300"),
-    ("B200", "B200"),
-    ("H200", "H200"),
-    ("H100", "H100"),
-    ("L40S", "L40S"),
-    ("L40", "L40"),
-    ("L4", "L4"),
-    ("T4", "T4"),
-    ("A10080G", "A100-80"),
-    ("A10080", "A100-80"),
-    ("A10040G", "A100-40"),
-    ("A10040", "A100-40"),
-    ("A100", "A100"),
-    ("A6000", "A6000"),
-    ("A5000", "A5000"),
-    ("A4000", "A4000"),
-    ("A40", "A40"),
-    ("A30", "A30"),
-    ("A16", "A16"),
-    ("A10G", "A10G"),
-    ("A10", "A10"),
-)
-
-
-def normalize_gpu_type(value: str) -> str:
-    raw = value.strip()
-    if raw == "" or raw == "0":
-        return NO_GPU
-
-    key = re.sub(r"[^A-Z0-9]+", "", raw.upper())
-    for word in ("NVIDIA", "GEFORCE", "TESLA", "QUADRO"):
-        key = key.replace(word, "")
-
-    if key == "ANY":
-        return GPU_ANY
-    if key in {"NOGPU", "NONE", "CPU"}:
-        return NO_GPU
-    if "A100" in key and "80G" in key:
-        return "A100-80"
-    if "A100" in key and "40G" in key:
-        return "A100-40"
-
-    for alias, gpu_type in _GPU_ALIASES:
-        if alias in key:
-            return gpu_type
-    return raw
-
-
-def gpu_preference(value: GpuInput) -> tuple[str, ...]:
+def gpu_preference(value: GpuInput) -> tuple[GpuType, ...]:
     if value is None:
         return ()
-    entries = [value] if isinstance(value, str) else list(value)
-    preference: list[str] = []
-    for entry in entries:
-        normalized = normalize_gpu_type(str(entry))
-        if normalized == NO_GPU:
-            continue
-        if normalized != GPU_ANY and normalized not in SUPPORTED_GPU_NAMES:
-            raise ValueError(_unschedulable_gpu_message(entry))
-        if normalized not in preference:
-            preference.append(normalized)
-    if GPU_ANY in preference and preference[-1] != GPU_ANY:
-        unreachable = ", ".join(preference[preference.index(GPU_ANY) + 1 :])
-        msg = (
-            f"gpu 'any' accepts whatever the platform has, so nothing after it is "
-            f"ever reached: {unreachable}. Put it last, or name the models instead."
+    entries = [value] if isinstance(value, str) else value
+    preference = tuple(dict.fromkeys(_known(entry) for entry in entries))
+    if GpuType.any in preference[:-1]:
+        raise ValueError(
+            "gpu: 'any' takes whatever has capacity, so nothing after it is reached; put it last"
         )
-        raise ValueError(msg)
-    return tuple(preference)
+    return preference
 
 
-def _unschedulable_gpu_message(entry: object) -> str:
-    supported = ", ".join(sorted(SUPPORTED_GPU_NAMES))
-    return f"gpu {entry!r} is not a GPU this platform schedules. Available: {supported}, any."
+def gpu_model(value: str) -> GpuType:
+    model = _known(value)
+    if model is GpuType.any:
+        raise ValueError("gpu: a build runs on one GPU model, not 'any'")
+    return model
 
 
-__all__ = [
-    "GPU_ANY",
-    "NO_GPU",
-    "SUPPORTED_GPU_NAMES",
-    "GpuInput",
-    "GpuType",
-    "gpu_preference",
-    "normalize_gpu_type",
-]
+def _known(value: str) -> GpuType:
+    try:
+        return GpuType(value)
+    except ValueError:
+        raise ValueError(f"gpu: {value!r} is not one of {', '.join(GpuType)}") from None
+
+
+__all__ = ["GpuInput", "GpuType", "gpu_model", "gpu_preference"]

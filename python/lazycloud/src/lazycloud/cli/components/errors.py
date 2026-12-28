@@ -5,7 +5,7 @@ import os
 import re
 import urllib.error
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import typer
 from pydantic import JsonValue
@@ -124,6 +124,9 @@ def normalize_exception(
     selected_policy = policy or CLIENT_ERROR_POLICY
     unloaded = next((item for item in exception_chain(exc) if isinstance(item, ProgramError)), None)
     if unloaded is not None:
+        cause = unloaded.__cause__
+        if isinstance(cause, SdkError) and not isinstance(cause, ProgramError):
+            return replace(normalize_exception(cause, policy=policy), message=str(unloaded))
         return ClientErrorDetails(
             type="invalid_handler",
             title="Program not loaded",
@@ -257,14 +260,13 @@ def render_exception(
     exc: BaseException,
     *,
     json_output: bool,
-    console: Console = error_console,
     policy: CliErrorPolicy | None = None,
 ) -> int:
     details = normalize_exception(exc, policy=policy)
     if json_output:
-        print_json_line(details.model_dump(), file=console.file)
+        print_json_line(details.model_dump(), file=error_console.file)
     else:
-        render_error(details, console=console)
+        render_error(details)
     return details.exit_code
 
 

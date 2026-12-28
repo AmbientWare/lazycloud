@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from uuid import UUID
 
 from lazycloud.contracts.api import App as AppInfo
 from lazycloud.contracts.api import (
@@ -13,6 +12,9 @@ from lazycloud.contracts.api import (
     ContainerState,
     DatabaseBackup,
     DatabaseDeletion,
+    DatabaseDisk,
+    DatabaseDiskAutoGrow,
+    DatabaseDiskOptions,
     DatabaseEngine,
     DatabaseEngineOption,
     DatabaseMode,
@@ -25,9 +27,6 @@ from lazycloud.contracts.api import (
     DatabaseStatusReason,
     DatabaseSyncState,
     DatabaseUnavailableReason,
-    DatabaseVolume,
-    DatabaseVolumeAutoGrow,
-    DatabaseVolumeOptions,
     Deployment,
     DeploymentPlan,
     DeploymentPlanItem,
@@ -104,7 +103,7 @@ class LogEntry:
     stream: LogStream
     data: str
     time: datetime
-    task_id: UUID | None = None
+    task_id: str | None = None
     attempt: int | None = None
 
 
@@ -139,6 +138,9 @@ __all__ = [
     "DatabaseBackup",
     "DatabaseCredentialInfo",
     "DatabaseDeletion",
+    "DatabaseDisk",
+    "DatabaseDiskAutoGrow",
+    "DatabaseDiskOptions",
     "DatabaseEngine",
     "DatabaseEngineOption",
     "DatabaseInfo",
@@ -152,9 +154,6 @@ __all__ = [
     "DatabaseStatusReason",
     "DatabaseSyncState",
     "DatabaseUnavailableReason",
-    "DatabaseVolume",
-    "DatabaseVolumeAutoGrow",
-    "DatabaseVolumeOptions",
     "Deployment",
     "DeploymentPlan",
     "DeploymentPlanItem",

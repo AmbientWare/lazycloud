@@ -12,10 +12,10 @@ from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.options import AppOption, WorkspaceOption
 from lazycloud.cli.components.output import emit, write_stream
 from lazycloud.cli.components.progress import ConnectingIndicator
-from lazycloud.cli.control import selected_app, workloads
+from lazycloud.cli.control import selected_app
 from lazycloud.clients.workloads import WorkloadsClient
 from lazycloud.contracts.api import DevboxPhase, DevboxState, PodRole, WorkloadKind, WorkloadState
-from lazycloud.control import resolve_control_client_config
+from lazycloud.control import resolve_control_client_config, workloads_client
 from lazycloud.session.ssh import (
     SshAccess,
     SshPaths,
@@ -45,7 +45,7 @@ def ssh_connection(
     pod: str, *, app: str | None, workspace: str | None, role: PodRole | None = None
 ) -> Iterator[tuple[SshAccess, SshPodHost]]:
     with _setup_errors():
-        client = workloads(workspace=workspace)
+        client = workloads_client(workspace)
         app = selected_app(client.api, client.workspace, app)
         listed = list_ssh_hosts(client, app=app, pod=pod, role=role)
         access = _access(client, listed.workspace)
@@ -79,7 +79,7 @@ def ssh_proxy(
     config = resolve_control_client_config(workspace=workspace)
     if not config.token:
         raise ClientError("not logged in; run `lazycloud login`", type="not_authenticated")
-    client = workloads(workspace=workspace)
+    client = workloads_client(workspace)
     indicator = ConnectingIndicator(pod, describe=_DevboxPhase(client, pod=pod, app=app)).start()
 
     def report(message: str) -> None:
@@ -135,7 +135,7 @@ def ssh_cert(
     force: Annotated[bool, typer.Option("--force", help="Sign even if still fresh.")] = False,
 ) -> None:
     with _setup_errors():
-        client = workloads(workspace=workspace)
+        client = workloads_client(workspace)
         access = _access(client, client.workspace)
         refreshed = access.refresh_certificate(force=force)
     if quiet:
@@ -172,7 +172,7 @@ def ssh_config(
         raise typer.BadParameter("--prune needs every host, so it takes no names")
     removed: list[str] = []
     with _setup_errors():
-        client = workloads(workspace=workspace)
+        client = workloads_client(workspace)
         app = selected_app(client.api, client.workspace, app)
         if pods:
             named = [list_ssh_hosts(client, app=app, pod=pod) for pod in pods]

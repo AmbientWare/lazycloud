@@ -7,7 +7,6 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import UUID
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
@@ -165,7 +164,7 @@ class ContainerWorkspaceSyncer(DirectorySync):
     ) -> None:
         root = Path(local_dir).expanduser().resolve()
         super().__init__(root, synced={}, terminal=terminal)
-        self._container = UUID(container_id)
+        self._container = container_id
         self._client = client
 
     def error(self, reason: str) -> DirectorySyncError:

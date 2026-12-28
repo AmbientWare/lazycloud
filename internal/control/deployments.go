@@ -385,7 +385,7 @@ func (c *Control) PlanDeployment(ctx context.Context, workspace identity.Workspa
 			current[key{row.Kind, row.Name}] = int(row.Versions)
 		}
 	}
-	refused, _, err := refusals(ctx, c.pool, uuid.UUID(workspace), app, prune, req.Workloads)
+	refused, _, err := refusals(ctx, c.pool, uuid.UUID(workspace), app, prune, withoutDatabaseSecrets(req.Workloads))
 	if err != nil {
 		return apitypes.DeploymentPlan{}, err
 	}

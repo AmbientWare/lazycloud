@@ -6,7 +6,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from types import FrameType
 from typing import TYPE_CHECKING, Any, Never, TypeVar
-from uuid import UUID
 
 if TYPE_CHECKING:
     from lazycloud.clients.workloads import WorkloadsClient
@@ -70,9 +69,7 @@ def stop_interrupted_container(
     client: WorkloadsClient, container_id: str, interruption: BaseException
 ) -> Never:
     try:
-        _, again = uninterrupted(
-            lambda: client.api.stop_container(client.workspace, UUID(container_id))
-        )
+        _, again = uninterrupted(lambda: client.api.stop_container(client.workspace, container_id))
     except Exception as cleanup_error:
         raise interruption from cleanup_error
     raise again or interruption
@@ -84,7 +81,7 @@ def cancel_tasks(calls: Sequence[Call[Any]]) -> list[Exception]:
     for call in calls:
         try:
             _, again = uninterrupted(
-                lambda call=call: call._client.cancel_task(call._workspace, call._uuid)
+                lambda call=call: call._client.cancel_task(call._workspace, call._known_id)
             )
         except KeyboardInterrupt as exc:
             interrupted = interrupted or exc

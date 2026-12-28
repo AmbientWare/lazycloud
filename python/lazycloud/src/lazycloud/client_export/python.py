@@ -103,6 +103,7 @@ _WEB_REQUEST = """\
 
 # A generated name that hides one of these breaks the annotations after it.
 _ANNOTATED = frozenset({"bool", "bytes", "dict", "float", "int", "list", "set", "str", "tuple"})
+_FILE = Scalar(ScalarKind.binary)
 _MODEL_ATTRIBUTES = frozenset(dir(BaseModel))
 _FORMATS = {
     "date": "_date",
@@ -317,6 +318,9 @@ def _arguments(parameters: Iterable[Parameter], types: _Types) -> list[_Argument
 
 def _signature(arguments: Sequence[_Argument], *, accepts_calls: bool = False) -> str:
     parts = ["self"]
+    kinds = {argument.kind for argument in arguments}
+    if ParameterKind.rest_keyword in kinds and ParameterKind.positional not in kinds:
+        parts.append("/")
     keyword_only = False
     for index, argument in enumerate(arguments):
         annotation = argument.annotation
@@ -371,28 +375,25 @@ def _resource_lines(resource: Resource, *, symbol: str) -> list[str]:
     body = [f"    {public} = {private}" for public, private in types.aliases]
     classes = types.class_lines()
     returns = types.annotation(call.returns) if call and call.returns else "_JsonValue"
+    if manifest.kind is ResourceKind.endpoint and call and call.returns == _FILE:
+        returns = "bytes"
     settings: dict[str, str] = {}
     if manifest.timeout_seconds is not None:
         settings["timeout"] = str(manifest.timeout_seconds)
     operations: list[str]
     match manifest.kind:
-        case ResourceKind.Function:
+        case ResourceKind.function:
             deployed = "_DeployedFunction"
             settings = {"returns": returns}
             arguments = _arguments(call.parameters if call else (), types)
             operations = _function_lines(arguments, returns)
-        case ResourceKind.Endpoint:
+        case ResourceKind.endpoint:
             deployed = "_DeployedEndpoint"
             settings["methods"] = repr(manifest.methods)
             arguments = _arguments(call.parameters if call else (), types)
-            operations = _request_lines(
-                "request",
-                _signature(arguments),
-                _forwarded(arguments),
-                call.returns if call else None,
-                types,
-            )
-        case ResourceKind.Web:
+            settings["returns"] = returns
+            operations = _endpoint_lines(arguments, returns)
+        case ResourceKind.web:
             deployed = "_DeployedWeb"
             operations = [_WEB_REQUEST]
         case _:
@@ -459,6 +460,21 @@ def _function_lines(arguments: list[_Argument], returns: str) -> list[str]:
     ]
 
 
+def _endpoint_lines(arguments: list[_Argument], returns: str) -> list[str]:
+    signature, forwarded = _signature(arguments), _forwarded(arguments)
+    lines: list[str] = []
+    for name, result in (("call", returns), ("request", "_Response")):
+        lines += [
+            f"    def {name}({signature}) -> {result}:",
+            f"        return self._deployed.{name}({forwarded})",
+            "",
+            f"    async def async_{name}({signature}) -> {result}:",
+            f"        return await self._deployed.async_{name}({forwarded})",
+            "",
+        ]
+    return lines
+
+
 def _route_lines(route: Route, *, symbol: str, name: str) -> tuple[list[str], list[str], list[str]]:
     reader = SchemaReader()
     call = reader.signature(route.contract)
@@ -505,7 +521,7 @@ def _request_lines(
     *,
     raw_response: bool = False,
 ) -> list[str]:
-    body_is_file = returns == Scalar(ScalarKind.binary)
+    body_is_file = returns == _FILE
     annotation = "_Response"
     if returns is not None:
         annotation = "bytes" if body_is_file else types.annotation(returns)

@@ -108,7 +108,7 @@ func demoApp() *lazycloud.App {
 		return lazycloud.None{}, ctx.Err()
 	}, lazycloud.FunctionOptions{})
 	app.Function("sees", func(_ context.Context, in struct {
-		Picture  lazycloud.ImageFile `json:"picture" schema:"formats=png|webp,min=2x2"`
+		Picture  lazycloud.ImageFile `json:"picture" schema:"allowed_formats=png|webp,min_size=2x2"`
 		Attached *lazycloud.File     `json:"attached"`
 	}) (string, error) {
 		attached := "nothing"

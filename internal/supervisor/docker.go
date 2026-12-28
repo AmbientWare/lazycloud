@@ -59,7 +59,7 @@ func (s *Supervisor) routeNestedContainers(ctx context.Context) error {
 		}
 		failures = append(failures, fmt.Errorf("%s: %w", name, err))
 	}
-	return fmt.Errorf("translate nested containers' addresses, which needs the iptables Image.with_docker installs: %w", errors.Join(failures...))
+	return fmt.Errorf("translate nested containers' addresses, which needs the iptables an image built with docker has: %w", errors.Join(failures...))
 }
 
 func (s *Supervisor) translateNestedAddresses(iptables, device string, address netip.Addr) error {

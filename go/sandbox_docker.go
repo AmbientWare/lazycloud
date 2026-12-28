@@ -276,7 +276,7 @@ func (s ComposeStack) Services(ctx context.Context) ([]string, error) {
 		Services map[string]any `yaml:"services"`
 	}
 	if err := yaml.Unmarshal(data, &described); err != nil {
-		return nil, fmt.Errorf("read compose file %s: %w", file, err)
+		return nil, &ConfigurationError{Message: fmt.Sprintf("read compose file %s: %v", file, err)}
 	}
 	return slices.Sorted(maps.Keys(described.Services)), nil
 }

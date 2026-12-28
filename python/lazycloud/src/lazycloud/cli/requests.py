@@ -14,9 +14,10 @@ from lazycloud.cli.components.options import (
     WorkspaceOption,
 )
 from lazycloud.cli.components.output import Rows, emit_rows, table
-from lazycloud.cli.control import api_session, app_name
+from lazycloud.cli.control import app_name
 from lazycloud.cli.logs import print_entries
 from lazycloud.clients.endpoints import http_request_logs, list_http_requests
+from lazycloud.control import api_session
 
 request_app = typer.Typer(help="See the requests endpoints and web apps served.")
 
@@ -31,13 +32,13 @@ def request_list(
     limit: LimitOption = 50,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     name = app_name(client, selected, app)
     found = list_http_requests(client, selected, name, name=workload, limit=limit + 1)
     requests = Rows(found[:limit], more=len(found) > limit)
     rows: list[list[object]] = [
         [
-            str(item.id),
+            item.id,
             f"{item.name} {item.method} {item.path}",
             item.status,
             f"{item.duration_ms} ms",
@@ -60,7 +61,7 @@ def request_logs(
     timestamps: TimestampsOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     entries = http_request_logs(client, selected, parse_id(request_id, "REQUEST_ID"))
     print_entries(ctx, entries if tail is None else entries[-tail:], timestamps=timestamps)
 

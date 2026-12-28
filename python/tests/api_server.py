@@ -132,8 +132,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"0\r\n\r\n")
 
 
-def serve_sources(api: FakeApi, stored: set[str]) -> None:
-    @api.route("POST", f"{TEAM}/sources")
+def serve_sources(api: FakeApi, stored: set[str], *, workspace: str = TEAM) -> None:
+    @api.route("POST", f"{workspace}/sources")
     def sources(request: ApiRequest) -> Reply:
         sha: str = request.json()["sha256"]
         state: dict[str, object] = {"sha256": sha, "present": sha in stored}
@@ -152,13 +152,13 @@ def serve_sources(api: FakeApi, stored: set[str]) -> None:
         return 200, {}, b""
 
 
-def serve_deployment(api: FakeApi, stored: set[str]) -> None:
-    apps = f"{TEAM}/apps/[^/]+"
+def serve_deployment(api: FakeApi, stored: set[str], *, workspace: str = TEAM) -> None:
+    apps = f"{workspace}/apps/[^/]+"
 
     def release(spec: dict[str, Any], **extra: object) -> dict[str, object]:
         return {"id": RELEASE_ID, "name": spec["name"], "created_at": NOW, "spec": spec, **extra}
 
-    @api.route("POST", f"{TEAM}/images/resolve")
+    @api.route("POST", f"{workspace}/images/resolve")
     def resolve(request: ApiRequest) -> Reply:
         definition: dict[str, Any] = request.json()
         image = image_record(
@@ -168,9 +168,9 @@ def serve_deployment(api: FakeApi, stored: set[str]) -> None:
         )
         return json_reply({"image": image})
 
-    api.route("GET", f"{TEAM}/machines")(lambda request: json_reply({"machines": []}))
+    api.route("GET", f"{workspace}/machines")(lambda request: json_reply({"machines": []}))
 
-    serve_sources(api, stored)
+    serve_sources(api, stored, workspace=workspace)
 
     @api.route("POST", f"{apps}/deployment-plan")
     def plan(request: ApiRequest) -> Reply:

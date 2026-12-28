@@ -380,7 +380,7 @@ def describe(photo: Any, notes: Any) -> str:
 
 ```go Go
 type DescribeInput struct {
-	Photo lazycloud.ImageFile `json:"photo" schema:"formats=png|jpeg,max=4096x4096"`
+	Photo lazycloud.ImageFile `json:"photo" schema:"allowed_formats=png|jpeg,max_size=4096x4096"`
 	Notes lazycloud.File      `json:"notes"`
 }
 

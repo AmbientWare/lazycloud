@@ -16,7 +16,7 @@ from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import emit, emit_deleted, emit_list, table
 from lazycloud.cli.components.prompts import confirm_destructive
-from lazycloud.cli.control import workspace_storage
+from lazycloud.control import storage_client
 
 VOLUME_SCHEME = "lazycloud://"
 
@@ -51,7 +51,7 @@ def volume_create(
     name: NameArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    volume = workspace_storage(workspace=workspace).create_volume(name)
+    volume = storage_client(workspace).create_volume(name)
     emit(
         ctx,
         payload=volume.model_dump(mode="json"),
@@ -75,7 +75,7 @@ def volume_delete(
         consequence="Deleting this volume also removes its files.",
         yes=yes,
     )
-    workspace_storage(workspace=workspace).delete_volume(name)
+    storage_client(workspace).delete_volume(name)
     emit_deleted(ctx, name, key="name")
 
 
@@ -123,10 +123,13 @@ def volume_cp(
     if source_remote and destination_remote:
         raise typer.BadParameter("source and destination cannot both be remote paths")
     if source_remote:
+        files = Volume(source_remote.volume_name, workspace=workspace).files
+        if files.stat(source_remote.relative_path).is_dir:
+            raise typer.BadParameter(
+                f"{source_remote.full_path} is a directory; copy its files one at a time"
+            )
         target = _download_destination(source_remote, destination)
-        Volume(source_remote.volume_name, workspace=workspace).files.download(
-            source_remote.relative_path, target
-        )
+        files.download(source_remote.relative_path, target)
         emit(
             ctx,
             payload={"source": source_remote.full_path, "destination": str(target)},
@@ -244,9 +247,17 @@ def _upload_to_remote(
     volume = Volume(destination.volume_name, workspace=workspace)
     for match in matches:
         target = _upload_destination(match, destination, multiple=len(matches) > 1)
-        volume.files.upload(match, target)
-        copied.append(target)
+        for file in _files_of(match):
+            path = str(PurePosixPath(target, file.relative_to(match)))
+            volume.files.upload(file, path)
+            copied.append(path)
     return copied
+
+
+def _files_of(path: Path) -> list[Path]:
+    if path.is_file():
+        return [path]
+    return sorted(item for item in path.rglob("*") if item.is_file())
 
 
 def _local_matches(source: str) -> list[Path]:

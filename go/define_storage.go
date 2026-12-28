@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -64,9 +65,12 @@ func (b CloudBucket) volumeSpec() (api.VolumeMountSpec, error) {
 }
 
 func (k Disk) mount() (api.DiskMountSpec, error) {
-	mount := api.DiskMountSpec{Name: k.Name, MountPath: cmp.Or(k.MountPath, "/")}
+	mount := api.DiskMountSpec{Name: k.Name, MountPath: cmp.Or(k.MountPath, "/disks/"+k.Name)}
 	if !resourceName.MatchString(k.Name) {
 		return mount, fmt.Errorf("disk %q: a name is lowercase letters, digits and hyphens, and starts and ends with a letter or digit", k.Name)
+	}
+	if mount.MountPath == "/" {
+		return mount, fmt.Errorf("disk %s: a devbox makes its own root disk; give this one another MountPath", k.Name)
 	}
 	if !path.IsAbs(mount.MountPath) || path.Clean(mount.MountPath) != mount.MountPath {
 		return mount, fmt.Errorf("disk %s: MountPath must be absolute, without . or .. or a trailing slash", k.Name)
@@ -108,14 +112,14 @@ func (d database[E]) use() databaseUse {
 			use.err = fmt.Errorf("database %s: Disk: %w", d.Name, err)
 			return use
 		}
-		use.request.VolumeGib = &size
+		use.request.DiskGib = &size
 	}
 	return use
 }
 
 func databaseDiskGiB(text string) (int32, error) {
 	size, err := mebibytes(text)
-	if err != nil || size < 1<<10 || size > maxDiskBytes>>20 || size%(1<<10) != 0 {
+	if err != nil || size < 1<<10 || size>>10 > math.MaxInt32 || size%(1<<10) != 0 {
 		return 0, fmt.Errorf("a database's disk is whole gibibytes such as 20Gi, not %q", text)
 	}
 	return int32(size >> 10), nil

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from pydantic import ValidationError
 
-from lazycloud._shared.deployments import DeploymentKind
+from lazycloud._shared.deployments import DeploymentKind, workload_label
 from lazycloud._shared.options import option_problems
 from lazycloud.abstractions.database import DatabaseDeclaration
 from lazycloud.abstractions.image import BuiltImage, Image
@@ -87,6 +89,10 @@ class DescribedWorkload:
     _source: WorkloadSource
 
     @property
+    def workspace(self) -> None:
+        return None
+
+    @property
     def kind(self) -> DeploymentKind:
         return DeploymentKind(self._spec.kind.value)
 
@@ -117,6 +123,11 @@ class DescribedWorkload:
         )
 
 
+def _label(spec: Mapping[str, Any]) -> str:
+    kind = spec["pod"].get("kind") if spec.get("pod") else spec.get("kind")
+    return workload_label(str(kind), str(spec.get("name")))
+
+
 def _workload(app_name: str, declared: app.Workload, program: BuiltProgram) -> DescribedWorkload:
     try:
         spec = WorkloadSpec.model_validate(
@@ -135,8 +146,7 @@ def _workload(app_name: str, declared: app.Workload, program: BuiltProgram) -> D
         )
     except ValidationError as exc:
         raise ProgramError(
-            f"{declared.spec.get('kind')} {declared.spec.get('name')} has invalid options: "
-            + option_problems(exc)
+            f"{_label(declared.spec)} has invalid options: " + option_problems(exc)
         ) from None
     source = WorkloadSource(
         tree=declared.sync_source, program=program if spec.handler is not None else None

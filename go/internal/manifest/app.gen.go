@@ -39,8 +39,8 @@ type Database struct {
 
 // Image Exactly one of `image_id` and `definition`.
 type Image struct {
-	// AgentHarnesses Coding agents to install, for the architecture the image ends up with.
-	AgentHarnesses *[]string `json:"agent_harnesses,omitempty"`
+	// Agents Coding agents to install, for the architecture the image ends up with.
+	Agents *[]string `json:"agents,omitempty"`
 
 	// Context Local files the build reads.
 	Context *ImageContext `json:"context,omitempty"`

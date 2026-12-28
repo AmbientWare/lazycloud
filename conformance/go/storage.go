@@ -111,6 +111,11 @@ var _ = app.Function("volumes", func(ctx context.Context, _ lazycloud.None) (map
 	}
 	_, removed := volume.Files().Delete(ctx, "../outside.txt")
 	outside = append(outside, refusal(removed))
+	var whole []string
+	for _, path := range []string{"", ".", "./", "notes/..", "/", ".."} {
+		_, kept := volume.Files().Delete(ctx, path)
+		whole = append(whole, refusal(kept))
+	}
 	local := must(os.MkdirTemp("", ""))
 	check(volume.Files().Download(ctx, "moved/a.txt", filepath.Join(local, "a.txt")))
 	tree := filepath.Join(local, "tree")
@@ -135,6 +140,7 @@ var _ = app.Function("volumes", func(ctx context.Context, _ lazycloud.None) (map
 		"size":    must(volume.Files().Stat(ctx, "notes/b.bin")).SizeBytes,
 		"missing": missing,
 		"outside": outside,
+		"whole":   whole,
 		"copied":  string(must(os.ReadFile(filepath.Join(local, "a.txt")))),
 		"removed": slices.Sorted(slices.Values(must(volume.Files().Delete(ctx, "tree")))),
 	}
@@ -182,9 +188,9 @@ var _ = app.Function("presigned", func(ctx context.Context, _ lazycloud.None) (m
 		content := body[part.Offset : part.Offset+part.SizeBytes]
 		parts = append(parts, lazycloud.CompletedPart{Number: part.Number, ETag: send(ctx, part.URL, content)})
 	}
-	must(volume.CompleteMultipartUpload(ctx, plan.UploadID, "parts.bin", parts))
+	must(volume.CompleteMultipartUpload(ctx, "parts.bin", plan.UploadID, parts))
 	dropped := must(volume.CreateMultipartUpload(ctx, "dropped.bin", 1, 0))
-	check(volume.AbortMultipartUpload(ctx, dropped.UploadID, "dropped.bin"))
+	check(volume.AbortMultipartUpload(ctx, "dropped.bin", dropped.UploadID))
 	seen := map[string]any{
 		"read":  string(must(volume.Files().Read(ctx, "put.txt"))),
 		"parts": len(parts),
@@ -231,7 +237,7 @@ var _ = app.Function("artifacts", func(ctx context.Context, _ lazycloud.None) (m
 	saved := must(artifact.Info(ctx))
 	zipped := must(must(lazycloud.Artifact{Path: folder}.Save(ctx)).Info(ctx))
 	seen := map[string]any{
-		"saved":  []any{saved.Filename, saved.TaskID.String() == lazycloud.CurrentTaskID(ctx)},
+		"saved":  []any{saved.Filename, *saved.TaskID == lazycloud.CurrentTaskID(ctx)},
 		"size":   saved.SizeBytes,
 		"public": string(fetch(ctx, must(artifact.PublicURL(ctx, time.Minute)).URL)),
 		"folder": zipped.Filename,

@@ -3760,7 +3760,7 @@ export interface paths {
         put?: never;
         /**
          * Publish the container's filesystem, without its mounts, as an image
-         * @description Answers once the image is published; `Image.from_id` reuses it.
+         * @description Answers once the image is published. An image declared by its ID reuses it.
          */
         post: operations["createFilesystemImage"];
         delete?: never;
@@ -4259,7 +4259,7 @@ export interface components {
             source: components["schemas"]["SourceRef"];
             image: components["schemas"]["ImageSpec"];
             resources: components["schemas"]["Resources"];
-            /** @default 3600 */
+            /** @description 180 when absent for an endpoint or a web app, and 3600 for any other workload. */
             timeout_seconds?: number;
             retry_policy?: components["schemas"]["RetryPolicy"];
             /**
@@ -4873,7 +4873,7 @@ export interface components {
         /** @enum {string} */
         DatabaseEngine: "postgres" | "valkey";
         /**
-         * @description A durable database keeps its data on a volume; a cache keeps none.
+         * @description A durable database keeps its data on a disk; a cache keeps none.
          * @enum {string}
          */
         DatabaseMode: "durable" | "cache";
@@ -4883,10 +4883,10 @@ export interface components {
          */
         DatabasePhase: "creating" | "starting" | "ready" | "stopping" | "stopped" | "failed";
         /** @enum {string} */
-        DatabaseStatusReason: "waiting_for_host" | "host_failed" | "waiting_for_volume" | "previous_container_not_stopping" | "volume_lost" | "volume_failed" | "start_failed" | "restoring" | "payment_required" | "container_limit" | "resizing" | "engine_unsupported";
+        DatabaseStatusReason: "waiting_for_host" | "host_failed" | "waiting_for_disk" | "previous_container_not_stopping" | "disk_lost" | "disk_failed" | "start_failed" | "restoring" | "payment_required" | "container_limit" | "resizing" | "engine_unsupported";
         DatabaseStatus: {
             phase: components["schemas"]["DatabasePhase"];
-            /** @description Why it is not serving, or what is wrong with a ready one's volume. */
+            /** @description Why it is not serving, or what is wrong with a ready one's disk. */
             reason?: components["schemas"]["DatabaseStatusReason"];
             /** @description The reason in words, for people. */
             message?: string;
@@ -4901,16 +4901,16 @@ export interface components {
              */
             retry_at?: string;
         };
-        DatabaseVolume: {
+        DatabaseDisk: {
             size_gib: number;
-            /** @description Larger than size_gib while the volume is growing. */
+            /** @description Larger than size_gib while the disk is growing. */
             target_gib: number;
             /**
              * Format: int64
              * @description What the fullest node's data fills; absent until a node has reported it.
              */
             used_bytes?: number;
-            /** @description Present while the volume grows by itself; it never grows past this. */
+            /** @description Present while the disk grows by itself; it never grows past this. */
             auto_grow_limit_gib?: number;
         };
         /**
@@ -4920,12 +4920,12 @@ export interface components {
         DatabaseSyncState: "solo" | "sync";
         /** @enum {string} */
         DatabaseNodeRole: "primary" | "standby";
-        /** @description One machine of the database, with its own engine and volume. */
+        /** @description One machine of the database, with its own engine and disk. */
         DatabaseNode: {
             role: components["schemas"]["DatabaseNodeRole"];
             phase: components["schemas"]["DatabasePhase"];
-            /** @description The availability zone of the node's volume, once it has one. */
-            zone?: string;
+            /** @description The availability zone of the node's disk, once it has one. */
+            availability_zone?: string;
             /** @description Whether a standby is receiving the primary's changes. */
             streaming?: boolean;
             /**
@@ -4947,9 +4947,9 @@ export interface components {
             /** Format: int64 */
             memory_bytes: number;
             /** @description Absent for a cache. */
-            volume?: components["schemas"]["DatabaseVolume"];
+            disk?: components["schemas"]["DatabaseDisk"];
             status: components["schemas"]["DatabaseStatus"];
-            /** @description Whether a standby in another zone takes over on failure and serves reads. */
+            /** @description Whether a standby in another availability zone takes over on failure and serves reads. */
             high_availability: boolean;
             /** @description Present for Postgres with high availability. */
             sync_state?: components["schemas"]["DatabaseSyncState"];
@@ -4981,7 +4981,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
-        /** @description An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its volume is at least the backup's size. */
+        /** @description An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its disk is at least the backup's size. */
         CreateDatabaseRequest: {
             name: components["schemas"]["DatabaseName"];
             /** @description The name of a DatabaseSize. */
@@ -4993,14 +4993,14 @@ export interface components {
              * Format: int32
              * @description The options' default when absent; refused for a cache.
              */
-            volume_gib?: number;
+            disk_gib?: number;
             /**
              * Format: uuid
              * @description The id of a ready backup of the workspace.
              */
             restore_from?: string;
             /**
-             * @description A standby in another zone that takes over on failure and serves reads.
+             * @description A standby in another availability zone that takes over on failure and serves reads.
              * @default false
              */
             high_availability?: boolean;
@@ -5015,16 +5015,16 @@ export interface components {
             size?: string;
             /**
              * Format: int32
-             * @description At least the volume's current size.
+             * @description At least the disk's current size.
              */
-            volume_gib?: number;
-            /** @description True grows the volume by itself as it fills; false stops that. */
-            volume_auto_grow?: boolean;
+            disk_gib?: number;
+            /** @description True grows the disk by itself as it fills; false stops that. */
+            disk_auto_grow?: boolean;
             /**
              * Format: int32
              * @description Where growing by itself stops; needed to turn it on, at least the size.
              */
-            volume_auto_grow_limit_gib?: number;
+            disk_auto_grow_limit_gib?: number;
             /** @description True adds a standby in another availability zone; false removes it. */
             high_availability?: boolean;
             /** @description Open or close the address on the internet. */
@@ -5121,29 +5121,29 @@ export interface components {
             major_version: number;
             port: number;
         };
-        DatabaseVolumeOptions: {
+        DatabaseDiskOptions: {
             min_gib: number;
             max_gib: number;
-            /** @description The volume of a durable database created without one. */
+            /** @description The disk of a durable database created without one. */
             default_gib: number;
-            auto_grow: components["schemas"]["DatabaseVolumeAutoGrow"];
+            auto_grow: components["schemas"]["DatabaseDiskAutoGrow"];
         };
-        /** @description How a volume that grows by itself does. */
-        DatabaseVolumeAutoGrow: {
-            /** @description How full a node's volume is when it grows. */
+        /** @description How a disk that grows by itself does. */
+        DatabaseDiskAutoGrow: {
+            /** @description How full a node's disk is when it grows. */
             at_percent: number;
             /** @description How much of its size one growth adds. */
             step_percent: number;
             /** @description The least one growth adds. */
             step_min_gib: number;
-            /** @description How long after any growth the volume cannot grow again. */
+            /** @description How long after any growth the disk cannot grow again. */
             wait_hours: number;
         };
         /**
-         * @description no_cloud_fleet: the server runs no cloud fleet. account_lacks_volumes: the workspace's connected AWS account does not let LazyCloud keep database volumes. account_not_authorized: that account's connection has no working authorization.
+         * @description no_cloud_fleet: the server runs no cloud fleet. account_lacks_disks: the workspace's connected AWS account does not let LazyCloud keep database disks. account_not_authorized: that account's connection has no working authorization.
          * @enum {string}
          */
-        DatabaseUnavailableReason: "no_cloud_fleet" | "account_lacks_volumes" | "account_not_authorized";
+        DatabaseUnavailableReason: "no_cloud_fleet" | "account_lacks_disks" | "account_not_authorized";
         DatabaseOptions: {
             /** @description Whether the workspace can create a database. */
             available: boolean;
@@ -5154,7 +5154,7 @@ export interface components {
             /** @description Smallest first. */
             sizes: components["schemas"]["DatabaseSize"][];
             engines: components["schemas"]["DatabaseEngineOption"][];
-            volume: components["schemas"]["DatabaseVolumeOptions"];
+            disk: components["schemas"]["DatabaseDiskOptions"];
         };
         DatabasePage: {
             databases: components["schemas"]["Database"][];
@@ -5179,14 +5179,14 @@ export interface components {
             kind: components["schemas"]["DatabaseBackupKind"];
             state: components["schemas"]["DatabaseBackupState"];
             /** Format: date-time */
-            taken_at: string;
+            created_at: string;
             /** Format: date-time */
             expires_at?: string;
             /**
              * Format: int64
              * @description The disk size the backup restores to. Present once the backup is ready.
              */
-            bytes?: number;
+            size_bytes?: number;
             /**
              * Format: int64
              * @description The bytes the backup holds, which count toward backup storage, once ready.
@@ -5399,6 +5399,8 @@ export interface components {
         DeploymentRefusal: {
             kind: components["schemas"]["WorkloadKind"];
             name: components["schemas"]["WorkloadName"];
+            /** @description The workload as a message names it, such as `devbox box`. */
+            label: string;
             gate: components["schemas"]["DeploymentGate"];
             /** @description The limit or requirement the workload breaks. */
             message: string;
@@ -5531,8 +5533,8 @@ export interface components {
             purpose?: components["schemas"]["ContainerPurpose"];
             /** @description How the container's command exited, once it has. */
             exit_code?: number;
-            /** @description The name of the host the container was placed on. */
-            host?: string;
+            /** @description The name of the machine the container was placed on. */
+            machine?: string;
             gpu_count?: number;
             /**
              * Format: date-time
@@ -5961,8 +5963,8 @@ export interface components {
             state: components["schemas"]["ContainerState"];
             stop_reason?: components["schemas"]["StopReason"];
             exit_message?: string;
-            /** @description The name of the host the container was placed on. */
-            host?: string;
+            /** @description The name of the machine the container was placed on. */
+            machine?: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -7455,7 +7457,6 @@ export interface components {
             /** Format: uuid */
             release_id: string;
             state: components["schemas"]["MemorySnapshotState"];
-            failure?: string;
             /** Format: int64 */
             size_bytes?: number;
             /** Format: date-time */

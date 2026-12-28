@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"time"
-	"uuid"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -155,14 +154,7 @@ func (p *Pod) Prepare(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return prepared(p.release(ctx, c, true))
-}
-
-func prepared(release uuid.UUID, err error) (string, error) {
-	if err != nil {
-		return "", err
-	}
-	return release.String(), nil
+	return p.release(ctx, c, true)
 }
 
 // Create starts a container of the pod outside its deployment's count.
@@ -173,9 +165,11 @@ func (p *Pod) Create(ctx context.Context, run PodRun) (*PodInstance, error) {
 	if err != nil {
 		return nil, err
 	}
-	release, err := chosenRelease(run.ReleaseID, func() (uuid.UUID, error) { return p.release(ctx, c, false) })
-	if err != nil {
-		return nil, err
+	release := run.ReleaseID
+	if release == "" {
+		if release, err = p.release(ctx, c, false); err != nil {
+			return nil, err
+		}
 	}
 	request := api.CreateInstanceRequest{ReleaseID: &release}
 	if len(run.Command) > 0 {
@@ -193,24 +187,13 @@ func (p *Pod) Create(ctx context.Context, run PodRun) (*PodInstance, error) {
 		return nil, err
 	}
 	return &PodInstance{
-		Container: Container{ID: started.ID.String(), conn: c}, ReleaseID: started.ReleaseID.String(), URL: valueOr(started.URL, ""), ExpiresAt: started.ExpiresAt,
+		Container: Container{ID: started.ID, conn: c}, ReleaseID: started.ReleaseID, URL: valueOr(started.URL, ""), ExpiresAt: started.ExpiresAt,
 	}, nil
 }
 
-func chosenRelease(id string, prepare func() (uuid.UUID, error)) (uuid.UUID, error) {
-	if id == "" {
-		return prepare()
-	}
-	release, err := uuid.Parse(id)
-	if err != nil {
-		return release, fmt.Errorf("release %q: %w", id, err)
-	}
-	return release, nil
-}
-
-func (p *Pod) release(ctx context.Context, c platform, again bool) (uuid.UUID, error) {
+func (p *Pod) release(ctx context.Context, c platform, again bool) (string, error) {
 	if p.devbox != nil {
-		return uuid.Nil(), fmt.Errorf("devbox %s.%s runs one container: deploy it, then start and stop it with Start and Stop", p.app.name, p.name)
+		return "", fmt.Errorf("devbox %s.%s runs one container: deploy it, then start and stop it with Start and Stop", p.app.name, p.name)
 	}
 	if IsLocal() {
 		return p.app.workingTree(ctx, c, selector(p.identity()), again)
@@ -226,7 +209,7 @@ func (c platform) createInstance(ctx context.Context, request api.CreateInstance
 	}
 	started, err := fetch[instance](context.WithoutCancel(ctx), c, apiRequest{method: http.MethodPost, path: []string{"instances"}, body: request})
 	if err == nil && ctx.Err() != nil {
-		err = errors.Join(cause(ctx), c.abandonContainer(ctx, started.ID.String()))
+		err = errors.Join(cause(ctx), c.abandonContainer(ctx, started.ID))
 	}
 	return started, err
 }

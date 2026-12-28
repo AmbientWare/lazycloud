@@ -136,7 +136,7 @@ devbox = app.devbox(
             "--no-install-recommends gh jq ripgrep tmux && rm -rf /var/lib/apt/lists/*"
         ],
     ),
-    agents=[Agent.ClaudeCode, Agent.Codex],
+    agents=[Agent.claude, Agent.codex],
     root_disk="50Gi",
     cpu=2,
     memory="8Gi",

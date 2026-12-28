@@ -45,6 +45,9 @@ var definitions = map[string]func(){
 	"database_name":  function(lazycloud.FunctionOptions{Databases: []lazycloud.DatabaseUse{lazycloud.Postgres{Name: "main-ro"}}}),
 	"cache_disk":     function(lazycloud.FunctionOptions{Databases: []lazycloud.DatabaseUse{lazycloud.Valkey{Name: "v", Cache: true, Disk: "10Gi"}}}),
 	"bucket_keys":    function(lazycloud.FunctionOptions{Volumes: []lazycloud.VolumeMount{lazycloud.CloudBucket{Name: "assets", MountPath: "/assets", AccessKey: "KEY"}}}),
+	"root_disk":      func() { app.Pod("server", lazycloud.PodOptions{Disks: []lazycloud.Disk{{Name: "state", MountPath: "/"}}}) },
+	"gpu_model":      function(lazycloud.FunctionOptions{GPU: []lazycloud.GPUType{"T5"}}),
+	"pod_name":       func() { app.Pod("two words", lazycloud.PodOptions{}) },
 	"devbox_disk":    devbox(lazycloud.DevboxOptions{Memory: "4Gi", RootDisk: "1Gi"}),
 	"devbox_agents":  devbox(lazycloud.DevboxOptions{Memory: "4Gi", RootDisk: "20Gi", Image: &lazycloud.Image{ID: "img_0123456789abcdef01234567"}}),
 }

@@ -17,7 +17,7 @@ from lazycloud.abstractions.database import (
     credential_request,
     database_request,
     database_update_request,
-    database_volume_gib,
+    requested_disk_gib,
     status_text,
     wait_ready,
 )
@@ -42,11 +42,11 @@ from lazycloud.cli.components.output import (
     write_stream,
 )
 from lazycloud.cli.components.prompts import confirm_destructive
-from lazycloud.cli.control import workspace_databases
 from lazycloud.cli.logs import print_logs
 from lazycloud.clients.api import pages
 from lazycloud.clients.databases import DatabasesClient
 from lazycloud.contracts import api
+from lazycloud.control import databases_client
 from lazycloud.exceptions import ApiConnectionError, ApiError
 from lazycloud.terminal import Terminal
 
@@ -91,7 +91,7 @@ PublicOption = Annotated[
 
 @database_app.command("list", help="List workspace databases.")
 def database_list(ctx: typer.Context, workspace: WorkspaceOption = None) -> None:
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     databases = [
         item
         for page in pages(lambda cursor: client.list_databases(cursor=cursor))
@@ -116,8 +116,8 @@ def database_list(ctx: typer.Context, workspace: WorkspaceOption = None) -> None
     "options", help="Show whether the workspace can have databases, and what one can be."
 )
 def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> None:
-    options = workspace_databases(workspace=workspace).get_options()
-    volume = options.volume
+    options = databases_client(workspace).get_options()
+    disk = options.disk
     rows: dict[str, JsonValue] = {
         "available": "yes" if options.available else "no",
         "sizes": [
@@ -130,14 +130,14 @@ def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> N
             f"{item.engine.value} {item.major_version}, port {item.port}"
             for item in options.engines
         ],
-        "disk": f"{volume.min_gib}Gi to {volume.max_gib}Gi, {volume.default_gib}Gi when unset",
+        "disk": f"{disk.min_gib}Gi to {disk.max_gib}Gi, {disk.default_gib}Gi when unset",
     }
-    rule = volume.auto_grow
+    rule = disk.auto_grow
     rows["disk auto growth"] = (
         f"at {rule.at_percent}% full, by {rule.step_percent}% of its size and at least "
         f"{rule.step_min_gib}Gi, up to its limit, once in {rule.wait_hours} hours"
     )
-    rows["high availability"] = "a standby in another zone, with --high-availability"
+    rows["high availability"] = "a standby in another availability zone, with --high-availability"
     emit(
         ctx,
         payload=options.model_dump(mode="json"),
@@ -175,12 +175,12 @@ def database_create(
         size,
         engine=engine.value,
         mode="cache" if cache else None,
-        volume_gib=_volume_gib(disk, cache=cache),
+        disk_gib=_disk_gib(disk, cache=cache),
         high_availability=high_availability,
         public=public,
     )
     growth = _disk_growth(disk_limit, cache=cache)
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     database = create_database(client, request)
     if growth is not None:
         try:
@@ -209,7 +209,7 @@ def database_create(
 def database_show(
     ctx: typer.Context, name: DatabaseArgument, workspace: WorkspaceOption = None
 ) -> None:
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     database = client.get_database(_named(client, name).id)
     credentials = list(client.all_credentials(database.id))
     emit(
@@ -247,7 +247,7 @@ def database_url(
     read: Annotated[bool, typer.Option("--read", help="The URL of the read address.")] = False,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     database = _named(client, name)
     found = client.get_credential(database.id, credential)
     if found.url_secret is None:
@@ -284,7 +284,7 @@ def database_start(
     wait: WaitOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     database = client.start_database(_named(client, name).id)
     if wait:
         database = wait_ready(client, database, terminal=Terminal())
@@ -295,7 +295,7 @@ def database_start(
 def database_stop(
     ctx: typer.Context, name: DatabaseArgument, workspace: WorkspaceOption = None
 ) -> None:
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     database = client.stop_database(_named(client, name).id)
     _changed(ctx, database, f"Stopping {database.name}")
 
@@ -335,6 +335,11 @@ def database_update(
 ) -> None:
     if no_auto_grow and disk_limit is not None:
         raise typer.BadParameter("choose only one of --disk-limit or --no-auto-grow")
+    if (size, disk, disk_limit, high_availability, public) == (None,) * 5 and not no_auto_grow:
+        raise typer.BadParameter(
+            "nothing to change; give --size, --disk, --disk-limit, --no-auto-grow, "
+            "--high-availability or --public"
+        )
     try:
         request = database_update_request(
             size=size,
@@ -345,16 +350,16 @@ def database_update(
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     before = _named(client, name)
     database = client.update_database(before.id, request)
     changes: list[str] = []
     if size is not None and size != before.size:
         changes.append(f"moving it to {size}, which restarts its engine")
     if disk is not None:
-        changes.append(f"growing its disk to {request.volume_gib}Gi")
-    if request.volume_auto_grow_limit_gib is not None:
-        changes.append(f"letting its disk grow by itself to {request.volume_auto_grow_limit_gib}Gi")
+        changes.append(f"growing its disk to {request.disk_gib}Gi")
+    if request.disk_auto_grow_limit_gib is not None:
+        changes.append(f"letting its disk grow by itself to {request.disk_auto_grow_limit_gib}Gi")
     elif no_auto_grow:
         changes.append("stopping its disk growing by itself")
     if high_availability is not None:
@@ -391,7 +396,7 @@ def database_delete(
         ),
         yes=yes,
     )
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     deletion = client.delete_database(_named(client, name).id, final_backup=final_backup)
     kept = deletion.final_backup_id or deletion.kept_backup_id
     emit_deleted(
@@ -412,7 +417,7 @@ def database_logs(
     timestamps: TimestampsOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     database = _named(client, name).id
     stream = partial(client.stream_database_logs, database)
     print_logs(ctx, stream, tail=tail, follow=follow, timestamps=timestamps)
@@ -422,7 +427,7 @@ def database_logs(
 def credential_list(
     ctx: typer.Context, name: DatabaseArgument, workspace: WorkspaceOption = None
 ) -> None:
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     credentials = list(client.all_credentials(_named(client, name).id))
     emit_list(ctx, credentials, _credential_table(credentials))
 
@@ -435,14 +440,14 @@ def credential_create(
     access: Annotated[
         api.DatabaseCredentialAccess,
         typer.Option("--access", help="What it may do: admin, read_write or read_only."),
-    ] = api.DatabaseCredentialAccess.CredentialReadWrite,
+    ] = api.DatabaseCredentialAccess.read_write,
     workspace: WorkspaceOption = None,
 ) -> None:
     try:
         request = credential_request(credential, access.value)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     database = _named(client, name)
     created = client.create_credential(database.id, request)
     emit(
@@ -463,7 +468,7 @@ def credential_rotate(
     credential: CredentialArgument = "default",
     workspace: WorkspaceOption = None,
 ) -> None:
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     rotation = client.rotate_credential(_named(client, name).id, credential)
     restarted = [
         f"{item.app}/{item.kind.value}/{item.name}" for item in rotation.restarted_workloads
@@ -497,7 +502,7 @@ def credential_delete(
         consequence="Clients signed in as this credential are disconnected and its secrets go.",
         yes=yes,
     )
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     client.delete_credential(_named(client, name).id, credential)
     emit_deleted(
         ctx, credential, key="name", notice=f"Deleted {credential} of {name}.", database=name
@@ -513,7 +518,7 @@ def backup_list(
     ] = None,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     database = _named(client, name).id if name is not None else None
     backups = [
         item
@@ -524,9 +529,9 @@ def backup_list(
         [
             item.database_name,
             item.state.value,
-            timestamp(item.taken_at),
+            timestamp(item.created_at),
             "" if item.data_bytes is None else binary_size(item.data_bytes),
-            str(item.id),
+            item.id,
         ]
         for item in backups
     ]
@@ -537,7 +542,7 @@ def backup_list(
 def backup_create(
     ctx: typer.Context, name: DatabaseArgument, workspace: WorkspaceOption = None
 ) -> None:
-    client = workspace_databases(workspace=workspace)
+    client = databases_client(workspace)
     backup = client.create_backup(_named(client, name).id)
     emit(
         ctx,
@@ -560,7 +565,7 @@ def backup_delete(
         consequence="A deleted backup cannot be restored.",
         yes=yes,
     )
-    workspace_databases(workspace=workspace).delete_backup(backup)
+    databases_client(workspace).delete_backup(backup)
     emit_deleted(ctx, backup, key="id")
 
 
@@ -581,12 +586,12 @@ def backup_restore(
     request = database_request(
         name,
         size,
-        volume_gib=_volume_gib(disk),
+        disk_gib=_disk_gib(disk),
         restore_from=parse_id(backup_id, "BACKUP_ID"),
         high_availability=high_availability,
         public=public,
     )
-    database = create_database(workspace_databases(workspace=workspace), request)
+    database = create_database(databases_client(workspace), request)
     emit(
         ctx,
         payload=database.model_dump(mode="json"),
@@ -616,9 +621,9 @@ def _changed(ctx: typer.Context, database: api.Database, change: str) -> None:
     )
 
 
-def _volume_gib(disk: str | None, *, cache: bool = False) -> int | None:
+def _disk_gib(disk: str | None, *, cache: bool = False) -> int | None:
     try:
-        return database_volume_gib(disk, cache=cache)
+        return requested_disk_gib(disk, cache=cache)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
 
@@ -640,16 +645,16 @@ def _engine(database: api.Database) -> str:
 
 
 def _disk(database: api.Database) -> str:
-    volume = database.volume
-    if volume is None:
+    disk = database.disk
+    if disk is None:
         return ""
-    parts = [f"{volume.size_gib}Gi"]
-    if volume.target_gib > volume.size_gib:
-        parts.append(f"growing to {volume.target_gib}Gi")
-    if volume.used_bytes is not None:
-        parts.append(f"{binary_size(volume.used_bytes)} used")
-    if volume.auto_grow_limit_gib is not None:
-        parts.append(f"grows by itself to {volume.auto_grow_limit_gib}Gi")
+    parts = [f"{disk.size_gib}Gi"]
+    if disk.target_gib > disk.size_gib:
+        parts.append(f"growing to {disk.target_gib}Gi")
+    if disk.used_bytes is not None:
+        parts.append(f"{binary_size(disk.used_bytes)} used")
+    if disk.auto_grow_limit_gib is not None:
+        parts.append(f"grows by itself to {disk.auto_grow_limit_gib}Gi")
     return ", ".join(parts)
 
 
@@ -662,8 +667,8 @@ def _replication(database: api.Database) -> dict[str, JsonValue]:
     nodes: dict[str, JsonValue] = {}
     for node in database.nodes or []:
         state = [node.phase.value]
-        if node.zone:
-            state.append(node.zone)
+        if node.availability_zone:
+            state.append(node.availability_zone)
         if node.streaming is not None:
             state.append("streaming" if node.streaming else "not streaming")
         if node.lag_bytes is not None:

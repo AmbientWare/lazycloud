@@ -164,7 +164,7 @@ def login_shell_command(agent: Agent, nonce: str) -> str:
             for dependency in installation.system_dependencies
         ),
     ]
-    if agent is Agent.ClaudeCode:
+    if agent is Agent.claude:
         prerequisites.append(
             ("node", "Claude login requires Node.js 22 on the devbox. Install Node.js and retry.")
         )
@@ -174,9 +174,7 @@ def login_shell_command(agent: Agent, nonce: str) -> str:
         for required, message in prerequisites
     )
     setup = (
-        f"node -e {shlex.quote(CLAUDE_ONBOARDING_SCRIPT)} || :; "
-        if agent is Agent.ClaudeCode
-        else ""
+        f"node -e {shlex.quote(CLAUDE_ONBOARDING_SCRIPT)} || :; " if agent is Agent.claude else ""
     )
     credentials = f'"{installation.credentials}"'
     saved = f"$(cksum {credentials} 2>/dev/null || :)"
@@ -293,7 +291,7 @@ def login_agent(config: Path, alias: str, agent: Agent) -> LoginOutcome:
         raise SshSetupError("Agent login requires an interactive terminal")
     nonce = token_hex(16)
     requests = BrowserRequests(nonce)
-    printed_urls = OpenCodeLoginUrls() if agent is Agent.OpenCode else None
+    printed_urls = OpenCodeLoginUrls() if agent is Agent.opencode else None
     # macOS's per-user temporary directory can exceed OpenSSH's socket path limit.
     with tempfile.TemporaryDirectory(prefix="lc-login-", dir="/tmp") as directory:
         control_path = Path(directory) / "ssh"

@@ -11,9 +11,9 @@ from lazycloud.cli.app_export import app_export
 from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import emit, emit_deleted, emit_list, table
 from lazycloud.cli.components.prompts import confirm_destructive
-from lazycloud.cli.control import api_session
 from lazycloud.clients.api import pages
 from lazycloud.contracts.api import App, LiveAppState
+from lazycloud.control import api_session
 
 app_app = typer.Typer(help="Manage deployed apps.")
 app_app.command("export", help="Write a typed package that calls an app.")(app_export)
@@ -29,7 +29,7 @@ def app_list(
     ] = None,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     apps = [
         item
         for page in pages(
@@ -49,7 +49,7 @@ def app_show(
     app: AppArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     response = client.get_app(selected_workspace, app)
     emit(ctx, payload=response.model_dump(mode="json"), view=result_card(_app_summary(response)))
 
@@ -60,7 +60,7 @@ def app_pause(
     app: AppArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     response = client.update_app(selected_workspace, app, paused=True)
     emit(
         ctx,
@@ -77,7 +77,7 @@ def app_resume(
     app: AppArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     response = client.update_app(selected_workspace, app, paused=False)
     emit(
         ctx,
@@ -99,7 +99,7 @@ def app_delete(
         consequence="Deleting this app stops its workloads and deletes every deployed version.",
         yes=yes,
     )
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     response = client.delete_app(selected_workspace, app)
     emit_deleted(ctx, response.id, key="id", notice=f"Deleted {response.name}.")
 

@@ -166,13 +166,13 @@ func (f VolumeFiles) uploadFile(ctx context.Context, c platform, localPath, path
 	}
 	parts, err := c.uploadParts(ctx, source, upload.Parts)
 	if err == nil {
-		_, err = f.volume.completeUpload(ctx, c, upload.UploadID, path, parts)
+		_, err = f.volume.completeUpload(ctx, c, path, upload.UploadID, parts)
 	}
 	if err != nil {
 		// Parts of an upload nobody ends are kept, and charged for.
 		aborting, stop := detached(ctx)
 		defer stop()
-		return errors.Join(err, f.volume.abortUpload(aborting, c, upload.UploadID, path))
+		return errors.Join(err, f.volume.abortUpload(aborting, c, path, upload.UploadID))
 	}
 	return nil
 }

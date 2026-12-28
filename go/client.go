@@ -172,6 +172,9 @@ func (c platform) open(ctx context.Context, r apiRequest, wait time.Duration) (*
 	}
 	out.url = base + "/v1/workspaces/" + url.PathEscape(c.workspace)
 	for _, segment := range r.path {
+		if segment == "" || segment == "." || segment == ".." {
+			return nil, &ConfigurationError{Message: fmt.Sprintf("%q is not a name or an ID", segment)}
+		}
 		out.url += "/" + url.PathEscape(segment)
 	}
 	if len(r.query) > 0 {

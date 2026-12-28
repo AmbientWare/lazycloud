@@ -20,7 +20,6 @@ from rich.text import Text
 from lazycloud._shared.timestamps import utc_now
 from lazycloud._terminal import theme
 from lazycloud._terminal.cards import notice_card
-from lazycloud._terminal.formatting import short_id
 from lazycloud._terminal.streams import error_console, json_output_active
 from lazycloud.contracts.api import TaskPendingProgress, TaskPendingReason
 from lazycloud.env import is_local
@@ -285,13 +284,6 @@ class Terminal:
         self._flush_pending()
         error_console.print(theme.styled(message, theme.WARNING))
 
-    def success(self, message: str) -> None:
-        if not self.enabled:
-            return
-        self.flush_remote_output()
-        self._flush_pending()
-        error_console.print(theme.styled(message, theme.SUCCESS + theme.EMPHASIS))
-
     def step(self, name: str, summary: str = "") -> TerminalStep:
         with _display.lock:
             if self.enabled:
@@ -330,24 +322,24 @@ def sdk_terminal() -> Terminal:
 def _pending_card(task_id: str, pending: TaskPendingProgress) -> RenderableType:
     elapsed = format_elapsed((utc_now() - pending.pending_since).total_seconds())
     hint = {
-        TaskPendingReason.Queued: "Keep this command open to follow execution.",
-        TaskPendingReason.Dependencies: "Check the input tasks if they are not progressing.",
-        TaskPendingReason.Retry: "The next attempt will start automatically.",
-        TaskPendingReason.CapacityBusy: "Queued work can start when a container has room.",
-        TaskPendingReason.CapacityUnavailable: (
+        TaskPendingReason.queued: "Keep this command open to follow execution.",
+        TaskPendingReason.dependencies: "Check the input tasks if they are not progressing.",
+        TaskPendingReason.retry: "The next attempt will start automatically.",
+        TaskPendingReason.capacity_busy: "Queued work can start when a container has room.",
+        TaskPendingReason.capacity_unavailable: (
             "Placement will retry automatically. Check compute status for available capacity."
         ),
-        TaskPendingReason.CapacityLimit: "Check compute policy and the configured capacity limit.",
-        TaskPendingReason.ProvisioningCompute: "Keep this command open to follow compute startup.",
-        TaskPendingReason.StartingContainer: "Check container logs if startup stops progressing.",
+        TaskPendingReason.capacity_limit: "Check compute policy and the configured capacity limit.",
+        TaskPendingReason.provisioning_compute: "Keep this command open to follow compute startup.",
+        TaskPendingReason.starting_container: "Check container logs if startup stops progressing.",
     }[pending.reason]
     return notice_card(
         pending.message,
-        title=f"Task {short_id(task_id)} · pending {elapsed}",
+        title=f"Task {task_id} · pending {elapsed}",
         hint=hint,
         tone="warning"
         if pending.reason
-        in {TaskPendingReason.CapacityUnavailable, TaskPendingReason.CapacityLimit}
+        in {TaskPendingReason.capacity_unavailable, TaskPendingReason.capacity_limit}
         else "info",
     )
 
@@ -366,7 +358,7 @@ def _interactive() -> bool:
 
 
 def _step_row(glyph: RenderableType, name: str, summary: str, elapsed: float) -> Table:
-    grid = Table.grid(padding=(0, 1), expand=True)
+    grid = Table.grid(padding=(0, 1), expand=error_console.is_terminal)
     grid.add_column(width=1, no_wrap=True)
     grid.add_column(width=NAME_WIDTH, no_wrap=True)
     grid.add_column(ratio=1, no_wrap=True, overflow="ellipsis")

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
@@ -12,9 +14,10 @@ from lazycloud._shared.autoscaling import Autoscaler
 from lazycloud._shared.callables import undecorated
 from lazycloud._shared.callbacks import normalize_callback_url
 from lazycloud._shared.deployment_records import DEFAULT_CPU, DEFAULT_MEMORY
+from lazycloud._shared.deployments import workload_label
 from lazycloud._shared.gpu import GpuInput, gpu_preference
 from lazycloud._shared.lifecycle import LifecycleHookName
-from lazycloud._shared.resources import parse_memory_mib
+from lazycloud._shared.resources import parse_mebibytes
 from lazycloud._shared.tasks import RETRY_KINDS, RetryPolicy
 from lazycloud.abstractions.database import (
     DatabaseDeclaration,
@@ -24,6 +27,7 @@ from lazycloud.abstractions.database import (
 )
 from lazycloud.abstractions.image import BuiltImage, Image
 from lazycloud.abstractions.volume import CloudBucket, Volume, VolumeMount, volume_mounts
+from lazycloud.control import ApiConnection
 from lazycloud.exceptions import ProgramError
 from lazycloud.programs import WorkloadSource
 from lazycloud.references import dotted_reference, import_folders, module_source
@@ -47,6 +51,7 @@ HookReference = str | Callable[..., Any]
 HookInput = HookReference | Iterable[HookReference]
 SchemaInput = Mapping[str, JsonValue] | DictExportable | ModelDumpable | None
 
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,62}", re.ASCII)
 REGIONS = ("us-east", "us-west", "eu-central", "eu-north", "ap-southeast")
 
 
@@ -54,6 +59,7 @@ REGIONS = ("us-east", "us-west", "eu-central", "eu-north", "ap-southeast")
 class WorkloadOptions:
     _app: str = field(repr=False)
     _workspace: str | None = field(default=None, repr=False)
+    _connection: ApiConnection = field(default_factory=ApiConnection, init=False, repr=False)
     name: str
     image: Image = field(default_factory=Image)
     cpu: float = DEFAULT_CPU
@@ -75,6 +81,11 @@ class WorkloadOptions:
     metadata: Mapping[str, Any] = field(default_factory=dict[str, Any])
 
     def __post_init__(self) -> None:
+        if not _NAME.fullmatch(self.name):
+            raise ValueError(
+                f"{self.name!r} is not a name: use letters, digits, underscores and hyphens, "
+                "start with a letter or underscore, and stay within 63 characters"
+            )
         self.env = dict(self.env)
         self.databases = tuple(self.databases)
         self.secrets = tuple(workload_secrets(self.secrets, self.databases))
@@ -93,11 +104,11 @@ class WorkloadOptions:
         if self.gpu_count < 0:
             raise ValueError("gpu_count cannot be negative")
         resources: dict[str, Any] = {
-            "cpu_millis": round(self.cpu * 1000),
+            "cpu_millis": _millis("cpu", self.cpu),
             "memory_mib": _mebibytes("memory", self.memory),
         }
         if self.cpu_limit is not None:
-            resources["cpu_limit_millis"] = round(self.cpu_limit * 1000)
+            resources["cpu_limit_millis"] = _millis("cpu_limit", self.cpu_limit)
         if self.memory_limit is not None:
             resources["memory_limit_mib"] = _mebibytes("memory_limit", self.memory_limit)
         if self.disk is not None:
@@ -141,8 +152,16 @@ class OptionsDefinition(Generic[OptionsT]):
         return self.options._app
 
     @property
+    def workspace(self) -> str | None:
+        return self.options._workspace
+
+    @property
     def resource_name(self) -> str:
         return self.options.name
+
+    @property
+    def label(self) -> str:
+        return workload_label(self.kind.value, self.resource_name)
 
     @property
     def image(self) -> Image:
@@ -193,10 +212,7 @@ class OptionsDefinition(Generic[OptionsT]):
         try:
             return WorkloadSpec.model_validate(spec)
         except ValidationError as exc:
-            raise ProgramError(
-                f"{self.kind.value} {self.resource_name} has invalid options: "
-                + option_problems(exc)
-            ) from exc
+            raise ProgramError(f"{self.label} has invalid options: {option_problems(exc)}") from exc
 
 
 class HandlerDefinition(OptionsDefinition[HandlerOptionsT]):
@@ -254,12 +270,17 @@ def _volume_spec(mount: VolumeMount) -> dict[str, Any]:
     return spec
 
 
-def _mebibytes(option: str, size: object) -> int:
-    if isinstance(size, str):
-        mebibytes = parse_memory_mib(size)
-        if mebibytes is not None:
-            return mebibytes
-    raise ValueError(f"{option} is a size such as '512Mi', not {size!r}")
+def _mebibytes(option: str, size: str) -> int:
+    try:
+        return parse_mebibytes(size)
+    except ValueError as exc:
+        raise ValueError(f"{option}: {exc}") from None
+
+
+def _millis(option: str, cores: float) -> int:
+    if not (math.isfinite(cores) and cores > 0):
+        raise ValueError(f"{option}: {cores!r} is not a positive number of cores")
+    return round(cores * 1000)
 
 
 def _lifecycle_hooks(options: HandlerOptions) -> dict[str, list[str]] | None:

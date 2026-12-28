@@ -212,7 +212,7 @@ class _Attempts:
         )
         started = time.monotonic()
         with task_context(invoke.task_id, root, invoke.deadline):
-            run_task_hooks(self._hooks, LifecycleHookName.Running, context)
+            run_task_hooks(self._hooks, LifecycleHookName.on_running, context)
             try:
                 args, kwargs = _decode_arguments(payload)
                 result = invoke_handler(self._handler, args, kwargs)
@@ -234,15 +234,15 @@ class _Attempts:
                 )
                 return failed, b""
             done = replace(context, duration=time.monotonic() - started)
-            run_task_hooks(self._hooks, LifecycleHookName.Success, done)
-            run_task_hooks(self._hooks, LifecycleHookName.Finish, done)
+            run_task_hooks(self._hooks, LifecycleHookName.on_success, done)
+            run_task_hooks(self._hooks, LifecycleHookName.on_finish, done)
         return Succeeded(type="succeeded", attempt_id=invoke.attempt_id), encoded
 
     def _run_failure_hooks(self, failure: AttemptContext) -> None:
-        run_task_hooks(self._hooks, LifecycleHookName.Error, failure)
-        outcome = LifecycleHookName.Retry if failure.retrying else LifecycleHookName.Failure
+        run_task_hooks(self._hooks, LifecycleHookName.on_error, failure)
+        outcome = LifecycleHookName.on_retry if failure.retrying else LifecycleHookName.on_failure
         run_task_hooks(self._hooks, outcome, failure)
-        run_task_hooks(self._hooks, LifecycleHookName.Finish, failure)
+        run_task_hooks(self._hooks, LifecycleHookName.on_finish, failure)
 
 
 def _decode_arguments(payload: bytearray) -> tuple[tuple[Any, ...], dict[str, Any]]:

@@ -5,16 +5,17 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Generic, Literal, NamedTuple, TypeVar, cast, overload
-from uuid import UUID
 
 from pydantic import JsonValue, ValidationError
 
+from lazycloud._shared.callables import unchanged
 from lazycloud._shared.errors import rejected_values
+from lazycloud._shared.ids import canonical_id
 from lazycloud._shared.serialization import Reference, no_reference, to_json_value
 from lazycloud._shared.task_context import current_task_id
 from lazycloud.clients.api import ApiClient, retry
 from lazycloud.contracts.api import Payload, TaskInput
-from lazycloud.control import api_client, require_workspace, resolve_control_client_config
+from lazycloud.control import api_session
 from lazycloud.exceptions import (
     ApiError,
     FunctionOperationError,
@@ -61,10 +62,6 @@ class FinishedTask(NamedTuple):
     payload: Payload | None
 
 
-def _unread(value: Any) -> Any:
-    return value
-
-
 @dataclass(slots=True, eq=False)
 class Call(Generic[R]):
     """A submitted task whose value has type R.
@@ -76,11 +73,11 @@ class Call(Generic[R]):
     id: str
     _workspace: str = field(repr=False)
     _client: ApiClient = field(repr=False)
-    _read: Callable[[Any], R] = field(default=_unread, repr=False)
+    _read: Callable[[Any], R] = field(default=unchanged, repr=False)
 
     def info(self) -> TaskInfo:
         """The task's current state."""
-        return self._ask(lambda: self._client.get_task(self._workspace, self._uuid))
+        return self._ask(lambda: self._client.get_task(self._workspace, self._known_id))
 
     def get(self, timeout: float | None = None) -> R:
         """Wait for the call to finish and return its value.
@@ -114,7 +111,7 @@ class Call(Generic[R]):
         try:
             yield from read_logs(
                 lambda after, tail: self._client.stream_task_logs(
-                    self._workspace, self._uuid, after=after, tail=tail, follow=follow
+                    self._workspace, self._known_id, after=after, tail=tail, follow=follow
                 ),
                 tail=tail,
                 after=after,
@@ -130,7 +127,7 @@ class Call(Generic[R]):
 
     def cancel(self) -> TaskInfo:
         """Stop the task if it has not finished."""
-        return self._ask(lambda: self._client.cancel_task(self._workspace, self._uuid))
+        return self._ask(lambda: self._client.cancel_task(self._workspace, self._known_id))
 
     def rerun(self) -> Call[R]:
         """Submit this call's input again, to the release it ran on.
@@ -138,19 +135,19 @@ class Call(Generic[R]):
         An ApiConnectionError leaves open whether the platform took it.
         """
         try:
-            task = self._client.rerun_task(self._workspace, self._uuid)
+            task = self._client.rerun_task(self._workspace, self._known_id)
         except ApiError as exc:
             if exc.status_code == 404:
                 raise TaskNotFoundError(self.id) from exc
             raise
-        return Call(str(task.id), self._workspace, self._client, self._read)
+        return Call(task.id, self._workspace, self._client, self._read)
 
     @property
-    def _uuid(self) -> UUID:
-        try:
-            return UUID(self.id)
-        except ValueError:
-            raise TaskNotFoundError(self.id) from None
+    def _known_id(self) -> str:
+        known = canonical_id(self.id)
+        if known is None:
+            raise TaskNotFoundError(self.id)
+        return known
 
     def _wait(self, timeout: float | None = None) -> TaskInfo:
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -164,7 +161,7 @@ class Call(Generic[R]):
                 hold = min(hold, max(int(deadline - time.monotonic()), 0))
             task = self._ask(
                 lambda hold=hold: self._client.get_task(
-                    self._workspace, self._uuid, wait_seconds=hold
+                    self._workspace, self._known_id, wait_seconds=hold
                 )
             )
             reporter.update(self.id, task.pending)
@@ -176,7 +173,7 @@ class Call(Generic[R]):
     def _finished(self, task: TaskInfo) -> FinishedTask:
         if task.status is not TaskStatus.succeeded:
             return FinishedTask(task, None)
-        payload = self._ask(lambda: self._client.get_task_result(self._workspace, self._uuid))
+        payload = self._ask(lambda: self._client.get_task_result(self._workspace, self._known_id))
         return FinishedTask(task, payload)
 
     def _result(self, task: TaskInfo) -> TaskResult[R]:
@@ -210,8 +207,8 @@ Task = Call[Any]
 
 def task_from_id(id: str, *, workspace: str | None = None) -> Task:
     """Reconnect to a task by its id."""
-    config = resolve_control_client_config(workspace=workspace)
-    return Call(id, require_workspace(config), api_client(config))
+    client, selected = api_session(workspace)
+    return Call(id, selected, client)
 
 
 @overload
@@ -262,7 +259,7 @@ def task_input(
     workspace: str,
     replace: Reference = no_reference,
 ) -> TaskInput:
-    depends_on: dict[str, UUID] = {}
+    depends_on: dict[str, None] = {}
 
     def reference(value: object) -> JsonValue:
         if not isinstance(value, Call):
@@ -272,22 +269,19 @@ def task_input(
             raise ValueError(
                 f"task {call.id} belongs to workspace {call._workspace}, not {workspace}"
             )
-        depends_on.setdefault(call.id, call._uuid)
-        return {"$task": call.id}
+        depends_on[call._known_id] = None
+        return {"$task": call._known_id}
 
     arguments = to_json_value({"args": list(args), "kwargs": dict(kwargs)}, reference=reference)
     if len(depends_on) > MAX_DEPENDENCIES:
         raise ValueError(f"a call can depend on at most {MAX_DEPENDENCIES} other calls")
     if depends_on:
-        return TaskInput(value=arguments, depends_on=list(depends_on.values()))
+        return TaskInput(value=arguments, depends_on=list(depends_on))
     return TaskInput(value=arguments)
 
 
-def parent_task_id() -> UUID | None:
-    try:
-        return UUID(current_task_id())
-    except ValueError:
-        return None
+def parent_task_id() -> str | None:
+    return canonical_id(current_task_id())
 
 
 def retry_transient(
@@ -311,12 +305,12 @@ def wait_in_order(
     known: dict[int, FinishedTask | Exception] = {}
     unread: set[int] = set()
     buffered: dict[int, int] = {}
-    waiting: dict[int, UUID] = {}
+    waiting: dict[int, str] = {}
     for n, call in enumerate(calls):
         try:
-            waiting[n] = UUID(call.id)
-        except ValueError:
-            known[n] = TaskNotFoundError(call.id)
+            waiting[n] = call._known_id
+        except TaskNotFoundError as exc:
+            known[n] = exc
     for head, call in enumerate(calls):
         reporter = PendingProgressReporter(terminal=Terminal(default_enabled=False))
         view: TaskInfo | None = None
@@ -360,7 +354,7 @@ def _watch_head(
 ) -> TaskInfo | TaskNotFoundError:
     try:
         view = call._ask(
-            lambda: call._client.get_task(call._workspace, call._uuid, wait_seconds=hold)
+            lambda: call._client.get_task(call._workspace, call._known_id, wait_seconds=hold)
         )
     except TaskNotFoundError as exc:
         return exc
@@ -370,19 +364,19 @@ def _watch_head(
 
 def _wait_round(
     calls: Sequence[Task],
-    waiting: dict[int, UUID],
+    waiting: dict[int, str],
     known: dict[int, FinishedTask | Exception],
     unread: set[int],
     buffered: dict[int, int],
     hold: int,
 ) -> None:
-    sessions: dict[tuple[int, str], dict[UUID, list[int]]] = {}
+    sessions: dict[tuple[int, str], dict[str, list[int]]] = {}
     for n, task_id in waiting.items():
         call = calls[n]
         sessions.setdefault((id(call._client), call._workspace), {}).setdefault(task_id, []).append(
             n
         )
-    batches: list[dict[UUID, list[int]]] = []
+    batches: list[dict[str, list[int]]] = []
     for ids in sessions.values():
         items = list(ids.items())
         for start in range(0, len(items), MAX_WAIT_BATCH):
@@ -400,9 +394,9 @@ def _wait_round(
 
 def _read_batch(
     calls: Sequence[Task],
-    batch: dict[UUID, list[int]],
+    batch: dict[str, list[int]],
     wait: int,
-    waiting: dict[int, UUID],
+    waiting: dict[int, str],
     known: dict[int, FinishedTask | Exception],
     unread: set[int],
     buffered: dict[int, int],
@@ -415,7 +409,7 @@ def _read_batch(
     )
     for task_id in response.missing_task_ids:
         for n in batch[task_id]:
-            known[n] = TaskNotFoundError(str(task_id))
+            known[n] = TaskNotFoundError(task_id)
             del waiting[n]
     for finished in response.tasks:
         for n in batch[finished.task.id]:
@@ -428,7 +422,7 @@ def _read_batch(
 
 
 def outcome_error(task: TaskInfo) -> SdkError | None:
-    task_id = str(task.id)
+    task_id = task.id
     match task.status:
         case TaskStatus.succeeded:
             return None

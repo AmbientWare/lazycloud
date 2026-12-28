@@ -926,6 +926,8 @@ func (e DatabasePhase) Valid() bool {
 // Defines values for DatabaseStatusReason.
 const (
 	DatabaseContainerLimit               DatabaseStatusReason = "container_limit"
+	DatabaseDiskFailed                   DatabaseStatusReason = "disk_failed"
+	DatabaseDiskLost                     DatabaseStatusReason = "disk_lost"
 	DatabaseEngineUnsupported            DatabaseStatusReason = "engine_unsupported"
 	DatabaseHostFailed                   DatabaseStatusReason = "host_failed"
 	DatabasePaymentRequired              DatabaseStatusReason = "payment_required"
@@ -933,16 +935,18 @@ const (
 	DatabaseResizing                     DatabaseStatusReason = "resizing"
 	DatabaseRestoring                    DatabaseStatusReason = "restoring"
 	DatabaseStartFailed                  DatabaseStatusReason = "start_failed"
-	DatabaseVolumeFailed                 DatabaseStatusReason = "volume_failed"
-	DatabaseVolumeLost                   DatabaseStatusReason = "volume_lost"
+	DatabaseWaitingForDisk               DatabaseStatusReason = "waiting_for_disk"
 	DatabaseWaitingForHost               DatabaseStatusReason = "waiting_for_host"
-	DatabaseWaitingForVolume             DatabaseStatusReason = "waiting_for_volume"
 )
 
 // Valid indicates whether the value is a known member of the DatabaseStatusReason enum.
 func (e DatabaseStatusReason) Valid() bool {
 	switch e {
 	case DatabaseContainerLimit:
+		return true
+	case DatabaseDiskFailed:
+		return true
+	case DatabaseDiskLost:
 		return true
 	case DatabaseEngineUnsupported:
 		return true
@@ -958,13 +962,9 @@ func (e DatabaseStatusReason) Valid() bool {
 		return true
 	case DatabaseStartFailed:
 		return true
-	case DatabaseVolumeFailed:
-		return true
-	case DatabaseVolumeLost:
+	case DatabaseWaitingForDisk:
 		return true
 	case DatabaseWaitingForHost:
-		return true
-	case DatabaseWaitingForVolume:
 		return true
 	default:
 		return false
@@ -991,7 +991,7 @@ func (e DatabaseSyncState) Valid() bool {
 
 // Defines values for DatabaseUnavailableReason.
 const (
-	DatabasesAccountLacksVolumes  DatabaseUnavailableReason = "account_lacks_volumes"
+	DatabasesAccountLacksDisks    DatabaseUnavailableReason = "account_lacks_disks"
 	DatabasesAccountNotAuthorized DatabaseUnavailableReason = "account_not_authorized"
 	DatabasesNoCloudFleet         DatabaseUnavailableReason = "no_cloud_fleet"
 )
@@ -999,7 +999,7 @@ const (
 // Valid indicates whether the value is a known member of the DatabaseUnavailableReason enum.
 func (e DatabaseUnavailableReason) Valid() bool {
 	switch e {
-	case DatabasesAccountLacksVolumes:
+	case DatabasesAccountLacksDisks:
 		return true
 	case DatabasesAccountNotAuthorized:
 		return true
@@ -3655,20 +3655,20 @@ type Container struct {
 	ExitMessage *string `json:"exit_message,omitempty"`
 
 	// ExpiresAt When an instance with a timeout stops unless it is used again.
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	GpuCount  *int       `json:"gpu_count,omitempty"`
-
-	// Host The name of the host the container was placed on.
-	Host *string            `json:"host,omitempty"`
-	Id   openapi_types.UUID `json:"id"`
+	ExpiresAt *time.Time         `json:"expires_at,omitempty"`
+	GpuCount  *int               `json:"gpu_count,omitempty"`
+	Id        openapi_types.UUID `json:"id"`
 
 	// Image The image reference the release runs.
 	Image *string `json:"image,omitempty"`
 
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
-	Kind      *WorkloadKind `json:"kind,omitempty"`
-	MemoryMib int64         `json:"memory_mib"`
-	Name      WorkloadName  `json:"name"`
+	Kind *WorkloadKind `json:"kind,omitempty"`
+
+	// Machine The name of the machine the container was placed on.
+	Machine   *string      `json:"machine,omitempty"`
+	MemoryMib int64        `json:"memory_mib"`
+	Name      WorkloadName `json:"name"`
 
 	// Purpose serve containers are the ones a deployment's count asks for; an instance or shell was started on request and has its own lifetime.
 	Purpose   *ContainerPurpose  `json:"purpose,omitempty"`
@@ -3732,8 +3732,8 @@ type ContainerLifecycle struct {
 	CreatedAt   time.Time          `json:"created_at"`
 	ExitMessage *string            `json:"exit_message,omitempty"`
 
-	// Host The name of the host the container was placed on.
-	Host    *string       `json:"host,omitempty"`
+	// Machine The name of the machine the container was placed on.
+	Machine *string       `json:"machine,omitempty"`
 	Name    *WorkloadName `json:"name,omitempty"`
 	ReadyAt *time.Time    `json:"ready_at,omitempty"`
 
@@ -3846,11 +3846,13 @@ type CreateDatabaseCredentialRequest struct {
 	Name   DatabaseCredentialName    `json:"name"`
 }
 
-// CreateDatabaseRequest An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its volume is at least the backup's size.
+// CreateDatabaseRequest An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its disk is at least the backup's size.
 type CreateDatabaseRequest struct {
-	Engine *DatabaseEngine `json:"engine,omitempty"`
+	// DiskGib The options' default when absent; refused for a cache.
+	DiskGib *int32          `json:"disk_gib,omitempty"`
+	Engine  *DatabaseEngine `json:"engine,omitempty"`
 
-	// HighAvailability A standby in another zone that takes over on failure and serves reads.
+	// HighAvailability A standby in another availability zone that takes over on failure and serves reads.
 	HighAvailability *bool `json:"high_availability,omitempty"`
 
 	// Mode Durable when absent. Only Valkey runs as a cache.
@@ -3865,9 +3867,6 @@ type CreateDatabaseRequest struct {
 
 	// Size The name of a DatabaseSize.
 	Size string `json:"size"`
-
-	// VolumeGib The options' default when absent; refused for a cache.
-	VolumeGib *int32 `json:"volume_gib,omitempty"`
 }
 
 // CreateInstanceRequest Names a release, or a memory snapshot whose release the instance runs.
@@ -3951,15 +3950,18 @@ type Database struct {
 	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
 	CpuMillis   int                 `json:"cpu_millis"`
 	CreatedAt   time.Time           `json:"created_at"`
-	Engine      DatabaseEngine      `json:"engine"`
 
-	// HighAvailability Whether a standby in another zone takes over on failure and serves reads.
+	// Disk Absent for a cache.
+	Disk   *DatabaseDisk  `json:"disk,omitempty"`
+	Engine DatabaseEngine `json:"engine"`
+
+	// HighAvailability Whether a standby in another availability zone takes over on failure and serves reads.
 	HighAvailability bool               `json:"high_availability"`
 	Id               openapi_types.UUID `json:"id"`
 	MajorVersion     int                `json:"major_version"`
 	MemoryBytes      int64              `json:"memory_bytes"`
 
-	// Mode A durable database keeps its data on a volume; a cache keeps none.
+	// Mode A durable database keeps its data on a disk; a cache keeps none.
 	Mode DatabaseMode `json:"mode"`
 	Name DatabaseName `json:"name"`
 
@@ -3988,17 +3990,13 @@ type Database struct {
 	// SyncState Present for Postgres with high availability.
 	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
 
-	// Volume Absent for a cache.
-	Volume *DatabaseVolume `json:"volume,omitempty"`
-
 	// WorkloadId The workload that runs the engine.
 	WorkloadId openapi_types.UUID `json:"workload_id"`
 }
 
 // DatabaseBackup A backup outlives its database until it expires or is deleted.
 type DatabaseBackup struct {
-	// Bytes The disk size the backup restores to. Present once the backup is ready.
-	Bytes *int64 `json:"bytes,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 
 	// DataBytes The bytes the backup holds, which count toward backup storage, once ready.
 	DataBytes    *int64             `json:"data_bytes,omitempty"`
@@ -4009,10 +4007,12 @@ type DatabaseBackup struct {
 	Id           openapi_types.UUID `json:"id"`
 
 	// Kind final: taken when its database was deleted.
-	Kind         DatabaseBackupKind  `json:"kind"`
-	MajorVersion int                 `json:"major_version"`
-	State        DatabaseBackupState `json:"state"`
-	TakenAt      time.Time           `json:"taken_at"`
+	Kind         DatabaseBackupKind `json:"kind"`
+	MajorVersion int                `json:"major_version"`
+
+	// SizeBytes The disk size the backup restores to. Present once the backup is ready.
+	SizeBytes *int64              `json:"size_bytes,omitempty"`
+	State     DatabaseBackupState `json:"state"`
 }
 
 // DatabaseBackupKind final: taken when its database was deleted.
@@ -4102,6 +4102,45 @@ type DatabaseDeletion struct {
 	KeptBackupId *openapi_types.UUID `json:"kept_backup_id,omitempty"`
 }
 
+// DatabaseDisk defines model for DatabaseDisk.
+type DatabaseDisk struct {
+	// AutoGrowLimitGib Present while the disk grows by itself; it never grows past this.
+	AutoGrowLimitGib *int `json:"auto_grow_limit_gib,omitempty"`
+	SizeGib          int  `json:"size_gib"`
+
+	// TargetGib Larger than size_gib while the disk is growing.
+	TargetGib int `json:"target_gib"`
+
+	// UsedBytes What the fullest node's data fills; absent until a node has reported it.
+	UsedBytes *int64 `json:"used_bytes,omitempty"`
+}
+
+// DatabaseDiskAutoGrow How a disk that grows by itself does.
+type DatabaseDiskAutoGrow struct {
+	// AtPercent How full a node's disk is when it grows.
+	AtPercent int `json:"at_percent"`
+
+	// StepMinGib The least one growth adds.
+	StepMinGib int `json:"step_min_gib"`
+
+	// StepPercent How much of its size one growth adds.
+	StepPercent int `json:"step_percent"`
+
+	// WaitHours How long after any growth the disk cannot grow again.
+	WaitHours int `json:"wait_hours"`
+}
+
+// DatabaseDiskOptions defines model for DatabaseDiskOptions.
+type DatabaseDiskOptions struct {
+	// AutoGrow How a disk that grows by itself does.
+	AutoGrow DatabaseDiskAutoGrow `json:"auto_grow"`
+
+	// DefaultGib The disk of a durable database created without one.
+	DefaultGib int `json:"default_gib"`
+	MaxGib     int `json:"max_gib"`
+	MinGib     int `json:"min_gib"`
+}
+
 // DatabaseEngine defines model for DatabaseEngine.
 type DatabaseEngine string
 
@@ -4114,14 +4153,17 @@ type DatabaseEngineOption struct {
 	Port         int `json:"port"`
 }
 
-// DatabaseMode A durable database keeps its data on a volume; a cache keeps none.
+// DatabaseMode A durable database keeps its data on a disk; a cache keeps none.
 type DatabaseMode string
 
 // DatabaseName defines model for DatabaseName.
 type DatabaseName = string
 
-// DatabaseNode One machine of the database, with its own engine and volume.
+// DatabaseNode One machine of the database, with its own engine and disk.
 type DatabaseNode struct {
+	// AvailabilityZone The availability zone of the node's disk, once it has one.
+	AvailabilityZone *string `json:"availability_zone,omitempty"`
+
 	// LagBytes How far a streaming standby is behind the primary.
 	LagBytes *int64 `json:"lag_bytes,omitempty"`
 
@@ -4131,9 +4173,6 @@ type DatabaseNode struct {
 
 	// Streaming Whether a standby is receiving the primary's changes.
 	Streaming *bool `json:"streaming,omitempty"`
-
-	// Zone The availability zone of the node's volume, once it has one.
-	Zone *string `json:"zone,omitempty"`
 }
 
 // DatabaseNodeRole defines model for DatabaseNodeRole.
@@ -4143,6 +4182,7 @@ type DatabaseNodeRole string
 type DatabaseOptions struct {
 	// Available Whether the workspace can create a database.
 	Available bool                   `json:"available"`
+	Disk      DatabaseDiskOptions    `json:"disk"`
 	Engines   []DatabaseEngineOption `json:"engines"`
 
 	// Sizes Smallest first.
@@ -4153,7 +4193,6 @@ type DatabaseOptions struct {
 
 	// UnavailableReason Present when not available.
 	UnavailableReason *DatabaseUnavailableReason `json:"unavailable_reason,omitempty"`
-	Volume            DatabaseVolumeOptions      `json:"volume"`
 }
 
 // DatabasePage defines model for DatabasePage.
@@ -4197,7 +4236,7 @@ type DatabaseStatus struct {
 	// Phase creating: the database has not served yet. starting: it served before and its engine is starting again. failed: it will not serve without a change; the status says why.
 	Phase DatabasePhase `json:"phase"`
 
-	// Reason Why it is not serving, or what is wrong with a ready one's volume.
+	// Reason Why it is not serving, or what is wrong with a ready one's disk.
 	Reason *DatabaseStatusReason `json:"reason,omitempty"`
 
 	// RetryAt When a failed host launch is tried again.
@@ -4213,47 +4252,8 @@ type DatabaseStatusReason string
 // DatabaseSyncState sync: every commit waits for the standby, so a failover loses no confirmed write. solo: the primary commits alone and the standby is not promoted.
 type DatabaseSyncState string
 
-// DatabaseUnavailableReason no_cloud_fleet: the server runs no cloud fleet. account_lacks_volumes: the workspace's connected AWS account does not let LazyCloud keep database volumes. account_not_authorized: that account's connection has no working authorization.
+// DatabaseUnavailableReason no_cloud_fleet: the server runs no cloud fleet. account_lacks_disks: the workspace's connected AWS account does not let LazyCloud keep database disks. account_not_authorized: that account's connection has no working authorization.
 type DatabaseUnavailableReason string
-
-// DatabaseVolume defines model for DatabaseVolume.
-type DatabaseVolume struct {
-	// AutoGrowLimitGib Present while the volume grows by itself; it never grows past this.
-	AutoGrowLimitGib *int `json:"auto_grow_limit_gib,omitempty"`
-	SizeGib          int  `json:"size_gib"`
-
-	// TargetGib Larger than size_gib while the volume is growing.
-	TargetGib int `json:"target_gib"`
-
-	// UsedBytes What the fullest node's data fills; absent until a node has reported it.
-	UsedBytes *int64 `json:"used_bytes,omitempty"`
-}
-
-// DatabaseVolumeAutoGrow How a volume that grows by itself does.
-type DatabaseVolumeAutoGrow struct {
-	// AtPercent How full a node's volume is when it grows.
-	AtPercent int `json:"at_percent"`
-
-	// StepMinGib The least one growth adds.
-	StepMinGib int `json:"step_min_gib"`
-
-	// StepPercent How much of its size one growth adds.
-	StepPercent int `json:"step_percent"`
-
-	// WaitHours How long after any growth the volume cannot grow again.
-	WaitHours int `json:"wait_hours"`
-}
-
-// DatabaseVolumeOptions defines model for DatabaseVolumeOptions.
-type DatabaseVolumeOptions struct {
-	// AutoGrow How a volume that grows by itself does.
-	AutoGrow DatabaseVolumeAutoGrow `json:"auto_grow"`
-
-	// DefaultGib The volume of a durable database created without one.
-	DefaultGib int `json:"default_gib"`
-	MaxGib     int `json:"max_gib"`
-	MinGib     int `json:"min_gib"`
-}
 
 // DeleteArtifactsRequest defines model for DeleteArtifactsRequest.
 type DeleteArtifactsRequest struct {
@@ -4349,6 +4349,9 @@ type DeploymentRefusal struct {
 
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
+
+	// Label The workload as a message names it, such as `devbox box`.
+	Label string `json:"label"`
 
 	// Message The limit or requirement the workload breaks.
 	Message string       `json:"message"`
@@ -5390,7 +5393,6 @@ type MemberRoleRequest struct {
 type MemorySnapshot struct {
 	ContainerId openapi_types.UUID  `json:"container_id"`
 	CreatedAt   time.Time           `json:"created_at"`
-	Failure     *string             `json:"failure,omitempty"`
 	Id          openapi_types.UUID  `json:"id"`
 	ReleaseId   openapi_types.UUID  `json:"release_id"`
 	SizeBytes   *int64              `json:"size_bytes,omitempty"`
@@ -6342,6 +6344,15 @@ type TrialTerms struct {
 
 // UpdateDatabaseRequest defines model for UpdateDatabaseRequest.
 type UpdateDatabaseRequest struct {
+	// DiskAutoGrow True grows the disk by itself as it fills; false stops that.
+	DiskAutoGrow *bool `json:"disk_auto_grow,omitempty"`
+
+	// DiskAutoGrowLimitGib Where growing by itself stops; needed to turn it on, at least the size.
+	DiskAutoGrowLimitGib *int32 `json:"disk_auto_grow_limit_gib,omitempty"`
+
+	// DiskGib At least the disk's current size.
+	DiskGib *int32 `json:"disk_gib,omitempty"`
+
 	// HighAvailability True adds a standby in another availability zone; false removes it.
 	HighAvailability *bool `json:"high_availability,omitempty"`
 
@@ -6350,15 +6361,6 @@ type UpdateDatabaseRequest struct {
 
 	// Size The name of a DatabaseSize.
 	Size *string `json:"size,omitempty"`
-
-	// VolumeAutoGrow True grows the volume by itself as it fills; false stops that.
-	VolumeAutoGrow *bool `json:"volume_auto_grow,omitempty"`
-
-	// VolumeAutoGrowLimitGib Where growing by itself stops; needed to turn it on, at least the size.
-	VolumeAutoGrowLimitGib *int32 `json:"volume_auto_grow_limit_gib,omitempty"`
-
-	// VolumeGib At least the volume's current size.
-	VolumeGib *int32 `json:"volume_gib,omitempty"`
 }
 
 // Upload Where to send bytes. With `upload_id` it is a multipart upload whose part ETags complete it; without, `parts` holds one plain PUT.
@@ -6877,8 +6879,10 @@ type WorkloadSpec struct {
 	Runtime *Runtime `json:"runtime,omitempty"`
 
 	// Secrets Secrets the container receives as environment variables of the same name.
-	Secrets        *[]SecretName      `json:"secrets,omitempty"`
-	Source         SourceRef          `json:"source"`
+	Secrets *[]SecretName `json:"secrets,omitempty"`
+	Source  SourceRef     `json:"source"`
+
+	// TimeoutSeconds 180 when absent for an endpoint or a web app, and 3600 for any other workload.
 	TimeoutSeconds *int               `json:"timeout_seconds,omitempty"`
 	Volumes        *[]VolumeMountSpec `json:"volumes,omitempty"`
 }

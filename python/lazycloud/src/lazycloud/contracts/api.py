@@ -6,7 +6,6 @@ from enum import StrEnum
 from typing import Annotated, Any, Literal
 from pydantic import AnyUrl, AwareDatetime, Base64Bytes, ConfigDict, Field, RootModel
 from lazycloud.contracts import APIModel
-from uuid import UUID
 from typing_extensions import TypeAliasType
 
 
@@ -130,12 +129,12 @@ class TokenStatus(StrEnum):
 
 
 class Token(APIModel):
-    id: UUID
+    id: str
     name: str
     prefix: Annotated[str, Field(description="The token's first characters.")]
     device: Annotated[bool, Field(description="Minted by `lazycloud login`.")]
     workspace_id: Annotated[
-        UUID | None, Field(description="Set when the token reaches only this workspace.")
+        str | None, Field(description="Set when the token reaches only this workspace.")
     ] = None
     status: TokenStatus
     created_at: AwareDatetime
@@ -151,7 +150,7 @@ class Token(APIModel):
 class TokenList(APIModel):
     tokens: list[Token]
     next_cursor: Annotated[
-        UUID | None, Field(description="Pass as `cursor` for the next page; absent after the last.")
+        str | None, Field(description="Pass as `cursor` for the next page; absent after the last.")
     ] = None
 
 
@@ -231,7 +230,7 @@ class DeviceCode(APIModel):
 
 
 class Member(APIModel):
-    user_id: UUID
+    user_id: str
     display_name: str
     email: str
     role: WorkspaceRole
@@ -284,15 +283,15 @@ class InvitationRequest(APIModel):
 
 
 class Invitation(APIModel):
-    id: UUID
-    workspace_id: UUID
+    id: str
+    workspace_id: str
     email: str
     role: InvitationRole
     apps: Annotated[
         list[AppName] | None,
         Field(description="The apps a viewer gains by accepting; absent for other roles."),
     ] = None
-    invited_by_user_id: UUID | None = None
+    invited_by_user_id: str | None = None
     invited_by_name: str
     expired: Annotated[bool, Field(description="Decided by the server's clock.")]
     delivery: DeliveryState
@@ -306,7 +305,7 @@ class InvitationList(APIModel):
 
 
 class InvitationPreview(APIModel):
-    workspace_id: UUID
+    workspace_id: str
     workspace_name: Annotated[str, Field(pattern="^[a-z][a-z0-9-]{0,62}$")]
     email: str
     role: InvitationRole
@@ -391,24 +390,24 @@ class Payload(APIModel):
 
 
 class TaskInput(Payload):
-    depends_on: Annotated[list[UUID] | None, Field(max_length=100)] = None
+    depends_on: Annotated[list[str] | None, Field(max_length=100)] = None
 
 
 class RunTaskRequest(APIModel):
     input: TaskInput
     release_id: Annotated[
-        UUID | None,
+        str | None,
         Field(
             description="Run on this release, such as a prepared one, instead of the active one."
         ),
     ] = None
     parent_task_id: Annotated[
-        UUID | None, Field(description="The task that submits this one, which becomes its parent.")
+        str | None, Field(description="The task that submits this one, which becomes its parent.")
     ] = None
 
 
 class WaitTasksRequest(APIModel):
-    task_ids: Annotated[list[UUID], Field(max_length=1000, min_length=1)]
+    task_ids: Annotated[list[str], Field(max_length=1000, min_length=1)]
     wait_seconds: Annotated[
         int,
         Field(
@@ -428,14 +427,14 @@ class TaskStatus(StrEnum):
 
 
 class TaskPendingReason(StrEnum):
-    Queued = "queued"
-    Dependencies = "dependencies"
-    Retry = "retry"
-    CapacityBusy = "capacity_busy"
-    CapacityUnavailable = "capacity_unavailable"
-    CapacityLimit = "capacity_limit"
-    ProvisioningCompute = "provisioning_compute"
-    StartingContainer = "starting_container"
+    queued = "queued"
+    dependencies = "dependencies"
+    retry = "retry"
+    capacity_busy = "capacity_busy"
+    capacity_unavailable = "capacity_unavailable"
+    capacity_limit = "capacity_limit"
+    provisioning_compute = "provisioning_compute"
+    starting_container = "starting_container"
 
 
 class FailureKind(StrEnum):
@@ -465,7 +464,7 @@ class Stream(StrEnum):
 
 class LogEntry(APIModel):
     id: int
-    task_id: UUID
+    task_id: str
     attempt: int
     stream: Stream
     data: Annotated[str, Field(description="One line of output without its trailing newline.")]
@@ -504,15 +503,15 @@ class SecretValue(APIModel):
 
 
 class WebhookEvent(StrEnum):
-    WebhookTaskSucceeded = "task.succeeded"
-    WebhookTaskFailed = "task.failed"
-    WebhookTaskCancelled = "task.cancelled"
-    WebhookWorkloadDeployed = "workload.deployed"
-    WebhookWorkloadFailed = "workload.failed"
+    task_succeeded = "task.succeeded"
+    task_failed = "task.failed"
+    task_cancelled = "task.cancelled"
+    workload_deployed = "workload.deployed"
+    workload_failed = "workload.failed"
 
 
 class Webhook(APIModel):
-    id: UUID
+    id: str
     url: Annotated[
         str,
         Field(
@@ -589,16 +588,15 @@ class WebhookPage(APIModel):
 
 
 class WebhookDeliveryState(StrEnum):
-    WebhookDeliveryPending = "pending"
-    WebhookDeliveryDelivered = "delivered"
-    WebhookDeliveryFailed = "failed"
+    pending = "pending"
+    delivered = "delivered"
+    failed = "failed"
 
 
 class WebhookDelivery(APIModel):
     id: str
     event_id: Annotated[
-        UUID,
-        Field(description="The X-Webhook-ID header; every webhook an event reaches shares it."),
+        str, Field(description="The X-Webhook-ID header; every webhook an event reaches shares it.")
     ]
     event: Annotated[str, Field(description="A WebhookEvent, or webhook.test.")]
     state: WebhookDeliveryState
@@ -626,7 +624,7 @@ class Schedule(APIModel):
         AwareDatetime | None, Field(description="When the last handled occurrence was due.")
     ] = None
     last_task_id: Annotated[
-        UUID | None, Field(description="The task the last occurrence admitted.")
+        str | None, Field(description="The task the last occurrence admitted.")
     ] = None
     last_error: Annotated[
         str | None, Field(description="Why the last occurrence admitted no task.")
@@ -851,25 +849,25 @@ class DatabasePhase(StrEnum):
 
 
 class DatabaseStatusReason(StrEnum):
-    DatabaseWaitingForHost = "waiting_for_host"
-    DatabaseHostFailed = "host_failed"
-    DatabaseWaitingForVolume = "waiting_for_volume"
-    DatabasePreviousContainerNotStopping = "previous_container_not_stopping"
-    DatabaseVolumeLost = "volume_lost"
-    DatabaseVolumeFailed = "volume_failed"
-    DatabaseStartFailed = "start_failed"
-    DatabaseRestoring = "restoring"
-    DatabasePaymentRequired = "payment_required"
-    DatabaseContainerLimit = "container_limit"
-    DatabaseResizing = "resizing"
-    DatabaseEngineUnsupported = "engine_unsupported"
+    waiting_for_host = "waiting_for_host"
+    host_failed = "host_failed"
+    waiting_for_disk = "waiting_for_disk"
+    previous_container_not_stopping = "previous_container_not_stopping"
+    disk_lost = "disk_lost"
+    disk_failed = "disk_failed"
+    start_failed = "start_failed"
+    restoring = "restoring"
+    payment_required = "payment_required"
+    container_limit = "container_limit"
+    resizing = "resizing"
+    engine_unsupported = "engine_unsupported"
 
 
 class DatabaseStatus(APIModel):
     phase: DatabasePhase
     reason: Annotated[
         DatabaseStatusReason | None,
-        Field(description="Why it is not serving, or what is wrong with a ready one's volume."),
+        Field(description="Why it is not serving, or what is wrong with a ready one's disk."),
     ] = None
     message: Annotated[str | None, Field(description="The reason in words, for people.")] = None
     since: Annotated[
@@ -880,11 +878,9 @@ class DatabaseStatus(APIModel):
     ] = None
 
 
-class DatabaseVolume(APIModel):
+class DatabaseDisk(APIModel):
     size_gib: int
-    target_gib: Annotated[
-        int, Field(description="Larger than size_gib while the volume is growing.")
-    ]
+    target_gib: Annotated[int, Field(description="Larger than size_gib while the disk is growing.")]
     used_bytes: Annotated[
         int | None,
         Field(
@@ -893,7 +889,7 @@ class DatabaseVolume(APIModel):
     ] = None
     auto_grow_limit_gib: Annotated[
         int | None,
-        Field(description="Present while the volume grows by itself; it never grows past this."),
+        Field(description="Present while the disk grows by itself; it never grows past this."),
     ] = None
 
 
@@ -910,9 +906,8 @@ class DatabaseNodeRole(StrEnum):
 class DatabaseNode(APIModel):
     role: DatabaseNodeRole
     phase: DatabasePhase
-    zone: Annotated[
-        str | None,
-        Field(description="The availability zone of the node's volume, once it has one."),
+    availability_zone: Annotated[
+        str | None, Field(description="The availability zone of the node's disk, once it has one.")
     ] = None
     streaming: Annotated[
         bool | None, Field(description="Whether a standby is receiving the primary's changes.")
@@ -923,7 +918,7 @@ class DatabaseNode(APIModel):
 
 
 class Database(APIModel):
-    id: UUID
+    id: str
     name: Annotated[str, Field(pattern="^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
     engine: DatabaseEngine
     major_version: int
@@ -931,12 +926,12 @@ class Database(APIModel):
     size: Annotated[str, Field(description="The name of a DatabaseSize.")]
     cpu_millis: int
     memory_bytes: int
-    volume: Annotated[DatabaseVolume | None, Field(description="Absent for a cache.")] = None
+    disk: Annotated[DatabaseDisk | None, Field(description="Absent for a cache.")] = None
     status: DatabaseStatus
     high_availability: Annotated[
         bool,
         Field(
-            description="Whether a standby in another zone takes over on failure and serves reads."
+            description="Whether a standby in another availability zone takes over on failure and serves reads."
         ),
     ]
     sync_state: Annotated[
@@ -960,11 +955,11 @@ class Database(APIModel):
         Field(description="Present when public with high availability; the internet read address."),
     ] = None
     restored_from: Annotated[
-        UUID | None, Field(description="The backup the database was created from.")
+        str | None, Field(description="The backup the database was created from.")
     ] = None
-    workload_id: Annotated[UUID, Field(description="The workload that runs the engine.")]
+    workload_id: Annotated[str, Field(description="The workload that runs the engine.")]
     container_id: Annotated[
-        UUID | None,
+        str | None,
         Field(description="The container that runs the engine now, for getContainerMetrics."),
     ] = None
     created_at: AwareDatetime
@@ -980,15 +975,17 @@ class CreateDatabaseRequest(APIModel):
     mode: Annotated[
         DatabaseMode | None, Field(description="Durable when absent. Only Valkey runs as a cache.")
     ] = None
-    volume_gib: Annotated[
+    disk_gib: Annotated[
         int | None, Field(description="The options' default when absent; refused for a cache.")
     ] = None
     restore_from: Annotated[
-        UUID | None, Field(description="The id of a ready backup of the workspace.")
+        str | None, Field(description="The id of a ready backup of the workspace.")
     ] = None
     high_availability: Annotated[
         bool,
-        Field(description="A standby in another zone that takes over on failure and serves reads."),
+        Field(
+            description="A standby in another availability zone that takes over on failure and serves reads."
+        ),
     ] = False
     public: Annotated[
         bool, Field(description="An address on the internet, over TLS and behind the password.")
@@ -1000,14 +997,12 @@ class UpdateDatabaseRequest(APIModel):
         extra="forbid",
     )
     size: Annotated[str | None, Field(description="The name of a DatabaseSize.")] = None
-    volume_gib: Annotated[int | None, Field(description="At least the volume's current size.")] = (
-        None
-    )
-    volume_auto_grow: Annotated[
+    disk_gib: Annotated[int | None, Field(description="At least the disk's current size.")] = None
+    disk_auto_grow: Annotated[
         bool | None,
-        Field(description="True grows the volume by itself as it fills; false stops that."),
+        Field(description="True grows the disk by itself as it fills; false stops that."),
     ] = None
-    volume_auto_grow_limit_gib: Annotated[
+    disk_auto_grow_limit_gib: Annotated[
         int | None,
         Field(
             description="Where growing by itself stops; needed to turn it on, at least the size."
@@ -1023,15 +1018,15 @@ class UpdateDatabaseRequest(APIModel):
 
 
 class DatabaseCredentialAccess(StrEnum):
-    CredentialAdmin = "admin"
-    CredentialReadWrite = "read_write"
-    CredentialReadOnly = "read_only"
+    admin = "admin"
+    read_write = "read_write"
+    read_only = "read_only"
 
 
 class DatabaseCredentialState(StrEnum):
-    CredentialApplying = "applying"
-    CredentialReady = "ready"
-    CredentialFailed = "failed"
+    applying = "applying"
+    ready = "ready"
+    failed = "failed"
 
 
 class DatabaseCredentialSecretHolds(StrEnum):
@@ -1044,15 +1039,15 @@ class DatabaseCredentialSecretHolds(StrEnum):
 
 class CreateDatabaseCredentialRequest(APIModel):
     name: Annotated[str, Field(pattern="^[a-z](?:[a-z0-9_]{0,29}[a-z0-9])?$")]
-    access: DatabaseCredentialAccess = DatabaseCredentialAccess.CredentialReadWrite
+    access: DatabaseCredentialAccess = DatabaseCredentialAccess.read_write
 
 
 class DatabaseDeletion(APIModel):
     final_backup_id: Annotated[
-        UUID | None, Field(description="The backup being taken of the deleted database.")
+        str | None, Field(description="The backup being taken of the deleted database.")
     ] = None
     kept_backup_id: Annotated[
-        UUID | None,
+        str | None,
         Field(description="The earlier backup kept because no final backup could be taken."),
     ] = None
 
@@ -1080,19 +1075,19 @@ class DatabaseEngineOption(APIModel):
     port: int
 
 
-class DatabaseVolumeAutoGrow(APIModel):
-    at_percent: Annotated[int, Field(description="How full a node's volume is when it grows.")]
+class DatabaseDiskAutoGrow(APIModel):
+    at_percent: Annotated[int, Field(description="How full a node's disk is when it grows.")]
     step_percent: Annotated[int, Field(description="How much of its size one growth adds.")]
     step_min_gib: Annotated[int, Field(description="The least one growth adds.")]
     wait_hours: Annotated[
-        int, Field(description="How long after any growth the volume cannot grow again.")
+        int, Field(description="How long after any growth the disk cannot grow again.")
     ]
 
 
 class DatabaseUnavailableReason(StrEnum):
-    DatabasesNoCloudFleet = "no_cloud_fleet"
-    DatabasesAccountLacksVolumes = "account_lacks_volumes"
-    DatabasesAccountNotAuthorized = "account_not_authorized"
+    no_cloud_fleet = "no_cloud_fleet"
+    account_lacks_disks = "account_lacks_disks"
+    account_not_authorized = "account_not_authorized"
 
 
 class DatabasePage(APIModel):
@@ -1113,16 +1108,16 @@ class DatabaseBackupState(StrEnum):
 
 
 class DatabaseBackup(APIModel):
-    id: UUID
-    database_id: UUID
+    id: str
+    database_id: str
     database_name: Annotated[str, Field(pattern="^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
     engine: DatabaseEngine
     major_version: int
     kind: DatabaseBackupKind
     state: DatabaseBackupState
-    taken_at: AwareDatetime
+    created_at: AwareDatetime
     expires_at: AwareDatetime | None = None
-    bytes: Annotated[
+    size_bytes: Annotated[
         int | None,
         Field(
             description="The disk size the backup restores to. Present once the backup is ready."
@@ -1147,8 +1142,8 @@ class State(StrEnum):
 
 
 class Artifact(APIModel):
-    id: UUID
-    task_id: UUID | None = None
+    id: str
+    task_id: str | None = None
     app: Annotated[str | None, Field(pattern="^[a-z][a-z0-9_]{0,62}$")] = None
     filename: str
     content_type: str
@@ -1165,7 +1160,7 @@ class ArtifactPage(APIModel):
 
 
 class CreateArtifactRequest(APIModel):
-    task_id: UUID
+    task_id: str
     filename: Annotated[
         str, Field(description="A base name without `/`.", pattern="^[^/\\x00-\\x1f\\x7f]{1,255}$")
     ]
@@ -1219,11 +1214,11 @@ class ArtifactSummary(APIModel):
 
 
 class DeleteArtifactsRequest(APIModel):
-    ids: Annotated[list[UUID], Field(max_length=100, min_length=1)]
+    ids: Annotated[list[str], Field(max_length=100, min_length=1)]
 
 
 class DeletedArtifacts(APIModel):
-    deleted: list[UUID]
+    deleted: list[str]
 
 
 class QueueInfo(APIModel):
@@ -1372,7 +1367,7 @@ class StartWorkloadRequest(APIModel):
 
 
 class Version(APIModel):
-    release_id: UUID
+    release_id: str
     version: int
     active: bool
     created_at: AwareDatetime
@@ -1384,13 +1379,13 @@ class VersionPage(APIModel):
 
 
 class CancelTasksRequest(APIModel):
-    task_ids: Annotated[list[UUID], Field(max_length=1000, min_length=1)]
+    task_ids: Annotated[list[str], Field(max_length=1000, min_length=1)]
 
 
 class CancelTasksResponse(APIModel):
-    cancelled: Annotated[list[UUID], Field(description="Tasks this request cancelled.")]
+    cancelled: Annotated[list[str], Field(description="Tasks this request cancelled.")]
     skipped: Annotated[
-        list[UUID],
+        list[str],
         Field(description="Tasks that were already finished or are not in the workspace."),
     ]
 
@@ -1414,9 +1409,9 @@ class StopReason(StrEnum):
 
 
 class ContainerPurpose(StrEnum):
-    ContainerPurposeServe = "serve"
-    ContainerPurposeInstance = "instance"
-    ContainerPurposeShell = "shell"
+    serve = "serve"
+    instance = "instance"
+    shell = "shell"
 
 
 class ImageArchitecture(StrEnum):
@@ -1514,7 +1509,7 @@ class ImageBuildPhase(StrEnum):
 
 
 class ImageBuild(APIModel):
-    id: UUID
+    id: str
     image_id: Annotated[str, Field(pattern="^img_[0-9a-f]{24}$")]
     status: ImageBuildStatus
     phase: ImageBuildPhase
@@ -1601,7 +1596,7 @@ class DnsRecord(APIModel):
 
 
 class Domain(APIModel):
-    id: UUID
+    id: str
     hostname: Annotated[
         str,
         Field(
@@ -1641,12 +1636,12 @@ class PreviewKind(StrEnum):
 
 
 class Preview(APIModel):
-    id: UUID
+    id: str
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     kind: PreviewKind
     state: PreviewState
-    container_id: UUID | None = None
+    container_id: str | None = None
     url: Annotated[
         str,
         Field(
@@ -1674,16 +1669,16 @@ class PreviewChanges(APIModel):
 
 
 class HttpRequest(APIModel):
-    id: UUID
+    id: str
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     kind: WorkloadKind
-    release_id: UUID
+    release_id: str
     version: Annotated[
         int | None,
         Field(description="The deployed version; absent for a working-tree or preview release."),
     ] = None
-    container_id: UUID | None = None
+    container_id: str | None = None
     method: str
     path: str
     status: int
@@ -1730,11 +1725,11 @@ class ResourceChange(APIModel):
     resource_id: Annotated[
         str | None, Field(description="The resource's id, or a secret's name.")
     ] = None
-    app_id: UUID | None = None
-    deployment_id: UUID | None = None
-    task_id: UUID | None = None
-    root_task_id: UUID | None = None
-    container_id: UUID | None = None
+    app_id: str | None = None
+    deployment_id: str | None = None
+    task_id: str | None = None
+    root_task_id: str | None = None
+    container_id: str | None = None
     status: Annotated[str | None, Field(description="The resource's state after the change.")] = (
         None
     )
@@ -1797,14 +1792,14 @@ class LifecycleStage(APIModel):
 
 
 class ContainerLifecycle(APIModel):
-    container_id: UUID
+    container_id: str
     app: Annotated[str | None, Field(pattern="^[a-z][a-z0-9_]{0,62}$")] = None
     name: Annotated[str | None, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")] = None
     state: ContainerState
     stop_reason: StopReason | None = None
     exit_message: str | None = None
-    host: Annotated[
-        str | None, Field(description="The name of the host the container was placed on.")
+    machine: Annotated[
+        str | None, Field(description="The name of the machine the container was placed on.")
     ] = None
     created_at: AwareDatetime
     assigned_at: AwareDatetime | None = None
@@ -1814,7 +1809,7 @@ class ContainerLifecycle(APIModel):
 
 
 class ContainerLifecyclesRequest(APIModel):
-    container_ids: Annotated[list[UUID], Field(max_length=200, min_length=1)]
+    container_ids: Annotated[list[str], Field(max_length=200, min_length=1)]
 
 
 class ContainerLifecycleList(APIModel):
@@ -1822,24 +1817,24 @@ class ContainerLifecycleList(APIModel):
 
 
 class CallGraphNode(APIModel):
-    task_id: UUID
-    parent_task_id: UUID | None = None
+    task_id: str
+    parent_task_id: str | None = None
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     function: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     status: TaskStatus
     container_id: Annotated[
-        UUID | None, Field(description="The container of the latest attempt.")
+        str | None, Field(description="The container of the latest attempt.")
     ] = None
     created_at: AwareDatetime
     started_at: AwareDatetime | None = None
     finished_at: AwareDatetime | None = None
     depends_on: Annotated[
-        list[UUID], Field(description="Upstream tasks whose results this task's input uses.")
+        list[str], Field(description="Upstream tasks whose results this task's input uses.")
     ]
 
 
 class TaskCallGraph(APIModel):
-    root_task_id: UUID
+    root_task_id: str
     nodes: Annotated[
         list[CallGraphNode],
         Field(description="Every task of the graph, oldest first; parents precede their children."),
@@ -1867,7 +1862,7 @@ class PerformanceBucket(APIModel):
 
 
 class WorkloadPerformance(APIModel):
-    workload_id: UUID
+    workload_id: str
     step_seconds: int
     start: AwareDatetime
     end: AwareDatetime
@@ -1899,7 +1894,7 @@ class ActivityBucket(APIModel):
 
 class ActivitySeries(APIModel):
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
-    app_id: UUID | None = None
+    app_id: str | None = None
     function: Annotated[
         str | None,
         Field(
@@ -1962,7 +1957,7 @@ class AccountActivitySeries(APIModel):
     kind: ActivitySeriesKind
     workspace: Annotated[str | None, Field(pattern="^[a-z][a-z0-9-]{0,62}$")] = None
     app: Annotated[str | None, Field(pattern="^[a-z][a-z0-9_]{0,62}$")] = None
-    app_id: UUID | None = None
+    app_id: str | None = None
     total: Annotated[
         float, Field(description="Starts in the range, or the average allocation over it.")
     ]
@@ -2077,7 +2072,7 @@ class PreflightCheck(APIModel):
 
 
 class Machine(APIModel):
-    id: UUID
+    id: str
     name: str
     workspaces: Annotated[
         list[str], Field(description="Names of the workspaces the machine serves.")
@@ -2161,7 +2156,7 @@ class Market(StrEnum):
 
 
 class ComputeInstance(APIModel):
-    id: UUID
+    id: str
     placement: Annotated[str, Field(description="connection:<id>")]
     provider: Literal["aws"]
     region: str
@@ -2208,7 +2203,7 @@ class Cost(APIModel):
 
 
 class ComputeWorkload(APIModel):
-    workload_id: UUID
+    workload_id: str
     app: str
     name: str
     kind: WorkloadKind
@@ -2240,13 +2235,13 @@ class AwsConnectionPhase(StrEnum):
 
 
 class AwsConnectionAction(StrEnum):
-    AwsAuthorize = "authorize"
-    AwsValidate = "validate"
-    AwsReconnect = "reconnect"
-    AwsCancelReconnect = "cancel_reconnect"
-    AwsRemove = "remove"
-    AwsRetry = "retry"
-    AwsForget = "forget"
+    authorize = "authorize"
+    validate = "validate"
+    reconnect = "reconnect"
+    cancel_reconnect = "cancel_reconnect"
+    remove = "remove"
+    retry = "retry"
+    forget = "forget"
 
 
 class AwsAuthorizationPhase(StrEnum):
@@ -2384,16 +2379,16 @@ class FleetCapacity(APIModel):
 
 
 class FleetState(StrEnum):
-    FleetServing = "serving"
-    FleetStarting = "starting"
-    FleetDraining = "draining"
-    FleetPreparing = "preparing"
-    FleetStopping = "stopping"
-    FleetUnavailable = "unavailable"
-    FleetTerminating = "terminating"
-    FleetStopped = "stopped"
-    FleetHibernateUnverified = "hibernate_unverified"
-    FleetImageSaved = "image_saved"
+    serving = "serving"
+    starting = "starting"
+    draining = "draining"
+    preparing = "preparing"
+    stopping = "stopping"
+    unavailable = "unavailable"
+    terminating = "terminating"
+    stopped = "stopped"
+    hibernate_unverified = "hibernate_unverified"
+    image_saved = "image_saved"
 
 
 class FleetStateCapacity(APIModel):
@@ -2437,12 +2432,12 @@ class FleetRelease(APIModel):
 
 
 class Provider(StrEnum):
-    FleetNodeAgent = "agent"
-    FleetNodeAws = "aws"
+    agent = "agent"
+    aws = "aws"
 
 
 class FleetNode(APIModel):
-    id: UUID
+    id: str
     machine_id: Annotated[str | None, Field(description="Set once the host enrolled.")] = None
     instance_id: str | None = None
     provider: Provider
@@ -2774,9 +2769,9 @@ class ReloadPauseReason(StrEnum):
 
 
 class AutomaticReload(APIModel):
-    paused_purchase_id: UUID | None = None
+    paused_purchase_id: str | None = None
     pause_reason: ReloadPauseReason | None = None
-    pending_purchase_id: UUID | None = None
+    pending_purchase_id: str | None = None
     month_started_at: AwareDatetime
     month_ended_at: AwareDatetime
     monthly_payment_committed_cents: int
@@ -2834,7 +2829,7 @@ class HostedSession(APIModel):
 
 
 class CreditPurchaseRequest(APIModel):
-    request_key: UUID
+    request_key: str
     amount_cents: Annotated[int, Field(ge=500, le=100000)]
     return_url: Annotated[str, Field(max_length=2048, min_length=1)]
     cancel_url: Annotated[str | None, Field(max_length=2048)] = None
@@ -2854,7 +2849,7 @@ class Kind1(StrEnum):
 
 
 class CreditPurchase(APIModel):
-    id: UUID
+    id: str
     kind: Kind1
     amount_nanos: int
     status: CreditPaymentStatus
@@ -2919,33 +2914,33 @@ class UsageCostComponent(APIModel):
 
 class UsageCostRow(APIModel):
     workspace_id: Annotated[
-        UUID | None, Field(description="Absent for seats, which belong to the account.")
+        str | None, Field(description="Absent for seats, which belong to the account.")
     ] = None
     workspace_name: str | None = None
     workspace_deleted: Annotated[bool | None, Field(description="Present with workspace_id.")] = (
         None
     )
-    app_id: UUID | None = None
+    app_id: str | None = None
     app_name: str | None = None
     app_deleted: Annotated[bool | None, Field(description="Present with app_id.")] = None
-    workload_id: UUID | None = None
+    workload_id: str | None = None
     workload_name: str | None = None
     workload_kind: str | None = None
     workload_deleted: Annotated[bool | None, Field(description="Present with workload_id.")] = None
-    task_id: UUID | None = None
-    disk_id: UUID | None = None
+    task_id: str | None = None
+    disk_id: str | None = None
     disk_name: str | None = None
     disk_deleted: Annotated[bool | None, Field(description="Present with disk_id.")] = None
-    volume_id: UUID | None = None
+    volume_id: str | None = None
     volume_name: str | None = None
     volume_deleted: Annotated[bool | None, Field(description="Present with volume_id.")] = None
     database_id: Annotated[
-        UUID | None, Field(description="On database rows, which hold all a database bills.")
+        str | None, Field(description="On database rows, which hold all a database bills.")
     ] = None
     database_name: str | None = None
     database_deleted: Annotated[bool | None, Field(description="Present with database_id.")] = None
     image_build_id: Annotated[
-        UUID | None, Field(description="Present on image-build rows grouped by task.")
+        str | None, Field(description="Present on image-build rows grouped by task.")
     ] = None
     image_id: Annotated[str | None, Field(description="The image image_build_id built.")] = None
     category: UsageCostCategory | None = None
@@ -3074,8 +3069,8 @@ class DevboxDisk(APIModel):
 
 
 class CreateInstanceRequest(APIModel):
-    release_id: UUID | None = None
-    snapshot_id: UUID | None = None
+    release_id: str | None = None
+    snapshot_id: str | None = None
     command: Annotated[
         list[CommandItem] | None,
         Field(description="Run this instead of the pod's command.", max_length=1024),
@@ -3094,8 +3089,8 @@ class CreateInstanceRequest(APIModel):
 
 
 class Instance(APIModel):
-    id: UUID
-    release_id: UUID
+    id: str
+    release_id: str
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     kind: WorkloadKind
@@ -3163,17 +3158,17 @@ class ProcessList(APIModel):
 
 
 class Signal(StrEnum):
-    SignalTERM = "TERM"
-    SignalKILL = "KILL"
-    SignalINT = "INT"
-    SignalHUP = "HUP"
-    SignalQUIT = "QUIT"
-    SignalUSR1 = "USR1"
-    SignalUSR2 = "USR2"
+    TERM = "TERM"
+    KILL = "KILL"
+    INT = "INT"
+    HUP = "HUP"
+    QUIT = "QUIT"
+    USR1 = "USR1"
+    USR2 = "USR2"
 
 
 class KillRequest(APIModel):
-    signal: Signal = Signal.SignalTERM
+    signal: Signal = Signal.TERM
 
 
 class ContainerFile(APIModel):
@@ -3260,7 +3255,7 @@ class KeepWarm(APIModel):
 
 class SnapshotRequest(APIModel):
     snapshot_id: Annotated[
-        UUID | None, Field(description="The id the snapshot takes; a new one by default.")
+        str | None, Field(description="The id the snapshot takes; a new one by default.")
     ] = None
 
 
@@ -3271,11 +3266,10 @@ class MemorySnapshotState(StrEnum):
 
 
 class MemorySnapshot(APIModel):
-    id: UUID
-    container_id: UUID
-    release_id: UUID
+    id: str
+    container_id: str
+    release_id: str
     state: MemorySnapshotState
-    failure: str | None = None
     size_bytes: int | None = None
     created_at: AwareDatetime
 
@@ -3294,9 +3288,9 @@ class SandboxStatus(StrEnum):
 
 class Sandbox(APIModel):
     id: Annotated[
-        UUID, Field(description="The sandbox's container id, which `Sandbox.connect` takes.")
+        str, Field(description="The sandbox's container id, which `Sandbox.connect` takes.")
     ]
-    release_id: UUID
+    release_id: str
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     status: SandboxStatus
@@ -3337,7 +3331,7 @@ class SshHost(APIModel):
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     pod: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     role: PodRole
-    workload_id: UUID
+    workload_id: str
     alias: Annotated[
         str,
         Field(
@@ -3359,7 +3353,7 @@ class SignInProviders(APIModel):
 
 
 class User(APIModel):
-    id: UUID
+    id: str
     email: Annotated[str, Field(description="Empty when sign-in reported no verified address.")]
     display_name: str
     avatar_url: str
@@ -3369,7 +3363,7 @@ class User(APIModel):
 
 
 class Feedback(APIModel):
-    id: UUID
+    id: str
     kind: FeedbackKind
     message: str
     author: User
@@ -3378,13 +3372,13 @@ class Feedback(APIModel):
 
 class FeedbackPage(APIModel):
     feedback: list[Feedback]
-    next_cursor: Annotated[
-        UUID | None, Field(description="Present when more feedback follows.")
-    ] = None
+    next_cursor: Annotated[str | None, Field(description="Present when more feedback follows.")] = (
+        None
+    )
 
 
 class Workspace(APIModel):
-    id: UUID
+    id: str
     name: Annotated[str, Field(pattern="^[a-z][a-z0-9-]{0,62}$")]
     state: WorkspaceState
     role: Annotated[
@@ -3422,7 +3416,7 @@ class SourceUpload(APIModel):
 
 
 class App(APIModel):
-    id: UUID
+    id: str
     name: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     state: AppState
     workloads: Annotated[int, Field(description="Deployed workloads that are not deleted.")]
@@ -3474,13 +3468,13 @@ class Resources(APIModel):
 class SubmitTasksRequest(APIModel):
     inputs: Annotated[list[TaskInput], Field(max_length=1000, min_length=1)]
     release_id: Annotated[
-        UUID | None,
+        str | None,
         Field(
             description="Run on this release, such as a prepared one, instead of the active one."
         ),
     ] = None
     parent_task_id: Annotated[
-        UUID | None, Field(description="The task that submits these, which becomes their parent.")
+        str | None, Field(description="The task that submits these, which becomes their parent.")
     ] = None
 
 
@@ -3525,7 +3519,7 @@ class VolumeMountSpec(APIModel):
 
 
 class Volume(APIModel):
-    id: UUID
+    id: str
     name: Annotated[str, Field(pattern="^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")]
     size_bytes: Annotated[int, Field(description="Bytes stored at the last measurement.")]
     size_measured_at: AwareDatetime | None = None
@@ -3541,7 +3535,7 @@ class VolumePage(APIModel):
 
 
 class Disk(APIModel):
-    id: UUID
+    id: str
     name: Annotated[str, Field(pattern="^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
     size_bytes: int
     stored_bytes: Annotated[
@@ -3552,7 +3546,7 @@ class Disk(APIModel):
     ]
     status: DiskStatus
     holder_container_id: Annotated[
-        UUID | None, Field(description="The container holding the disk while attached or saving.")
+        str | None, Field(description="The container holding the disk while attached or saving.")
     ] = None
     holder: Annotated[
         WorkloadRef | None, Field(description="The workload whose container holds the disk.")
@@ -3578,13 +3572,13 @@ class DatabaseCredentialSecret(APIModel):
     holds: DatabaseCredentialSecretHolds
 
 
-class DatabaseVolumeOptions(APIModel):
+class DatabaseDiskOptions(APIModel):
     min_gib: int
     max_gib: int
     default_gib: Annotated[
-        int, Field(description="The volume of a durable database created without one.")
+        int, Field(description="The disk of a durable database created without one.")
     ]
-    auto_grow: DatabaseVolumeAutoGrow
+    auto_grow: DatabaseDiskAutoGrow
 
 
 class DatabaseOptions(APIModel):
@@ -3597,7 +3591,7 @@ class DatabaseOptions(APIModel):
     ] = None
     sizes: Annotated[list[DatabaseSize], Field(description="Smallest first.")]
     engines: list[DatabaseEngineOption]
-    volume: DatabaseVolumeOptions
+    disk: DatabaseDiskOptions
 
 
 class AppPage(APIModel):
@@ -3621,6 +3615,9 @@ class DeploymentPlanWorkload(APIModel):
 class DeploymentRefusal(APIModel):
     kind: WorkloadKind
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
+    label: Annotated[
+        str, Field(description="The workload as a message names it, such as `devbox box`.")
+    ]
     gate: DeploymentGate
     message: Annotated[str, Field(description="The limit or requirement the workload breaks.")]
     remedy: Annotated[str, Field(description="How to lift it.")]
@@ -3638,7 +3635,7 @@ class DeploymentPlanItem(APIModel):
 
 
 class Workload(APIModel):
-    id: UUID
+    id: str
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     kind: WorkloadKind
@@ -3651,7 +3648,7 @@ class Workload(APIModel):
         ),
     ]
     version: Annotated[int | None, Field(description="The active version.")] = None
-    release_id: Annotated[UUID | None, Field(description="The active release.")] = None
+    release_id: Annotated[str | None, Field(description="The active release.")] = None
     created_at: AwareDatetime
     deployed_at: Annotated[
         AwareDatetime | None, Field(description="When the active version was deployed.")
@@ -3670,10 +3667,10 @@ class WorkloadPage(APIModel):
 
 
 class Container(APIModel):
-    id: UUID
+    id: str
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
-    release_id: UUID
+    release_id: str
     version: Annotated[
         int | None,
         Field(description="The deployed version; absent for a working-tree or preview release."),
@@ -3694,8 +3691,8 @@ class Container(APIModel):
     exit_code: Annotated[
         int | None, Field(description="How the container's command exited, once it has.")
     ] = None
-    host: Annotated[
-        str | None, Field(description="The name of the host the container was placed on.")
+    machine: Annotated[
+        str | None, Field(description="The name of the machine the container was placed on.")
     ] = None
     gpu_count: int | None = None
     expires_at: Annotated[
@@ -3803,13 +3800,13 @@ class ContainerLogList(APIModel):
 
 class ChangeEvent(APIModel):
     seq: int
-    workspace_id: UUID
+    workspace_id: str
     occurred_at: AwareDatetime
     changes: list[ResourceChange]
 
 
 class ContainerMetrics(APIModel):
-    container_id: UUID
+    container_id: str
     cpu_total_millis: Annotated[int, Field(description="The container's CPU reservation.")]
     memory_total_bytes: Annotated[int, Field(description="The container's memory reservation.")]
     step_seconds: int
@@ -3836,7 +3833,7 @@ class AwsAuthorizationGeneration(APIModel):
 
 
 class AwsConnection(APIModel):
-    id: UUID
+    id: str
     account_id: Annotated[str, Field(description="The 12-digit AWS account id.")]
     phase: AwsConnectionPhase
     revision: int
@@ -4036,7 +4033,7 @@ class PodSpec(APIModel):
 
 
 class Devbox(APIModel):
-    workload_id: UUID
+    workload_id: str
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     ssh_command: Annotated[
@@ -4046,9 +4043,9 @@ class Devbox(APIModel):
     state: DevboxState
     phase: DevboxPhase
     phase_reason: Annotated[str | None, Field(description="Why the last start failed.")] = None
-    container_id: UUID | None = None
+    container_id: str | None = None
     failed_container_id: Annotated[
-        UUID | None, Field(description="The container whose start failed; its logs say why.")
+        str | None, Field(description="The container whose start failed; its logs say why.")
     ] = None
     open_connections: int
     idle_deadline: Annotated[
@@ -4089,10 +4086,10 @@ class Me(APIModel):
 
 
 class Task(APIModel):
-    id: UUID
+    id: str
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     function: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
-    release_id: UUID
+    release_id: str
     version: Annotated[
         int | None,
         Field(description="The deployed version; absent for a working-tree or preview release."),
@@ -4105,17 +4102,17 @@ class Task(APIModel):
     ]
     preemptions: Annotated[int, Field(description="Attempts lost to preemption.")]
     parent_task_id: Annotated[
-        UUID | None, Field(description="The running task that spawned this one.")
+        str | None, Field(description="The running task that spawned this one.")
     ] = None
     root_task_id: Annotated[
-        UUID,
+        str,
         Field(description="The root of the call graph; the task itself when nothing spawned it."),
     ]
     scheduled_for: Annotated[
         AwareDatetime | None, Field(description="The cron occurrence that admitted the task.")
     ] = None
     container_id: Annotated[
-        UUID | None, Field(description="The container of the latest attempt.")
+        str | None, Field(description="The container of the latest attempt.")
     ] = None
     next_attempt_at: Annotated[
         AwareDatetime | None,
@@ -4255,7 +4252,14 @@ class WorkloadSpec(APIModel):
     source: SourceRef
     image: ImageSpec
     resources: Resources
-    timeout_seconds: Annotated[int, Field(ge=1, le=86400)] = 3600
+    timeout_seconds: Annotated[
+        int | None,
+        Field(
+            description="180 when absent for an endpoint or a web app, and 3600 for any other workload.",
+            ge=1,
+            le=86400,
+        ),
+    ] = None
     retry_policy: RetryPolicy | None = None
     concurrency: Annotated[
         int,
@@ -4321,7 +4325,7 @@ class WorkloadSpec(APIModel):
 
 
 class Release(APIModel):
-    id: UUID
+    id: str
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     version: Annotated[
         int | None,
@@ -4399,6 +4403,6 @@ class Deployment(APIModel):
 class WaitTasksResponse(APIModel):
     tasks: list[FinishedTask]
     missing_task_ids: Annotated[
-        list[UUID],
+        list[str],
         Field(description="The listed tasks the workspace does not have, in request order."),
     ]

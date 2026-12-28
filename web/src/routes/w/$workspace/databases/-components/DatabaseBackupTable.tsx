@@ -105,7 +105,7 @@ function BackupRow({
         </TableCell>
       ) : null}
       <TableCell>
-        <LiveRelativeTime value={backup.taken_at} className="block truncate text-foreground" />
+        <LiveRelativeTime value={backup.created_at} className="block truncate text-foreground" />
         <span className="mt-0.5 block text-2xs text-muted-foreground">
           {KIND_LABELS[backup.kind]}
         </span>
@@ -133,7 +133,7 @@ function BackupRow({
             Restore
           </Button>
           <ConfirmButton
-            label={`Delete the backup of ${backup.database_name} taken ${exactTime(backup.taken_at)}`}
+            label={`Delete the backup of ${backup.database_name} taken ${exactTime(backup.created_at)}`}
             icon={Trash2}
             pending={remove.isPending}
             onConfirm={() => remove.mutate()}

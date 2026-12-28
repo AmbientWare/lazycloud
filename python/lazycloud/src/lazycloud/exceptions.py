@@ -55,8 +55,7 @@ class DeploymentRefusedError(SdkError):
         self.refusals = list(refusals)
         super().__init__(
             "\n".join(
-                f"{refusal.kind.value} {refusal.name}: {refusal.message}; {refusal.remedy}"
-                for refusal in self.refusals
+                f"{refusal.label}: {refusal.message}; {refusal.remedy}" for refusal in self.refusals
             )
         )
 
@@ -137,13 +136,9 @@ class TaskNotFoundError(SdkError):
 
 
 class WorkloadNotFoundError(SdkError):
-    def __init__(self, reference: str, *, version: int | None = None) -> None:
+    def __init__(self, reference: str) -> None:
         self.reference = reference
-        super().__init__(
-            f"workload not found: {reference}"
-            if version is None
-            else f"{reference} has no version {version}"
-        )
+        super().__init__(f"workload not found: {reference}")
 
 
 class AmbiguousWorkloadError(SdkError):
@@ -219,7 +214,7 @@ class DatabaseNotListedError(SdkError):
 
 
 class DatabaseNotReadyError(SdkError):
-    """The database failed, stopped, or was still starting when the wait ended."""
+    """The database failed or stopped instead of becoming ready."""
 
     def __init__(self, database: api.Database, problem: str) -> None:
         self.database = database
@@ -229,7 +224,7 @@ class DatabaseNotReadyError(SdkError):
 
 
 class SandboxConnectionError(SdkError):
-    """A sandbox did not start or become ready, or its snapshot failed.
+    """A sandbox did not start or become ready.
 
     One that `create` started was stopped, unless `cleanup_error` says why that failed.
     """
@@ -248,20 +243,6 @@ class SandboxProcessError(SdkError):
     def __init__(self, message: str, *, container_id: str, command: str) -> None:
         self.container_id = container_id
         self.command = command
-        super().__init__(message)
-
-
-class SandboxProcessTimeoutError(SandboxProcessError):
-    """A command was still running when its timeout ended."""
-
-
-class SandboxFileError(SdkError):
-    """An operation on a sandbox's files failed."""
-
-    def __init__(self, message: str, *, container_id: str, operation: str, path: str) -> None:
-        self.container_id = container_id
-        self.operation = operation
-        self.path = path
         super().__init__(message)
 
 
@@ -285,9 +266,7 @@ __all__ = [
     "ProgramError",
     "RemoteTaskError",
     "SandboxConnectionError",
-    "SandboxFileError",
     "SandboxProcessError",
-    "SandboxProcessTimeoutError",
     "SdkError",
     "StorageTransferError",
     "TaskCancelledError",

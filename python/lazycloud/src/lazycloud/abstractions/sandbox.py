@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import math
-import time
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import partial
 from typing import TYPE_CHECKING, Any, Never
-from uuid import UUID
 
 from lazycloud._shared.deployments import DeploymentKind
+from lazycloud.abstractions.deployable import Preparable
 from lazycloud.abstractions.pod import Container, ContainerDefinition, ContainerOptions
 from lazycloud.abstractions.sandbox_docker import (
     AsyncComposeStack,
@@ -25,19 +24,16 @@ from lazycloud.abstractions.sandbox_process import (
 )
 from lazycloud.aio import AsyncTwin, threaded
 from lazycloud.clients.api import pages
-from lazycloud.clients.workloads import CONNECT_WAIT_SECONDS, WorkloadsClient
+from lazycloud.clients.workloads import WorkloadsClient
 from lazycloud.contracts.api import (
     CreateInstanceRequest,
-    ErrorCode,
     NetworkPolicy,
     PodKind,
 )
-from lazycloud.control import resolve_control_client_config, workloads_client
+from lazycloud.control import ApiConnection, workloads_client
 from lazycloud.env import refuse_on_import
 from lazycloud.exceptions import (
-    ApiError,
     SandboxConnectionError,
-    SandboxProcessTimeoutError,
     SdkError,
 )
 from lazycloud.programs import WorkloadSource
@@ -53,43 +49,31 @@ if TYPE_CHECKING:
 
 REQUEST_TIMEOUT_SECONDS = 30.0
 READY_TIMEOUT_SECONDS = 120.0
-READY_POLL_SECONDS = 0.5
 KILL_WAIT_SECONDS = 30.0
 
 
 @dataclass(kw_only=True, eq=False)
-class Sandbox(ContainerOptions):
+class Sandbox(Preparable, ContainerOptions):
     """The definition of a sandbox, which each `create` starts another container of."""
 
-    command: Iterable[str] = ("tail", "-f", "/dev/null")
+    command: str | Iterable[str] = ("tail", "-f", "/dev/null")
     ports: Iterable[int] = ()
     """The ports every sandbox made of it exposes."""
     sync_local_dir: bool = False
     ready_timeout: float = READY_TIMEOUT_SECONDS
     """Seconds `create` waits for a sandbox to be ready."""
-    _release_id: str = field(default="", init=False, repr=False)
+    _connection: ApiConnection = field(
+        default_factory=partial(ApiConnection, timeout_seconds=REQUEST_TIMEOUT_SECONDS),
+        init=False,
+        repr=False,
+    )
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        self.command = tuple(self.command) or ("tail", "-f", "/dev/null")
+        self.command = self.command or ("tail", "-f", "/dev/null")
         self.ports = tuple(_port(port) for port in self.ports)
         self.ready_timeout = _ready_timeout(self.ready_timeout)
-
-    def prepare(self) -> str:
-        """Upload the sandbox's image and files and return the id of the release it starts from.
-
-        The sandboxes this process creates start from that release until it is prepared
-        again. Without `sync_local_dir` a sandbox's /workspace starts empty.
-        """
-        from lazycloud.session.deployment import prepare_release
-        from lazycloud.terminal import Terminal
-
-        client = self._client
-        release = prepare_release(
-            self._definition, client=client.api, workspace=client.workspace, terminal=Terminal()
-        )
-        self._release_id = str(release.id)
-        return self._release_id
+        self._definition = SandboxDefinition(self)
 
     def create(
         self, *, release_id: str | None = None, ready_timeout: float | None = None
@@ -100,23 +84,19 @@ class Sandbox(ContainerOptions):
         run. One that does not become ready in `ready_timeout` seconds is stopped.
         """
         refuse_on_import("creating a sandbox")
-        chosen = release_id or self._release_id or self.prepare()
-        return self._start(CreateInstanceRequest(release_id=UUID(chosen)), ready_timeout)
+        chosen = release_id if release_id else self._working_release()
+        return self._start(CreateInstanceRequest(release_id=chosen), ready_timeout)
 
     def create_from_snapshot(
         self, snapshot_id: str, *, ready_timeout: float | None = None
     ) -> SandboxInstance:
         """Start a sandbox from a memory snapshot; it runs the release the snapshot was taken of."""
         refuse_on_import("creating a sandbox")
-        return self._start(CreateInstanceRequest(snapshot_id=UUID(snapshot_id)), ready_timeout)
+        return self._start(CreateInstanceRequest(snapshot_id=snapshot_id), ready_timeout)
 
-    @cached_property
+    @property
     def _client(self) -> WorkloadsClient:
-        return _workloads(self._workspace)
-
-    @cached_property
-    def _definition(self) -> SandboxDefinition:
-        return SandboxDefinition(self)
+        return WorkloadsClient(*self._connection.session(self._workspace))
 
     def _start(
         self, request: CreateInstanceRequest, ready_timeout: float | None
@@ -124,7 +104,7 @@ class Sandbox(ContainerOptions):
         client = self._client
         limit = self.ready_timeout if ready_timeout is None else _ready_timeout(ready_timeout)
         started, interrupted = uninterrupted(lambda: client.create_instance(request))
-        container_id = str(started.id)
+        container_id = started.id
         try:
             if interrupted is not None:
                 raise interrupted
@@ -139,7 +119,7 @@ class Sandbox(ContainerOptions):
 
 
 class SandboxDefinition(ContainerDefinition[Sandbox]):
-    kind = DeploymentKind.Sandbox
+    kind = DeploymentKind.sandbox
 
     def source(self, root: Path) -> WorkloadSource:
         del root
@@ -162,7 +142,7 @@ class SandboxInstance(Container):
 
     @property
     def files(self) -> SandboxFiles:
-        return SandboxFiles(UUID(self.id), self._client)
+        return SandboxFiles(self.id, self._client)
 
     @property
     def docker(self) -> SandboxDocker:
@@ -188,12 +168,12 @@ class SandboxInstance(Container):
 
         A command given as one text is split into words as a shell would, and no
         shell runs it. After `timeout` seconds it is killed and
-        `SandboxProcessTimeoutError` raised.
+        `TimeoutError` raised.
         """
         process = self.start(command, cwd=cwd, env=env)
         try:
             return process.wait(timeout)
-        except SandboxProcessTimeoutError:
+        except TimeoutError:
             process.kill()
             process.wait(KILL_WAIT_SECONDS)
             raise
@@ -206,7 +186,7 @@ class SandboxInstance(Container):
         env: Mapping[str, str] | None = None,
     ) -> SandboxProcess:
         """Start a command and return without waiting for it."""
-        return start_process(self._client, UUID(self.id), command, cwd=cwd, env=env)
+        return start_process(self._client, self.id, command, cwd=cwd, env=env)
 
     def run_code(
         self, code: str, *, cwd: str = SANDBOX_DIR, env: Mapping[str, str] | None = None
@@ -222,7 +202,7 @@ class SandboxInstance(Container):
 
     def processes(self) -> list[SandboxProcess]:
         """The commands started in the sandbox."""
-        container = UUID(self.id)
+        container = self.id
         listed = retry_transient(lambda: self._client.list_processes(container))
         return [
             SandboxProcess(item.pid, item.command, item.process_id, container, self._client)
@@ -231,15 +211,15 @@ class SandboxInstance(Container):
 
     def expose_port(self, port: int) -> str:
         """Make a port reachable and return its URL."""
-        return self._client.expose_port(UUID(self.id), port).url
+        return self._client.expose_port(self.id, port).url
 
     def urls(self) -> dict[int, str]:
         """The URL of each exposed port."""
-        return {item.port: item.url for item in self._client.list_ports(UUID(self.id)).ports}
+        return {item.port: item.url for item in self._client.list_ports(self.id).ports}
 
     def network(self) -> Network:
         """Where the sandbox may connect."""
-        return _network(self._client.network(UUID(self.id)))
+        return _network(self._client.network(self.id))
 
     def set_network(
         self, *, block_network: bool = False, allow_list: Iterable[str] | None = None
@@ -251,24 +231,19 @@ class SandboxInstance(Container):
         policy = NetworkPolicy.model_validate(
             {"block_network": block_network, "allow_list": allowed}
         )
-        return _network(self._client.set_network(UUID(self.id), policy))
+        return _network(self._client.set_network(self.id, policy))
 
     def set_keep_warm(self, keep_warm: int) -> None:
         """Stop the sandbox after `keep_warm` more idle seconds; -1 keeps it until it is stopped."""
-        self._client.set_keep_warm(UUID(self.id), keep_warm)
+        self._client.set_keep_warm(self.id, keep_warm)
 
     def snapshot(self) -> str:
         """Save the sandbox's memory and files and return the id for `create_from_snapshot`."""
-        snapshot = self._client.snapshot(UUID(self.id))
-        if snapshot.failure:
-            raise SandboxConnectionError(
-                f"snapshot of sandbox {self.id} failed: {snapshot.failure}", container_id=self.id
-            )
-        return str(snapshot.id)
+        return self._client.snapshot(self.id).id
 
     def create_image(self) -> str:
         """Save the sandbox's files as an image and return its id, for ``Image(id=...)``."""
-        return self._client.create_filesystem_image(UUID(self.id)).image_id
+        return self._client.create_filesystem_image(self.id).image_id
 
 
 class AsyncSandboxInstance(AsyncTwin[SandboxInstance]):
@@ -301,7 +276,7 @@ class AsyncSandboxInstance(AsyncTwin[SandboxInstance]):
         process = (await self.start(command, cwd=cwd, env=env)).aio
         try:
             return await process.wait(timeout)
-        except SandboxProcessTimeoutError:
+        except TimeoutError:
             await process.kill()
             await process.wait(KILL_WAIT_SECONDS)
             raise
@@ -349,47 +324,28 @@ def get_sandbox_stats(app: str | None = None, *, workspace: str | None = None) -
 
 def delete_snapshot(id: str, *, workspace: str | None = None) -> None:
     """Delete a memory snapshot; refused while a sandbox restoring it has not started."""
-    _workloads(workspace).delete_snapshot(UUID(id))
+    _workloads(workspace).delete_snapshot(id)
 
 
 def _workloads(workspace: str | None) -> WorkloadsClient:
-    return workloads_client(
-        resolve_control_client_config(workspace=workspace, timeout_seconds=REQUEST_TIMEOUT_SECONDS)
-    )
+    return workloads_client(workspace, timeout_seconds=REQUEST_TIMEOUT_SECONDS)
 
 
 def _connect(client: WorkloadsClient, id: str, ready_timeout: float) -> SandboxInstance:
-    container = UUID(id)
-    deadline = time.monotonic() + ready_timeout
-    while True:
-        hold = max(0, int(min(CONNECT_WAIT_SECONDS, deadline - time.monotonic())))
-        try:
-            ready = client.connect(container, wait_seconds=hold)
-        except (OSError, SdkError) as exc:
-            if not isinstance(exc, ApiError) or exc.code is not ErrorCode.unavailable:
-                raise SandboxConnectionError(
-                    f"sandbox {id} did not become ready: {exc}", container_id=id
-                ) from exc
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise SandboxConnectionError(
-                    f"sandbox {id} did not become ready within {ready_timeout:g} seconds: "
-                    f"{exc.message}",
-                    container_id=id,
-                ) from exc
-            time.sleep(min(READY_POLL_SECONDS, remaining))
-            continue
-        return SandboxInstance(
-            id,
-            workspace=client.workspace,
-            release_id=str(ready.release_id),
-            _connected=client,
-        )
+    try:
+        ready = client.wait_until_ready(id, timeout_seconds=ready_timeout)
+    except (OSError, SdkError) as exc:
+        raise SandboxConnectionError(
+            f"sandbox {id} did not become ready: {exc}", container_id=id
+        ) from exc
+    return SandboxInstance(
+        id, workspace=client.workspace, release_id=ready.release_id, _connected=client
+    )
 
 
 def _stop_unready(client: WorkloadsClient, id: str, problem: Exception) -> Never:
     def stop() -> object:
-        return client.api.stop_container(client.workspace, UUID(id))
+        return client.api.stop_container(client.workspace, id)
 
     failure = str(problem)
     cleanup_error: Exception | None = None

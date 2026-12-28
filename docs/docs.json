@@ -34,16 +34,6 @@
       "mcp"
     ]
   },
-  "redirects": [
-    {
-      "source": "/concepts/dev-machines",
-      "destination": "/concepts/devboxes"
-    },
-    {
-      "source": "/cli/deployments-and-containers",
-      "destination": "/cli/workloads-and-containers"
-    }
-  ],
   "navigation": {
     "groups": [
       {

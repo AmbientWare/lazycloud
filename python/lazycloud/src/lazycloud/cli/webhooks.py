@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from typing import Annotated
-from uuid import UUID
 
 import typer
 
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
+from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.options import LimitOption, WorkspaceOption, YesOption
 from lazycloud.cli.components.output import (
     emit,
@@ -17,16 +17,27 @@ from lazycloud.cli.components.output import (
     table,
 )
 from lazycloud.cli.components.prompts import confirm_destructive
-from lazycloud.cli.control import api_session
 from lazycloud.clients.api import pages
 from lazycloud.contracts.api import WebhookEvent
+from lazycloud.control import api_session
 
 webhook_app = typer.Typer(help="Manage webhooks that receive task and deploy events.")
 
 ALL_APPS = "all apps"
-PAGE_ROWS = 100
 
-WebhookIdArgument = Annotated[UUID, typer.Argument(metavar="WEBHOOK_ID", help="ID of the webhook.")]
+
+def _webhook_id(value: str) -> str:
+    return parse_id(value, "WEBHOOK_ID")
+
+
+WebhookIdArgument = Annotated[
+    str,
+    typer.Argument(
+        metavar="WEBHOOK_ID",
+        help="ID of the webhook.",
+        callback=_webhook_id,
+    ),
+]
 EnabledOption = Annotated[
     bool | None, typer.Option("--enable/--disable", help="Whether it receives events.")
 ]
@@ -37,7 +48,7 @@ def webhook_list(
     ctx: typer.Context,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     webhooks = [
         item
         for page in pages(lambda cursor: client.list_webhooks(selected, cursor=cursor, limit=100))
@@ -45,7 +56,7 @@ def webhook_list(
     ]
     rows: list[list[object]] = [
         [
-            str(item.id),
+            item.id,
             item.url,
             ", ".join(app.root for app in item.apps) or ALL_APPS,
             ", ".join(event.value for event in item.events),
@@ -74,7 +85,7 @@ def webhook_create(
     enabled: EnabledOption = None,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     webhook = client.create_webhook(
         selected,
         url,
@@ -114,7 +125,7 @@ def webhook_update(
 ) -> None:
     if apps and all_apps:
         raise typer.BadParameter("choose only one of --app or --all-apps")
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     updated = client.update_webhook(
         selected,
         webhook_id,
@@ -144,7 +155,7 @@ def webhook_delete(
         consequence="Its URL stops receiving events and its delivery history is deleted.",
         yes=yes,
     )
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     client.delete_webhook(selected, webhook_id)
     emit_deleted(ctx, webhook_id, key="id", notice=f"Deleted webhook {webhook_id}.")
 
@@ -155,7 +166,7 @@ def webhook_test(
     webhook_id: WebhookIdArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     delivery = client.test_webhook(selected, webhook_id)
     emit(
         ctx,
@@ -175,15 +186,14 @@ def webhook_deliveries(
     limit: LimitOption = 50,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected = api_session(workspace=workspace)
+    client, selected = api_session(workspace)
     deliveries = first_rows(
-        pages(
-            lambda cursor: client.list_webhook_deliveries(
-                selected, webhook_id, limit=min(PAGE_ROWS, limit), cursor=cursor
-            )
+        lambda cursor, size: client.list_webhook_deliveries(
+            selected, webhook_id, limit=size, cursor=cursor
         ),
         lambda page: page.deliveries,
         limit,
+        page_size=100,
     )
     rows: list[list[object]] = [
         [

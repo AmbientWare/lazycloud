@@ -52,8 +52,8 @@ func (e *env) createDatabase(req apitypes.CreateDatabaseRequest) apitypes.Databa
 func (e *env) runEngine(db apitypes.Database) databasestest.Engine {
 	e.t.Helper()
 	owned := databases.Database{ID: databases.ID(db.Id), Workload: control.WorkloadID(db.WorkloadId)}
-	if db.Volume != nil {
-		owned.Volume = &databases.Volume{SizeGiB: db.Volume.SizeGib, TargetGiB: db.Volume.TargetGib}
+	if db.Disk != nil {
+		owned.Volume = &databases.Volume{SizeGiB: db.Disk.SizeGib, TargetGiB: db.Disk.TargetGib}
 	}
 	return e.engines.Run(owned)
 }
@@ -98,7 +98,7 @@ func TestDatabaseOptionsSayWhetherAndWhatAWorkspaceCanCreate(t *testing.T) {
 		{name: "a server with no cloud fleet", env: newEnv, reason: apitypes.DatabasesNoCloudFleet, refusal: apitypes.Unsupported},
 		{
 			name: "a connected account that cannot keep volumes", env: newFleetEnv,
-			arrange: (*env).connectAccountWithoutVolumes, reason: apitypes.DatabasesAccountLacksVolumes, refusal: apitypes.Unsupported,
+			arrange: (*env).connectAccountWithoutVolumes, reason: apitypes.DatabasesAccountLacksDisks, refusal: apitypes.Unsupported,
 		},
 		{
 			name: "a connected account with no authorization", env: newFleetEnv,
@@ -112,7 +112,7 @@ func TestDatabaseOptionsSayWhetherAndWhatAWorkspaceCanCreate(t *testing.T) {
 				c.arrange(e)
 			}
 			options := e.databaseOptions()
-			v := options.Volume
+			v := options.Disk
 			if len(options.Engines) == 0 || v.MinGib <= 0 || v.DefaultGib < v.MinGib || v.MaxGib < v.DefaultGib {
 				t.Fatalf("options %+v, want engines and a volume range that holds its default", options)
 			}
@@ -195,7 +195,7 @@ func TestADatabaseRequestThatCannotBeMetIsInvalid(t *testing.T) {
 	t.Parallel()
 	e := newFleetEnv(t)
 	options := e.databaseOptions()
-	size, volume := options.Sizes[0].Name, options.Volume
+	size, volume := options.Sizes[0].Name, options.Disk
 	db := e.createDatabase(e.postgresRequest("kept"))
 	create, update := databasesPath, databasesPath+"/"+db.Id.String()
 	for _, c := range []struct {
@@ -207,9 +207,9 @@ func TestADatabaseRequestThatCannotBeMetIsInvalid(t *testing.T) {
 		{"an unknown size", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": "boundless"}},
 		{"an unknown mode", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "mode": "lossy"}},
 		{"Postgres as a cache", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "mode": "cache"}},
-		{"a volume on a cache", "POST", create, map[string]any{"name": "orders", "engine": "valkey", "size": size, "mode": "cache", "volume_gib": volume.MinGib}},
-		{"a volume below the minimum", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "volume_gib": volume.MinGib - 1}},
-		{"a volume above the maximum", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "volume_gib": volume.MaxGib + 1}},
+		{"a disk on a cache", "POST", create, map[string]any{"name": "orders", "engine": "valkey", "size": size, "mode": "cache", "disk_gib": volume.MinGib}},
+		{"a disk below the minimum", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "disk_gib": volume.MinGib - 1}},
+		{"a disk above the maximum", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "disk_gib": volume.MaxGib + 1}},
 		{"neither an engine nor a backup", "POST", create, map[string]any{"name": "orders", "size": size}},
 		{"a restore that names an engine", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "restore_from": uuid.NewString()}},
 		{"a name that ends as a read address does", "POST", create, map[string]any{"name": "orders-ro", "engine": "postgres", "size": size}},
@@ -219,8 +219,8 @@ func TestADatabaseRequestThatCannotBeMetIsInvalid(t *testing.T) {
 		{"an update that changes nothing", "PATCH", update, map[string]any{}},
 		{"an update with a field the contract lacks", "PATCH", update, map[string]any{"standbys": 1}},
 		{"an update to an unknown size", "PATCH", update, map[string]any{"size": "boundless"}},
-		{"an update that shrinks the volume", "PATCH", update, map[string]any{"volume_gib": db.Volume.TargetGib - 1}},
-		{"a volume that grows by itself to no limit", "PATCH", update, map[string]any{"volume_auto_grow": true}},
+		{"an update that shrinks the disk", "PATCH", update, map[string]any{"disk_gib": db.Disk.TargetGib - 1}},
+		{"a disk that grows by itself to no limit", "PATCH", update, map[string]any{"disk_auto_grow": true}},
 	} {
 		var refused apitypes.Error
 		if status := e.do(c.method, c.path, e.owner, c.body, &refused); status != http.StatusBadRequest || refused.Code != apitypes.InvalidRequest {
@@ -229,7 +229,7 @@ func TestADatabaseRequestThatCannotBeMetIsInvalid(t *testing.T) {
 	}
 	var page apitypes.DatabasePage
 	if status := e.do("GET", databasesPath, e.owner, nil, &page); status != 200 || len(page.Databases) != 1 ||
-		page.Databases[0].Size != db.Size || *page.Databases[0].Volume != *db.Volume {
+		page.Databases[0].Size != db.Size || *page.Databases[0].Disk != *db.Disk {
 		t.Errorf("databases after refused requests: %d %+v, want only the first, unchanged", status, page)
 	}
 }
@@ -249,16 +249,16 @@ func TestACreatedDatabaseHasItsDefaultCredentialAndItsInternalSecrets(t *testing
 	e := newFleetEnv(t)
 	options := e.databaseOptions()
 	db := e.createDatabase(e.postgresRequest("orders"))
-	if db.CpuMillis == 0 || db.MemoryBytes == 0 || db.Volume == nil || db.Volume.TargetGib != options.Volume.DefaultGib {
-		t.Fatalf("created database: %+v, want its size and a volume of the default %d GiB", db, options.Volume.DefaultGib)
+	if db.CpuMillis == 0 || db.MemoryBytes == 0 || db.Disk == nil || db.Disk.TargetGib != options.Disk.DefaultGib {
+		t.Fatalf("created database: %+v, want its size and a volume of the default %d GiB", db, options.Disk.DefaultGib)
 	}
-	limit := db.Volume.TargetGib * 2
+	limit := db.Disk.TargetGib * 2
 	var grows apitypes.Database
 	if status := e.do("PATCH", databasesPath+"/"+db.Id.String(), e.owner,
-		apitypes.UpdateDatabaseRequest{VolumeAutoGrow: new(true), VolumeAutoGrowLimitGib: new(int32(limit))}, &grows); status != 200 ||
-		grows.Volume.AutoGrowLimitGib == nil || *grows.Volume.AutoGrowLimitGib != limit || options.Volume.AutoGrow.StepMinGib <= 0 {
-		t.Fatalf("a volume told to grow by itself: %d %+v under the rule %+v, want its limit of %d GiB and a rule",
-			status, grows.Volume, options.Volume.AutoGrow, limit)
+		apitypes.UpdateDatabaseRequest{DiskAutoGrow: new(true), DiskAutoGrowLimitGib: new(int32(limit))}, &grows); status != 200 ||
+		grows.Disk.AutoGrowLimitGib == nil || *grows.Disk.AutoGrowLimitGib != limit || options.Disk.AutoGrow.StepMinGib <= 0 {
+		t.Fatalf("a disk told to grow by itself: %d %+v under the rule %+v, want its limit of %d GiB and a rule",
+			status, grows.Disk, options.Disk.AutoGrow, limit)
 	}
 	var page apitypes.DatabaseCredentialPage
 	if status := e.do("GET", databasesPath+"/"+db.Id.String()+"/credentials", e.owner, nil, &page); status != 200 || len(page.Credentials) != 1 ||
