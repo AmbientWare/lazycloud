@@ -176,7 +176,7 @@ image = Image(
     python_packages=["httpx"],    # packages from PyPI
     commands=["apt-get update"],  # shell commands run during the build
     env={"TZ": "UTC"},            # environment variables baked into the image
-    include=["assets/*"],         # local files to add to the build context
+    include=["assets/*"],         # local files the commands read
     secrets=["NPM_TOKEN"],        # workspace secrets the build reads
     docker=True,                  # install Docker
     gpu=GpuType.L4,               # run the build on this GPU
@@ -190,7 +190,7 @@ image := &lazycloud.Image{
 	PythonPackages: []string{"httpx"},              // packages from PyPI
 	Commands:       []string{"apt-get update"},     // shell commands run during the build
 	Env:            map[string]string{"TZ": "UTC"}, // environment variables baked into the image
-	Include:        []string{"assets/*"},           // local files to add to the build context
+	Include:        []string{"assets/*"},           // local files the commands read
 	Secrets:        []string{"NPM_TOKEN"},          // workspace secrets the build reads
 	Docker:         true,                           // install Docker
 	GPU:            lazycloud.L4,                   // run the build on this GPU
@@ -198,6 +198,11 @@ image := &lazycloud.Image{
 ```
 
 </CodeGroup>
+
+With `include`, `commands` run in a folder that holds those files under their
+local paths, such as `cp -r assets /srv/assets`. That folder is `/workspace`, where
+your source goes when a container starts, so copy what the container needs out of
+it. A Dockerfile copies files with its own `COPY` steps.
 
 Build steps read secrets as environment variables, and the values never reach the
 image or its history. A step of your own Dockerfile reads one with

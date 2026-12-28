@@ -76,7 +76,8 @@ headers, return a `lazycloud.Reply`: `Reply({"queued": True}, status_code=202)` 
 Python, `lazycloud.Reply[Queued]{Body: queued, StatusCode: 202}` in Go. Its type
 parameter, as in `Reply[Queued]`, is what typed clients get. An error your function raises or returns answers `500`
 with the error's type and text in the body, so set a status yourself for a failure
-the caller should read differently. A request still unanswered at the endpoint's
+the caller should read differently. Avoid `502` and `504` there: the network in front
+of LazyCloud replaces their bodies with its own. A request still unanswered at the endpoint's
 `timeout`, two minutes at most, gets `503`; see
 [Cap one attempt](/concepts/timeouts-and-retries#cap-one-attempt).
 

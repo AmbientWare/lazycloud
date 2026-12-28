@@ -148,7 +148,9 @@ with code `1007` and the reason, and an error in the handler closes it with `101
 Realtime handlers take a web app's options and deploy, preview, and scale the same way.
 
 A WebSocket route inside a web app also works; the edge upgrades the connection
-and passes frames through in both directions.
+and passes frames through in both directions. A connection that is silent for
+about two minutes is dropped, so have your server send a ping more often than that.
+A realtime handler does this for you, and so do Python servers such as Uvicorn.
 
 ## Count the slots
 

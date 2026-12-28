@@ -4,7 +4,7 @@ import asyncio
 from typing import Annotated
 
 from lazycloud.schema import ValidationError
-from openai import AsyncOpenAI
+from openai import APITimeoutError, AsyncOpenAI
 from pydantic import BaseModel, Field
 
 from .data import MAX_CONTEXT_CHARS, MAX_QUESTION_CHARS
@@ -56,10 +56,15 @@ async def compare(question: Question, context: Context) -> Comparison:
         timeout=SERVER_TIMEOUT_SECONDS,
         max_retries=0,
     ) as client:
-        base, tuned = await asyncio.gather(
-            _answer(client, BASE_MODEL_NAME, context, question),
-            _answer(client, TUNED_MODEL_NAME, context, question),
-        )
+        try:
+            base, tuned = await asyncio.gather(
+                _answer(client, BASE_MODEL_NAME, context, question),
+                _answer(client, TUNED_MODEL_NAME, context, question),
+            )
+        except APITimeoutError as exc:
+            raise TimeoutError(
+                "sql-server is still loading the models; ask again in a minute"
+            ) from exc
     return Comparison(question=question, base=base, tuned=tuned)
 
 

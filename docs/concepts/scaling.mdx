@@ -158,7 +158,7 @@ with `lazycloud workload scale`. See [Pods](/concepts/pods).
 
 `max_pending_tasks`, 100 by default, caps queued calls per workload. Past it,
 a function call fails with a capacity error and an endpoint
-returns `429`. `.map()` submits every input up front, so a batch of 500 needs a
+returns `429`; a few more can get in when many arrive at the same moment. `.map()` submits every input up front, so a batch of 500 needs a
 cap of at least 500.
 
 How long a queued call or request waits is part of

@@ -83,7 +83,8 @@ workspace, and `list` and `show` take `--json`.
 When the image builds, a devbox installs Codex, Claude Code, OpenCode, Pi,
 Node.js 22, Git, and the process utilities the selected agents need, such as
 `ps` for Codex. The SDK pins the Node.js version and installs each agent's
-latest release. A devbox can install only the agents you name, such as Codex:
+newest release that is at least a day old. A devbox can install only the agents
+you name, such as Codex:
 
 <CodeGroup>
 
@@ -155,7 +156,7 @@ accounts get separate devboxes.
 
 Everything under `/` is on the disk, except:
 
-- `/dev/shm`: memory, empty on each start
+- `/tmp` and `/dev/shm`: memory, empty on each start
 - [Volumes](/concepts/volumes) you attach: kept in the volume
 - `/etc/hosts`, `/etc/resolv.conf`, `/run/lazycloud`: rewritten on each start
 
