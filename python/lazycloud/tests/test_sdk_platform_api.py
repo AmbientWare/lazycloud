@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import traceback
 from collections.abc import Callable, Iterator
 from datetime import date
@@ -9,14 +10,17 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from lazycloud._shared.errors import InvalidInputError
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.main import start
 from lazycloud.config import ConfigError, get_profile
 from lazycloud.exceptions import (
+    ApiConnectionError,
     FunctionOperationError,
     ImageBuildError,
     ProgramError,
     RemoteTaskError,
+    SdkError,
 )
 from lazycloud.programs import load_program
 from lazycloud.terminal import Terminal
@@ -34,7 +38,7 @@ from tests.api_server import (
     serve_deployment,
 )
 from tests.cli import invoke_cli
-from tests.project import import_project
+from tests.project import import_project, write_files
 from tests.records import (
     APP_ID,
     IMAGE_ID,
@@ -50,6 +54,7 @@ from tests.records import (
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
+BUILT_IMAGE = "img_" + "b" * 24
 BUILD_ID = "0192f0a0-0000-7000-8000-0000000000b1"
 FUNCTION = f"{TEAM}/apps/reports/workloads/function/summarize_sales"
 TASKS = f"{FUNCTION}/tasks"
@@ -190,6 +195,74 @@ def test_an_image_that_names_no_architecture_is_built_for_the_machine_its_functi
     }
 
 
+def test_an_option_that_is_refused_raises_an_error_of_the_sdk() -> None:
+    policy = lazycloud.RetryPolicy(max_attempts=2)
+    refused: list[Callable[[], object]] = [
+        lambda: lazycloud.RetryPolicy(max_attempts=0),
+        lambda: setattr(policy, "max_attempts", 0),
+        lambda: lazycloud.Autoscaler(min_containers=3, max_containers=2),
+    ]
+    for option in refused:
+        with pytest.raises(SdkError):
+            option()
+
+
+IMAGES_APP = f"""\
+import lazycloud
+
+app = lazycloud.App("reports")
+
+
+@app.function(image=lazycloud.Image("{BUILT_IMAGE}"))
+def built(): pass
+
+
+@app.function(image=lazycloud.Image.from_micromamba("environment.yml"))
+def conda(): pass
+
+
+app.devbox("box", root_disk="20Gi", memory="4Gi")
+"""
+
+
+def test_a_plan_asks_about_the_python_that_the_deploy_then_sends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
+) -> None:
+    write_files(tmp_path, {"environment.yml": "dependencies: [python=3.11]\n"})
+    monkeypatch.chdir(tmp_path)
+    reports = import_project(tmp_path, monkeypatch, "reports", IMAGES_APP)
+    serve_deployment(fake_api, set())
+    fake_api.route("GET", f"{TEAM}/images/{BUILT_IMAGE}")(
+        lambda _: json_reply(image_record(ready=True, image_id=BUILT_IMAGE, python_version="3.13"))
+    )
+
+    reports.app.deploy()
+
+    pythons = [
+        {spec["name"]: spec["image"].get("python_version") for spec in call.json()["workloads"]}
+        for route in ("deployment-plan", "deployments")
+        for call in fake_api.calls("POST", f"{TEAM}/apps/reports/{route}")
+    ]
+    assert pythons == [{"built": "3.13", "conda": "3.11", "box": None}] * 2
+
+
+def test_a_deployed_endpoint_gives_up_when_its_timeout_passed_in_all(fake_api: FakeApi) -> None:
+    given_up = threading.Event()
+
+    def drip() -> Iterator[bytes]:
+        for _ in range(100):
+            if given_up.wait(0.1):
+                return
+            yield b" "
+
+    _serve_endpoint(fake_api, authorized=True)
+    fake_api.route("POST", "/count")(lambda _: (200, {}, drip()))
+
+    with pytest.raises(ApiConnectionError, match="1 seconds"):
+        lazycloud.DeployedEndpoint("reports", "api", timeout=1).request()
+    given_up.set()
+
+
 @pytest.mark.parametrize("authorized", [True, False])
 def test_endpoint_request_sends_the_token_only_to_an_authorized_deployment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi, authorized: bool
@@ -199,6 +272,18 @@ def test_endpoint_request_sends_the_token_only_to_an_authorized_deployment(
         + "\n@app.endpoint(name='api', route='/count')\ndef api(text: str) -> dict: return {}\n"
     )
     reports = import_project(tmp_path, monkeypatch, "reports", source)
+    _serve_endpoint(fake_api, authorized=authorized)
+    fake_api.route("POST", "/count")(lambda request: json_reply({"words": 1}))
+
+    response = reports.api.target("deployed").request(text="one")
+
+    assert response.status_code == 200
+    (call,) = fake_api.calls("POST", "/count")
+    sent = {key.lower(): value for key, value in call.headers.items()}
+    assert ("authorization" in sent) is authorized
+
+
+def _serve_endpoint(fake_api: FakeApi, *, authorized: bool) -> None:
     spec: dict[str, object] = {
         "kind": "endpoint",
         "name": "api",
@@ -231,14 +316,6 @@ def test_endpoint_request_sends_the_token_only_to_an_authorized_deployment(
             }
         )
     )
-    fake_api.route("POST", "/count")(lambda request: json_reply({"words": 1}))
-
-    response = reports.api.target("deployed").request(text="one")
-
-    assert response.status_code == 200
-    (call,) = fake_api.calls("POST", "/count")
-    sent = {key.lower(): value for key, value in call.headers.items()}
-    assert ("authorization" in sent) is authorized
 
 
 REMOTE_TRACEBACK = 'File "/workspace/reports.py", line 7, in summarize_sales'
@@ -520,6 +597,53 @@ def test_a_call_runs_on_the_release_of_the_workspace_it_goes_to(
     assert [(run.path.split("/")[3], run.json()["release_id"]) for run in runs] == [
         (name, releases[name]) for name in ("team", "lab", "team")
     ]
+
+
+FILES = """\
+import lazycloud
+from lazycloud import schema
+
+app = lazycloud.App("reports")
+
+
+@app.function(inputs=schema.Schema({"file": schema.File()}))
+def summarize_sales(file) -> str:
+    return file.read().decode()
+"""
+
+
+def test_a_file_argument_is_read_where_it_is_and_a_missing_one_stops_the_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
+) -> None:
+    reports = import_project(tmp_path, monkeypatch, "reports", FILES)
+    serve_deployment(fake_api, set())
+    finished: dict[str, object] = {
+        "task": task_record(record_id(85), "succeeded"),
+        "result": {"value": "alpha"},
+    }
+    fake_api.route("POST", RUN)(lambda _: _events({"task": task_record(record_id(85))}, finished))
+    fake_api.route("GET", "/notes")(lambda _: (200, {}, b"from afar"))
+    notes = tmp_path / "notes.txt"
+    notes.write_text("alpha", encoding="utf-8")
+    looked_up = lazycloud.lookup("reports", "summarize_sales")
+
+    for missing in (tmp_path / "gone.txt", str(tmp_path / "gone.txt")):
+        with pytest.raises(InvalidInputError, match=r"gone\.txt"):
+            reports.summarize_sales.remote(missing)
+    with pytest.raises(InvalidInputError, match=r"gone\.txt"):
+        looked_up.remote(tmp_path / "gone.txt")
+    assert fake_api.requests == []
+
+    reports.summarize_sales.remote(notes)
+    looked_up.remote(notes)
+    with notes.open("rb") as opened:
+        looked_up.remote(opened)
+    sent = [run.json()["input"]["value"]["args"] for run in fake_api.calls("POST", RUN)]
+    assert sent == [["YWxwaGE="]] * 3
+
+    assert reports.summarize_sales.local(f"{fake_api.url}/notes") == "from afar"
+    (download,) = fake_api.calls("GET", "/notes")
+    assert download.headers["user-agent"].startswith("lazycloud")
 
 
 def test_an_argument_may_have_any_name(

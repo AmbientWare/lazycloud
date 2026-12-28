@@ -432,7 +432,7 @@ func (r *runner) call(ctx context.Context, t *testing.T, input json.RawMessage) 
 		outcome.Failure = &apitypes.TaskFailure{
 			Kind: apitypes.FailureKind(failure.Kind), Type: &failure.Type, Message: failure.Message, Traceback: &failure.Traceback,
 		}
-		if !policy.Retries(failure.Kind, number, policy.MaxAttempts) {
+		if end.GetFailure().GetFinal() || !policy.Retries(failure.Kind, number, policy.MaxAttempts) {
 			return outcome
 		}
 	}

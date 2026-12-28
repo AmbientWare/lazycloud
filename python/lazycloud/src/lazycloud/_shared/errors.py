@@ -22,7 +22,9 @@ class DomainError(Exception):
 
 
 class InvalidInputError(DomainError):
-    pass
+    def __init__(self, message: str, *, lasting: bool = True) -> None:
+        super().__init__(message)
+        self.lasting = lasting
 
 
 def rejected_values(error: ValidationError, *, within: str = "") -> str:

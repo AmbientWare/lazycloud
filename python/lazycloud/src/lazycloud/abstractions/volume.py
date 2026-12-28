@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Literal, TypeAlias
 from pydantic import JsonValue
 
 from lazycloud._shared.paths import path_within
-from lazycloud.control import StorageObject, storage_client
+from lazycloud.control import StorageObject, storage_client, valid_request
 
 if TYPE_CHECKING:
     from lazycloud.clients.storage import StorageClient
@@ -79,6 +79,7 @@ class CloudBucket:
     force_path_style: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
+        _refuse_relative_mount(self.mount_path)
         if not self.access_key or not self.secret_key:
             raise ValueError("access_key and secret_key name the secrets that hold a bucket's keys")
         if ".." in self.prefix.split("/"):
@@ -90,7 +91,8 @@ class CloudBucket:
         prefix = self.prefix.strip().lstrip("/")
         if prefix and not prefix.endswith("/"):
             prefix += "/"
-        spec = CloudBucketSpec(
+        spec = valid_request(
+            CloudBucketSpec,
             bucket=self.bucket or self.name,
             prefix=prefix,
             region=self.region,
@@ -137,6 +139,10 @@ class Volume(StorageObject):
     """Workloads that mount it can read its files and write none."""
     workspace: str | None = field(default=None, kw_only=True)
 
+    def __post_init__(self) -> None:
+        if self.mount_path is not None:
+            _refuse_relative_mount(self.mount_path)
+
     @property
     def files(self) -> VolumeFiles:
         """The files in the volume, reached without mounting it."""
@@ -178,7 +184,7 @@ class Volume(StorageObject):
             fields["upload_id"] = upload_id
         if part_number is not None:
             fields["part_number"] = part_number
-        request = PresignVolumeFileRequest.model_validate(fields)
+        request = valid_request(PresignVolumeFileRequest.model_validate, fields)
         return self._client.presign_volume_file(self.name, request)
 
     def create_multipart_upload(
@@ -190,11 +196,10 @@ class Volume(StorageObject):
         """
         from lazycloud.contracts.api import CreateVolumeUploadRequest
 
-        request = CreateVolumeUploadRequest(path=_path(path), size_bytes=size)
+        fields: dict[str, object] = {"path": _path(path), "size_bytes": size}
         if part_size is not None:
-            request = CreateVolumeUploadRequest(
-                path=request.path, size_bytes=size, part_size_bytes=part_size
-            )
+            fields["part_size_bytes"] = part_size
+        request = valid_request(CreateVolumeUploadRequest.model_validate, fields)
         return self._client.create_volume_upload(self.name, request)
 
     def complete_multipart_upload(
@@ -203,8 +208,8 @@ class Volume(StorageObject):
         """Make the uploaded parts the file."""
         from lazycloud.contracts.api import CompleteVolumeUploadRequest
 
-        request = CompleteVolumeUploadRequest(
-            path=_path(path), upload_id=upload_id, parts=list(parts)
+        request = valid_request(
+            CompleteVolumeUploadRequest, path=_path(path), upload_id=upload_id, parts=list(parts)
         )
         return self._client.complete_volume_upload(self.name, request)
 
@@ -213,7 +218,8 @@ class Volume(StorageObject):
         from lazycloud.contracts.api import AbortVolumeUploadRequest
 
         self._client.abort_volume_upload(
-            self.name, AbortVolumeUploadRequest(path=_path(path), upload_id=upload_id)
+            self.name,
+            valid_request(AbortVolumeUploadRequest, path=_path(path), upload_id=upload_id),
         )
 
     def _mount(self) -> VolumeMount:
@@ -325,6 +331,11 @@ def volume_mounts(volumes: Iterable[Volume | CloudBucket]) -> list[VolumeMount]:
             raise TypeError(f"unsupported volume type: {type(volume).__name__}")
         mounts.append(volume._mount())
     return mounts
+
+
+def _refuse_relative_mount(mount_path: str) -> None:
+    if not mount_path.startswith("/"):
+        raise ValueError(f"volume mount_path must be absolute, not {mount_path!r}")
 
 
 def _path(path: str | Path) -> str:

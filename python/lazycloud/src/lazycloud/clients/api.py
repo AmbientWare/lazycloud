@@ -16,6 +16,7 @@ from lazycloud._shared.client_version import (
     report_client_version,
     user_agent,
 )
+from lazycloud._shared.errors import rejected_values
 from lazycloud._shared.task_context import current_task_id
 from lazycloud.config import MAX_RETRY_DELAY_SECONDS, settings
 from lazycloud.contracts.api import (
@@ -29,7 +30,6 @@ from lazycloud.contracts.api import (
     ContainerPage,
     Deployment,
     DeploymentPlan,
-    DeploymentPlanRequest,
     DeploymentRequest,
     DeviceLogin,
     DeviceLoginRequest,
@@ -79,6 +79,7 @@ from lazycloud.contracts.api import (
     Workspace,
     WorkspaceRequest,
 )
+from lazycloud.control import valid_request
 from lazycloud.exceptions import (
     ApiConnectionError,
     ApiError,
@@ -167,7 +168,8 @@ class ApiClient:
         return self._send(Workspace, "GET", workspace_path(name))
 
     def create_workspace(self, name: str, *, cloud: Literal["aws"] | None = None) -> Workspace:
-        request = WorkspaceRequest(name=name, cloud=cloud) if cloud else WorkspaceRequest(name=name)
+        fields = {"name": name, **({"cloud": cloud} if cloud else {})}
+        request = valid_request(WorkspaceRequest.model_validate, fields)
         return self._send(Workspace, "POST", "/v1/workspaces", body=request)
 
     def rename_workspace(self, name: str, new_name: str) -> Workspace:
@@ -175,7 +177,7 @@ class ApiClient:
             Workspace,
             "PATCH",
             workspace_path(name),
-            body=WorkspaceRequest(name=new_name),
+            body=valid_request(WorkspaceRequest, name=new_name),
         )
 
     def delete_workspace(self, name: str) -> Workspace:
@@ -243,7 +245,8 @@ class ApiClient:
         size = len(archive) if isinstance(archive, bytes) else archive.stat().st_size
         with ZipFile(BytesIO(archive) if isinstance(archive, bytes) else archive) as opened:
             entries = opened.infolist()
-        request = SourceUploadRequest(
+        request = valid_request(
+            SourceUploadRequest,
             sha256=sha256,
             size_bytes=size,
             files=len(entries),
@@ -298,12 +301,8 @@ class ApiClient:
         )
 
     def get_task(self, workspace: str, task_id: str, *, wait_seconds: int = 0) -> Task:
-        return self._send(
-            Task,
-            "GET",
-            workspace_path(workspace, "tasks", task_id),
-            params={"wait_seconds": wait_seconds} if wait_seconds else None,
-            read_timeout=wait_seconds + _WAIT_READ_MARGIN_SECONDS if wait_seconds else None,
+        return self._held(
+            Task, "GET", workspace_path(workspace, "tasks", task_id), wait_seconds=wait_seconds
         )
 
     def get_task_result(self, workspace: str, task_id: str) -> Payload:
@@ -347,7 +346,7 @@ class ApiClient:
             CancelTasksResponse,
             "POST",
             workspace_path(workspace, "tasks", "cancel"),
-            body=CancelTasksRequest(task_ids=list(task_ids)),
+            body=valid_request(CancelTasksRequest, task_ids=list(task_ids)),
         )
 
     def rerun_task(self, workspace: str, task_id: str) -> Task:
@@ -378,7 +377,7 @@ class ApiClient:
         return self._send(App, "DELETE", workspace_path(workspace, "apps", app))
 
     def plan_deployment(
-        self, workspace: str, app: str, request: DeploymentPlanRequest
+        self, workspace: str, app: str, request: DeploymentRequest
     ) -> DeploymentPlan:
         return self._send(
             DeploymentPlan,
@@ -438,7 +437,9 @@ class ApiClient:
             Workload,
             "POST",
             workload_path(workspace, app, kind, name, "start"),
-            body=StartWorkloadRequest(version=version) if version is not None else None,
+            body=valid_request(StartWorkloadRequest, version=version)
+            if version is not None
+            else None,
         )
 
     def scale_workload(
@@ -448,7 +449,7 @@ class ApiClient:
             Workload,
             "POST",
             workload_path(workspace, app, kind, name, "scale"),
-            body=ScaleRequest(containers=containers),
+            body=valid_request(ScaleRequest, containers=containers),
         )
 
     def delete_workload(self, workspace: str, app: str, kind: WorkloadKind, name: str) -> Workload:
@@ -552,12 +553,11 @@ class ApiClient:
     def get_image_build(
         self, workspace: str, build_id: str, *, wait_seconds: int = 0
     ) -> ImageBuild:
-        return self._send(
+        return self._held(
             ImageBuild,
             "GET",
             workspace_path(workspace, "image-builds", build_id),
-            params={"wait_seconds": wait_seconds} if wait_seconds else None,
-            read_timeout=wait_seconds + _WAIT_READ_MARGIN_SECONDS if wait_seconds else None,
+            wait_seconds=wait_seconds,
         )
 
     def stream_image_build_logs(
@@ -618,7 +618,7 @@ class ApiClient:
                         raise ApiError(
                             status_code=response.status_code,
                             code=None,
-                            message=f"invalid {model.__name__} from {path}: {exc}",
+                            message=f"invalid {model.__name__} from {path}: {rejected_values(exc)}",
                         ) from exc
         except httpx.HTTPError as exc:
             raise ApiConnectionError(method, path, str(exc) or type(exc).__name__) from exc
@@ -644,7 +644,7 @@ class ApiClient:
             Secret,
             "PUT",
             workspace_path(workspace, "secrets", name),
-            body=SecretValueUpdate(value=value),
+            body=valid_request(SecretValueUpdate, value=value),
             headers=headers,
         )
 
@@ -685,7 +685,7 @@ class ApiClient:
             Webhook,
             "POST",
             workspace_path(workspace, "webhooks"),
-            body=WebhookCreate.model_validate(fields),
+            body=valid_request(WebhookCreate.model_validate, fields),
         )
 
     def update_webhook(
@@ -714,7 +714,7 @@ class ApiClient:
             Webhook,
             "PATCH",
             workspace_path(workspace, "webhooks", str(webhook)),
-            body=WebhookUpdate.model_validate(fields),
+            body=valid_request(WebhookUpdate.model_validate, fields),
         )
 
     def delete_webhook(self, workspace: str, webhook: str) -> None:
@@ -762,6 +762,17 @@ class ApiClient:
                 timeout=self.timeout_seconds,
             )
         return self._http
+
+    def _held(self, model: type[ModelT], method: str, path: str, *, wait_seconds: float) -> ModelT:
+        if wait_seconds <= 0:
+            return self._send(model, method, path)
+        return self._send(
+            model,
+            method,
+            path,
+            params={"wait_seconds": f"{wait_seconds:.3f}".rstrip("0").rstrip(".")},
+            read_timeout=wait_seconds + _WAIT_READ_MARGIN_SECONDS,
+        )
 
     @overload
     def _send(
@@ -832,10 +843,11 @@ class ApiClient:
         try:
             return model.model_validate_json(response.content)
         except ValidationError as exc:
+            reason = rejected_values(exc)
             raise ApiError(
                 status_code=response.status_code,
                 code=None,
-                message=f"{method} {path} returned an invalid {model.__name__}: {exc}",
+                message=f"{method} {path} returned an invalid {model.__name__}: {reason}",
             ) from exc
 
 

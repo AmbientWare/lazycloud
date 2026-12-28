@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	defaultRequestTime = 3 * time.Minute
+	defaultRequestTime = 2 * time.Minute
 	requestMargin      = 30 * time.Second
 )
 

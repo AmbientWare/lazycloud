@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"io/fs"
 	"os"
@@ -15,7 +16,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -34,11 +34,16 @@ func (a *archive) close() error {
 	return nil
 }
 
+const (
+	zipVersion   = 20
+	madeOnUnix   = 3 << 8
+	nameIsUTF8   = 1 << 11
+	firstZipDate = 1<<5 | 1 // 1980-01-01
+)
+
 type archiveUse int
 
 const (
-	// storedByDigest archives of equal files are equal, and hold only what is
-	// under their directory.
 	storedByDigest archiveUse = iota
 	// keptAsArtifact archives hold a linked file wherever it is, and every
 	// file's own time.
@@ -120,10 +125,10 @@ func zipFile(writer *zip.Writer, root *os.Root, name string, use archiveUse) (si
 	if err != nil {
 		return 0, err //nolint:wrapcheck // The caller names the file.
 	}
-	header := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)}
-	if use == keptAsArtifact {
-		header.Modified = info.ModTime()
+	if use == storedByDigest {
+		return storeFile(writer, file, name, info.Mode().Perm())
 	}
+	header := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: info.ModTime()}
 	header.SetMode(info.Mode().Perm())
 	entry, err := writer.CreateHeader(header)
 	if err != nil {
@@ -131,6 +136,39 @@ func zipFile(writer *zip.Writer, root *os.Root, name string, use archiveUse) (si
 	}
 	size, err = io.Copy(entry, file)
 	return size, err //nolint:wrapcheck // The caller names the file.
+}
+
+// storeFile writes an entry byte for byte as Python's zipfile writes an
+// uncompressed one: every SDK and the CLI must give the same files the same
+// digest, which is part of an image's identity.
+func storeFile(writer *zip.Writer, file *os.File, name string, mode fs.FileMode) (int64, error) {
+	sum := crc32.NewIEEE()
+	size, err := io.Copy(sum, file)
+	if err == nil {
+		_, err = file.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		return 0, err //nolint:wrapcheck // The caller names the file.
+	}
+	header := &zip.FileHeader{
+		Name: name, Method: zip.Store, CreatorVersion: madeOnUnix | zipVersion, ReaderVersion: zipVersion,
+		ExternalAttrs: uint32(mode) << 16,
+		ModifiedDate:  firstZipDate,                                                                  //nolint:staticcheck // CreateRaw writes this and not Modified.
+		CRC32:         sum.Sum32(), CompressedSize64: uint64(size), UncompressedSize64: uint64(size), //nolint:gosec // G115: a size is not negative.
+	}
+	if strings.ContainsFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		header.Flags = nameIsUTF8
+	}
+	entry, err := writer.CreateRaw(header)
+	if err != nil {
+		return 0, err //nolint:wrapcheck // The caller names the file.
+	}
+	sum.Reset()
+	written, err := io.Copy(io.MultiWriter(entry, sum), file)
+	if err == nil && (written != size || sum.Sum32() != header.CRC32) {
+		err = errors.New("the file changed while it was read")
+	}
+	return written, err
 }
 
 func openLinked(root *os.Root, name string) (*os.File, error) {

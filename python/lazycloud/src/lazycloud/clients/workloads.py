@@ -44,15 +44,15 @@ from lazycloud.contracts.api import (
     SshHostPage,
     WorkloadKind,
 )
+from lazycloud.control import valid_request
 from lazycloud.exceptions import ApiConnectionError, ApiError, SdkError
 
-_WAIT_MARGIN_SECONDS = 15.0
-_PUBLISH_TIMEOUT_SECONDS = 900.0
 _FILE_TRANSFER_TIMEOUT = 600.0
 TRUNCATED_HEADER = "Lazycloud-Truncated"
 CONNECT_WAIT_SECONDS = 60
 _READY_POLL_SECONDS = 0.5
 PROCESS_WAIT_SECONDS = 5.0
+_MAX_FILE_MIB = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,12 +72,11 @@ class WorkloadsClient:
         )
 
     def connect(self, container_id: str, *, wait_seconds: int = 0) -> Instance:
-        return self.api._send(
+        return self.api._held(
             Instance,
             "POST",
             self._container(container_id, "connect"),
-            params={"wait_seconds": wait_seconds} if wait_seconds else None,
-            read_timeout=wait_seconds + _WAIT_MARGIN_SECONDS if wait_seconds else None,
+            wait_seconds=wait_seconds,
         )
 
     def wait_until_ready(self, container_id: str, *, timeout_seconds: float) -> Instance:
@@ -88,7 +87,9 @@ class WorkloadsClient:
                 return self.connect(container_id, wait_seconds=max(0, int(hold)))
             except ApiError as exc:
                 if exc.code is ErrorCode.conflict:
-                    raise SdkError(f"container {container_id} stopped: {exc.message}") from exc
+                    reason = self._exit_message(container_id)
+                    problem = f"{exc.message}: {reason}" if reason else exc.message
+                    raise SdkError(f"container {container_id} stopped: {problem}") from exc
                 if exc.code is not ErrorCode.unavailable:
                     raise
                 remaining = deadline - time.monotonic()
@@ -99,6 +100,12 @@ class WorkloadsClient:
                     ) from exc
             time.sleep(min(_READY_POLL_SECONDS, remaining))
 
+    def _exit_message(self, container_id: str) -> str | None:
+        try:
+            return self.api.get_container(self.workspace, container_id).exit_message
+        except SdkError:
+            return None
+
     def start_process(self, container_id: str, request: ProcessRequest) -> Process:
         return self.api._send(
             Process, "POST", self._container(container_id, "processes"), body=request
@@ -107,12 +114,11 @@ class WorkloadsClient:
     def get_process(
         self, container_id: str, process_id: str, *, wait_seconds: float = 0
     ) -> Process:
-        return self.api._send(
+        return self.api._held(
             Process,
             "GET",
             self._container(container_id, "processes", process_id),
-            params={"wait_seconds": _seconds(wait_seconds)} if wait_seconds > 0 else None,
-            read_timeout=wait_seconds + _WAIT_MARGIN_SECONDS if wait_seconds > 0 else None,
+            wait_seconds=wait_seconds,
         )
 
     def kill_process(self, container_id: str, process_id: str) -> None:
@@ -148,9 +154,14 @@ class WorkloadsClient:
         )
 
     def download_file(self, container_id: str, path: str) -> FileContent:
-        response = self._raw(
-            "GET", self._container(container_id, "files", "content"), params={"path": path}
-        )
+        try:
+            response = self._raw(
+                "GET", self._container(container_id, "files", "content"), params={"path": path}
+            )
+        except ApiError as exc:
+            if exc.code is ErrorCode.payload_too_large:
+                raise _too_large(f"{path} is") from exc
+            raise
         return FileContent(
             data=response.content,
             truncated=response.headers.get(TRUNCATED_HEADER, "").lower() == "true",
@@ -159,6 +170,7 @@ class WorkloadsClient:
     def upload_file(
         self, container_id: str, path: str, content: bytes, *, mode: int = 0o644
     ) -> None:
+        refuse_large_file(path, len(content))
         self._raw(
             "PUT",
             self._container(container_id, "files", "content"),
@@ -197,7 +209,7 @@ class WorkloadsClient:
             ContainerPort,
             "POST",
             self._container(container_id, "ports"),
-            body=ExposePortRequest(port=port),
+            body=valid_request(ExposePortRequest, port=port),
         )
 
     def list_ports(self, container_id: str) -> ContainerPortList:
@@ -216,7 +228,7 @@ class WorkloadsClient:
             KeepWarm,
             "PUT",
             self._container(container_id, "keep-warm"),
-            body=KeepWarmRequest(keep_warm_seconds=keep_warm),
+            body=valid_request(KeepWarmRequest, keep_warm_seconds=keep_warm),
         )
 
     def snapshot(self, container_id: str) -> MemorySnapshot:
@@ -224,7 +236,14 @@ class WorkloadsClient:
             MemorySnapshot,
             "POST",
             self._container(container_id, "snapshots"),
-            read_timeout=_PUBLISH_TIMEOUT_SECONDS,
+        )
+
+    def get_snapshot(self, snapshot_id: str, *, wait_seconds: int) -> MemorySnapshot:
+        return self.api._held(
+            MemorySnapshot,
+            "GET",
+            workspace_path(self.workspace, "memory-snapshots", snapshot_id),
+            wait_seconds=wait_seconds,
         )
 
     def delete_snapshot(self, snapshot_id: str) -> None:
@@ -237,7 +256,14 @@ class WorkloadsClient:
             FilesystemImage,
             "POST",
             self._container(container_id, "filesystem-images"),
-            read_timeout=_PUBLISH_TIMEOUT_SECONDS,
+        )
+
+    def get_filesystem_image(self, publish_id: str, *, wait_seconds: int) -> FilesystemImage:
+        return self.api._held(
+            FilesystemImage,
+            "GET",
+            workspace_path(self.workspace, "filesystem-images", publish_id),
+            wait_seconds=wait_seconds,
         )
 
     def list_sandboxes(self, *, app: str | None = None, cursor: str | None = None) -> SandboxPage:
@@ -336,6 +362,20 @@ class WorkloadsClient:
         return workspace_path(self.workspace, "containers", container_id, *segments)
 
 
+def refuse_large_file(path: str, size: int) -> None:
+    if size > _MAX_FILE_MIB << 20:
+        raise _too_large(f"{path} is {size} bytes,")
+
+
+def _too_large(measured: str) -> ApiError:
+    return ApiError(
+        status_code=413,
+        code=ErrorCode.payload_too_large,
+        message=f"{measured} more than the {_MAX_FILE_MIB} MiB a sandbox file can have; "
+        "put a larger one in a volume",
+    )
+
+
 def websocket_url(endpoint: str, path: str) -> str:
     base = httpx.URL(endpoint.rstrip("/"))
     schemes = {"http": "ws", "https": "wss"}
@@ -345,14 +385,11 @@ def websocket_url(endpoint: str, path: str) -> str:
     return f"{schemes[base.scheme]}://{base.netloc.decode()}{base.path.rstrip('/')}{path}"
 
 
-def _seconds(value: float) -> str:
-    return f"{value:.3f}".rstrip("0").rstrip(".")
-
-
 __all__ = [
     "CONNECT_WAIT_SECONDS",
     "PROCESS_WAIT_SECONDS",
     "FileContent",
     "WorkloadsClient",
+    "refuse_large_file",
     "websocket_url",
 ]

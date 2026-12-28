@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -124,6 +125,24 @@ func TestACallRunsTheWorkingTreeOnceItsPreviewEnded(t *testing.T) {
 				t.Fatal("the ended preview's record is kept")
 			}
 		})
+	}
+}
+
+func TestACallOfADeployedEndpointEndsAtItsTimeout(t *testing.T) {
+	workload := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("["))
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(workload.Close)
+	newPlatform(t, map[string]route{"GET /apps/math/workloads/endpoint/{name}": replyJSON(map[string]any{
+		"http": map[string]any{"url": workload.URL}, "release": map[string]any{"spec": map[string]any{}},
+	})})
+	endpoint := DeployedEndpoint[None, None]{App: DeployedApp{Name: "math"}, Name: "slow", Timeout: 100 * time.Millisecond}
+	ctx, end := context.WithCancel(t.Context())
+	t.Cleanup(end)
+	if answer, err := endpoint.Request(ctx, None{}); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "within 100ms") {
+		t.Errorf("got %+v, %v", answer, err)
 	}
 }
 

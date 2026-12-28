@@ -8,18 +8,20 @@ from typing import TYPE_CHECKING, Any, Generic, ParamSpec, TypeVar
 from lazycloud._invocation import encode_arguments, refuse_file_outputs
 from lazycloud._shared.deployment_records import DEFAULT_ENDPOINT_RETRIES
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.tasks import RetryPolicy
+from lazycloud._shared.requests import Request, answered_request
 from lazycloud.abstractions.function import TypedHandler
 from lazycloud.abstractions.http_calls import (
     RequestTarget,
     Response,
     Via,
     call_body,
+    past_platform_timeout,
     request_method,
     send_to_workload,
 )
 from lazycloud.abstractions.http_workload import HttpDefinition, HttpOptions
 from lazycloud.abstractions.metadata import SchemaInput, retry_policy_config, retry_policy_spec
+from lazycloud.abstractions.options import RetryPolicy
 from lazycloud.env import is_local
 from lazycloud.exceptions import FunctionOperationError
 
@@ -110,12 +112,25 @@ class TargetedEndpoint(Generic[P, R]):
             endpoint._app,
             endpoint.name,
             workspace=endpoint._workspace,
-            timeout=endpoint.timeout,
+            timeout=past_platform_timeout(endpoint.timeout),
             target=self._target,
             authorized=endpoint.authorized,
             method=request_method(endpoint.methods),
             json=call_body(encoded_args, encoded_kwargs),
         )
+
+
+def current_request() -> Request:
+    """The HTTP request the running endpoint answers.
+
+    Raises `FunctionOperationError` anywhere else, and in a thread the handler started.
+    """
+    request = answered_request()
+    if request is None:
+        raise FunctionOperationError(
+            "current_request() has no request here; call it while an endpoint answers one"
+        )
+    return request
 
 
 class EndpointDefinition(HttpDefinition[Endpoint[..., Any]]):
@@ -139,4 +154,4 @@ class EndpointDefinition(HttpDefinition[Endpoint[..., Any]]):
         )
 
 
-__all__ = ["Endpoint", "TargetedEndpoint"]
+__all__ = ["Endpoint", "TargetedEndpoint", "current_request"]

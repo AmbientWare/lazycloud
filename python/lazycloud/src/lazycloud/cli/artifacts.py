@@ -5,14 +5,15 @@ from typing import Annotated
 import typer
 
 from lazycloud._shared.resources import binary_size
-from lazycloud._terminal.formatting import timestamp
+from lazycloud._terminal.cards import result_card
+from lazycloud._terminal.formatting import dollars, timestamp
 from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.options import LimitOption, WorkspaceOption, YesOption
 from lazycloud.cli.components.output import (
+    emit,
     emit_deleted,
     emit_rows,
     first_rows,
-    print_payload,
     table,
 )
 from lazycloud.cli.components.prompts import confirm_destructive
@@ -60,7 +61,20 @@ def artifact_list(
 
 @artifact_app.command("usage", help="Show how much artifacts store.")
 def artifact_usage(ctx: typer.Context, workspace: WorkspaceOption = None) -> None:
-    print_payload(ctx, storage_client(workspace).get_artifact_summary().model_dump(mode="json"))
+    usage = storage_client(workspace).get_artifact_summary()
+    emit(
+        ctx,
+        payload=usage.model_dump(mode="json"),
+        view=result_card(
+            {
+                "artifacts": usage.count,
+                "size": binary_size(usage.size_bytes),
+                "estimated a month": dollars(usage.estimated_monthly_nanos),
+                "charged this month": dollars(usage.accrued_nanos),
+                "kept for": f"{usage.retention_seconds / 86400:g} days",
+            }
+        ),
+    )
 
 
 @artifact_app.command("delete", help="Delete an artifact.")

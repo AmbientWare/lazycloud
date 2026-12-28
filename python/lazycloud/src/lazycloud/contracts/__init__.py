@@ -6,7 +6,7 @@ class ContractModel(BaseModel):
 
 
 class APIModel(BaseModel):
-    model_config = ConfigDict(defer_build=True)
+    model_config = ConfigDict(defer_build=True, hide_input_in_errors=True)
 
 
 __all__ = ["APIModel", "ContractModel"]

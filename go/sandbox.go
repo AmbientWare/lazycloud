@@ -16,7 +16,6 @@ const (
 	sandboxReadyTime = 2 * time.Minute
 	sandboxPoll      = 500 * time.Millisecond
 	connectHold      = 60 * time.Second
-	publishTime      = 15 * time.Minute
 )
 
 // Sandboxes yields the sandboxes of an app, or of every app without one,
@@ -164,6 +163,10 @@ func (c platform) sandboxReady(ctx context.Context, id string, limit time.Durati
 			err = cause(ctx)
 		case waiting.Err() != nil:
 			err = fmt.Errorf("it took over %s: %w", limit, err)
+		case hasCode(err, CodeConflict):
+			if stopped, unread := c.container(waiting, id); unread == nil && stopped.ExitMessage != nil && *stopped.ExitMessage != "" {
+				err = fmt.Errorf("%w: %s", err, *stopped.ExitMessage)
+			}
 		}
 		return ready, err
 	}
@@ -246,19 +249,34 @@ func (s *SandboxInstance) SetKeepWarm(ctx context.Context, keepWarm time.Duratio
 // Snapshot saves the sandbox's memory and files and returns the snapshot's id,
 // for CreateFromSnapshot.
 func (s *SandboxInstance) Snapshot(ctx context.Context) (string, error) {
-	r := s.request(http.MethodPost, "snapshots")
-	r.hold = publishTime
-	taken, err := fetch[api.MemorySnapshot](ctx, s.conn, r)
+	taken, err := fetch[api.MemorySnapshot](ctx, s.conn, s.request(http.MethodPost, "snapshots"))
+	for err == nil && taken.State == api.MemorySnapshotStatePending {
+		taken, err = held[api.MemorySnapshot](ctx, s.conn, maxHold, "memory-snapshots", taken.ID)
+	}
 	if err != nil {
 		return "", err
+	}
+	if taken.State != api.MemorySnapshotStateAvailable {
+		return "", unsaved("the snapshot failed", taken.Failure)
 	}
 	return taken.ID, nil
 }
 
 // CreateImage saves the sandbox's files as an image and returns its id.
 func (s *SandboxInstance) CreateImage(ctx context.Context) (string, error) {
-	r := s.request(http.MethodPost, "filesystem-images")
-	r.hold = publishTime
-	image, err := fetch[api.FilesystemImage](ctx, s.conn, r)
-	return image.ImageID, err
+	image, err := fetch[api.FilesystemImage](ctx, s.conn, s.request(http.MethodPost, "filesystem-images"))
+	for err == nil && image.State == api.FilesystemImageStatePublishing {
+		image, err = held[api.FilesystemImage](ctx, s.conn, maxHold, "filesystem-images", image.ID)
+	}
+	if err != nil {
+		return "", err
+	}
+	if image.ImageID == nil {
+		return "", unsaved("publishing the filesystem failed", image.Failure)
+	}
+	return *image.ImageID, nil
+}
+
+func unsaved(what string, why *string) error {
+	return &APIError{StatusCode: http.StatusConflict, Code: CodeConflict, Message: what + ": " + cmp.Or(valueOr(why, ""), "the platform gave no reason")}
 }

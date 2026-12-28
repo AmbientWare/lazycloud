@@ -142,6 +142,12 @@ def load_program(reference: str, *, terminal: Terminal) -> Selection:
     return _select(apps, name, reference=reference, file=location)
 
 
+def program_references(file: str, *, terminal: Terminal) -> list[str]:
+    apps = load_program(file, terminal=terminal).apps
+    workloads = [workload for app in apps for workload in app.functions]
+    return _references(file, workloads, apps, of=apps)
+
+
 def _program_file(location: str) -> Path:
     path = Path(location).expanduser()
     if path.suffix in _BY_EXTENSION:
@@ -203,16 +209,23 @@ def _choices(
     *,
     of: Iterable[AppFunctions] = (),
 ) -> str:
+    return ", ".join(_references(file, workloads, apps, of=of))
+
+
+def _references(
+    file: str,
+    workloads: Iterable[WorkloadDefinition],
+    apps: Sequence[AppFunctions],
+    *,
+    of: Iterable[AppFunctions],
+) -> list[str]:
     """References to the apps `of` and to `workloads`, spelled out where a short name is shared."""
     names = Counter(item.resource_name for app in apps for item in app.functions)
     names.update(app.app for app in apps)
-    return ", ".join(
-        [f"{file}:{app.app if names[app.app] == 1 else f'{app.app}.*'}" for app in of]
-        + [
-            f"{file}:{item.resource_name if names[item.resource_name] == 1 else _full_name(item)}"
-            for item in workloads
-        ]
-    )
+    return [f"{file}:{app.app if names[app.app] == 1 else f'{app.app}.*'}" for app in of] + [
+        f"{file}:{item.resource_name if names[item.resource_name] == 1 else _full_name(item)}"
+        for item in workloads
+    ]
 
 
 def _full_name(workload: WorkloadDefinition) -> str:
@@ -252,5 +265,6 @@ __all__ = [
     "WorkloadSource",
     "deployed_apps",
     "load_program",
+    "program_references",
     "project_path",
 ]

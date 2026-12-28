@@ -3,7 +3,7 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,6 +37,43 @@ def module_name(file: Path) -> str:
             hint="Name its folders and the file with letters, digits and underscores only.",
         )
     return ".".join(parts)
+
+
+_PACKAGE = Path(__file__).resolve().parent
+
+
+def project_line(innermost_first: Iterable[tuple[str, int | None]]) -> str:
+    here = Path.cwd()
+    for file, line in innermost_first:
+        path = Path(file)
+        if (
+            path.suffix == ".py"
+            and path.is_relative_to(here)
+            and not path.is_relative_to(_PACKAGE)
+            and not {"site-packages", ".venv"} & set(path.parts)
+        ):
+            return f"{path.relative_to(here)}:{line}: "
+    return ""
+
+
+def calling_line() -> str:
+    def callers() -> Iterator[tuple[str, int]]:
+        frame = sys._getframe(1)
+        while frame is not None:
+            yield frame.f_code.co_filename, frame.f_lineno
+            frame = frame.f_back
+
+    return project_line(callers())
+
+
+def refuse_unimportable(func: Callable[..., Any]) -> None:
+    name = str(getattr(func, "__qualname__", ""))
+    if "<" in name:
+        shown = name.rpartition(".")[2]
+        raise ProgramError(
+            f"{'a lambda' if shown == '<lambda>' else shown} cannot be imported by a container",
+            hint="Define it with `def` at the top level of its file.",
+        )
 
 
 def dotted_reference(func: Callable[..., Any]) -> str:

@@ -21,11 +21,12 @@ from lazycloud.abstractions.http_calls import (
     lookup_connection,
     read_answer,
     request_method,
-    send_to_workload,
+    send_within,
 )
 from lazycloud.aio import to_thread
 from lazycloud.control import ApiConnection
 from lazycloud.env import refuse_on_import
+from lazycloud.schema import File, FileValue
 from lazycloud.session.calls import FunctionCaller, map_arguments
 from lazycloud.session.task import Call
 from lazycloud.terminal import sdk_terminal
@@ -42,7 +43,11 @@ FileContent = Annotated[bytes | str, PlainSerializer(file_text, when_used="json"
 
 
 def _file_argument(value: object) -> JsonValue:
-    return file_text(value) if isinstance(value, bytes) else None
+    if value is None or isinstance(value, str | int | float | list | dict):
+        return None
+    if isinstance(value, FileValue):
+        return File().encode_input(value)
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +145,7 @@ class DeployedEndpoint(Generic[R]):
     methods: Iterable[str] = ()
     """The methods it answers; POST among them when left out."""
     timeout: int | None = None
-    """The seconds one request may take; 180 when left out."""
+    """The seconds after which a call gives up on an answer; 120 when left out."""
     workspace: str | None = field(default=None, kw_only=True)
     returns: Any = field(default=Any, kw_only=True)
     """What `call` reads an answer as, by default plain JSON values."""
@@ -161,13 +166,13 @@ class DeployedEndpoint(Generic[R]):
 
     def request(self, /, *args: Any, **kwargs: Any) -> Response:
         """Send these arguments as JSON and return the response, whatever its status."""
-        return send_to_workload(
+        return send_within(
+            self.timeout,
             self._connection,
             "endpoint",
             self.app,
             self.name,
             workspace=self.workspace,
-            timeout=self.timeout,
             method=request_method(self.methods),
             json=call_body(args, kwargs, reference=_file_argument),
         )
@@ -184,7 +189,7 @@ class DeployedWeb:
     app: str
     name: str
     timeout: int | None = None
-    """The seconds one request may take; 180 when left out."""
+    """The seconds after which a call gives up on an answer; 120 when left out."""
     workspace: str | None = field(default=None, kw_only=True)
     _connection: ApiConnection = field(
         default_factory=lookup_connection, init=False, repr=False, compare=False
@@ -201,13 +206,13 @@ class DeployedWeb:
         json: object | None = None,
     ) -> Response:
         """Send one request to the web app."""
-        return send_to_workload(
+        return send_within(
+            self.timeout,
             self._connection,
             "web",
             self.app,
             self.name,
             workspace=self.workspace,
-            timeout=self.timeout,
             method=method,
             path=path,
             query=query,

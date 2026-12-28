@@ -82,9 +82,10 @@ def encode_arguments(
         return args, dict(kwargs)
     schema = inputs if isinstance(inputs, Schema) else Schema.from_dict(schema_metadata(inputs))
     bound = inspect.signature(target).bind_partial(*args, **kwargs)
-    for name, value in bound.arguments.items():
-        if name in schema.fields:
-            bound.arguments[name] = schema.fields[name].encode_input(value)
+    try:
+        bound.arguments.update(schema.encode_input(bound.arguments))
+    except ValidationError as exc:
+        raise InvalidInputError(f"invalid argument {exc}") from None
     return bound.args, bound.kwargs
 
 
@@ -113,5 +114,5 @@ def prepare_arguments(
     try:
         bound.arguments.update(Schema(fields).validate(bound.arguments))
     except ValidationError as exc:
-        raise InvalidInputError(f"invalid argument {exc}") from None
+        raise InvalidInputError(f"invalid argument {exc}", lasting=exc.lasting) from None
     return bound.args, bound.kwargs

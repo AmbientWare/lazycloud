@@ -20,8 +20,14 @@ class DecoratedCallable(ABC):
 
 class DecoratedHandler(DecoratedCallable):
     @abstractmethod
-    def _invoke(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        """Call the function with arguments that came as JSON, and prepare its result for JSON."""
+    def _prepare(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        """Read arguments that came as JSON as the types the function declares."""
+
+    @abstractmethod
+    def _answer(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        """Call the function with prepared arguments, and prepare its result for JSON."""
 
 
 class DecoratedApplication(DecoratedCallable):

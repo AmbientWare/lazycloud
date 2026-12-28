@@ -1,10 +1,12 @@
 package lazycloud
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -80,6 +82,16 @@ func (a *App) Plan(ctx context.Context, options DeployOptions) (DeploymentPlan, 
 // Serve is Previewable.Serve for an app with one workload that can be
 // previewed.
 func (a *App) Serve(ctx context.Context, options ServeOptions) error {
+	var served []string
+	for _, w := range a.workloads {
+		if kind, name := w.identity(); kind == KindFunction || kind == KindEndpoint || kind == KindWeb {
+			served = append(served, name)
+		}
+	}
+	if len(served) != 1 {
+		return &ConfigurationError{Message: fmt.Sprintf("app %s has %d workloads to preview, not one: %s; call Serve on one of its functions, endpoints or web apps",
+			a.name, len(served), cmp.Or(strings.Join(served, ", "), "none"))}
+	}
 	return a.serve(ctx, everyWorkload, options)
 }
 

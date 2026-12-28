@@ -169,6 +169,9 @@ func TestAHandlerReadsTheFilesItIsGiven(t *testing.T) {
 		if r.URL.Path != "/notes" {
 			w.WriteHeader(http.StatusNotFound)
 		}
+		if !strings.HasPrefix(r.UserAgent(), "lazycloud") {
+			w.WriteHeader(http.StatusForbidden)
+		}
 		_, _ = io.WriteString(w, "from afar")
 	}))
 	t.Cleanup(served.Close)
@@ -190,6 +193,10 @@ func TestAHandlerReadsTheFilesItIsGiven(t *testing.T) {
 		answer := strings.Trim(got.payload, `"`)
 		if failure, failed := got.header["error"].(map[string]any); failed {
 			answer = fmt.Sprint(failure["message"])
+		}
+		refused, away := strings.HasPrefix(test.want, "invalid"), strings.HasPrefix(test.want, "invalid argument attached")
+		if final, _ := got.header["final"].(bool); final != (refused && !away) {
+			t.Errorf("%.30s with %s is final: %v", test.picture, test.attached, final)
 		}
 		if !strings.HasPrefix(answer, test.want) {
 			t.Errorf("%.30s with %s gave %q, want %q", test.picture, test.attached, answer, test.want)

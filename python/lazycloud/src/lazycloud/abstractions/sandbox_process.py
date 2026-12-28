@@ -10,6 +10,7 @@ from lazycloud._shared.commands import command_words
 from lazycloud.aio import AsyncTwin, threaded, to_thread
 from lazycloud.clients.workloads import PROCESS_WAIT_SECONDS, WorkloadsClient
 from lazycloud.contracts.api import ProcessRequest
+from lazycloud.control import valid_request
 from lazycloud.exceptions import SandboxProcessError, SdkError
 from lazycloud.results import ProcessInfo
 from lazycloud.session.task import retry_transient
@@ -169,8 +170,9 @@ def start_process(
     try:
         if not words:
             raise ValueError("the command is empty")
-        request = ProcessRequest.model_validate(
-            {"args": list(words), "cwd": cwd, **({"env": dict(env)} if env else {})}
+        request = valid_request(
+            ProcessRequest.model_validate,
+            {"args": list(words), "cwd": cwd, **({"env": dict(env)} if env else {})},
         )
         started = client.start_process(container_id, request)
     except (SdkError, ValueError) as exc:

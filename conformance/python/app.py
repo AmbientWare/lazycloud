@@ -57,6 +57,11 @@ def defaults(required: int, valued: int = 3, nulled: int | None = None) -> list[
 
 
 @app.function(**SMALL)
+def tally(start: int, /, *values: int, scale: int = 1) -> int:
+    return (start + sum(values)) * scale
+
+
+@app.function(**SMALL)
 def read(
     whole: int | None = None,
     number: float | None = None,
@@ -147,6 +152,11 @@ def pick(index: int) -> int:
 @app.function(**ONCE)
 def opaque() -> Any:
     return threading.Lock()
+
+
+@app.function(**ONCE)
+def hidden_bytes() -> Any:
+    return {"thumbnails": [b"raw"]}
 
 
 @app.function(**ONCE)
@@ -259,6 +269,17 @@ def unsteady(failures: int) -> str:
     return f"attempt {attempt} succeeds"
 
 
+@app.function(
+    **SMALL,
+    inputs=schema.Schema({"file": schema.File()}),
+    on_running=on_running,
+    retries=1,
+    retry_delay=0.01,
+)
+def awaited(file: Any) -> str:
+    return file.read().hex()
+
+
 @app.function(**SMALL, retry_delay=0.01)
 def persistent() -> None:
     print("tried")
@@ -354,6 +375,9 @@ def search(
 def reply(kind: str) -> Any:
     if kind == "bytes":
         return b"raw"
+    if kind == "signed":
+        request = lazycloud.current_request()
+        return f"{request.headers['x-signature'][0]} {request.body.decode()}"
     if kind == "custom":
         return lazycloud.Reply("<p>", 201, {"X-Kind": "custom", "content-type": "text/html"})
     if kind == "created":
@@ -685,11 +709,7 @@ def queues() -> dict[str, Any]:
     queue.put(None)
     nothing = object()
     found = [queue.pop(nothing) is not nothing, queue.pop(nothing) is not nothing]
-    try:
-        queue.put(float("nan"))
-        refused = False
-    except ValueError:
-        refused = True
+    refused = [refusal(partial(queue.put, value)) for value in (float("nan"), {"raw": b"raw"})]
     queue.put("left over")
     queue.delete()
     return {
@@ -715,6 +735,7 @@ def maps() -> dict[str, Any]:
         "missing" in values,
     ]
     held: list[Any] = [sorted(values), len(values)]
+    refused = refusal(lambda: values.set("raw", [b"raw"]))
     del values["a/b"]
     items = dict(values.items())
     values.set("brief", 1, ttl=1)
@@ -728,6 +749,7 @@ def maps() -> dict[str, Any]:
         "read": read,
         "held": held,
         "items": items,
+        "refused": refused,
         "expired": expired,
         "deleted": len(values),
     }

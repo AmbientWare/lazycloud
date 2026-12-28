@@ -44,8 +44,8 @@ func (f *Function[In, Out]) Local(ctx context.Context, in In) (Out, error) {
 }
 
 // Remote runs one call on the platform and returns its value. It prints what
-// the call prints, and cancels the call when ctx ends or the connection stays
-// lost.
+// the call prints and how it ended, with its task's ID, and cancels the call
+// when ctx ends or the connection stays lost.
 //
 // Outside a container it runs the working tree, which the lazycloud CLI
 // prepares once per process, or a running preview of the function.
@@ -383,6 +383,7 @@ func (c caller) run(ctx context.Context, input api.TaskInput) (taskRef, jsontext
 	if ctx.Err() != nil {
 		return taskRef{}, nil, cause(ctx)
 	}
+	report := newCallReport(ctx)
 	streaming, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()
 	events, err := c.conn.stream(streaming, apiRequest{
@@ -402,13 +403,19 @@ func (c caller) run(ctx context.Context, input api.TaskInput) (taskRef, jsontext
 	}
 	task := taskRef{id: admitted.Task.ID, conn: c.conn}
 	defer context.AfterFunc(ctx, stop)()
-	view, value, err := task.follow(ctx, events)
+	view, value, err := task.follow(ctx, events, report)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = cause(ctx)
 		}
-		return task, nil, errors.Join(err, c.cancel(ctx, []taskRef{task}))
+		outcome, unconfirmed := string(TaskCancelled), c.cancel(ctx, []taskRef{task})
+		if unconfirmed != nil {
+			outcome = "cancellation not confirmed"
+		}
+		report.ended(task.id, outcome)
+		return task, nil, errors.Join(err, unconfirmed)
 	}
+	report.ended(task.id, string(view.Status))
 	if err := outcomeError(view); err != nil {
 		return task, nil, err
 	}
@@ -418,8 +425,8 @@ func (c caller) run(ctx context.Context, input api.TaskInput) (taskRef, jsontext
 	return task, value, err
 }
 
-func (t taskRef) follow(ctx context.Context, events *lines) (TaskInfo, jsontext.Value, error) {
-	defer t.watchQueued(ctx)()
+func (t taskRef) follow(ctx context.Context, events *lines, report *callReport) (TaskInfo, jsontext.Value, error) {
+	defer t.watchQueued(ctx, report)()
 	var printed int64
 	for {
 		var event taskRunEvent
@@ -432,7 +439,7 @@ func (t taskRef) follow(ctx context.Context, events *lines) (TaskInfo, jsontext.
 		}
 		if event.Log != nil {
 			printed = event.Log.ID
-			if err := printEntry(callOutput(ctx), *event.Log); err != nil {
+			if err := report.entry(*event.Log); err != nil {
 				return TaskInfo{}, nil, err
 			}
 		}
@@ -447,7 +454,7 @@ func (t taskRef) follow(ctx context.Context, events *lines) (TaskInfo, jsontext.
 		if err != nil {
 			return TaskInfo{}, nil, err
 		}
-		if err := printEntry(callOutput(ctx), entry); err != nil {
+		if err := report.entry(entry); err != nil {
 			return TaskInfo{}, nil, err
 		}
 	}

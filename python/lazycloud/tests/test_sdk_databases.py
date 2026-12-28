@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -122,6 +123,22 @@ def test_waiting_for_a_database_that_failed_raises_the_servers_reason(fake_api: 
 
     with pytest.raises(DatabaseNotReadyError, match="the engine exited 78"):
         Postgres("orders").wait()
+
+
+def test_waiting_for_a_database_ends_when_its_time_does(
+    fake_api: FakeApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creating = database_record("orders", status=DatabaseStatus(phase=DatabasePhase.creating))
+    fake_api.route("GET", DATABASES)(lambda _: json_reply({"databases": [creating]}))
+    fake_api.route("GET", f"{DATABASES}/{creating['id']}")(lambda _: json_reply(creating))
+    slept: list[float] = []
+    monkeypatch.setattr(time, "monotonic", lambda: sum(slept))
+    monkeypatch.setattr(time, "sleep", slept.append)
+
+    with pytest.raises(TimeoutError):
+        Postgres("orders").wait(timeout=1)
+
+    assert sum(slept) == 1
 
 
 @pytest.mark.parametrize("url_secret", [None, "LAZYCLOUD_DB_ORDERS_PUBLIC_URL"])

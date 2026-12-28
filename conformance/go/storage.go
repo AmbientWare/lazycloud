@@ -40,7 +40,7 @@ var _ = app.Function("queues", func(ctx context.Context, _ lazycloud.None) (map[
 	check(err)
 	_, empty, err := queue.Pop(ctx)
 	check(err)
-	refused := queue.Put(ctx, math.NaN()) != nil
+	refused := []string{refusal(queue.Put(ctx, math.NaN())), refusal(queue.Put(ctx, map[string]any{"raw": []byte("raw")}))}
 	check(queue.Put(ctx, "left over"))
 	check(queue.Delete(ctx))
 	return map[string]any{
@@ -58,6 +58,7 @@ var _ = app.Function("maps", func(ctx context.Context, _ lazycloud.None) (map[st
 		must(values.Has(ctx, "missing")),
 	}
 	held := []any{slices.Sorted(slices.Values(all(values.Keys(ctx)))), must(values.Len(ctx))}
+	refused := refusal(values.Set(ctx, "raw", []any{[]byte("raw")}))
 	check(values.DeleteKey(ctx, "a/b"))
 	items := map[string]any{}
 	for _, key := range all(values.Keys(ctx)) {
@@ -69,7 +70,9 @@ var _ = app.Function("maps", func(ctx context.Context, _ lazycloud.None) (map[st
 	}
 	expired := !must(values.Has(ctx, "brief"))
 	check(values.Delete(ctx))
-	return map[string]any{"read": read, "held": held, "items": items, "expired": expired, "deleted": must(values.Len(ctx))}, nil
+	return map[string]any{
+		"read": read, "held": held, "items": items, "refused": refused, "expired": expired, "deleted": must(values.Len(ctx)),
+	}, nil
 }, standard)
 
 func refusal(err error) string {

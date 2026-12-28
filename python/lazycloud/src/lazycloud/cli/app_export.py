@@ -7,7 +7,7 @@ import typer
 from pydantic import JsonValue
 
 from lazycloud._terminal.cards import result_card
-from lazycloud.cli.components.options import WorkspaceOption, language_option
+from lazycloud.cli.components.options import AppArgument, WorkspaceOption, language_option
 from lazycloud.cli.components.output import emit
 from lazycloud.cli.control import app_name
 from lazycloud.client_export import (
@@ -32,7 +32,7 @@ _DIRECTORIES = ", or ".join(
 
 def app_export(
     ctx: typer.Context,
-    app: Annotated[str, typer.Argument(metavar="APP", help="App name or ID.")],
+    app: AppArgument,
     workspace: WorkspaceOption = None,
     language: Annotated[str, language_option(help="Language of the package.")] = DEFAULT_LANGUAGE,
     output: Annotated[

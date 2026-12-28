@@ -137,6 +137,12 @@ func checkLaptop(t *testing.T, p Platform, language Language, c Laptop) {
 	case ran.Err == nil:
 		t.Errorf("it ended well and printed %s; want it to fail", ran.Stdout)
 	}
+	if c.Stores != nil {
+		var source apitypes.SourceUpload
+		if p.API().send(ctx, t, http.MethodPost, "sources", c.Stores, &source); !source.Present {
+			t.Errorf("the workspace has no source archive %s", c.Stores)
+		}
+	}
 }
 
 func checkExported(t *testing.T, p Platform, language Language, want json.RawMessage) {
@@ -249,7 +255,7 @@ func checkContract(t *testing.T, p Platform, c Contract) {
 	stored := map[string]map[string]json.RawMessage{}
 	for _, parameter := range contract.Parameters {
 		maps.DeleteFunc(parameter, func(key string, _ json.RawMessage) bool {
-			return key != "name" && key != "required" && key != "default"
+			return key != "name" && key != "kind" && key != "required" && key != "default"
 		})
 		name := string(parameter["name"])
 		delete(parameter, "name")
@@ -367,6 +373,9 @@ func checkSocket(t *testing.T, p Platform, c Socket) {
 			_, got, err := socket.Read(ctx)
 			if code := websocket.CloseStatus(err); int(code) != c.Closes {
 				t.Errorf("after the exchange: %q, %v; want the close code %d", got, err, c.Closes)
+			}
+			if closed, ok := errors.AsType[websocket.CloseError](err); ok && !strings.Contains(closed.Reason, c.CloseMentions) {
+				t.Errorf("closed with the reason %q, which does not mention %q", closed.Reason, c.CloseMentions)
 			}
 			continue
 		}

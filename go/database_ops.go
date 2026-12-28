@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
@@ -47,7 +48,7 @@ func (u databaseUse) read(secret databaseSecret) (string, error) {
 		listing = fmt.Sprintf("credential %s of database %s", u.credential.Name, u.request.Name)
 	}
 	if secret == readURLSecret && u.request.HighAvailability == nil {
-		return "", fmt.Errorf("%s has a read address only with HighAvailability", listing)
+		listing += ", declared with HighAvailability,"
 	}
 	name := u.secretName(secret)
 	value, listed := os.LookupEnv(name)
@@ -208,6 +209,9 @@ func (d database[E]) Info(ctx context.Context) (DatabaseInfo, error) {
 // DatabaseNotReadyError when it fails or stops instead.
 func (d database[E]) Wait(ctx context.Context) (DatabaseInfo, error) {
 	c, found, err := d.use().locate(ctx)
+	if err != nil && ctx.Err() != nil {
+		return found, fmt.Errorf("find database %s: %w", d.Name, err)
+	}
 	for err == nil {
 		switch found.Status.Phase {
 		case DatabaseReady:
@@ -216,14 +220,27 @@ func (d database[E]) Wait(ctx context.Context) (DatabaseInfo, error) {
 			return found, &DatabaseNotReadyError{Database: found}
 		case DatabaseCreating, DatabaseStarting:
 		}
-		if err = pause(ctx, databasePoll); err != nil {
-			break
+		if err := pause(ctx, databasePoll); err != nil {
+			return found, stillWaiting(found, err)
 		}
-		found, err = retry(ctx, c.reads(), func() (DatabaseInfo, error) {
+		var next DatabaseInfo
+		next, err = retry(ctx, c.reads(), func() (DatabaseInfo, error) {
 			return fetch[DatabaseInfo](ctx, c, apiRequest{method: http.MethodGet, path: []string{"databases", found.ID}})
 		})
+		if err != nil && ctx.Err() != nil {
+			return found, stillWaiting(found, err)
+		}
+		found = next
 	}
 	return found, err
+}
+
+func stillWaiting(database DatabaseInfo, err error) error {
+	state := string(database.Status.Phase)
+	if reason := database.Status.Reason; reason != nil {
+		state += " (" + strings.ReplaceAll(string(*reason), "_", " ") + ")"
+	}
+	return fmt.Errorf("wait for database %s to be ready: it is still %s: %w", database.Name, state, err)
 }
 
 // Start runs a stopped database again.

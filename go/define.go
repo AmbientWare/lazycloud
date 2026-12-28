@@ -50,10 +50,11 @@ func describe(apps []*App) (manifest.Manifest, error) {
 	problems := registrationProblems(apps)
 	for i, app := range apps {
 		if !appName.MatchString(app.name) {
-			problems = append(problems, fmt.Errorf("app %q: a name is lowercase letters, digits and underscores, starts with a letter and has at most 63 characters", app.name))
+			problems = append(problems, app.defined.problem(
+				fmt.Errorf("app %q: a name is lowercase letters, digits and underscores, starts with a letter and has at most 63 characters", app.name)))
 		}
 		if slices.ContainsFunc(apps[:i], func(other *App) bool { return other.name == app.name }) {
-			problems = append(problems, fmt.Errorf("two apps are named %q", app.name))
+			problems = append(problems, app.defined.problem(fmt.Errorf("two apps are named %q", app.name)))
 		}
 		workloads := []manifest.Workload{}
 		for _, w := range app.workloads {
@@ -90,7 +91,7 @@ func define(app *App, w workload) (*definition, error) {
 	w.define(d)
 	problems := make([]error, len(d.problems))
 	for i, problem := range d.problems {
-		problems[i] = fmt.Errorf("app %s, %s %q: %w", app.name, kind, name, problem)
+		problems[i] = app.places[w].problem(fmt.Errorf("app %s, %s %q: %w", app.name, kind, name, problem))
 	}
 	return d, errors.Join(problems...)
 }

@@ -37,7 +37,7 @@ from lazycloud.contracts.api import (
     PreviewRequest,
     PreviewState,
 )
-from lazycloud.control import DEPLOY_TIMEOUT_SECONDS, api_session
+from lazycloud.control import DEPLOY_TIMEOUT_SECONDS, api_session, valid_request
 from lazycloud.exceptions import ApiConnectionError, ApiError, ProgramError, SdkError
 from lazycloud.programs import WorkloadDefinition, WorkloadSource
 from lazycloud.session.interrupts import uninterrupted
@@ -417,7 +417,7 @@ def serve_workload(
     app = workload.app
     with terminal.step("Preview", "starting") as step:
         preview = create_preview(
-            client, selected, app, PreviewRequest(spec=spec, timeout_seconds=timeout)
+            client, selected, app, valid_request(PreviewRequest, spec=spec, timeout_seconds=timeout)
         )
         try:
             while preview.state is PreviewState.starting:

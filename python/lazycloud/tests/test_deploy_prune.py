@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.api_server import TEAM, FakeApi, serve_deployment
+from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, json_reply, serve_deployment
 from tests.cli import invoke_cli
 from tests.project import go_program, go_workload, import_project, write_files
+from tests.records import APP_ID, app_record
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
@@ -48,6 +49,22 @@ def test_every_app_takes_its_workloads_before_any_app_is_pruned_and_a_plan_deplo
         ("live", True, ["job"]),
         ("gone", True, []),
     ]
+
+
+def test_a_deploy_returns_the_names_it_pruned_as_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
+) -> None:
+    apps = import_project(tmp_path, monkeypatch, "apps", APPS)
+    serve_deployment(fake_api, set())
+
+    @fake_api.route("POST", f"{TEAM}/apps/gone/deployments")
+    def pruned(_: ApiRequest) -> Reply:
+        gone = app_record(APP_ID, name="gone")
+        return json_reply(
+            {"app": gone, "releases": [], "pruned": ["nightly"], "removed_versions": 1}
+        )
+
+    assert apps.gone.deploy(prune=True).pruned == ["nightly"]
 
 
 SHARED_APP = {

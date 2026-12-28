@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import io
+import re
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
+from lazycloud.exceptions import ProgramError
 
 from tests.api_server import FakeApi, serve_deployment
 from tests.cli import invoke_cli
@@ -90,3 +92,29 @@ def test_a_project_that_keeps_its_package_under_src_loads_in_its_container_as_it
         check=False,
     )
     assert ran.stdout == f"{answer}\n", ran.stderr
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        'app.pod("web", ports={"http": 70_000})',
+        "@app.function(on_error=lambda context: None)\ndef hooked(): ...",
+        "def make():\n    @app.function()\n    def nested(): ...\nmake()",
+        "@app.function()\ndef locked(lock: threading.Lock): ...",
+    ],
+    ids=["pod port", "hook in no module", "handler in a function", "argument JSON cannot carry"],
+)
+def test_a_definition_no_container_could_run_is_refused_at_its_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi, definition: str
+) -> None:
+    source = f'import threading\nimport lazycloud\napp = lazycloud.App("shop")\n{definition}\n'
+    write_files(tmp_path, {"shop_app.py": source})
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    serve_deployment(fake_api, set())
+
+    refused = invoke_cli("deploy", "shop_app.py")
+
+    assert isinstance(refused.exception, ProgramError)
+    assert re.match(r"shop_app\.py:\d+: ", str(refused.exception))
+    assert fake_api.calls("POST", ".*/deployments") == []

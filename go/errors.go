@@ -15,7 +15,8 @@ type ConfigurationError struct{ Message string }
 func (e *ConfigurationError) Error() string { return e.Message }
 
 // APIError is an answer that refused a request, from the platform or, with an
-// empty Code, from an object store or a proxy on the way.
+// empty Code, from an object store or a proxy on the way. A file too large for
+// a sandbox is refused with one before it is sent.
 type APIError struct {
 	StatusCode int
 	Code       ErrorCode

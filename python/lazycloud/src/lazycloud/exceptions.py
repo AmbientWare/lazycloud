@@ -18,9 +18,10 @@ class ConfigurationError(SdkError):
 
 
 class ApiError(SdkError):
-    """An answer that refused a request.
+    """A refused request.
 
-    It is the platform's, or, with no `code`, one of an object store or a proxy on the way.
+    The platform refused it, or, with no `code`, an object store or a proxy on the way did. A
+    request the platform never accepts, such as one with a bad name, is refused before it is sent.
     """
 
     def __init__(self, *, status_code: int, code: api.ErrorCode | None, message: str) -> None:

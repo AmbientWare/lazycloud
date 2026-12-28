@@ -40,6 +40,14 @@ func TestAPopWhoseAnswerWasLostIsNotRepeated(t *testing.T) {
 	}
 }
 
+func TestAPoppedValueOfAnotherTypeIsInTheError(t *testing.T) {
+	newPlatform(t, map[string]route{"POST /queues/jobs/pop": replyJSON(map[string]any{"message": []byte(`{"order":"o-7"}`)})})
+	_, found, err := Queue[int]{Name: "jobs"}.Pop(t.Context())
+	if found || err == nil || !strings.Contains(err.Error(), `{"order":"o-7"}`) {
+		t.Fatalf("got %v, %v", found, err)
+	}
+}
+
 func TestAPresignedURLsSignatureStaysOutOfErrors(t *testing.T) {
 	store := objectStore(t, drop)
 	newPlatform(t, map[string]route{"POST /volumes/data/files/url": replyJSON(map[string]any{"url": store.URL + "/object?signature=secret"})})

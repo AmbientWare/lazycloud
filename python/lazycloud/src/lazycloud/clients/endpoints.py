@@ -16,9 +16,9 @@ from lazycloud.contracts.api import (
     PreviewChanges,
     PreviewRequest,
 )
+from lazycloud.control import valid_request
 
 PREVIEW_WAIT_SECONDS = 60
-_WAIT_MARGIN_SECONDS = 15.0
 _SYNC_TIMEOUT_SECONDS = 300.0
 
 
@@ -31,12 +31,11 @@ def create_preview(client: ApiClient, workspace: str, app: str, request: Preview
 def get_preview(
     client: ApiClient, workspace: str, preview: str, *, wait_seconds: int = 0
 ) -> Preview:
-    return client._send(
+    return client._held(
         Preview,
         "GET",
         workspace_path(workspace, "previews", str(preview)),
-        params={"wait_seconds": wait_seconds} if wait_seconds else None,
-        read_timeout=wait_seconds + _WAIT_MARGIN_SECONDS if wait_seconds else None,
+        wait_seconds=wait_seconds,
     )
 
 
@@ -100,7 +99,9 @@ def http_request_logs(client: ApiClient, workspace: str, request: str) -> list[C
 
 
 def create_domain(client: ApiClient, hostname: str) -> Domain:
-    return client._send(Domain, "POST", "/v1/domains", body=DomainRequest(hostname=hostname))
+    return client._send(
+        Domain, "POST", "/v1/domains", body=valid_request(DomainRequest, hostname=hostname)
+    )
 
 
 def list_domains(client: ApiClient) -> list[Domain]:

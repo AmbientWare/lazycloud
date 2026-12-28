@@ -240,10 +240,9 @@ class LoginBrowser:
         address = callback_address(url)
         if address is not None and address not in self.forwarded:
             host, port = address
-            # These agents advertise localhost while listening on IPv4. Bind
-            # both local families explicitly so a partial port collision fails.
-            target = "127.0.0.1" if host == "localhost" else host
-            target = f"[{target}]" if target == "::1" else target
+            target = "[::1]" if host == "::1" else host
+            # OpenSSH binds localhost if either family is free, so name both and a
+            # port taken on one of them fails.
             bindings = ["127.0.0.1", "[::1]"] if host == "localhost" else [target]
             forwards = [
                 argument

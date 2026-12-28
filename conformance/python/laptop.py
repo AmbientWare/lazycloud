@@ -9,6 +9,7 @@ import tempfile
 import zipfile
 from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -319,6 +320,42 @@ def docker(sandbox: str) -> list[str]:
     return services
 
 
+def refusals(sandbox: str, stopped: str) -> dict[str, Any]:
+    box = lazycloud.connect_sandbox(sandbox)
+    ran = box.start(["true"])
+    ended = [ran.wait().exit_code, ran.info().exit_code, ran.wait().exit_code]
+    large = Path(tempfile.mkdtemp()) / "model.pt"
+    with large.open("wb") as file:
+        file.truncate((64 << 20) + 1)
+    uploading = partial(box.files.upload, large, "models/model.pt")
+    downloading = partial(box.files.read, "models/model.pt")
+    connecting = partial(lazycloud.connect_sandbox, stopped)
+    return {
+        "ended": ended,
+        "refused": [refusal(uploading), refusal(downloading)],
+        "said": [said(act) for act in (uploading, downloading, box.docker.images, connecting)],
+    }
+
+
+def saves(sandbox: str) -> dict[str, Any]:
+    box = lazycloud.connect_sandbox(sandbox)
+    saved = [box.snapshot(), box.create_image()]
+    failing = (box.snapshot, box.create_image)
+    return {
+        "saved": saved,
+        "refused": [refusal(act) for act in failing],
+        "said": [said(act) for act in failing],
+    }
+
+
+def said(action: Callable[[], object]) -> str:
+    try:
+        action()
+    except lazycloud.SdkError as error:
+        return str(error)
+    return ""
+
+
 def images() -> dict[str, Any]:
     built, why = True, ""
     try:
@@ -331,6 +368,22 @@ def images() -> dict[str, Any]:
         "built": built,
         "why": bool(why),
     }
+
+
+def context() -> bool:
+    folder = Path(tempfile.mkdtemp())
+    (folder / "notes").mkdir()
+    for name, content in {
+        "Dockerfile": "FROM busybox\nCOPY . /files\n",
+        "run.sh": "echo again\n" * 1000,
+        "notes/a.txt": "alpha",
+        "notes/ü.txt": "umlaut",
+        "notes-1.txt": "",
+    }.items():
+        (folder / name).write_text(content)
+        (folder / name).chmod(0o644)
+    (folder / "run.sh").chmod(0o755)
+    return lazycloud.Image(dockerfile=folder / "Dockerfile").verify().valid
 
 
 def disks() -> dict[str, Any]:
@@ -416,7 +469,10 @@ PARTS: list[Callable[..., Any]] = [
     snapshots,
     artifacts,
     docker,
+    refusals,
+    saves,
     images,
+    context,
     disks,
     volumes,
     databases,

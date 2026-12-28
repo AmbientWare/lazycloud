@@ -168,10 +168,11 @@ class SandboxDocker:
         while not self._ready:
             try:
                 asked = self._sandbox.run(["docker", "info"], timeout=INFO_TIMEOUT_SECONDS)
-                self._ready = asked.exit_code == 0
-                problem = asked.stderr or asked.stdout
-            except SandboxProcessError as exc:
+            except TimeoutError as exc:
                 problem = str(exc)
+            else:
+                self._ready = asked.exit_code == 0
+                problem = asked.stderr or asked.stdout or "docker info failed"
             if self._ready:
                 return
             if time.monotonic() >= deadline:

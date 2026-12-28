@@ -30,6 +30,9 @@ func (v Volume) volumeSpec() (api.VolumeMountSpec, error) {
 	if v.Name == "" {
 		return api.VolumeMountSpec{}, errors.New("a volume needs a Name")
 	}
+	if !path.IsAbs(v.Path()) {
+		return api.VolumeMountSpec{}, fmt.Errorf("volume %s: MountPath must be absolute, not %q", v.Name, v.MountPath)
+	}
 	return api.VolumeMountSpec{
 		Name:      v.Name,
 		MountPath: new(v.Path()),
@@ -40,6 +43,9 @@ func (v Volume) volumeSpec() (api.VolumeMountSpec, error) {
 func (b CloudBucket) volumeSpec() (api.VolumeMountSpec, error) {
 	if b.Name == "" || b.MountPath == "" || b.AccessKey == "" || b.SecretKey == "" {
 		return api.VolumeMountSpec{}, fmt.Errorf("bucket %q needs a Name, a MountPath, and an AccessKey and SecretKey that name workspace secrets", b.Name)
+	}
+	if !path.IsAbs(b.MountPath) {
+		return api.VolumeMountSpec{}, fmt.Errorf("bucket %s: MountPath must be absolute, not %q", b.Name, b.MountPath)
 	}
 	prefix := strings.TrimLeft(strings.TrimSpace(b.Prefix), "/")
 	if slices.Contains(strings.Split(prefix, "/"), "..") {

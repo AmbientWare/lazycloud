@@ -32,6 +32,22 @@ def image_record(
     return record
 
 
+def process_record(**extra: object) -> dict[str, object]:
+    return {
+        "process_id": "p",
+        "pid": 7,
+        "command": "sleep 60",
+        "running": False,
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "stdout_truncated": False,
+        "stderr_truncated": False,
+        "started_at": NOW,
+        **extra,
+    }
+
+
 def machine_record(machine_id: str, name: str, **extra: object) -> dict[str, object]:
     return {
         "id": machine_id,

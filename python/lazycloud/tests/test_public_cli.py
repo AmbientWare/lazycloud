@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from lazycloud.cli.main import start as client_start
 
-from tests.api_server import FakeApi
+from tests.api_server import TEAM, FakeApi, json_reply
+from tests.project import write_files
+from tests.records import app_record, record_id, workload_record
 
 
 @pytest.mark.parametrize(
@@ -68,3 +74,43 @@ def test_a_destructive_command_without_a_terminal_does_nothing_unless_given_yes(
     assert captured.out == ""
     assert json.loads(captured.err)["error"]["type"] == "confirmation_required"
     assert fake_api.requests == []
+
+
+@pytest.mark.parametrize(
+    ("typed", "offered"),
+    [
+        (("app", "pause", ""), ["billing", "reports"]),
+        (("workload", "stop", "ni"), ["nightly"]),
+        (("workload", "stop", "ni", "--app", "bi"), ["billing"]),
+        (("run", "tools", ":", "h"), ["hello"]),
+    ],
+    ids=["app", "workload", "app option", "reference"],
+)
+def test_tab_in_bash_offers_the_names_that_fit(
+    tmp_path: Path, fake_api: FakeApi, typed: tuple[str, ...], offered: list[str]
+) -> None:
+    apps = [app_record(record_id(n), name=name) for n, name in enumerate(["billing", "reports"], 1)]
+    workloads = [
+        workload_record(record_id(n), name) for n, name in enumerate(["nightly", "weekly"], 1)
+    ]
+    fake_api.route("GET", f"{TEAM}/apps")(lambda _: json_reply({"apps": apps}))
+    fake_api.route("GET", f"{TEAM}/workloads")(lambda _: json_reply({"workloads": workloads}))
+    tools = 'import lazycloud\napp = lazycloud.App("tools")\n@app.function()\ndef hello(): ...\n'
+    write_files(tmp_path, {"tools.py": tools})
+    words = ("lazycloud", *typed)
+
+    completed = subprocess.run(
+        [Path(sys.executable).parent / "lazycloud"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "_LAZYCLOUD_COMPLETE": "complete_bash",
+            "COMP_WORDS": "\n".join(words),
+            "COMP_CWORD": str(len(words) - 1),
+        },
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+    assert (completed.stdout.split(), completed.stderr) == (offered, "")

@@ -293,20 +293,20 @@ class Image:
             credentials=definition.base_image_credentials,
             architecture=definition.architecture.value,
             env=definition.env,
-            secrets=[secret.root for secret in definition.secrets or ()],
+            secrets=list(definition.secrets or ()),
             gpu=definition.gpu,
         )
         image._python_version = (
             f"micromamba{release}" if release is not None and definition.micromamba else release
         )
-        image._python_packages = tuple(package.root for package in definition.python_packages or ())
+        image._python_packages = tuple(definition.python_packages or ())
         image._follows_machine = declared.follows_machine
         image._steps = (
             *(
                 ImageBuildStep.model_validate(step.model_dump(exclude_none=True))
                 for step in definition.steps or ()
             ),
-            *_shell_steps([command.root for command in definition.commands or ()]),
+            *_shell_steps(definition.commands or ()),
         )
         image._dockerfile = definition.dockerfile
         image._agents = tuple(Agent(agent) for agent in declared.agents or ())
@@ -453,13 +453,13 @@ class Image:
         else:
             files = _context_files(context, patterns)
         buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for relative_path in files:
-                source = context / relative_path
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+            for name in sorted(Path(file).as_posix() for file in files):
+                source = context / name
                 _assert_safe_context_source(context, source)
-                info = zipfile.ZipInfo(str(relative_path).replace("\\", "/"))
-                info.date_time = (1980, 1, 1, 0, 0, 0)
-                info.compress_type = zipfile.ZIP_DEFLATED
+                info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_STORED
+                info.create_system = 3
                 info.external_attr = (source.stat().st_mode & 0o777) << 16
                 with source.open("rb") as handle:
                     archive.writestr(info, handle.read())

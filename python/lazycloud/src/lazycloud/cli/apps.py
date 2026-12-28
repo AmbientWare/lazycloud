@@ -8,7 +8,7 @@ from pydantic import JsonValue
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud.cli.app_export import app_export
-from lazycloud.cli.components.options import WorkspaceOption, YesOption
+from lazycloud.cli.components.options import AppArgument, WorkspaceOption, YesOption
 from lazycloud.cli.components.output import emit, emit_deleted, emit_list, table
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.clients.api import pages
@@ -17,8 +17,6 @@ from lazycloud.control import api_session
 
 app_app = typer.Typer(help="Manage deployed apps.")
 app_app.command("export", help="Write a typed package that calls an app.")(app_export)
-
-AppArgument = Annotated[str, typer.Argument(metavar="APP", help="App name or ID.")]
 
 
 @app_app.command("list", help="List deployed apps.")

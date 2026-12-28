@@ -146,6 +146,21 @@ func TestWaitingForADatabaseThatFailedIsAnError(t *testing.T) {
 	}
 }
 
+func TestADatabaseWaitThatRunsOutSaysWhatItWaitedFor(t *testing.T) {
+	database := map[string]any{"id": taskNumber(4), "name": "main", "engine": "postgres", "status": map[string]any{
+		"phase": "starting", "reason": "waiting_for_host",
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	newPlatform(t, map[string]route{
+		"GET /databases":      replyJSON(map[string]any{"databases": []any{database}}),
+		"GET /databases/{id}": func(http.ResponseWriter, *http.Request) { cancel() },
+	})
+	_, err := (Postgres{Name: "main"}).Wait(ctx)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "database main to be ready: it is still starting (waiting for host)") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestAWorkloadReadsTheDatabasesItLists(t *testing.T) {
 	configure(t, nil)
 	t.Setenv("LAZYCLOUD_DB_MAIN_URL", "postgres://main")
@@ -167,8 +182,8 @@ func TestAWorkloadReadsTheDatabasesItLists(t *testing.T) {
 	if _, err := (Valkey{Name: "other"}).URL(); !errors.As(err, &unlisted) || unlisted.Secret != "LAZYCLOUD_DB_OTHER_URL" {
 		t.Errorf("a database that is not listed gave %v", err)
 	}
-	if _, err := (Postgres{Name: "main"}).ReadURL(); err == nil {
-		t.Error("a single database gave a read address")
+	if _, err := (Postgres{Name: "single"}).ReadURL(); !errors.As(err, &unlisted) || !strings.Contains(err.Error(), "HighAvailability") {
+		t.Errorf("a single database's read address gave %v", err)
 	}
 }
 

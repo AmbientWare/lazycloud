@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 import urllib.error
@@ -133,6 +134,15 @@ def current_installation() -> Installation:
         home=Path.home(),
         cwd=Path.cwd(),
     )
+
+
+def upgrade_command() -> str:
+    if runs_as_a_tool():
+        return "lazycloud update"
+    installation = current_installation()
+    if installation.kind is InstallerKind.uv_project:
+        return f"uv sync --upgrade-package {DISTRIBUTION}"
+    return shlex.join(installation.command)
 
 
 def runs_as_a_tool() -> bool:

@@ -165,7 +165,8 @@ type FunctionOptions struct {
 // HTTPOptions configures what serves HTTP.
 type HTTPOptions struct {
 	Domain string
-	// Timeout bounds one request; three minutes when zero.
+	// Timeout is how long a request waits for its answer to start; two minutes
+	// when zero, and at most.
 	Timeout time.Duration
 	// Workers is how many processes a container runs, and Concurrency how many
 	// requests each serves at once.

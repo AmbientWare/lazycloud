@@ -18,7 +18,7 @@ from lazycloud.contracts.api import (
     ErrorCode,
     PresignArtifactRequest,
 )
-from lazycloud.control import StorageObject, storage_client
+from lazycloud.control import StorageObject, storage_client, valid_request
 from lazycloud.exceptions import (
     ApiError,
     ArtifactNotFoundError,
@@ -124,8 +124,11 @@ class Artifact:
         return SavedArtifact(artifact_id, workspace=self.workspace)
 
     def _upload(self, client: StorageClient, task: str, file: Path) -> str:
-        request = CreateArtifactRequest(
-            task_id=task, filename=self.name or file.name, size_bytes=file.stat().st_size
+        request = valid_request(
+            CreateArtifactRequest,
+            task_id=task,
+            filename=self.name or file.name,
+            size_bytes=file.stat().st_size,
         )
         if self.content_type:
             request.content_type = self.content_type
@@ -187,7 +190,7 @@ class SavedArtifact(StorageObject):
         artifact = self._known_id()
         try:
             return self._client.presign_artifact(
-                artifact, PresignArtifactRequest(expires_seconds=expires)
+                artifact, valid_request(PresignArtifactRequest, expires_seconds=expires)
             )
         except ApiError as exc:
             raise self._refused(exc) from exc

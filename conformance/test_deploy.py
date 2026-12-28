@@ -31,7 +31,7 @@ from tests.api_server import (
     serve_deployment,
 )
 from tests.databases_api import serve_databases
-from tests.records import container_record, image_record
+from tests.records import container_record, image_record, process_record
 
 SUITE = Path(__file__).parent
 LANGUAGES: dict[str, Any] = json.loads((SUITE / "languages.json").read_text())
@@ -54,6 +54,9 @@ SANDBOXES = ["empty", "workshop", "sealed"]
 ELF_MACHINES = {"amd64": 62, "arm64": 183}
 PROGRAM_LIMIT = 60
 SANDBOX_ID = "00000000-0000-4000-8000-000000000001"
+STOPPED_ID = "00000000-0000-4000-8000-000000000002"
+SAVED_ID = "00000000-0000-4000-8000-000000000003"
+FAILED_ID = "00000000-0000-4000-8000-000000000004"
 SANDBOX_COMMANDS = """
 /workspace docker info
 /workspace docker info
@@ -100,6 +103,14 @@ httpx.get = latest
 start()
 """
 COMPOSE_FILE = b"services:\n  web: {image: nginx}\n  db: {image: postgres}\nvolumes: {data: {}}\n"
+
+
+def serve_sandbox(api: FakeApi, sandbox: str) -> None:
+    ready = container_record(
+        SANDBOX_ID, SANDBOX_ID, "ready", name="scratch", kind="sandbox", keep_warm_seconds=600
+    )
+    api.route("POST", f"{sandbox}/connect")(lambda request: json_reply(ready))
+    api.route("GET", sandbox)(lambda request: json_reply(ready))
 
 
 @contextmanager
@@ -349,23 +360,9 @@ def test_a_sandboxs_docker_operations_run_the_command_they_name(
     tmp_path: Path, language: str
 ) -> None:
     sandbox = f"{TEAM}/containers/{SANDBOX_ID}"
-    ended: dict[str, object] = {
-        "pid": 12,
-        "process_id": "p",
-        "command": "",
-        "running": False,
-        "exit_code": 0,
-        "stdout": "",
-        "stderr": "",
-        "stdout_truncated": False,
-        "stderr_truncated": False,
-    }
+    ended: dict[str, object] = process_record()
     with running_fake_api() as api:
-        ready = container_record(
-            SANDBOX_ID, SANDBOX_ID, "ready", name="scratch", kind="sandbox", keep_warm_seconds=600
-        )
-        api.route("POST", f"{sandbox}/connect")(lambda request: json_reply(ready))
-        api.route("GET", sandbox)(lambda request: json_reply(ready))
+        serve_sandbox(api, sandbox)
 
         @api.route("POST", f"{sandbox}/processes")
         def start(request: ApiRequest) -> Reply:
@@ -386,6 +383,91 @@ def test_a_sandboxs_docker_operations_run_the_command_they_name(
     assert sorted(services) == ["db", "web"]
     read = [request.query["path"] for request in api.calls("GET", f"{sandbox}/files/content")]
     assert read == [["/workspace/docker-compose.yml"], ["/srv/dev.yml"]]
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_a_sandbox_says_at_once_why_it_cannot_do_something(tmp_path: Path, language: str) -> None:
+    sandbox, stopped = f"{TEAM}/containers/{SANDBOX_ID}", f"{TEAM}/containers/{STOPPED_ID}"
+    with running_fake_api() as api:
+        serve_sandbox(api, sandbox)
+
+        @api.route("POST", f"{sandbox}/processes")
+        def start(request: ApiRequest) -> Reply:
+            if request.json()["args"][0] == "docker":
+                return error_reply("invalid_request", "no docker in this image", 400)
+            return json_reply(process_record(running=True, exit_code=None))
+
+        api.route("GET", f"{sandbox}/processes/p")(lambda request: json_reply(process_record()))
+        api.route("GET", f"{sandbox}/files/content")(
+            lambda request: error_reply("payload_too_large", "larger than 67108864 bytes", 413)
+        )
+        api.route("POST", f"{stopped}/connect")(
+            lambda request: error_reply("conflict", "the container has stopped", 409)
+        )
+        gone: Json = container_record(
+            STOPPED_ID, SANDBOX_ID, "stopped", name="scratch", kind="sandbox", keep_warm_seconds=600
+        )
+        api.route("GET", stopped)(
+            lambda request: json_reply({**gone, "exit_message": "the disk is full"})
+        )
+        laptop: list[str] = [*LANGUAGES[language]["laptop"], "refusals", SANDBOX_ID, STOPPED_ID]
+        seen = json.loads(run(api, SUITE / language, tmp_path, *laptop))
+    assert seen["ended"] == [0, 0, 0]
+    assert len(api.calls("GET", f"{sandbox}/processes/p")) == 1
+    assert seen["refused"] == ["payload_too_large", "payload_too_large"]
+    assert not api.calls("PUT", f"{sandbox}/files/content")
+    uploaded, downloaded, docker, connected = seen["said"]
+    for told in uploaded, downloaded:
+        assert "models/model.pt" in told
+        assert "64 MiB" in told
+        assert "in a volume" in told
+    assert "67108865 bytes" in uploaded
+    assert "no docker in this image" in docker
+    assert len(api.calls("POST", f"{sandbox}/processes")) == 2
+    assert "the disk is full" in connected
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_saving_a_sandbox_ends_with_what_was_saved_or_why_it_was_not(
+    tmp_path: Path, language: str
+) -> None:
+    sandbox = f"{TEAM}/containers/{SANDBOX_ID}"
+    saved = {"snapshots": SAVED_ID, "filesystem-images": f"img_{'0' * 24}"}
+    with running_fake_api() as api:
+        serve_sandbox(api, sandbox)
+
+        def serve(started: str, read: str, pending: Json, done: Json, failed: Json) -> None:
+            def start(_: ApiRequest) -> Reply:
+                again = len(api.calls("POST", f"{sandbox}/{started}")) > 1
+                return json_reply({**pending, "id": FAILED_ID if again else SAVED_ID}, 201)
+
+            @api.route("GET", f"{TEAM}/{read}/{SAVED_ID}")
+            def finish(_: ApiRequest) -> Reply:
+                waits = len(api.calls("GET", f"{TEAM}/{read}/{SAVED_ID}")) < 2
+                return json_reply({**pending, **({} if waits else done), "id": SAVED_ID})
+
+            api.route("POST", f"{sandbox}/{started}")(start)
+            api.route("GET", f"{TEAM}/{read}/{FAILED_ID}")(
+                lambda request: json_reply({**pending, **failed, "id": FAILED_ID})
+            )
+
+        snapshot: Json = {
+            "container_id": SANDBOX_ID,
+            "release_id": SANDBOX_ID,
+            "state": "pending",
+            "created_at": "2026-01-02T03:04:05Z",
+        }
+        full: Json = {"state": "failed", "failure": "the disk is full"}
+        serve("snapshots", "memory-snapshots", snapshot, {"state": "available"}, full)
+        published: Json = {"state": "published", "image_id": saved["filesystem-images"]}
+        serve("filesystem-images", "filesystem-images", {"state": "publishing"}, published, full)
+        laptop: list[str] = [*LANGUAGES[language]["laptop"], "saves", SANDBOX_ID]
+        seen = json.loads(run(api, SUITE / language, tmp_path, *laptop))
+    assert seen["saved"] == list(saved.values())
+    assert seen["refused"] == ["conflict", "conflict"]
+    snapshot_said, image_said = seen["said"]
+    assert "the snapshot failed: the disk is full" in snapshot_said
+    assert "publishing the filesystem failed: the disk is full" in image_said
 
 
 @pytest.mark.parametrize("ending", ["accepted", "refused"])
