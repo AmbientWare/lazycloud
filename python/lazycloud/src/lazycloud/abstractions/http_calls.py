@@ -1,196 +1,219 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast
+from functools import partial
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast, get_args
 from urllib.parse import urlencode
 
 from pydantic import JsonValue
 
+from lazycloud._shared.arguments import read_result
 from lazycloud._shared.serialization import Reference, no_reference, to_json_value
-from lazycloud.abstractions.metadata import lifecycle_hooks, retry_policy_spec
-from lazycloud.control import api_client, require_workspace, resolve_control_client_config
+from lazycloud.control import ApiConnection
 from lazycloud.env import is_local
-from lazycloud.exceptions import SdkError
+from lazycloud.exceptions import (
+    ApiConnectionError,
+    ApiError,
+    ConfigurationError,
+    FunctionOperationError,
+    WorkloadNotFoundError,
+)
 from lazycloud.json_contracts import parse_json_value
 
 if TYPE_CHECKING:
-    from lazycloud._shared.tasks import RetryPolicy
-    from lazycloud.abstractions.image import ImageBuildResult
     from lazycloud.clients.api import ApiClient
-    from lazycloud.contracts.api import WorkloadSpec
 
-InvocationTargetName: TypeAlias = Literal["auto", "served", "deployed"]
-INVOCATION_TARGETS = ("auto", "served", "deployed")
+Via: TypeAlias = Literal["any", "preview", "deployed"]
+QueryParameters: TypeAlias = Mapping[str, object] | Iterable[tuple[str, object]]
 
 _REQUEST_MARGIN_SECONDS = 30.0
+_LOOKUP_SECONDS = 30.0
 
-
-class InvocationTargetError(SdkError):
-    pass
-
-
-@dataclass(frozen=True, slots=True)
-class InvocationOptions:
-    target: InvocationTargetName = "auto"
-    deployment_name: str | None = None
-    deployment_version: int | None = None
+lookup_connection = partial(ApiConnection, timeout_seconds=_LOOKUP_SECONDS)
 
 
 @dataclass(frozen=True, slots=True)
-class EndpointResponse:
+class RequestTarget:
+    via: Via = "any"
+    name: str | None = None
+    version: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.via not in get_args(Via):
+            raise ValueError(f"via must be one of: {', '.join(get_args(Via))}")
+        if self.via == "preview" and self.names_deployment:
+            raise ValueError("name and version choose a deployment; leave them out with a preview")
+
+    @property
+    def names_deployment(self) -> bool:
+        return self.name is not None or self.version is not None
+
+
+DEPLOYED = RequestTarget("deployed")
+
+
+class ResponseHeaders(Mapping[str, list[str]]):
+    """The values of each header, by its name in any case."""
+
+    __slots__ = ("_values",)
+
+    def __init__(self, headers: Iterable[tuple[str, str]]) -> None:
+        self._values: dict[str, list[str]] = {}
+        for name, value in headers:
+            self._values.setdefault(name.lower(), []).append(value)
+
+    def __getitem__(self, name: str) -> list[str]:
+        return self._values[name.lower()]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __repr__(self) -> str:
+        return repr(self._values)
+
+
+@dataclass(frozen=True, slots=True)
+class Response:
+    """What a workload answered."""
+
     status_code: int
     headers: Mapping[str, list[str]]
-    content: bytes
+    """The values of each header, by its name in any case."""
+    body: bytes
     url: str
 
-    @property
-    def text(self) -> str:
-        return self.content.decode("utf-8")
-
     def json(self) -> JsonValue:
-        return parse_json_value(self.text)
-
-    @property
-    def is_json(self) -> bool:
-        declared = self.headers.get("content-type", [""])[0]
-        media = declared.partition(";")[0].strip().lower()
-        return media == "application/json" or media.endswith("+json")
+        """The body read as JSON."""
+        return parse_json_value(self.body.decode("utf-8"))
 
 
-def text_answer(response: EndpointResponse) -> JsonValue:
-    return response.json() if response.is_json else response.text
+def is_json(response: Response) -> bool:
+    declared = response.headers.get("content-type", [""])[0]
+    media = declared.partition(";")[0].strip().lower()
+    return media == "application/json" or media.endswith("+json")
 
 
-def http_workload_spec(
-    owner: Any,
+def answer_value(response: Response) -> JsonValue:
+    return response.json() if is_json(response) else response.body.decode("utf-8")
+
+
+def read_answer(response: Response, returns: Any) -> Any:
+    from pydantic import TypeAdapter
+
+    body = successful(response).body
+    if returns is bytes:
+        return body
+    value = answer_value(response) if body else "" if returns is str else None
+    return read_result(TypeAdapter(returns), value)
+
+
+def successful(response: Response) -> Response:
+    if 200 <= response.status_code < 300:
+        return response
+    from pydantic import ValidationError
+
+    from lazycloud.contracts.api import Error
+
+    code = None
+    message = response.body.decode("utf-8", errors="replace") or "the answer has no body"
+    try:
+        refusal = Error.model_validate_json(response.body)
+    except ValidationError:
+        try:
+            described = response.json()
+        except ValueError:
+            described = None
+        if isinstance(described, dict) and isinstance(detail := described.get("detail"), str):
+            message = detail
+    else:
+        code, message = refusal.code, refusal.message
+    raise ApiError(status_code=response.status_code, code=code, message=message)
+
+
+def send_to_workload(
+    connection: ApiConnection,
+    kind: Literal["endpoint", "web"],
+    app: str,
+    name: str,
     *,
-    kind: str,
-    source_sha256: str,
-    image: ImageBuildResult,
-    concurrency: int | None,
-    keep_warm: int | None,
-    max_pending_tasks: int | None,
-    retry_policy: RetryPolicy | None = None,
-    route: str | None = None,
-    methods: list[str] | None = None,
-) -> WorkloadSpec:
-    from lazycloud.abstractions.function import (
-        autoscaler_spec,
-        base_workload_spec,
-        set_python_handler,
-        validated_workload_spec,
-    )
-    from lazycloud.exceptions import FunctionOperationError
+    workspace: str | None,
+    timeout: int | None,
+    target: RequestTarget = DEPLOYED,
+    authorized: bool = True,
+    method: str,
+    path: str = "",
+    query: QueryParameters | None = None,
+    headers: Mapping[str, object] | None = None,
+    body: bytes | str | None = None,
+    json: object | None = None,
+) -> Response:
+    """Send one request to what `target` chooses; `authorized` says whether a preview needs a token.
 
-    http: dict[str, Any] = {"kind": kind}
-    if owner.workers is not None:
-        http["workers"] = owner.workers
-    if route is not None:
-        http["route"] = "/" + route.lstrip("/")
-    if methods:
-        http["methods"] = [method.strip().upper() for method in methods if method.strip()]
-    if owner.domain:
-        http["domain"] = owner.domain.strip().rstrip(".").lower()
-    spec = base_workload_spec(
-        owner,
-        kind="endpoint" if kind == "endpoint" else "web",
-        source_sha256=source_sha256,
-        image=image,
-    )
-    set_python_handler(spec, owner.handler_reference())
-    if concurrency is not None:
-        spec["concurrency"] = concurrency
-    spec["http"] = http
-    if owner.timeout_seconds is not None:
-        spec["timeout_seconds"] = owner.timeout_seconds
-    if keep_warm is not None:
-        spec["keep_warm_seconds"] = keep_warm
-    if max_pending_tasks is not None:
-        spec["max_pending_tasks"] = max_pending_tasks
-    if owner.autoscaler is not None:
-        spec["autoscaler"] = autoscaler_spec(owner.autoscaler)
-    if retry_policy is not None:
-        spec["retry_policy"] = retry_policy_spec(retry_policy)
-    if owner.authorized is False:
-        spec["authorized"] = False
-    if owner.checkpoint_enabled:
-        spec["checkpoint"] = {}
-    contract = owner.client_contract()
-    if contract is not None:
-        spec["client_contract"] = contract.model_dump(mode="json", exclude_unset=True)
-    hooks = lifecycle_hooks(owner)
-    if hooks:
-        spec["lifecycle_hooks"] = hooks
-    return validated_workload_spec(
-        spec, label=f"{kind} {owner.resource_name}", error=FunctionOperationError
+    A deployment says that itself.
+    """
+    client, selected = connection.session(workspace)
+    url = _preview_url(kind, app, name, target, client=client, workspace=selected)
+    if url is None:
+        url, authorized = _deployed_address(
+            client, selected, app, kind, target.name or name, target.version
+        )
+    return _send_request(
+        url,
+        method=method,
+        path=path,
+        query=query,
+        headers=headers,
+        body=body,
+        json=json,
+        token=client.token if authorized else None,
+        timeout=timeout,
     )
 
 
-def resolve_url(
-    owner: Any, *, kind: str, options: InvocationOptions
-) -> tuple[str, str | None, float]:
+def _preview_url(
+    kind: str, app: str, name: str, target: RequestTarget, *, client: ApiClient, workspace: str
+) -> str | None:
     from lazycloud.abstractions.serve import read_serve_preview
 
-    target = options.target.strip().lower()
-    if target not in INVOCATION_TARGETS:
-        raise InvocationTargetError(f"target must be one of: {', '.join(INVOCATION_TARGETS)}")
-    names_deployment = options.deployment_name is not None or options.deployment_version is not None
-    if names_deployment and target == "served":
-        raise InvocationTargetError(
-            "deployment_name and deployment_version can only be used with auto or deployed targets"
+    if target.via != "deployed" and not target.names_deployment and is_local():
+        preview = read_serve_preview(
+            kind=kind, name=name, app=app, workspace=workspace, client=client
         )
-    config = resolve_control_client_config(timeout_seconds=30)
-    client = api_client(config)
-    workspace = require_workspace(config)
-    timeout = request_timeout(owner.timeout_seconds)
-    name = owner.resource_name
-    if target in {"auto", "served"} and not names_deployment and is_local():
-        record = read_serve_preview(
-            kind=kind,
-            name=name,
-            app=owner._app_slug,
-            workspace=workspace,
-            client=client,
+        if preview is not None:
+            return preview.url
+    if target.via == "preview":
+        raise ConfigurationError(
+            f"no preview of {kind} {app}.{name} is running; start one with `lazycloud serve`"
         )
-        if record is not None:
-            token = config.token if owner.authorized is not False else None
-            return record.url, token, timeout
-        if target == "served":
-            raise InvocationTargetError(f"no active served {kind} target found for {name}")
-    url, authorized = deployed_address(
-        client,
-        workspace,
-        owner._app_slug,
-        kind,
-        options.deployment_name or name,
-        version=options.deployment_version,
-    )
-    return url, config.token if authorized else None, timeout
+    return None
 
 
-def deployed_address(
+def _deployed_address(
     client: ApiClient,
     workspace: str,
     app: str,
-    kind: str,
+    kind: Literal["endpoint", "web"],
     name: str,
-    *,
-    version: int | None = None,
+    version: int | None,
 ) -> tuple[str, bool]:
     from lazycloud.contracts.api import WorkloadKind
 
-    selected = WorkloadKind.endpoint if kind == "endpoint" else WorkloadKind.web
-    workload = client.get_workload(workspace, app, selected, name, version=version)
+    try:
+        workload = client.get_workload(workspace, app, WorkloadKind(kind), name, version=version)
+    except ApiError as exc:
+        if exc.status_code == 404:
+            reference = f"{app}.{name}" + (f"-v{version}" if version is not None else "")
+            raise WorkloadNotFoundError(reference) from exc
+        raise
     if workload.http is None:
-        raise InvocationTargetError(f"{kind} {name} has no HTTP address")
+        raise FunctionOperationError(f"{kind} {app}.{name} has no HTTP address")
     url = workload.http.version_url if version is not None else workload.http.url
     return url, workload.release.spec.authorized is not False
-
-
-def request_timeout(timeout_seconds: int | None) -> float:
-    return (timeout_seconds or 180) + _REQUEST_MARGIN_SECONDS
 
 
 def request_method(methods: Iterable[str]) -> str:
@@ -216,21 +239,23 @@ def parameter_texts(value: object) -> list[str]:
     ]
 
 
-def send_request(
+def _send_request(
     url: str,
     *,
     method: str,
     path: str = "",
-    json_body: object | None = None,
-    data: bytes | str | None = None,
+    query: QueryParameters | None = None,
     headers: Mapping[str, object] | None = None,
-    params: Mapping[str, object] | Iterable[tuple[str, object]] | None = None,
+    body: bytes | str | None = None,
+    json: object | None = None,
     token: str | None,
-    timeout_seconds: float,
-) -> EndpointResponse:
+    timeout: int | None,
+) -> Response:
     import httpx
 
-    target = url.rstrip("/") + "/" + path.lstrip("/") if path else url
+    if body is not None and json is not None:
+        raise ValueError("a request has a body or json, not both")
+    address = url.rstrip("/") + "/" + path.lstrip("/") if path else url
     request_headers = {
         name: ",".join(texts)
         for name, value in (headers or {}).items()
@@ -239,49 +264,42 @@ def send_request(
     if token and not any(key.lower() == "authorization" for key in request_headers):
         request_headers["Authorization"] = f"Bearer {token}"
     given = (
-        cast("Mapping[str, object]", params).items()
-        if isinstance(params, Mapping)
-        else params or ()
+        cast("Mapping[str, object]", query).items() if isinstance(query, Mapping) else query or ()
     )
-    if query := [(name, text) for name, value in given for text in parameter_texts(value)]:
-        target += ("&" if "?" in target else "?") + urlencode(query)
+    if parameters := [(name, text) for name, value in given for text in parameter_texts(value)]:
+        address += ("&" if "?" in address else "?") + urlencode(parameters)
     try:
         response = httpx.request(
             method.upper(),
-            target,
-            json=json_body if data is None else None,
-            content=data,
+            address,
+            json=json,
+            content=body,
             headers=request_headers,
-            timeout=httpx.Timeout(30.0, read=timeout_seconds),
+            timeout=httpx.Timeout(30.0, read=(timeout or 180) + _REQUEST_MARGIN_SECONDS),
             follow_redirects=False,
         )
     except httpx.HTTPError as exc:
-        from lazycloud.abstractions.endpoint import EndpointOperationError
-
-        raise EndpointOperationError(f"{method.upper()} {target}: {exc}") from exc
-    grouped: dict[str, list[str]] = {}
-    for key, value in response.headers.multi_items():
-        grouped.setdefault(key, []).append(value)
-    return EndpointResponse(
+        raise ApiConnectionError(method.upper(), address, str(exc) or type(exc).__name__) from exc
+    return Response(
         status_code=response.status_code,
-        headers=grouped,
-        content=response.content,
+        headers=ResponseHeaders(response.headers.multi_items()),
+        body=response.content,
         url=str(response.url),
     )
 
 
 __all__ = [
-    "EndpointResponse",
-    "InvocationOptions",
-    "InvocationTargetError",
-    "InvocationTargetName",
+    "QueryParameters",
+    "RequestTarget",
+    "Response",
+    "Via",
+    "answer_value",
     "call_body",
-    "deployed_address",
-    "http_workload_spec",
+    "is_json",
+    "lookup_connection",
     "parameter_texts",
+    "read_answer",
     "request_method",
-    "request_timeout",
-    "resolve_url",
-    "send_request",
-    "text_answer",
+    "send_to_workload",
+    "successful",
 ]

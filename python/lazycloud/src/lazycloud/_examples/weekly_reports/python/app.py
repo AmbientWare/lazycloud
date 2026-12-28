@@ -51,9 +51,9 @@ def build_report(week_start: str | None) -> Report:
     cron="0 9 * * 1",
     cpu=0.5,
     memory="512Mi",
-    timeout_seconds=300,
+    timeout=300,
     retries=2,
-    retry_delay_seconds=60,
+    retry_delay=60,
     secrets=[
         DATABASE_URL.name,
         OPENAI_API_KEY.name,
@@ -92,7 +92,7 @@ def send_report(week_start: str | None = None) -> SendResult:
     image=image,
     cpu=0.5,
     memory="512Mi",
-    timeout_seconds=300,
+    timeout=300,
     retries=0,
     secrets=[DATABASE_URL.name, OPENAI_API_KEY.name],
 )

@@ -166,12 +166,15 @@ func (c platform) open(ctx context.Context, r apiRequest, wait time.Duration) (*
 				return (&net.Dialer{}).DialContext(ctx, "unix", c.socket)
 			},
 		}
-		if id := TaskID(ctx); id != "" {
+		if id := CurrentTaskID(ctx); id != "" {
 			out.header.Set(taskHeader, id)
 		}
 	}
 	out.url = base + "/v1/workspaces/" + url.PathEscape(c.workspace)
 	for _, segment := range r.path {
+		if segment == "" || segment == "." || segment == ".." {
+			return nil, &ConfigurationError{Message: fmt.Sprintf("%q is not a name or an ID", segment)}
+		}
 		out.url += "/" + url.PathEscape(segment)
 	}
 	if len(r.query) > 0 {
@@ -278,7 +281,7 @@ func (e *exchange) failure(err error) error {
 	}
 	// A presigned URL's query is a credential.
 	address, _, _ := strings.Cut(e.out.url, "?")
-	return &ConnectionError{Method: e.out.method, URL: address, Err: err}
+	return &APIConnectionError{Method: e.out.method, URL: address, Err: err}
 }
 
 type watchedReader struct {
@@ -328,7 +331,7 @@ func isTransient(err error) bool {
 			refused.StatusCode == http.StatusServiceUnavailable ||
 			refused.StatusCode == http.StatusGatewayTimeout
 	}
-	_, lost := errors.AsType[*ConnectionError](err)
+	_, lost := errors.AsType[*APIConnectionError](err)
 	return lost
 }
 

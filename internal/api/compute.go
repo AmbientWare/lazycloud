@@ -52,8 +52,8 @@ func (s *server) ListComputeWorkloads(ctx context.Context, req ListComputeWorklo
 			gpus[n] = apitypes.GpuType(g)
 		}
 		out.Workloads = append(out.Workloads, apitypes.ComputeWorkload{
-			DeploymentId: w.ID, App: w.App, Name: w.Name, Kind: apitypes.WorkloadKind(w.Kind), Machine: w.Machine,
-			CpuMillicores: int64(w.CPUMillis), MemoryMb: w.MemoryBytes >> 20, Gpu: gpus, GpuCount: w.GPUCount,
+			WorkloadId: w.ID, App: w.App, Name: w.Name, Kind: apitypes.WorkloadKind(w.Kind), Machine: w.Machine,
+			CpuMillis: int64(w.CPUMillis), MemoryMib: w.MemoryBytes >> 20, Gpu: gpus, GpuCount: w.GPUCount,
 		})
 	}
 	return out, nil
@@ -64,7 +64,7 @@ func machineOut(m compute.Machine) apitypes.Machine {
 	out := apitypes.Machine{
 		Id: uuid.UUID(m.ID), Name: m.Name, Workspaces: m.Workspaces, Placement: "machine:" + m.ID.String(),
 		Provider: apitypes.MachineAgent, Lifecycle: apitypes.MachineLifecycle(lifecycle),
-		LifecycleMessage: message, LifecycleAt: m.PhaseAt, Cpu: int64(m.CPUMillis), Memory: m.MemoryBytes >> 20,
+		LifecycleMessage: message, LifecycleAt: m.PhaseAt, CpuMillis: int64(m.CPUMillis), MemoryMib: m.MemoryBytes >> 20,
 		Gpu: m.GPUType, GpuCount: m.GPUCount, Connected: m.Connected, Schedulable: m.Schedulable(),
 		CapacityState: apitypes.CapacityState(m.CapacityState), CapacityReason: m.CapacityReason,
 		PreflightChecks: []apitypes.PreflightCheck{}, Remediation: m.Remediation(), AgentVersion: m.AgentVersion,
@@ -188,15 +188,15 @@ func (s *server) UpdateMachine(ctx context.Context, req UpdateMachineRequestObje
 	return UpdateMachine200JSONResponse(machineOut(m)), nil
 }
 
-func (s *server) RemoveMachine(ctx context.Context, req RemoveMachineRequestObject) (RemoveMachineResponseObject, error) {
+func (s *server) DeleteMachine(ctx context.Context, req DeleteMachineRequestObject) (DeleteMachineResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.owners.Compute.RemoveMachine(ctx, p.User, req.Machine); err != nil {
+	if err := s.owners.Compute.DeleteMachine(ctx, p.User, req.Machine); err != nil {
 		return nil, err
 	}
-	return RemoveMachine204Response{}, nil
+	return DeleteMachine204Response{}, nil
 }
 
 func (s *server) ListComputeInstances(ctx context.Context, req ListComputeInstancesRequestObject) (ListComputeInstancesResponseObject, error) {
@@ -222,7 +222,7 @@ func (s *server) ListComputeInstances(ctx context.Context, req ListComputeInstan
 			Region: i.Region, AvailabilityZone: i.Zone, InstanceId: i.InstanceID, InstanceType: i.InstanceType,
 			Lifecycle: apitypes.MachineLifecycle(lifecycle), LifecycleMessage: message, LifecycleAt: i.PhaseAt,
 			Connected: i.Connected, CapacityState: apitypes.CapacityState(i.CapacityState), CapacityReason: i.CapacityReason,
-			GpuCount: i.GPUCount, CpuMillicores: int64(i.CPUMillis), MemoryMb: i.MemoryBytes >> 20, LaunchAttempt: i.LaunchAttempts,
+			GpuCount: i.GPUCount, CpuMillis: int64(i.CPUMillis), MemoryMib: i.MemoryBytes >> 20, LaunchAttempt: i.LaunchAttempts,
 			BootedTemplateVersion: i.AgentVersion, LaunchedAt: i.LaunchedAt, CreatedAt: i.CreatedAt,
 		}
 		if i.GPUType != "" {

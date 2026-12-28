@@ -27,13 +27,14 @@ type Via string
 
 const (
 	// ViaAny takes a preview running on this machine, or else the deployment.
-	ViaAny      Via = ""
+	ViaAny      Via = "any"
 	ViaPreview  Via = "preview"
 	ViaDeployed Via = "deployed"
 )
 
 // Target chooses what answers a request. The zero value is ViaAny.
 type Target struct {
+	// Via is ViaAny when empty.
 	Via Via
 	// Name is the deployed workload's name when it is not the definition's, and
 	// Version a deployed version other than the active one. Neither goes to a
@@ -45,7 +46,7 @@ type Target struct {
 // Response is what a workload answered.
 type Response struct {
 	StatusCode int
-	Header     http.Header
+	Headers    http.Header
 	Body       []byte
 	URL        string
 }
@@ -59,7 +60,7 @@ func (r *Response) JSON(into any) error {
 }
 
 func (r *Response) isJSON() bool {
-	media, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	media, _, _ := strings.Cut(r.Headers.Get("Content-Type"), ";")
 	media = strings.ToLower(strings.TrimSpace(media))
 	return media == "application/json" || strings.HasSuffix(media, "+json")
 }
@@ -67,12 +68,12 @@ func (r *Response) isJSON() bool {
 // WebRequest is a request to a web app. Body is sent as it is, JSON encoded.
 type WebRequest struct {
 	// Method is POST when empty.
-	Method string
-	Path   string
-	Query  url.Values
-	Header http.Header
-	Body   []byte
-	JSON   any
+	Method  string
+	Path    string
+	Query   url.Values
+	Headers http.Header
+	Body    []byte
+	JSON    any
 }
 
 // Local runs the handler in this process.
@@ -118,6 +119,9 @@ type httpWorkload struct {
 }
 
 func (w httpWorkload) address(ctx context.Context, c platform, target Target) (string, bool, error) {
+	if target.Via != "" && target.Via != ViaAny && target.Via != ViaDeployed && target.Via != ViaPreview {
+		return "", false, fmt.Errorf("a Target's Via is ViaDeployed or ViaPreview, not %q", target.Via)
+	}
 	deployment := target.Name != "" || target.Version != 0
 	if deployment && target.Via == ViaPreview {
 		return "", false, errors.New("a Target's Name and Version choose a deployment; leave them out with ViaPreview")
@@ -132,23 +136,25 @@ func (w httpWorkload) address(ctx context.Context, c platform, target Target) (s
 		}
 	}
 	if target.Via == ViaPreview {
-		return "", false, fmt.Errorf("no preview of %s %s.%s is running; start one with `lazycloud serve`", w.kind, w.app, w.name)
+		return "", false, &ConfigurationError{Message: fmt.Sprintf("no preview of %s %s.%s is running; start one with `lazycloud serve`", w.kind, w.app, w.name)}
 	}
 	name, version := cmp.Or(target.Name, w.name), ""
+	reference := w.app + "." + name
 	if target.Version != 0 {
 		version = strconv.Itoa(target.Version)
+		reference += "-v" + version
 	}
 	deployed, err := fetch[api.WorkloadDetail](ctx, c, apiRequest{
 		method: http.MethodGet, path: []string{"apps", w.app, "workloads", string(w.kind), name}, query: query("version", version),
 	})
 	if hasCode(err, CodeNotFound) {
-		return "", false, &DeploymentNotFoundError{Reference: w.app + "." + name}
+		return "", false, &WorkloadNotFoundError{Reference: reference}
 	}
 	if err != nil {
 		return "", false, err
 	}
 	if deployed.HTTP == nil {
-		return "", false, fmt.Errorf("%s %s.%s has no HTTP address", w.kind, w.app, name)
+		return "", false, &FunctionOperationError{Message: fmt.Sprintf("%s %s.%s has no HTTP address", w.kind, w.app, name)}
 	}
 	authorized := deployed.Release.Spec.Authorized
 	address := deployed.HTTP.URL
@@ -184,7 +190,7 @@ func (w httpWorkload) request(ctx context.Context, c platform, r WebRequest, tar
 	}
 	out := outgoing{
 		client: http.Client{CheckRedirect: noRedirect}, method: cmp.Or(strings.ToUpper(r.Method), http.MethodPost), url: address,
-		header: r.Header.Clone(), wait: cmp.Or(w.options.Timeout, defaultRequestTime) + requestMargin,
+		header: r.Headers.Clone(), wait: cmp.Or(w.options.Timeout, defaultRequestTime) + requestMargin,
 	}
 	if out.header == nil {
 		out.header = http.Header{}
@@ -210,5 +216,5 @@ func (w httpWorkload) request(ctx context.Context, c platform, r WebRequest, tar
 	if err != nil {
 		return nil, err //nolint:wrapcheck // The body names the request it answers.
 	}
-	return &Response{StatusCode: answer.StatusCode, Header: answer.Header, Body: body, URL: address}, nil
+	return &Response{StatusCode: answer.StatusCode, Headers: answer.Header, Body: body, URL: address}, nil
 }

@@ -86,19 +86,19 @@ type Endpoint[In, Out any] struct {
 	options EndpointOptions
 }
 
-// Reply is an endpoint's result with its own status and headers. Without a
-// Status it is 200.
+// Reply is an endpoint's result with its own status and headers.
 type Reply[T any] struct {
-	Status int
-	Header http.Header
-	Body   T
+	Body T
+	// StatusCode is 200 when zero.
+	StatusCode int
+	Headers    http.Header
 }
 
 type replier interface {
 	reply() (int, http.Header, any)
 }
 
-func (r Reply[T]) reply() (int, http.Header, any) { return r.Status, r.Header, r.Body }
+func (r Reply[T]) reply() (int, http.Header, any) { return r.StatusCode, r.Headers, r.Body }
 
 // Endpoint registers a handler that answers HTTP requests. The JSON body and
 // the query become In, and Out becomes the response: text and bytes as they
@@ -161,7 +161,7 @@ func (a *App) Pod(name string, options PodOptions) *Pod {
 	return p
 }
 
-// Devbox registers a development machine: a pod reached over SSH whose root
+// Devbox registers a devbox: a pod reached over SSH whose root
 // filesystem is a disk, so everything written outside a volume survives a stop
 // or a move to another host.
 func (a *App) Devbox(name string, options DevboxOptions) *Pod {

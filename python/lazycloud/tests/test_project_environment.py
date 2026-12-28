@@ -33,7 +33,7 @@ def test_the_global_cli_loads_a_python_program_with_its_projects_cli(
     (programs / "uv").chmod(0o755)
 
     ran = subprocess.run(
-        [LAZYCLOUD, "deploy", "app.py:hello", "--diff"],
+        [LAZYCLOUD, "deploy", "app.py:hello", "--plan"],
         cwd=project,
         env={
             "HOME": str(tmp_path),
@@ -46,4 +46,4 @@ def test_the_global_cli_loads_a_python_program_with_its_projects_cli(
 
     output = " ".join((ran.stdout + ran.stderr).replace("│", " ").split())
     assert printed.format(project=project) in output
-    assert ("deploy app.py:hello --diff" in output) is ("{project}" in printed)
+    assert ("deploy app.py:hello --plan" in output) is ("{project}" in printed)

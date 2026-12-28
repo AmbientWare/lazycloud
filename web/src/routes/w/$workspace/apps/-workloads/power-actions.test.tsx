@@ -23,10 +23,10 @@ it.each([
     name: "a devbox that is still starting",
     Actions: DevboxActions,
     status: {
-      deployment_id: workload.id,
+      workload_id: workload.id,
       name: "box",
       app: "tools",
-      ssh_command: "lazycloud devbox box ssh",
+      ssh_command: "lazycloud ssh box",
       ssh_host: "box.tools.dev",
       state: "starting",
       phase: "pulling_image",

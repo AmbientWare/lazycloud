@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Pause, Play, Trash2 } from "lucide-react";
@@ -8,7 +9,7 @@ import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { PanelError } from "@/components/shared/PanelError";
 import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { StatusChip } from "@/components/shared/StatusChip";
-import { ConfirmButton } from "@/components/shared/ConfirmButton";
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import type { Schemas } from "@/lib/api/client";
 import { invalidateAppLists } from "@/lib/queries/apps";
@@ -20,6 +21,8 @@ import {
   versionsInfiniteQueryOptions,
   workloadRunning,
 } from "@/lib/queries/deployments";
+
+import { WORKLOAD_DELETION_EFFECT } from "../-components/workload-deletion";
 
 export function VersionHistory({
   workspace,
@@ -55,7 +58,7 @@ export function VersionHistory({
       <InfiniteScrollBoundary
         nextCursor={list.nextCursor}
         query={versions}
-        resourceLabel="deployment versions"
+        resourceLabel="versions"
       />
     </div>
   );
@@ -90,6 +93,7 @@ function VersionRow({
   deletable: boolean;
   workspace: string;
 }) {
+  const [deleting, setDeleting] = useState(false);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const refresh = () => invalidateAppLists(queryClient, workspace);
@@ -114,7 +118,7 @@ function VersionRow({
   const running = version.active && workloadRunning(workload);
   const canDelete = deletable && workload.state !== "deleted";
   const pending = start.isPending || stop.isPending || remove.isPending;
-  const error = start.error ?? stop.error ?? remove.error;
+  const error = start.error ?? stop.error;
 
   return (
     <div
@@ -148,8 +152,8 @@ function VersionRow({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label={`Pause deployment v${version.version}`}
-            title="Pause deployment"
+            aria-label="Stop workload"
+            title="Stop workload"
             disabled={pending}
             onClick={() => stop.mutate()}
           />
@@ -160,20 +164,37 @@ function VersionRow({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label={`Resume deployment v${version.version}`}
-            title="Resume deployment"
+            aria-label={`Start v${version.version}`}
+            title={`Start v${version.version}`}
             disabled={pending}
             onClick={() => start.mutate()}
           />
         )}
         {canDelete ? (
-          <ConfirmButton
-            label={`Delete deployment v${version.version}`}
-            icon={Trash2}
-            disabled={start.isPending || stop.isPending}
-            pending={remove.isPending}
-            onConfirm={() => remove.mutate()}
-          />
+          <>
+            <Button
+              icon={<Trash2 />}
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+              aria-label="Delete workload"
+              title="Delete workload"
+              disabled={pending}
+              onClick={() => setDeleting(true)}
+            />
+            <ConfirmDialog
+              open={deleting}
+              onCancel={() => setDeleting(false)}
+              title={`Delete ${workload.name}?`}
+              description={WORKLOAD_DELETION_EFFECT}
+              confirmLabel="Delete workload"
+              icon={<Trash2 />}
+              pending={remove.isPending}
+              error={remove.error}
+              onConfirm={() => remove.mutate()}
+            />
+          </>
         ) : null}
       </span>
       <ActionError error={error} className="col-span-full @2xl:text-right" />

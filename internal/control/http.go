@@ -35,7 +35,7 @@ func checkKind(spec apitypes.WorkloadSpec) error {
 		ok = http == nil && pod != nil && pod.Kind == apitypes.PodKindSandbox
 	}
 	if !ok {
-		return invalidSpec(spec.Name, fmt.Sprintf("kind %q does not match its http and pod sections", spec.Kind))
+		return invalidSpec(spec, fmt.Sprintf("kind %q does not match its http and pod sections", spec.Kind))
 	}
 	return nil
 }
@@ -56,16 +56,16 @@ func resolveHTTP(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	}
 	h := *spec.Http
 	if !h.Kind.Valid() {
-		return invalidSpec(spec.Name, fmt.Sprintf("unknown http kind %q", h.Kind))
+		return invalidSpec(spec, fmt.Sprintf("unknown http kind %q", h.Kind))
 	}
 	if spec.TimeoutSeconds == nil {
 		out.TimeoutSeconds = new(httpTimeoutSeconds)
 	}
 	switch {
 	case spec.Cron != nil:
-		return invalidSpec(spec.Name, "schedules apply to functions, not HTTP workloads")
+		return invalidSpec(spec, "schedules apply to functions, not HTTP workloads")
 	case spec.InProcess != nil && *spec.InProcess:
-		return invalidSpec(spec.Name, "in_process applies to functions; HTTP workers admit concurrent requests themselves")
+		return invalidSpec(spec, "in_process applies to functions; HTTP workers admit concurrent requests themselves")
 	}
 	if spec.KeepWarmSeconds == nil && !keepsWarmFloor(*out) {
 		out.KeepWarmSeconds = new(httpKeepWarmSeconds)
@@ -84,7 +84,7 @@ func resolveHTTP(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 		}
 		h.Methods = &methods
 	} else if setsEndpointRouting(h) {
-		return invalidSpec(spec.Name, "route and methods apply to endpoints; a web app answers every path")
+		return invalidSpec(spec, "route and methods apply to endpoints; a web app answers every path")
 	} else {
 		h.Route, h.Methods = nil, nil
 	}
@@ -144,14 +144,14 @@ func claimWorkloadRoute(ctx context.Context, tx pgx.Tx, q *Queries, workspace, w
 	var hostname *string
 	if spec.Http != nil && spec.Http.Domain != nil {
 		if err := billing.AdmitCustomDomain(ctx, tx, workspace); err != nil {
-			return fmt.Errorf("function %s: %w", spec.Name, err)
+			return fmt.Errorf("%s: %w", labelled(spec), err)
 		}
 		registered, err := q.OwnerRegisteredDomain(ctx, OwnerRegisteredDomainParams{WorkspaceID: workspace, Hostname: *spec.Http.Domain})
 		if err != nil {
 			return fmt.Errorf("read domain registration: %w", err)
 		}
 		if !registered {
-			return invalidSpec(spec.Name, *spec.Http.Domain+" is not registered to this account; register it with `lazycloud domain add` first")
+			return invalidSpec(spec, fmt.Sprintf("%[1]s is not a domain of this account; create it with `lazycloud domain create %[1]s` first", *spec.Http.Domain))
 		}
 		hostname = spec.Http.Domain
 	}
@@ -161,11 +161,11 @@ func claimWorkloadRoute(ctx context.Context, tx pgx.Tx, q *Queries, workspace, w
 	}
 	err := q.ClaimRoute(ctx, ClaimRouteParams{WorkloadID: workload, Subdomain: subdomain, Hostname: hostname})
 	if database.IsUniqueViolation(err) {
-		reason := "its subdomain collides with another deployment; rename it"
+		reason := "its subdomain collides with another workload; rename it"
 		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.ConstraintName == hostnameRouteKey {
-			reason = *hostname + " already serves another deployment"
+			reason = *hostname + " already serves another workload"
 		}
-		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("function %s: %s", spec.Name, reason)}
+		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("%s: %s", labelled(spec), reason)}
 	}
 	if err != nil {
 		return fmt.Errorf("claim route: %w", err)

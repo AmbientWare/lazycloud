@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-	"uuid"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -38,13 +37,13 @@ type SavedArtifact struct{ ID, Path string }
 // uploads nothing: it packs a directory, or writes the Reader, to a temporary
 // file, and leaves a file where it is.
 func (a Artifact) Save(ctx context.Context) (SavedArtifact, error) {
-	id := cmp.Or(a.TaskID, TaskID(ctx))
+	id := cmp.Or(a.TaskID, CurrentTaskID(ctx))
 	if id == "" {
 		return a.keepLocal()
 	}
-	task, err := uuid.Parse(id)
+	task, err := canonicalID(id, &TaskNotFoundError{TaskID: id})
 	if err != nil {
-		return SavedArtifact{}, &TaskNotFoundError{TaskID: id}
+		return SavedArtifact{}, err
 	}
 	c, err := connect(ctx)
 	if err != nil {
@@ -94,7 +93,7 @@ func (c platform) saveArtifact(ctx context.Context, source localFile, request ap
 	if created.Upload.UploadID != nil {
 		complete.Parts = parts
 	}
-	id := created.Artifact.ID.String()
+	id := created.Artifact.ID
 	return SavedArtifact{ID: id}, c.tell(ctx, apiRequest{
 		method: http.MethodPost, path: []string{"artifacts", id, "complete"}, body: complete,
 	})
@@ -144,15 +143,11 @@ func (a Artifact) spool() (localFile, string, func() error, error) {
 	return source, a.Name, remove, nil
 }
 
-func (a SavedArtifact) stored() (uuid.UUID, error) {
+func (a SavedArtifact) stored() (string, error) {
 	if a.ID == "" {
-		return uuid.Nil(), errors.New("the artifact was saved outside a task, so the platform does not have it")
+		return "", &ConfigurationError{Message: "the artifact was saved outside a task, so the platform does not have it"}
 	}
-	id, err := uuid.Parse(a.ID)
-	if err != nil {
-		return uuid.Nil(), &ArtifactNotFoundError{ArtifactID: a.ID}
-	}
-	return id, nil
+	return canonicalID(a.ID, &ArtifactNotFoundError{ArtifactID: a.ID})
 }
 
 func (a SavedArtifact) refused(err error) error {
@@ -181,9 +176,10 @@ func (a SavedArtifact) Exists(ctx context.Context) (bool, error) {
 }
 
 // PublicURL makes an address anyone can download the artifact from until it
-// expires, at the latest when the artifact does.
+// expires: after an hour when expires is zero, and at the latest when the
+// artifact does.
 func (a SavedArtifact) PublicURL(ctx context.Context, expires time.Duration) (PresignedURL, error) {
-	seconds, err := wholeSeconds("a public URL's lifetime", expires)
+	seconds, err := wholeSeconds("a public URL's expires", cmp.Or(expires, defaultExpiry))
 	if err != nil {
 		return PresignedURL{}, err
 	}
@@ -202,7 +198,7 @@ func (a SavedArtifact) Delete(ctx context.Context) error {
 		return err
 	}
 	answer, err := ask[api.DeletedArtifacts](ctx, apiRequest{
-		method: http.MethodPost, path: []string{"artifacts", "delete"}, body: api.DeleteArtifactsRequest{Ids: []uuid.UUID{id}},
+		method: http.MethodPost, path: []string{"artifacts", "delete"}, body: api.DeleteArtifactsRequest{Ids: []string{id}},
 	})
 	if err == nil && len(answer.Deleted) == 0 {
 		err = &ArtifactNotFoundError{ArtifactID: a.ID}

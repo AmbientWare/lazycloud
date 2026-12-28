@@ -23,10 +23,9 @@ import (
 // A devbox's root disk outlives its agent and its host: written on a host
 // whose agent then updates to this tree's release, the running devbox still
 // reads the bytes, and stopped and started on another host whose engine
-// holds nothing of the disk, it reads them again. It needs root and the nbd
-// module, as hosts run the disk engine. It runs before the parallel tests:
-// an agent that starts recovers every disk under the host's disk root that
-// it does not run, as the one agent of a host does after a restart.
+// holds nothing of the disk, it reads them again. The second host's agent
+// starts on the same machine while the devbox runs, and leaves its disk
+// alone. It needs root and the nbd module, as hosts run the disk engine.
 func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 	if err := diskengine.Check(); err != nil {
 		t.Skip(err)
@@ -51,7 +50,6 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 	if read := p.shell(first, "sha256sum /root/moved"); read != written {
 		t.Fatalf("after the update the disk holds %s, written %s", read, written)
 	}
-	stop()
 
 	var err error
 	if p.join, _, err = p.compute.CreateJoinToken(ctx, time.Hour); err != nil {
@@ -65,6 +63,14 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 		}
 		return online == 2
 	})
+	var disk uuid.UUID
+	if err := p.pool.QueryRow(ctx, "select id from disks").Scan(&disk); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(ctx, "pgrep", "-f", diskDaemon(disk)).CombinedOutput(); err != nil {
+		t.Fatalf("the running devbox's disk is no longer served once another agent started: %v: %s", err, out)
+	}
+	stop()
 	if _, err := p.pool.Exec(ctx, "update hosts set capacity_state = 'cordoned' where id = $1", firstHost); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +115,7 @@ func TestADiskThatStoppedBeingServedSaysSoAndKeepsWhatReachedIt(t *testing.T) {
 	}
 	signalDaemon := func(signal string) {
 		t.Helper()
-		out, err := exec.CommandContext(t.Context(), "pkill", "-"+signal, "-f", "qemu-storage-daemon.*"+disk().Id.String()).CombinedOutput()
+		out, err := exec.CommandContext(t.Context(), "pkill", "-"+signal, "-f", diskDaemon(disk().Id)).CombinedOutput()
 		if err != nil {
 			t.Fatalf("signal the disk's daemon: %v: %s", err, out)
 		}
@@ -229,6 +235,8 @@ where w.name = 'box' and c.state = 'ready' and c.host_id <> $1`, not).Scan(&box.
 }
 
 var sha256Line = regexp.MustCompile(`\b([0-9a-f]{64})\s+/root/moved`)
+
+func diskDaemon(disk uuid.UUID) string { return "qemu-storage-daemon.*" + disk.String() }
 
 func (p *platform) shell(container uuid.UUID, command string) string {
 	p.t.Helper()

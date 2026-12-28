@@ -35,7 +35,7 @@ var definitions = map[string]func(){
 		app.Endpoint("filed", func(context.Context, lazycloud.None) (lazycloud.File, error) { return lazycloud.File{}, nil }, lazycloud.EndpointOptions{})
 	},
 	"methods":        func() { app.Endpoint("nothing", nothing, lazycloud.EndpointOptions{Methods: []string{"FETCH"}}) },
-	"autoscaler":     function(lazycloud.FunctionOptions{Autoscaler: &lazycloud.Autoscaler{MinContainers: 3, MaxContainers: 2}}),
+	"autoscaler":     function(lazycloud.FunctionOptions{Autoscaler: &lazycloud.Autoscaler{MinContainers: 3, MaxContainers: new(2)}}),
 	"memory":         function(lazycloud.FunctionOptions{Memory: "lots"}),
 	"any_gpu":        function(lazycloud.FunctionOptions{GPU: []lazycloud.GPUType{lazycloud.AnyGPU, lazycloud.T4}}),
 	"machine_region": function(lazycloud.FunctionOptions{Machine: "lab", Region: "us-east"}),
@@ -45,6 +45,9 @@ var definitions = map[string]func(){
 	"database_name":  function(lazycloud.FunctionOptions{Databases: []lazycloud.DatabaseUse{lazycloud.Postgres{Name: "main-ro"}}}),
 	"cache_disk":     function(lazycloud.FunctionOptions{Databases: []lazycloud.DatabaseUse{lazycloud.Valkey{Name: "v", Cache: true, Disk: "10Gi"}}}),
 	"bucket_keys":    function(lazycloud.FunctionOptions{Volumes: []lazycloud.VolumeMount{lazycloud.CloudBucket{Name: "assets", MountPath: "/assets", AccessKey: "KEY"}}}),
+	"root_disk":      func() { app.Pod("server", lazycloud.PodOptions{Disks: []lazycloud.Disk{{Name: "state", MountPath: "/"}}}) },
+	"gpu_model":      function(lazycloud.FunctionOptions{GPU: []lazycloud.GPUType{"T5"}}),
+	"pod_name":       func() { app.Pod("two words", lazycloud.PodOptions{}) },
 	"devbox_disk":    devbox(lazycloud.DevboxOptions{Memory: "4Gi", RootDisk: "1Gi"}),
 	"devbox_agents":  devbox(lazycloud.DevboxOptions{Memory: "4Gi", RootDisk: "20Gi", Image: &lazycloud.Image{ID: "img_0123456789abcdef01234567"}}),
 }

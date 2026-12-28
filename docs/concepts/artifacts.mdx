@@ -27,9 +27,8 @@ def create_report(amounts_cents: list[int]) -> str:
     with TemporaryDirectory() as directory:
         path = Path(directory) / "sales.csv"
         path.write_text(f"sales,total_cents\n{len(amounts_cents)},{sum(amounts_cents)}\n")
-        artifact = Artifact.file(path)
-        artifact.save()
-        return artifact.public_url(expires=3600)
+        saved = Artifact(path).save()
+        return saved.public_url(expires=3600).url
 ```
 
 ```go Go
@@ -77,7 +76,7 @@ Open the returned URL to download `sales.csv`. Anyone with that URL can read
 the file until it expires. LazyCloud attaches the task ID for you.
 
 `save()` uploads the file, or a zip of it when the path is a directory, and returns
-a `SavedArtifact` with the artifact's ID.
+a `SavedArtifact`, which has the artifact's ID and what you can do with it.
 
 Other ways to construct one:
 
@@ -85,12 +84,12 @@ Other ways to construct one:
 
 ```python Python
 artifacts = [
-    Artifact.file("sales.csv"),                             # an existing file or directory
+    Artifact("sales.csv"),                                  # an existing file or directory
     Artifact.from_file(file, name="sales.csv"),             # an open binary file
     Artifact.from_bytes(content, name="sales.csv"),         # bytes in memory
     Artifact.from_pil_image(image, format="png"),           # a PIL image
-    Artifact.file("sales.txt", content_type="text/csv"),    # explicit metadata
-    Artifact.file("sales.csv", task_id=task_id),            # from outside the task's container
+    Artifact("sales.txt", content_type="text/csv"),         # explicit metadata
+    Artifact("sales.csv", task_id=task_id),                 # from outside the task's container
 ]
 ```
 
@@ -107,14 +106,16 @@ reports := []lazycloud.Artifact{
 
 ## Retrieve one
 
-Any program signed in to the workspace can use a saved artifact by its ID, which
-`save()` returned as `artifact_id` in Python and `ID` in Go:
+Any program signed in to the workspace can use a saved artifact by its ID, which is
+`id` on what `save()` returned:
 
 <CodeGroup>
 
 ```python Python
-saved = Artifact.from_id(artifact_id)
-print(saved.public_url(expires=3600), saved.info().size_bytes)
+from lazycloud import SavedArtifact
+
+saved = SavedArtifact(artifact_id)
+print(saved.public_url(expires=3600).url, saved.info().size_bytes)
 ```
 
 ```go Go
@@ -132,9 +133,10 @@ fmt.Println(link.URL, info.SizeBytes)
 
 </CodeGroup>
 
-A public URL serves the file without authentication until it expires, so a browser
-or a webhook can use it. `exists()` checks that the file is still there and
-`delete()` removes it.
+A public URL serves the file without authentication until it expires, an hour after
+you make it unless `expires` says otherwise, so a browser
+or another service can use it. `exists()` checks that the file is still there and
+`delete()` deletes it.
 
 Deleting the task that produced an artifact leaves the artifact in place.
 Saving from outside the producing container needs an explicit task ID. The
@@ -148,9 +150,9 @@ for one day, Team for 30 days, and Business for 90 days. Complimentary accounts
 get the Business window.
 
 The plan at upload time sets the window, and it counts from the upload. The
-dashboard shows the expiry date, as does the artifact's `info()`. Public URLs do not outlive the artifact, and
-deleting it removes it sooner. Artifacts bill as volume storage. See
-[Plans and limits](/platform/plans).
+dashboard shows the expiry date, as does the artifact's `info()`. Public URLs do not
+outlive the artifact, and deleting it ends them at once. Artifacts bill as volume
+storage. See [Plans and limits](/platform/plans).
 
 `lazycloud artifact list`, `usage`, and `delete` manage artifacts from a
 terminal. See [storage commands](/cli/storage#lazycloud-artifact).

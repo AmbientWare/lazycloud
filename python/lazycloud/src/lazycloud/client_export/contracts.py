@@ -6,12 +6,15 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
-from lazycloud._shared.http.errors import HttpApiError, http_api_error_from_body
+from pydantic import BaseModel, ConfigDict
+
+from lazycloud.abstractions.http_calls import successful
 from lazycloud.client_export.schemas import ClientGenerationError
-from lazycloud.client_handles import ResourceKind, ResourceManifest, WebHandle
-from lazycloud.clients.api import ApiClient, ApiError, pages
+from lazycloud.client_handles import DeployedWeb
+from lazycloud.clients.api import ApiClient, pages
 from lazycloud.contracts.api import (
     ClientContract,
     ClientParameter,
@@ -21,15 +24,38 @@ from lazycloud.contracts.api import (
     WorkloadKind,
     WorkloadState,
 )
+from lazycloud.exceptions import ApiError, SdkError
 from lazycloud.json_contracts import JsonValue, parse_json_object, validate_json_object
 
 _PAGE_LIMIT = 1000
-_EXPORTED_KINDS = {
-    WorkloadKind.function: ResourceKind.Function,
-    WorkloadKind.endpoint: ResourceKind.Endpoint,
-    WorkloadKind.web: ResourceKind.Web,
-}
 _METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace"})
+
+
+class ResourceKind(StrEnum):
+    function = "function"
+    endpoint = "endpoint"
+    web = "web"
+
+
+class ResourceManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app: str
+    name: str
+    kind: ResourceKind
+    deployment_id: str
+    deployment_version: int
+    release_id: str
+    client_contract: ClientContract | None = None
+    methods: tuple[str, ...] = ()
+    timeout_seconds: int | None = None
+
+
+_EXPORTED_KINDS = {
+    WorkloadKind.function: ResourceKind.function,
+    WorkloadKind.endpoint: ResourceKind.endpoint,
+    WorkloadKind.web: ResourceKind.web,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +98,7 @@ def read_app(
     client: ApiClient, workspace: str, app: str, *, openapi: OpenApiSources
 ) -> ExportedApp:
     manifests = _deployed_resources(client, workspace, app)
-    web = {item.name for item in manifests if item.kind is ResourceKind.Web}
+    web = {item.name for item in manifests if item.kind is ResourceKind.web}
     unknown = (openapi.files.keys() | openapi.paths.keys()) - web
     if unknown:
         raise ClientGenerationError("unknown web apps: " + ", ".join(sorted(unknown)))
@@ -81,7 +107,7 @@ def read_app(
     for manifest in manifests:
         document = (
             _openapi_document(manifest, openapi, workspace=workspace)
-            if manifest.kind is ResourceKind.Web
+            if manifest.kind is ResourceKind.web
             else None
         )
         if document is None:
@@ -118,8 +144,8 @@ def _deployed_resources(client: ApiClient, workspace: str, app: str) -> list[Res
             label = f"{kind.value}:{workload.name}"
             if release.version is None:
                 raise ClientGenerationError(f"{label} has no deployed version")
-            contract = None if kind is ResourceKind.Web else release.spec.client_contract
-            if contract is None and kind is not ResourceKind.Web:
+            contract = None if kind is ResourceKind.web else release.spec.client_contract
+            if contract is None and kind is not ResourceKind.web:
                 stale.append(f"{label}@v{release.version}")
                 continue
             resources.append(
@@ -152,7 +178,7 @@ def _deployed_resources(client: ApiClient, workspace: str, app: str) -> list[Res
 
 
 def _http_manifest(detail: WorkloadDetail, kind: ResourceKind) -> dict[str, object]:
-    if kind is ResourceKind.Function:
+    if kind is ResourceKind.function:
         return {}
     spec = detail.release.spec
     return {
@@ -171,23 +197,19 @@ def _openapi_document(
         schema_path = path or "/openapi.json"
         if not schema_path.startswith("/") or schema_path.startswith("//"):
             raise ClientGenerationError("OpenAPI paths must be relative to the web app")
-        handle = WebHandle(resource, workspace=workspace)
+        web = DeployedWeb(
+            resource.app, resource.name, resource.timeout_seconds, workspace=workspace
+        )
         try:
-            response = handle.request(method="GET", path=schema_path)
-            if not 200 <= response.status_code < 300:
-                raise http_api_error_from_body(
-                    response.status_code, response.content.decode("utf-8", errors="replace")
-                )
-            document = validate_json_object(response.json())
-        except HttpApiError as exc:
-            if exc.status_code == 404 and path is None:
+            answer = successful(web.request(method="GET", path=schema_path))
+            document = validate_json_object(answer.json())
+        except (SdkError, ValueError) as exc:
+            if isinstance(exc, ApiError) and exc.status_code == 404 and path is None:
                 return None
+            reason = exc.message if isinstance(exc, ApiError) else exc
             raise ClientGenerationError(
-                f"OpenAPI discovery failed for {resource.name}: {exc.detail or exc}"
+                f"OpenAPI discovery failed for {resource.name}: {reason}"
             ) from exc
-        except ValueError as exc:
-            msg = f"OpenAPI discovery failed for {resource.name}: {exc}"
-            raise ClientGenerationError(msg) from exc
     if not str(document.get("openapi", "")).startswith("3.") or not isinstance(
         document.get("paths"), dict
     ):
@@ -350,6 +372,8 @@ __all__ = [
     "ExportedApp",
     "OpenApiSources",
     "Resource",
+    "ResourceKind",
+    "ResourceManifest",
     "Route",
     "WrittenPackage",
     "read_app",

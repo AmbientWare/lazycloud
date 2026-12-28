@@ -1,107 +1,81 @@
 from __future__ import annotations
 
-from itertools import islice
-from pathlib import Path
+from functools import partial
 from typing import Annotated
 
 import typer
 from pydantic import JsonValue
 
 from lazycloud._shared.serialization import to_json_value
-from lazycloud._terminal.cards import empty_state, notice_card, result_card
+from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud._terminal.streams import console
-from lazycloud.cli.apps import app_name
+from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.ids import parse_id
-from lazycloud.cli.components.options import WorkspaceOption
+from lazycloud.cli.components.options import (
+    DEFAULT_TAIL,
+    AppOption,
+    FollowOption,
+    LimitOption,
+    ResultOutputOption,
+    TailOption,
+    TimestampsOption,
+    WorkspaceOption,
+)
 from lazycloud.cli.components.output import (
     emit,
+    emit_rows,
+    first_rows,
     json_output_enabled,
-    print_payload,
     table,
-    write_stream,
 )
 from lazycloud.cli.components.results import emit_result
-from lazycloud.cli.control import api_session
-from lazycloud.clients.api import pages
-from lazycloud.contracts.api import TaskStatus
-from lazycloud.session.task import TERMINAL_STATUSES, Task, finished_value
+from lazycloud.cli.control import selected_app
+from lazycloud.cli.logs import print_logs
+from lazycloud.control import api_session
+from lazycloud.exceptions import ApiError
+from lazycloud.session.task import TERMINAL_STATUSES, task_from_id
 
 task_app = typer.Typer(help="Inspect and manage tasks.")
 
-_OUTPUT_OPTION = typer.Option(
-    "--output",
-    help="Save the result to a .json or .txt file.",
-    dir_okay=False,
-    writable=True,
-)
+TaskIdArgument = Annotated[str, typer.Argument(metavar="TASK_ID", help="ID of the task.")]
 
 
 @task_app.command("list", help="List recent tasks.")
 def task_list(
     ctx: typer.Context,
-    limit: Annotated[int, typer.Option("--limit", min=1)] = 100,
-    app: Annotated[str | None, typer.Option("--app", help="App name or ID.")] = None,
+    limit: LimitOption = 100,
+    app: AppOption = None,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
-    selected_app = app_name(client, selected_workspace, app) if app else None
-    found = (
-        item
-        for page in pages(
-            lambda cursor: client.list_tasks(
-                selected_workspace, app=selected_app, limit=min(1000, limit), cursor=cursor
-            )
-        )
-        for item in page.tasks
-    )
-    tasks = list(islice(found, limit))
-    rows: list[list[object]] = [
-        [item.function, item.status.value, timestamp(item.created_at), str(item.id)]
-        for item in tasks
-    ]
-    emit(
-        ctx,
-        payload=[item.model_dump(mode="json") for item in tasks],
-        view=table("Tasks", ["workload", "status", "requested", "id"], rows),
-    )
-
-
-@task_app.command("stop", help="Stop one or more tasks.")
-def task_stop(
-    ctx: typer.Context,
-    task_ids: Annotated[list[str], typer.Argument()],
-    workspace: WorkspaceOption = None,
-) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
-    response = client.stop_tasks(
-        selected_workspace, [parse_id(item, "TASK_ID") for item in task_ids]
-    )
-    summary: dict[str, JsonValue] = {"stopped": len(response.stopped)}
-    if response.skipped:
-        summary["skipped"] = [str(item) for item in response.skipped]
-    emit(
-        ctx,
-        payload=response.model_dump(mode="json"),
-        view=result_card(
-            summary,
-            title="Tasks stopped",
-            tone="warning" if response.skipped else "success",
+    client, selected_workspace = api_session(workspace)
+    name = selected_app(client, selected_workspace, app)
+    tasks = first_rows(
+        lambda cursor, size: client.list_tasks(
+            selected_workspace, app=name, limit=size, cursor=cursor
         ),
+        lambda page: page.tasks,
+        limit,
     )
+    rows: list[list[object]] = [
+        [item.function, item.status.value, timestamp(item.created_at), item.id]
+        for item in tasks.items
+    ]
+    emit_rows(ctx, tasks, table("Tasks", ["workload", "status", "created", "id"], rows))
 
 
 @task_app.command("show", help="Show one task and its current state.")
 def task_show(
     ctx: typer.Context,
-    task_id: str,
+    task_id: TaskIdArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    task = Task.from_id(task_id, workspace=workspace).view()
+    client, selected_workspace = api_session(workspace)
+    task = client.get_task(selected_workspace, parse_id(task_id, "TASK_ID"))
     summary: dict[str, JsonValue] = {
         "workload": task.function,
         "status": task.status.value,
-        "requested": timestamp(task.created_at),
+        "created": timestamp(task.created_at),
     }
     if task.max_attempts > 1:
         summary["attempt"] = f"{max(task.attempts, 1)} of {task.max_attempts}"
@@ -112,66 +86,74 @@ def task_show(
     if task.finished_at is not None:
         summary["finished"] = timestamp(task.finished_at)
     if task.container_id is not None:
-        summary["container"] = str(task.container_id)
+        summary["container"] = task.container_id
     if task.failure is not None:
         failure = task.failure
         summary["error"] = f"{failure.type}: {failure.message}" if failure.type else failure.message
     emit(ctx, payload=task.model_dump(mode="json"), view=result_card(to_json_value(summary)))
 
 
-@task_app.command("result", help="Wait for and display a task result.")
+@task_app.command("result", help="Wait for a task to finish and print its result.")
 def task_result(
     ctx: typer.Context,
-    task_id: str,
-    wait: Annotated[bool, typer.Option("--wait/--no-wait")] = True,
-    timeout_seconds: Annotated[float | None, typer.Option("--timeout", min=0)] = None,
+    task_id: TaskIdArgument,
+    wait: Annotated[
+        bool,
+        typer.Option("--wait/--no-wait", help="Wait for the task, or read it as it is now."),
+    ] = True,
+    timeout: Annotated[
+        float | None, typer.Option("--timeout", min=0, help="Seconds to wait at most.")
+    ] = None,
     workspace: WorkspaceOption = None,
-    output: Annotated[Path | None, _OUTPUT_OPTION] = None,
+    output: ResultOutputOption = None,
 ) -> None:
-    task = Task.from_id(task_id, workspace=workspace)
-    if wait and not json_output_enabled(ctx):
-        with console.status(f"Waiting for task {task_id}…"):
-            result = task.result(wait=True, timeout_seconds=timeout_seconds)
+    if timeout is not None and not wait:
+        raise typer.BadParameter("--timeout cannot be used with --no-wait")
+    task = task_from_id(task_id, workspace=workspace)
+    if not wait:
+        result = task.result()
+    elif json_output_enabled(ctx):
+        result = task.wait(timeout)
     else:
-        result = task.result(wait=wait, timeout_seconds=timeout_seconds)
-    if result.status in TERMINAL_STATUSES:
-        emit_result(ctx, finished_value(result), output=output)
-        return
-    emit(
-        ctx,
-        payload=result.task.model_dump(mode="json"),
-        view=notice_card(
-            f"Task {task_id} is {result.status.value}.",
-            hint=f"Run `lazycloud task result {task_id}` to wait for it.",
-        ),
-    )
+        with console.status(f"Waiting for task {task_id}…"):
+            result = task.wait(timeout)
+    status = result.task.status
+    if status not in TERMINAL_STATUSES:
+        emit(
+            ctx,
+            payload=result.task.model_dump(mode="json"),
+            view=notice_card(
+                f"Task {task_id} is {status.value}.",
+                hint=f"Run `lazycloud task result {task_id}` to wait for it.",
+            ),
+        )
+        raise typer.Exit(code=1)
+    if result.error is not None:
+        raise result.error
+    emit_result(ctx, result.value, output=output)
 
 
-@task_app.command("logs", help="Print logs for one task.")
+@task_app.command("logs", help="Print what a task wrote.")
 def task_logs(
     ctx: typer.Context,
-    task_id: str,
-    limit: Annotated[int, typer.Option("--limit", min=1, max=1000)] = 250,
+    task_id: TaskIdArgument,
+    tail: TailOption = DEFAULT_TAIL,
+    follow: FollowOption = False,
+    timestamps: TimestampsOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
-    entries = Task.from_id(task_id, workspace=workspace).logs(limit=limit)
-    if json_output_enabled(ctx):
-        print_payload(ctx, [entry.model_dump(mode="json") for entry in entries])
-        return
-    if not entries:
-        console.print(empty_state("The task printed nothing."))
-        return
-    for entry in entries:
-        write_stream(entry.data if entry.data.endswith("\n") else f"{entry.data}\n")
+    client, selected_workspace = api_session(workspace)
+    stream = partial(client.stream_task_logs, selected_workspace, parse_id(task_id, "TASK_ID"))
+    print_logs(ctx, stream, tail=tail, follow=follow, timestamps=timestamps)
 
 
 @task_app.command("rerun", help="Submit a task's input again to the release it ran on.")
 def task_rerun(
     ctx: typer.Context,
-    task_id: str,
+    task_id: TaskIdArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
+    client, selected_workspace = api_session(workspace)
     task = client.rerun_task(selected_workspace, parse_id(task_id, "TASK_ID"))
     emit(
         ctx,
@@ -184,19 +166,43 @@ def task_rerun(
     )
 
 
-@task_app.command("cancel", help="Cancel a task.")
+@task_app.command("cancel", help="Cancel one or more tasks.")
 def task_cancel(
     ctx: typer.Context,
-    task_id: str,
+    task_ids: Annotated[list[str], typer.Argument(metavar="TASK_ID", help="IDs of the tasks.")],
     workspace: WorkspaceOption = None,
 ) -> None:
-    view = Task.from_id(task_id, workspace=workspace).cancel()
-    notice = (
-        notice_card(f"Cancelled task {task_id}.", tone="success")
-        if view.status is TaskStatus.cancelled
-        else notice_card(f"Task {task_id} had already {view.status.value}.", tone="warning")
+    client, selected_workspace = api_session(workspace)
+    response = client.cancel_tasks(
+        selected_workspace, list(dict.fromkeys(parse_id(item, "TASK_ID") for item in task_ids))
     )
-    emit(ctx, payload=view.model_dump(mode="json"), view=notice)
+    finished: dict[str, JsonValue] = {}
+    unknown: list[str] = []
+    for task_id in response.skipped:
+        try:
+            finished[task_id] = client.get_task(selected_workspace, task_id).status.value
+        except ApiError as exc:
+            if exc.status_code != 404:
+                raise
+            unknown.append(task_id)
+    summary: dict[str, JsonValue] = {"cancelled": len(response.cancelled)}
+    if finished:
+        summary["already finished"] = finished
+    if unknown:
+        summary["unknown"] = list(unknown)
+    emit(
+        ctx,
+        payload=response.model_dump(mode="json"),
+        view=result_card(
+            summary,
+            title="Tasks cancelled" if response.cancelled else "Nothing cancelled",
+            tone="warning" if response.skipped else "success",
+        ),
+    )
+    if unknown:
+        raise ClientError(
+            f"no such task: {', '.join(unknown)}", type="not_found", title="Task not found"
+        )
 
 
 __all__ = ["task_app"]

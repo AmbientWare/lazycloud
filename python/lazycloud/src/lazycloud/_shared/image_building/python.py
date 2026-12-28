@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from lazycloud._shared.image_building.authoring import PythonVersion
+from lazycloud._shared.image_building.authoring import PYTHON_VERSIONS
 
 
 def normalize_python_version(value: str) -> str:
@@ -12,7 +12,7 @@ def normalize_python_version(value: str) -> str:
     if not re.fullmatch(r"3\.\d+(?:\.\d+)?", release):
         raise ValueError(f"Python version must be major.minor or major.minor.patch: {value!r}")
     minor = ".".join(release.split(".")[:2])
-    if minor not in {version.value for version in PythonVersion}:
+    if minor not in PYTHON_VERSIONS:
         raise ValueError(f"unsupported Python version: {value!r}")
     return prefix + release
 

@@ -514,7 +514,7 @@ func dockerEnabledCheck(info system.Info, infoErr error, cfg Config) (string, *h
 	if refusal != "" {
 		return refusal, &hostproto.PreflightCheck{Name: "docker-enabled", Message: refusal, Severity: severityWarning}
 	}
-	return "", check("docker-enabled", true, "docker_enabled containers run here", "")
+	return "", check("docker-enabled", true, "containers with docker run here", "")
 }
 
 func snapshotterCheck(info system.Info, infoErr error, databaseHost bool) *hostproto.PreflightCheck {

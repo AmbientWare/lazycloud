@@ -360,7 +360,7 @@ func (i *Identity) AuthenticateSession(ctx context.Context, token string) (Princ
 // back in without asking who they are.
 func (i *Identity) SignOut(ctx context.Context, p Principal) (*string, error) {
 	if p.Session == nil {
-		return nil, &apitypes.Error{Code: apitypes.Conflict, Message: "only a browser session signs out; revoke a token instead"}
+		return nil, &apitypes.Error{Code: apitypes.Conflict, Message: "only a browser session signs out; delete a token instead"}
 	}
 	var workOSSession *string
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {

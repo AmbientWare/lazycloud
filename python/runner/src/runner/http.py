@@ -16,7 +16,9 @@ from urllib.parse import parse_qs
 
 import uvicorn
 from lazycloud._shared.arguments import QueryValue, parse_json
+from lazycloud._shared.callables import DecoratedApplication
 from lazycloud._shared.errors import InvalidInputError
+from lazycloud._shared.replies import Reply
 from lazycloud._shared.serialization import is_tuple, to_json_value
 
 from runner import routed_output
@@ -141,8 +143,9 @@ def request_output(app: ASGIApp, connection: _FrameConnection) -> ASGIApp:
 
 
 def asgi_application(handler: Any) -> ASGIApp:
-    local = getattr(handler, "local", None)
-    target: Callable[..., Any] = local if callable(local) else handler
+    target: Callable[..., Any] = (
+        handler._serve if isinstance(handler, DecoratedApplication) else handler
+    )
 
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
         result = target(scope, receive, send)
@@ -273,6 +276,10 @@ Headers = list[tuple[bytes, bytes]]
 
 
 def endpoint_response(result: Any) -> tuple[int, Headers, bytes]:
+    if isinstance(result, Reply):
+        reply = cast("Reply[Any]", result)
+        headers, body = _encoded(reply.body)
+        return reply.status_code, _merge_headers(headers, _headers(reply.headers)), body
     if _is_response_like(result):
         return _from_response_like(result)
     if is_tuple(result):
@@ -282,22 +289,21 @@ def endpoint_response(result: Any) -> tuple[int, Headers, bytes]:
             if len(result) == 3:
                 headers = _merge_headers(headers, _headers(result[2]))
             return status, headers, body
-        return _json_response(result)
-    if isinstance(result, memoryview):
-        return 200, [(b"content-type", b"application/octet-stream")], result.tobytes()
-    if isinstance(result, bytes | bytearray):
-        return 200, [(b"content-type", b"application/octet-stream")], bytes(result)
-    if isinstance(result, str):
-        return 200, [(b"content-type", b"text/plain; charset=utf-8")], result.encode()
-    return _json_response(result)
+    return 200, *_encoded(result)
+
+
+def _encoded(value: Any) -> tuple[Headers, bytes]:
+    if isinstance(value, memoryview):
+        return [(b"content-type", b"application/octet-stream")], value.tobytes()
+    if isinstance(value, bytes | bytearray):
+        return [(b"content-type", b"application/octet-stream")], bytes(value)
+    if isinstance(value, str):
+        return [(b"content-type", b"text/plain; charset=utf-8")], value.encode()
+    return [(b"content-type", b"application/json")], json.dumps(to_json_value(value)).encode()
 
 
 def error_response(status: int, message: str) -> tuple[int, Headers, bytes]:
     return status, [(b"content-type", b"application/json")], json.dumps({"error": message}).encode()
-
-
-def _json_response(value: Any) -> tuple[int, Headers, bytes]:
-    return 200, [(b"content-type", b"application/json")], json.dumps(to_json_value(value)).encode()
 
 
 def _is_response_like(value: object) -> bool:

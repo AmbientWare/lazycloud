@@ -100,13 +100,39 @@ func (d *decoder) fieldsOf(t reflect.Type) ([]field, error) {
 	return fields, err
 }
 
+func byPosition(fields []field, values []jsontext.Value) (map[string]jsontext.Value, error) {
+	if slices.ContainsFunc(fields, func(f field) bool { return f.place != placeByName }) {
+		fields = slices.DeleteFunc(slices.Clone(fields), func(f field) bool { return f.place == placeByName })
+	}
+	named := map[string]jsontext.Value{}
+	for _, f := range fields {
+		if len(values) == 0 {
+			break
+		}
+		if f.place == placeRest {
+			list, err := json.Marshal(values)
+			if err != nil {
+				return nil, invalidInput("invalid argument %s: %v", f.name, err)
+			}
+			named[f.name], values = list, nil
+			break
+		}
+		named[f.name], values = values[0], values[1:]
+	}
+	if len(values) > 0 {
+		return nil, invalidInput("too many positional arguments")
+	}
+	return named, nil
+}
+
 func (d *decoder) bind(ctx context.Context, arguments callArguments, in reflect.Value) error {
 	fields, err := d.fieldsOf(in.Type())
 	if err != nil {
 		return err
 	}
-	if len(arguments.Args) > len(fields) {
-		return invalidInput("too many positional arguments")
+	positions, err := byPosition(fields, arguments.Args)
+	if err != nil {
+		return err
 	}
 	given := maps.Clone(arguments.Kwargs)
 	if given == nil {
@@ -123,11 +149,11 @@ func (d *decoder) bind(ctx context.Context, arguments callArguments, in reflect.
 		}
 		given[name] = value
 	}
-	for i, value := range arguments.Args {
-		if _, twice := given[fields[i].name]; twice {
-			return invalidInput("multiple values for argument '%s'", fields[i].name)
+	for name, value := range positions {
+		if _, twice := given[name]; twice {
+			return invalidInput("multiple values for argument '%s'", name)
 		}
-		given[fields[i].name] = value
+		given[name] = value
 	}
 	for _, f := range fields {
 		value, ok := given[f.name]

@@ -104,12 +104,12 @@ func (s *server) devbox(ctx context.Context, ws identity.Workspace, deployment u
 			return apitypes.Devbox{}, err
 		}
 	}
-	command := "lazycloud devbox " + view.Name + " ssh"
+	command := "lazycloud ssh " + view.Name
 	if view.Ambiguous {
 		command += " --app " + view.App
 	}
 	out := apitypes.Devbox{
-		DeploymentId: view.Workload, Name: view.Name, App: view.App, SshCommand: command,
+		WorkloadId: view.Workload, Name: view.Name, App: view.App, SshCommand: command,
 		SshHost: execution.SSHAlias(ws.Name, view.App, view.Name), Phase: view.Phase,
 		OpenConnections: view.Connections, IdleDeadline: view.IdleDeadline, Resources: &view.Spec.Resources,
 		ContainerId: (*uuid.UUID)(view.Container), FailedContainerId: (*uuid.UUID)(view.Failed),
@@ -200,7 +200,7 @@ func (s *server) instanceOut(i execution.Instance) apitypes.Instance {
 		Id: uuid.UUID(i.ID), ReleaseId: i.Release, App: i.App, Name: i.Name, Kind: i.Kind,
 		State: apitypes.ContainerState(i.State), ExitMessage: i.ExitMessage, ExitCode: i.ExitCode,
 		CreatedAt: i.CreatedAt, ReadyAt: i.ReadyAt, ExpiresAt: i.ExpiresAt,
-		TimeoutSeconds: pick.Or(i.KeepWarm, -1),
+		KeepWarmSeconds: pick.Or(i.KeepWarm, -1),
 	}
 	if len(i.Ports) > 0 {
 		url := s.owners.Edge.ContainerPortURL(uuid.UUID(i.ID), i.Ports[0])
@@ -216,7 +216,7 @@ func (s *server) instanceOut(i execution.Instance) apitypes.Instance {
 func (s *server) CreateInstance(ctx context.Context, req CreateInstanceRequestObject) (CreateInstanceResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	b := req.Body
-	in := execution.InstanceRequest{Release: b.ReleaseId, Snapshot: b.SnapshotId, Timeout: b.TimeoutSeconds, Shell: pick.Value(b.Shell)}
+	in := execution.InstanceRequest{Release: b.ReleaseId, Snapshot: b.SnapshotId, KeepWarm: b.KeepWarmSeconds, Shell: pick.Value(b.Shell)}
 	if p, ok := containerFrom(ctx); ok {
 		if in.Shell || in.Snapshot != nil {
 			return nil, errFromContainer
@@ -240,7 +240,7 @@ var errStillStarting error = &apitypes.Error{Code: apitypes.Unavailable, Message
 
 func (s *server) ConnectContainer(ctx context.Context, req ConnectContainerRequestObject) (ConnectContainerResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	deadline := time.Now().Add(time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second)
+	deadline := time.Now().Add(waitFor(ctx, req.Params.WaitSeconds))
 	wake, cancel := s.owners.Listener.Subscribe(database.ChannelContainerOp, req.Container.String())
 	defer cancel()
 	for {
@@ -315,18 +315,18 @@ func (s *server) ListSshHosts(ctx context.Context, req ListSshHostsRequestObject
 	}
 	out := ListSshHosts200JSONResponse{Hosts: make([]apitypes.SshHost, len(hosts)), NextCursor: pick.NilIfZero(next)}
 	for n, h := range hosts {
-		out.Hosts[n] = apitypes.SshHost{App: h.App, Pod: h.Pod, Role: h.Role, DeploymentId: h.Workload, Alias: h.Alias, HostPublicKey: h.PublicKey}
+		out.Hosts[n] = apitypes.SshHost{App: h.App, Pod: h.Pod, Role: h.Role, WorkloadId: h.Workload, Alias: h.Alias, HostPublicKey: h.PublicKey}
 	}
 	return out, nil
 }
 
-func (s *server) SetContainerTtl(ctx context.Context, req SetContainerTtlRequestObject) (SetContainerTtlResponseObject, error) {
+func (s *server) SetContainerKeepWarm(ctx context.Context, req SetContainerKeepWarmRequestObject) (SetContainerKeepWarmResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	ttl, err := s.owners.Execution.SetTTL(ctx, execution.CallerUser, ws.ID, execution.ContainerID(req.Container), req.Body.Ttl)
+	kept, err := s.owners.Execution.SetKeepWarm(ctx, execution.CallerUser, ws.ID, execution.ContainerID(req.Container), req.Body.KeepWarmSeconds)
 	if err != nil {
 		return nil, err
 	}
-	return SetContainerTtl200JSONResponse{Ttl: ttl.Seconds, ExpiresAt: ttl.ExpiresAt}, nil
+	return SetContainerKeepWarm200JSONResponse{KeepWarmSeconds: kept.Seconds, ExpiresAt: kept.ExpiresAt}, nil
 }
 
 func (s *server) GetContainerNetwork(ctx context.Context, req GetContainerNetworkRequestObject) (GetContainerNetworkResponseObject, error) {

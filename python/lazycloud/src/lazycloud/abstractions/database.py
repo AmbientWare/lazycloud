@@ -1,84 +1,53 @@
 from __future__ import annotations
 
-import builtins
 import os
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal, TypeAlias
-from uuid import UUID
 
 from lazycloud._shared.disks import DISK_NAME_PATTERN
-from lazycloud._shared.resources import parse_memory_mib
-from lazycloud.control import databases_client, resolve_control_client_config
-from lazycloud.exceptions import SdkError
+from lazycloud._shared.resources import parse_mebibytes
+from lazycloud.control import databases_client
+from lazycloud.exceptions import (
+    ConfigurationError,
+    DatabaseNotFoundError,
+    DatabaseNotListedError,
+    DatabaseNotReadyError,
+    DatabaseUnavailableError,
+)
 
 if TYPE_CHECKING:
     from lazycloud.clients.databases import DatabasesClient
     from lazycloud.contracts import api
+    from lazycloud.results import (
+        Access,
+        CredentialRotation,
+        DatabaseBackup,
+        DatabaseCredentialInfo,
+        DatabaseDeletion,
+        DatabaseInfo,
+        DatabaseOptions,
+        LogEntry,
+    )
     from lazycloud.terminal import Terminal
 
 DEFAULT_DATABASE_SIZE = "small"
 READY_POLL_SECONDS = 2.0
 
-_GIB = 1024**3
+_GIB_MIB = 1024
 
-CredentialAccess = Literal["admin", "read_write", "read_only"]
-
-
-class DatabaseOperationError(SdkError):
-    pass
+AccessName: TypeAlias = Literal["admin", "read_write", "read_only"]
 
 
-class DatabaseNotFoundError(DatabaseOperationError):
-    def __init__(self, name: str) -> None:
-        self.name = name
-        super().__init__(f"database not found: {name}")
-
-
-class DatabaseUnavailableError(DatabaseOperationError):
-    """The workspace cannot have databases; `reason` is the server's code for why."""
-
-    def __init__(self, options: api.DatabaseOptions) -> None:
-        self.reason = options.unavailable_reason
-        super().__init__(options.unavailable_message or "this workspace cannot create databases")
-
-
-class DatabaseNotListedError(DatabaseOperationError):
-    def __init__(self, secret: str, listing: str) -> None:
-        self.secret = secret
-        super().__init__(f"{secret} is not set: list {listing} in this workload's databases=")
-
-
-class DatabaseNotReadyError(DatabaseOperationError):
-    """The database failed, stopped, or was still starting when the wait ended."""
-
-    def __init__(self, database: api.Database, problem: str) -> None:
-        self.database = database
-        status = database.status
-        detail = status.message or (status.reason.value if status.reason else "")
-        super().__init__(f"database {database.name} {problem}" + (f": {detail}" if detail else ""))
-
-
-def database_disk_gib(value: str | int) -> int:
-    """A disk size such as ``"20Gi"``, or a number of bytes, as whole gibibytes."""
-    if isinstance(value, int):
-        size = value
-    else:
-        try:
-            mib = parse_memory_mib(value)
-        except ValueError:
-            mib = None
-        if mib is None:
-            raise ValueError(f"database disk size is not a size such as 20Gi: {value!r}")
-        size = mib * 1024**2
-    if size < _GIB or size % _GIB:
+def database_disk_gib(value: str) -> int:
+    mib = parse_mebibytes(value)
+    if mib < _GIB_MIB or mib % _GIB_MIB:
         raise ValueError(f"database disk size must be whole gibibytes, not {value!r}")
-    return size // _GIB
+    return mib // _GIB_MIB
 
 
-def database_volume_gib(disk: str | int | None, *, cache: bool = False) -> int | None:
+def requested_disk_gib(disk: str | None, *, cache: bool = False) -> int | None:
     """The disk a database asks for in whole gibibytes; a cache has none."""
     if cache:
         if disk is not None:
@@ -93,8 +62,8 @@ def database_request(
     *,
     engine: str | None = None,
     mode: str | None = None,
-    volume_gib: int | None = None,
-    restore_from: UUID | None = None,
+    disk_gib: int | None = None,
+    restore_from: str | None = None,
     high_availability: bool = False,
     public: bool = False,
 ) -> api.CreateDatabaseRequest:
@@ -106,8 +75,8 @@ def database_request(
     )
 
     request = CreateDatabaseRequest(name=name, size=size)
-    if volume_gib is not None:
-        request.volume_gib = volume_gib
+    if disk_gib is not None:
+        request.disk_gib = disk_gib
     if high_availability:
         request.high_availability = True
     if public:
@@ -124,36 +93,30 @@ def database_request(
 
 def database_update_request(
     *,
+    size: str | None = None,
+    disk: str | None = None,
+    disk_limit: str | None = None,
     high_availability: bool | None = None,
     public: bool | None = None,
-    auto_grow: bool | None = None,
-    disk_limit: str | int | None = None,
 ) -> api.UpdateDatabaseRequest:
-    """The request that changes high availability, the public address or disk auto growth.
-
-    A `disk_limit` turns auto growth on up to that size, and ``auto_grow=False`` turns it off.
-    """
     from lazycloud.contracts.api import UpdateDatabaseRequest
 
-    if high_availability is None and public is None and auto_grow is None and disk_limit is None:
-        raise ValueError(
-            "a database update names high_availability, public, auto_grow or disk_limit"
-        )
-    if auto_grow is False and disk_limit is not None:
-        raise ValueError("a disk_limit turns auto growth on; pass it or auto_grow=False, not both")
-    if auto_grow and disk_limit is None:
-        raise ValueError("auto growth needs a disk_limit, the size the disk never grows past")
-    request = UpdateDatabaseRequest()
-    if high_availability is not None:
-        request.high_availability = high_availability
-    if public is not None:
-        request.public = public
+    fields: dict[str, object] = {
+        "size": size,
+        "disk_gib": None if disk is None else database_disk_gib(disk),
+        "high_availability": high_availability,
+        "public": public,
+    }
     if disk_limit is not None:
-        request.volume_auto_grow = True
-        request.volume_auto_grow_limit_gib = database_disk_gib(disk_limit)
-    elif auto_grow is not None:
-        request.volume_auto_grow = False
-    return request
+        fields["disk_auto_grow"] = bool(disk_limit)
+        if disk_limit:
+            fields["disk_auto_grow_limit_gib"] = database_disk_gib(disk_limit)
+    changes = {name: value for name, value in fields.items() if value is not None}
+    if not changes:
+        raise ValueError(
+            "a database update names a size, disk, disk_limit, high_availability or public"
+        )
+    return UpdateDatabaseRequest.model_validate(changes)
 
 
 def status_text(database: api.Database) -> str:
@@ -165,7 +128,7 @@ def status_text(database: api.Database) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class ManagedDatabase:
+class _ManagedDatabase:
     """A managed database, named in the workspace.
 
     A workload that lists it in ``databases=`` receives the default
@@ -175,9 +138,9 @@ class ManagedDatabase:
     credential's URL instead. Both URLs reach the database inside the
     platform. A deploy creates a declared database or credential the
     workspace lacks. An existing database keeps its size, disk, high
-    availability and public address; `resize`, `grow` and `update` change them.
+    availability and public address; `update` changes them.
 
-    `size` names one of `options().sizes`. `disk` is the disk's size in whole
+    `size` names one of `get_database_options().sizes`. `disk` is the disk's size in whole
     gibibytes, such as ``"50Gi"``; unset, the server's default applies.
 
     ``high_availability=True`` adds a standby on a second machine in another
@@ -187,12 +150,13 @@ class ManagedDatabase:
     TLS, for clients outside LazyCloud.
     """
 
-    engine: ClassVar[Literal["postgres", "valkey"]]
+    _engine: ClassVar[Literal["postgres", "valkey"]]
 
     name: str
     size: str = DEFAULT_DATABASE_SIZE
     high_availability: bool = field(default=False, kw_only=True)
     public: bool = field(default=False, kw_only=True)
+    workspace: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if not DISK_NAME_PATTERN.fullmatch(self.name):
@@ -239,259 +203,161 @@ class ManagedDatabase:
         return _listed(self.read_url_secret, f"{self.name}, declared with high_availability=True,")
 
     @property
-    def secrets(self) -> tuple[str, ...]:
+    def _secrets(self) -> tuple[str, ...]:
         """The secrets a workload that lists the database receives."""
         if self.high_availability:
             return self.url_secret, self.password_secret, self.read_url_secret
         return self.url_secret, self.password_secret
 
-    def credential(self, name: str, access: CredentialAccess = "read_write") -> DatabaseCredential:
+    def credential(
+        self, name: str, access: Access | AccessName = "read_write"
+    ) -> DatabaseCredential:
         """A credential of this database for ``databases=``; a deploy creates it when missing."""
         return DatabaseCredential(self, name, access)
 
-    @classmethod
-    def list(cls, *, workspace: str | None = None) -> builtins.list[api.Database]:
-        """Every database of this engine in the workspace, by name."""
-        from lazycloud.clients.api import pages
-
-        with _operation("list databases"):
-            client = _client(workspace)
-            return [
-                database
-                for page in pages(lambda cursor: client.list_databases(cursor=cursor))
-                for database in page.databases
-                if database.engine.value == cls.engine
-            ]
-
-    @staticmethod
-    def options(*, workspace: str | None = None) -> api.DatabaseOptions:
-        """Whether the workspace can have databases, and the sizes, engines and disk range."""
-        with _operation("read database options"):
-            return _client(workspace).get_options()
-
-    def create(self, *, workspace: str | None = None) -> api.Database:
+    def create(self) -> DatabaseInfo:
         """Create the database, or return the one that already has this name."""
-        with _operation(f"create database {self.name}"):
-            client = _client(workspace)
-            found = client.find_database(self.name)
-            if found is None:
-                return create_database(client, self._request())
-            return self._checked(found)
+        client = databases_client(self.workspace)
+        found = client.find_database(self.name)
+        if found is None:
+            return create_database(client, self._request())
+        return _runs(found, self._engine)
 
-    def restore(
-        self, backup: UUID | str | api.DatabaseBackup, *, workspace: str | None = None
-    ) -> api.Database:
+    def restore(self, backup_id: str) -> DatabaseInfo:
         """Create this database from a backup; the name must be free.
 
         The disk is at least as large as the backup's data.
         """
-        from lazycloud.contracts.api import DatabaseBackup
-
-        with _operation(f"restore database {self.name}"):
-            client = _client(workspace)
-            source = (
-                backup
-                if isinstance(backup, DatabaseBackup)
-                else client.get_backup(UUID(str(backup)))
+        client = databases_client(self.workspace)
+        backup = client.get_backup(backup_id)
+        if backup.engine.value != self._engine:
+            raise ConfigurationError(
+                f"backup {backup.id} is a {backup.engine.value} backup, not {self._engine}"
             )
-            if source.engine.value != self.engine:
-                raise DatabaseOperationError(
-                    f"backup {source.id} is a {source.engine.value} backup, not {self.engine}"
-                )
-            return create_database(client, self._request(restore_from=source.id))
+        return create_database(client, self._request(restore_from=backup.id))
 
-    def get(self, *, workspace: str | None = None) -> api.Database:
+    def info(self) -> DatabaseInfo:
         """The database as it is now: its status, size, disk and connection."""
-        with _operation(f"get database {self.name}"):
-            return self._found(_client(workspace))
+        return self._found()[1]
 
-    def wait(
-        self, *, timeout_seconds: float | None = None, workspace: str | None = None
-    ) -> api.Database:
+    def wait(self, *, timeout: float | None = None) -> DatabaseInfo:
         """Wait until the database serves and return it.
 
-        Raises `DatabaseNotReadyError` when it fails or stops instead, or when
-        `timeout_seconds` pass first; the error carries the last status.
+        Raises `DatabaseNotReadyError` when it fails or stops instead, and
+        `TimeoutError` when `timeout` seconds pass first.
         """
         from lazycloud.terminal import Terminal
 
-        with _operation(f"wait for database {self.name}"):
-            client = _client(workspace)
-            return wait_ready(
-                client,
-                self._found(client),
-                terminal=Terminal(quiet=True),
-                timeout_seconds=timeout_seconds,
-            )
+        client, found = self._found()
+        return wait_ready(client, found, terminal=Terminal(quiet=True), timeout=timeout)
 
-    def start(self, *, workspace: str | None = None) -> api.Database:
+    def start(self) -> DatabaseInfo:
         """Run a stopped database again."""
-        with _operation(f"start database {self.name}"):
-            client = _client(workspace)
-            return client.start_database(self._found(client).id)
+        client, found = self._found()
+        return client.start_database(found.id)
 
-    def stop(self, *, workspace: str | None = None) -> api.Database:
+    def stop(self) -> DatabaseInfo:
         """Stop the engine and keep the database, its disk and its backups."""
-        with _operation(f"stop database {self.name}"):
-            client = _client(workspace)
-            return client.stop_database(self._found(client).id)
-
-    def resize(self, size: str, *, workspace: str | None = None) -> api.Database:
-        """Move the database to another size, which restarts its engine."""
-        from lazycloud.contracts.api import UpdateDatabaseRequest
-
-        with _operation(f"resize database {self.name}"):
-            client = _client(workspace)
-            return client.update_database(self._found(client).id, UpdateDatabaseRequest(size=size))
-
-    def grow(self, disk: str | int, *, workspace: str | None = None) -> api.Database:
-        """Grow the disk while the database runs; a disk never shrinks."""
-        from lazycloud.contracts.api import UpdateDatabaseRequest
-
-        volume_gib = database_disk_gib(disk)
-        with _operation(f"grow database {self.name}"):
-            client = _client(workspace)
-            return client.update_database(
-                self._found(client).id, UpdateDatabaseRequest(volume_gib=volume_gib)
-            )
+        client, found = self._found()
+        return client.stop_database(found.id)
 
     def update(
         self,
         *,
+        size: str | None = None,
+        disk: str | None = None,
+        disk_limit: str | None = None,
         high_availability: bool | None = None,
         public: bool | None = None,
-        auto_grow: bool | None = None,
-        disk_limit: str | int | None = None,
-        workspace: str | None = None,
-    ) -> api.Database:
-        """Change high availability, the public address or disk auto growth.
+    ) -> DatabaseInfo:
+        """Change what is given and keep the rest.
 
-        ``disk_limit="200Gi"`` lets the disk grow by itself as it fills, never
-        past that size, and ``auto_grow=False`` stops that.
+        Another `size` restarts the engine. `disk` grows the disk while the
+        database runs; a disk never shrinks. ``disk_limit="200Gi"`` lets the disk
+        grow by itself as it fills, never past that size, and ``""`` stops that.
         """
         request = database_update_request(
+            size=size,
+            disk=disk,
+            disk_limit=disk_limit,
             high_availability=high_availability,
             public=public,
-            auto_grow=auto_grow,
-            disk_limit=disk_limit,
         )
-        with _operation(f"update database {self.name}"):
-            client = _client(workspace)
-            return client.update_database(self._found(client).id, request)
+        client, found = self._found()
+        return client.update_database(found.id, request)
 
-    def delete(
-        self, *, final_backup: bool = True, workspace: str | None = None
-    ) -> api.DatabaseDeletion:
+    def delete(self, *, final_backup: bool) -> DatabaseDeletion:
         """Delete the database, its secrets and its disk.
 
-        A durable database is backed up first unless `final_backup` is false,
-        in which case its earlier backups go too.
+        With `final_backup` a durable database is backed up first; without it
+        its earlier backups go too.
         """
-        with _operation(f"delete database {self.name}"):
-            client = _client(workspace)
-            return client.delete_database(self._found(client).id, final_backup=final_backup)
+        client, found = self._found()
+        return client.delete_database(found.id, final_backup=final_backup)
 
-    def backup(self, *, workspace: str | None = None) -> api.DatabaseBackup:
+    def backup(self) -> DatabaseBackup:
         """Take a backup now; once ready it replaces the earlier one."""
-        with _operation(f"back up database {self.name}"):
-            client = _client(workspace)
-            return client.create_backup(self._found(client).id)
+        client, found = self._found()
+        return client.create_backup(found.id)
 
-    def backups(self, *, workspace: str | None = None) -> builtins.list[api.DatabaseBackup]:
+    def backups(self) -> Iterator[DatabaseBackup]:
         """This database's backups, newest first."""
         from lazycloud.clients.api import pages
 
-        with _operation(f"list backups of database {self.name}"):
-            client = _client(workspace)
-            database = self._found(client).id
-            return [
-                backup
-                for page in pages(
-                    lambda cursor: client.list_backups(database=database, cursor=cursor)
-                )
-                for backup in page.backups
-            ]
-
-    @staticmethod
-    def delete_backup(backup: UUID | str, *, workspace: str | None = None) -> None:
-        """Delete a backup; refused while a database is being restored from it."""
-        with _operation(f"delete backup {backup}"):
-            _client(workspace).delete_backup(UUID(str(backup)))
+        client, found = self._found()
+        for page in pages(lambda cursor: client.list_backups(database=found.id, cursor=cursor)):
+            yield from page.backups
 
     def logs(
-        self,
-        *,
-        tail: int | None = None,
-        follow: bool = False,
-        after: int = 0,
-        workspace: str | None = None,
-    ) -> Iterator[api.ContainerLogEntry]:
+        self, *, tail: int | None = None, after: int = 0, follow: bool = False
+    ) -> Iterator[LogEntry]:
         """What the engine wrote, oldest first.
 
-        `tail` keeps only the last lines, and `follow` keeps the stream open
-        and resumes one that drops.
+        `tail` keeps only the last lines, `after` skips the lines up to an entry's
+        id, and `follow` waits for more. A stream that drops is resumed.
         """
-        with _operation(f"read logs of database {self.name}"):
-            client = _client(workspace)
-            database = self._found(client).id
-            if not follow:
-                yield from client.stream_database_logs(database, after=after, tail=tail)
-                return
-            from lazycloud.session.task import follow_log_stream
+        from lazycloud.session.logs import read_logs
 
-            yield from follow_log_stream(
-                lambda cursor: client.stream_database_logs(
-                    database,
-                    after=cursor,
-                    tail=tail if cursor == after else None,
-                    follow=True,
-                ),
-                after=after,
-            )
+        client, found = self._found()
+        yield from read_logs(
+            lambda after, tail: client.stream_database_logs(
+                found.id, after=after, tail=tail, follow=follow
+            ),
+            tail=tail,
+            after=after,
+        )
 
-    def credentials(self, *, workspace: str | None = None) -> builtins.list[api.DatabaseCredential]:
+    def credentials(self) -> Iterator[DatabaseCredentialInfo]:
         """The database's credentials, the default first."""
-        with _operation(f"list credentials of database {self.name}"):
-            client = _client(workspace)
-            return client.all_credentials(self._found(client).id)
+        client, found = self._found()
+        yield from client.all_credentials(found.id)
 
     def create_credential(
-        self,
-        name: str,
-        access: CredentialAccess = "read_write",
-        *,
-        workspace: str | None = None,
-    ) -> api.DatabaseCredential:
+        self, name: str, access: Access | AccessName = "read_write"
+    ) -> DatabaseCredentialInfo:
         """Add a user with a password of its own; its secrets exist on return."""
         request = credential_request(name, access)
-        with _operation(f"create credential {name} of database {self.name}"):
-            client = _client(workspace)
-            return client.create_credential(self._found(client).id, request)
+        client, found = self._found()
+        return client.create_credential(found.id, request)
 
-    def rotate_credential(
-        self, name: str | None = None, *, workspace: str | None = None
-    ) -> api.DatabaseCredentialRotation:
+    def rotate_credential(self, name: str | None = None) -> CredentialRotation:
         """Give a credential, the default one when unnamed, a new password.
 
         Open sessions stay; once the database takes the new password, the
         containers of workloads that receive its secrets restart with it.
         """
-        credential = name or "default"
-        with _operation(f"rotate credential {credential} of database {self.name}"):
-            client = _client(workspace)
-            return client.rotate_credential(self._found(client).id, credential)
+        client, found = self._found()
+        return client.rotate_credential(found.id, name or "default")
 
-    def delete_credential(self, name: str, *, workspace: str | None = None) -> None:
-        """Remove a credential and end its sessions.
+    def delete_credential(self, name: str) -> None:
+        """Delete a credential and end its sessions.
 
         Refused while a workload's active release receives its secrets.
         """
-        with _operation(f"delete credential {name} of database {self.name}"):
-            client = _client(workspace)
-            client.delete_credential(self._found(client).id, name)
+        client, found = self._found()
+        client.delete_credential(found.id, name)
 
-    def declaration(self) -> DatabaseDeclaration:
-        """What a workload that lists this database declares."""
+    def _declaration(self) -> DatabaseDeclaration:
         return DatabaseDeclaration(self._request())
 
     def _secret_stem(self) -> str:
@@ -503,26 +369,24 @@ class ManagedDatabase:
     def _mode(self) -> Literal["durable", "cache"]:
         return "durable"
 
-    def _request(self, *, restore_from: UUID | None = None) -> api.CreateDatabaseRequest:
+    def _request(self, *, restore_from: str | None = None) -> api.CreateDatabaseRequest:
         return database_request(
             self.name,
             self.size,
-            engine=self.engine,
+            engine=self._engine,
             mode=self._mode(),
-            volume_gib=self._disk_gib(),
+            disk_gib=self._disk_gib(),
             restore_from=restore_from,
             high_availability=self.high_availability,
             public=self.public,
         )
 
-    def _found(self, client: DatabasesClient) -> api.Database:
+    def _found(self) -> tuple[DatabasesClient, api.Database]:
+        client = databases_client(self.workspace)
         found = client.find_database(self.name)
         if found is None:
             raise DatabaseNotFoundError(self.name)
-        return self._checked(found)
-
-    def _checked(self, found: api.Database) -> api.Database:
-        return _runs(found, self.engine)
+        return client, _runs(found, self._engine)
 
 
 @dataclass(frozen=True, slots=True)
@@ -534,12 +398,12 @@ class DatabaseCredential:
     secrets. `url` and `read_url` read them.
     """
 
-    database: ManagedDatabase
-    name: str
-    access: CredentialAccess = "read_write"
+    _database: _ManagedDatabase
+    _name: str
+    _access: Access | AccessName = "read_write"
 
     def __post_init__(self) -> None:
-        credential_request(self.name, self.access)
+        credential_request(self._name, self._access)
 
     @property
     def url_secret(self) -> str:
@@ -564,23 +428,22 @@ class DatabaseCredential:
         )
 
     @property
-    def secrets(self) -> tuple[str, ...]:
+    def _secrets(self) -> tuple[str, ...]:
         """The secrets a workload that lists the credential receives."""
-        if self.database.high_availability:
+        if self._database.high_availability:
             return self.url_secret, self.read_url_secret
         return (self.url_secret,)
 
-    def declaration(self) -> DatabaseDeclaration:
-        """What a workload that lists this credential declares."""
+    def _declaration(self) -> DatabaseDeclaration:
         return DatabaseDeclaration(
-            self.database._request(), (credential_request(self.name, self.access),)
+            self._database._request(), (credential_request(self._name, self._access),)
         )
 
     def _secret_stem(self) -> str:
-        return f"{self.database._secret_stem()}__{self.name.upper()}"
+        return f"{self._database._secret_stem()}__{self._name.upper()}"
 
     def _listing(self) -> str:
-        return f"{self.database.name}'s credential {self.name}"
+        return f"{self._database.name}'s credential {self._name}"
 
 
 def _secret_stem(database: str) -> str:
@@ -594,7 +457,7 @@ def _listed(secret: str, listing: str) -> str:
     return value
 
 
-DatabaseUse: TypeAlias = ManagedDatabase | DatabaseCredential
+DatabaseUse: TypeAlias = _ManagedDatabase | DatabaseCredential
 
 
 @dataclass(frozen=True, slots=True)
@@ -612,32 +475,32 @@ def credential_request(name: str, access: str) -> api.CreateDatabaseCredentialRe
 
 
 @dataclass(frozen=True, slots=True)
-class Postgres(ManagedDatabase):
+class Postgres(_ManagedDatabase):
     """A managed Postgres database with a durable disk."""
 
-    engine: ClassVar[Literal["postgres", "valkey"]] = "postgres"
+    _engine: ClassVar[Literal["postgres", "valkey"]] = "postgres"
 
-    disk: str | int | None = None
+    disk: str | None = None
 
     def _disk_gib(self) -> int | None:
-        return database_volume_gib(self.disk)
+        return requested_disk_gib(self.disk)
 
 
 @dataclass(frozen=True, slots=True)
-class Valkey(ManagedDatabase):
+class Valkey(_ManagedDatabase):
     """A managed Valkey database, which speaks the Redis protocol.
 
     Durable by default, on a disk. With ``cache=True`` it has no disk and
     starts empty after every restart.
     """
 
-    engine: ClassVar[Literal["postgres", "valkey"]] = "valkey"
+    _engine: ClassVar[Literal["postgres", "valkey"]] = "valkey"
 
-    disk: str | int | None = None
+    disk: str | None = None
     cache: bool = False
 
     def _disk_gib(self) -> int | None:
-        return database_volume_gib(self.disk, cache=self.cache)
+        return requested_disk_gib(self.disk, cache=self.cache)
 
     def _mode(self) -> Literal["durable", "cache"]:
         return "cache" if self.cache else "durable"
@@ -660,9 +523,7 @@ def ensure_databases(
 
 def _runs(found: api.Database, engine: str) -> api.Database:
     if found.engine.value != engine:
-        raise DatabaseOperationError(
-            f"database {found.name} runs {found.engine.value}, not {engine}"
-        )
+        raise ConfigurationError(f"database {found.name} runs {found.engine.value}, not {engine}")
     return found
 
 
@@ -670,19 +531,18 @@ def _ensure_database(
     request: api.CreateDatabaseRequest, *, client: DatabasesClient, terminal: Terminal
 ) -> api.Database:
     name = request.name
-    with _operation(f"look up database {name}"):
-        found = client.find_database(name)
+    found = client.find_database(name)
     if found is not None:
         if request.engine is not None:
             _runs(found, request.engine.value)
         if request.high_availability and not found.high_availability:
-            raise DatabaseOperationError(
+            raise ConfigurationError(
                 f"database {name} has no high availability, so the secret "
                 f"{_secret_stem(name)}_RO_URL does not exist; `lazycloud database update "
                 f"{name} --high-availability` turns it on"
             )
         return found
-    with terminal.step("Database", name) as step, _operation(f"create database {name}"):
+    with terminal.step("Database", name) as step:
         created = create_database(client, request)
         step.done(f"{created.name} · {created.engine.value} {created.size}")
     return created
@@ -694,17 +554,13 @@ def _ensure_credentials(
     *,
     client: DatabasesClient,
 ) -> None:
-    with _operation(f"list credentials of database {database.name}"):
-        existing = {
-            credential.name: credential for credential in client.all_credentials(database.id)
-        }
+    existing = {credential.name: credential for credential in client.all_credentials(database.id)}
     for credential in credentials:
         found = existing.get(credential.name)
         if found is None:
-            with _operation(f"create credential {credential.name} of database {database.name}"):
-                client.create_credential(database.id, credential)
+            client.create_credential(database.id, credential)
         elif found.access is not credential.access:
-            raise DatabaseOperationError(
+            raise ConfigurationError(
                 f"credential {credential.name} of database {database.name} has "
                 f"{found.access.value} access, not {credential.access.value}; delete it to create "
                 "it again with other access"
@@ -724,14 +580,14 @@ def wait_ready(
     database: api.Database,
     *,
     terminal: Terminal,
-    timeout_seconds: float | None = None,
+    timeout: float | None = None,
 ) -> api.Database:
     """Poll until the database serves; a failed or stopped one raises with its status."""
     from lazycloud.contracts.api import DatabasePhase
     from lazycloud.session.task import TRANSIENT_BUDGET_SECONDS, retry_transient
 
     database_id = database.id
-    deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+    deadline = None if timeout is None else time.monotonic() + timeout
     with terminal.step("Database", database.name) as step:
         while database.status.phase is not DatabasePhase.ready:
             phase = database.status.phase
@@ -740,7 +596,10 @@ def wait_ready(
             if phase in (DatabasePhase.stopping, DatabasePhase.stopped):
                 raise DatabaseNotReadyError(database, "is stopped")
             if deadline is not None and time.monotonic() >= deadline:
-                raise DatabaseNotReadyError(database, f"is still {phase.value}")
+                raise TimeoutError(
+                    f"database {database.name} is still {status_text(database)} "
+                    f"after {timeout:g} seconds"
+                )
             step.update(f"{database.name} · {status_text(database)}")
             time.sleep(READY_POLL_SECONDS)
             database = retry_transient(
@@ -753,39 +612,40 @@ def wait_ready(
     return database
 
 
-def workload_secrets(
-    secrets: Iterable[str] | None, databases: Iterable[DatabaseUse]
-) -> builtins.list[str]:
+def databases(*, workspace: str | None = None) -> Iterator[DatabaseInfo]:
+    """Every database in the workspace, by name."""
+    from lazycloud.clients.api import pages
+
+    client = databases_client(workspace)
+    for page in pages(lambda cursor: client.list_databases(cursor=cursor)):
+        yield from page.databases
+
+
+def get_database_options(*, workspace: str | None = None) -> DatabaseOptions:
+    """Whether the workspace can have databases, and the sizes, engines and disk range."""
+    return databases_client(workspace).get_options()
+
+
+def delete_database_backup(id: str, *, workspace: str | None = None) -> None:
+    """Delete a backup; refused while a database is being restored from it."""
+    databases_client(workspace).delete_backup(id)
+
+
+def declared_databases(databases: Iterable[DatabaseUse]) -> list[DatabaseDeclaration]:
+    return [use._declaration() for use in databases]
+
+
+def workload_secrets(secrets: Iterable[str] | None, databases: Iterable[DatabaseUse]) -> list[str]:
     names = [str(secret) for secret in secrets or ()]
-    names += [secret for use in databases for secret in use.secrets]
-    return builtins.list(dict.fromkeys(names))
-
-
-@contextmanager
-def _operation(action: str) -> Iterator[None]:
-    from lazycloud.clients.api import ApiConnectionError, ApiError
-
-    try:
-        yield
-    except (ApiError, ApiConnectionError) as exc:
-        raise DatabaseOperationError(f"failed to {action}: {exc}") from exc
-
-
-def _client(workspace: str | None) -> DatabasesClient:
-    return databases_client(resolve_control_client_config(workspace=workspace))
+    names += [secret for use in databases for secret in use._secrets]
+    return list(dict.fromkeys(names))
 
 
 __all__ = [
     "DEFAULT_DATABASE_SIZE",
-    "CredentialAccess",
     "DatabaseCredential",
     "DatabaseDeclaration",
-    "DatabaseNotFoundError",
-    "DatabaseNotReadyError",
-    "DatabaseOperationError",
-    "DatabaseUnavailableError",
     "DatabaseUse",
-    "ManagedDatabase",
     "Postgres",
     "Valkey",
     "create_database",
@@ -793,8 +653,12 @@ __all__ = [
     "database_disk_gib",
     "database_request",
     "database_update_request",
-    "database_volume_gib",
+    "databases",
+    "declared_databases",
+    "delete_database_backup",
     "ensure_databases",
+    "get_database_options",
+    "requested_disk_gib",
     "status_text",
     "wait_ready",
     "workload_secrets",

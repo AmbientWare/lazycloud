@@ -2,42 +2,36 @@ from __future__ import annotations
 
 import shlex
 import signal
+from collections.abc import Sequence
 
 
 def build_machine_join_command(
     command: str,
     *,
-    max_cpu: str = "",
-    max_memory: str = "",
-    max_gpus: int = 0,
-    gpu_ids: str = "",
     background: bool,
-    service_manager: str = "",
-    service_name: str = "",
-    state_dir: str = "",
+    max_cpu: str | None = None,
+    max_memory: str | None = None,
+    max_gpus: int | None = None,
+    gpu_ids: Sequence[str] | None = None,
+    service_manager: str | None = None,
+    service_name: str | None = None,
+    state_dir: str | None = None,
 ) -> str:
-    flags: list[str] = ["--background" if background else "--foreground"]
-    _append_flag(flags, "--service-manager", service_manager)
-    _append_flag(flags, "--service-name", service_name)
-    _append_flag(flags, "--state-dir", state_dir)
-    _append_flag(flags, "--max-cpu", max_cpu)
-    _append_flag(flags, "--max-memory", max_memory)
-    _append_positive_int_flag(flags, "--max-gpus", max_gpus)
-    _append_flag(flags, "--gpu-ids", gpu_ids)
+    given: dict[str, str | int | None] = {
+        "--service-manager": service_manager,
+        "--service-name": service_name,
+        "--state-dir": state_dir,
+        "--max-cpu": max_cpu,
+        "--max-memory": max_memory,
+        "--max-gpus": max_gpus,
+        "--gpu-ids": ",".join(gpu_ids) if gpu_ids else None,
+    }
+    flags = ["--background" if background else "--foreground"]
+    for name, value in given.items():
+        if value is not None:
+            flags += [name, str(value)]
     return f"{command} {shlex.join(flags)}"
 
 
 def agent_join_interrupted(exit_code: int) -> bool:
     return exit_code in (-signal.SIGINT, 128 + signal.SIGINT)
-
-
-def _append_flag(flags: list[str], name: str, value: str) -> None:
-    if not value:
-        return
-    flags.extend([name, value])
-
-
-def _append_positive_int_flag(flags: list[str], name: str, value: int) -> None:
-    if value <= 0:
-        return
-    flags.extend([name, str(value)])

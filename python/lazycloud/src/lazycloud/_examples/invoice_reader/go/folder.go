@@ -71,7 +71,7 @@ func upload(ctx context.Context, path string) (readInput, error) {
 		return readInput{}, err
 	}
 	input := readInput{Filename: filepath.Base(path), PDFName: invoice.FileName(pdf)}
-	return input, pdfs.WriteBytes(ctx, input.PDFName, pdf)
+	return input, pdfs.Files().Write(ctx, input.PDFName, pdf)
 }
 
 func describe(reading invoice.Reading, err error) string {

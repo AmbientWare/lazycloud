@@ -60,8 +60,8 @@ export function ContainerFileBrowser({
     path: joinPath(path, file.name),
     name: file.name,
     is_dir: file.is_dir,
-    size: file.size,
-    modified: file.mod_time,
+    size: file.size_bytes,
+    modified: file.modified_at,
     file,
   }));
 

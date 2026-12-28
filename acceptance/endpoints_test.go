@@ -76,9 +76,9 @@ func TestEndpointColdWarmAndScaleToZero(t *testing.T) {
 		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/apps/api_demo/requests?name=count_words", nil, &list); status != http.StatusOK {
 			t.Fatalf("list requests: %d", status)
 		}
-		return list, len(list.Data) > 0
+		return list, len(list.Requests) > 0
 	})
-	if got := requests.Data[0]; got.Id.String() != id || got.Status != http.StatusOK || got.Method != http.MethodPost || got.Path != "/word-count" ||
+	if got := requests.Requests[0]; got.Id.String() != id || got.Status != http.StatusOK || got.Method != http.MethodPost || got.Path != "/word-count" ||
 		got.ContainerId == nil || got.RequestBytes == 0 || got.ResponseBytes == 0 || got.Kind != apitypes.WorkloadKindEndpoint {
 		t.Fatalf("record %+v", got)
 	}
@@ -87,10 +87,10 @@ func TestEndpointColdWarmAndScaleToZero(t *testing.T) {
 		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/requests/"+id+"/logs", nil, &logs); status != http.StatusOK {
 			t.Fatalf("request logs: %d", status)
 		}
-		return logs, len(logs.Data) > 0
+		return logs, len(logs.Logs) > 0
 	})
-	if len(output.Data) != 1 || output.Data[0].Data != "counting Run Python on LazyCloud" {
-		t.Fatalf("request logs %+v", output.Data)
+	if len(output.Logs) != 1 || output.Logs[0].Data != "counting Run Python on LazyCloud" {
+		t.Fatalf("request logs %+v", output.Logs)
 	}
 	for _, url := range []string{w.VersionUrl, w.ReleaseUrl} {
 		if status, _, body := p.call(http.MethodPost, url, `{"text": "a b"}`); status != http.StatusOK || body != `{"words": 2}` {

@@ -54,13 +54,13 @@ func (s *server) StatVolumeFile(ctx context.Context, req StatVolumeFileRequestOb
 	return StatVolumeFile200JSONResponse(file), nil
 }
 
-func (s *server) RemoveVolumeFiles(ctx context.Context, req RemoveVolumeFilesRequestObject) (RemoveVolumeFilesResponseObject, error) {
+func (s *server) DeleteVolumeFiles(ctx context.Context, req DeleteVolumeFilesRequestObject) (DeleteVolumeFilesResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	removed, err := s.owners.Storage.RemoveVolumeFiles(ctx, ws.ID, req.Volume, req.Params.Path)
+	deleted, err := s.owners.Storage.DeleteVolumeFiles(ctx, ws.ID, req.Volume, req.Params.Path)
 	if err != nil {
 		return nil, err
 	}
-	return RemoveVolumeFiles200JSONResponse{Removed: removed}, nil
+	return DeleteVolumeFiles200JSONResponse{Deleted: deleted}, nil
 }
 
 func (s *server) MoveVolumeFile(ctx context.Context, req MoveVolumeFileRequestObject) (MoveVolumeFileResponseObject, error) {
@@ -244,7 +244,7 @@ func (s *server) PutQueueMessages(ctx context.Context, req PutQueueMessagesReque
 
 func (s *server) PopQueueMessage(ctx context.Context, req PopQueueMessageRequestObject) (PopQueueMessageResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
+	wait := waitFor(ctx, req.Params.WaitSeconds)
 	message, found, err := s.owners.Storage.PopQueueMessage(ctx, s.owners.Listener, ws.ID, req.Queue, wait)
 	if err != nil {
 		return nil, err

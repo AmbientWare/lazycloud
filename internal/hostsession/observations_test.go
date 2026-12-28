@@ -55,7 +55,7 @@ func TestSessionStoresMetricsAndStartStagesOfTheHostsContainers(t *testing.T) {
 		}
 		return got, len(got.Points) == 1
 	})
-	if p := got.Points[0]; p.CpuMillicores != 500 || p.MemoryRssBytes != 64<<20 || *p.GpuUtilizationPct != 50 ||
+	if p := got.Points[0]; p.CpuMillis != 500 || p.MemoryRssBytes != 64<<20 || *p.GpuUtilizationPct != 50 ||
 		*p.GpuMemoryTotalBytes != 48<<30 || *p.GpuType != "NVIDIA L4" {
 		t.Fatalf("point %+v", p)
 	}

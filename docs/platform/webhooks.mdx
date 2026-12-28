@@ -4,8 +4,8 @@ description: "Get a POST when a task fails, a version deploys or a workload stop
 ---
 
 A webhook is a URL that gets your workspace's events. Point one at Slack
-through a relay, at an alerting service or at your own endpoint. Add webhooks
-under **Settings > Webhooks**, with `lazycloud webhook add`, or through the
+through a relay, at an alerting service or at your own endpoint. Create webhooks
+under **Settings > Webhooks**, with `lazycloud webhook create`, or through the
 API. A workspace holds up to 20.
 
 A webhook takes events from every app, or only from the apps you pick. It
@@ -58,7 +58,7 @@ gets the same `id`, and retries keep it, so drop repeats by `id`.
 
 A delivery gets 5 seconds and three tries, 250 ms and 750 ms apart. It retries
 on network errors, 408, 425, 429 and any 5xx, and gives up on other answers.
-LazyCloud only sends to hosts that resolve to public addresses.
+LazyCloud only sends to hostnames that resolve to public addresses.
 
 ## Verify a delivery
 

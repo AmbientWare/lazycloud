@@ -1,14 +1,13 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from uuid import UUID
 
 import httpx
 
 from lazycloud.clients.api import (
     ApiClient,
-    ApiConnectionError,
     _api_error,
     _query,
     workload_path,
@@ -21,11 +20,14 @@ from lazycloud.contracts.api import (
     ContainerPortList,
     CreateInstanceRequest,
     Devbox,
+    ErrorCode,
     ExposePortRequest,
     FileMatches,
     FilesystemImage,
     FindInFilesRequest,
     Instance,
+    KeepWarm,
+    KeepWarmRequest,
     KillRequest,
     MemorySnapshot,
     NetworkPolicy,
@@ -37,20 +39,19 @@ from lazycloud.contracts.api import (
     ReplaceInFilesRequest,
     SandboxPage,
     SandboxStats,
-    SnapshotRequest,
     SshCertificate,
     SshCertificateRequest,
     SshHostPage,
-    Ttl,
-    TtlRequest,
     WorkloadKind,
 )
+from lazycloud.exceptions import ApiConnectionError, ApiError, SdkError
 
 _WAIT_MARGIN_SECONDS = 15.0
 _PUBLISH_TIMEOUT_SECONDS = 900.0
 _FILE_TRANSFER_TIMEOUT = 600.0
 TRUNCATED_HEADER = "Lazycloud-Truncated"
 CONNECT_WAIT_SECONDS = 60
+_READY_POLL_SECONDS = 0.5
 PROCESS_WAIT_SECONDS = 5.0
 
 
@@ -70,7 +71,7 @@ class WorkloadsClient:
             Instance, "POST", workspace_path(self.workspace, "instances"), body=request
         )
 
-    def connect(self, container_id: UUID, *, wait_seconds: int = 0) -> Instance:
+    def connect(self, container_id: str, *, wait_seconds: int = 0) -> Instance:
         return self.api._send(
             Instance,
             "POST",
@@ -79,13 +80,32 @@ class WorkloadsClient:
             read_timeout=wait_seconds + _WAIT_MARGIN_SECONDS if wait_seconds else None,
         )
 
-    def start_process(self, container_id: UUID, request: ProcessRequest) -> Process:
+    def wait_until_ready(self, container_id: str, *, timeout_seconds: float) -> Instance:
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            hold = min(CONNECT_WAIT_SECONDS, deadline - time.monotonic())
+            try:
+                return self.connect(container_id, wait_seconds=max(0, int(hold)))
+            except ApiError as exc:
+                if exc.code is ErrorCode.conflict:
+                    raise SdkError(f"container {container_id} stopped: {exc.message}") from exc
+                if exc.code is not ErrorCode.unavailable:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"container {container_id} was still starting after "
+                        f"{timeout_seconds:g} seconds: {exc.message}"
+                    ) from exc
+            time.sleep(min(_READY_POLL_SECONDS, remaining))
+
+    def start_process(self, container_id: str, request: ProcessRequest) -> Process:
         return self.api._send(
             Process, "POST", self._container(container_id, "processes"), body=request
         )
 
     def get_process(
-        self, container_id: UUID, process_id: str, *, wait_seconds: float = 0
+        self, container_id: str, process_id: str, *, wait_seconds: float = 0
     ) -> Process:
         return self.api._send(
             Process,
@@ -95,7 +115,7 @@ class WorkloadsClient:
             read_timeout=wait_seconds + _WAIT_MARGIN_SECONDS if wait_seconds > 0 else None,
         )
 
-    def kill_process(self, container_id: UUID, process_id: str) -> None:
+    def kill_process(self, container_id: str, process_id: str) -> None:
         self.api._send(
             None,
             "POST",
@@ -103,10 +123,10 @@ class WorkloadsClient:
             body=KillRequest(),
         )
 
-    def list_processes(self, container_id: UUID) -> ProcessList:
+    def list_processes(self, container_id: str) -> ProcessList:
         return self.api._send(ProcessList, "GET", self._container(container_id, "processes"))
 
-    def list_files(self, container_id: UUID, path: str) -> ContainerFileList:
+    def list_files(self, container_id: str, path: str) -> ContainerFileList:
         return self.api._send(
             ContainerFileList,
             "GET",
@@ -114,7 +134,7 @@ class WorkloadsClient:
             params={"path": path},
         )
 
-    def stat_file(self, container_id: UUID, path: str) -> ContainerFile:
+    def stat_file(self, container_id: str, path: str) -> ContainerFile:
         return self.api._send(
             ContainerFile,
             "GET",
@@ -122,12 +142,12 @@ class WorkloadsClient:
             params={"path": path},
         )
 
-    def delete_file(self, container_id: UUID, path: str) -> None:
+    def delete_file(self, container_id: str, path: str) -> None:
         self.api._send(
             None, "DELETE", self._container(container_id, "files"), params={"path": path}
         )
 
-    def download_file(self, container_id: UUID, path: str) -> FileContent:
+    def download_file(self, container_id: str, path: str) -> FileContent:
         response = self._raw(
             "GET", self._container(container_id, "files", "content"), params={"path": path}
         )
@@ -137,7 +157,7 @@ class WorkloadsClient:
         )
 
     def upload_file(
-        self, container_id: UUID, path: str, content: bytes, *, mode: int = 0o644
+        self, container_id: str, path: str, content: bytes, *, mode: int = 0o644
     ) -> None:
         self._raw(
             "PUT",
@@ -146,12 +166,12 @@ class WorkloadsClient:
             content=content,
         )
 
-    def find_in_files(self, container_id: UUID, request: FindInFilesRequest) -> FileMatches:
+    def find_in_files(self, container_id: str, request: FindInFilesRequest) -> FileMatches:
         return self.api._send(
             FileMatches, "POST", self._container(container_id, "files", "find"), body=request
         )
 
-    def replace_in_files(self, container_id: UUID, request: ReplaceInFilesRequest) -> ReplacedFiles:
+    def replace_in_files(self, container_id: str, request: ReplaceInFilesRequest) -> ReplacedFiles:
         return self.api._send(
             ReplacedFiles,
             "POST",
@@ -159,7 +179,7 @@ class WorkloadsClient:
             body=request,
         )
 
-    def create_directory(self, container_id: UUID, path: str, *, mode: int = 0o755) -> None:
+    def create_directory(self, container_id: str, path: str, *, mode: int = 0o755) -> None:
         self.api._send(
             None,
             "POST",
@@ -167,12 +187,12 @@ class WorkloadsClient:
             params={"path": path, "mode": mode},
         )
 
-    def delete_directory(self, container_id: UUID, path: str) -> None:
+    def delete_directory(self, container_id: str, path: str) -> None:
         self.api._send(
             None, "DELETE", self._container(container_id, "directories"), params={"path": path}
         )
 
-    def expose_port(self, container_id: UUID, port: int) -> ContainerPort:
+    def expose_port(self, container_id: str, port: int) -> ContainerPort:
         return self.api._send(
             ContainerPort,
             "POST",
@@ -180,37 +200,39 @@ class WorkloadsClient:
             body=ExposePortRequest(port=port),
         )
 
-    def list_ports(self, container_id: UUID) -> ContainerPortList:
+    def list_ports(self, container_id: str) -> ContainerPortList:
         return self.api._send(ContainerPortList, "GET", self._container(container_id, "ports"))
 
-    def network(self, container_id: UUID) -> NetworkPolicy:
+    def network(self, container_id: str) -> NetworkPolicy:
         return self.api._send(NetworkPolicy, "GET", self._container(container_id, "network"))
 
-    def set_network(self, container_id: UUID, policy: NetworkPolicy) -> NetworkPolicy:
+    def set_network(self, container_id: str, policy: NetworkPolicy) -> NetworkPolicy:
         return self.api._send(
             NetworkPolicy, "PUT", self._container(container_id, "network"), body=policy
         )
 
-    def set_ttl(self, container_id: UUID, ttl: int) -> Ttl:
+    def set_keep_warm(self, container_id: str, keep_warm: int) -> KeepWarm:
         return self.api._send(
-            Ttl, "PUT", self._container(container_id, "ttl"), body=TtlRequest(ttl=ttl)
+            KeepWarm,
+            "PUT",
+            self._container(container_id, "keep-warm"),
+            body=KeepWarmRequest(keep_warm_seconds=keep_warm),
         )
 
-    def snapshot(self, container_id: UUID, *, snapshot_id: UUID | None = None) -> MemorySnapshot:
+    def snapshot(self, container_id: str) -> MemorySnapshot:
         return self.api._send(
             MemorySnapshot,
             "POST",
             self._container(container_id, "snapshots"),
-            body=SnapshotRequest(snapshot_id=snapshot_id) if snapshot_id is not None else None,
             read_timeout=_PUBLISH_TIMEOUT_SECONDS,
         )
 
-    def delete_snapshot(self, snapshot_id: UUID) -> None:
+    def delete_snapshot(self, snapshot_id: str) -> None:
         self.api._send(
-            None, "DELETE", workspace_path(self.workspace, "memory-snapshots", str(snapshot_id))
+            None, "DELETE", workspace_path(self.workspace, "memory-snapshots", snapshot_id)
         )
 
-    def create_filesystem_image(self, container_id: UUID) -> FilesystemImage:
+    def create_filesystem_image(self, container_id: str) -> FilesystemImage:
         return self.api._send(
             FilesystemImage,
             "POST",
@@ -218,14 +240,12 @@ class WorkloadsClient:
             read_timeout=_PUBLISH_TIMEOUT_SECONDS,
         )
 
-    def list_sandboxes(
-        self, *, app: str | None = None, limit: int = 100, cursor: str | None = None
-    ) -> SandboxPage:
+    def list_sandboxes(self, *, app: str | None = None, cursor: str | None = None) -> SandboxPage:
         return self.api._send(
             SandboxPage,
             "GET",
             workspace_path(self.workspace, "sandboxes"),
-            params=_query(app=app, limit=limit, cursor=cursor),
+            params=_query(app=app, limit=100, cursor=cursor),
         )
 
     def sandbox_stats(self, *, app: str | None = None) -> SandboxStats:
@@ -278,7 +298,7 @@ class WorkloadsClient:
             ),
         )
 
-    def shell_url(self, container_id: UUID, *, cols: int, rows: int, term: str) -> str:
+    def shell_url(self, container_id: str, *, cols: int, rows: int, term: str) -> str:
         query = httpx.QueryParams({"cols": cols, "rows": rows, "term": term})
         return websocket_url(self.api.endpoint, f"{self._container(container_id, 'shell')}?{query}")
 
@@ -312,8 +332,8 @@ class WorkloadsClient:
             raise _api_error(response)
         return response
 
-    def _container(self, container_id: UUID, *segments: str) -> str:
-        return workspace_path(self.workspace, "containers", str(container_id), *segments)
+    def _container(self, container_id: str, *segments: str) -> str:
+        return workspace_path(self.workspace, "containers", container_id, *segments)
 
 
 def websocket_url(endpoint: str, path: str) -> str:

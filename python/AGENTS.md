@@ -8,8 +8,14 @@ containers. `lazycloud.contracts` and `lazycloud._shared` load in both.
   `lazycloud.contracts.api`; write no second copy.
 - The SDK holds no prices or platform policy; it fetches them from the API. An
   omitted value stays distinct from an explicit one.
-- Clients raise `ApiError`. Translate it once into a typed operation error and
-  keep its cause.
+- Every error a user can meet derives from `SdkError` and is defined in
+  `lazycloud.exceptions`. Let `ApiError` and `ApiConnectionError` through;
+  translate one only into a more exact error, such as
+  `ArtifactNotFoundError`, and keep its cause.
+- What the API answers in pages, the SDK returns as an iterator that reads the
+  next page as it is needed. What it answers whole is a list.
+- What a workload's options mean to a deploy is on its private `_definition`,
+  so a workload shows a user only its own names.
 - Arguments and results are encoded only by `lazycloud._invocation`, and
   progress goes through `lazycloud.terminal` and `lazycloud.progress`, never to
   stdout.

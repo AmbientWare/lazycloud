@@ -10,4 +10,6 @@ output-options:
   type-mapping:
     string:
       formats:
-        uuid: { type: uuid.UUID, import: uuid }
+        uuid: { type: string }
+  overlay:
+    path: enum-names.yaml

@@ -40,7 +40,7 @@ function options(overrides: Partial<Schemas["DatabaseOptions"]> = {}): Schemas["
       { engine: "postgres", major_version: 17, port: 5432 },
       { engine: "valkey", major_version: 8, port: 6379 },
     ],
-    volume: {
+    disk: {
       min_gib: 10,
       max_gib: 1000,
       default_gib: 25,
@@ -60,7 +60,7 @@ function database(overrides: Partial<Schemas["Database"]> = {}): Schemas["Databa
     size: "small",
     cpu_millis: 1000,
     memory_bytes: 4 * gib,
-    volume: { size_gib: 20, target_gib: 20 },
+    disk: { size_gib: 20, target_gib: 20 },
     status: { phase: "ready" },
     high_availability: false,
     workload_id: "22222222-2222-4222-8222-222222222222",
@@ -164,7 +164,7 @@ it.each([
       size: "small",
       engine: "postgres",
       mode: "durable",
-      volume_gib: 25,
+      disk_gib: 25,
       public: true,
     },
   },
@@ -199,7 +199,7 @@ it.each([
       size: "small",
       engine: "postgres",
       mode: "durable",
-      volume_gib: 25,
+      disk_gib: 25,
       high_availability: true,
       public: true,
     },
@@ -353,32 +353,32 @@ it.each([
 it.each([
   {
     name: "grows by hand and sends only the new size",
-    volume: { size_gib: 20, target_gib: 20 },
+    disk: { size_gib: 20, target_gib: 20 },
     change: () => {
       fireEvent.change(screen.getByLabelText(/Disk size/), { target: { value: "40" } });
     },
-    sent: [{ volume_gib: 40 }],
+    sent: [{ disk_gib: 40 }],
   },
   {
     name: "turns auto growth on with the limit it is given",
-    volume: { size_gib: 20, target_gib: 20 },
+    disk: { size_gib: 20, target_gib: 20 },
     change: () => {
       fireEvent.click(screen.getByRole("checkbox", { name: /Auto growth/ }));
       fireEvent.change(screen.getByLabelText(/Grow up to/), { target: { value: "100" } });
     },
-    sent: [{ volume_auto_grow: true, volume_auto_grow_limit_gib: 100 }],
+    sent: [{ disk_auto_grow: true, disk_auto_grow_limit_gib: 100 }],
   },
   {
     name: "turns auto growth off",
-    volume: { size_gib: 20, target_gib: 20, auto_grow_limit_gib: 100 },
+    disk: { size_gib: 20, target_gib: 20, auto_grow_limit_gib: 100 },
     change: () => {
       fireEvent.click(screen.getByRole("checkbox", { name: /Auto growth/ }));
     },
-    sent: [{ volume_auto_grow: false }],
+    sent: [{ disk_auto_grow: false }],
   },
   {
     name: "refuses a limit below the disk size",
-    volume: { size_gib: 20, target_gib: 20 },
+    disk: { size_gib: 20, target_gib: 20 },
     change: () => {
       fireEvent.click(screen.getByRole("checkbox", { name: /Auto growth/ }));
       fireEvent.change(screen.getByLabelText(/Grow up to/), { target: { value: "19" } });
@@ -387,12 +387,12 @@ it.each([
   },
   {
     name: "sends nothing while nothing changed",
-    volume: { size_gib: 20, target_gib: 40 },
+    disk: { size_gib: 20, target_gib: 40 },
     change: () => {},
     sent: [],
   },
-])("a database's disk $name", async ({ volume, change, sent }) => {
-  const shown = database({ volume });
+])("a database's disk $name", async ({ disk, change, sent }) => {
+  const shown = database({ disk });
   const { writes } = serve(options(), () => Response.json(shown), shown);
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
@@ -412,7 +412,7 @@ it.each([
 ])("deleting a database $name", async ({ untick, finalBackup, cache = false }) => {
   const { writes } = serve(options());
   const target = cache
-    ? database({ engine: "valkey", mode: "cache", volume: undefined })
+    ? database({ engine: "valkey", mode: "cache", disk: undefined })
     : database();
   render(
     <DeleteDatabaseDialog

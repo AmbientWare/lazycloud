@@ -55,7 +55,7 @@ export function CreateDatabaseDialog(props: DialogProps) {
           <DialogTitle>{backup ? "Restore to a new database" : "New database"}</DialogTitle>
           <DialogDescription>
             {backup
-              ? `A new ${engineLabel(backup)} database starts with the data ${backup.database_name} held on ${exactTime(backup.taken_at)}.`
+              ? `A new ${engineLabel(backup)} database starts with the data ${backup.database_name} held on ${exactTime(backup.created_at)}.`
               : "Workloads in this workspace reach it by name."}
           </DialogDescription>
         </DialogHeader>
@@ -107,7 +107,7 @@ function DatabaseForm({
 }: DialogProps & { options: Options; onBusyChange: (busy: boolean) => void }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { min_gib: minGib, max_gib: maxGib, default_gib: defaultGib } = options.volume;
+  const { min_gib: minGib, max_gib: maxGib, default_gib: defaultGib } = options.disk;
   const [engine, setEngine] = useState(options.engines[0]?.engine);
   const [name, setName] = useState("");
   const [size, setSize] = useState(options.sizes[0]?.name);
@@ -145,10 +145,10 @@ function DatabaseForm({
         ...(publicAddress ? { public: true } : {}),
       };
       if (backup) {
-        return createDatabase(workspace, { ...base, restore_from: backup.id, volume_gib: disk });
+        return createDatabase(workspace, { ...base, restore_from: backup.id, disk_gib: disk });
       }
       if (cache) return createDatabase(workspace, { ...base, engine, mode: "cache" });
-      return createDatabase(workspace, { ...base, engine, mode: "durable", volume_gib: disk });
+      return createDatabase(workspace, { ...base, engine, mode: "durable", disk_gib: disk });
     },
     onMutate: () => onBusyChange(true),
     onSettled: () => onBusyChange(false),
@@ -285,7 +285,7 @@ function DatabaseForm({
             High availability
             <span className="block text-xs text-muted-foreground">
               {highAvailability
-                ? `A standby in another zone takes over when the primary fails and serves reads. ${standbyCost}`
+                ? `A standby in another availability zone takes over when the primary fails and serves reads. ${standbyCost}`
                 : "One machine. Nothing takes over if it fails."}
             </span>
           </label>

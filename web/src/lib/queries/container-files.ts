@@ -25,7 +25,9 @@ export function containerFilesQueryOptions(workspace: string, containerId: strin
         }),
       );
       const files = list.files.map((file) =>
-        file.mod_time && Date.parse(file.mod_time) <= 0 ? { ...file, mod_time: undefined } : file,
+        file.modified_at && Date.parse(file.modified_at) <= 0
+          ? { ...file, modified_at: undefined }
+          : file,
       );
       return { ...list, files };
     },

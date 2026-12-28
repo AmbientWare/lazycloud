@@ -25,7 +25,7 @@ for.
 
 `lazycloud deploy` looks for a file named `app` in the current directory. Run it
 from the project's folder, or name the file that defines your app, such as
-`billing.app`. See [handler references](/cli/overview#handler-references).
+`billing.app`. See [references](/cli/overview#references).
 
 ## app.py defines no app
 
@@ -52,18 +52,18 @@ needs no CLI.
 
 ## function reports.summarize_sales is not deployed in workspace main; run `lazycloud deploy` first
 
-A call that targets the deployment found none. Calls from inside a LazyCloud
-container target it, since a container has no working tree to upload.
+The call needs a deployed function and found none. Calls from inside a LazyCloud
+container always do, since a container has no working tree to upload.
 `lazycloud deploy`, naming the file that defines the function, creates it.
 
-## summarize_sales is stopped; start it with `lazycloud deployment start summarize_sales --app reports`
+## summarize_sales is stopped; start it with `lazycloud workload start summarize_sales --app reports`
 
-Someone stopped the deployment. The command in the message reopens it.
+Someone stopped the workload. The command in the message starts it again.
 
 ## the app is paused; resume it with `lazycloud app resume reports`
 
 A paused app takes no calls, requests or connections.
-`lazycloud app resume <app>` reopens it.
+The command in the message resumes it.
 
 ## summarize_sales lets 100 tasks wait, and 0 wait already with 500 more submitted
 
@@ -74,7 +74,7 @@ batch size. See [When the queue is full](/concepts/scaling#when-the-queue-is-ful
 ## no container became ready in time
 
 An endpoint or web app answered `503`: no container had a free slot within its
-`timeout_seconds`, so your code never saw the request. Either every slot was taken or
+`timeout`, so your code never saw the request. Either every slot was taken or
 a container took too long to start. `workers`, `concurrency`, and the autoscaler's
 `max_containers` add slots, and `min_containers` and `keep_warm` avoid the start. See
 [Cold starts](/concepts/cold-starts).
@@ -87,7 +87,7 @@ a retry usually succeeds.
 ## the workload did not answer within its timeout
 
 An endpoint or web app answered `504`: your code took the request and hadn't started
-its answer by `timeout_seconds`, 180 by default. Time spent waiting for a slot counts
+its answer within `timeout`, three minutes by default. Time spent waiting for a slot counts
 too. Raise the timeout, or have the endpoint
 [submit the work](/concepts/functions#submit-work-in-the-background) to a function and
 return its task ID. An answer of `500` is different: your code ran and failed, and the

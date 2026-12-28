@@ -45,7 +45,7 @@ class Image(APIModel):
             description="No architecture was chosen, so the image is built for the joined machine the workload is pinned to, and for amd64 without one."
         ),
     ] = False
-    agent_harnesses: Annotated[
+    agents: Annotated[
         list[str] | None,
         Field(description="Coding agents to install, for the architecture the image ends up with."),
     ] = None

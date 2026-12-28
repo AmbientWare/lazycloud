@@ -1147,7 +1147,7 @@ func TestSealReleasesADiskWhoseFilesystemFailedAfterAWriteDidNotReachIt(t *testi
 	if err := d.engine.Seal(ctx, d.req.DiskID); !errors.Is(err, ErrAttachmentLost) {
 		t.Fatalf("sealing a disk whose filesystem failed returned %v, want ErrAttachmentLost", err)
 	}
-	if disks, err := d.engine.List(ctx); err != nil || len(disks) != 1 || disks[0].Attached || disks[0].Lost != lostFilesystem {
+	if disks, err := d.engine.List(ctx); err != nil || len(disks) != 1 || disks[0].Mountpoint != "" || disks[0].Lost != lostFilesystem {
 		t.Fatalf("the engine lists %+v, %v; want the disk detached and its loss recorded as %q", disks, err, lostFilesystem)
 	}
 	d.attachesAgain(t)

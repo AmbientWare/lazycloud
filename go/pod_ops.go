@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"time"
-	"uuid"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -43,8 +42,8 @@ func (c platform) container(ctx context.Context, id string) (ContainerInfo, erro
 	return fetch[ContainerInfo](ctx, c, apiRequest{method: http.MethodGet, path: []string{"containers", id}})
 }
 
-// Terminate stops the container.
-func (k Container) Terminate(ctx context.Context) error {
+// Stop ends the container.
+func (k Container) Stop(ctx context.Context) error {
 	c, err := k.connect(ctx)
 	if err != nil {
 		return err
@@ -63,13 +62,46 @@ func (c platform) abandonContainer(ctx context.Context, id string) error {
 	return err
 }
 
+// AttachOptions configures an Attach.
+type AttachOptions struct {
+	// SyncDir is a local directory copied into the container's working
+	// directory and kept up to date until the container stops, except for what
+	// its .lazycloudignore lists, a file that is written when it is missing.
+	SyncDir string
+}
+
 // Attach prints the container's output until it stops, and returns how it
 // ended. The output of a function's container is what its calls print.
-func (k Container) Attach(ctx context.Context) (ContainerInfo, error) {
+//
+// A first copy of SyncDir that fails is a DirectorySyncError. A later change
+// that cannot be copied is told on ErrorOutput and tried again when a file next
+// changes, or soon if the failure may pass; it is a DirectorySyncError only if
+// it still stands when the container stops.
+func (k Container) Attach(ctx context.Context, options AttachOptions) (ContainerInfo, error) {
 	c, err := k.connect(ctx)
 	if err != nil {
 		return ContainerInfo{}, err
 	}
+	if options.SyncDir == "" {
+		return k.attach(ctx, c)
+	}
+	copied, err := startSync(ctx, SandboxFiles{conn: c, id: k.ID}, options.SyncDir)
+	if err != nil {
+		return ContainerInfo{}, &DirectorySyncError{ContainerID: k.ID, Directory: options.SyncDir, Err: err}
+	}
+	syncing, stop := context.WithCancel(ctx)
+	defer stop()
+	finished := make(chan error, 1)
+	go func() { finished <- copied.follow(syncing) }()
+	ended, err := k.attach(ctx, c)
+	stop()
+	if failed := <-finished; err == nil && failed != nil {
+		err = &DirectorySyncError{ContainerID: k.ID, Directory: options.SyncDir, Err: failed}
+	}
+	return ended, err
+}
+
+func (k Container) attach(ctx context.Context, c platform) (ContainerInfo, error) {
 	found, err := c.container(ctx, k.ID)
 	if err != nil {
 		return found, err
@@ -93,34 +125,6 @@ func (k Container) Attach(ctx context.Context) (ContainerInfo, error) {
 	return ended, err
 }
 
-// AttachSync is Attach that also copies a local directory into the container's
-// working directory and keeps it up to date until the container stops. It
-// skips what .lazycloudignore lists and writes that file when it is missing. A
-// first copy that fails is a DirectorySyncError. A later change that cannot be
-// copied is told on ErrorOutput and tried again when a file next changes, or
-// soon if the failure may pass; it is a DirectorySyncError only if it still
-// stands when the container stops.
-func (k Container) AttachSync(ctx context.Context, directory string) (ContainerInfo, error) {
-	c, err := k.connect(ctx)
-	if err != nil {
-		return ContainerInfo{}, err
-	}
-	copied, err := startSync(ctx, SandboxFiles{conn: c, id: k.ID}, directory)
-	if err != nil {
-		return ContainerInfo{}, &DirectorySyncError{ContainerID: k.ID, Directory: directory, Err: err}
-	}
-	syncing, stop := context.WithCancel(ctx)
-	defer stop()
-	finished := make(chan error, 1)
-	go func() { finished <- copied.follow(syncing) }()
-	ended, err := k.Attach(ctx)
-	stop()
-	if failed := <-finished; err == nil && failed != nil {
-		err = &DirectorySyncError{ContainerID: k.ID, Directory: directory, Err: failed}
-	}
-	return ended, err
-}
-
 // PodInstance is a container of a pod started apart from its deployment.
 type PodInstance struct {
 	Container
@@ -134,9 +138,9 @@ type PodInstance struct {
 // PodRun is how one container of a pod runs; zero values keep the pod's.
 type PodRun struct {
 	Command []string
-	// Lifetime is how long it runs without traffic; KeepWarmAlways runs it
-	// until it is terminated.
-	Lifetime time.Duration
+	// KeepWarm is how long it runs without traffic; KeepWarmAlways runs it
+	// until it is stopped.
+	KeepWarm *time.Duration
 	// ReleaseID is what it runs, such as what Prepare returned; the working
 	// tree when empty.
 	ReleaseID string
@@ -150,14 +154,7 @@ func (p *Pod) Prepare(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return prepared(p.release(ctx, c, true))
-}
-
-func prepared(release uuid.UUID, err error) (string, error) {
-	if err != nil {
-		return "", err
-	}
-	return release.String(), nil
+	return p.release(ctx, c, true)
 }
 
 // Create starts a container of the pod outside its deployment's count.
@@ -168,49 +165,35 @@ func (p *Pod) Create(ctx context.Context, run PodRun) (*PodInstance, error) {
 	if err != nil {
 		return nil, err
 	}
-	release, err := chosenRelease(run.ReleaseID, func() (uuid.UUID, error) { return p.release(ctx, c, false) })
-	if err != nil {
-		return nil, err
+	release := run.ReleaseID
+	if release == "" {
+		if release, err = p.release(ctx, c, false); err != nil {
+			return nil, err
+		}
 	}
 	request := api.CreateInstanceRequest{ReleaseID: &release}
 	if len(run.Command) > 0 {
 		request.Command = &run.Command
 	}
-	if run.Lifetime != 0 {
-		seconds, err := idleSeconds("PodRun.Lifetime", run.Lifetime)
+	if run.KeepWarm != nil {
+		seconds, err := idleSeconds("PodRun.KeepWarm", *run.KeepWarm)
 		if err != nil {
 			return nil, err
 		}
-		request.TimeoutSeconds = &seconds
+		request.KeepWarmSeconds = &seconds
 	}
 	started, err := c.createInstance(ctx, request)
 	if err != nil {
 		return nil, err
 	}
 	return &PodInstance{
-		Container: Container{ID: started.ID.String(), conn: c}, ReleaseID: started.ReleaseID.String(), URL: valueOr(started.URL, ""), ExpiresAt: started.ExpiresAt,
+		Container: Container{ID: started.ID, conn: c}, ReleaseID: started.ReleaseID, URL: valueOr(started.URL, ""), ExpiresAt: started.ExpiresAt,
 	}, nil
 }
 
-// Run is Create with another command.
-func (p *Pod) Run(ctx context.Context, command ...string) (*PodInstance, error) {
-	return p.Create(ctx, PodRun{Command: command})
-}
-
-func chosenRelease(id string, prepare func() (uuid.UUID, error)) (uuid.UUID, error) {
-	if id == "" {
-		return prepare()
-	}
-	release, err := uuid.Parse(id)
-	if err != nil {
-		return release, fmt.Errorf("release %q: %w", id, err)
-	}
-	return release, nil
-}
-
-func (p *Pod) release(ctx context.Context, c platform, again bool) (uuid.UUID, error) {
+func (p *Pod) release(ctx context.Context, c platform, again bool) (string, error) {
 	if p.devbox != nil {
-		return uuid.Nil(), fmt.Errorf("devbox %s.%s runs one container: deploy it, then start and stop it with Resume and Pause", p.app.name, p.name)
+		return "", fmt.Errorf("devbox %s.%s runs one container: deploy it, then start and stop it with Start and Stop", p.app.name, p.name)
 	}
 	if IsLocal() {
 		return p.app.workingTree(ctx, c, selector(p.identity()), again)
@@ -226,32 +209,32 @@ func (c platform) createInstance(ctx context.Context, request api.CreateInstance
 	}
 	started, err := fetch[instance](context.WithoutCancel(ctx), c, apiRequest{method: http.MethodPost, path: []string{"instances"}, body: request})
 	if err == nil && ctx.Err() != nil {
-		err = errors.Join(cause(ctx), c.abandonContainer(ctx, started.ID.String()))
+		err = errors.Join(cause(ctx), c.abandonContainer(ctx, started.ID))
 	}
 	return started, err
 }
 
-// Pause stops the deployed pod.
-func (p *Pod) Pause(ctx context.Context) (WorkloadInfo, error) {
-	return Deployments{App: p.app.name}.Stop(ctx, p.name)
+// Stop ends the deployed pod's containers and keeps its versions.
+func (p *Pod) Stop(ctx context.Context) (WorkloadInfo, error) {
+	return Workloads{App: p.app.name}.Stop(ctx, p.name)
 }
 
-// Resume starts the deployed pod again, making version the active one unless
-// it is zero.
-func (p *Pod) Resume(ctx context.Context, version int) (WorkloadInfo, error) {
+// Start runs the stopped pod again, making version the active one unless it is
+// zero.
+func (p *Pod) Start(ctx context.Context, version int) (WorkloadInfo, error) {
 	reference := p.name
 	if version != 0 {
 		reference += "-v" + strconv.Itoa(version)
 	}
-	return Deployments{App: p.app.name}.Start(ctx, reference)
+	return Workloads{App: p.app.name}.Start(ctx, reference)
 }
 
 // Scale holds the deployed pod at a number of containers until the next Scale.
 func (p *Pod) Scale(ctx context.Context, containers int) (WorkloadInfo, error) {
-	return Deployments{App: p.app.name}.Scale(ctx, p.name, containers)
+	return Workloads{App: p.app.name}.Scale(ctx, p.name, containers)
 }
 
 // Delete removes the deployed pod and every version of it.
 func (p *Pod) Delete(ctx context.Context) (WorkloadInfo, error) {
-	return Deployments{App: p.app.name}.Delete(ctx, p.name)
+	return Workloads{App: p.app.name}.Delete(ctx, p.name)
 }

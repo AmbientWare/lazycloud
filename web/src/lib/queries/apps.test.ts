@@ -53,7 +53,7 @@ it("builds every app's card from every page of the app and workload lists", asyn
         );
       }
       return Response.json({
-        window_seconds: 3600,
+        step_seconds: 3600,
         start: "2026-07-09T13:00:00Z",
         end: "2026-07-10T13:00:00Z",
         series: [{ app: "shop", total: 4, buckets: [] }],

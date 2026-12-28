@@ -28,7 +28,7 @@ func finished(task TaskInfo) bool {
 }
 
 type taskRef struct {
-	id   uuid.UUID
+	id   string
 	conn platform
 }
 
@@ -55,9 +55,9 @@ func outcomeError(task TaskInfo) error {
 	case TaskSucceeded:
 		return nil
 	case TaskCancelled:
-		return &TaskCancelledError{TaskID: task.ID.String()}
+		return &TaskCancelledError{TaskID: task.ID}
 	case TaskFailed:
-		failure := &RemoteTaskError{TaskID: task.ID.String(), Kind: FailureSystem, Message: "no failure was recorded"}
+		failure := &RemoteTaskError{TaskID: task.ID, Kind: FailureSystem, Message: "no failure was recorded"}
 		if recorded := task.Failure; recorded != nil {
 			failure.Kind, failure.Message = recorded.Kind, recorded.Message
 			failure.Type, failure.Traceback = valueOr(recorded.Type, ""), valueOr(recorded.Traceback, "")
@@ -68,21 +68,29 @@ func outcomeError(task TaskInfo) error {
 	return &FunctionOperationError{Message: fmt.Sprintf("task %s has not finished: it is %s", task.ID, task.Status)}
 }
 
+func canonicalID(id string, malformed error) (string, error) {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return "", malformed
+	}
+	return parsed.String(), nil
+}
+
 // TaskFromID reconnects to a task of the selected workspace.
 func TaskFromID(ctx context.Context, id string) (*Task, error) {
 	conn, err := connect(ctx)
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := uuid.Parse(id)
+	parsed, err := canonicalID(id, &TaskNotFoundError{TaskID: id})
 	if err != nil {
-		return nil, &TaskNotFoundError{TaskID: id}
+		return nil, err
 	}
 	return &Task{ref: taskRef{id: parsed, conn: conn}}, nil
 }
 
 // ID is the task's id.
-func (c *Call[Out]) ID() string { return c.ref.id.String() }
+func (c *Call[Out]) ID() string { return c.ref.id }
 
 // String is the task's id.
 func (c *Call[Out]) String() string { return c.ID() }
@@ -206,14 +214,14 @@ func readValue[Out any](task taskRef, raw jsontext.Value) (Out, error) {
 }
 
 func (t taskRef) view(ctx context.Context, hold time.Duration) (TaskInfo, error) {
-	r := holding(apiRequest{method: http.MethodGet, path: []string{"tasks", t.id.String()}}, hold)
+	r := holding(apiRequest{method: http.MethodGet, path: []string{"tasks", t.id}}, hold)
 	view, err := retry(ctx, t.conn.reads(), func() (TaskInfo, error) { return fetch[TaskInfo](ctx, t.conn, r) })
 	return view, t.refused(err)
 }
 
 func (t taskRef) refused(err error) error {
 	if hasCode(err, CodeNotFound) {
-		return &TaskNotFoundError{TaskID: t.id.String()}
+		return &TaskNotFoundError{TaskID: t.id}
 	}
 	return err
 }
@@ -250,7 +258,7 @@ func holding(r apiRequest, hold time.Duration) apiRequest {
 
 func (t taskRef) logs(ctx context.Context, q LogQuery) iter.Seq2[LogEntry, error] {
 	return func(yield func(LogEntry, error) bool) {
-		for entry, err := range t.conn.logs(ctx, q, "tasks", t.id.String(), "logs") {
+		for entry, err := range t.conn.logs(ctx, q, "tasks", t.id, "logs") {
 			if !yield(entry, t.refused(err)) {
 				return
 			}
@@ -260,7 +268,7 @@ func (t taskRef) logs(ctx context.Context, q LogQuery) iter.Seq2[LogEntry, error
 
 func (t taskRef) storedValue(ctx context.Context) (jsontext.Value, error) {
 	payload, err := retry(ctx, t.conn.reads(), func() (api.Payload, error) {
-		return fetch[api.Payload](ctx, t.conn, apiRequest{method: http.MethodGet, path: []string{"tasks", t.id.String(), "result"}})
+		return fetch[api.Payload](ctx, t.conn, apiRequest{method: http.MethodGet, path: []string{"tasks", t.id, "result"}})
 	})
 	return payload.Value, t.refused(err)
 }
@@ -354,7 +362,7 @@ func (r *orderedResults) round(ctx context.Context, hold time.Duration) error {
 		return err
 	}
 	for _, id := range answer.MissingTaskIds {
-		r.done[taskRef{id: id, conn: conn}] = finishedTask{err: &TaskNotFoundError{TaskID: id.String()}}
+		r.done[taskRef{id: id, conn: conn}] = finishedTask{err: &TaskNotFoundError{TaskID: id}}
 	}
 	for _, task := range answer.Tasks {
 		result := finishedTask{err: outcomeError(task.Task), omitted: task.ResultOmitted}
@@ -367,14 +375,14 @@ func (r *orderedResults) round(ctx context.Context, hold time.Duration) error {
 	return nil
 }
 
-func (c platform) cancelTasks(ctx context.Context, ids []uuid.UUID) error {
+func (c platform) cancelTasks(ctx context.Context, ids []string) error {
 	ctx, stop := detached(ctx)
 	defer stop()
 	var failures []error
 	for batch := range slices.Chunk(ids, maxTaskBatch) {
-		_, err := retry(ctx, c.reads(), func() (api.StopTasksResponse, error) {
-			return fetch[api.StopTasksResponse](ctx, c, apiRequest{
-				method: http.MethodPost, path: []string{"tasks", "stop"}, body: api.StopTasksRequest{TaskIds: batch},
+		_, err := retry(ctx, c.reads(), func() (api.CancelTasksResponse, error) {
+			return fetch[api.CancelTasksResponse](ctx, c, apiRequest{
+				method: http.MethodPost, path: []string{"tasks", "cancel"}, body: api.CancelTasksRequest{TaskIds: batch},
 			})
 		})
 		if err != nil {

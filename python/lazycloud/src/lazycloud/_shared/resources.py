@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 
 def binary_size(size_bytes: int) -> str:
     size, unit = float(size_bytes), "B"
@@ -10,26 +12,14 @@ def binary_size(size_bytes: int) -> str:
     return f"{size:.1f}".removesuffix(".0") + f" {unit}"
 
 
-def parse_memory_mib(value: str | int | float | None) -> int | None:
-    if value is None or value == "":
-        return None
-    if isinstance(value, int | float):
-        return int(value)
-    normalized = value.strip().lower()
-    units: dict[str, float] = {
-        "ki": 1 / 1024,
-        "k": 1 / 1024,
-        "mi": 1,
-        "m": 1,
-        "mb": 1,
-        "gi": 1024,
-        "g": 1024,
-        "gb": 1024,
-        "ti": 1024 * 1024,
-        "t": 1024 * 1024,
-        "tb": 1024 * 1024,
-    }
-    for suffix, multiplier in sorted(units.items(), key=lambda item: len(item[0]), reverse=True):
-        if normalized.endswith(suffix):
-            return int(float(normalized[: -len(suffix)]) * multiplier)
-    return int(float(normalized))
+_SIZE = re.compile(r"(\d+(?:\.\d+)?)(?:ki?|m[ib]?|g[ib]?|t[ib]?)?", re.IGNORECASE)
+_UNITS: dict[str, float] = {"k": 1 / 1024, "m": 1, "g": 1024, "t": 1024**2}
+
+
+def parse_mebibytes(size: str) -> int:
+    text = size.strip()
+    parts = _SIZE.fullmatch(text)
+    if parts is None:
+        raise ValueError(f"{size!r} is not a size such as 512Mi or 4Gi")
+    unit = text[parts.end(1) :][:1].lower()
+    return int(float(parts[1]) * _UNITS.get(unit, 1))

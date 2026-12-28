@@ -20,11 +20,11 @@ type Image struct {
 	ContextDir string
 	// Include adds local files by pattern to the build's context.
 	Include []string
-	// Python is a version such as "3.13" the image has, for RunCode and
+	// PythonVersion is what the image has, such as "3.13", for RunCode and
 	// programs the workload starts; the platform's Python image is the base
 	// when no other is named. PythonPackages are installed for it, each as pip
 	// takes it, such as "httpx>=0.28".
-	Python         string
+	PythonVersion  string
 	PythonPackages []string
 	Commands       []string
 	Env            map[string]string
@@ -74,7 +74,7 @@ type Disk struct {
 	Name string
 	// Size is such as "50Gi", its default.
 	Size string
-	// MountPath is "/" when empty, which keeps the whole root filesystem.
+	// MountPath is "/disks/<name>" when empty.
 	MountPath string
 }
 
@@ -100,32 +100,53 @@ type databaseUse struct {
 	err        error
 }
 
-// Postgres is a managed PostgreSQL database.
-type Postgres struct {
+type database[E engine] struct {
 	Name string
+	// Size is a size GetDatabaseOptions names; "small" when empty.
 	Size string
-	// Disk is the volume's size, such as "20Gi".
-	Disk             string
+	// Disk is the volume's size in whole gibibytes, such as "20Gi"; the
+	// platform chooses when empty.
+	Disk string
+	// HighAvailability keeps a standby in another availability zone, which
+	// also serves reads.
 	HighAvailability bool
-	Public           bool
+	// Public opens an address on the internet.
+	Public bool
 }
 
-// Valkey is a managed Valkey database. With Cache it keeps nothing on disk.
+type engine interface{ name() api.DatabaseEngine }
+
+type postgres struct{}
+
+func (postgres) name() api.DatabaseEngine { return api.Postgres }
+
+type valkey struct{}
+
+func (valkey) name() api.DatabaseEngine { return api.Valkey }
+
+// Postgres is a managed PostgreSQL database, found by its Name:
+//
+//	lazycloud.Postgres{Name: "orders", Size: "medium", Disk: "20Gi"}
+//
+// Its fields are Name, Size ("small" when empty), Disk (the volume's size, the
+// platform's when empty), HighAvailability and Public. All but Name say how it
+// is created.
+type Postgres struct{ database[postgres] }
+
+// Valkey is a managed Valkey database, with the fields a Postgres has.
 type Valkey struct {
-	Name             string
-	Size             string
-	Disk             string
-	Cache            bool
-	HighAvailability bool
-	Public           bool
+	database[valkey]
+
+	// Cache keeps nothing on disk, so it refuses a Disk.
+	Cache bool
 }
 
-// AgentHarness is a coding agent a devbox can come with.
-type AgentHarness string
+// Agent is a coding agent a devbox can come with.
+type Agent string
 
 const (
-	Codex      AgentHarness = "codex"
-	ClaudeCode AgentHarness = "claude"
-	OpenCode   AgentHarness = "opencode"
-	Pi         AgentHarness = "pi"
+	Codex      Agent = "codex"
+	ClaudeCode Agent = "claude"
+	OpenCode   Agent = "opencode"
+	Pi         Agent = "pi"
 )

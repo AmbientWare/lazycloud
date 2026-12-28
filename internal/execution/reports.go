@@ -192,7 +192,7 @@ func (e *Execution) loseOmittedAttempts(ctx context.Context, tx pgx.Tx, report C
 	for n, attempt := range omitted {
 		outcomes[n] = AttemptOutcome{
 			Attempt: AttemptID(attempt), State: AttemptLost,
-			Failure: &Failure{Kind: FailureLost, Message: "the host no longer runs the attempt"},
+			Failure: &Failure{Kind: FailureLost, Message: "the machine no longer runs the attempt"},
 		}
 	}
 	stale, err := e.finishAttempts(ctx, tx, outcomes)
@@ -257,7 +257,7 @@ func (e *Execution) ReconcileHost(ctx context.Context, host compute.HostID, repo
 		}
 		err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 			return e.containerExited(ctx, tx, ContainerID(row.ID), ContainerExit{
-				Reason: StopCrashed, Message: "the host no longer runs the container",
+				Reason: StopCrashed, Message: "the machine no longer runs the container",
 			})
 		})
 		if err != nil {

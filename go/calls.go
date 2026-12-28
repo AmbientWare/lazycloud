@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"uuid"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -29,22 +28,18 @@ type Args map[string]any
 // value.
 type Positional []any
 
-// Lookup is a function another program deployed, in any language. Its calls
-// run the active release.
+// Lookup is a function another program deployed, in any language, in the
+// workspace each call's context selects.
 //
 // In is a struct whose fields are the function's parameters by JSON name, an
 // Args or a Positional. A field tagged `args:"position"` is sent by position,
 // and one tagged `args:"rest"`, a slice, as the positions that follow.
-func Lookup[In, Out any](app, name string) *Function[In, Out] {
-	return &Function[In, Out]{app: NewApp(app), kind: KindFunction, name: name}
+func Lookup[In, Out any](app, name string) DeployedFunction[In, Out] {
+	return DeployedFunction[In, Out]{App: DeployedApp{Name: app}, Name: name}
 }
 
 // Local runs the handler in this process.
 func (f *Function[In, Out]) Local(ctx context.Context, in In) (Out, error) {
-	if f.handler == nil {
-		var none Out
-		return none, &FunctionOperationError{Message: fmt.Sprintf("function %s.%s was looked up; it has no handler to run here", f.app.name, f.name)}
-	}
 	return f.handler(ctx, in)
 }
 
@@ -99,6 +94,9 @@ func (f *Function[In, Out]) spawn(ctx context.Context, arguments any) (*Call[Out
 // the first inputs were submitted the error is a MapSubmissionError with their
 // tasks. When ctx ends the submitted calls are cancelled.
 func (f *Function[In, Out]) SpawnMap(ctx context.Context, inputs []In) ([]*Call[Out], error) {
+	if len(inputs) == 0 {
+		return nil, nil
+	}
 	c, err := f.caller(ctx)
 	if err != nil {
 		return nil, err
@@ -119,6 +117,9 @@ func (f *Function[In, Out]) SpawnMap(ctx context.Context, inputs []In) ([]*Call[
 // not yet yielded are cancelled; leaving the loop early lets them run.
 func (f *Function[In, Out]) Map(ctx context.Context, inputs []In) iter.Seq2[Out, error] {
 	return func(yield func(Out, error) bool) {
+		if len(inputs) == 0 {
+			return
+		}
 		var none Out
 		c, err := f.caller(ctx)
 		if err != nil {
@@ -156,7 +157,7 @@ func (f *Function[In, Out]) Prepare(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return prepared(f.app.workingTree(ctx, conn, selector(f.identity()), true))
+	return f.app.workingTree(ctx, conn, selector(f.identity()), true)
 }
 
 func (f *Function[In, Out]) caller(ctx context.Context) (caller, error) {
@@ -185,18 +186,12 @@ func refuseWhileDescribing() error {
 	return &FunctionOperationError{Message: "a remote call or a deploy was made while the program describes its apps; make it from Main's run function"}
 }
 
-func parentTask(ctx context.Context) *uuid.UUID {
-	id, err := uuid.Parse(TaskID(ctx))
-	if err != nil {
-		return nil
-	}
-	return &id
-}
+func parentTask(ctx context.Context) *string { return unlessZero(CurrentTaskID(ctx)) }
 
-func (f *Function[In, Out]) workingRelease(ctx context.Context, conn platform) (uuid.UUID, error) {
+func (f *Function[In, Out]) workingRelease(ctx context.Context, conn platform) (string, error) {
 	preview, running, err := conn.runningPreview(ctx, f.app.name, api.PreviewKindFunction, f.name)
 	if err != nil {
-		return uuid.Nil(), err
+		return "", err
 	}
 	if running {
 		return preview.ID, nil
@@ -208,8 +203,8 @@ type caller struct {
 	conn    platform
 	app     string
 	name    string
-	release *uuid.UUID
-	parent  *uuid.UUID
+	release *string
+	parent  *string
 }
 
 func (c caller) path(operation string) []string {
@@ -224,7 +219,7 @@ func (c caller) refused(err error) error {
 }
 
 func (c caller) cancel(ctx context.Context, tasks []taskRef) error {
-	ids := make([]uuid.UUID, len(tasks))
+	ids := make([]string, len(tasks))
 	for n, task := range tasks {
 		ids[n] = task.id
 	}
@@ -241,7 +236,7 @@ func (c *Call[Out]) MarshalJSON() ([]byte, error) {
 }
 
 func (c platform) input(arguments any) (api.TaskInput, error) {
-	var dependsOn []uuid.UUID
+	var dependsOn []string
 	reference := jsonv2.MarshalToFunc(func(encoder *jsontext.Encoder, d dependency) error {
 		task := d.dependency()
 		if task.conn.endpoint != c.endpoint || task.conn.workspace != c.workspace {
@@ -250,7 +245,7 @@ func (c platform) input(arguments any) (api.TaskInput, error) {
 		if !slices.Contains(dependsOn, task.id) {
 			dependsOn = append(dependsOn, task.id)
 		}
-		return jsonv2.MarshalEncode(encoder, map[string]string{"$task": task.id.String()})
+		return jsonv2.MarshalEncode(encoder, map[string]string{"$task": task.id})
 	})
 	value, err := encodeArguments(arguments, jsonv2.WithMarshalers(reference))
 	if err != nil {
@@ -307,7 +302,7 @@ func splitArguments(arguments any, encoded jsontext.Value) (positions, named jso
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		name = cmp.Or(name, field.Name)
 		values := []jsontext.Value{}
-		if value, given := members[name]; given && place == "rest" {
+		if value, given := members[name]; given && argumentPlace(place) == placeRest {
 			if err := jsonv2.Unmarshal(value, &values); err != nil {
 				return nil, nil, fmt.Errorf("%s is tagged args:\"rest\" and is not a list: %w", field.Name, err)
 			}

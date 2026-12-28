@@ -1,6 +1,6 @@
 ---
 title: "CLI overview"
-description: "The lazycloud command: global flags, handler references, and command groups."
+description: "The lazycloud command: global flags, references, and command groups."
 ---
 
 The `lazycloud` command installs with the `lazycloud-client` package
@@ -8,15 +8,15 @@ The `lazycloud` command installs with the `lazycloud-client` package
 once ([Sign-in and tokens](/platform/auth)).
 
 ```text
-lazycloud [--json] [--debug] COMMAND [ARGS]...
+lazycloud [--json] [--debug] <command> [arguments]
 ```
 
 `--json` prints one JSON document to stdout. Progress goes to stderr, an error
 is one JSON document as the last line of stderr with a nonzero exit, and
-log-follow commands print one JSON record per line. The interactive commands
-`shell`, `dev`, and `serve` reject it. `--debug` shows full tracebacks. `-h` or
-`--help` works on every command. Without `--json`, output is for humans, unstyled
-when redirected.
+log commands with `--follow` print one JSON record per line. The interactive commands
+`shell` and `serve` reject it. `--debug` shows full tracebacks. `-h` or
+`--help` works on every command. Without `--json`, output is for humans, with
+no colors and every list row on one line when redirected.
 `lazycloud --version` prints the installed version.
 
 [Core concepts](/concepts) explains when `run`, `serve`, and
@@ -24,17 +24,17 @@ when redirected.
 
 ## Commands that ask first
 
-Commands that delete stored data, a whole app, or a connection ask before they do it,
-such as `volume delete`, `app delete`, and `cloud disconnect`. `-y` or `--yes` skips the
+Commands that delete something or drop a connection ask before they do it,
+such as `volume delete`, `app delete`, and `cloud disconnect`. `--yes`, or `-y`, skips the
 question. With `--json`, or where there is no terminal to ask in, they fail unless you
 pass it.
 
-## Handler references
+## References
 
-Commands that take a `HANDLER` read it as the file that defines your app, without
+Commands that take a `REFERENCE` read it as the file that defines your app, without
 its extension, and optionally a colon and a name:
 
-| Handler | What it names |
+| Reference | What it names |
 | --- | --- |
 | `app` | Everything every app in the file `app` defines |
 | `app:hello` | The app or the workload named `hello` |
@@ -42,7 +42,7 @@ its extension, and optionally a colon and a name:
 | `app:billing.function.hello` | The function `hello` of the app `billing` |
 | `app:billing.*` | Every workload of the app `billing` |
 
-`lazycloud deploy` with no handler deploys `app`. The folders start at the
+`lazycloud deploy` with no reference deploys `app`. The folders start at the
 directory you run the command in. A path with its extension works too, as tab
 completion writes it, and is needed only when two files share a name. A Go file
 stands for its whole package.
@@ -82,15 +82,15 @@ environment and compiles Go with the `go` command on your path.
 
 | Commands | Reference |
 | --- | --- |
-| `deploy`, `run`, `prepare`, `serve`, `shell`, `ssh`, `ssh-config`, `devbox`, `dev` | [Deploy and run](/cli/deploy-and-run) |
-| `task`, `requests`, `logs` | [Tasks and logs](/cli/tasks-and-logs) |
-| `app`, `deployment`, `container` | [Apps and deployments](/cli/deployments-and-containers) |
-| `volume`, `disk`, `image`, `ls`, `cp`, `rm`, `mv`, `artifact` | [Storage](/cli/storage) |
+| `deploy`, `run`, `prepare`, `serve`, `shell`, `ssh`, `ssh-config`, `devbox` | [Deploy and run](/cli/deploy-and-run) |
+| `task`, `request` | [Tasks and logs](/cli/tasks-and-logs) |
+| `app`, `workload`, `container` | [Apps, workloads and containers](/cli/workloads-and-containers) |
+| `volume`, `disk`, `image`, `artifact` | [Storage](/cli/storage) |
 | `database` | [Databases](/cli/databases) |
 | `secret` | [Secrets](/cli/secrets) |
 | `compute`, `cloud`, `machine`, `domain` | [Compute and domains](/cli/compute) |
 | `webhook` | [Webhooks](/cli/webhooks) |
-| `login`, `workspace`, `profile`, `token` | [Sign-in](/cli/auth) |
+| `login`, `workspace`, `profile` | [Sign-in](/cli/auth) |
 | `example` | [Download projects](/cli/scaffolding) |
 | `stack` | [Agent skills and rules](/cli/stack) |
 | `update` | [Installation](/getting-started/installation#upgrade) |

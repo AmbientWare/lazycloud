@@ -52,12 +52,12 @@ function PodFacts({ pod }: { pod: Schemas["PodSpec"] | undefined }) {
 function InvokeTarget({ url }: { url: string }) {
   return (
     <div className="content-transition min-w-[18rem] flex-1 basis-[32rem]">
-      <div className="micro-label mb-1.5">Invoke URL</div>
+      <div className="micro-label mb-1.5">URL</div>
       <div className="flex min-w-0 items-start gap-1.5">
         <code className="font-mono min-w-0 flex-1 rounded-md bg-muted/60 px-2.5 py-1.5 text-xs break-all">
           {url}
         </code>
-        <CopyButton value={url} label="invoke URL" className="shrink-0" />
+        <CopyButton value={url} label="URL" className="shrink-0" />
       </div>
     </div>
   );

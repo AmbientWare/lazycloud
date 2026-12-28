@@ -81,17 +81,17 @@ func (s *server) preview(ctx context.Context, id uuid.UUID) (identity.Workspace,
 }
 
 func (s *server) GetPreview(ctx context.Context, req GetPreviewRequestObject) (GetPreviewResponseObject, error) {
-	out, err := s.awaitPreview(ctx, workspaceFrom(ctx).ID, req.Preview, pick.Value(req.Params.WaitSeconds))
+	out, err := s.awaitPreview(ctx, workspaceFrom(ctx).ID, req.Preview, waitFor(ctx, req.Params.WaitSeconds))
 	if err != nil {
 		return nil, err
 	}
 	return GetPreview200JSONResponse(out), nil
 }
 
-func (s *server) awaitPreview(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID, waitSeconds int) (apitypes.Preview, error) {
+func (s *server) awaitPreview(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID, wait time.Duration) (apitypes.Preview, error) {
 	wake, cancel := s.owners.Listener.Subscribe(database.ChannelClaim, id.String())
 	defer cancel()
-	deadline := time.After(time.Duration(waitSeconds) * time.Second)
+	deadline := time.After(wait)
 	poll := time.NewTicker(500 * time.Millisecond)
 	defer poll.Stop()
 	var renewed time.Time
@@ -104,7 +104,7 @@ func (s *server) awaitPreview(ctx context.Context, workspace identity.WorkspaceI
 		if err != nil {
 			return apitypes.Preview{}, err
 		}
-		if out.State != apitypes.PreviewStateStarting || waitSeconds == 0 {
+		if out.State != apitypes.PreviewStateStarting || wait == 0 {
 			return out, nil
 		}
 		if time.Since(renewed) >= renewEvery {
@@ -158,7 +158,7 @@ func (s *server) SyncPreviewFiles(ctx context.Context, req SyncPreviewFilesReque
 	if err := s.owners.Control.ChangePreview(ctx, ws.ID, p.Release, changes); err != nil {
 		return nil, err
 	}
-	out, err := s.awaitPreview(ctx, ws.ID, p.Release, pick.Value(req.Params.WaitSeconds))
+	out, err := s.awaitPreview(ctx, ws.ID, p.Release, waitFor(ctx, req.Params.WaitSeconds))
 	if err != nil {
 		return nil, err
 	}

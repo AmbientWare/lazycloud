@@ -42,7 +42,7 @@ class PreparedData(BaseModel):
     volumes=[storage],
     cpu=2,
     memory="4Gi",
-    timeout_seconds=1800,
+    timeout=1800,
     retries=2,
 )
 def prepare_data(train_size: int = 10_000, eval_size: int = 500) -> PreparedData:

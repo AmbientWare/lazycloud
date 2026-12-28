@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from lazycloud.session.deployment import DeploymentClient
-
 import lazycloud
 
 app = lazycloud.App("conformance_reference")
@@ -32,5 +30,4 @@ def answer(name: str) -> list[object]:
 
 @app.function(image=IMAGE)
 def call_out(target: str, name: str, a: int, b: int) -> object:
-    client = DeploymentClient()
-    return client.submit(client.get(name, app=target), a, kwargs={"b": b}).result(wait=True)
+    return lazycloud.Workloads(app=target).submit(name, a, b=b).get()

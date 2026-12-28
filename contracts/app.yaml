@@ -72,7 +72,7 @@ components:
             machine the workload is pinned to, and for amd64 without one.
           type: boolean
           default: false
-        agent_harnesses:
+        agents:
           description: Coding agents to install, for the architecture the image ends up with.
           type: array
           items: { type: string }

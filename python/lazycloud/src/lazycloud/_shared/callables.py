@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import inspect
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Container
 from functools import partial
-from typing import Any, Protocol, get_type_hints, runtime_checkable
+from typing import Any, get_type_hints
 
 from pydantic import PydanticSchemaGenerationError, TypeAdapter, ValidationError
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
@@ -13,9 +14,24 @@ from lazycloud._shared.arguments import ArgumentError, QueryValue, read_argument
 from lazycloud._shared.errors import InvalidInputError, rejected_values
 
 
-@runtime_checkable
-class InvocationHandler(Protocol):
-    def invoke_arguments(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any: ...
+class DecoratedCallable(ABC):
+    _func: Callable[..., Any]
+
+
+class DecoratedHandler(DecoratedCallable):
+    @abstractmethod
+    def _invoke(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        """Call the function with arguments that came as JSON, and prepare its result for JSON."""
+
+
+class DecoratedApplication(DecoratedCallable):
+    @abstractmethod
+    def _serve(self, scope: Any, receive: Any, send: Any) -> Any:
+        """Answer one ASGI connection."""
+
+
+def undecorated(target: Callable[..., Any]) -> Callable[..., Any]:
+    return target._func if isinstance(target, DecoratedCallable) else target
 
 
 def bind_arguments(
@@ -95,15 +111,15 @@ def result_reader(target: Callable[..., Any]) -> Callable[[Any], Any]:
     """Turns the JSON a call answered with into the type `target` says it returns."""
     annotation = type_hints(target).get("return", Any)
     if annotation is Any:
-        return _unchanged
+        return unchanged
     try:
         adapter = TypeAdapter(annotation)
     except PydanticSchemaGenerationError:
-        return _unchanged
+        return unchanged
     return partial(read_result, adapter)
 
 
-def _unchanged(value: Any) -> Any:
+def unchanged(value: Any) -> Any:
     return value
 
 
@@ -115,11 +131,15 @@ def type_hints(target: Callable[..., Any]) -> dict[str, Any]:
 
 
 __all__ = [
-    "InvocationHandler",
+    "DecoratedApplication",
+    "DecoratedCallable",
+    "DecoratedHandler",
     "argument_reader",
     "bind_arguments",
     "prepare_callable_arguments",
     "read_bound_arguments",
     "result_reader",
     "type_hints",
+    "unchanged",
+    "undecorated",
 ]

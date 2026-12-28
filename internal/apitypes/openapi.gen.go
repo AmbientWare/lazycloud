@@ -926,6 +926,8 @@ func (e DatabasePhase) Valid() bool {
 // Defines values for DatabaseStatusReason.
 const (
 	DatabaseContainerLimit               DatabaseStatusReason = "container_limit"
+	DatabaseDiskFailed                   DatabaseStatusReason = "disk_failed"
+	DatabaseDiskLost                     DatabaseStatusReason = "disk_lost"
 	DatabaseEngineUnsupported            DatabaseStatusReason = "engine_unsupported"
 	DatabaseHostFailed                   DatabaseStatusReason = "host_failed"
 	DatabasePaymentRequired              DatabaseStatusReason = "payment_required"
@@ -933,16 +935,18 @@ const (
 	DatabaseResizing                     DatabaseStatusReason = "resizing"
 	DatabaseRestoring                    DatabaseStatusReason = "restoring"
 	DatabaseStartFailed                  DatabaseStatusReason = "start_failed"
-	DatabaseVolumeFailed                 DatabaseStatusReason = "volume_failed"
-	DatabaseVolumeLost                   DatabaseStatusReason = "volume_lost"
+	DatabaseWaitingForDisk               DatabaseStatusReason = "waiting_for_disk"
 	DatabaseWaitingForHost               DatabaseStatusReason = "waiting_for_host"
-	DatabaseWaitingForVolume             DatabaseStatusReason = "waiting_for_volume"
 )
 
 // Valid indicates whether the value is a known member of the DatabaseStatusReason enum.
 func (e DatabaseStatusReason) Valid() bool {
 	switch e {
 	case DatabaseContainerLimit:
+		return true
+	case DatabaseDiskFailed:
+		return true
+	case DatabaseDiskLost:
 		return true
 	case DatabaseEngineUnsupported:
 		return true
@@ -958,13 +962,9 @@ func (e DatabaseStatusReason) Valid() bool {
 		return true
 	case DatabaseStartFailed:
 		return true
-	case DatabaseVolumeFailed:
-		return true
-	case DatabaseVolumeLost:
+	case DatabaseWaitingForDisk:
 		return true
 	case DatabaseWaitingForHost:
-		return true
-	case DatabaseWaitingForVolume:
 		return true
 	default:
 		return false
@@ -991,7 +991,7 @@ func (e DatabaseSyncState) Valid() bool {
 
 // Defines values for DatabaseUnavailableReason.
 const (
-	DatabasesAccountLacksVolumes  DatabaseUnavailableReason = "account_lacks_volumes"
+	DatabasesAccountLacksDisks    DatabaseUnavailableReason = "account_lacks_disks"
 	DatabasesAccountNotAuthorized DatabaseUnavailableReason = "account_not_authorized"
 	DatabasesNoCloudFleet         DatabaseUnavailableReason = "no_cloud_fleet"
 )
@@ -999,7 +999,7 @@ const (
 // Valid indicates whether the value is a known member of the DatabaseUnavailableReason enum.
 func (e DatabaseUnavailableReason) Valid() bool {
 	switch e {
-	case DatabasesAccountLacksVolumes:
+	case DatabasesAccountLacksDisks:
 		return true
 	case DatabasesAccountNotAuthorized:
 		return true
@@ -2885,13 +2885,13 @@ type AcceptedInvitation struct {
 
 // AccountActivity defines model for AccountActivity.
 type AccountActivity struct {
-	End           time.Time               `json:"end"`
-	Measure       ActivityMeasure         `json:"measure"`
-	Series        []AccountActivitySeries `json:"series"`
-	Start         time.Time               `json:"start"`
-	Total         float64                 `json:"total"`
-	Unit          ActivityUnit            `json:"unit"`
-	WindowSeconds int                     `json:"window_seconds"`
+	End         time.Time               `json:"end"`
+	Measure     ActivityMeasure         `json:"measure"`
+	Series      []AccountActivitySeries `json:"series"`
+	Start       time.Time               `json:"start"`
+	StepSeconds int                     `json:"step_seconds"`
+	Total       float64                 `json:"total"`
+	Unit        ActivityUnit            `json:"unit"`
 }
 
 // AccountActivitySeries defines model for AccountActivitySeries.
@@ -2973,12 +2973,12 @@ type AdminMetrics struct {
 	// SignedIn People who signed in to the dashboard over the range.
 	SignedIn int `json:"signed_in"`
 
-	// Users Accounts that can sign in.
-	Users int `json:"users"`
+	// StepSeconds The width of each bucket.
+	StepSeconds int `json:"step_seconds"`
 
-	// WindowSeconds The width of each bucket.
-	WindowSeconds int `json:"window_seconds"`
-	Workspaces    int `json:"workspaces"`
+	// Users Accounts that can sign in.
+	Users      int `json:"users"`
+	Workspaces int `json:"workspaces"`
 }
 
 // AdminMetricsBucket defines model for AdminMetricsBucket.
@@ -3404,6 +3404,20 @@ type CallGraphNode struct {
 	TaskId       openapi_types.UUID   `json:"task_id"`
 }
 
+// CancelTasksRequest defines model for CancelTasksRequest.
+type CancelTasksRequest struct {
+	TaskIds []openapi_types.UUID `json:"task_ids"`
+}
+
+// CancelTasksResponse defines model for CancelTasksResponse.
+type CancelTasksResponse struct {
+	// Cancelled Tasks this request cancelled.
+	Cancelled []openapi_types.UUID `json:"cancelled"`
+
+	// Skipped Tasks that were already finished or are not in the workspace.
+	Skipped []openapi_types.UUID `json:"skipped"`
+}
+
 // CapacityState defines model for CapacityState.
 type CapacityState string
 
@@ -3529,7 +3543,7 @@ type ComputeInstance struct {
 	CapacityReason        string             `json:"capacity_reason"`
 	CapacityState         CapacityState      `json:"capacity_state"`
 	Connected             bool               `json:"connected"`
-	CpuMillicores         int64              `json:"cpu_millicores"`
+	CpuMillis             int64              `json:"cpu_millis"`
 	CreatedAt             time.Time          `json:"created_at"`
 	Gpu                   *string            `json:"gpu,omitempty"`
 	GpuCount              int                `json:"gpu_count"`
@@ -3545,7 +3559,7 @@ type ComputeInstance struct {
 	LifecycleFailure *MachineFailure        `json:"lifecycle_failure,omitempty"`
 	LifecycleMessage string                 `json:"lifecycle_message"`
 	Market           *ComputeInstanceMarket `json:"market,omitempty"`
-	MemoryMb         int64                  `json:"memory_mb"`
+	MemoryMib        int64                  `json:"memory_mib"`
 
 	// Placement connection:<id>
 	Placement string                  `json:"placement"`
@@ -3609,21 +3623,19 @@ type ComputeSummaryCostCurrency string
 
 // ComputeWorkload defines model for ComputeWorkload.
 type ComputeWorkload struct {
-	App           string `json:"app"`
-	CpuMillicores int64  `json:"cpu_millicores"`
-
-	// DeploymentId The workload id.
-	DeploymentId openapi_types.UUID `json:"deployment_id"`
-	Gpu          []GpuType          `json:"gpu"`
-	GpuCount     int                `json:"gpu_count"`
+	App       string    `json:"app"`
+	CpuMillis int64     `json:"cpu_millis"`
+	Gpu       []GpuType `json:"gpu"`
+	GpuCount  int       `json:"gpu_count"`
 
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 
 	// Machine The machine the workload is pinned to; empty when unpinned.
-	Machine  string `json:"machine"`
-	MemoryMb int64  `json:"memory_mb"`
-	Name     string `json:"name"`
+	Machine    string             `json:"machine"`
+	MemoryMib  int64              `json:"memory_mib"`
+	Name       string             `json:"name"`
+	WorkloadId openapi_types.UUID `json:"workload_id"`
 }
 
 // ComputeWorkloadPage defines model for ComputeWorkloadPage.
@@ -3643,20 +3655,20 @@ type Container struct {
 	ExitMessage *string `json:"exit_message,omitempty"`
 
 	// ExpiresAt When an instance with a timeout stops unless it is used again.
-	ExpiresAt *time.Time   `json:"expires_at,omitempty"`
-	Function  WorkloadName `json:"function"`
-	GpuCount  *int         `json:"gpu_count,omitempty"`
-
-	// Host The name of the host the container was placed on.
-	Host *string            `json:"host,omitempty"`
-	Id   openapi_types.UUID `json:"id"`
+	ExpiresAt *time.Time         `json:"expires_at,omitempty"`
+	GpuCount  *int               `json:"gpu_count,omitempty"`
+	Id        openapi_types.UUID `json:"id"`
 
 	// Image The image reference the release runs.
 	Image *string `json:"image,omitempty"`
 
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
-	Kind      *WorkloadKind `json:"kind,omitempty"`
-	MemoryMib int64         `json:"memory_mib"`
+	Kind *WorkloadKind `json:"kind,omitempty"`
+
+	// Machine The name of the machine the container was placed on.
+	Machine   *string      `json:"machine,omitempty"`
+	MemoryMib int64        `json:"memory_mib"`
+	Name      WorkloadName `json:"name"`
 
 	// Purpose serve containers are the ones a deployment's count asks for; an instance or shell was started on request and has its own lifetime.
 	Purpose   *ContainerPurpose  `json:"purpose,omitempty"`
@@ -3688,20 +3700,20 @@ type ContainerCounts struct {
 // ContainerFile defines model for ContainerFile.
 type ContainerFile struct {
 	// Group The group's gid.
-	Group   string     `json:"group"`
-	IsDir   bool       `json:"is_dir"`
-	ModTime *time.Time `json:"mod_time,omitempty"`
+	Group string `json:"group"`
+	IsDir bool   `json:"is_dir"`
 
 	// Mode The raw st_mode, file type bits included.
-	Mode int64  `json:"mode"`
-	Name string `json:"name"`
+	Mode       int64      `json:"mode"`
+	ModifiedAt *time.Time `json:"modified_at,omitempty"`
+	Name       string     `json:"name"`
 
 	// Owner The owner's uid.
 	Owner string `json:"owner"`
 
 	// Permissions The permission bits, mode & 0777.
 	Permissions int   `json:"permissions"`
-	Size        int64 `json:"size"`
+	SizeBytes   int64 `json:"size_bytes"`
 }
 
 // ContainerFileList defines model for ContainerFileList.
@@ -3719,11 +3731,11 @@ type ContainerLifecycle struct {
 	ContainerId openapi_types.UUID `json:"container_id"`
 	CreatedAt   time.Time          `json:"created_at"`
 	ExitMessage *string            `json:"exit_message,omitempty"`
-	Function    *WorkloadName      `json:"function,omitempty"`
 
-	// Host The name of the host the container was placed on.
-	Host    *string    `json:"host,omitempty"`
-	ReadyAt *time.Time `json:"ready_at,omitempty"`
+	// Machine The name of the machine the container was placed on.
+	Machine *string       `json:"machine,omitempty"`
+	Name    *WorkloadName `json:"name,omitempty"`
+	ReadyAt *time.Time    `json:"ready_at,omitempty"`
 
 	// Stages In the order they began.
 	Stages []LifecycleStage `json:"stages"`
@@ -3758,13 +3770,13 @@ type ContainerLogEntryStream string
 
 // ContainerLogList defines model for ContainerLogList.
 type ContainerLogList struct {
-	Data []ContainerLogEntry `json:"data"`
+	Logs []ContainerLogEntry `json:"logs"`
 }
 
 // ContainerMetricPoint Use over the step that starts at timestamp. Counters are the bytes moved in interval_ms, the sampled time the point covers; memory and GPU memory are the peak.
 type ContainerMetricPoint struct {
-	// CpuMillicores Average CPU use over the interval.
-	CpuMillicores       float64 `json:"cpu_millicores"`
+	// CpuMillis Average CPU use over the interval.
+	CpuMillis           float64 `json:"cpu_millis"`
 	DiskReadBytes       int64   `json:"disk_read_bytes"`
 	DiskWriteBytes      int64   `json:"disk_write_bytes"`
 	GpuMemoryTotalBytes *int64  `json:"gpu_memory_total_bytes,omitempty"`
@@ -3785,8 +3797,8 @@ type ContainerMetricPoint struct {
 type ContainerMetrics struct {
 	ContainerId openapi_types.UUID `json:"container_id"`
 
-	// CpuTotalMillicores The container's CPU reservation.
-	CpuTotalMillicores int64 `json:"cpu_total_millicores"`
+	// CpuTotalMillis The container's CPU reservation.
+	CpuTotalMillis int64 `json:"cpu_total_millis"`
 
 	// MemoryTotalBytes The container's memory reservation.
 	MemoryTotalBytes int64                  `json:"memory_total_bytes"`
@@ -3834,11 +3846,13 @@ type CreateDatabaseCredentialRequest struct {
 	Name   DatabaseCredentialName    `json:"name"`
 }
 
-// CreateDatabaseRequest An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its volume is at least the backup's size.
+// CreateDatabaseRequest An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its disk is at least the backup's size.
 type CreateDatabaseRequest struct {
-	Engine *DatabaseEngine `json:"engine,omitempty"`
+	// DiskGib The options' default when absent; refused for a cache.
+	DiskGib *int32          `json:"disk_gib,omitempty"`
+	Engine  *DatabaseEngine `json:"engine,omitempty"`
 
-	// HighAvailability A standby in another zone that takes over on failure and serves reads.
+	// HighAvailability A standby in another availability zone that takes over on failure and serves reads.
 	HighAvailability *bool `json:"high_availability,omitempty"`
 
 	// Mode Durable when absent. Only Valkey runs as a cache.
@@ -3853,23 +3867,20 @@ type CreateDatabaseRequest struct {
 
 	// Size The name of a DatabaseSize.
 	Size string `json:"size"`
-
-	// VolumeGib The options' default when absent; refused for a cache.
-	VolumeGib *int32 `json:"volume_gib,omitempty"`
 }
 
 // CreateInstanceRequest Names a release, or a memory snapshot whose release the instance runs.
 type CreateInstanceRequest struct {
 	// Command Run this instead of the pod's command.
-	Command   *[]string           `json:"command,omitempty"`
-	ReleaseId *openapi_types.UUID `json:"release_id,omitempty"`
+	Command *[]string `json:"command,omitempty"`
+
+	// KeepWarmSeconds Idle seconds before the instance stops; -1 never. 0 is refused.
+	KeepWarmSeconds *int                `json:"keep_warm_seconds,omitempty"`
+	ReleaseId       *openapi_types.UUID `json:"release_id,omitempty"`
 
 	// Shell Start an idle container of the release for shells.
 	Shell      *bool               `json:"shell,omitempty"`
 	SnapshotId *openapi_types.UUID `json:"snapshot_id,omitempty"`
-
-	// TimeoutSeconds Idle seconds before the instance stops; -1 never. 0 is refused.
-	TimeoutSeconds *int `json:"timeout_seconds,omitempty"`
 }
 
 // CreateVolumeRequest defines model for CreateVolumeRequest.
@@ -3939,15 +3950,18 @@ type Database struct {
 	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
 	CpuMillis   int                 `json:"cpu_millis"`
 	CreatedAt   time.Time           `json:"created_at"`
-	Engine      DatabaseEngine      `json:"engine"`
 
-	// HighAvailability Whether a standby in another zone takes over on failure and serves reads.
+	// Disk Absent for a cache.
+	Disk   *DatabaseDisk  `json:"disk,omitempty"`
+	Engine DatabaseEngine `json:"engine"`
+
+	// HighAvailability Whether a standby in another availability zone takes over on failure and serves reads.
 	HighAvailability bool               `json:"high_availability"`
 	Id               openapi_types.UUID `json:"id"`
 	MajorVersion     int                `json:"major_version"`
 	MemoryBytes      int64              `json:"memory_bytes"`
 
-	// Mode A durable database keeps its data on a volume; a cache keeps none.
+	// Mode A durable database keeps its data on a disk; a cache keeps none.
 	Mode DatabaseMode `json:"mode"`
 	Name DatabaseName `json:"name"`
 
@@ -3976,17 +3990,13 @@ type Database struct {
 	// SyncState Present for Postgres with high availability.
 	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
 
-	// Volume Absent for a cache.
-	Volume *DatabaseVolume `json:"volume,omitempty"`
-
 	// WorkloadId The workload that runs the engine.
 	WorkloadId openapi_types.UUID `json:"workload_id"`
 }
 
 // DatabaseBackup A backup outlives its database until it expires or is deleted.
 type DatabaseBackup struct {
-	// Bytes The disk size the backup restores to. Present once the backup is ready.
-	Bytes *int64 `json:"bytes,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 
 	// DataBytes The bytes the backup holds, which count toward backup storage, once ready.
 	DataBytes    *int64             `json:"data_bytes,omitempty"`
@@ -3997,10 +4007,12 @@ type DatabaseBackup struct {
 	Id           openapi_types.UUID `json:"id"`
 
 	// Kind final: taken when its database was deleted.
-	Kind         DatabaseBackupKind  `json:"kind"`
-	MajorVersion int                 `json:"major_version"`
-	State        DatabaseBackupState `json:"state"`
-	TakenAt      time.Time           `json:"taken_at"`
+	Kind         DatabaseBackupKind `json:"kind"`
+	MajorVersion int                `json:"major_version"`
+
+	// SizeBytes The disk size the backup restores to. Present once the backup is ready.
+	SizeBytes *int64              `json:"size_bytes,omitempty"`
+	State     DatabaseBackupState `json:"state"`
 }
 
 // DatabaseBackupKind final: taken when its database was deleted.
@@ -4090,6 +4102,45 @@ type DatabaseDeletion struct {
 	KeptBackupId *openapi_types.UUID `json:"kept_backup_id,omitempty"`
 }
 
+// DatabaseDisk defines model for DatabaseDisk.
+type DatabaseDisk struct {
+	// AutoGrowLimitGib Present while the disk grows by itself; it never grows past this.
+	AutoGrowLimitGib *int `json:"auto_grow_limit_gib,omitempty"`
+	SizeGib          int  `json:"size_gib"`
+
+	// TargetGib Larger than size_gib while the disk is growing.
+	TargetGib int `json:"target_gib"`
+
+	// UsedBytes What the fullest node's data fills; absent until a node has reported it.
+	UsedBytes *int64 `json:"used_bytes,omitempty"`
+}
+
+// DatabaseDiskAutoGrow How a disk that grows by itself does.
+type DatabaseDiskAutoGrow struct {
+	// AtPercent How full a node's disk is when it grows.
+	AtPercent int `json:"at_percent"`
+
+	// StepMinGib The least one growth adds.
+	StepMinGib int `json:"step_min_gib"`
+
+	// StepPercent How much of its size one growth adds.
+	StepPercent int `json:"step_percent"`
+
+	// WaitHours How long after any growth the disk cannot grow again.
+	WaitHours int `json:"wait_hours"`
+}
+
+// DatabaseDiskOptions defines model for DatabaseDiskOptions.
+type DatabaseDiskOptions struct {
+	// AutoGrow How a disk that grows by itself does.
+	AutoGrow DatabaseDiskAutoGrow `json:"auto_grow"`
+
+	// DefaultGib The disk of a durable database created without one.
+	DefaultGib int `json:"default_gib"`
+	MaxGib     int `json:"max_gib"`
+	MinGib     int `json:"min_gib"`
+}
+
 // DatabaseEngine defines model for DatabaseEngine.
 type DatabaseEngine string
 
@@ -4102,14 +4153,17 @@ type DatabaseEngineOption struct {
 	Port         int `json:"port"`
 }
 
-// DatabaseMode A durable database keeps its data on a volume; a cache keeps none.
+// DatabaseMode A durable database keeps its data on a disk; a cache keeps none.
 type DatabaseMode string
 
 // DatabaseName defines model for DatabaseName.
 type DatabaseName = string
 
-// DatabaseNode One machine of the database, with its own engine and volume.
+// DatabaseNode One machine of the database, with its own engine and disk.
 type DatabaseNode struct {
+	// AvailabilityZone The availability zone of the node's disk, once it has one.
+	AvailabilityZone *string `json:"availability_zone,omitempty"`
+
 	// LagBytes How far a streaming standby is behind the primary.
 	LagBytes *int64 `json:"lag_bytes,omitempty"`
 
@@ -4119,9 +4173,6 @@ type DatabaseNode struct {
 
 	// Streaming Whether a standby is receiving the primary's changes.
 	Streaming *bool `json:"streaming,omitempty"`
-
-	// Zone The availability zone of the node's volume, once it has one.
-	Zone *string `json:"zone,omitempty"`
 }
 
 // DatabaseNodeRole defines model for DatabaseNodeRole.
@@ -4131,6 +4182,7 @@ type DatabaseNodeRole string
 type DatabaseOptions struct {
 	// Available Whether the workspace can create a database.
 	Available bool                   `json:"available"`
+	Disk      DatabaseDiskOptions    `json:"disk"`
 	Engines   []DatabaseEngineOption `json:"engines"`
 
 	// Sizes Smallest first.
@@ -4141,7 +4193,6 @@ type DatabaseOptions struct {
 
 	// UnavailableReason Present when not available.
 	UnavailableReason *DatabaseUnavailableReason `json:"unavailable_reason,omitempty"`
-	Volume            DatabaseVolumeOptions      `json:"volume"`
 }
 
 // DatabasePage defines model for DatabasePage.
@@ -4185,7 +4236,7 @@ type DatabaseStatus struct {
 	// Phase creating: the database has not served yet. starting: it served before and its engine is starting again. failed: it will not serve without a change; the status says why.
 	Phase DatabasePhase `json:"phase"`
 
-	// Reason Why it is not serving, or what is wrong with a ready one's volume.
+	// Reason Why it is not serving, or what is wrong with a ready one's disk.
 	Reason *DatabaseStatusReason `json:"reason,omitempty"`
 
 	// RetryAt When a failed host launch is tried again.
@@ -4201,47 +4252,8 @@ type DatabaseStatusReason string
 // DatabaseSyncState sync: every commit waits for the standby, so a failover loses no confirmed write. solo: the primary commits alone and the standby is not promoted.
 type DatabaseSyncState string
 
-// DatabaseUnavailableReason no_cloud_fleet: the server runs no cloud fleet. account_lacks_volumes: the workspace's connected AWS account does not let LazyCloud keep database volumes. account_not_authorized: that account's connection has no working authorization.
+// DatabaseUnavailableReason no_cloud_fleet: the server runs no cloud fleet. account_lacks_disks: the workspace's connected AWS account does not let LazyCloud keep database disks. account_not_authorized: that account's connection has no working authorization.
 type DatabaseUnavailableReason string
-
-// DatabaseVolume defines model for DatabaseVolume.
-type DatabaseVolume struct {
-	// AutoGrowLimitGib Present while the volume grows by itself; it never grows past this.
-	AutoGrowLimitGib *int `json:"auto_grow_limit_gib,omitempty"`
-	SizeGib          int  `json:"size_gib"`
-
-	// TargetGib Larger than size_gib while the volume is growing.
-	TargetGib int `json:"target_gib"`
-
-	// UsedBytes What the fullest node's data fills; absent until a node has reported it.
-	UsedBytes *int64 `json:"used_bytes,omitempty"`
-}
-
-// DatabaseVolumeAutoGrow How a volume that grows by itself does.
-type DatabaseVolumeAutoGrow struct {
-	// AtPercent How full a node's volume is when it grows.
-	AtPercent int `json:"at_percent"`
-
-	// StepMinGib The least one growth adds.
-	StepMinGib int `json:"step_min_gib"`
-
-	// StepPercent How much of its size one growth adds.
-	StepPercent int `json:"step_percent"`
-
-	// WaitHours How long after any growth the volume cannot grow again.
-	WaitHours int `json:"wait_hours"`
-}
-
-// DatabaseVolumeOptions defines model for DatabaseVolumeOptions.
-type DatabaseVolumeOptions struct {
-	// AutoGrow How a volume that grows by itself does.
-	AutoGrow DatabaseVolumeAutoGrow `json:"auto_grow"`
-
-	// DefaultGib The volume of a durable database created without one.
-	DefaultGib int `json:"default_gib"`
-	MaxGib     int `json:"max_gib"`
-	MinGib     int `json:"min_gib"`
-}
 
 // DeleteArtifactsRequest defines model for DeleteArtifactsRequest.
 type DeleteArtifactsRequest struct {
@@ -4251,6 +4263,12 @@ type DeleteArtifactsRequest struct {
 // DeletedArtifacts defines model for DeletedArtifacts.
 type DeletedArtifacts struct {
 	Deleted []openapi_types.UUID `json:"deleted"`
+}
+
+// DeletedVolumeFiles defines model for DeletedVolumeFiles.
+type DeletedVolumeFiles struct {
+	// Deleted Deleted file paths relative to the volume root.
+	Deleted []string `json:"deleted"`
 }
 
 // DeliveryState What became of an email: `queued` until the provider accepts it, then `sent`, and `delivered`, `bounced` or `complained` as the provider reports; `failed` when delivery gave up; `discarded` when it was withdrawn before sending.
@@ -4332,6 +4350,9 @@ type DeploymentRefusal struct {
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind WorkloadKind `json:"kind"`
 
+	// Label The workload as a message names it, such as `devbox box`.
+	Label string `json:"label"`
+
 	// Message The limit or requirement the workload breaks.
 	Message string       `json:"message"`
 	Name    WorkloadName `json:"name"`
@@ -4351,10 +4372,9 @@ type DeploymentRequest struct {
 
 // Devbox defines model for Devbox.
 type Devbox struct {
-	App          AppName             `json:"app"`
-	ContainerId  *openapi_types.UUID `json:"container_id,omitempty"`
-	DeploymentId openapi_types.UUID  `json:"deployment_id"`
-	Disk         *DevboxDisk         `json:"disk,omitempty"`
+	App         AppName             `json:"app"`
+	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
+	Disk        *DevboxDisk         `json:"disk,omitempty"`
 
 	// FailedContainerId The container whose start failed; its logs say why.
 	FailedContainerId *openapi_types.UUID `json:"failed_container_id,omitempty"`
@@ -4375,8 +4395,9 @@ type Devbox struct {
 	SshCommand string `json:"ssh_command"`
 
 	// SshHost The host `lazycloud ssh-config` writes for it.
-	SshHost string      `json:"ssh_host"`
-	State   DevboxState `json:"state"`
+	SshHost    string             `json:"ssh_host"`
+	State      DevboxState        `json:"state"`
+	WorkloadId openapi_types.UUID `json:"workload_id"`
 }
 
 // DevboxDisk defines model for DevboxDisk.
@@ -4542,10 +4563,8 @@ type DomainErrorCode string
 
 // DomainList defines model for DomainList.
 type DomainList struct {
-	Data []Domain `json:"data"`
-
-	// Next Pass as `after` for the next page; absent on the last.
-	Next *string `json:"next,omitempty"`
+	Domains    []Domain `json:"domains"`
+	NextCursor *string  `json:"next_cursor,omitempty"`
 }
 
 // DomainPhase defines model for DomainPhase.
@@ -4666,9 +4685,9 @@ type FinishedTask struct {
 
 // FleetCapacity defines model for FleetCapacity.
 type FleetCapacity struct {
-	CpuMillicores int64 `json:"cpu_millicores"`
-	GpuCount      int   `json:"gpu_count"`
-	MemoryMib     int64 `json:"memory_mib"`
+	CpuMillis int64 `json:"cpu_millis"`
+	GpuCount  int   `json:"gpu_count"`
+	MemoryMib int64 `json:"memory_mib"`
 }
 
 // FleetGuard defines model for FleetGuard.
@@ -4890,10 +4909,8 @@ type HttpRequest struct {
 
 // HttpRequestList defines model for HttpRequestList.
 type HttpRequestList struct {
-	Data []HttpRequest `json:"data"`
-
-	// Next Pass as `before` for the next page; absent on the last.
-	Next *openapi_types.UUID `json:"next,omitempty"`
+	NextCursor *string       `json:"next_cursor,omitempty"`
+	Requests   []HttpRequest `json:"requests"`
 }
 
 // HttpSpec Makes the workload answer HTTP. Its slots are `workers` processes, each handling `concurrency` requests at once.
@@ -5053,7 +5070,7 @@ type ImageStep struct {
 // ImageStepKind defines model for ImageStepKind.
 type ImageStepKind string
 
-// Instance defines model for Instance.
+// Instance A container started on its own, outside its workload's count. Its id is the container's.
 type Instance struct {
 	App         AppName   `json:"app"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -5064,6 +5081,9 @@ type Instance struct {
 	ExpiresAt *time.Time         `json:"expires_at,omitempty"`
 	Id        openapi_types.UUID `json:"id"`
 
+	// KeepWarmSeconds The idle seconds it stops after; -1 keeps it up until it is stopped.
+	KeepWarmSeconds int `json:"keep_warm_seconds"`
+
 	// Kind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 	Kind      WorkloadKind       `json:"kind"`
 	Name      WorkloadName       `json:"name"`
@@ -5073,9 +5093,6 @@ type Instance struct {
 
 	// StopReason exited means a pod's command ended on its own; exit_code says how.
 	StopReason *StopReason `json:"stop_reason,omitempty"`
-
-	// TimeoutSeconds The idle seconds it stops after; -1 keeps it up until it is stopped.
-	TimeoutSeconds int `json:"timeout_seconds"`
 
 	// Url The first port's URL, when the instance has ports.
 	Url *string `json:"url,omitempty"`
@@ -5142,6 +5159,18 @@ type Invocation struct {
 
 // InvocationBody defines model for InvocationBody.
 type InvocationBody = json.RawMessage
+
+// KeepWarm defines model for KeepWarm.
+type KeepWarm struct {
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	KeepWarmSeconds int        `json:"keep_warm_seconds"`
+}
+
+// KeepWarmRequest defines model for KeepWarmRequest.
+type KeepWarmRequest struct {
+	// KeepWarmSeconds Idle seconds above 0, or -1 to keep the container up until it is stopped.
+	KeepWarmSeconds int `json:"keep_warm_seconds"`
+}
 
 // KillRequest defines model for KillRequest.
 type KillRequest struct {
@@ -5212,8 +5241,8 @@ type Machine struct {
 	// Connected The agent's session is open and reported within the liveness timeout.
 	Connected bool `json:"connected"`
 
-	// Cpu Offered CPU in millicores.
-	Cpu        int64              `json:"cpu"`
+	// CpuMillis The CPU it offers, in thousandths of a core.
+	CpuMillis  int64              `json:"cpu_millis"`
 	CreatedAt  time.Time          `json:"created_at"`
 	Gpu        string             `json:"gpu"`
 	GpuCount   int                `json:"gpu_count"`
@@ -5226,9 +5255,9 @@ type Machine struct {
 	LifecycleFailure *MachineFailure  `json:"lifecycle_failure,omitempty"`
 	LifecycleMessage string           `json:"lifecycle_message"`
 
-	// Memory Offered memory in MiB.
-	Memory int64  `json:"memory"`
-	Name   string `json:"name"`
+	// MemoryMib The memory it offers.
+	MemoryMib int64  `json:"memory_mib"`
+	Name      string `json:"name"`
 
 	// Placement machine:<id>
 	Placement       string           `json:"placement"`
@@ -5364,7 +5393,6 @@ type MemberRoleRequest struct {
 type MemorySnapshot struct {
 	ContainerId openapi_types.UUID  `json:"container_id"`
 	CreatedAt   time.Time           `json:"created_at"`
-	Failure     *string             `json:"failure,omitempty"`
 	Id          openapi_types.UUID  `json:"id"`
 	ReleaseId   openapi_types.UUID  `json:"release_id"`
 	SizeBytes   *int64              `json:"size_bytes,omitempty"`
@@ -5783,12 +5811,6 @@ type Release struct {
 // ReloadPauseReason defines model for ReloadPauseReason.
 type ReloadPauseReason string
 
-// RemovedVolumeFiles defines model for RemovedVolumeFiles.
-type RemovedVolumeFiles struct {
-	// Removed Removed file paths relative to the volume root.
-	Removed []string `json:"removed"`
-}
-
 // ReplaceInFilesRequest defines model for ReplaceInFilesRequest.
 type ReplaceInFilesRequest struct {
 	Path        string `json:"path"`
@@ -6088,14 +6110,14 @@ type SshCertificateRequest struct {
 // SshHost defines model for SshHost.
 type SshHost struct {
 	// Alias lazycloud-<workspace>-<app>-<pod>, lowercased with other characters as -.
-	Alias        string             `json:"alias"`
-	App          AppName            `json:"app"`
-	DeploymentId openapi_types.UUID `json:"deployment_id"`
+	Alias string  `json:"alias"`
+	App   AppName `json:"app"`
 
 	// HostPublicKey The pod's ssh-ed25519 host key, for known_hosts.
-	HostPublicKey string       `json:"host_public_key"`
-	Pod           WorkloadName `json:"pod"`
-	Role          PodRole      `json:"role"`
+	HostPublicKey string             `json:"host_public_key"`
+	Pod           WorkloadName       `json:"pod"`
+	Role          PodRole            `json:"role"`
+	WorkloadId    openapi_types.UUID `json:"workload_id"`
 }
 
 // SshHostPage defines model for SshHostPage.
@@ -6112,20 +6134,6 @@ type StartWorkloadRequest struct {
 
 // StopReason exited means a pod's command ended on its own; exit_code says how.
 type StopReason string
-
-// StopTasksRequest defines model for StopTasksRequest.
-type StopTasksRequest struct {
-	TaskIds []openapi_types.UUID `json:"task_ids"`
-}
-
-// StopTasksResponse defines model for StopTasksResponse.
-type StopTasksResponse struct {
-	// Skipped Tasks that were already finished or are not in the workspace.
-	Skipped []openapi_types.UUID `json:"skipped"`
-
-	// Stopped Tasks this request cancelled.
-	Stopped []openapi_types.UUID `json:"stopped"`
-}
 
 // SubmitTasksRequest defines model for SubmitTasksRequest.
 type SubmitTasksRequest struct {
@@ -6191,9 +6199,9 @@ type TaskActivity struct {
 	End time.Time `json:"end"`
 
 	// Series Series with tasks in the range, most tasks first.
-	Series        []ActivitySeries `json:"series"`
-	Start         time.Time        `json:"start"`
-	WindowSeconds int              `json:"window_seconds"`
+	Series      []ActivitySeries `json:"series"`
+	Start       time.Time        `json:"start"`
+	StepSeconds int              `json:"step_seconds"`
 }
 
 // TaskCallGraph defines model for TaskCallGraph.
@@ -6334,20 +6342,17 @@ type TrialTerms struct {
 	OneTime      bool  `json:"one_time"`
 }
 
-// Ttl defines model for Ttl.
-type Ttl struct {
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	Ttl       int        `json:"ttl"`
-}
-
-// TtlRequest defines model for TtlRequest.
-type TtlRequest struct {
-	// Ttl Seconds above 0, or -1 to keep the instance up until it is stopped.
-	Ttl int `json:"ttl"`
-}
-
 // UpdateDatabaseRequest defines model for UpdateDatabaseRequest.
 type UpdateDatabaseRequest struct {
+	// DiskAutoGrow True grows the disk by itself as it fills; false stops that.
+	DiskAutoGrow *bool `json:"disk_auto_grow,omitempty"`
+
+	// DiskAutoGrowLimitGib Where growing by itself stops; needed to turn it on, at least the size.
+	DiskAutoGrowLimitGib *int32 `json:"disk_auto_grow_limit_gib,omitempty"`
+
+	// DiskGib At least the disk's current size.
+	DiskGib *int32 `json:"disk_gib,omitempty"`
+
 	// HighAvailability True adds a standby in another availability zone; false removes it.
 	HighAvailability *bool `json:"high_availability,omitempty"`
 
@@ -6356,15 +6361,6 @@ type UpdateDatabaseRequest struct {
 
 	// Size The name of a DatabaseSize.
 	Size *string `json:"size,omitempty"`
-
-	// VolumeAutoGrow True grows the volume by itself as it fills; false stops that.
-	VolumeAutoGrow *bool `json:"volume_auto_grow,omitempty"`
-
-	// VolumeAutoGrowLimitGib Where growing by itself stops; needed to turn it on, at least the size.
-	VolumeAutoGrowLimitGib *int32 `json:"volume_auto_grow_limit_gib,omitempty"`
-
-	// VolumeGib At least the volume's current size.
-	VolumeGib *int32 `json:"volume_gib,omitempty"`
 }
 
 // Upload Where to send bytes. With `upload_id` it is a multipart upload whose part ETags complete it; without, `parts` holds one plain PUT.
@@ -6801,11 +6797,11 @@ type WorkloadPage struct {
 
 // WorkloadPerformance defines model for WorkloadPerformance.
 type WorkloadPerformance struct {
-	Buckets       []PerformanceBucket `json:"buckets"`
-	End           time.Time           `json:"end"`
-	Start         time.Time           `json:"start"`
-	WindowSeconds int                 `json:"window_seconds"`
-	WorkloadId    openapi_types.UUID  `json:"workload_id"`
+	Buckets     []PerformanceBucket `json:"buckets"`
+	End         time.Time           `json:"end"`
+	Start       time.Time           `json:"start"`
+	StepSeconds int                 `json:"step_seconds"`
+	WorkloadId  openapi_types.UUID  `json:"workload_id"`
 }
 
 // WorkloadRef defines model for WorkloadRef.
@@ -6883,8 +6879,10 @@ type WorkloadSpec struct {
 	Runtime *Runtime `json:"runtime,omitempty"`
 
 	// Secrets Secrets the container receives as environment variables of the same name.
-	Secrets        *[]SecretName      `json:"secrets,omitempty"`
-	Source         SourceRef          `json:"source"`
+	Secrets *[]SecretName `json:"secrets,omitempty"`
+	Source  SourceRef     `json:"source"`
+
+	// TimeoutSeconds 180 when absent for an endpoint or a web app, and 3600 for any other workload.
 	TimeoutSeconds *int               `json:"timeout_seconds,omitempty"`
 	Volumes        *[]VolumeMountSpec `json:"volumes,omitempty"`
 }
@@ -7021,6 +7019,9 @@ type RequestPath = openapi_types.UUID
 // SecretPath An environment variable name; the LAZYCLOUD_ prefix is reserved.
 type SecretPath = SecretName
 
+// StepSeconds defines model for StepSeconds.
+type StepSeconds = int
+
 // TaskPath defines model for TaskPath.
 type TaskPath = openapi_types.UUID
 
@@ -7038,9 +7039,6 @@ type VolumePath = VolumeName
 
 // WebhookPath defines model for WebhookPath.
 type WebhookPath = openapi_types.UUID
-
-// WindowSeconds defines model for WindowSeconds.
-type WindowSeconds = int
 
 // WorkloadPath defines model for WorkloadPath.
 type WorkloadPath = WorkloadName
@@ -7103,9 +7101,9 @@ type ListComputeInstancesParams struct {
 
 // ListDomainsParams defines parameters for ListDomains.
 type ListDomainsParams struct {
-	// After Return domains whose hostname sorts after this.
-	After *string `form:"after,omitempty" json:"after,omitempty"`
-	Limit *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	// Cursor The next_cursor of the previous page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // ListFeedbackParams defines parameters for ListFeedback.
@@ -7138,8 +7136,8 @@ type ListMachinesParams struct {
 type GetAccountActivityParams struct {
 	Measure *ActivityMeasure `form:"measure,omitempty" json:"measure,omitempty"`
 
-	// WindowSeconds Seconds per bucket. A range holds at most 500 buckets and 31 days.
-	WindowSeconds *WindowSeconds `form:"window_seconds,omitempty" json:"window_seconds,omitempty"`
+	// StepSeconds Seconds per bucket. A range holds at most 500 buckets and 31 days.
+	StepSeconds *StepSeconds `form:"step_seconds,omitempty" json:"step_seconds,omitempty"`
 
 	// Start The start of the range, inclusive.
 	Start *RangeStart `form:"start,omitempty" json:"start,omitempty"`
@@ -7183,9 +7181,9 @@ type ListHttpRequestsParams struct {
 	// Name Only the requests of this endpoint or web app.
 	Name *WorkloadName `form:"name,omitempty" json:"name,omitempty"`
 
-	// Before Return requests older than this request id.
-	Before *openapi_types.UUID `form:"before,omitempty" json:"before,omitempty"`
-	Limit  *int                `form:"limit,omitempty" json:"limit,omitempty"`
+	// Cursor The next_cursor of the previous page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // InvokeFunctionParams defines parameters for InvokeFunction.
@@ -7228,8 +7226,8 @@ type StreamWorkloadOutputParams struct {
 
 // GetWorkloadPerformanceParams defines parameters for GetWorkloadPerformance.
 type GetWorkloadPerformanceParams struct {
-	// WindowSeconds Seconds per bucket. A range holds at most 500 buckets and 31 days.
-	WindowSeconds *WindowSeconds `form:"window_seconds,omitempty" json:"window_seconds,omitempty"`
+	// StepSeconds Seconds per bucket. A range holds at most 500 buckets and 31 days.
+	StepSeconds *StepSeconds `form:"step_seconds,omitempty" json:"step_seconds,omitempty"`
 
 	// Start The start of the range, inclusive.
 	Start *RangeStart `form:"start,omitempty" json:"start,omitempty"`
@@ -7507,8 +7505,8 @@ type ListMapKeysParams struct {
 
 // GetTaskActivityParams defines parameters for GetTaskActivity.
 type GetTaskActivityParams struct {
-	// WindowSeconds Seconds per bucket. A range holds at most 500 buckets and 31 days.
-	WindowSeconds *WindowSeconds `form:"window_seconds,omitempty" json:"window_seconds,omitempty"`
+	// StepSeconds Seconds per bucket. A range holds at most 500 buckets and 31 days.
+	StepSeconds *StepSeconds `form:"step_seconds,omitempty" json:"step_seconds,omitempty"`
 
 	// Start The start of the range, inclusive.
 	Start *RangeStart `form:"start,omitempty" json:"start,omitempty"`
@@ -7662,8 +7660,8 @@ type ListVolumesParams struct {
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
-// RemoveVolumeFilesParams defines parameters for RemoveVolumeFiles.
-type RemoveVolumeFilesParams struct {
+// DeleteVolumeFilesParams defines parameters for DeleteVolumeFiles.
+type DeleteVolumeFilesParams struct {
 	Path VolumeFilePath `form:"path" json:"path"`
 }
 
@@ -7746,8 +7744,8 @@ type StartDeviceLoginJSONRequestBody = DeviceLoginRequest
 // PollDeviceLoginJSONRequestBody defines body for PollDeviceLogin for application/json ContentType.
 type PollDeviceLoginJSONRequestBody = DeviceTokenRequest
 
-// RegisterDomainJSONRequestBody defines body for RegisterDomain for application/json ContentType.
-type RegisterDomainJSONRequestBody = DomainRequest
+// CreateDomainJSONRequestBody defines body for CreateDomain for application/json ContentType.
+type CreateDomainJSONRequestBody = DomainRequest
 
 // SubmitEnterpriseInquiryJSONRequestBody defines body for SubmitEnterpriseInquiry for application/json ContentType.
 type SubmitEnterpriseInquiryJSONRequestBody = EnterpriseInquiry
@@ -7827,6 +7825,9 @@ type FindInContainerFilesJSONRequestBody = FindInFilesRequest
 // ReplaceInContainerFilesJSONRequestBody defines body for ReplaceInContainerFiles for application/json ContentType.
 type ReplaceInContainerFilesJSONRequestBody = ReplaceInFilesRequest
 
+// SetContainerKeepWarmJSONRequestBody defines body for SetContainerKeepWarm for application/json ContentType.
+type SetContainerKeepWarmJSONRequestBody = KeepWarmRequest
+
 // SetContainerNetworkJSONRequestBody defines body for SetContainerNetwork for application/json ContentType.
 type SetContainerNetworkJSONRequestBody = NetworkPolicy
 
@@ -7841,9 +7842,6 @@ type KillProcessJSONRequestBody = KillRequest
 
 // SnapshotContainerJSONRequestBody defines body for SnapshotContainer for application/json ContentType.
 type SnapshotContainerJSONRequestBody = SnapshotRequest
-
-// SetContainerTtlJSONRequestBody defines body for SetContainerTtl for application/json ContentType.
-type SetContainerTtlJSONRequestBody = TtlRequest
 
 // CreateDatabaseJSONRequestBody defines body for CreateDatabase for application/json ContentType.
 type CreateDatabaseJSONRequestBody = CreateDatabaseRequest
@@ -7890,8 +7888,8 @@ type CreateSourceUploadJSONRequestBody = SourceUploadRequest
 // CreateSshCertificateJSONRequestBody defines body for CreateSshCertificate for application/json ContentType.
 type CreateSshCertificateJSONRequestBody = SshCertificateRequest
 
-// StopTasksJSONRequestBody defines body for StopTasks for application/json ContentType.
-type StopTasksJSONRequestBody = StopTasksRequest
+// CancelTasksJSONRequestBody defines body for CancelTasks for application/json ContentType.
+type CancelTasksJSONRequestBody = CancelTasksRequest
 
 // WaitTasksJSONRequestBody defines body for WaitTasks for application/json ContentType.
 type WaitTasksJSONRequestBody = WaitTasksRequest

@@ -379,7 +379,7 @@ function WebhookRow({ workspace, webhook }: { workspace: string; webhook: Webhoo
               {webhook.url}
             </span>
             <span className="mt-0.5 block text-xs text-muted-foreground">
-              {enabled ? null : <span className="font-medium text-foreground">Paused. </span>}
+              {enabled ? null : <span className="font-medium text-foreground">Disabled. </span>}
               {webhook.apps.length ? `Only ${webhook.apps.join(", ")}` : "Every app"}:{" "}
               {webhook.events.map(eventLabel).join(", ").toLowerCase()}
             </span>
@@ -397,7 +397,7 @@ function WebhookRow({ workspace, webhook }: { workspace: string; webhook: Webhoo
               disabled={busy}
               onCheckedChange={(next) => toggle.mutate(next)}
               aria-label={`Send requests to ${webhook.url}`}
-              title={enabled ? "Pause" : "Resume"}
+              title={enabled ? "Disable" : "Enable"}
             />
             <Button
               pending={test.isPending}

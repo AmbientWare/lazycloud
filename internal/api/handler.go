@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -27,6 +28,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 	"github.com/AmbientWare/lazycloud/internal/observability"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 	"github.com/AmbientWare/lazycloud/internal/storage"
@@ -128,7 +130,11 @@ func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Log
 	if err != nil {
 		return nil, nil, fmt.Errorf("route the api document: %w", err)
 	}
-	s := &server{owners: owners, cfg: cfg, logger: logger}
+	access, err := accessByOperation(document)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the api document: %w", err)
+	}
+	s := &server{owners: owners, cfg: cfg, logger: logger, access: access}
 	strict := NewStrictHandlerWithOptions(s, []StrictMiddlewareFunc{nameOperation, withQuery, withRequest}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			s.writeError(w, r, fmt.Errorf("%w: %w", errInvalidRequest, err))
@@ -221,6 +227,12 @@ func nameOperation(next StrictHandlerFunc, operationID string) StrictHandlerFunc
 		telemetry.SetRoute(ctx, operationID)
 		return next(ctx, w, r, request)
 	}
+}
+
+func waitFor(ctx context.Context, seconds *int) time.Duration {
+	wait := time.Duration(pick.Value(seconds)) * time.Second
+	telemetry.SetWait(ctx, wait)
+	return wait
 }
 
 type principalKey struct{}

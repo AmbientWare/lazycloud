@@ -42,7 +42,7 @@ const states: Record<Schemas["FleetState"], string> = {
 function Capacity({ value }: { value: FleetCapacity }) {
   return (
     <span className="font-mono text-2xs tabular-nums">
-      {formatCpu(value.cpu_millicores)} · {formatMemoryMib(value.memory_mib)}
+      {formatCpu(value.cpu_millis)} · {formatMemoryMib(value.memory_mib)}
       {value.gpu_count > 0 ? ` · ${value.gpu_count} GPU` : ""}
     </span>
   );

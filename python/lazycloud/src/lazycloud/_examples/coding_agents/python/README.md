@@ -24,10 +24,10 @@ secret, and the Issues event. `snapshot` clones the repository, runs
 `SETUP_COMMAND`, and saves the result as the image issue sandboxes start from.
 
 Label an issue `agent` and a pull request follows. Connect to the devbox with
-`lazycloud devbox agent-box ssh`. Run the eval now with
+`lazycloud ssh agent-box`. Run the eval now with
 `lazycloud run app:nightly-eval`.
 
-Stop the schedule with `lazycloud deployment stop nightly-eval`. Delete
+Stop the schedule with `lazycloud workload stop nightly-eval`. Delete
 the app, the `agent-box` disk, the `coding-agents` map and the three secrets
 when you no longer need them.
 

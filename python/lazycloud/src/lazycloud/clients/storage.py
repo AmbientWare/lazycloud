@@ -4,18 +4,15 @@ import base64
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TypeVar
-from uuid import UUID
 
 import httpx
 
 from lazycloud.clients.api import (
     TRANSFER_ATTEMPTS,
     ApiClient,
-    ApiError,
     _query,
     is_transient,
     retry,
@@ -35,6 +32,7 @@ from lazycloud.contracts.api import (
     CreateVolumeUploadRequest,
     DeleteArtifactsRequest,
     DeletedArtifacts,
+    DeletedVolumeFiles,
     DiskPage,
     MapEntry,
     MapEntryWrite,
@@ -48,7 +46,6 @@ from lazycloud.contracts.api import (
     PutQueueMessagesRequest,
     QueueInfo,
     QueueMessageResult,
-    RemovedVolumeFiles,
     SetMapEntryRequest,
     UploadPart,
     Volume,
@@ -56,29 +53,13 @@ from lazycloud.contracts.api import (
     VolumeFilePage,
     VolumePage,
 )
-from lazycloud.exceptions import SdkError
+from lazycloud.exceptions import ApiError, LocalFileChangedError, StorageTransferError
 
 _TRANSFER_TIMEOUT = httpx.Timeout(30.0, read=600.0, write=600.0)
 _TRANSFER_CHUNK_BYTES = 1024 * 1024
 _PART_CONCURRENCY = 4
 
 T = TypeVar("T")
-
-
-class StorageTransferError(SdkError):
-    def __init__(self, action: str, reason: str) -> None:
-        self.action = action
-        self.reason = reason
-        super().__init__(f"storage {action} failed: {reason}")
-
-
-class LocalFileChangedError(SdkError):
-    """A local file shrank while it was uploading."""
-
-    def __init__(self, path: Path, expected_bytes: int) -> None:
-        self.path = path
-        self.expected_bytes = expected_bytes
-        super().__init__(f"{path} ended before byte {expected_bytes} while it was uploading")
 
 
 @dataclass
@@ -115,9 +96,9 @@ class StorageClient:
             params=_query(path=path, cursor=cursor),
         )
 
-    def remove_volume_files(self, volume: str, path: str) -> RemovedVolumeFiles:
+    def delete_volume_files(self, volume: str, path: str) -> DeletedVolumeFiles:
         return self.api._send(
-            RemovedVolumeFiles,
+            DeletedVolumeFiles,
             "DELETE",
             workspace_path(self.workspace, "volumes", volume, "files"),
             params={"path": path},
@@ -186,12 +167,9 @@ class StorageClient:
     def list_artifacts(
         self,
         *,
-        task_id: UUID | None = None,
-        app: str | None = None,
+        task_id: str | None = None,
         search: str | None = None,
-        content_type: str | None = None,
-        created_after: datetime | None = None,
-        created_before: datetime | None = None,
+        limit: int,
         cursor: str | None = None,
     ) -> ArtifactPage:
         return self.api._send(
@@ -199,12 +177,9 @@ class StorageClient:
             "GET",
             workspace_path(self.workspace, "artifacts"),
             params=_query(
-                task_id=str(task_id) if task_id is not None else None,
-                app=app,
+                task_id=task_id,
                 search=search,
-                content_type=content_type,
-                created_after=created_after.isoformat() if created_after else None,
-                created_before=created_before.isoformat() if created_before else None,
+                limit=limit,
                 cursor=cursor,
             ),
         )
@@ -219,12 +194,12 @@ class StorageClient:
             ArtifactSummary, "GET", workspace_path(self.workspace, "artifacts", "summary")
         )
 
-    def get_artifact(self, artifact_id: UUID) -> Artifact:
+    def get_artifact(self, artifact_id: str) -> Artifact:
         return self.api._send(
-            Artifact, "GET", workspace_path(self.workspace, "artifacts", str(artifact_id))
+            Artifact, "GET", workspace_path(self.workspace, "artifacts", artifact_id)
         )
 
-    def delete_artifacts(self, ids: Sequence[UUID]) -> list[UUID]:
+    def delete_artifacts(self, ids: Sequence[str]) -> list[str]:
         request = DeleteArtifactsRequest(ids=list(ids))
         return self.api._send(
             DeletedArtifacts,
@@ -233,19 +208,19 @@ class StorageClient:
             body=request,
         ).deleted
 
-    def complete_artifact(self, artifact_id: UUID, request: CompleteArtifactRequest) -> Artifact:
+    def complete_artifact(self, artifact_id: str, request: CompleteArtifactRequest) -> Artifact:
         return self.api._send(
             Artifact,
             "POST",
-            workspace_path(self.workspace, "artifacts", str(artifact_id), "complete"),
+            workspace_path(self.workspace, "artifacts", artifact_id, "complete"),
             body=request,
         )
 
-    def presign_artifact(self, artifact_id: UUID, request: PresignArtifactRequest) -> PresignedUrl:
+    def presign_artifact(self, artifact_id: str, request: PresignArtifactRequest) -> PresignedUrl:
         return self.api._send(
             PresignedUrl,
             "POST",
-            workspace_path(self.workspace, "artifacts", str(artifact_id), "url"),
+            workspace_path(self.workspace, "artifacts", artifact_id, "url"),
             body=request,
         )
 
@@ -261,13 +236,9 @@ class StorageClient:
             None, "POST", workspace_path(self.workspace, "queues", name, "messages"), body=request
         )
 
-    def pop_queue_message(self, name: str, *, wait_seconds: int = 0) -> QueueMessageResult:
+    def pop_queue_message(self, name: str) -> QueueMessageResult:
         return self.api._send(
-            QueueMessageResult,
-            "POST",
-            workspace_path(self.workspace, "queues", name, "pop"),
-            params={"wait_seconds": wait_seconds} if wait_seconds else None,
-            read_timeout=wait_seconds + self.api.timeout_seconds if wait_seconds else None,
+            QueueMessageResult, "POST", workspace_path(self.workspace, "queues", name, "pop")
         )
 
     def peek_queue_message(self, name: str) -> QueueMessageResult:
@@ -281,14 +252,12 @@ class StorageClient:
     def delete_map(self, name: str) -> None:
         self.api._send(None, "DELETE", workspace_path(self.workspace, "maps", name))
 
-    def list_map_keys(
-        self, name: str, *, prefix: str | None = None, cursor: str | None = None
-    ) -> MapKeyPage:
+    def list_map_keys(self, name: str, *, cursor: str | None = None) -> MapKeyPage:
         return self.api._send(
             MapKeyPage,
             "GET",
             workspace_path(self.workspace, "maps", name, "keys"),
-            params=_query(prefix=prefix, cursor=cursor),
+            params=_query(cursor=cursor),
         )
 
     def get_map_entry(self, name: str, key: str) -> MapEntry:
@@ -304,13 +273,8 @@ class StorageClient:
             body=request,
         )
 
-    def delete_map_entry(self, name: str, key: str, *, if_revision: str | None = None) -> None:
-        self.api._send(
-            None,
-            "DELETE",
-            workspace_path(self.workspace, "maps", name, "entries", key),
-            params=_query(if_revision=if_revision),
-        )
+    def delete_map_entry(self, name: str, key: str) -> None:
+        self.api._send(None, "DELETE", workspace_path(self.workspace, "maps", name, "entries", key))
 
 
 def put_presigned(url: str, content: bytes) -> str:
@@ -409,9 +373,7 @@ def _check_transfer(response: httpx.Response) -> None:
 
 
 __all__ = [
-    "LocalFileChangedError",
     "StorageClient",
-    "StorageTransferError",
     "download_presigned",
     "get_presigned",
     "put_presigned",

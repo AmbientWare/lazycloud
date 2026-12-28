@@ -52,24 +52,24 @@ export function QueueInspector({ workspace, name }: { workspace: string; name: s
 
   return (
     <div className="content-transition min-w-0 px-4 py-3">
-      <InspectorHeader label="Head message" count={depth} singular="message" />
+      <InspectorHeader label="Next item" count={depth} singular="item" />
       <ActionError error={error} className="mt-2" />
       <CollectionStats items={[{ label: "Oldest", value: oldest ?? "Empty" }]} />
       <div className="mt-3 min-w-0 border-t border-border/60 pt-3">
         <EncodedValuePreview
           valueBase64={head.data?.message}
-          emptyLabel={depth === 0 ? "Queue is empty" : "Message is empty"}
+          emptyLabel={depth === 0 ? "Queue is empty" : "Item is empty"}
           className="max-h-40"
         />
       </div>
       <div className="mt-4 flex flex-wrap gap-2">
         <Button size="sm" onClick={() => setAdding(true)} disabled={adding}>
-          Add message
+          Add item
         </Button>
         <ConfirmCollectionAction
-          label="Remove next message"
+          label="Remove next item"
           disabled={depth === 0}
-          description="This consumes the next message without running it. A consumer may take the previewed message before you confirm."
+          description="This takes the next item without running it. A consumer may take the previewed item before you confirm."
           action={async () => {
             const result = await popQueueMessage(workspace, name);
             setRemoved(result.message ?? "");
@@ -92,7 +92,7 @@ export function QueueInspector({ workspace, name }: { workspace: string; name: s
       {removed !== null ? (
         <div className="mt-3 rounded-md border border-border p-3" role="status">
           <p className="mb-2 text-xs font-medium">
-            {removed ? "Removed message" : "The queue was already empty"}
+            {removed ? "Removed item" : "The queue was already empty"}
           </p>
           {removed ? <EncodedValuePreview valueBase64={removed} /> : null}
         </div>

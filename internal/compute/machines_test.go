@@ -224,7 +224,7 @@ func TestRemovingAMachineStopsItsWorkAndRevokesItsCredential(t *testing.T) {
 	release := newRelease(t, o.pool, dev, `{"placement": {"machine": "gpu-1"}}`)
 	w := runningAttempt(t, o.pool, dev, release, host)
 
-	if err := o.compute.RemoveMachine(ctx, alice, "gpu-1"); err != nil {
+	if err := o.compute.DeleteMachine(ctx, alice, "gpu-1"); err != nil {
 		t.Fatal(err)
 	}
 	assertRetried(t, o.pool, w)
@@ -237,7 +237,7 @@ func TestRemovingAMachineStopsItsWorkAndRevokesItsCredential(t *testing.T) {
 	if m := gpu1(t, o, alice); m != nil {
 		t.Fatalf("removed machine still listed: %+v", m)
 	}
-	if err := o.compute.RemoveMachine(ctx, alice, host.String()); err != nil {
+	if err := o.compute.DeleteMachine(ctx, alice, host.String()); err != nil {
 		t.Fatalf("remove a removed machine: %v", err)
 	}
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseDeleted) {

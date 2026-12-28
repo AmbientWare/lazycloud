@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import re
 import tomllib
 from collections.abc import Sequence
@@ -17,9 +18,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from lazycloud._shared.image_building.authoring import (
     DEFAULT_PYTHON_VERSION,
+    PYTHON_VERSIONS,
     ImageBuildStep,
     ImageBuildStepKind,
-    PythonVersion,
 )
 from lazycloud._shared.image_building.python import normalize_python_version
 from lazycloud.source_sync import collect_source_files
@@ -164,8 +165,14 @@ def project_context_files(root: Path, entries: Sequence[str]) -> list[Path]:
         source = root / entry
         if source.is_dir():
             files.update(path.relative_to(root) for path in collect_source_files(source))
-        else:
+        elif source.exists() or source.is_symlink():
             files.add(Path(entry))
+        else:
+            files.update(
+                path
+                for found in collect_source_files(root)
+                if fnmatch.fnmatch(str(path := found.relative_to(root)), entry)
+            )
     return sorted(files)
 
 
@@ -183,8 +190,8 @@ def load_python_project(
         raise ValueError(f"project must contain pyproject.toml: {root}")
     files = ["pyproject.toml"]
     lockfile = {
-        ImageBuildStepKind.UvProject: "uv.lock",
-        ImageBuildStepKind.PoetryProject: "poetry.lock",
+        ImageBuildStepKind.uv_project: "uv.lock",
+        ImageBuildStepKind.poetry_project: "poetry.lock",
     }.get(kind)
     if lockfile:
         if not (root / lockfile).is_file():
@@ -192,10 +199,10 @@ def load_python_project(
         files.append(lockfile)
     with manifest.open("rb") as handle:
         metadata = _Pyproject.model_validate(tomllib.load(handle))
-    if kind is not ImageBuildStepKind.PoetryProject and metadata.project is None:
+    if kind is not ImageBuildStepKind.poetry_project and metadata.project is None:
         raise ValueError(f"pyproject.toml must contain standard [project] metadata: {root}")
     requirements = [metadata.project.requires_python] if metadata.project else []
-    if kind is ImageBuildStepKind.PoetryProject:
+    if kind is ImageBuildStepKind.poetry_project:
         requirements.append(metadata.tool.poetry.python_requirement())
     pin = root / ".python-version"
     project_pin = None
@@ -221,14 +228,14 @@ def load_python_project(
 def _local_dependencies(
     root: Path, kind: ImageBuildStepKind, metadata: _Pyproject
 ) -> tuple[str, ...]:
-    if kind is ImageBuildStepKind.UvProject:
+    if kind is ImageBuildStepKind.uv_project:
         with (root / "uv.lock").open("rb") as handle:
             lock = _UvLock.model_validate(tomllib.load(handle))
         candidates = [
             path for package in lock.package if (path := package.source.local_path()) is not None
         ]
         return _resolve_local_dependencies(root, candidates)
-    if kind is ImageBuildStepKind.PoetryProject:
+    if kind is ImageBuildStepKind.poetry_project:
         with (root / "poetry.lock").open("rb") as handle:
             lock = _PoetryLock.model_validate(tomllib.load(handle))
         candidates = [
@@ -309,7 +316,7 @@ def load_conda_environment(path: str | Path, *, python_version: str | None) -> I
         files=(manifest.name,),
         local_dependencies=(),
         step=ImageBuildStep(
-            kind=ImageBuildStepKind.MicromambaEnvironment,
+            kind=ImageBuildStepKind.micromamba_environment,
             args=[manifest.name, selected],
         ),
     )
@@ -336,9 +343,7 @@ def select_project_python(pin: str | None, requirements: Sequence[str]) -> str:
                 f"Python {selected} conflicts with project requirements: {requirements}"
             )
         return selected
-    for candidate in dict.fromkeys(
-        [DEFAULT_PYTHON_VERSION, *(version.value for version in PythonVersion)]
-    ):
+    for candidate in dict.fromkeys([DEFAULT_PYTHON_VERSION, *PYTHON_VERSIONS]):
         if compatible(candidate):
             return candidate
     raise ValueError(f"no supported Python version satisfies project requirements: {requirements}")

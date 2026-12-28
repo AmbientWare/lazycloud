@@ -26,7 +26,7 @@ run of the same video skips the GPU.
 
 To try the callback, deploy the receiver with `lazycloud deploy inbox.app`, set
 `callbackURL` to its URL plus `/video-highlights`, and deploy the pipeline again.
-`lazycloud logs --deployment highlights-receiver` shows each verified
+`lazycloud workload logs highlights-receiver` shows each verified
 notification.
 
 Delete the `video_highlights` and `video_highlights_inbox` apps, the

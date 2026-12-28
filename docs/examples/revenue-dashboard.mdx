@@ -122,9 +122,9 @@ that fails is tried twice more, 30 seconds apart.
     cron=f"*/{SYNC_MINUTES} * * * *",
     cpu=0.25,
     memory="256Mi",
-    timeout_seconds=300,
+    timeout=300,
     retries=2,
-    retry_delay_seconds=30,
+    retry_delay=30,
     secrets=[STRIPE_API_KEY.name],
 )
 def sync_revenue() -> Ledger:
@@ -265,11 +265,11 @@ func formatMoney(cents int64, currency string, fraction bool) string {
 
 ## A failed sync never looks current
 
-Each sync reads again every day since the last good sync and rebuilds those
-days whole, so running it twice counts nothing twice. When Stripe cannot be
-read, the sync keeps the old totals with their old refresh time, saves the
-reason and fails. The page then replaces its refresh time with a warning
-that gives the time the numbers stop at and the reason. It shows the same warning when no sync has finished
+Each sync reads again every day since the last good sync and rebuilds those days
+whole, so running it twice counts nothing twice. When Stripe cannot be read, the
+sync keeps the old totals with their old refresh time, saves the reason and fails.
+The page then replaces its refresh time with a warning that gives the time the
+numbers stop at and the reason. It shows the same warning when no sync has finished
 for 45 minutes, which covers a stopped schedule.
 
 <CodeGroup>
@@ -320,8 +320,8 @@ last write, and after that the page shows no numbers at all.
 
 ## Access stays with LazyCloud
 
-A [web app](/concepts/endpoints#require-a-token) asks for a LazyCloud access
-token on every request, so the example has no sign-in code. Only a token for
+A [web app](/concepts/endpoints#require-a-token) asks for an access token
+on every request, so the example has no sign-in code. Only a token for
 the workspace reaches the page or the JSON route.
 
 <CodeGroup>
@@ -329,8 +329,8 @@ the workspace reaches the page or the JSON route.
 ```python Python
 # app.py
 api = create_api(LEDGER)
-dashboard = app.asgi(
-    name="dashboard",
+dashboard = app.web(
+    "dashboard",
     image=image,
     cpu=0.25,
     memory="256Mi",
@@ -390,5 +390,5 @@ go run . delete-ledger
 
 </CodeGroup>
 
-`deployment stop sync_revenue` pauses only the schedule and keeps the page,
+`lazycloud workload stop sync_revenue` stops only the schedule and keeps the page,
 which then warns that its numbers are old.

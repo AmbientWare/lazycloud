@@ -1,0 +1,89 @@
+overlay: 1.0.0
+info:
+  title: The Go names of enum values that would clash without them
+  version: 1.0.0
+actions:
+  - target: $.components.schemas.TaskPendingReason
+    update:
+      x-enum-varnames:
+        - Queued
+        - Dependencies
+        - Retry
+        - CapacityBusy
+        - CapacityUnavailable
+        - CapacityLimit
+        - ProvisioningCompute
+        - StartingContainer
+  - target: $.components.schemas.WebhookEvent
+    update:
+      x-enum-varnames:
+        - WebhookTaskSucceeded
+        - WebhookTaskFailed
+        - WebhookTaskCancelled
+        - WebhookWorkloadDeployed
+        - WebhookWorkloadFailed
+  - target: $.components.schemas.WebhookDeliveryState
+    update:
+      x-enum-varnames: [WebhookDeliveryPending, WebhookDeliveryDelivered, WebhookDeliveryFailed]
+  - target: $.components.schemas.DatabaseStatusReason
+    update:
+      x-enum-varnames:
+        - DatabaseWaitingForHost
+        - DatabaseHostFailed
+        - DatabaseWaitingForDisk
+        - DatabasePreviousContainerNotStopping
+        - DatabaseDiskLost
+        - DatabaseDiskFailed
+        - DatabaseStartFailed
+        - DatabaseRestoring
+        - DatabasePaymentRequired
+        - DatabaseContainerLimit
+        - DatabaseResizing
+        - DatabaseEngineUnsupported
+  - target: $.components.schemas.DatabaseCredentialAccess
+    update:
+      x-enum-varnames: [CredentialAdmin, CredentialReadWrite, CredentialReadOnly]
+  - target: $.components.schemas.DatabaseCredentialState
+    update:
+      x-enum-varnames: [CredentialApplying, CredentialReady, CredentialFailed]
+  - target: $.components.schemas.DatabaseUnavailableReason
+    update:
+      x-enum-varnames: [DatabasesNoCloudFleet, DatabasesAccountLacksDisks, DatabasesAccountNotAuthorized]
+  - target: $.components.schemas.ContainerPurpose
+    update:
+      x-enum-varnames: [ContainerPurposeServe, ContainerPurposeInstance, ContainerPurposeShell]
+  - target: $.components.schemas.Machine.properties.provider
+    update:
+      x-enum-varnames: [MachineAgent]
+  - target: $.components.schemas.ComputeInstance.properties.provider
+    update:
+      x-enum-varnames: [InstanceAws]
+  - target: $.components.schemas.AwsConnectionAction
+    update:
+      x-enum-varnames:
+        - AwsAuthorize
+        - AwsValidate
+        - AwsReconnect
+        - AwsCancelReconnect
+        - AwsRemove
+        - AwsRetry
+        - AwsForget
+  - target: $.components.schemas.FleetState
+    update:
+      x-enum-varnames:
+        - FleetServing
+        - FleetStarting
+        - FleetDraining
+        - FleetPreparing
+        - FleetStopping
+        - FleetUnavailable
+        - FleetTerminating
+        - FleetStopped
+        - FleetHibernateUnverified
+        - FleetImageSaved
+  - target: $.components.schemas.FleetNode.properties.provider
+    update:
+      x-enum-varnames: [FleetNodeAgent, FleetNodeAws]
+  - target: $.components.schemas.KillRequest.properties.signal
+    update:
+      x-enum-varnames: [SignalTERM, SignalKILL, SignalINT, SignalHUP, SignalQUIT, SignalUSR1, SignalUSR2]

@@ -196,7 +196,7 @@ func (a Allowance) Refusals(d Declared) []Refusal {
 	}
 	if fleet {
 		if err := unoffered(d.GPUModels); err != nil {
-			out = append(out, Refusal{Gate: apitypes.GpuUnavailable, Message: err.Error(), Remedy: "name a model the platform fleet offers"})
+			out = append(out, Refusal{Gate: apitypes.GpuUnavailable, Message: err.Error(), Remedy: "name a model LazyCloud's machines offer"})
 		}
 	}
 	if _, refused := e.gpuModels(d.GPUModels, fleet); refused != nil {
@@ -242,7 +242,7 @@ func (s standing) diskRefusal(declaredBytes int64) *Refusal {
 	}
 	return &Refusal{
 		Gate: apitypes.DiskAllowance,
-		Message: fmt.Sprintf("this workspace's disks and database volumes would declare %s GiB, more than its plan allows (%d GiB)",
+		Message: fmt.Sprintf("this workspace's disks, those of its databases included, would declare %s GiB, more than its plan allows (%d GiB)",
 			rootdisk.GiB(declaredBytes), s.entitlements.MaxWorkspaceDiskGiB),
 		Remedy: s.lift(allows, "delete disks or databases it no longer needs or declare smaller ones"),
 	}

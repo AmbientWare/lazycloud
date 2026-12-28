@@ -46,7 +46,7 @@ def test_machine_join_runs_the_servers_command_with_the_given_limits_and_exits_w
     def join(code: str, *extra: str) -> tuple[object, str]:
         outcome.write_text(code)
         try:
-            start(["machine", "join", "--name", "gpu-1", "--workspaces", "team,dev", *extra])
+            start(["machine", "join", "gpu-1", "--workspace", "team", "--workspace", "dev", *extra])
             exit_code: object = 0
         except SystemExit as exited:
             exit_code = exited.code
@@ -61,16 +61,16 @@ def test_machine_join_runs_the_servers_command_with_the_given_limits_and_exits_w
     }
     assert recorded.read_text().splitlines() == ["--background", *limits]
 
-    background = ["--foreground", "--gpu-ids", "0,1"]
-    code, _ = join("0", *background)
+    devices = ["--gpu-id", "0", "--gpu-id", "1"]
+    code, _ = join("0", "--foreground", *devices)
     assert code == 0
-    assert recorded.read_text().splitlines() == background
+    assert recorded.read_text().splitlines() == ["--foreground", "--gpu-ids", "0,1"]
 
-    background = ["--background", "--service-manager", "systemd", "--gpu-ids", "0,1"]
-    code, out = join("0", "--json", *background)
+    background = ["--background", "--service-manager", "systemd"]
+    code, out = join("0", "--json", *background, *devices)
     assert code == 0
     assert json.loads(out) == {"status": "running"}
-    assert recorded.read_text().splitlines() == background
+    assert recorded.read_text().splitlines() == [*background, "--gpu-ids", "0,1"]
 
     for interrupted in ("130", "int"):
         code, _ = join(interrupted, *background)

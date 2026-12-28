@@ -16,8 +16,8 @@ import { Input } from "@/components/ui/input";
 import type { Schemas } from "@/lib/api/client";
 import {
   customDomainsQueryOptions,
-  registerCustomDomain,
-  removeCustomDomain,
+  createCustomDomain,
+  deleteCustomDomain,
 } from "@/lib/queries/domains";
 import { billingAccountQueryOptions } from "@/lib/queries/billing";
 import { selectInfiniteList } from "@/lib/queries/infinite-list";
@@ -35,7 +35,7 @@ export function DomainSettings({ onUpgrade }: { onUpgrade: () => void }) {
   const invalidate = () => queryClient.invalidateQueries({ queryKey: accountQueryKeys.domains() });
 
   const register = useMutation({
-    mutationFn: (value: string) => registerCustomDomain(value),
+    mutationFn: (value: string) => createCustomDomain(value),
     onSuccess: () => {
       setHostname("");
       setFailure(null);
@@ -45,7 +45,7 @@ export function DomainSettings({ onUpgrade }: { onUpgrade: () => void }) {
   });
 
   const remove = useMutation({
-    mutationFn: (value: string) => removeCustomDomain(value),
+    mutationFn: (value: string) => deleteCustomDomain(value),
     onSuccess: () => {
       setFailure(null);
       void invalidate();
@@ -78,7 +78,7 @@ export function DomainSettings({ onUpgrade }: { onUpgrade: () => void }) {
               value={hostname}
               onChange={(event) => setHostname(event.target.value)}
               placeholder="app.acme.com"
-              aria-label="Domain to register"
+              aria-label="Domain to create"
               className="h-8 min-w-0 flex-1 sm:w-56"
               disabled={pending}
             />
@@ -89,7 +89,7 @@ export function DomainSettings({ onUpgrade }: { onUpgrade: () => void }) {
               type="submit"
               disabled={pending || !hostname.trim()}
             >
-              Add
+              Create
             </Button>
           </form>
         ) : (
@@ -116,8 +116,8 @@ export function DomainSettings({ onUpgrade }: { onUpgrade: () => void }) {
           message="No domains yet"
           detail={
             customDomainsEnabled
-              ? "Add one to use it for deployments."
-              : "Custom domains require the Team plan. Deployments still have platform hostnames."
+              ? "Create one to use it for your workloads."
+              : "Custom domains require the Team plan. Workloads still have platform hostnames."
           }
           className="flex-1 p-4"
         />
@@ -169,7 +169,7 @@ function DomainRow({
         <ActionError error={domain.error_message} className="mt-0.5" />
       </div>
       <ConfirmButton
-        label={`Remove ${domain.hostname}`}
+        label={`Delete ${domain.hostname}`}
         icon={Trash2}
         disabled={disabled && !removing}
         pending={removing}

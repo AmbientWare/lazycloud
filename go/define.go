@@ -214,6 +214,9 @@ func (d *definition) devbox(o DevboxOptions) {
 	if o.Memory == "" {
 		d.failf("a devbox needs Memory, such as 8Gi")
 	}
+	if o.Disk != "" {
+		d.failf("Disk: a devbox's root filesystem is its disk; set RootDisk instead")
+	}
 	d.container(o.Resources, defaultPodCPU, o.Placement, false, o.Environment)
 	d.agents(o.Image, o.Agents)
 	d.keptUp(o.KeepWarm)
@@ -402,12 +405,15 @@ func (d *definition) calls(timeout time.Duration, concurrency int, keepWarm *tim
 func (d *definition) queue(maxPending int, autoscaler *Autoscaler, callbackURL string) {
 	d.spec.MaxPendingTasks = unlessZero(maxPending)
 	if autoscaler != nil {
-		if most := cmp.Or(autoscaler.MaxContainers, 1); autoscaler.MinContainers > most {
+		switch most := valueOr(autoscaler.MaxContainers, 1); {
+		case most < 1:
+			d.failf("Autoscaler: MaxContainers must be at least 1, not %d", most)
+		case autoscaler.MinContainers > most:
 			d.failf("Autoscaler: MinContainers cannot exceed MaxContainers, which is %d", most)
 		}
 		d.spec.Autoscaler = &api.Autoscaler{
 			MinContainers:     unlessZero(autoscaler.MinContainers),
-			MaxContainers:     unlessZero(autoscaler.MaxContainers),
+			MaxContainers:     autoscaler.MaxContainers,
 			TasksPerContainer: unlessZero(autoscaler.TasksPerContainer),
 		}
 	}
@@ -499,8 +505,8 @@ func (d *definition) disks(mounts []api.DiskMountSpec, disks []Disk) {
 	}
 }
 
-func (d *definition) agents(image *Image, agents []AgentHarness) {
-	all := []AgentHarness{Codex, ClaudeCode, OpenCode, Pi}
+func (d *definition) agents(image *Image, agents []Agent) {
+	all := []Agent{Codex, ClaudeCode, OpenCode, Pi}
 	if agents == nil {
 		agents = all
 	}
@@ -517,7 +523,7 @@ func (d *definition) agents(image *Image, agents []AgentHarness) {
 	if image != nil && image.ID != "" {
 		d.failf("Agents are installed while an image builds, and Image.ID names a built one; set Agents to an empty list to skip them")
 	}
-	d.workload.Image.AgentHarnesses = &names
+	d.workload.Image.Agents = &names
 }
 
 func (d *definition) seconds(option string, value time.Duration) *int {

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"time"
-	"uuid"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -59,54 +58,26 @@ func (u databaseUse) read(secret databaseSecret) (string, error) {
 }
 
 // URL is the connection URL, in a workload that lists the database.
-func (p Postgres) URL() (string, error) { return p.databaseUse().read(urlSecret) }
+func (d database[E]) URL() (string, error) { return d.use().read(urlSecret) }
 
 // Password is the password, in a workload that lists the database.
-func (p Postgres) Password() (string, error) { return p.databaseUse().read(passwordSecret) }
+func (d database[E]) Password() (string, error) { return d.use().read(passwordSecret) }
 
 // ReadURL is the URL of the standby that serves reads, in a workload that
 // lists the database with HighAvailability.
-func (p Postgres) ReadURL() (string, error) { return p.databaseUse().read(readURLSecret) }
+func (d database[E]) ReadURL() (string, error) { return d.use().read(readURLSecret) }
 
 // URLSecret names the secret, and environment variable, that holds the
 // connection URL.
-func (p Postgres) URLSecret() string { return p.databaseUse().secretName(urlSecret) }
+func (d database[E]) URLSecret() string { return d.use().secretName(urlSecret) }
 
 // PasswordSecret names the secret, and environment variable, that holds the
 // password.
-func (p Postgres) PasswordSecret() string { return p.databaseUse().secretName(passwordSecret) }
+func (d database[E]) PasswordSecret() string { return d.use().secretName(passwordSecret) }
 
 // ReadURLSecret names the secret that holds the URL of the standby that serves
 // reads. It exists with HighAvailability.
-func (p Postgres) ReadURLSecret() string { return p.databaseUse().secretName(readURLSecret) }
-
-// Manage is the database to create, change and look after.
-func (p Postgres) Manage() ManagedDatabase { return ManagedDatabase{use: p.databaseUse()} }
-
-// URL is the connection URL, in a workload that lists the database.
-func (v Valkey) URL() (string, error) { return v.databaseUse().read(urlSecret) }
-
-// Password is the password, in a workload that lists the database.
-func (v Valkey) Password() (string, error) { return v.databaseUse().read(passwordSecret) }
-
-// ReadURL is the URL of the standby that serves reads, in a workload that
-// lists the database with HighAvailability.
-func (v Valkey) ReadURL() (string, error) { return v.databaseUse().read(readURLSecret) }
-
-// URLSecret names the secret, and environment variable, that holds the
-// connection URL.
-func (v Valkey) URLSecret() string { return v.databaseUse().secretName(urlSecret) }
-
-// PasswordSecret names the secret, and environment variable, that holds the
-// password.
-func (v Valkey) PasswordSecret() string { return v.databaseUse().secretName(passwordSecret) }
-
-// ReadURLSecret names the secret that holds the URL of the standby that serves
-// reads. It exists with HighAvailability.
-func (v Valkey) ReadURLSecret() string { return v.databaseUse().secretName(readURLSecret) }
-
-// Manage is the database to create, change and look after.
-func (v Valkey) Manage() ManagedDatabase { return ManagedDatabase{use: v.databaseUse()} }
+func (d database[E]) ReadURLSecret() string { return d.use().secretName(readURLSecret) }
 
 // URL is this credential's URL, in a workload that lists it.
 func (c DatabaseCredential) URL() (string, error) { return c.databaseUse().read(urlSecret) }
@@ -125,23 +96,37 @@ func (c DatabaseCredential) ReadURLSecret() string {
 	return c.databaseUse().secretName(readURLSecret)
 }
 
-// ManagedDatabase operates a Postgres or a Valkey of the workspace, found by
-// its name.
-type ManagedDatabase struct{ use databaseUse }
+// Create makes the database, or returns the one that has its name.
+func (p Postgres) Create(ctx context.Context) (DatabaseInfo, error) {
+	return p.databaseUse().create(ctx)
+}
 
 // Create makes the database, or returns the one that has its name.
-func (d ManagedDatabase) Create(ctx context.Context) (DatabaseInfo, error) {
-	c, found, err := d.locate(ctx)
-	if _, missing := errors.AsType[*DatabaseNotFoundError](err); !missing {
-		return found, err
-	}
-	return createDatabase(ctx, c, d.use.request)
+func (v Valkey) Create(ctx context.Context) (DatabaseInfo, error) {
+	return v.databaseUse().create(ctx)
 }
 
 // Restore makes the database from a backup; its name must be free.
-func (d ManagedDatabase) Restore(ctx context.Context, backupID string) (DatabaseInfo, error) {
-	if d.use.err != nil {
-		return DatabaseInfo{}, d.use.err
+func (p Postgres) Restore(ctx context.Context, backupID string) (DatabaseInfo, error) {
+	return p.databaseUse().restore(ctx, backupID)
+}
+
+// Restore makes the database from a backup; its name must be free.
+func (v Valkey) Restore(ctx context.Context, backupID string) (DatabaseInfo, error) {
+	return v.databaseUse().restore(ctx, backupID)
+}
+
+func (u databaseUse) create(ctx context.Context) (DatabaseInfo, error) {
+	c, found, err := u.locate(ctx)
+	if _, missing := errors.AsType[*DatabaseNotFoundError](err); !missing {
+		return found, err
+	}
+	return createDatabase(ctx, c, u.request)
+}
+
+func (u databaseUse) restore(ctx context.Context, backupID string) (DatabaseInfo, error) {
+	if u.err != nil {
+		return DatabaseInfo{}, u.err
 	}
 	c, err := connect(ctx)
 	if err != nil {
@@ -151,9 +136,9 @@ func (d ManagedDatabase) Restore(ctx context.Context, backupID string) (Database
 	if err != nil {
 		return DatabaseInfo{}, err
 	}
-	request := d.use.request
+	request := u.request
 	if request.Engine != nil && string(*request.Engine) != string(backup.Engine) {
-		return DatabaseInfo{}, fmt.Errorf("backup %s is a %s backup, not %s", backupID, backup.Engine, *request.Engine)
+		return DatabaseInfo{}, &ConfigurationError{Message: fmt.Sprintf("backup %s is a %s backup, not %s", backupID, backup.Engine, *request.Engine)}
 	}
 	request.Engine, request.Mode, request.RestoreFrom = nil, nil, &backup.ID
 	return createDatabase(ctx, c, request)
@@ -167,17 +152,17 @@ func createDatabase(ctx context.Context, c platform, request api.CreateDatabaseR
 	if !options.Available {
 		unavailable := &DatabaseUnavailableError{Message: cmp.Or(valueOr(options.UnavailableMessage, ""), "this workspace cannot create databases")}
 		if options.UnavailableReason != nil {
-			unavailable.Reason = string(*options.UnavailableReason)
+			unavailable.Reason = *options.UnavailableReason
 		}
 		return DatabaseInfo{}, unavailable
 	}
 	return fetch[DatabaseInfo](ctx, c, apiRequest{method: http.MethodPost, path: []string{"databases"}, body: request})
 }
 
-func (d ManagedDatabase) find(ctx context.Context, c platform) (DatabaseInfo, error) {
-	name := d.use.request.Name
-	if d.use.err != nil {
-		return DatabaseInfo{}, d.use.err
+func (u databaseUse) find(ctx context.Context, c platform) (DatabaseInfo, error) {
+	name := u.request.Name
+	if u.err != nil {
+		return DatabaseInfo{}, u.err
 	}
 	page, err := fetch[databasePage](ctx, c, apiRequest{method: http.MethodGet, path: []string{"databases"}, query: query("name", name)})
 	if err != nil {
@@ -188,41 +173,41 @@ func (d ManagedDatabase) find(ctx context.Context, c platform) (DatabaseInfo, er
 		return DatabaseInfo{}, &DatabaseNotFoundError{Name: name}
 	}
 	found := page.Databases[n]
-	if engine := d.use.request.Engine; engine != nil && string(*engine) != string(found.Engine) {
-		return DatabaseInfo{}, fmt.Errorf("database %s runs %s, not %s", name, found.Engine, *engine)
+	if engine := u.request.Engine; engine != nil && string(*engine) != string(found.Engine) {
+		return DatabaseInfo{}, &ConfigurationError{Message: fmt.Sprintf("database %s runs %s, not %s", name, found.Engine, *engine)}
 	}
 	return found, nil
 }
 
-func (d ManagedDatabase) locate(ctx context.Context) (platform, DatabaseInfo, error) {
+func (u databaseUse) locate(ctx context.Context) (platform, DatabaseInfo, error) {
 	c, err := connect(ctx)
 	if err != nil {
 		return c, DatabaseInfo{}, err
 	}
-	found, err := d.find(ctx, c)
+	found, err := u.find(ctx, c)
 	return c, found, err
 }
 
-func act[T any](ctx context.Context, d ManagedDatabase, r apiRequest) (T, error) {
-	c, found, err := d.locate(ctx)
+func act[T any](ctx context.Context, u databaseUse, r apiRequest) (T, error) {
+	c, found, err := u.locate(ctx)
 	if err != nil {
 		var none T
 		return none, err
 	}
-	r.path = append([]string{"databases", found.ID.String()}, r.path...)
+	r.path = append([]string{"databases", found.ID}, r.path...)
 	return fetch[T](ctx, c, r)
 }
 
-// Get is the database as it is now.
-func (d ManagedDatabase) Get(ctx context.Context) (DatabaseInfo, error) {
-	_, found, err := d.locate(ctx)
+// Info is the database as it is now.
+func (d database[E]) Info(ctx context.Context) (DatabaseInfo, error) {
+	_, found, err := d.use().locate(ctx)
 	return found, err
 }
 
 // Wait returns the database once it serves. The error is a
 // DatabaseNotReadyError when it fails or stops instead.
-func (d ManagedDatabase) Wait(ctx context.Context) (DatabaseInfo, error) {
-	c, found, err := d.locate(ctx)
+func (d database[E]) Wait(ctx context.Context) (DatabaseInfo, error) {
+	c, found, err := d.use().locate(ctx)
 	for err == nil {
 		switch found.Status.Phase {
 		case DatabaseReady:
@@ -235,92 +220,107 @@ func (d ManagedDatabase) Wait(ctx context.Context) (DatabaseInfo, error) {
 			break
 		}
 		found, err = retry(ctx, c.reads(), func() (DatabaseInfo, error) {
-			return fetch[DatabaseInfo](ctx, c, apiRequest{method: http.MethodGet, path: []string{"databases", found.ID.String()}})
+			return fetch[DatabaseInfo](ctx, c, apiRequest{method: http.MethodGet, path: []string{"databases", found.ID}})
 		})
 	}
 	return found, err
 }
 
 // Start runs a stopped database again.
-func (d ManagedDatabase) Start(ctx context.Context) (DatabaseInfo, error) {
-	return act[DatabaseInfo](ctx, d, apiRequest{method: http.MethodPost, path: []string{"start"}})
+func (d database[E]) Start(ctx context.Context) (DatabaseInfo, error) {
+	return act[DatabaseInfo](ctx, d.use(), apiRequest{method: http.MethodPost, path: []string{"start"}})
 }
 
 // Stop ends the engine and keeps the database, its disk and its backups.
-func (d ManagedDatabase) Stop(ctx context.Context) (DatabaseInfo, error) {
-	return act[DatabaseInfo](ctx, d, apiRequest{method: http.MethodPost, path: []string{"stop"}})
+func (d database[E]) Stop(ctx context.Context) (DatabaseInfo, error) {
+	return act[DatabaseInfo](ctx, d.use(), apiRequest{method: http.MethodPost, path: []string{"stop"}})
 }
 
 // DatabaseChange is what Update changes; what is nil stays as it is.
 type DatabaseChange struct {
 	// Size moves the database to another size, which restarts its engine.
 	Size *string
-	// DiskGiB grows the disk while the database runs; it never shrinks.
-	DiskGiB *int32
-	// AutoGrowGiB lets the disk grow by itself as it fills, up to this size.
-	// Zero stops that.
-	AutoGrowGiB      *int32
+	// Disk grows the disk, to a size such as "30Gi", while the database runs;
+	// it never shrinks.
+	Disk *string
+	// DiskLimit lets the disk grow by itself as it fills, up to this size.
+	// An empty one stops that.
+	DiskLimit        *string
 	HighAvailability *bool
 	Public           *bool
 }
 
 // Update changes a running database.
-func (d ManagedDatabase) Update(ctx context.Context, change DatabaseChange) (DatabaseInfo, error) {
+func (d database[E]) Update(ctx context.Context, change DatabaseChange) (DatabaseInfo, error) {
+	if change == (DatabaseChange{}) {
+		return DatabaseInfo{}, errors.New("a DatabaseChange sets at least one field")
+	}
 	request := api.UpdateDatabaseRequest{
-		Size: change.Size, VolumeGib: change.DiskGiB, HighAvailability: change.HighAvailability, Public: change.Public,
+		Size: change.Size, HighAvailability: change.HighAvailability, Public: change.Public,
 	}
-	if limit := change.AutoGrowGiB; limit != nil {
-		request.VolumeAutoGrow = new(*limit > 0)
-		if *limit > 0 {
-			request.VolumeAutoGrowLimitGib = limit
+	if change.Disk != nil {
+		size, err := databaseDiskGiB(*change.Disk)
+		if err != nil {
+			return DatabaseInfo{}, fmt.Errorf("DatabaseChange.Disk: %w", err)
 		}
+		request.DiskGib = &size
 	}
-	return act[DatabaseInfo](ctx, d, apiRequest{method: http.MethodPatch, body: request})
+	if change.DiskLimit != nil {
+		request.DiskAutoGrow = new(*change.DiskLimit != "")
+	}
+	if limit := valueOr(change.DiskLimit, ""); limit != "" {
+		size, err := databaseDiskGiB(limit)
+		if err != nil {
+			return DatabaseInfo{}, fmt.Errorf("DatabaseChange.DiskLimit: %w", err)
+		}
+		request.DiskAutoGrowLimitGib = &size
+	}
+	return act[DatabaseInfo](ctx, d.use(), apiRequest{method: http.MethodPatch, body: request})
 }
 
 // Delete removes the database, its secrets and its disk. A durable one is
 // backed up first; without finalBackup its earlier backups go too.
-func (d ManagedDatabase) Delete(ctx context.Context, finalBackup bool) (DatabaseDeletion, error) {
-	return act[DatabaseDeletion](ctx, d, apiRequest{
+func (d database[E]) Delete(ctx context.Context, finalBackup bool) (DatabaseDeletion, error) {
+	return act[DatabaseDeletion](ctx, d.use(), apiRequest{
 		method: http.MethodDelete, query: query("final_backup", strconv.FormatBool(finalBackup)),
 	})
 }
 
 // Backup starts a backup, which replaces the earlier one once it is ready.
-func (d ManagedDatabase) Backup(ctx context.Context) (DatabaseBackup, error) {
-	return act[DatabaseBackup](ctx, d, apiRequest{method: http.MethodPost, path: []string{"backups"}})
+func (d database[E]) Backup(ctx context.Context) (DatabaseBackup, error) {
+	return act[DatabaseBackup](ctx, d.use(), apiRequest{method: http.MethodPost, path: []string{"backups"}})
 }
 
 // Backups yields the database's backups, newest first.
-func (d ManagedDatabase) Backups(ctx context.Context) iter.Seq2[DatabaseBackup, error] {
+func (d database[E]) Backups(ctx context.Context) iter.Seq2[DatabaseBackup, error] {
 	return func(yield func(DatabaseBackup, error) bool) {
-		found, err := d.Get(ctx)
+		found, err := d.Info(ctx)
 		if err != nil {
 			yield(DatabaseBackup{}, err)
 			return
 		}
 		list(ctx, apiRequest{
-			method: http.MethodGet, path: []string{"database-backups"}, query: query("database_id", found.ID.String()),
+			method: http.MethodGet, path: []string{"database-backups"}, query: query("database_id", found.ID),
 		}, func(page databaseBackupPage) ([]DatabaseBackup, *string) { return page.Backups, page.NextCursor })(yield)
 	}
 }
 
 // Logs yields what the engine wrote.
-func (d ManagedDatabase) Logs(ctx context.Context, q LogQuery) iter.Seq2[LogEntry, error] {
+func (d database[E]) Logs(ctx context.Context, q LogQuery) iter.Seq2[LogEntry, error] {
 	return func(yield func(LogEntry, error) bool) {
-		c, found, err := d.locate(ctx)
+		c, found, err := d.use().locate(ctx)
 		if err != nil {
 			yield(LogEntry{}, err)
 			return
 		}
-		c.logs(ctx, q, "databases", found.ID.String(), "logs")(yield)
+		c.logs(ctx, q, "databases", found.ID, "logs")(yield)
 	}
 }
 
 // Credentials yields the database's credentials, the default one first.
-func (d ManagedDatabase) Credentials(ctx context.Context) iter.Seq2[DatabaseCredentialInfo, error] {
+func (d database[E]) Credentials(ctx context.Context) iter.Seq2[DatabaseCredentialInfo, error] {
 	return func(yield func(DatabaseCredentialInfo, error) bool) {
-		found, err := d.Get(ctx)
+		found, err := d.Info(ctx)
 		if err != nil {
 			yield(DatabaseCredentialInfo{}, err)
 			return
@@ -329,8 +329,8 @@ func (d ManagedDatabase) Credentials(ctx context.Context) iter.Seq2[DatabaseCred
 	}
 }
 
-func credentialsOf(ctx context.Context, database uuid.UUID) iter.Seq2[DatabaseCredentialInfo, error] {
-	return list(ctx, apiRequest{method: http.MethodGet, path: []string{"databases", database.String(), "credentials"}},
+func credentialsOf(ctx context.Context, database string) iter.Seq2[DatabaseCredentialInfo, error] {
+	return list(ctx, apiRequest{method: http.MethodGet, path: []string{"databases", database, "credentials"}},
 		func(page databaseCredentialPage) ([]DatabaseCredentialInfo, *string) {
 			return page.Credentials, page.NextCursor
 		})
@@ -338,51 +338,55 @@ func credentialsOf(ctx context.Context, database uuid.UUID) iter.Seq2[DatabaseCr
 
 // CreateCredential adds a user with a password of its own; ReadWrite when
 // access is empty.
-func (d ManagedDatabase) CreateCredential(ctx context.Context, name string, access Access) (DatabaseCredentialInfo, error) {
+func (d database[E]) CreateCredential(ctx context.Context, name string, access Access) (DatabaseCredentialInfo, error) {
+	return d.use().createCredential(ctx, name, access)
+}
+
+func (u databaseUse) createCredential(ctx context.Context, name string, access Access) (DatabaseCredentialInfo, error) {
 	request := api.CreateDatabaseCredentialRequest{Name: name, Access: new(api.DatabaseCredentialAccess(cmp.Or(access, ReadWrite)))}
-	return act[DatabaseCredentialInfo](ctx, d, apiRequest{method: http.MethodPost, path: []string{"credentials"}, body: request})
+	return act[DatabaseCredentialInfo](ctx, u, apiRequest{method: http.MethodPost, path: []string{"credentials"}, body: request})
 }
 
 // RotateCredential gives a credential a new password; the default one when
 // name is empty. Open sessions stay, and the workloads that use it restart.
-func (d ManagedDatabase) RotateCredential(ctx context.Context, name string) (CredentialRotation, error) {
-	return act[CredentialRotation](ctx, d, apiRequest{
+func (d database[E]) RotateCredential(ctx context.Context, name string) (CredentialRotation, error) {
+	return act[CredentialRotation](ctx, d.use(), apiRequest{
 		method: http.MethodPost, path: []string{"credentials", cmp.Or(name, "default"), "rotate"},
 	})
 }
 
 // DeleteCredential removes a credential and ends its sessions. The platform
 // refuses while a deployed workload uses it.
-func (d ManagedDatabase) DeleteCredential(ctx context.Context, name string) error {
-	c, found, err := d.locate(ctx)
+func (d database[E]) DeleteCredential(ctx context.Context, name string) error {
+	c, found, err := d.use().locate(ctx)
 	if err != nil {
 		return err
 	}
-	return c.tell(ctx, apiRequest{method: http.MethodDelete, path: []string{"databases", found.ID.String(), "credentials", name}})
+	return c.tell(ctx, apiRequest{method: http.MethodDelete, path: []string{"databases", found.ID, "credentials", name}})
 }
 
 func ensureDatabases(ctx context.Context, uses []DatabaseUse) error {
 	for _, listed := range uses {
 		use := listed.databaseUse()
-		database := ManagedDatabase{use: use}
-		found, err := database.Create(ctx)
+		found, err := use.create(ctx)
 		if err != nil {
 			return err
 		}
 		if use.request.HighAvailability != nil && *use.request.HighAvailability && !found.HighAvailability {
-			return fmt.Errorf("database %s has no high availability, and this workload reads its standby; turn it on with Manage().Update", found.Name)
+			return &ConfigurationError{Message: fmt.Sprintf("database %s has no high availability, and this workload reads its standby; turn it on with Update", found.Name)}
 		}
 		if use.credential == nil {
 			continue
 		}
-		if err := ensureCredential(ctx, database, found, *use.credential); err != nil {
+		if err := ensureCredential(ctx, use, found); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func ensureCredential(ctx context.Context, database ManagedDatabase, found DatabaseInfo, wanted api.CreateDatabaseCredentialRequest) error {
+func ensureCredential(ctx context.Context, use databaseUse, found DatabaseInfo) error {
+	wanted := *use.credential
 	access := Access(*wanted.Access)
 	for credential, err := range credentialsOf(ctx, found.ID) {
 		if err != nil {
@@ -392,10 +396,10 @@ func ensureCredential(ctx context.Context, database ManagedDatabase, found Datab
 			continue
 		}
 		if credential.Access != access {
-			return fmt.Errorf("credential %s of database %s has %s access, not %s; delete it to create it again", wanted.Name, found.Name, credential.Access, access)
+			return &ConfigurationError{Message: fmt.Sprintf("credential %s of database %s has %s access, not %s; delete it to create it again", wanted.Name, found.Name, credential.Access, access)}
 		}
 		return nil
 	}
-	_, err := database.CreateCredential(ctx, wanted.Name, access)
+	_, err := use.createCredential(ctx, wanted.Name, access)
 	return err
 }

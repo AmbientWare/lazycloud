@@ -211,7 +211,7 @@ function IssuedTokenNotice({ issued, onDismiss }: { issued: IssuedToken; onDismi
       </div>
       <p className="mt-0.5 text-2xs text-muted-foreground">
         Copy this token now. Dismissing it clears the value from this browser. Store it with{" "}
-        <code className="font-mono">lazycloud token set</code>.
+        <code className="font-mono">lazycloud profile set --token</code>.
       </p>
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <code className="font-mono min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-md border border-input bg-muted px-3 py-2 text-xs">

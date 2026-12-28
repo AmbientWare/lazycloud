@@ -142,7 +142,7 @@ func planFits(ctx context.Context, q *Queries, user uuid.UUID, target Plan, hasC
 			return fmt.Errorf("count pinned workloads: %w", err)
 		}
 		if pinned > 0 {
-			violations = append(violations, fmt.Sprintf("%d workloads placed in a chosen region or zone, which the plan does not include", pinned))
+			violations = append(violations, fmt.Sprintf("%d workloads placed in a chosen region or availability zone, which the plan does not include", pinned))
 		}
 	}
 	owned, err := q.OwnedWorkspaces(ctx, user)
@@ -155,7 +155,7 @@ func planFits(ctx context.Context, q *Queries, user uuid.UUID, target Plan, hasC
 			return fmt.Errorf("read declared storage: %w", err)
 		}
 		if declared := held.DiskBytes + held.VolumeBytes; !e.holdsDisk(declared) {
-			violations = append(violations, fmt.Sprintf("%s GiB of disks and database volumes in workspace %s (limit %d GiB)",
+			violations = append(violations, fmt.Sprintf("%s GiB of disks, those of databases included, in workspace %s (limit %d GiB)",
 				rootdisk.GiB(declared), ws.Name, e.MaxWorkspaceDiskGiB))
 		}
 	}

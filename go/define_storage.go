@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -64,9 +65,12 @@ func (b CloudBucket) volumeSpec() (api.VolumeMountSpec, error) {
 }
 
 func (k Disk) mount() (api.DiskMountSpec, error) {
-	mount := api.DiskMountSpec{Name: k.Name, MountPath: cmp.Or(k.MountPath, "/")}
+	mount := api.DiskMountSpec{Name: k.Name, MountPath: cmp.Or(k.MountPath, "/disks/"+k.Name)}
 	if !resourceName.MatchString(k.Name) {
 		return mount, fmt.Errorf("disk %q: a name is lowercase letters, digits and hyphens, and starts and ends with a letter or digit", k.Name)
+	}
+	if mount.MountPath == "/" {
+		return mount, fmt.Errorf("disk %s: a devbox makes its own root disk; give this one another MountPath", k.Name)
 	}
 	if !path.IsAbs(mount.MountPath) || path.Clean(mount.MountPath) != mount.MountPath {
 		return mount, fmt.Errorf("disk %s: MountPath must be absolute, without . or .. or a trailing slash", k.Name)
@@ -91,44 +95,51 @@ func diskBytes(text string) (int64, error) {
 	return size, nil
 }
 
-func (p Postgres) databaseUse() databaseUse {
-	return managedDatabase(api.CreateDatabaseRequest{
-		Name: p.Name, Size: cmp.Or(p.Size, defaultDatabaseSize),
-		Engine: new(api.Postgres), Mode: new(api.Durable),
-		HighAvailability: unlessZero(p.HighAvailability), Public: unlessZero(p.Public),
-	}, p.Disk)
-}
-
-func (v Valkey) databaseUse() databaseUse {
-	mode := api.Durable
-	if v.Cache {
-		mode = api.Cache
-	}
-	use := managedDatabase(api.CreateDatabaseRequest{
-		Name: v.Name, Size: cmp.Or(v.Size, defaultDatabaseSize),
-		Engine: new(api.Valkey), Mode: &mode,
-		HighAvailability: unlessZero(v.HighAvailability), Public: unlessZero(v.Public),
-	}, v.Disk)
-	if v.Cache && v.Disk != "" {
-		use.err = fmt.Errorf("database %s: a cache has no disk; set Disk or Cache, not both", v.Name)
+func (d database[E]) use() databaseUse {
+	var engine E
+	use := databaseUse{request: api.CreateDatabaseRequest{
+		Name: d.Name, Size: cmp.Or(d.Size, defaultDatabaseSize), Engine: new(engine.name()),
+		HighAvailability: unlessZero(d.HighAvailability), Public: unlessZero(d.Public),
+	}}
+	switch {
+	case !resourceName.MatchString(d.Name):
+		use.err = fmt.Errorf("database %q: a name is lowercase letters, digits and hyphens, and starts and ends with a letter or digit", d.Name)
+	case strings.HasSuffix(d.Name, "-ro"), strings.HasSuffix(d.Name, "-public"):
+		use.err = fmt.Errorf("database %s: a name cannot end in -ro or -public, which name its other addresses", d.Name)
+	case d.Disk != "":
+		size, err := databaseDiskGiB(d.Disk)
+		if err != nil {
+			use.err = fmt.Errorf("database %s: Disk: %w", d.Name, err)
+			return use
+		}
+		use.request.DiskGib = &size
 	}
 	return use
 }
 
-func managedDatabase(request api.CreateDatabaseRequest, disk string) databaseUse {
-	use := databaseUse{request: request}
-	switch {
-	case !resourceName.MatchString(request.Name):
-		use.err = fmt.Errorf("database %q: a name is lowercase letters, digits and hyphens, and starts and ends with a letter or digit", request.Name)
-	case strings.HasSuffix(request.Name, "-ro"), strings.HasSuffix(request.Name, "-public"):
-		use.err = fmt.Errorf("database %s: a name cannot end in -ro or -public, which name its other addresses", request.Name)
-	case disk != "":
-		size, err := mebibytes(disk)
-		if err != nil || size < 1<<10 || size > maxDiskBytes>>20 || size%(1<<10) != 0 {
-			use.err = fmt.Errorf("database %s: Disk is whole gibibytes such as 20Gi, not %q", request.Name, disk)
-			return use
-		}
-		use.request.VolumeGib = new(int32(size >> 10))
+func databaseDiskGiB(text string) (int32, error) {
+	size, err := mebibytes(text)
+	if err != nil || size < 1<<10 || size>>10 > math.MaxInt32 || size%(1<<10) != 0 {
+		return 0, fmt.Errorf("a database's disk is whole gibibytes such as 20Gi, not %q", text)
+	}
+	return int32(size >> 10), nil
+}
+
+func (p Postgres) databaseUse() databaseUse {
+	use := p.use()
+	use.request.Mode = new(api.Durable)
+	return use
+}
+
+func (v Valkey) databaseUse() databaseUse {
+	use := v.use()
+	if !v.Cache {
+		use.request.Mode = new(api.Durable)
+		return use
+	}
+	use.request.Mode = new(api.Cache)
+	if v.Disk != "" {
+		use.err = fmt.Errorf("database %s: a cache has no disk; set Disk or Cache, not both", v.Name)
 	}
 	return use
 }

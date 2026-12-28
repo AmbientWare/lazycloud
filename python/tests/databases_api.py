@@ -21,11 +21,11 @@ OPTIONS = contract.DatabaseOptions(
     available=True,
     sizes=[],
     engines=[],
-    volume=contract.DatabaseVolumeOptions(
+    disk=contract.DatabaseDiskOptions(
         min_gib=10,
         max_gib=1000,
         default_gib=20,
-        auto_grow=contract.DatabaseVolumeAutoGrow(
+        auto_grow=contract.DatabaseDiskAutoGrow(
             at_percent=80, step_percent=20, step_min_gib=10, wait_hours=6
         ),
     ),
@@ -45,7 +45,7 @@ def database_record(
 ) -> dict[str, object]:
     return wire(
         contract.Database(
-            id=uuid.uuid5(uuid.NAMESPACE_DNS, name),
+            id=str(uuid.uuid5(uuid.NAMESPACE_DNS, name)),
             name=name,
             engine=engine,
             major_version=17,
@@ -55,7 +55,7 @@ def database_record(
             memory_bytes=8 * 1024**3,
             status=status or contract.DatabaseStatus(phase=contract.DatabasePhase.ready),
             high_availability=high_availability,
-            workload_id=uuid.UUID(record_id(900)),
+            workload_id=record_id(900),
             created_at=datetime.fromisoformat(NOW),
         )
     )
@@ -63,7 +63,7 @@ def database_record(
 
 def credential_record(
     name: str,
-    access: contract.DatabaseCredentialAccess = contract.DatabaseCredentialAccess.CredentialAdmin,
+    access: contract.DatabaseCredentialAccess = contract.DatabaseCredentialAccess.admin,
     *,
     url_secret: str | None = None,
 ) -> dict[str, object]:
@@ -74,7 +74,7 @@ def credential_record(
             default=name == "default",
             secrets=[],
             username=name,
-            state=contract.DatabaseCredentialState.CredentialReady,
+            state=contract.DatabaseCredentialState.ready,
             url_secret=url_secret,
             created_at=datetime.fromisoformat(NOW),
             rotated_at=datetime.fromisoformat(NOW),

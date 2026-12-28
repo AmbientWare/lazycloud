@@ -589,7 +589,7 @@ func TestWorkspaceOperationsAuthorizeEveryCaller(t *testing.T) {
 		{"GET", workload + "/performance", nil},
 		{"GET", "/tasks", nil},
 		{"GET", "/tasks/" + unknown + "/call-graph", nil},
-		{"POST", "/tasks/stop", apitypes.StopTasksRequest{TaskIds: []uuid.UUID{uuid.New()}}},
+		{"POST", "/tasks/cancel", apitypes.CancelTasksRequest{TaskIds: []uuid.UUID{uuid.New()}}},
 		{"POST", "/tasks/wait", apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{uuid.New()}}},
 		{"GET", "/containers", nil},
 		{"GET", "/containers/" + unknown + "/files?path=/", nil},
@@ -969,7 +969,7 @@ from workloads w join apps a on a.id = w.app_id
 limit 1
 returning id`)
 	var logs apitypes.ContainerLogList
-	if status := e.do("GET", "/v1/workspaces/acme/requests/"+served.String()+"/logs", e.owner, nil, &logs); status != 200 || len(logs.Data) != 0 {
+	if status := e.do("GET", "/v1/workspaces/acme/requests/"+served.String()+"/logs", e.owner, nil, &logs); status != 200 || len(logs.Logs) != 0 {
 		t.Fatalf("logs of a request that wrote nothing: %d %+v; want 200 and no lines", status, logs)
 	}
 	open := uuid.New()
@@ -980,11 +980,11 @@ with c as (insert into containers (workspace_id, release_id, workload_id, state,
            returning id, workspace_id)
 insert into container_logs (container_id, workspace_id, stream, data, logged_at, request_id)
 select id, workspace_id, 'stdout', 'streaming', now(), $1 from c`, open)
-	if status := e.do("GET", "/v1/workspaces/acme/requests/"+open.String()+"/logs", e.owner, nil, &logs); status != 200 || len(logs.Data) != 1 || logs.Data[0].Data != "streaming" {
+	if status := e.do("GET", "/v1/workspaces/acme/requests/"+open.String()+"/logs", e.owner, nil, &logs); status != 200 || len(logs.Logs) != 1 || logs.Logs[0].Data != "streaming" {
 		t.Fatalf("logs of a request still being served: %d %+v; want 200 and the line it wrote", status, logs)
 	}
-	after := "/v1/workspaces/acme/requests/" + open.String() + "/logs?after=" + strconv.FormatInt(logs.Data[0].Id, 10)
-	if status := e.do("GET", after, e.owner, nil, &logs); status != 200 || len(logs.Data) != 0 {
+	after := "/v1/workspaces/acme/requests/" + open.String() + "/logs?after=" + strconv.FormatInt(logs.Logs[0].Id, 10)
+	if status := e.do("GET", after, e.owner, nil, &logs); status != 200 || len(logs.Logs) != 0 {
 		t.Fatalf("logs after the last line of a request still being served: %d %+v; want 200 and no lines", status, logs)
 	}
 	for _, read := range []string{"", "/logs"} {

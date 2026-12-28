@@ -47,8 +47,8 @@ def total_sales(amounts):
     },
     sandboxes: {
       file: "agent.py",
-      code: `workspace = app.sandbox(
-    name="workspace",
+      code: `sandbox = app.sandbox(
+    "sandbox",
     cpu=2, memory="2Gi",
 )`,
       focusLine: 3,
@@ -66,24 +66,23 @@ def total_sales(amounts):
       result: "8 passed",
       deployed: "8 passed",
     },
-    services: {
+    web: {
       file: "web.py",
       code: `api = FastAPI()
 api.add_api_route("/orders", list_orders)
 api.add_api_route("/orders/{id}", get_order)
 api.add_api_route("/status", status)
 
-web = app.asgi(name="web")(api)`,
+web = app.web("web")(api)`,
       focusLine: 3,
-      kind: "ASGI",
       resultType: "GET /orders/7",
       result: "200 OK",
       deployed: "FastAPI",
     },
     pods: {
       file: "server.py",
-      code: `web = app.pod(
-    image=Image(base_image="nginx:1.29"),
+      code: `web = app.pod("web",
+    image=Image(base="nginx:1.29"),
     command=["nginx", "-g", "daemon off;"],
     ports={"http": 80},
     authorized=True)`,

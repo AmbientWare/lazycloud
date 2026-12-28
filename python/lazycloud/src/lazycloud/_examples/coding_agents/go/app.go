@@ -53,7 +53,7 @@ var _ = app.Devbox("agent-box", lazycloud.DevboxOptions{
 	Image: &lazycloud.Image{Base: goImage, Commands: []string{
 		"apt-get update && apt-get install -y --no-install-recommends gh jq ripgrep tmux && rm -rf /var/lib/apt/lists/*",
 	}},
-	Agents:   []lazycloud.AgentHarness{lazycloud.ClaudeCode, lazycloud.Codex},
+	Agents:   []lazycloud.Agent{lazycloud.ClaudeCode, lazycloud.Codex},
 	RootDisk: "50Gi",
 	CPU:      2,
 	Memory:   "8Gi",
@@ -112,11 +112,11 @@ var solveIssue = app.Function("solve-issue", solve, lazycloud.FunctionOptions{
 	Retries:         new(0),
 	Preemptible:     new(false),
 	MaxPendingTasks: settings.MaxWaitingIssues,
-	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: settings.MaxParallelIssues},
+	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: new(settings.MaxParallelIssues)},
 	Secrets:         []string{anthropicAPIKey.Name, githubToken.Name},
 })
 
-// GitHub cannot send a LazyCloud token, so the route is public and every
+// GitHub cannot send an access token, so the route is public and every
 // delivery must carry the webhook secret's signature.
 var _ = app.Web("webhook", webhook.New(os.Getenv(githubWebhookSecret.Name), startIssue), lazycloud.WebOptions{
 	CPU:        0.25,
@@ -144,7 +144,7 @@ var evalTask = app.Function("eval-task", func(ctx context.Context, in evalInput)
 	Timeout:     settings.AgentTimeout + 15*time.Minute,
 	Retries:     new(0),
 	Preemptible: new(false),
-	Autoscaler:  &lazycloud.Autoscaler{MaxContainers: len(evals.Tasks())},
+	Autoscaler:  &lazycloud.Autoscaler{MaxContainers: new(len(evals.Tasks()))},
 	Secrets:     []string{anthropicAPIKey.Name},
 })
 

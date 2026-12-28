@@ -1,4 +1,4 @@
-"""The studio's one CPU deployment: the static Next.js UI and the API it calls."""
+"""The studio's web app: the static Next.js UI and the API it calls."""
 
 import asyncio
 import os
@@ -10,8 +10,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, WebSocke
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from lazycloud import Image, Task
-from lazycloud.exceptions import SdkError
+from lazycloud import Image, SdkError, Task, task_from_id
 from pydantic import BaseModel
 
 from image_studio.auth import bearer_matches, sign_path, signature_valid
@@ -35,9 +34,7 @@ GALLERY_LIMIT = 48
 EVENTS_POLL_SECONDS = 1.0
 EVENTS_MAX_POLLS = 600
 
-web_image = (
-    Image.from_uv(".").add_local_path("web").add_commands([f"python web/build.py {STATIC_DIR}"])
-)
+web_image = Image.from_uv(".", include=["web"], commands=[f"python web/build.py {STATIC_DIR}"])
 
 ImageIndex = Annotated[int, PathParam(ge=0, lt=MAX_IMAGES_PER_JOB)]
 
@@ -133,7 +130,7 @@ def create_job(request: GenerateRequest) -> JobCreated:
     except SdkError as error:
         # Raised when the GPU queue is past max_pending_tasks, among other refusals.
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
-    return JobCreated(job_id=call.task_id, events_url=signed(f"/api/jobs/{call.task_id}/events"))
+    return JobCreated(job_id=call.id, events_url=signed(f"/api/jobs/{call.id}/events"))
 
 
 @keyed.get("/gallery")
@@ -145,7 +142,7 @@ def list_gallery() -> list[GalleryItem]:
 def share(job_id: str, index: ImageIndex) -> ShareLink:
     existing_image(job_id, index)
     try:
-        return share_image.spawn(job_id, index).get(timeout_seconds=60)
+        return share_image.spawn(job_id, index).get(timeout=60)
     except (SdkError, TimeoutError) as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
 
@@ -172,7 +169,7 @@ async def job_events(websocket: WebSocket, job_id: str, expires: int, signature:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
     await websocket.accept()
-    sending = asyncio.create_task(send_events(websocket, Task.from_id(job_id)))
+    sending = asyncio.create_task(send_events(websocket, task_from_id(job_id)))
     # The browser sends nothing, so a receive ends only when it leaves.
     client_left = asyncio.create_task(websocket.receive())
     done, pending = await asyncio.wait({sending, client_left}, return_when=asyncio.FIRST_COMPLETED)
@@ -198,13 +195,13 @@ async def send_events(websocket: WebSocket, task: Task) -> None:
 
 
 def read_event(task: Task) -> JobEvent:
-    raw = job_progress.get(task.task_id)
+    raw = job_progress.get(task.id)
     progress = JobProgress.model_validate(raw) if raw is not None else None
-    view = task.view()
+    info = task.info()
     return describe_job(
         progress,
-        task_status=view.status.value,
-        pending_message=view.pending.message if view.pending else None,
+        task_status=info.status.value,
+        pending_message=info.pending.message if info.pending else None,
     )
 
 
@@ -214,14 +211,14 @@ api.include_router(public)
 # The Next.js export, built into the image; mounted last so /api routes match first.
 api.mount("/", StaticFiles(directory=STATIC_DIR, html=True, check_dir=False), name="ui")
 
-studio = app.asgi(
-    name="studio",
+studio = app.web(
+    "studio",
     image=web_image,
     cpu=0.25,
     memory="512Mi",
     concurrency=32,
     keep_warm=120,
-    # A browser can't send a platform token, so the studio key guards the API instead.
+    # A browser can't send an access token, so the studio key guards the API instead.
     authorized=False,
     secrets=[access_key.name],
     volumes=[gallery],

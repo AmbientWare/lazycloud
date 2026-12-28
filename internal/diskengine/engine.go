@@ -124,8 +124,9 @@ type Published struct {
 
 // LocalDisk is a disk kept under the root.
 type LocalDisk struct {
-	DiskID   string
-	Attached bool
+	DiskID string
+	// Mountpoint is where the disk is attached, and empty when it is detached.
+	Mountpoint string
 	// Lost is what the disk's owner reads of why its last attachment stopped
 	// working before it was released, and empty when it was released whole
 	// or is still attached. The disk holds what had reached it.

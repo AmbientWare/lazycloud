@@ -19,9 +19,9 @@ const (
 
 // SandboxCommand is a command to run in a sandbox.
 type SandboxCommand struct {
-	Args []string
-	// Dir is where it runs; /workspace when empty.
-	Dir string
+	Command []string
+	// CWD is where it runs; /workspace when empty.
+	CWD string
 	Env map[string]string
 }
 
@@ -36,16 +36,16 @@ type SandboxProcess struct {
 
 // Start runs a command and returns without waiting for it.
 func (s *SandboxInstance) Start(ctx context.Context, command SandboxCommand) (*SandboxProcess, error) {
-	line := strings.Join(command.Args, " ")
-	if len(command.Args) == 0 {
-		return nil, &SandboxProcessError{ContainerID: s.ID, Command: "a command", Err: errors.New("it has no Args")}
+	line := strings.Join(command.Command, " ")
+	if len(command.Command) == 0 {
+		return nil, &SandboxProcessError{ContainerID: s.ID, Command: "a command", Err: errors.New("its Command is empty")}
 	}
 	if ctx.Err() != nil {
 		return nil, cause(ctx)
 	}
-	request := api.ProcessRequest{Args: command.Args, Cwd: new(defaultSandboxDir)}
-	if command.Dir != "" {
-		request.Cwd = &command.Dir
+	request := api.ProcessRequest{Args: command.Command, Cwd: new(defaultSandboxDir)}
+	if command.CWD != "" {
+		request.Cwd = &command.CWD
 	}
 	if len(command.Env) > 0 {
 		request.Env = &command.Env
@@ -80,17 +80,17 @@ func (s *SandboxInstance) Run(ctx context.Context, command SandboxCommand) (Proc
 // SandboxCode is Python code to run in a sandbox.
 type SandboxCode struct {
 	Code string
-	// Dir is where it runs; /workspace when empty.
-	Dir string
+	// CWD is where it runs; /workspace when empty.
+	CWD string
 	Env map[string]string
 }
 
 func (c SandboxCode) command() SandboxCommand {
-	return SandboxCommand{Args: []string{"python3", "-c", c.Code}, Dir: c.Dir, Env: c.Env}
+	return SandboxCommand{Command: []string{"python3", "-c", c.Code}, CWD: c.CWD, Env: c.Env}
 }
 
 // RunCode is Run of `python3 -c` with the code. The sandbox's image must have
-// python3, as one with Image.Python does.
+// python3, as one with Image.PythonVersion does.
 func (s *SandboxInstance) RunCode(ctx context.Context, code SandboxCode) (ProcessInfo, error) {
 	return s.Run(ctx, code.command())
 }

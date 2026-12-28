@@ -266,13 +266,13 @@ func (s *server) ListTasks(ctx context.Context, req ListTasksRequestObject) (Lis
 	return out, nil
 }
 
-func (s *server) StopTasks(ctx context.Context, req StopTasksRequestObject) (StopTasksResponseObject, error) {
+func (s *server) CancelTasks(ctx context.Context, req CancelTasksRequestObject) (CancelTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	result, err := s.owners.Execution.StopTasks(ctx, ws.ID, database.IDs[execution.TaskID](req.Body.TaskIds))
+	result, err := s.owners.Execution.CancelTasks(ctx, ws.ID, database.IDs[execution.TaskID](req.Body.TaskIds))
 	if err != nil {
 		return nil, err
 	}
-	return StopTasks200JSONResponse{Stopped: database.IDs[uuid.UUID](result.Stopped), Skipped: database.IDs[uuid.UUID](result.Skipped)}, nil
+	return CancelTasks200JSONResponse{Cancelled: database.IDs[uuid.UUID](result.Cancelled), Skipped: database.IDs[uuid.UUID](result.Skipped)}, nil
 }
 
 func (s *server) RerunTask(ctx context.Context, req RerunTaskRequestObject) (RerunTaskResponseObject, error) {
@@ -328,11 +328,11 @@ func (s *server) StreamContainerLogs(ctx context.Context, req StreamContainerLog
 
 func containerOut(c execution.Container) apitypes.Container {
 	out := apitypes.Container{
-		Id: uuid.UUID(c.ID), App: c.App, Function: c.Function, ReleaseId: c.Release, Version: c.Version,
+		Id: uuid.UUID(c.ID), App: c.App, Name: c.Function, ReleaseId: c.Release, Version: c.Version,
 		State: apitypes.ContainerState(c.State), ExitMessage: c.ExitMessage, Slots: c.Slots, RunningTasks: c.RunningTasks,
 		CpuMillis: int64(c.CPUMillis), MemoryMib: c.MemoryBytes >> 20,
 		CreatedAt: c.CreatedAt, ReadyAt: c.ReadyAt, StoppedAt: c.StoppedAt,
-		Kind: &c.Kind, ExitCode: c.ExitCode, Host: c.Host, GpuCount: &c.GPUCount, ExpiresAt: c.ExpiresAt,
+		Kind: &c.Kind, ExitCode: c.ExitCode, Machine: c.Host, GpuCount: &c.GPUCount, ExpiresAt: c.ExpiresAt,
 	}
 	purpose := apitypes.ContainerPurpose(c.Purpose)
 	out.Purpose = &purpose

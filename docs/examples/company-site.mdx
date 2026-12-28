@@ -112,7 +112,7 @@ again.
 ## A public web app
 
 A [web app](/concepts/endpoints#serve-an-existing-fastapi-app) normally asks
-every request for a LazyCloud token. A visitor's browser has none, so this one
+every request for an access token. A visitor's browser has none, so this one
 turns that check off, which [makes the URL
 public](/concepts/endpoints#require-a-token). From then on your own
 code decides who may do what. Here the pages and the form are open to everyone
@@ -123,14 +123,14 @@ and the list of signups stays out of the web app.
 ```python Python
 # app.py
 api = create_site(SIGNUPS, queue_confirmation)
-site = app.asgi(
-    name="site",
+site = app.web(
+    "site",
     image=image,
     cpu=0.25,
     memory="256Mi",
     concurrency=16,
     keep_warm=300,
-    # Visitors have no LazyCloud token, so the pages and the form are public.
+    # Visitors have no access token, so the pages and the form are public.
     authorized=False,
 )(api)
 ```
@@ -142,7 +142,7 @@ var _ = app.Web("site", web.New(signups, queueConfirmation), lazycloud.WebOption
 	Memory:      "256Mi",
 	Concurrency: 16,
 	KeepWarm:    new(5 * time.Minute),
-	// Visitors have no LazyCloud token, so the pages and the form are public.
+	// Visitors have no access token, so the pages and the form are public.
 	Authorized: new(false),
 })
 ```
@@ -282,9 +282,9 @@ form answers with an error and queues nothing more.
     image=email_image,
     cpu=0.25,
     memory="256Mi",
-    timeout_seconds=60,
+    timeout=60,
     retries=4,
-    retry_delay_seconds=30,
+    retry_delay=30,
     max_pending_tasks=200,
     secrets=[RESEND_API_KEY.name, WAITLIST_SENDER.name],
 )

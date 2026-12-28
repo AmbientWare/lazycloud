@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -24,13 +25,13 @@ def job() -> int:
 """
 
 
-def test_every_app_takes_its_workloads_before_any_app_is_pruned_and_a_diff_deploys_nothing(
+def test_every_app_takes_its_workloads_before_any_app_is_pruned_and_a_plan_deploys_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
     import_project(tmp_path, monkeypatch, "apps", APPS)
     serve_deployment(fake_api, set())
 
-    preview = invoke_cli("deploy", "apps.py:live", "apps.py:gone", "--diff", "--prune")
+    preview = invoke_cli("deploy", "apps.py:live", "apps.py:gone", "--plan", "--prune")
 
     assert preview.exit_code == 0, preview.output
     assert fake_api.calls("POST", f"{TEAM}/apps/[^/]+/deployments") == []
@@ -93,7 +94,7 @@ def test_a_deploy_target_selects_an_app_or_a_workload_or_plans_nothing(
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
     serve_deployment(fake_api, set())
 
-    result = invoke_cli("deploy", *([target] if target else []), "--diff")
+    result = invoke_cli("--json", "deploy", *([target] if target else []), "--plan")
 
     plans = [
         (r.path.split("/")[5], [item["name"] for item in r.json()["workloads"]])
@@ -105,3 +106,4 @@ def test_a_deploy_target_selects_an_app_or_a_workload_or_plans_nothing(
     else:
         assert result.exit_code == 0, result.output
         assert plans == [planned]
+        assert [plan["app"] for plan in json.loads(result.stdout)["apps"]] == [planned[0]]

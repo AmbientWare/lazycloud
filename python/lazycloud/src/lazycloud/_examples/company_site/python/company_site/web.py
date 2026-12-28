@@ -6,8 +6,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.staticfiles import StaticFiles
-from lazycloud import Map
-from lazycloud.exceptions import SdkError
+from lazycloud import Map, SdkError
 
 from company_site.waitlist import MAX_SIGNUPS, Joined, JoinRequest, Signup, signup_id
 

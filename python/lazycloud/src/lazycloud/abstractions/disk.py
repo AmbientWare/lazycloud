@@ -1,81 +1,61 @@
 from __future__ import annotations
 
-import builtins
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from lazycloud._shared.disks import (
-    DISK_ROOT_MOUNT_PATH,
     parse_disk_size_bytes,
     validate_disk_mount_path,
     validate_disk_name,
 )
-from lazycloud.control import resolve_control_client_config, storage_client
+from lazycloud.control import storage_client
 
 if TYPE_CHECKING:
-    from lazycloud.clients.storage import StorageClient
-    from lazycloud.contracts import api
-
-
-class DiskOperationError(RuntimeError):
-    pass
+    from lazycloud.contracts.api import DiskMountSpec
+    from lazycloud.results import DiskInfo
 
 
 @dataclass(frozen=True, slots=True)
 class Disk:
-    """A durable disk, named in the workspace, that a pod keeps across restarts.
+    """A durable disk, named in the workspace, that a pod or devbox mounts.
 
-    Mounted at ``/`` it holds the pod's whole writable root: installed packages,
-    home directories and working trees all survive a stop, a redeploy, or a move
-    to another machine. One container writes a disk at a time. Sizes run from
-    1Gi to 1Ti in whole 4096-byte blocks.
+    What is written to it outlasts a stop, a redeploy and a move to another
+    machine. One container writes a disk at a time. Sizes run from 1Gi to 1Ti in
+    whole 4096-byte blocks.
     """
 
     name: str
-    size: str | int = "50Gi"
-    mount_path: str = DISK_ROOT_MOUNT_PATH
+    size: str = "50Gi"
+    mount_path: str | None = None
+    """Where it is mounted, ``/disks/<name>`` when unset."""
+    workspace: str | None = field(default=None, kw_only=True)
 
-    @staticmethod
-    def list(*, workspace: str | None = None) -> builtins.list[api.Disk]:
-        """Every disk in the workspace, by name."""
-        from lazycloud.clients.api import ApiConnectionError, ApiError, pages
-
-        client = _storage(workspace)
-        try:
-            return [
-                disk
-                for page in pages(lambda cursor: client.list_disks(cursor=cursor))
-                for disk in page.disks
-            ]
-        except (ApiError, ApiConnectionError) as exc:
-            raise DiskOperationError(f"failed to list disks: {exc}") from exc
-
-    def delete(self, *, workspace: str | None = None) -> None:
+    def delete(self) -> None:
         """Delete this disk and everything written to it; refused while a container holds it."""
-        from lazycloud.clients.api import ApiConnectionError, ApiError
+        storage_client(self.workspace).delete_disk(self.name)
 
-        try:
-            _storage(workspace).delete_disk(self.name)
-        except (ApiError, ApiConnectionError) as exc:
-            raise DiskOperationError(f"failed to delete disk {self.name}: {exc}") from exc
-
-    def mount(self) -> api.DiskMountSpec:
+    def _mount(self) -> DiskMountSpec:
         from lazycloud.contracts.api import DiskMountSpec
 
         return DiskMountSpec(
             name=validate_disk_name(self.name),
             size_bytes=parse_disk_size_bytes(self.size),
-            mount_path=validate_disk_mount_path(self.mount_path),
+            mount_path=validate_disk_mount_path(self.mount_path or f"/disks/{self.name}"),
         )
 
 
-def disk_mounts(disks: Iterable[Disk | api.DiskMountSpec]) -> list[api.DiskMountSpec]:
-    return [disk.mount() if isinstance(disk, Disk) else disk for disk in disks]
+def disks(*, workspace: str | None = None) -> Iterator[DiskInfo]:
+    """Every disk in the workspace, by name."""
+    from lazycloud.clients.api import pages
+
+    client = storage_client(workspace)
+    for page in pages(lambda cursor: client.list_disks(cursor=cursor)):
+        yield from page.disks
 
 
-def _storage(workspace: str | None) -> StorageClient:
-    return storage_client(resolve_control_client_config(workspace=workspace))
+def disk_mounts(disks: Iterable[Disk]) -> list[DiskMountSpec]:
+    return [disk._mount() for disk in disks]
 
 
-__all__ = ["Disk", "DiskOperationError", "disk_mounts"]
+__all__ = ["Disk", "disk_mounts", "disks"]

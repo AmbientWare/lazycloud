@@ -31,11 +31,13 @@ RUN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 cpu_image = Image.from_uv(".")
 data_image = Image.from_uv(".", groups=["data"])
 # Triton, which vLLM runs its kernels with, compiles a small C launcher on first use.
-gpu_image = Image.from_uv(".", groups=["gpu"]).add_commands(
-    [
+gpu_image = Image.from_uv(
+    ".",
+    groups=["gpu"],
+    commands=[
         "apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev "
         "&& rm -rf /var/lib/apt/lists/*"
-    ]
+    ],
 )
 
 

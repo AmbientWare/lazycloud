@@ -4,13 +4,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from lazycloud.abstractions.database import (
-    DatabaseNotListedError,
-    DatabaseNotReadyError,
-    DatabaseOperationError,
-)
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.contracts.api import DatabasePhase, DatabaseStatus
+from lazycloud.exceptions import (
+    ConfigurationError,
+    DatabaseNotListedError,
+    DatabaseNotReadyError,
+)
 
 from lazycloud import Postgres, Valkey
 from tests.api_server import TEAM, FakeApi, json_reply, serve_deployment
@@ -39,7 +39,7 @@ def count_orders() -> str:
     return orders.url
 
 
-worker = app.pod(name="worker", databases=[reports, sessions.credential("worker")])
+worker = app.pod("worker", databases=[reports, sessions.credential("worker")])
 """
 
 
@@ -86,7 +86,7 @@ def test_a_deploy_whose_declaration_an_existing_database_does_not_match_stops_be
     Postgres("orders").create()
     existing()
 
-    with pytest.raises(DatabaseOperationError, match=named):
+    with pytest.raises(ConfigurationError, match=named):
         deploy_project(tmp_path, monkeypatch, SHOP)
 
     assert fake_api.calls("POST", f"{TEAM}/apps/shop/deployment-plan") == []

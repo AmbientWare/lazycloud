@@ -106,7 +106,7 @@ function GenerateCommandStep({
       }}
     >
       <h3 id="generate-command-title" className="text-sm font-medium">
-        Prepare the host
+        Prepare the machine
       </h3>
       <div className="space-y-4">
         <label className="block text-xs font-medium text-muted-foreground">
@@ -123,7 +123,9 @@ function GenerateCommandStep({
             aria-invalid={nameTouched && nameError !== null}
           />
           <span className="mt-1 block font-normal">
-            {nameTouched && nameError ? nameError : 'Workloads select it with machine="gpu-1".'}
+            {nameTouched && nameError
+              ? nameError
+              : "Workloads select it by this name with the machine option."}
           </span>
         </label>
         <fieldset disabled={pending}>
@@ -137,7 +139,7 @@ function GenerateCommandStep({
         </fieldset>
       </div>
       <div className="mt-4 border border-border bg-muted/20 p-3 text-xs">
-        <p className="font-medium">Host requirements</p>
+        <p className="font-medium">Machine requirements</p>
         <ul className="mt-2 list-disc space-y-1.5 pl-4 text-muted-foreground">
           <li>Linux amd64 or arm64 with systemd and root or sudo access</li>
           <li>A rootful Docker daemon</li>
@@ -181,7 +183,7 @@ function JoinProgress({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 id="install-command-title" className="text-sm font-medium">
-              Run on the host
+              Run on the machine
             </h3>
             <p className="mt-0.5 text-xs text-muted-foreground">
               Credential expires <LiveRelativeTime value={expiresAt} upcoming />
@@ -212,8 +214,8 @@ function JoinProgress({
               ready
                 ? "Machine is ready to run workloads"
                 : blocked
-                  ? "Host checks failed"
-                  : (joined && machine?.lifecycle_message) || "Waiting for host checks"
+                  ? "Machine checks failed"
+                  : (joined && machine?.lifecycle_message) || "Waiting for machine checks"
             }
             last
           />

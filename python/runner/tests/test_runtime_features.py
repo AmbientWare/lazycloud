@@ -21,11 +21,11 @@ from lazycloud._shared.task_context import current_task_deadline
 
 
 def record(ctx):
-    print(ctx.hook.value)
+    print(ctx.task_id, "failed" if ctx.error else "running")
 
 
 def time_left(ctx=None):
-    limit = ctx.deadline if ctx else current_task_deadline()
+    limit = current_task_deadline()
     print("deadline", limit and limit.isoformat())
 
 
@@ -88,7 +88,7 @@ def test_a_handler_and_its_hooks_see_the_deadline_and_no_hook_follows_it(
     runner = start_runner(workdir)
     _load(runner, "hooked:overrun", hooks=ALL_HOOKS)
     _invoke(runner, "late", [], deadline="2000-01-02T03:04:05Z")
-    assert runner.close()[1].splitlines() == ["on_running"]
+    assert runner.close()[1].splitlines() == ["task-late running"]
 
 
 def test_a_logger_set_up_at_import_and_raw_bytes_reach_their_attempts_output(

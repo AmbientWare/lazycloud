@@ -9,8 +9,16 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import assert_never
 
+from lazycloud._shared.deployments import workload_label
 from lazycloud.abstractions.http_calls import request_method
-from lazycloud.client_export.contracts import ExportedApp, Resource, Route, WrittenPackage
+from lazycloud.client_export.contracts import (
+    ExportedApp,
+    Resource,
+    ResourceKind,
+    ResourceManifest,
+    Route,
+    WrittenPackage,
+)
 from lazycloud.client_export.schemas import (
     ANY,
     NULL,
@@ -31,12 +39,12 @@ from lazycloud.client_export.schemas import (
     Union,
     without_null,
 )
-from lazycloud.client_handles import ResourceKind, ResourceManifest
 from lazycloud.contracts.api import ParameterKind
 from lazycloud.json_contracts import JsonValue
 from lazycloud.programs.go import format_source
 
 _SDK = "github.com/AmbientWare/lazycloud-go"
+_FILE = Scalar(ScalarKind.binary)
 _RAW = "jsontext.Value"
 _IMPORTS = {
     "context": "context",
@@ -126,20 +134,19 @@ class _Package:
 
     def _resource(self, resource: Resource, symbol: str) -> str:
         manifest = resource.manifest
-        kind = "web app" if manifest.kind is ResourceKind.Web else manifest.kind.value
-        label = f"{kind} {manifest.name}"
+        label = workload_label(manifest.kind.value, manifest.name)
         described = f"calls {label}, exported at version {manifest.deployment_version}."
         fields = [f"App: app, Name: {_quoted(manifest.name)}"]
-        if manifest.kind is ResourceKind.Web:
+        if manifest.kind is ResourceKind.web:
             return self._web(resource, symbol, described, [*fields, *_http_fields(manifest)])
         if manifest.client_contract is None:
             raise ClientGenerationError(f"{label} has no client contract")
         call = self._reader.signature(manifest.client_contract)
         takes = self._input(call, symbol)
-        if manifest.kind is ResourceKind.Function:
+        if manifest.kind is ResourceKind.function:
             handle = f"lazycloud.DeployedFunction[{takes}, {self._result(call.returns, symbol)}]"
         else:
-            gives = self._answer(call.returns, symbol)
+            gives = self._result(call.returns, symbol) if call.returns != _FILE else "[]byte"
             handle = f"lazycloud.DeployedEndpoint[{takes}, {gives}]"
             fields += _http_fields(manifest)
             if request_method(manifest.methods) != "POST":
@@ -187,7 +194,7 @@ class _Package:
     def _answer(self, returns: SchemaType | None, owner: str) -> str:
         if returns is None:
             return "*lazycloud.Response"
-        return "[]byte" if returns == Scalar(ScalarKind.binary) else self._result(returns, owner)
+        return "[]byte" if returns == _FILE else self._result(returns, owner)
 
     def _result(self, returns: SchemaType | None, owner: str) -> str:
         if returns is None:

@@ -277,7 +277,7 @@ func (c *Compute) endHost(ctx context.Context, host uuid.UUID, from Phase, failu
 		if n == 0 {
 			return nil
 		}
-		if _, err := c.containers.StopHostContainers(ctx, tx, HostID(host), "the host's instance is ending"); err != nil {
+		if _, err := c.containers.StopHostContainers(ctx, tx, HostID(host), "the machine is shutting down"); err != nil {
 			return err
 		}
 		return notifyMachines(ctx, tx, host)
@@ -295,7 +295,7 @@ func (c *Compute) endLostHost(ctx context.Context, host uuid.UUID, silent time.D
 		if n == 0 {
 			return nil
 		}
-		if _, err := c.containers.StopHostContainers(ctx, tx, HostID(host), "the host's instance is ending"); err != nil {
+		if _, err := c.containers.StopHostContainers(ctx, tx, HostID(host), "the machine is shutting down"); err != nil {
 			return err
 		}
 		return notifyMachines(ctx, tx, host)
@@ -325,7 +325,7 @@ func (c *Compute) hostGone(ctx context.Context, host uuid.UUID, from Phase, fail
 		if n == 0 {
 			return nil
 		}
-		if _, err := c.containers.StopHostContainers(ctx, tx, HostID(host), "the host's instance is gone"); err != nil {
+		if _, err := c.containers.StopHostContainers(ctx, tx, HostID(host), "the machine is gone"); err != nil {
 			return err
 		}
 		return notifyMachines(ctx, tx, host)

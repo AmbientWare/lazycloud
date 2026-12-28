@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -141,38 +143,48 @@ func TestRequestsExportSpansAndMetrics(t *testing.T) {
 	}
 }
 
-func TestARequestItsCallerLeftUnansweredIsLoggedByOperationAndRayWithoutItsPath(t *testing.T) {
+func TestARequestAnsweredPastItsWaitOrLeftIsLoggedByOperationAndRayWithoutItsPath(t *testing.T) {
 	t.Parallel()
 	tel, err := telemetry.New(t.Context(), telemetry.Config{Service: "server"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	// Under the bubble's clock no request takes long enough to be logged as slow.
 	synctest.Test(t, func(t *testing.T) {
 		ctx, leave := context.WithCancel(t.Context())
 		handler := tel.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			operation, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 			telemetry.SetRoute(r.Context(), operation)
-			if operation == "waits" {
-				telemetry.SetWaits(r.Context())
-			}
-			if operation != "answers" {
+			switch operation {
+			case "waits":
+				telemetry.SetWait(r.Context(), time.Minute)
+				<-time.After(time.Minute)
+			case "overruns":
+				telemetry.SetWait(r.Context(), time.Minute)
+				<-time.After(time.Minute + telemetry.SlowRequest)
+			case "leaves its wait":
+				telemetry.SetWait(r.Context(), time.Minute)
+				leave()
+			case "abandoned":
 				leave()
 			}
 			w.WriteHeader(http.StatusTeapot)
 		}), telemetry.NewLogger(&out, telemetry.LogJSON, "server"))
-		for _, operation := range []string{"answers", "waits", "abandoned"} {
-			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/"+operation+"/secret-id?token=secret", nil)
+		for _, operation := range []string{"answers", "waits", "overruns", "leaves its wait", "abandoned"} {
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/"+url.PathEscape(operation)+"/secret-id?token=secret", nil)
 			req.Header.Set("Cf-Ray", "ray-"+operation)
 			req.Header.Set("Authorization", "Bearer secret")
 			handler.ServeHTTP(httptest.NewRecorder(), req)
 		}
 	})
 	logged := out.String()
+	overran, abandoned, _ := strings.Cut(strings.TrimSpace(logged), "\n")
+	if !strings.Contains(overran, `"operation":"overruns"`) {
+		t.Fatalf("the request answered past its wait is not logged first: %s", logged)
+	}
 	var record map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(logged)), &record); err != nil {
-		t.Fatalf("want exactly one record, got %s: %v", logged, err)
+	if err := json.Unmarshal([]byte(abandoned), &record); err != nil {
+		t.Fatalf("want exactly two records, got %s: %v", logged, err)
 	}
 	if record["level"] != "WARN" || record["operation"] != "abandoned" || record["caller_left"] != true ||
 		record["method"] != http.MethodGet || record["cf_ray"] != "ray-abandoned" || record["request_id"] == nil {

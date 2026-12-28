@@ -12,7 +12,7 @@ import pytest
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud.client_contracts import build_client_contract
 from lazycloud.client_export import ClientGenerationError, OpenApiSources, write_client_package
-from lazycloud.exceptions import HttpApiError
+from lazycloud.exceptions import ApiError
 from pydantic import BaseModel, Field
 from typer.testing import Result
 
@@ -79,7 +79,7 @@ def _function(name: str, release_id: str, contract: dict[str, Any] | None) -> di
 
 
 def _contract(func: Callable[..., Any]) -> dict[str, Any]:
-    contract = build_client_contract(func, kind=DeploymentKind.Function)
+    contract = build_client_contract(func, kind=DeploymentKind.function)
     assert contract is not None
     return contract.model_dump(mode="json")
 
@@ -319,7 +319,7 @@ def _http_detail(
 
 
 def _serve_http_app(api: FakeApi) -> None:
-    endpoint = build_client_contract(score_text, kind=DeploymentKind.Endpoint)
+    endpoint = build_client_contract(score_text, kind=DeploymentKind.endpoint)
     assert endpoint is not None
     details = {
         "score_text": _http_detail(
@@ -337,7 +337,7 @@ def _serve_http_app(api: FakeApi) -> None:
     api.route("GET", "/edge/shop/openapi.json")(lambda _: json_reply(SHOP_SCHEMA))
 
 
-def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
+def test_export_gives_endpoints_request_and_web_routes_typed_methods(
     tmp_path: Path, fake_api: FakeApi
 ) -> None:
     _serve_http_app(fake_api)
@@ -355,19 +355,25 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
     assert payload["web_without_schema"] == ["status_page"]
     sys.path.insert(0, str(tmp_path))
     clients = importlib.import_module("lazycloud_clients.reports")
-    assert str(inspect.signature(clients.score_text.request)) == (
+    assert str(inspect.signature(clients.score_text.call)) == (
         "(text: 'str', *, threshold: 'float' = 0.5) -> '_ScoreTextScore'"
     )
 
     fake_api.route("POST", "/edge/score_text")(
         lambda _: json_reply({"label": "spam", "confidence": 0.9})
     )
-    assert clients.score_text.request("buy now", threshold=0.7) == clients.score_text.Score(
+    assert clients.score_text.call("buy now", threshold=0.7) == clients.score_text.Score(
         label="spam", confidence=0.9
     )
     sent = fake_api.calls("POST", "/edge/score_text")[0]
     assert sent.json() == {"args": ["buy now"], "kwargs": {"threshold": 0.7}}
     assert sent.headers["authorization"] == f"Bearer {TOKEN}"
+
+    fake_api.route("POST", "/edge/score_text")(lambda _: json_reply({"detail": "busy"}, 503))
+    refused = clients.score_text.request("buy now")
+    assert (refused.status_code, refused.headers["CONTENT-TYPE"]) == (503, ["application/json"])
+    with pytest.raises(ApiError, match="busy"):
+        clients.score_text.call("buy now")
 
     fake_api.route("GET", "/edge/shop/items/7")(
         lambda _: json_reply({"name": "lamp", "price": 12.5})
@@ -380,12 +386,12 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
     assert fake_api.calls("POST", "/edge/shop/items")[0].json() == {"name": "mug", "price": 3}
 
     fake_api.route("GET", "/edge/shop/items/8")(lambda _: json_reply({"detail": "no item 8"}, 404))
-    with pytest.raises(HttpApiError, match="no item 8"):
+    with pytest.raises(ApiError, match="no item 8"):
         clients.shop.get_item(item_id=8)
 
     fake_api.route("GET", "/edge/status_page/health")(lambda _: (200, {}, b"ok"))
     response = clients.status_page.request(method="GET", path="/health")
-    assert (response.status_code, response.text) == (200, "ok")
+    assert (response.status_code, response.body) == (200, b"ok")
     assert "authorization" not in fake_api.calls("GET", "/edge/status_page/health")[0].headers
 
     schema = tmp_path / "status.json"

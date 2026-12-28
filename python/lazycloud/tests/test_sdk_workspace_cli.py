@@ -116,7 +116,7 @@ def test_workspace_commands_leave_the_profile_on_a_workspace_the_token_can_reach
     assert api.calls("POST", "/v1/workspaces")[0].json() == {"name": "review", "cloud": "aws"}
     assert selected() == "review"
 
-    renamed = invoke_cli("--json", "workspace", "rename", "renamed")
+    renamed = invoke_cli("--json", "workspace", "rename", "review", "renamed")
     assert renamed.exit_code == 0, renamed.output
     assert api.calls("PATCH", "/v1/workspaces/review")[0].json() == {"name": "renamed"}
     assert selected() == "renamed"
@@ -133,7 +133,7 @@ def test_workspace_commands_leave_the_profile_on_a_workspace_the_token_can_reach
     assert selected() == "default"
 
     monkeypatch.setenv("LAZYCLOUD_WORKSPACE", "team")
-    by_environment = invoke_cli("--json", "workspace", "rename", "crew")
+    by_environment = invoke_cli("--json", "workspace", "rename", "team", "crew")
     assert by_environment.exit_code == 0, by_environment.output
     assert api.calls("PATCH", "/v1/workspaces/team")[0].json() == {"name": "crew"}
     assert selected() == "default"

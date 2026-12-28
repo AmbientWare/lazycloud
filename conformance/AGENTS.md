@@ -9,6 +9,8 @@ One table, `cases.json`, says what every SDK must do. `test.sh` runs it.
 - Mark a new SDK operation `x-lazycloud-sdk` in `contracts/openapi.yaml` in the
   change that adds it, with the row that reaches it. A platform run fails when
   a language never got an answer from a marked operation.
+- A public name or argument of an SDK is in `names.json` first; one only a
+  language has is in `only`, with its reason.
 - Laptop parts run at the same time against one workspace, so a part leaves
   nothing behind that another reads.
 - A new language is a directory like `python/` and `go/` and its entry in

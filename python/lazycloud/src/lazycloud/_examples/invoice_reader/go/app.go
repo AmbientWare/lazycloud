@@ -48,7 +48,7 @@ var readInvoice = app.Function("read-invoice", func(ctx context.Context, in read
 	CPU:             1,
 	Memory:          "1Gi",
 	Concurrency:     4,
-	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: 5, TasksPerContainer: 4},
+	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: new(5), TasksPerContainer: 4},
 	MaxPendingTasks: 2 * maxFolderFiles,
 	Timeout:         90 * time.Second,
 	Retries:         new(2),

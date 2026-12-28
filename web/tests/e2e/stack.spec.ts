@@ -204,19 +204,19 @@ test("a volume takes an uploaded file that is listed, downloaded and removed", a
   await call(request, "DELETE", `/v1/workspaces/${workspace}/volumes/${name}`);
 });
 
-test("a queue takes a message, shows its head and gives it up", async ({ page, baseURL }) => {
+test("a queue takes an item, shows its head and gives it up", async ({ page, baseURL }) => {
   const failures = watchFailures(page);
   await signIn(page, baseURL!);
   const name = `e2e-${Date.now().toString(36)}`;
   await page.goto(`/w/${workspace}/storage?view=queues`);
   await page.getByRole("button", { name: "New queue" }).click();
   await page.getByLabel("Queue name").fill(name);
-  await page.getByLabel("Message (JSON)").fill('{"job": 1}');
-  await page.getByRole("button", { name: "Add message" }).click();
+  await page.getByLabel("Item (JSON)").fill('{"job": 1}');
+  await page.getByRole("button", { name: "Add item" }).click();
   const inspector = page.getByRole("region", { name: `${name} queue inspector` });
   await expect(inspector).toContainText('"job": 1');
-  await inspector.getByRole("button", { name: "Remove next message" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Remove next message" }).click();
+  await inspector.getByRole("button", { name: "Remove next item" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove next item" }).click();
   await inspector.getByRole("button", { name: "Delete queue" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Delete queue" }).click();
   await expect(page.getByRole("button", { name: new RegExp(name) })).toHaveCount(0);

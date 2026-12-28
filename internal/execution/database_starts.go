@@ -88,7 +88,7 @@ func (e *Execution) DatabaseStartHolds(ctx context.Context, workloads []uuid.UUI
 	for _, row := range pending {
 		if _, held := holds[row.WorkloadID]; !held {
 			wait := compute.CapacityWait(row.Wait)
-			holds[row.WorkloadID] = StartHold{Kind: HoldHostWait, Since: row.CreatedAt, Message: wait.Message(), Capacity: wait}
+			holds[row.WorkloadID] = StartHold{Kind: HoldHostWait, Since: row.CreatedAt, Message: wait.CustomerMessage(), Capacity: wait}
 		}
 	}
 	waiting, err := e.queries.ContainersWaitingForVolume(ctx, workloads)
@@ -175,7 +175,7 @@ func (v volumeStart) unavailable() bool { return v.Unavailable != "" }
 func (v volumeStart) waited() bool { return v.exists && !v.Mounted && !v.unavailable() }
 
 func (v volumeStart) failure() string {
-	message := "the database's volume is not available: " + v.Unavailable
+	message := "the database's disk is not available: " + v.Unavailable
 	if v.Message != "" {
 		message += ": " + v.Message
 	}

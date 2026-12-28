@@ -25,7 +25,7 @@ export function DevboxSection() {
         if (disposed) scene.dispose();
       })
       .catch((error: unknown) => {
-        console.error("Dev box preview could not load", error);
+        console.error("Devbox preview could not load", error);
         fail();
       });
     return () => {
@@ -41,10 +41,10 @@ export function DevboxSection() {
         type="button"
         className="devbox-stage"
         data-marketing-overlay
-        aria-label="Expand dev boxes"
+        aria-label="Expand devboxes"
         aria-pressed="false"
         disabled={failed}
-        title="Click to assemble or expand dev boxes"
+        title="Click to assemble or expand devboxes"
       >
         <canvas ref={canvas} aria-hidden="true" />
         {failed && (
@@ -64,11 +64,11 @@ export function DevboxSection() {
             servers.
           </p>
           <p>
-            Create dev boxes with your own tools, connect from your terminal or editor, and keep
-            them running for longer jobs. Repos and installed packages stay between sessions.
+            Create devboxes with your own tools, connect from your terminal or editor, and keep them
+            running for longer jobs. Repos and installed packages stay between sessions.
           </p>
-          <a href={`${DOCS_URL.replace(/\/$/, "")}/concepts/dev-machines`} className="devbox-link">
-            Set up dev boxes
+          <a href={`${DOCS_URL.replace(/\/$/, "")}/concepts/devboxes`} className="devbox-link">
+            Set up devboxes
           </a>
         </div>
       </div>

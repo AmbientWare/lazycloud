@@ -7,7 +7,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"uuid"
 )
 
 const pendingPoll = time.Second
@@ -69,12 +68,12 @@ type progressOf struct {
 	last   PendingProgress
 }
 
-func observedProgress(ctx context.Context, task uuid.UUID) *progressOf {
+func observedProgress(ctx context.Context, task string) *progressOf {
 	report, _ := ctx.Value(progressKey{}).(func(PendingProgress))
 	if report == nil {
 		return nil
 	}
-	return &progressOf{report: report, last: PendingProgress{TaskID: task.String()}}
+	return &progressOf{report: report, last: PendingProgress{TaskID: task}}
 }
 
 func (p *progressOf) update(pending *TaskPending) {

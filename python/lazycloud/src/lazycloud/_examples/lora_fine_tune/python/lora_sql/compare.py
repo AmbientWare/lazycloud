@@ -41,7 +41,7 @@ class Comparison(BaseModel):
     memory="256Mi",
     concurrency=8,
     keep_warm=120,
-    timeout_seconds=300,
+    timeout=300,
 )
 async def compare(question: Question, context: Context) -> Comparison:
     """Ask both models, then run each query against the database `context` creates."""

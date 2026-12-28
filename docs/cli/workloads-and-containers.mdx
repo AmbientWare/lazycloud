@@ -1,0 +1,78 @@
+---
+title: "app, workload, container"
+description: "Manage deployed apps, their workloads, and running containers."
+---
+
+import WorkspaceFlag from '/snippets/workspace-flag.mdx';
+
+Pausing an app stops its workloads together, and stopping a workload takes only that
+one offline. Container commands act on one container, which a deployed
+workload may replace when you stop it.
+
+## lazycloud app
+
+`APP` is an app's name or ID.
+
+```bash
+lazycloud app list [--state active|paused]
+lazycloud app show APP
+lazycloud app export APP [--language python|go] [--output DIR]   # write a typed client
+lazycloud app pause APP                                          # stop every workload in the app
+lazycloud app resume APP
+lazycloud app delete APP [--yes]
+```
+
+`app delete` stops the app's workloads and deletes every deployed version. It
+[asks first](/cli/overview#commands-that-ask-first), and `--yes` skips the question.
+
+`app export` writes the typed client other projects
+[call the app with](/concepts/apps#call-deployed-workloads-from-other-projects):
+
+| Flag | What it does |
+| --- | --- |
+| `-l`, `--language LANGUAGE` | `python`, the default, or `go`. The app itself can be written in either. |
+| `-o`, `--output DIR` | Directory the client goes in. Defaults to `lazycloud_clients` for Python and `lazycloudclients` for Go. |
+| `--openapi WEB=FILE` | Read a web app's OpenAPI schema from a file. Repeat it for several. |
+| `--openapi-path WEB=/PATH` | Read it from another path of the web app than `/openapi.json`. |
+
+## lazycloud workload
+
+`WORKLOAD` is a workload's name or ID. When several apps have one of the same name,
+`--app` says which.
+
+```bash
+lazycloud workload list [--app APP] [--limit N]
+lazycloud workload stop WORKLOAD... [--app APP]   # stop serving; keep the definition
+lazycloud workload start WORKLOAD [--app APP]
+lazycloud workload scale WORKLOAD --containers N [--app APP]
+lazycloud workload logs WORKLOAD [--app APP]
+lazycloud workload delete WORKLOAD [--app APP] [--yes]
+```
+
+`scale` sets how many containers a pod runs and refuses other kinds; functions and
+endpoints scale from the autoscaler in their definition ([Scaling and
+concurrency](/concepts/scaling)). Resources and autoscaler settings live in
+your code, and each deploy applies them. `logs` takes the
+[flags every log has](/cli/tasks-and-logs#logs).
+
+```bash
+lazycloud workload list --app tools
+lazycloud workload scale web --containers 3
+```
+
+## lazycloud container
+
+```bash
+lazycloud container list [--limit N]              # recent containers, 100 by default
+lazycloud container logs CONTAINER_ID
+lazycloud container attach CONTAINER_ID           # stream output until it exits
+lazycloud container stop CONTAINER_ID...
+lazycloud container snapshot create CONTAINER_ID
+lazycloud container snapshot delete SNAPSHOT_ID [--yes]
+```
+
+`snapshot create` takes a [memory snapshot](/concepts/sandboxes#snapshot-and-restore) of a
+running sandbox and prints its ID. Nothing can start from a snapshot once it is deleted, so
+`snapshot delete` asks first.
+
+<WorkspaceFlag />

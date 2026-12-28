@@ -101,12 +101,12 @@ func TestVolumeFiles(t *testing.T) {
 		t.Fatalf("read moved file: %d %q", status, body)
 	}
 
-	removed, err := s.RemoveVolumeFiles(ctx, f.ws, "data", "renamed")
+	removed, err := s.DeleteVolumeFiles(ctx, f.ws, "data", "renamed")
 	slices.Sort(removed)
 	if err != nil || !slices.Equal(removed, []string{"renamed/b.txt", "renamed/sub/c.txt"}) {
 		t.Fatalf("remove dir: %v err=%v", removed, err)
 	}
-	if _, err := s.RemoveVolumeFiles(ctx, f.ws, "data", "."); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+	if _, err := s.DeleteVolumeFiles(ctx, f.ws, "data", "."); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("remove of the root: %v", err)
 	}
 

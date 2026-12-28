@@ -51,10 +51,10 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	if status := e.do("GET", "/v1/workspaces/acme/tasks?cursor=nope", e.owner, nil, &apiErr); status != http.StatusBadRequest {
 		t.Fatalf("bad cursor: %d %+v", status, apiErr)
 	}
-	var stopped apitypes.StopTasksResponse
-	if status := e.do("POST", "/v1/workspaces/acme/tasks/stop", e.owner,
-		apitypes.StopTasksRequest{TaskIds: []uuid.UUID{task.Id}}, &stopped); status != 200 || len(stopped.Stopped) != 1 {
-		t.Fatalf("stop: %d %+v", status, stopped)
+	var cancelled apitypes.CancelTasksResponse
+	if status := e.do("POST", "/v1/workspaces/acme/tasks/cancel", e.owner,
+		apitypes.CancelTasksRequest{TaskIds: []uuid.UUID{task.Id}}, &cancelled); status != 200 || len(cancelled.Cancelled) != 1 {
+		t.Fatalf("stop: %d %+v", status, cancelled)
 	}
 	var rerun apitypes.Task
 	if status := e.do("POST", "/v1/workspaces/acme/tasks/"+task.Id.String()+"/rerun", e.owner, nil, &rerun); status != 201 || rerun.Id == task.Id {

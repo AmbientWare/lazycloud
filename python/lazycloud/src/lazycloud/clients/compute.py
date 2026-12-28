@@ -96,7 +96,7 @@ class ComputeApi:
     def update_machine(self, machine: str, update: MachineUpdate) -> Machine:
         return self.api._send(Machine, "PATCH", _path("v1", "machines", machine), body=update)
 
-    def remove_machine(self, machine: str) -> None:
+    def delete_machine(self, machine: str) -> None:
         self.api._send(None, "DELETE", _path("v1", "machines", machine))
 
     def _page(self, model: type[PageT], path: str, cursor: str | None) -> PageT:

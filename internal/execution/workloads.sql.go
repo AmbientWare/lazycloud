@@ -702,7 +702,7 @@ func (q *Queries) ParkPod(ctx context.Context, workloadID uuid.UUID) error {
 }
 
 const podRelease = `-- name: PodRelease :one
-select r.id, r.workload_id, w.app_id, w.kind, a.name as app_name, a.workspace_id, ws.name as workspace_name, r.spec,
+select r.id, r.workload_id, w.app_id, w.name, w.kind, a.name as app_name, a.workspace_id, ws.name as workspace_name, r.spec,
        w.desired_state, a.state as app_state
 from releases r
 join workloads w on w.id = r.workload_id
@@ -715,6 +715,7 @@ type PodReleaseRow struct {
 	ID            uuid.UUID
 	WorkloadID    uuid.UUID
 	AppID         uuid.UUID
+	Name          string
 	Kind          string
 	AppName       string
 	WorkspaceID   uuid.UUID
@@ -731,6 +732,7 @@ func (q *Queries) PodRelease(ctx context.Context, id uuid.UUID) (PodReleaseRow, 
 		&i.ID,
 		&i.WorkloadID,
 		&i.AppID,
+		&i.Name,
 		&i.Kind,
 		&i.AppName,
 		&i.WorkspaceID,
@@ -960,7 +962,7 @@ func (q *Queries) PodState(ctx context.Context, workloadID uuid.UUID) (PodStateR
 }
 
 const podWorkload = `-- name: PodWorkload :one
-select w.id, w.kind, w.desired_state, a.name as app_name, a.state as app_state, w.active_release_id,
+select w.id, w.name, w.kind, w.desired_state, a.name as app_name, a.state as app_state, w.active_release_id,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        coalesce((r.spec ->> 'keep_warm_seconds')::int = -1, false)::bool as always_on
 from workloads w
@@ -976,6 +978,7 @@ type PodWorkloadParams struct {
 
 type PodWorkloadRow struct {
 	ID              uuid.UUID
+	Name            string
 	Kind            string
 	DesiredState    string
 	AppName         string
@@ -990,6 +993,7 @@ func (q *Queries) PodWorkload(ctx context.Context, arg PodWorkloadParams) (PodWo
 	var i PodWorkloadRow
 	err := row.Scan(
 		&i.ID,
+		&i.Name,
 		&i.Kind,
 		&i.DesiredState,
 		&i.AppName,
@@ -1115,6 +1119,33 @@ func (q *Queries) SandboxStats(ctx context.Context, arg SandboxStatsParams) (San
 	return i, err
 }
 
+const setContainerKeepWarm = `-- name: SetContainerKeepWarm :one
+update containers
+set keep_warm_seconds = $1,
+    active_until = case when $1::int is null then null
+                        else now() + make_interval(secs => $1::int) end
+where id = $2 and workspace_id = $3 and state in ('pending', 'starting', 'ready')
+returning keep_warm_seconds, active_until
+`
+
+type SetContainerKeepWarmParams struct {
+	KeepWarmSeconds *int32
+	ID              uuid.UUID
+	WorkspaceID     uuid.UUID
+}
+
+type SetContainerKeepWarmRow struct {
+	KeepWarmSeconds *int32
+	ActiveUntil     *time.Time
+}
+
+func (q *Queries) SetContainerKeepWarm(ctx context.Context, arg SetContainerKeepWarmParams) (SetContainerKeepWarmRow, error) {
+	row := q.db.QueryRow(ctx, setContainerKeepWarm, arg.KeepWarmSeconds, arg.ID, arg.WorkspaceID)
+	var i SetContainerKeepWarmRow
+	err := row.Scan(&i.KeepWarmSeconds, &i.ActiveUntil)
+	return i, err
+}
+
 const setContainerNetwork = `-- name: SetContainerNetwork :one
 update containers
 set block_network = $1, allow_list = $2::text[], network_version = network_version + 1
@@ -1150,33 +1181,6 @@ func (q *Queries) SetContainerNetwork(ctx context.Context, arg SetContainerNetwo
 		&i.AllowList,
 		&i.NetworkVersion,
 	)
-	return i, err
-}
-
-const setContainerTTL = `-- name: SetContainerTTL :one
-update containers
-set keep_warm_seconds = $1,
-    active_until = case when $1::int is null then null
-                        else now() + make_interval(secs => $1::int) end
-where id = $2 and workspace_id = $3 and state in ('pending', 'starting', 'ready')
-returning keep_warm_seconds, active_until
-`
-
-type SetContainerTTLParams struct {
-	KeepWarmSeconds *int32
-	ID              uuid.UUID
-	WorkspaceID     uuid.UUID
-}
-
-type SetContainerTTLRow struct {
-	KeepWarmSeconds *int32
-	ActiveUntil     *time.Time
-}
-
-func (q *Queries) SetContainerTTL(ctx context.Context, arg SetContainerTTLParams) (SetContainerTTLRow, error) {
-	row := q.db.QueryRow(ctx, setContainerTTL, arg.KeepWarmSeconds, arg.ID, arg.WorkspaceID)
-	var i SetContainerTTLRow
-	err := row.Scan(&i.KeepWarmSeconds, &i.ActiveUntil)
 	return i, err
 }
 

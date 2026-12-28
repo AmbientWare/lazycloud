@@ -92,7 +92,7 @@ func TestDescribeReportsEveryDefinitionErrorAtOnce(t *testing.T) {
 	if err == nil {
 		t.Fatal("a program with definition errors was described")
 	}
-	for _, workload := range []string{"takes_bytes", "takes_text", "bad_default", "two_images", "points", "hides", "sends_files"} {
+	for _, workload := range []string{"takes_bytes", "takes_text", "bad_default", "two_images", "points", "hides", "never_runs", "box", "sends_files"} {
 		if !strings.Contains(stderr, `"`+workload+`"`) {
 			t.Errorf("no problem names %s", workload)
 		}

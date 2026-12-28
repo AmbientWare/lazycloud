@@ -360,9 +360,9 @@ func (s *Storage) objectsAt(ctx context.Context, bucket bucketClient, prefix, re
 	return found, err
 }
 
-// RemoveVolumeFiles removes a file, or a directory and everything below it,
+// DeleteVolumeFiles removes a file, or a directory and everything below it,
 // and returns the removed paths. A missing path removes nothing.
-func (s *Storage) RemoveVolumeFiles(ctx context.Context, workspace identity.WorkspaceID, volume, p string) ([]string, error) {
+func (s *Storage) DeleteVolumeFiles(ctx context.Context, workspace identity.WorkspaceID, volume, p string) ([]string, error) {
 	bucket, prefix, err := s.volumeFiles(ctx, workspace, volume)
 	if err != nil {
 		return nil, err

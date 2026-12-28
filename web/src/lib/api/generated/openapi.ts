@@ -538,6 +538,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
             };
             cookie?: never;
@@ -558,6 +559,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -579,6 +581,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -755,6 +758,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
             };
             cookie?: never;
@@ -775,6 +779,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
             };
             cookie?: never;
@@ -817,6 +822,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -843,6 +849,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -868,6 +875,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -890,6 +898,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -915,6 +924,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -937,6 +947,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -962,6 +973,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -987,6 +999,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -1025,7 +1038,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/workspaces/{workspace}/tasks/stop": {
+    "/v1/workspaces/{workspace}/tasks/cancel": {
         parameters: {
             query?: never;
             header?: never;
@@ -1037,7 +1050,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Cancel each listed task that is queued or running */
-        post: operations["stopTasks"];
+        post: operations["cancelTasks"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1358,8 +1371,8 @@ export interface paths {
         get: operations["listVolumeFiles"];
         put?: never;
         post?: never;
-        /** Remove a file, or a directory and everything under it */
-        delete: operations["removeVolumeFiles"];
+        /** Delete a file, or a directory and everything under it */
+        delete: operations["deleteVolumeFiles"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2236,6 +2249,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -2260,6 +2274,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -2284,6 +2299,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -2309,11 +2325,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Domains the caller registered, by hostname */
+        /** The domains of the caller, by hostname */
         get: operations["listDomains"];
         put?: never;
-        /** Register a hostname the caller's workspaces may serve from */
-        post: operations["registerDomain"];
+        /** Create a domain for a hostname the caller's workspaces may serve from */
+        post: operations["createDomain"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2333,8 +2349,8 @@ export interface paths {
         get: operations["getDomain"];
         put?: never;
         post?: never;
-        /** Retire a registration no deployment serves from */
-        delete: operations["removeDomain"];
+        /** Delete a domain no workload serves from */
+        delete: operations["deleteDomain"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2346,6 +2362,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
             };
             cookie?: never;
@@ -2433,6 +2450,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
             };
             cookie?: never;
@@ -2607,7 +2625,7 @@ export interface paths {
         };
         /**
          * Tasks submitted per time bucket and status, one series per app or, with `app`, per function
-         * @description Buckets are dense and aligned to multiples of window_seconds since the epoch. The default range is the last 24 buckets.
+         * @description Buckets are dense and aligned to multiples of step_seconds since the epoch. The default range is the last 24 buckets.
          */
         get: operations["getTaskActivity"];
         put?: never;
@@ -3262,10 +3280,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Remove a machine and revoke its host credential
-         * @description Its containers stop and their running tasks retry elsewhere; an agent still running on the host stops. Removing a removed machine succeeds.
+         * Delete a machine and revoke its host credential
+         * @description Its containers stop and their running tasks retry elsewhere; an agent still running on the host stops. Deleting a deleted machine succeeds.
          */
-        delete: operations["removeMachine"];
+        delete: operations["deleteMachine"];
         options?: never;
         head?: never;
         /** Change the workspaces a machine serves */
@@ -3278,6 +3296,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -3299,6 +3318,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -3323,6 +3343,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -3353,7 +3374,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Start a container of a release outside its deployment's count
+         * Start a container of a release outside its workload's count
          * @description An instance of a pod or sandbox release, a shell container of any release, or a sandbox restored from a memory snapshot. It is placed like any container and stops once its lifetime passes with no open connection, or when it is stopped.
          */
         post: operations["createInstance"];
@@ -3659,7 +3680,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/workspaces/{workspace}/containers/{container}/ttl": {
+    "/v1/workspaces/{workspace}/containers/{container}/keep-warm": {
         parameters: {
             query?: never;
             header?: never;
@@ -3670,8 +3691,8 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Keep an instance up for ttl more idle seconds, or without a limit for -1 */
-        put: operations["setContainerTtl"];
+        /** Set how long the container stays up while idle, from now */
+        put: operations["setContainerKeepWarm"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3739,7 +3760,7 @@ export interface paths {
         put?: never;
         /**
          * Publish the container's filesystem, without its mounts, as an image
-         * @description Answers once the image is published; `Image.from_id` reuses it.
+         * @description Answers once the image is published. An image declared by its ID reuses it.
          */
         post: operations["createFilesystemImage"];
         delete?: never;
@@ -3852,6 +3873,7 @@ export interface paths {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -4237,7 +4259,7 @@ export interface components {
             source: components["schemas"]["SourceRef"];
             image: components["schemas"]["ImageSpec"];
             resources: components["schemas"]["Resources"];
-            /** @default 3600 */
+            /** @description 180 when absent for an endpoint or a web app, and 3600 for any other workload. */
             timeout_seconds?: number;
             retry_policy?: components["schemas"]["RetryPolicy"];
             /**
@@ -4719,9 +4741,9 @@ export interface components {
             files: components["schemas"]["VolumeFile"][];
             next_cursor?: string;
         };
-        RemovedVolumeFiles: {
-            /** @description Removed file paths relative to the volume root. */
-            removed: string[];
+        DeletedVolumeFiles: {
+            /** @description Deleted file paths relative to the volume root. */
+            deleted: string[];
         };
         MoveVolumeFileRequest: {
             from: components["schemas"]["VolumeFilePath"];
@@ -4851,7 +4873,7 @@ export interface components {
         /** @enum {string} */
         DatabaseEngine: "postgres" | "valkey";
         /**
-         * @description A durable database keeps its data on a volume; a cache keeps none.
+         * @description A durable database keeps its data on a disk; a cache keeps none.
          * @enum {string}
          */
         DatabaseMode: "durable" | "cache";
@@ -4861,10 +4883,10 @@ export interface components {
          */
         DatabasePhase: "creating" | "starting" | "ready" | "stopping" | "stopped" | "failed";
         /** @enum {string} */
-        DatabaseStatusReason: "waiting_for_host" | "host_failed" | "waiting_for_volume" | "previous_container_not_stopping" | "volume_lost" | "volume_failed" | "start_failed" | "restoring" | "payment_required" | "container_limit" | "resizing" | "engine_unsupported";
+        DatabaseStatusReason: "waiting_for_host" | "host_failed" | "waiting_for_disk" | "previous_container_not_stopping" | "disk_lost" | "disk_failed" | "start_failed" | "restoring" | "payment_required" | "container_limit" | "resizing" | "engine_unsupported";
         DatabaseStatus: {
             phase: components["schemas"]["DatabasePhase"];
-            /** @description Why it is not serving, or what is wrong with a ready one's volume. */
+            /** @description Why it is not serving, or what is wrong with a ready one's disk. */
             reason?: components["schemas"]["DatabaseStatusReason"];
             /** @description The reason in words, for people. */
             message?: string;
@@ -4879,16 +4901,16 @@ export interface components {
              */
             retry_at?: string;
         };
-        DatabaseVolume: {
+        DatabaseDisk: {
             size_gib: number;
-            /** @description Larger than size_gib while the volume is growing. */
+            /** @description Larger than size_gib while the disk is growing. */
             target_gib: number;
             /**
              * Format: int64
              * @description What the fullest node's data fills; absent until a node has reported it.
              */
             used_bytes?: number;
-            /** @description Present while the volume grows by itself; it never grows past this. */
+            /** @description Present while the disk grows by itself; it never grows past this. */
             auto_grow_limit_gib?: number;
         };
         /**
@@ -4898,12 +4920,12 @@ export interface components {
         DatabaseSyncState: "solo" | "sync";
         /** @enum {string} */
         DatabaseNodeRole: "primary" | "standby";
-        /** @description One machine of the database, with its own engine and volume. */
+        /** @description One machine of the database, with its own engine and disk. */
         DatabaseNode: {
             role: components["schemas"]["DatabaseNodeRole"];
             phase: components["schemas"]["DatabasePhase"];
-            /** @description The availability zone of the node's volume, once it has one. */
-            zone?: string;
+            /** @description The availability zone of the node's disk, once it has one. */
+            availability_zone?: string;
             /** @description Whether a standby is receiving the primary's changes. */
             streaming?: boolean;
             /**
@@ -4925,9 +4947,9 @@ export interface components {
             /** Format: int64 */
             memory_bytes: number;
             /** @description Absent for a cache. */
-            volume?: components["schemas"]["DatabaseVolume"];
+            disk?: components["schemas"]["DatabaseDisk"];
             status: components["schemas"]["DatabaseStatus"];
-            /** @description Whether a standby in another zone takes over on failure and serves reads. */
+            /** @description Whether a standby in another availability zone takes over on failure and serves reads. */
             high_availability: boolean;
             /** @description Present for Postgres with high availability. */
             sync_state?: components["schemas"]["DatabaseSyncState"];
@@ -4959,7 +4981,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
-        /** @description An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its volume is at least the backup's size. */
+        /** @description An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its disk is at least the backup's size. */
         CreateDatabaseRequest: {
             name: components["schemas"]["DatabaseName"];
             /** @description The name of a DatabaseSize. */
@@ -4971,14 +4993,14 @@ export interface components {
              * Format: int32
              * @description The options' default when absent; refused for a cache.
              */
-            volume_gib?: number;
+            disk_gib?: number;
             /**
              * Format: uuid
              * @description The id of a ready backup of the workspace.
              */
             restore_from?: string;
             /**
-             * @description A standby in another zone that takes over on failure and serves reads.
+             * @description A standby in another availability zone that takes over on failure and serves reads.
              * @default false
              */
             high_availability?: boolean;
@@ -4993,16 +5015,16 @@ export interface components {
             size?: string;
             /**
              * Format: int32
-             * @description At least the volume's current size.
+             * @description At least the disk's current size.
              */
-            volume_gib?: number;
-            /** @description True grows the volume by itself as it fills; false stops that. */
-            volume_auto_grow?: boolean;
+            disk_gib?: number;
+            /** @description True grows the disk by itself as it fills; false stops that. */
+            disk_auto_grow?: boolean;
             /**
              * Format: int32
              * @description Where growing by itself stops; needed to turn it on, at least the size.
              */
-            volume_auto_grow_limit_gib?: number;
+            disk_auto_grow_limit_gib?: number;
             /** @description True adds a standby in another availability zone; false removes it. */
             high_availability?: boolean;
             /** @description Open or close the address on the internet. */
@@ -5099,29 +5121,29 @@ export interface components {
             major_version: number;
             port: number;
         };
-        DatabaseVolumeOptions: {
+        DatabaseDiskOptions: {
             min_gib: number;
             max_gib: number;
-            /** @description The volume of a durable database created without one. */
+            /** @description The disk of a durable database created without one. */
             default_gib: number;
-            auto_grow: components["schemas"]["DatabaseVolumeAutoGrow"];
+            auto_grow: components["schemas"]["DatabaseDiskAutoGrow"];
         };
-        /** @description How a volume that grows by itself does. */
-        DatabaseVolumeAutoGrow: {
-            /** @description How full a node's volume is when it grows. */
+        /** @description How a disk that grows by itself does. */
+        DatabaseDiskAutoGrow: {
+            /** @description How full a node's disk is when it grows. */
             at_percent: number;
             /** @description How much of its size one growth adds. */
             step_percent: number;
             /** @description The least one growth adds. */
             step_min_gib: number;
-            /** @description How long after any growth the volume cannot grow again. */
+            /** @description How long after any growth the disk cannot grow again. */
             wait_hours: number;
         };
         /**
-         * @description no_cloud_fleet: the server runs no cloud fleet. account_lacks_volumes: the workspace's connected AWS account does not let LazyCloud keep database volumes. account_not_authorized: that account's connection has no working authorization.
+         * @description no_cloud_fleet: the server runs no cloud fleet. account_lacks_disks: the workspace's connected AWS account does not let LazyCloud keep database disks. account_not_authorized: that account's connection has no working authorization.
          * @enum {string}
          */
-        DatabaseUnavailableReason: "no_cloud_fleet" | "account_lacks_volumes" | "account_not_authorized";
+        DatabaseUnavailableReason: "no_cloud_fleet" | "account_lacks_disks" | "account_not_authorized";
         DatabaseOptions: {
             /** @description Whether the workspace can create a database. */
             available: boolean;
@@ -5132,7 +5154,7 @@ export interface components {
             /** @description Smallest first. */
             sizes: components["schemas"]["DatabaseSize"][];
             engines: components["schemas"]["DatabaseEngineOption"][];
-            volume: components["schemas"]["DatabaseVolumeOptions"];
+            disk: components["schemas"]["DatabaseDiskOptions"];
         };
         DatabasePage: {
             databases: components["schemas"]["Database"][];
@@ -5157,14 +5179,14 @@ export interface components {
             kind: components["schemas"]["DatabaseBackupKind"];
             state: components["schemas"]["DatabaseBackupState"];
             /** Format: date-time */
-            taken_at: string;
+            created_at: string;
             /** Format: date-time */
             expires_at?: string;
             /**
              * Format: int64
              * @description The disk size the backup restores to. Present once the backup is ready.
              */
-            bytes?: number;
+            size_bytes?: number;
             /**
              * Format: int64
              * @description The bytes the backup holds, which count toward backup storage, once ready.
@@ -5377,6 +5399,8 @@ export interface components {
         DeploymentRefusal: {
             kind: components["schemas"]["WorkloadKind"];
             name: components["schemas"]["WorkloadName"];
+            /** @description The workload as a message names it, such as `devbox box`. */
+            label: string;
             gate: components["schemas"]["DeploymentGate"];
             /** @description The limit or requirement the workload breaks. */
             message: string;
@@ -5462,12 +5486,12 @@ export interface components {
             tasks: components["schemas"]["Task"][];
             next_cursor?: string;
         };
-        StopTasksRequest: {
+        CancelTasksRequest: {
             task_ids: string[];
         };
-        StopTasksResponse: {
+        CancelTasksResponse: {
             /** @description Tasks this request cancelled. */
-            stopped: string[];
+            cancelled: string[];
             /** @description Tasks that were already finished or are not in the workspace. */
             skipped: string[];
         };
@@ -5482,7 +5506,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             app: components["schemas"]["AppName"];
-            function: components["schemas"]["WorkloadName"];
+            name: components["schemas"]["WorkloadName"];
             /** Format: uuid */
             release_id: string;
             /** @description The deployed version; absent for a working-tree or preview release. */
@@ -5509,8 +5533,8 @@ export interface components {
             purpose?: components["schemas"]["ContainerPurpose"];
             /** @description How the container's command exited, once it has. */
             exit_code?: number;
-            /** @description The name of the host the container was placed on. */
-            host?: string;
+            /** @description The name of the machine the container was placed on. */
+            machine?: string;
             gpu_count?: number;
             /**
              * Format: date-time
@@ -5731,9 +5755,8 @@ export interface components {
             updated_at: string;
         };
         DomainList: {
-            data: components["schemas"]["Domain"][];
-            /** @description Pass as `after` for the next page; absent on the last. */
-            next?: string;
+            domains: components["schemas"]["Domain"][];
+            next_cursor?: string;
         };
         PreviewRequest: {
             spec: components["schemas"]["WorkloadSpec"];
@@ -5799,15 +5822,11 @@ export interface components {
             response_bytes: number;
         };
         HttpRequestList: {
-            data: components["schemas"]["HttpRequest"][];
-            /**
-             * Format: uuid
-             * @description Pass as `before` for the next page; absent on the last.
-             */
-            next?: string;
+            requests: components["schemas"]["HttpRequest"][];
+            next_cursor?: string;
         };
         ContainerLogList: {
-            data: components["schemas"]["ContainerLogEntry"][];
+            logs: components["schemas"]["ContainerLogEntry"][];
         };
         ContainerLogEntry: {
             /** Format: int64 */
@@ -5871,7 +5890,7 @@ export interface components {
              * Format: int64
              * @description The container's CPU reservation.
              */
-            cpu_total_millicores: number;
+            cpu_total_millis: number;
             /**
              * Format: int64
              * @description The container's memory reservation.
@@ -5890,7 +5909,7 @@ export interface components {
              * Format: double
              * @description Average CPU use over the interval.
              */
-            cpu_millicores: number;
+            cpu_millis: number;
             /** Format: int64 */
             memory_rss_bytes: number;
             /** Format: int64 */
@@ -5940,12 +5959,12 @@ export interface components {
             /** Format: uuid */
             container_id: string;
             app?: components["schemas"]["AppName"];
-            function?: components["schemas"]["WorkloadName"];
+            name?: components["schemas"]["WorkloadName"];
             state: components["schemas"]["ContainerState"];
             stop_reason?: components["schemas"]["StopReason"];
             exit_message?: string;
-            /** @description The name of the host the container was placed on. */
-            host?: string;
+            /** @description The name of the machine the container was placed on. */
+            machine?: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -6015,7 +6034,7 @@ export interface components {
         WorkloadPerformance: {
             /** Format: uuid */
             workload_id: string;
-            window_seconds: number;
+            step_seconds: number;
             /** Format: date-time */
             start: string;
             /** Format: date-time */
@@ -6065,7 +6084,7 @@ export interface components {
             buckets: components["schemas"]["ActivityBucket"][];
         };
         TaskActivity: {
-            window_seconds: number;
+            step_seconds: number;
             /** Format: date-time */
             start: string;
             /** Format: date-time */
@@ -6117,7 +6136,7 @@ export interface components {
         AccountActivity: {
             measure: components["schemas"]["ActivityMeasure"];
             unit: components["schemas"]["ActivityUnit"];
-            window_seconds: number;
+            step_seconds: number;
             /** Format: date-time */
             start: string;
             /** Format: date-time */
@@ -6183,14 +6202,14 @@ export interface components {
             lifecycle_at: string;
             /**
              * Format: int64
-             * @description Offered CPU in millicores.
+             * @description The CPU it offers, in thousandths of a core.
              */
-            cpu: number;
+            cpu_millis: number;
             /**
              * Format: int64
-             * @description Offered memory in MiB.
+             * @description The memory it offers.
              */
-            memory: number;
+            memory_mib: number;
             gpu: string;
             gpu_count: number;
             /** @description The CPU architecture the machine joined with; absent until it has joined. */
@@ -6258,9 +6277,9 @@ export interface components {
             gpu?: string;
             gpu_count: number;
             /** Format: int64 */
-            cpu_millicores: number;
+            cpu_millis: number;
             /** Format: int64 */
-            memory_mb: number;
+            memory_mib: number;
             launch_attempt: number;
             /** @description The agent release the instance runs. */
             booted_template_version: string;
@@ -6302,20 +6321,17 @@ export interface components {
             phase: components["schemas"]["AwsConnectionPhase"];
         };
         ComputeWorkload: {
-            /**
-             * Format: uuid
-             * @description The workload id.
-             */
-            deployment_id: string;
+            /** Format: uuid */
+            workload_id: string;
             app: string;
             name: string;
             kind: components["schemas"]["WorkloadKind"];
             /** @description The machine the workload is pinned to; empty when unpinned. */
             machine: string;
             /** Format: int64 */
-            cpu_millicores: number;
+            cpu_millis: number;
             /** Format: int64 */
-            memory_mb: number;
+            memory_mib: number;
             gpu: components["schemas"]["GpuType"][];
             gpu_count: number;
         };
@@ -6451,7 +6467,7 @@ export interface components {
         };
         FleetCapacity: {
             /** Format: int64 */
-            cpu_millicores: number;
+            cpu_millis: number;
             /** Format: int64 */
             memory_mib: number;
             gpu_count: number;
@@ -6600,7 +6616,7 @@ export interface components {
             /** @description People who signed in to the dashboard over the range. */
             signed_in: number;
             /** @description The width of each bucket. */
-            window_seconds: number;
+            step_seconds: number;
             /** @description One entry per hour or day, oldest first. */
             buckets: components["schemas"]["AdminMetricsBucket"][];
         };
@@ -7224,7 +7240,7 @@ export interface components {
         DevboxPhase: "stopped" | "queued" | "pulling_image" | "restoring_disk" | "starting" | "running" | "stopping" | "failed";
         Devbox: {
             /** Format: uuid */
-            deployment_id: string;
+            workload_id: string;
             name: components["schemas"]["WorkloadName"];
             app: components["schemas"]["AppName"];
             /** @description The CLI command that connects, with --app when the name is shared. */
@@ -7271,13 +7287,14 @@ export interface components {
             /** @description Run this instead of the pod's command. */
             command?: string[];
             /** @description Idle seconds before the instance stops; -1 never. 0 is refused. */
-            timeout_seconds?: number;
+            keep_warm_seconds?: number;
             /**
              * @description Start an idle container of the release for shells.
              * @default false
              */
             shell?: boolean;
         };
+        /** @description A container started on its own, outside its workload's count. Its id is the container's. */
         Instance: {
             /** Format: uuid */
             id: string;
@@ -7290,7 +7307,7 @@ export interface components {
             /** @description The first port's URL, when the instance has ports. */
             url?: string;
             /** @description The idle seconds it stops after; -1 keeps it up until it is stopped. */
-            timeout_seconds: number;
+            keep_warm_seconds: number;
             /**
              * Format: date-time
              * @description When the instance stops unless something keeps it up.
@@ -7356,9 +7373,9 @@ export interface components {
              */
             mode: number;
             /** Format: int64 */
-            size: number;
+            size_bytes: number;
             /** Format: date-time */
-            mod_time?: string;
+            modified_at?: string;
             /** @description The owner's uid. */
             owner: string;
             /** @description The group's gid. */
@@ -7414,12 +7431,12 @@ export interface components {
             /** @description IPv4 or IPv6 CIDR ranges. */
             allow_list: string[];
         };
-        TtlRequest: {
-            /** @description Seconds above 0, or -1 to keep the instance up until it is stopped. */
-            ttl: number;
+        KeepWarmRequest: {
+            /** @description Idle seconds above 0, or -1 to keep the container up until it is stopped. */
+            keep_warm_seconds: number;
         };
-        Ttl: {
-            ttl: number;
+        KeepWarm: {
+            keep_warm_seconds: number;
             /** Format: date-time */
             expires_at?: string;
         };
@@ -7440,7 +7457,6 @@ export interface components {
             /** Format: uuid */
             release_id: string;
             state: components["schemas"]["MemorySnapshotState"];
-            failure?: string;
             /** Format: int64 */
             size_bytes?: number;
             /** Format: date-time */
@@ -7511,7 +7527,7 @@ export interface components {
             pod: components["schemas"]["WorkloadName"];
             role: components["schemas"]["PodRole"];
             /** Format: uuid */
-            deployment_id: string;
+            workload_id: string;
             /** @description lazycloud-<workspace>-<app>-<pod>, lowercased with other characters as -. */
             alias: string;
             /** @description The pod's ssh-ed25519 host key, for known_hosts. */
@@ -7535,6 +7551,7 @@ export interface components {
     };
     parameters: {
         WorkspacePath: components["schemas"]["Name"];
+        /** @description The app's name. */
         AppPath: components["schemas"]["AppName"];
         RequestPath: string;
         KindPath: components["schemas"]["WorkloadKind"];
@@ -7575,7 +7592,7 @@ export interface components {
         /** @description The end of the range, exclusive; defaults to now. */
         RangeEnd: string;
         /** @description Seconds per bucket. A range holds at most 500 buckets and 31 days. */
-        WindowSeconds: number;
+        StepSeconds: number;
         VolumePath: components["schemas"]["VolumeName"];
         DiskPath: components["schemas"]["DiskName"];
         ArtifactPath: string;
@@ -8373,6 +8390,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
             };
             cookie?: never;
@@ -8401,6 +8419,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -8433,6 +8452,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -8705,6 +8725,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
             };
             cookie?: never;
@@ -8733,6 +8754,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
             };
             cookie?: never;
@@ -8798,6 +8820,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -8824,6 +8847,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -8850,6 +8874,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -8876,6 +8901,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -8906,6 +8932,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -8940,6 +8967,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -8972,6 +9000,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -9004,6 +9033,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -9028,7 +9058,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Seconds per bucket. A range holds at most 500 buckets and 31 days. */
-                window_seconds?: components["parameters"]["WindowSeconds"];
+                step_seconds?: components["parameters"]["StepSeconds"];
                 /** @description The start of the range, inclusive. */
                 start?: components["parameters"]["RangeStart"];
                 /** @description The end of the range, exclusive; defaults to now. */
@@ -9037,6 +9067,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 kind: components["parameters"]["KindPath"];
                 name: components["parameters"]["WorkloadPath"];
@@ -9094,7 +9125,7 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    stopTasks: {
+    cancelTasks: {
         parameters: {
             query?: never;
             header?: never;
@@ -9105,17 +9136,17 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["StopTasksRequest"];
+                "application/json": components["schemas"]["CancelTasksRequest"];
             };
         };
         responses: {
-            /** @description Which tasks stopped and which were already finished or unknown */
+            /** @description Which tasks it cancelled and which were already finished or unknown */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["StopTasksResponse"];
+                    "application/json": components["schemas"]["CancelTasksResponse"];
                 };
             };
             default: components["responses"]["Error"];
@@ -9646,7 +9677,7 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    removeVolumeFiles: {
+    deleteVolumeFiles: {
         parameters: {
             query: {
                 path: components["schemas"]["VolumeFilePath"];
@@ -9660,13 +9691,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The removed paths */
+            /** @description The deleted paths */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RemovedVolumeFiles"];
+                    "application/json": components["schemas"]["DeletedVolumeFiles"];
                 };
             };
             default: components["responses"]["Error"];
@@ -11089,6 +11120,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -11111,6 +11143,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -11136,6 +11169,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -11162,8 +11196,8 @@ export interface operations {
     listDomains: {
         parameters: {
             query?: {
-                /** @description Return domains whose hostname sorts after this. */
-                after?: string;
+                /** @description The next_cursor of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
                 limit?: number;
             };
             header?: never;
@@ -11184,7 +11218,7 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    registerDomain: {
+    createDomain: {
         parameters: {
             query?: never;
             header?: never;
@@ -11232,7 +11266,7 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    removeDomain: {
+    deleteDomain: {
         parameters: {
             query?: never;
             header?: never;
@@ -11243,7 +11277,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Removed */
+            /** @description Deleted */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -11259,6 +11293,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
             };
             cookie?: never;
@@ -11395,13 +11430,14 @@ export interface operations {
             query?: {
                 /** @description Only the requests of this endpoint or web app. */
                 name?: components["schemas"]["WorkloadName"];
-                /** @description Return requests older than this request id. */
-                before?: string;
+                /** @description The next_cursor of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
                 limit?: number;
             };
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
             };
             cookie?: never;
@@ -11614,7 +11650,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Seconds per bucket. A range holds at most 500 buckets and 31 days. */
-                window_seconds?: components["parameters"]["WindowSeconds"];
+                step_seconds?: components["parameters"]["StepSeconds"];
                 /** @description The start of the range, inclusive. */
                 start?: components["parameters"]["RangeStart"];
                 /** @description The end of the range, exclusive; defaults to now. */
@@ -11667,7 +11703,7 @@ export interface operations {
             query?: {
                 measure?: components["schemas"]["ActivityMeasure"];
                 /** @description Seconds per bucket. A range holds at most 500 buckets and 31 days. */
-                window_seconds?: components["parameters"]["WindowSeconds"];
+                step_seconds?: components["parameters"]["StepSeconds"];
                 /** @description The start of the range, inclusive. */
                 start?: components["parameters"]["RangeStart"];
                 /** @description The end of the range, exclusive; defaults to now. */
@@ -12551,7 +12587,7 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    removeMachine: {
+    deleteMachine: {
         parameters: {
             query?: never;
             header?: never;
@@ -12563,7 +12599,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Removed */
+            /** @description Deleted */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -12607,6 +12643,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -12632,6 +12669,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -12657,6 +12695,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };
@@ -13218,7 +13257,7 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    setContainerTtl: {
+    setContainerKeepWarm: {
         parameters: {
             query?: never;
             header?: never;
@@ -13230,17 +13269,17 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TtlRequest"];
+                "application/json": components["schemas"]["KeepWarmRequest"];
             };
         };
         responses: {
-            /** @description The instance's lifetime */
+            /** @description How long the container stays up while idle */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Ttl"];
+                    "application/json": components["schemas"]["KeepWarm"];
                 };
             };
             default: components["responses"]["Error"];
@@ -13464,6 +13503,7 @@ export interface operations {
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
                 app: components["parameters"]["AppPath"];
                 name: components["parameters"]["WorkloadPath"];
             };

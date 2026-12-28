@@ -24,7 +24,7 @@ import lazycloud
 app = lazycloud.App("{app}")
 
 
-@app.function(keep_warm=120, timeout_seconds=120)
+@app.function(keep_warm=120, timeout=120)
 def burn(seconds: float) -> int:
     spins = 0
     end = time.monotonic() + seconds
@@ -71,13 +71,13 @@ def test_a_task_on_a_host_is_seen_as_it_changes_with_its_containers_start_and_it
 
     with changes(api) as stream:
         call = module.burn.spawn(8)
-        assert call.get(timeout_seconds=600) > 0
-        told = statuses(stream, call.task_id)
+        assert call.get(timeout=600) > 0
+        told = statuses(stream, call.id)
     assert told.keys() >= {"queued", "running", "succeeded"}
     with changes(api, **{"Last-Event-ID": told["queued"]}) as resumed:
-        assert statuses(resumed, call.task_id).keys() >= {"running", "succeeded"}
+        assert statuses(resumed, call.id).keys() >= {"running", "succeeded"}
 
-    graph = api.get(f"{TEAM}/tasks/{call.task_id}/call-graph").raise_for_status().json()
+    graph = api.get(f"{TEAM}/tasks/{call.id}/call-graph").raise_for_status().json()
     container = graph["nodes"][0]["container_id"]
     lifecycles = api.post(f"{TEAM}/containers/lifecycles", json={"container_ids": [container]})
     (lifecycle,) = lifecycles.raise_for_status().json()["lifecycles"]
@@ -86,6 +86,6 @@ def test_a_task_on_a_host_is_seen_as_it_changes_with_its_containers_start_and_it
 
     def measured() -> bool:
         metrics = api.get(f"{TEAM}/containers/{container}/metrics").raise_for_status().json()
-        return any(p["cpu_millicores"] > 0 and p["memory_rss_bytes"] > 0 for p in metrics["points"])
+        return any(p["cpu_millis"] > 0 and p["memory_rss_bytes"] > 0 for p in metrics["points"])
 
     eventually(measured, seconds=120)

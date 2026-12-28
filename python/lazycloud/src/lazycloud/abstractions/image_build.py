@@ -3,12 +3,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import TYPE_CHECKING, Self
-from uuid import UUID
+from typing import Self
 
-from lazycloud._shared.image_building.authoring import LinuxArchitecture
-from lazycloud.abstractions.image import Image, ImageBuildResult, ImageVerification
-from lazycloud.clients.api import ApiClient, ApiError
+from lazycloud.abstractions.image import Image, ImageVerification
+from lazycloud.clients.api import ApiClient
 from lazycloud.contracts.api import (
     ErrorCode,
     ImageBuild,
@@ -17,14 +15,11 @@ from lazycloud.contracts.api import (
     ImageBuildStatus,
     ImageDefinition,
 )
-from lazycloud.contracts.api import Image as ApiImage
-from lazycloud.control import api_client, require_workspace, resolve_control_client_config
-from lazycloud.exceptions import UnsupportedFeatureError
-from lazycloud.session.task import follow_log_stream, retry_transient
+from lazycloud.exceptions import ApiError, ImageBuildError
+from lazycloud.results import ImageInfo
+from lazycloud.session.logs import resumed_stream
+from lazycloud.session.task import retry_transient
 from lazycloud.terminal import Terminal, TerminalStep
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
 
 _BUILD_WAIT_SECONDS = 30
 _MAX_BUILD_ATTEMPTS = 2
@@ -40,23 +35,26 @@ _WAITING_SUMMARIES = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class ResolvedImage:
+    verification: ImageVerification
+    image: ImageInfo | None = None
+    definition: ImageDefinition | None = None
+
+
 @dataclass(slots=True)
 class ImageBuildOperation:
     image: Image
     client: ApiClient
     workspace: str
-    terminal: Terminal | None = None
-    env: Mapping[str, str] | None = field(default=None, repr=False)
-    machine: str = ""
+    terminal: Terminal
     _step: TerminalStep | None = field(default=None, init=False, repr=False)
-    _definition: ImageDefinition | None = field(default=None, init=False, repr=False)
-    _result: ImageBuildResult | None = field(default=None, init=False)
+    _resolved: ResolvedImage | None = field(default=None, init=False, repr=False)
     _stage: str = field(default="", init=False)
     _attempt: int = field(default=1, init=False)
 
     def __enter__(self) -> Self:
-        terminal = self.terminal or Terminal(quiet=True)
-        self._step = terminal.step("Image", "preparing")
+        self._step = self.terminal.step("Image", "preparing")
         self._step.__enter__()
         return self
 
@@ -76,71 +74,48 @@ class ImageBuildOperation:
         return self._step
 
     def verify(self) -> None:
-        if self.machine:
-            raise UnsupportedFeatureError("image build", ["machine"])
-        image = self.image
-        if image.explicit_image_id:
-            verification = verify_id(self.client, self.workspace, image.explicit_image_id)
-        else:
-            self._definition = image._prepared_definition(self.client, self.workspace, self.env)
-            verification = verify_definition(self.client, self.workspace, self._definition)
-        if verification.exists:
-            self._result = verification_result(image, verification)
-            self.step.done(f"{_runtime_label(verification.python_version)}cached")
-        elif not verification.valid:
-            self._result = verification_result(image, verification)
-            self.step.fail("failed")
+        resolved = resolve_image(self.image, self.client, self.workspace)
+        self._resolved = resolved
+        if not resolved.verification.valid:
+            raise self._failed(resolved.verification.reason, image_id=self.image._id or "")
+        if resolved.image is not None and resolved.image.ready:
+            self.step.done(f"{_runtime_label(resolved.image)}cached")
 
-    def finish(self) -> ImageBuildResult:
-        if self._result is not None:
-            return self._result
-        image_id = self.image.explicit_image_id
-        if self._definition is None and not image_id:
-            raise RuntimeError("image build requires completed verification")
+    def finish(self) -> ImageInfo:
+        if self._resolved is None:
+            raise RuntimeError("an image is verified before it is built")
+        known, definition = self._resolved.image, self._resolved.definition
+        if known is not None and known.ready:
+            return known
         try:
-            if image_id:
-                resolution = self.client.prepare_image(self.workspace, image_id)
+            if definition is not None:
+                resolution = self.client.build_image(self.workspace, definition)
             else:
-                assert self._definition is not None
-                resolution = self.client.build_image(self.workspace, self._definition)
+                assert self.image._id is not None
+                resolution = self.client.prepare_image(self.workspace, self.image._id)
         except ApiError as exc:
             if exc.code not in _DEFINITION_ERRORS and exc.code is not ErrorCode.conflict:
                 raise
-            return self._failed(exc.message, image_id=image_id or "")
+            raise self._failed(exc.message, image_id=self.image._id or "") from exc
         image = resolution.image
         if resolution.build is None:
             if not image.ready:
-                return self._failed(f"the API started no build for image {image.id}")
-            self.step.done(f"{_runtime_label(image.python_version)}cached")
-            return _ready(image)
+                raise self._failed("the platform started no build", image_id=image.id)
+            self.step.done(f"{_runtime_label(image)}cached")
+            return image
         build = self._follow(resolution.build)
-        if build.status is ImageBuildStatus.succeeded:
-            self.step.done(f"{_runtime_label(image.python_version)}built")
-            return _ready(image, build_id=str(build.id))
-        return self._failed(
-            build.failure or "image build failed",
-            image_id=image.id,
-            python_version=image.python_version,
-            build_id=str(build.id),
-        )
+        if build.status is not ImageBuildStatus.succeeded:
+            raise self._failed(
+                build.failure or "the build failed", image_id=image.id, build_id=build.id
+            )
+        self.step.done(f"{_runtime_label(image)}built")
+        return image.model_copy(update={"ready": True, "ready_at": build.finished_at})
 
-    def _failed(
-        self,
-        error: str,
-        *,
-        image_id: str = "",
-        python_version: str | None = None,
-        build_id: str = "",
-    ) -> ImageBuildResult:
+    def _failed(self, reason: str, *, image_id: str, build_id: str = "") -> ImageBuildError:
         self.step.fail("failed")
-        return ImageBuildResult(
-            success=False,
-            architecture=self.image.architecture,
-            image_id=image_id,
-            python_version=python_version,
-            build_id=build_id,
-            error=error,
-        )
+        if build_id and self.step.terminal.enabled:
+            reason = reason.partition("\n")[0]
+        return ImageBuildError(reason, image_id=image_id, build_id=build_id)
 
     def _follow(self, build: ImageBuild) -> ImageBuild:
         self._show_build(build)
@@ -157,9 +132,9 @@ class ImageBuildOperation:
                 return build
             self._show_build(build)
 
-    def _follow_logs(self, build_id: UUID, cursor: int) -> int:
-        for entry in follow_log_stream(
-            lambda after: self.client.stream_image_build_logs(
+    def _follow_logs(self, build_id: str, cursor: int) -> int:
+        for entry in resumed_stream(
+            lambda after, tail: self.client.stream_image_build_logs(
                 self.workspace, build_id, after=after, follow=True
             ),
             after=cursor,
@@ -187,77 +162,35 @@ class ImageBuildOperation:
         self.step.update(_attempt_summary(self._stage, self._attempt))
 
 
-def session(client: ApiClient | None, workspace: str | None) -> tuple[ApiClient, str]:
-    config = resolve_control_client_config(workspace=workspace)
-    return client or api_client(config), require_workspace(config)
-
-
-def _ready(image: ApiImage, *, build_id: str = "") -> ImageBuildResult:
-    return ImageBuildResult(
-        success=True,
-        architecture=LinuxArchitecture(image.architecture.value),
-        image_id=image.id,
-        python_version=image.python_version,
-        build_id=build_id,
-    )
-
-
-def verify_id(client: ApiClient, workspace: str, image_id: str) -> ImageVerification:
-    try:
-        image = client.get_image(workspace, image_id)
-    except ApiError as exc:
-        if exc.code is not ErrorCode.not_found and exc.code not in _DEFINITION_ERRORS:
-            raise
-        return ImageVerification(image_id=image_id, valid=False, exists=False, reason=exc.message)
-    return ImageVerification(
-        image_id=image.id,
-        valid=True,
-        exists=image.ready,
-        reason="" if image.ready else f"image {image.id} is not ready",
-        python_version=image.python_version,
-        architecture=LinuxArchitecture(image.architecture.value),
-    )
-
-
-def verify_definition(
-    client: ApiClient,
-    workspace: str,
-    definition: ImageDefinition,
-    *,
-    force_rebuild: bool = False,
-) -> ImageVerification:
+def resolve_image(image: Image, client: ApiClient, workspace: str) -> ResolvedImage:
+    if image._id is not None:
+        return _resolve_id(client, workspace, image._id)
+    definition = image._uploaded_definition(client, workspace)
     try:
         resolution = client.resolve_image(workspace, definition)
     except ApiError as exc:
         if exc.code not in _DEFINITION_ERRORS:
             raise
-        return ImageVerification(image_id="", valid=False, exists=False, reason=exc.message)
-    return ImageVerification(
-        image_id=resolution.image.id,
-        valid=True,
-        exists=resolution.image.ready and not force_rebuild,
-        build_id=str(resolution.build.id) if resolution.build is not None else "",
-        python_version=resolution.image.python_version,
-        architecture=LinuxArchitecture(resolution.image.architecture.value),
+        return ResolvedImage(ImageVerification("", False, False, exc.message))
+    known = resolution.image
+    build_id = resolution.build.id if resolution.build is not None else ""
+    return ResolvedImage(
+        ImageVerification(known.id, True, known.ready, build_id=build_id), known, definition
     )
 
 
-def verification_result(image: Image, verification: ImageVerification) -> ImageBuildResult:
-    failed = not verification.valid or (
-        image.explicit_image_id is not None and not verification.exists
-    )
-    return ImageBuildResult(
-        success=verification.exists,
-        architecture=verification.architecture or image.architecture,
-        image_id=verification.image_id,
-        python_version=verification.python_version,
-        build_id=verification.build_id,
-        error=verification.reason if failed else "",
-    )
+def _resolve_id(client: ApiClient, workspace: str, image_id: str) -> ResolvedImage:
+    try:
+        known = client.get_image(workspace, image_id)
+    except ApiError as exc:
+        if exc.code is not ErrorCode.not_found and exc.code not in _DEFINITION_ERRORS:
+            raise
+        return ResolvedImage(ImageVerification(image_id, False, False, exc.message))
+    return ResolvedImage(ImageVerification(known.id, True, known.ready), known)
 
 
-def _runtime_label(python_version: str | None) -> str:
-    return f"python {python_version} · " if python_version else ""
+def _runtime_label(image: ImageInfo) -> str:
+    return f"python {image.python_version} · " if image.python_version else ""
 
 
 def _attempt_summary(summary: str, attempt: int) -> str:
@@ -277,10 +210,4 @@ def _build_summary(line: str, current: str) -> str:
     return f"step {matched.group(1)}/{matched.group(2)} · {instruction[:48]}"
 
 
-__all__ = [
-    "ImageBuildOperation",
-    "session",
-    "verification_result",
-    "verify_definition",
-    "verify_id",
-]
+__all__ = ["ImageBuildOperation", "ResolvedImage", "resolve_image"]

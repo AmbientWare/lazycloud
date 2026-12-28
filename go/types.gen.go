@@ -5,7 +5,6 @@ package lazycloud
 import (
 	"encoding/json/jsontext"
 	"time"
-	"uuid"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -13,7 +12,7 @@ import (
 // AppInfo is a deployed app as the platform describes it.
 type AppInfo struct {
 	CreatedAt time.Time `json:"created_at"`
-	ID        uuid.UUID `json:"id"`
+	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	// Containers of the app that are ready or draining.
 	RunningContainers int      `json:"running_containers"`
@@ -38,11 +37,11 @@ type ArtifactInfo struct {
 	CreatedAt   time.Time     `json:"created_at"`
 	ExpiresAt   *time.Time    `json:"expires_at,omitempty"`
 	Filename    string        `json:"filename"`
-	ID          uuid.UUID     `json:"id"`
+	ID          string        `json:"id"`
 	SizeBytes   int64         `json:"size_bytes"`
 	State       ArtifactState `json:"state"`
 	StoredAt    *time.Time    `json:"stored_at,omitempty"`
-	TaskID      *uuid.UUID    `json:"task_id,omitempty"`
+	TaskID      *string       `json:"task_id,omitempty"`
 }
 
 // ArtifactState is whether an artifact's bytes have arrived.
@@ -69,18 +68,18 @@ type ContainerInfo struct {
 	ExitMessage *string `json:"exit_message,omitempty"`
 	// When an instance with a timeout stops unless it is used again.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	Function  string     `json:"function"`
 	GPUCount  *int       `json:"gpu_count,omitempty"`
-	// The name of the host the container was placed on.
-	Host *string   `json:"host,omitempty"`
-	ID   uuid.UUID `json:"id"`
+	ID        string     `json:"id"`
 	// The image reference the release runs.
-	Image     *string           `json:"image,omitempty"`
-	Kind      *WorkloadKind     `json:"kind,omitempty"`
+	Image *string       `json:"image,omitempty"`
+	Kind  *WorkloadKind `json:"kind,omitempty"`
+	// The name of the machine the container was placed on.
+	Machine   *string           `json:"machine,omitempty"`
 	MemoryMiB int64             `json:"memory_mib"`
+	Name      string            `json:"name"`
 	Purpose   *ContainerPurpose `json:"purpose,omitempty"`
 	ReadyAt   *time.Time        `json:"ready_at,omitempty"`
-	ReleaseID uuid.UUID         `json:"release_id"`
+	ReleaseID string            `json:"release_id"`
 	// Attempts running now.
 	RunningTasks int            `json:"running_tasks"`
 	Slots        int            `json:"slots"`
@@ -91,20 +90,20 @@ type ContainerInfo struct {
 	Version *int `json:"version,omitempty"`
 }
 
-// SandboxFile is a file or directory of a sandbox.
-type SandboxFile struct {
+// FileInfo is a file or directory of a sandbox.
+type FileInfo struct {
 	// The group's gid.
-	Group   string     `json:"group"`
-	IsDir   bool       `json:"is_dir"`
-	ModTime *time.Time `json:"mod_time,omitempty"`
+	Group string `json:"group"`
+	IsDir bool   `json:"is_dir"`
 	// The raw st_mode, file type bits included.
-	Mode int64  `json:"mode"`
-	Name string `json:"name"`
+	Mode       int64      `json:"mode"`
+	ModifiedAt *time.Time `json:"modified_at,omitempty"`
+	Name       string     `json:"name"`
 	// The owner's uid.
 	Owner string `json:"owner"`
 	// The permission bits, mode & 0777.
 	Permissions int   `json:"permissions"`
-	Size        int64 `json:"size"`
+	SizeBytes   int64 `json:"size_bytes"`
 }
 
 // ContainerPurpose is why a container was started. A PurposeServe one runs
@@ -132,13 +131,16 @@ const (
 // DatabaseInfo is a database as the platform describes it.
 type DatabaseInfo struct {
 	// The container that runs the engine now, for getContainerMetrics.
-	ContainerID *uuid.UUID     `json:"container_id,omitempty"`
-	CPUMillis   int            `json:"cpu_millis"`
-	CreatedAt   time.Time      `json:"created_at"`
-	Engine      DatabaseEngine `json:"engine"`
-	// Whether a standby in another zone takes over on failure and serves reads.
+	ContainerID *string   `json:"container_id,omitempty"`
+	CPUMillis   int       `json:"cpu_millis"`
+	CreatedAt   time.Time `json:"created_at"`
+	// Absent for a cache.
+	Disk   *DatabaseDisk  `json:"disk,omitempty"`
+	Engine DatabaseEngine `json:"engine"`
+	// Whether a standby in another availability zone takes over on failure and
+	// serves reads.
 	HighAvailability bool         `json:"high_availability"`
-	ID               uuid.UUID    `json:"id"`
+	ID               string       `json:"id"`
 	MajorVersion     int          `json:"major_version"`
 	MemoryBytes      int64        `json:"memory_bytes"`
 	Mode             DatabaseMode `json:"mode"`
@@ -154,34 +156,32 @@ type DatabaseInfo struct {
 	// Present when public with high availability; the internet read address.
 	PublicReadHost *string `json:"public_read_host,omitempty"`
 	// The backup the database was created from.
-	RestoredFrom *uuid.UUID `json:"restored_from,omitempty"`
+	RestoredFrom *string `json:"restored_from,omitempty"`
 	// The name of a DatabaseSize.
 	Size   string         `json:"size"`
 	Status DatabaseStatus `json:"status"`
 	// Present for Postgres with high availability.
 	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
-	// Absent for a cache.
-	Volume *DatabaseVolume `json:"volume,omitempty"`
 	// The workload that runs the engine.
-	WorkloadID uuid.UUID `json:"workload_id"`
+	WorkloadID string `json:"workload_id"`
 }
 
 // DatabaseBackup is a backup of a database. It outlives the database until it
 // expires or is deleted.
 type DatabaseBackup struct {
-	// The disk size the backup restores to. Present once the backup is ready.
-	Bytes *int64 `json:"bytes,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 	// The bytes the backup holds, which count toward backup storage, once ready.
 	DataBytes    *int64         `json:"data_bytes,omitempty"`
-	DatabaseID   uuid.UUID      `json:"database_id"`
+	DatabaseID   string         `json:"database_id"`
 	DatabaseName string         `json:"database_name"`
 	Engine       DatabaseEngine `json:"engine"`
 	ExpiresAt    *time.Time     `json:"expires_at,omitempty"`
-	ID           uuid.UUID      `json:"id"`
+	ID           string         `json:"id"`
 	Kind         BackupKind     `json:"kind"`
 	MajorVersion int            `json:"major_version"`
-	State        BackupState    `json:"state"`
-	TakenAt      time.Time      `json:"taken_at"`
+	// The disk size the backup restores to. Present once the backup is ready.
+	SizeBytes *int64      `json:"size_bytes,omitempty"`
+	State     BackupState `json:"state"`
 }
 
 // BackupKind is why a backup was taken. A BackupFinal one was taken when its
@@ -273,9 +273,9 @@ const (
 // DatabaseDeletion names the backup a deleted database leaves.
 type DatabaseDeletion struct {
 	// The backup being taken of the deleted database.
-	FinalBackupID *uuid.UUID `json:"final_backup_id,omitempty"`
+	FinalBackupID *string `json:"final_backup_id,omitempty"`
 	// The earlier backup kept because no final backup could be taken.
-	KeptBackupID *uuid.UUID `json:"kept_backup_id,omitempty"`
+	KeptBackupID *string `json:"kept_backup_id,omitempty"`
 }
 
 // DatabaseEngine is the server a database runs.
@@ -305,14 +305,14 @@ const (
 
 // DatabaseNode is one machine of a database, with its own engine and volume.
 type DatabaseNode struct {
+	// The availability zone of the node's disk, once it has one.
+	AvailabilityZone *string `json:"availability_zone,omitempty"`
 	// How far a streaming standby is behind the primary.
 	LagBytes *int64           `json:"lag_bytes,omitempty"`
 	Phase    DatabasePhase    `json:"phase"`
 	Role     DatabaseNodeRole `json:"role"`
 	// Whether a standby is receiving the primary's changes.
 	Streaming *bool `json:"streaming,omitempty"`
-	// The availability zone of the node's volume, once it has one.
-	Zone *string `json:"zone,omitempty"`
 }
 
 // DatabaseNodeRole is what a node does in its database.
@@ -327,6 +327,7 @@ const (
 type DatabaseOptions struct {
 	// Whether the workspace can create a database.
 	Available bool                   `json:"available"`
+	Disk      DatabaseDiskOptions    `json:"disk"`
 	Engines   []DatabaseEngineOption `json:"engines"`
 	// Smallest first.
 	Sizes []DatabaseSize `json:"sizes"`
@@ -334,7 +335,6 @@ type DatabaseOptions struct {
 	UnavailableMessage *string `json:"unavailable_message,omitempty"`
 	// Present when not available.
 	UnavailableReason *DatabaseUnavailableReason `json:"unavailable_reason,omitempty"`
-	Volume            DatabaseVolumeOptions      `json:"volume"`
 }
 
 // DatabasePhase is where a database is in its life. A DatabaseCreating one has
@@ -367,7 +367,7 @@ type DatabaseStatus struct {
 	// The reason in words, for people.
 	Message *string       `json:"message,omitempty"`
 	Phase   DatabasePhase `json:"phase"`
-	// Why it is not serving, or what is wrong with a ready one's volume.
+	// Why it is not serving, or what is wrong with a ready one's disk.
 	Reason *DatabaseStatusReason `json:"reason,omitempty"`
 	// When a failed host launch is tried again.
 	RetryAt *time.Time `json:"retry_at,omitempty"`
@@ -381,6 +381,8 @@ type DatabaseStatusReason string
 
 const (
 	ReasonContainerLimit               DatabaseStatusReason = "container_limit"
+	ReasonDiskFailed                   DatabaseStatusReason = "disk_failed"
+	ReasonDiskLost                     DatabaseStatusReason = "disk_lost"
 	ReasonEngineUnsupported            DatabaseStatusReason = "engine_unsupported"
 	ReasonHostFailed                   DatabaseStatusReason = "host_failed"
 	ReasonPaymentRequired              DatabaseStatusReason = "payment_required"
@@ -388,10 +390,8 @@ const (
 	ReasonResizing                     DatabaseStatusReason = "resizing"
 	ReasonRestoring                    DatabaseStatusReason = "restoring"
 	ReasonStartFailed                  DatabaseStatusReason = "start_failed"
-	ReasonVolumeFailed                 DatabaseStatusReason = "volume_failed"
-	ReasonVolumeLost                   DatabaseStatusReason = "volume_lost"
+	ReasonWaitingForDisk               DatabaseStatusReason = "waiting_for_disk"
 	ReasonWaitingForHost               DatabaseStatusReason = "waiting_for_host"
-	ReasonWaitingForVolume             DatabaseStatusReason = "waiting_for_volume"
 )
 
 // DatabaseSyncState is whether every commit waits for the standby. While it is
@@ -407,38 +407,38 @@ const (
 type DatabaseUnavailableReason string
 
 const (
-	UnavailableAccountLacksVolumes  DatabaseUnavailableReason = "account_lacks_volumes"
+	UnavailableAccountLacksDisks    DatabaseUnavailableReason = "account_lacks_disks"
 	UnavailableAccountNotAuthorized DatabaseUnavailableReason = "account_not_authorized"
 	UnavailableNoCloudFleet         DatabaseUnavailableReason = "no_cloud_fleet"
 )
 
-// DatabaseVolume is the storage of each node of a database.
-type DatabaseVolume struct {
-	// Present while the volume grows by itself; it never grows past this.
+// DatabaseDisk is the storage of each node of a database.
+type DatabaseDisk struct {
+	// Present while the disk grows by itself; it never grows past this.
 	AutoGrowLimitGib *int `json:"auto_grow_limit_gib,omitempty"`
 	SizeGib          int  `json:"size_gib"`
-	// Larger than SizeGib while the volume is growing.
+	// Larger than SizeGib while the disk is growing.
 	TargetGib int `json:"target_gib"`
 	// What the fullest node's data fills; absent until a node has reported it.
 	UsedBytes *int64 `json:"used_bytes,omitempty"`
 }
 
-// DatabaseVolumeAutoGrow is how a volume that grows by itself does.
-type DatabaseVolumeAutoGrow struct {
-	// How full a node's volume is when it grows.
+// DatabaseDiskAutoGrow is how a volume that grows by itself does.
+type DatabaseDiskAutoGrow struct {
+	// How full a node's disk is when it grows.
 	AtPercent int `json:"at_percent"`
 	// The least one growth adds.
 	StepMinGib int `json:"step_min_gib"`
 	// How much of its size one growth adds.
 	StepPercent int `json:"step_percent"`
-	// How long after any growth the volume cannot grow again.
+	// How long after any growth the disk cannot grow again.
 	WaitHours int `json:"wait_hours"`
 }
 
-// DatabaseVolumeOptions is which volumes a database can have.
-type DatabaseVolumeOptions struct {
-	AutoGrow DatabaseVolumeAutoGrow `json:"auto_grow"`
-	// The volume of a durable database created without one.
+// DatabaseDiskOptions is which volumes a database can have.
+type DatabaseDiskOptions struct {
+	AutoGrow DatabaseDiskAutoGrow `json:"auto_grow"`
+	// The disk of a durable database created without one.
 	DefaultGib int `json:"default_gib"`
 	MaxGib     int `json:"max_gib"`
 	MinGib     int `json:"min_gib"`
@@ -504,6 +504,8 @@ type DeploymentPlanItem struct {
 type Refusal struct {
 	Gate RefusalGate  `json:"gate"`
 	Kind WorkloadKind `json:"kind"`
+	// The workload as a message names it, such as `devbox box`.
+	Label string `json:"label"`
 	// The limit or requirement the workload breaks.
 	Message string `json:"message"`
 	Name    string `json:"name"`
@@ -520,8 +522,8 @@ type DiskInfo struct {
 	// The workload whose container holds the disk.
 	Holder *WorkloadRef `json:"holder,omitempty"`
 	// The container holding the disk while attached or saving.
-	HolderContainerID *uuid.UUID `json:"holder_container_id,omitempty"`
-	ID                uuid.UUID  `json:"id"`
+	HolderContainerID *string    `json:"holder_container_id,omitempty"`
+	ID                string     `json:"id"`
 	Name              string     `json:"name"`
 	SizeBytes         int64      `json:"size_bytes"`
 	Status            DiskStatus `json:"status"`
@@ -662,7 +664,7 @@ type LogEntry struct {
 	Data   string    `json:"data"`
 	ID     int64     `json:"id"`
 	Stream LogStream `json:"stream"`
-	TaskID uuid.UUID `json:"task_id"`
+	TaskID string    `json:"task_id"`
 	Time   time.Time `json:"time"`
 }
 
@@ -714,7 +716,7 @@ type PresignedURL struct {
 // that signal N ended has the ExitCode 128+N.
 type ProcessInfo struct {
 	Command  string  `json:"command"`
-	Cwd      *string `json:"cwd,omitempty"`
+	CWD      *string `json:"cwd,omitempty"`
 	ExitCode *int    `json:"exit_code,omitempty"`
 	// When an exited process's result is forgotten.
 	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
@@ -730,7 +732,7 @@ type ProcessInfo struct {
 // Release is one version of a workload.
 type Release struct {
 	CreatedAt time.Time `json:"created_at"`
-	ID        uuid.UUID `json:"id"`
+	ID        string    `json:"id"`
 	// The workload on the API host, following the active release.
 	InvokePath *string        `json:"invoke_path,omitempty"`
 	Name       string         `json:"name"`
@@ -756,17 +758,26 @@ const (
 	BackoffFixed       Backoff = "fixed"
 )
 
+// RetryKind is a failure a RetryPolicy may follow with another attempt.
+type RetryKind string
+
+const (
+	RetryLost      RetryKind = "lost"
+	RetryTimeout   RetryKind = "timeout"
+	RetryUserError RetryKind = "user_error"
+)
+
 // SandboxInfo is a sandbox as the platform describes it.
 type SandboxInfo struct {
 	App       string    `json:"app"`
 	CreatedAt time.Time `json:"created_at"`
 	GPU       []GPUType `json:"gpu"`
 	// The sandbox's container id, which ConnectSandbox takes.
-	ID              uuid.UUID     `json:"id"`
+	ID              string        `json:"id"`
 	LifetimeMs      *int64        `json:"lifetime_ms,omitempty"`
 	Name            string        `json:"name"`
 	ReadyAt         *time.Time    `json:"ready_at,omitempty"`
-	ReleaseID       uuid.UUID     `json:"release_id"`
+	ReleaseID       string        `json:"release_id"`
 	Status          SandboxStatus `json:"status"`
 	StoppedAt       *time.Time    `json:"stopped_at,omitempty"`
 	TimeToStartedMs *int64        `json:"time_to_started_ms,omitempty"`
@@ -836,24 +847,24 @@ type TaskInfo struct {
 	// Attempts started so far.
 	Attempts int `json:"attempts"`
 	// The container of the latest attempt.
-	ContainerID *uuid.UUID   `json:"container_id,omitempty"`
+	ContainerID *string      `json:"container_id,omitempty"`
 	CreatedAt   time.Time    `json:"created_at"`
 	Failure     *TaskFailure `json:"failure,omitempty"`
 	FinishedAt  *time.Time   `json:"finished_at,omitempty"`
 	Function    string       `json:"function"`
-	ID          uuid.UUID    `json:"id"`
+	ID          string       `json:"id"`
 	// Attempts the task may start; each attempt lost to preemption adds one.
 	MaxAttempts int `json:"max_attempts"`
 	// When a queued task that already ran becomes due again.
 	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
 	// The running task that spawned this one.
-	ParentTaskID *uuid.UUID   `json:"parent_task_id,omitempty"`
+	ParentTaskID *string      `json:"parent_task_id,omitempty"`
 	Pending      *TaskPending `json:"pending,omitempty"`
 	// Attempts lost to preemption.
-	Preemptions int       `json:"preemptions"`
-	ReleaseID   uuid.UUID `json:"release_id"`
+	Preemptions int    `json:"preemptions"`
+	ReleaseID   string `json:"release_id"`
 	// The root of the call graph; the task itself when nothing spawned it.
-	RootTaskID uuid.UUID `json:"root_task_id"`
+	RootTaskID string `json:"root_task_id"`
 	// The cron occurrence that admitted the task.
 	ScheduledFor *time.Time `json:"scheduled_for,omitempty"`
 	StartedAt    *time.Time `json:"started_at,omitempty"`
@@ -919,7 +930,7 @@ type UploadPart struct {
 // VolumeInfo is a volume as the platform describes it.
 type VolumeInfo struct {
 	CreatedAt time.Time `json:"created_at"`
-	ID        uuid.UUID `json:"id"`
+	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	// Bytes stored at the last measurement.
 	SizeBytes      int64      `json:"size_bytes"`
@@ -945,12 +956,12 @@ type WorkloadInfo struct {
 	CreatedAt time.Time `json:"created_at"`
 	// When the active version was deployed.
 	DeployedAt *time.Time   `json:"deployed_at,omitempty"`
-	ID         uuid.UUID    `json:"id"`
+	ID         string       `json:"id"`
 	Kind       WorkloadKind `json:"kind"`
 	Name       string       `json:"name"`
 	// The active release.
-	ReleaseID *uuid.UUID `json:"release_id,omitempty"`
-	Role      *PodRole   `json:"role,omitempty"`
+	ReleaseID *string  `json:"release_id,omitempty"`
+	Role      *PodRole `json:"role,omitempty"`
 	// Containers of the workload's releases that are ready or draining.
 	RunningContainers int           `json:"running_containers"`
 	Scaling           *Scaling      `json:"scaling,omitempty"`
@@ -1007,8 +1018,8 @@ type completeVolumeUploadRequest struct {
 }
 
 type containerFileList struct {
-	Files     []SandboxFile `json:"files"`
-	Truncated bool          `json:"truncated"`
+	Files     []FileInfo `json:"files"`
+	Truncated bool       `json:"truncated"`
 }
 
 type databaseBackupPage struct {
@@ -1054,20 +1065,20 @@ type imageResolution struct {
 }
 
 type instance struct {
-	App            string         `json:"app"`
-	CreatedAt      time.Time      `json:"created_at"`
-	ExitCode       *int           `json:"exit_code,omitempty"`
-	ExitMessage    *string        `json:"exit_message,omitempty"`
-	ExpiresAt      *time.Time     `json:"expires_at,omitempty"`
-	ID             uuid.UUID      `json:"id"`
-	Kind           WorkloadKind   `json:"kind"`
-	Name           string         `json:"name"`
-	ReadyAt        *time.Time     `json:"ready_at,omitempty"`
-	ReleaseID      uuid.UUID      `json:"release_id"`
-	State          ContainerState `json:"state"`
-	StopReason     *StopReason    `json:"stop_reason,omitempty"`
-	TimeoutSeconds int            `json:"timeout_seconds"`
-	URL            *string        `json:"url,omitempty"`
+	App             string         `json:"app"`
+	CreatedAt       time.Time      `json:"created_at"`
+	ExitCode        *int           `json:"exit_code,omitempty"`
+	ExitMessage     *string        `json:"exit_message,omitempty"`
+	ExpiresAt       *time.Time     `json:"expires_at,omitempty"`
+	ID              string         `json:"id"`
+	KeepWarmSeconds int            `json:"keep_warm_seconds"`
+	Kind            WorkloadKind   `json:"kind"`
+	Name            string         `json:"name"`
+	ReadyAt         *time.Time     `json:"ready_at,omitempty"`
+	ReleaseID       string         `json:"release_id"`
+	State           ContainerState `json:"state"`
+	StopReason      *StopReason    `json:"stop_reason,omitempty"`
+	URL             *string        `json:"url,omitempty"`
 }
 
 type sandboxPage struct {
@@ -1099,7 +1110,7 @@ type volumePage struct {
 }
 
 type waitTasksResponse struct {
-	MissingTaskIds []uuid.UUID          `json:"missing_task_ids"`
+	MissingTaskIds []string             `json:"missing_task_ids"`
 	Tasks          []finishedTaskAnswer `json:"tasks"`
 }
 

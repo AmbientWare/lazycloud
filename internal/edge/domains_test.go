@@ -80,7 +80,7 @@ func TestDomainRegistrationAsksTheProviderOnItsZoneAndARefusedOneRegistersNothin
 				dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = null")
 			}
 
-			_, err := e.RegisterDomain(t.Context(), user, "Shop.Example.com.")
+			_, err := e.CreateDomain(t.Context(), user, "Shop.Example.com.")
 			mu.Lock()
 			got := calls
 			mu.Unlock()

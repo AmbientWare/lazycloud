@@ -54,7 +54,7 @@ ignore = ["B008"]
 # datamodel-codegen formats its output but does not sort imports. Ruff does
 # not see APIModel as a pydantic model, whose list defaults are copied.
 [tool.ruff.lint.per-file-ignores]
-"python/lazycloud/src/lazycloud/contracts/api.py" = ["I001", "RUF012"]
+"python/lazycloud/src/lazycloud/contracts/api.py" = ["E501", "I001", "RUF012"]
 "python/lazycloud/src/lazycloud/contracts/app.py" = ["E501", "I001", "RUF012"]
 "python/runner/src/runner/protocol_models.py" = ["I001"]
 
@@ -75,7 +75,7 @@ set-default-enum-member = true
 strict-nullable = true
 collapse-root-models = true
 disable-timestamp = true
-type-mappings = ["string+byte=binary"]
+type-mappings = ["string+byte=binary", "string+uuid=string"]
 formatters = ["ruff-format"]
 
 [tool.datamodel-codegen.profiles.api]

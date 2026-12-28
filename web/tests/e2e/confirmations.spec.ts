@@ -99,7 +99,7 @@ const rows: Row[] = [
       await page.route(/\/v1\/domains(\?.*)?$/, (route) =>
         route.fulfill({
           json: {
-            data: registered
+            domains: registered
               ? [
                   {
                     id: "01a27221-b0ce-7e39-8c64-1f2600000003",
@@ -118,8 +118,8 @@ const rows: Row[] = [
       return hostname;
     },
     show: (page, hostname) =>
-      shownAt(page, `/w/${stack.workspace}/apps?settings=domains`, `Remove ${hostname}`),
-    confirmation: (page, hostname) => confirmButton(page, `Remove ${hostname}`),
+      shownAt(page, `/w/${stack.workspace}/apps?settings=domains`, `Delete ${hostname}`),
+    confirmation: (page, hostname) => confirmButton(page, `Delete ${hostname}`),
   },
   {
     thing: "a workspace invitation",

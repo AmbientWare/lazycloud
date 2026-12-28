@@ -178,7 +178,7 @@ stopped_at = now() - interval '1 hour' where id = $1`, uuid.UUID(failed))
 			planPods(t, e)
 			return retry, containerStates(t, pool, f.release)[ContainerPending]
 		}
-		const reason = "the root disk of 10 GiB is too small for its image of 11 GiB; set disk to at least 13 GiB"
+		const reason = "the root disk of 10 GiB is too small for its image of 11 GiB; make the root disk at least 13 GiB"
 		failAll := func(ago time.Duration, failures int) {
 			t.Helper()
 			dbtest.Exec(t, pool, `

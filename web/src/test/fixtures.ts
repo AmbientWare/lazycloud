@@ -221,7 +221,7 @@ export function container(overrides: Partial<Schemas["Container"]> = {}): Schema
   return {
     id: "container-1",
     app: "app",
-    function: "workload",
+    name: "workload",
     release_id: "release-1",
     state: "ready",
     slots: 1,

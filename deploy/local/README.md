@@ -30,7 +30,7 @@ host address. Presigned URLs name the Docker bridge address, which the VM
 answers too.
 
 With that environment exported, `lazycloud deploy` and the SDK work against
-the stack, and `lazycloud machine join --name m1 --workspaces dev` enrolls
+the stack, and `lazycloud machine join m1 --workspace dev` enrolls
 another machine from the agent release run.sh published. A join runs as root
 and switches that machine's Docker to the snapshotter, restarting it
 (docs/platform/compute.mdx says how to revert), so the VM is the easier host.
@@ -59,6 +59,12 @@ snapshotter with CI's script. It mounts the
 main checkout, worktrees included, at the same path, so edits need no copy,
 and reaches the compose test stack on this machine, which must be up.
 
+- `changed` runs the host tests this branch's changes reach. A change to
+  the CLI or an SDK runs only the tests that use them, in about two minutes.
+- `all` runs every host test, in three VMs side by side, in about seven
+  minutes. The first run creates the other two, `lazycloud-test-agent` and
+  `lazycloud-test-host`. The three hold up to 32 GiB of memory; a command
+  below runs in one of them when `LAZYCLOUD_VM_NAME` names it.
 - `up` creates or starts the VM, marks it a host-test machine and installs
   this tree's snapshotter while no container runs there. The first takes
   about three minutes after a one-time 1.8 GB image download; later ones

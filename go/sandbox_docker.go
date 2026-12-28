@@ -44,8 +44,8 @@ type DockerRun struct {
 	Env   map[string]string
 	// Volumes maps paths or volumes of the sandbox to paths of the container.
 	Volumes map[string]string
-	// Dir is where docker runs; /workspace when empty.
-	Dir string
+	// CWD is where docker runs; /workspace when empty.
+	CWD string
 }
 
 // Run runs a container.
@@ -60,18 +60,18 @@ func (d *SandboxDocker) Run(ctx context.Context, run DockerRun) (ProcessInfo, er
 	args = pairs(args, "--env", "=", run.Env)
 	args = pairs(args, "--volume", ":", run.Volumes)
 	args = append(args, run.Image)
-	return d.docker(ctx, run.Dir, append(args, run.Command...)...)
+	return d.docker(ctx, run.CWD, append(args, run.Command...)...)
 }
 
 // DockerBuild is an image to build in a sandbox.
 type DockerBuild struct {
 	Tag string
-	// Context is the directory the build reads; Dir when empty.
+	// Context is the directory the build reads; CWD when empty.
 	Context    string
 	Dockerfile string
-	Args       map[string]string
-	// Dir is where docker runs; /workspace when empty.
-	Dir string
+	BuildArgs  map[string]string
+	// CWD is where docker runs; /workspace when empty.
+	CWD string
 }
 
 // Build builds an image.
@@ -80,8 +80,8 @@ func (d *SandboxDocker) Build(ctx context.Context, build DockerBuild) (ProcessIn
 	if build.Dockerfile != "" {
 		args = append(args, "-f", build.Dockerfile)
 	}
-	args = pairs(args, "--build-arg", "=", build.Args)
-	return d.docker(ctx, build.Dir, append(args, cmp.Or(build.Context, "."))...)
+	args = pairs(args, "--build-arg", "=", build.BuildArgs)
+	return d.docker(ctx, build.CWD, append(args, cmp.Or(build.Context, "."))...)
 }
 
 // Pull fetches an image.
@@ -95,8 +95,8 @@ func (d *SandboxDocker) Push(ctx context.Context, image string) (ProcessInfo, er
 }
 
 // Tag gives an image another name.
-func (d *SandboxDocker) Tag(ctx context.Context, source, target string) (ProcessInfo, error) {
-	return d.docker(ctx, "", "tag", source, target)
+func (d *SandboxDocker) Tag(ctx context.Context, source, destination string) (ProcessInfo, error) {
+	return d.docker(ctx, "", "tag", source, destination)
 }
 
 // Ps lists the running containers, or all of them.
@@ -166,7 +166,7 @@ func (d *SandboxDocker) Login(ctx context.Context, login DockerLogin) (ProcessIn
 	// The password travels in the environment: arguments show in the
 	// sandbox's process list.
 	name := cmp.Or(login.PasswordEnv, dockerPasswordSetting)
-	command := SandboxCommand{Args: []string{
+	command := SandboxCommand{Command: []string{
 		"sh", "-c", `printenv "$1" | docker login --username "$2" --password-stdin ${3:+"$3"}`, "sh", name, login.Username, login.Registry,
 	}}
 	if login.Password != "" {
@@ -177,17 +177,17 @@ func (d *SandboxDocker) Login(ctx context.Context, login DockerLogin) (ProcessIn
 
 // ComposeStack is what a compose file of a sandbox describes.
 type ComposeStack struct {
-	// File is the compose file, seen from Dir, where docker runs.
+	// File is the compose file, seen from CWD, where docker runs.
 	File string
-	Dir  string
+	CWD  string
 
 	docker *SandboxDocker
 }
 
-// Compose is the stack of a compose file, docker-compose.yml when empty, in a
-// directory, /workspace when empty. It starts nothing.
-func (d *SandboxDocker) Compose(file, dir string) ComposeStack {
-	return ComposeStack{File: cmp.Or(file, defaultComposeFile), Dir: cmp.Or(dir, defaultSandboxDir), docker: d}
+// Compose is the stack of a compose file, docker-compose.yml when empty, in the
+// directory cwd, /workspace when empty. It starts nothing.
+func (d *SandboxDocker) Compose(file, cwd string) ComposeStack {
+	return ComposeStack{File: cmp.Or(file, defaultComposeFile), CWD: cmp.Or(cwd, defaultSandboxDir), docker: d}
 }
 
 // ComposeUp is how a stack starts.
@@ -244,7 +244,7 @@ func (s ComposeStack) FollowLogs(ctx context.Context, logs ComposeLogs) (*Sandbo
 	if err := s.docker.wait(ctx); err != nil {
 		return nil, err
 	}
-	return s.docker.sandbox.Start(ctx, dockerCommand(s.Dir, s.args(logs.args(true))...))
+	return s.docker.sandbox.Start(ctx, dockerCommand(s.CWD, s.args(logs.args(true))...))
 }
 
 // Ps lists the stack's containers.
@@ -266,7 +266,7 @@ func (s ComposeStack) Build(ctx context.Context, build ComposeBuild) (ProcessInf
 func (s ComposeStack) Services(ctx context.Context) ([]string, error) {
 	file := s.File
 	if !path.IsAbs(file) {
-		file = path.Join(s.Dir, file)
+		file = path.Join(s.CWD, file)
 	}
 	data, err := s.docker.sandbox.Files.Read(ctx, file)
 	if err != nil {
@@ -276,7 +276,7 @@ func (s ComposeStack) Services(ctx context.Context) ([]string, error) {
 		Services map[string]any `yaml:"services"`
 	}
 	if err := yaml.Unmarshal(data, &described); err != nil {
-		return nil, fmt.Errorf("read compose file %s: %w", file, err)
+		return nil, &ConfigurationError{Message: fmt.Sprintf("read compose file %s: %v", file, err)}
 	}
 	return slices.Sorted(maps.Keys(described.Services)), nil
 }
@@ -286,7 +286,7 @@ func (s ComposeStack) args(args []string) []string {
 }
 
 func (s ComposeStack) compose(ctx context.Context, args ...string) (ProcessInfo, error) {
-	return s.docker.docker(ctx, s.Dir, s.args(args)...)
+	return s.docker.docker(ctx, s.CWD, s.args(args)...)
 }
 
 func flag(args []string, name string, set bool) []string {
@@ -303,12 +303,12 @@ func pairs(args []string, option, separator string, values map[string]string) []
 	return args
 }
 
-func dockerCommand(dir string, args ...string) SandboxCommand {
-	return SandboxCommand{Args: append([]string{"docker"}, args...), Dir: dir}
+func dockerCommand(cwd string, args ...string) SandboxCommand {
+	return SandboxCommand{Command: append([]string{"docker"}, args...), CWD: cwd}
 }
 
-func (d *SandboxDocker) docker(ctx context.Context, dir string, args ...string) (ProcessInfo, error) {
-	return d.run(ctx, dockerCommand(dir, args...))
+func (d *SandboxDocker) docker(ctx context.Context, cwd string, args ...string) (ProcessInfo, error) {
+	return d.run(ctx, dockerCommand(cwd, args...))
 }
 
 func (d *SandboxDocker) run(ctx context.Context, command SandboxCommand) (ProcessInfo, error) {

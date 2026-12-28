@@ -38,7 +38,7 @@ type File struct {
 
 // ImageFile is a File that holds a PNG, JPEG or WEBP image; any other is
 // refused before the handler runs. A schema tag narrows what a parameter
-// takes, as in `schema:"formats=png|webp,min=16x16,max=4096x4096"`.
+// takes, as in `schema:"allowed_formats=png|webp,min_size=16x16,max_size=4096x4096"`.
 type ImageFile struct {
 	File
 
@@ -256,7 +256,7 @@ func (i ImageFile) link(ctx context.Context) (string, error) {
 var errFileWithoutTask = errors.New("a File in a result is saved as an artifact of its task, and only a function has one; return bytes or a URL")
 
 func publish(ctx context.Context, artifact Artifact) (string, error) {
-	if TaskID(ctx) == "" {
+	if CurrentTaskID(ctx) == "" {
 		return "", errFileWithoutTask
 	}
 	saved, err := artifact.Save(ctx)
@@ -273,7 +273,7 @@ type imageLimits struct {
 }
 
 func (l *imageLimits) read(key, value string) error {
-	if key == "formats" {
+	if key == "allowed_formats" {
 		for format := range strings.SplitSeq(strings.ToUpper(value), "|") {
 			if format == "JPG" {
 				format = "JPEG"
@@ -293,7 +293,7 @@ func (l *imageLimits) read(key, value string) error {
 	if cmp.Or(problems[0], problems[1]) != nil || size.X < 1 || size.Y < 1 {
 		return fmt.Errorf("the image size %q is not a width and height such as 1024x768", value)
 	}
-	if key == "min" {
+	if key == "min_size" {
 		l.least = size
 	} else {
 		l.most = size

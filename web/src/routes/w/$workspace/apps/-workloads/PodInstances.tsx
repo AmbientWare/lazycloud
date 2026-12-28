@@ -61,7 +61,8 @@ export function PodInstances({
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border/80 px-3 py-2">
         <p className="text-2xs text-muted-foreground">
-          {countLabel(active, "active", "active")} · {configuredReplicaLabel(workload)} configured
+          {countLabel(active, "active", "active")} · {configuredContainersLabel(workload)}{" "}
+          configured
         </p>
         <InstanceControls
           workspace={workspace}
@@ -77,7 +78,7 @@ export function PodInstances({
           pending={loading}
           className="min-h-0 flex-1 overflow-y-auto"
           role="list"
-          aria-label="Pod instances"
+          aria-label="Pod containers"
         >
           {loading ? (
             <TitledRowsSkeleton />
@@ -96,14 +97,14 @@ export function PodInstances({
               <InfiniteScrollBoundary
                 nextCursor={nextCursor}
                 query={query}
-                resourceLabel="instances"
+                resourceLabel="containers"
               />
             </>
           ) : (
             <PanelEmpty
               icon={Server}
-              message={statusFilter === "active" ? "No active instances" : "No instances"}
-              detail={statusFilter === "active" ? howAnInstanceStarts(workload) : undefined}
+              message={statusFilter === "active" ? "No active containers" : "No containers"}
+              detail={statusFilter === "active" ? howAContainerStarts(workload) : undefined}
               className="h-full min-h-36 px-6"
             />
           )}
@@ -129,15 +130,15 @@ function InstanceControls({
   return (
     <div
       className="flex w-full min-w-0 items-center justify-end gap-1 sm:w-auto"
-      aria-label="Instance controls"
+      aria-label="Container controls"
     >
-      <ReplicaControl workspace={workspace} workload={workload} running={running} />
+      <ContainerCount workspace={workspace} workload={workload} running={running} />
       <InstanceStatusFilter value={statusFilter} onChange={onStatusFilterChange} />
     </div>
   );
 }
 
-function ReplicaControl({
+function ContainerCount({
   workspace,
   workload,
   running,
@@ -148,14 +149,14 @@ function ReplicaControl({
 }) {
   const configured = workload.scaling?.max_containers ?? running;
   const [draft, setDraft] = useState<number | null>(null);
-  const replicas = draft ?? configured;
+  const count = draft ?? configured;
   const queryClient = useQueryClient();
   const scale = useMutation({
     ...scaleWorkloadMutationOptions(workspace, workload),
     onSuccess: async () => {
       await invalidateWorkloadState(queryClient, workspace);
       setDraft(null);
-      toast.success(`Configured ${countLabel(replicas, "replica")}`);
+      toast.success(`Configured ${countLabel(count, "container")}`);
     },
     onError: (error) => toast.error("Pod could not be scaled", { description: error.message }),
   });
@@ -163,42 +164,42 @@ function ReplicaControl({
   if (!workloadRunning(workload)) {
     return (
       <div className="text-right text-xs text-muted-foreground">
-        <span className="font-mono text-foreground">{configuredReplicaLabel(workload)}</span>{" "}
+        <span className="font-mono text-foreground">{configuredContainersLabel(workload)}</span>{" "}
         configured
       </div>
     );
   }
 
-  const changed = draft !== null && replicas !== configured;
+  const changed = draft !== null && count !== configured;
   return (
-    <div className="flex min-w-0 items-center gap-1" aria-label="Replica control">
-      <span className="hidden text-xs text-muted-foreground xl:inline">Replicas</span>
+    <div className="flex min-w-0 items-center gap-1" aria-label="Container count">
+      <span className="hidden text-xs text-muted-foreground xl:inline">Containers</span>
       <Button
         type="button"
         variant="outline"
         size="icon-sm"
-        aria-label="Decrease replicas"
-        title="Decrease replicas"
-        disabled={scale.isPending || replicas === 0}
-        onClick={() => setDraft(Math.max(0, replicas - 1))}
+        aria-label="Decrease containers"
+        title="Decrease containers"
+        disabled={scale.isPending || count === 0}
+        onClick={() => setDraft(Math.max(0, count - 1))}
       >
         <Minus />
       </Button>
       <output
-        aria-label="Configured replicas"
+        aria-label="Configured containers"
         aria-live="polite"
         className="font-mono flex h-7 w-10 items-center justify-center rounded-md border border-input bg-muted px-1 text-center text-xs tabular-nums"
       >
-        {replicas}
+        {count}
       </output>
       <Button
         type="button"
         variant="outline"
         size="icon-sm"
-        aria-label="Increase replicas"
-        title="Increase replicas"
+        aria-label="Increase containers"
+        title="Increase containers"
         disabled={scale.isPending}
-        onClick={() => setDraft(replicas + 1)}
+        onClick={() => setDraft(count + 1)}
       >
         <Plus />
       </Button>
@@ -210,7 +211,7 @@ function ReplicaControl({
         pending={scale.isPending}
         icon={scale.isSuccess ? <Check /> : null}
         disabled={!changed}
-        onClick={() => scale.mutate(replicas)}
+        onClick={() => scale.mutate(count)}
       >
         Apply
       </Button>
@@ -232,7 +233,7 @@ function InstanceStatusFilter({
         if (next === "active" || next === "all") onChange(next);
       }}
     >
-      <SelectTrigger aria-label="Instance status" size="sm" className="h-7 w-20 px-2 text-xs">
+      <SelectTrigger aria-label="Container status" size="sm" className="h-7 w-20 px-2 text-xs">
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="end">
@@ -246,7 +247,7 @@ function InstanceStatusFilter({
 function InstanceListHeader() {
   return (
     <div className="hidden min-h-9 shrink-0 grid-cols-[minmax(7rem,1fr)_5rem_5.5rem_1rem] items-center gap-3 border-b border-border/80 px-3 text-2xs font-medium text-muted-foreground lg:grid">
-      <span>Instance</span>
+      <span>Container</span>
       <span>State</span>
       <span>Uptime</span>
       <span className="sr-only">Open</span>
@@ -272,10 +273,10 @@ function InstanceRow({
           workspace,
           app: container.app,
           kind: "pod",
-          name: container.function,
+          name: container.name,
           containerId: container.id,
         }}
-        aria-label={`Open instance ${container.id}`}
+        aria-label={`Open container ${container.id}`}
         className="group grid min-h-12 grid-cols-[minmax(8rem,1fr)_auto] items-center gap-x-3 px-3 py-2 text-left outline-none transition-colors hover:bg-accent/55 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring lg:grid-cols-[minmax(7rem,1fr)_5rem_5.5rem_1rem]"
       >
         <span className="min-w-0">
@@ -315,17 +316,17 @@ const STATE_RANK: Record<Schemas["ContainerState"], number> = {
   stopped: 2,
 };
 
-function howAnInstanceStarts(workload: Schemas["Workload"]): string {
+function howAContainerStarts(workload: Schemas["Workload"]): string {
   if (workload.app_state === "paused" || workload.state === "paused") {
-    return "Resume this app to start an instance.";
+    return "Resume this app to start a container.";
   }
-  if (workload.state === "stopped") return "Start this Pod to run an instance.";
+  if (workload.state === "stopped") return "Start this pod to run a container.";
   return (workload.scaling?.max_containers ?? 0) > 0
-    ? "An instance starts when this Pod gets a connection."
-    : "Scale this Pod above zero to start an instance.";
+    ? "A container starts when this pod gets a connection."
+    : "Scale this pod above zero to start a container.";
 }
 
-function configuredReplicaLabel(workload: Schemas["Workload"]): string {
+function configuredContainersLabel(workload: Schemas["Workload"]): string {
   const scaling = workload.scaling;
   if (!scaling) return "Not reported";
   if (scaling.min_containers === scaling.max_containers) return String(scaling.max_containers);

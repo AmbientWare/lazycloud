@@ -160,14 +160,14 @@ func (s *Secrets) open(workspace identity.WorkspaceID, row SealedSecretsRow) (st
 }
 
 func checkUserOwned(name string) error {
-	if strings.HasPrefix(name, DatabasePrefix) {
+	if OfDatabase(name) {
 		return ErrDatabaseSecret
 	}
 	return nil
 }
 
 func checkDatabaseOwned(name string) error {
-	if !strings.HasPrefix(name, DatabasePrefix) {
+	if !OfDatabase(name) {
 		return apitypes.Invalid("secret name %s does not start with %s", name, DatabasePrefix)
 	}
 	return nil
@@ -358,6 +358,8 @@ func Missing(ctx context.Context, db DBTX, workspace uuid.UUID, names []string) 
 	}
 	return missing, nil
 }
+
+func OfDatabase(name string) bool { return strings.HasPrefix(name, DatabasePrefix) }
 
 // Resolve returns the values of names in workspace for a container start.
 // The first name the workspace lacks returns *NotFoundError.

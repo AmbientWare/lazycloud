@@ -233,10 +233,10 @@ var _ = app.Function("crash", func(_ context.Context, in exit) (lazycloud.None, 
 }, once)
 
 var _ = app.Function("identity", func(ctx context.Context, _ lazycloud.None) (map[string]bool, error) {
-	task := lazycloud.TaskID(ctx)
+	task := lazycloud.CurrentTaskID(ctx)
 	_, credential := os.LookupEnv("LAZYCLOUD_TOKEN")
 	return map[string]bool{
-		"task": task != "", "root": lazycloud.RootTaskID(ctx) == task, "credential": credential,
+		"task": task != "", "root": lazycloud.CurrentRootTaskID(ctx) == task, "credential": credential,
 	}, nil
 }, standard)
 
@@ -263,7 +263,7 @@ var _ = app.Function("meet", func(ctx context.Context, in person) (string, error
 	return in.Name, nil
 }, lazycloud.FunctionOptions{
 	Resources: small, KeepWarm: warm, Concurrency: 3, InProcess: true,
-	Autoscaler: &lazycloud.Autoscaler{MaxContainers: 1, TasksPerContainer: 3},
+	Autoscaler: &lazycloud.Autoscaler{MaxContainers: new(1), TasksPerContainer: 3},
 })
 
 var (
@@ -296,7 +296,7 @@ type unsteadiness struct {
 }
 
 var _ = app.Function("unsteady", func(ctx context.Context, in unsteadiness) (string, error) {
-	number, _ := attempts.Load(lazycloud.TaskID(ctx))
+	number, _ := attempts.Load(lazycloud.CurrentTaskID(ctx))
 	attempt := number.(int)
 	if attempt <= in.Failures {
 		return "", fmt.Errorf("attempt %d fails", attempt)
@@ -322,7 +322,7 @@ var _ = app.Function("limited", func(ctx context.Context, _ lazycloud.None) (boo
 	return set && left > 0 && left < time.Hour+time.Minute, nil
 }, lazycloud.FunctionOptions{Resources: small, KeepWarm: warm, Timeout: time.Hour})
 
-var timeouts = &lazycloud.RetryPolicy{MaxAttempts: 2, RetryOn: []lazycloud.FailureKind{lazycloud.FailureTimeout}}
+var timeouts = &lazycloud.RetryPolicy{MaxAttempts: 2, RetryOn: []lazycloud.RetryKind{lazycloud.RetryTimeout}}
 
 var _ = app.Function("selective", func(context.Context, lazycloud.None) (lazycloud.None, error) {
 	fmt.Println("tried")
@@ -378,16 +378,16 @@ var _ = app.Function("prepared", func(context.Context, lazycloud.None) (map[stri
 var _ = app.Function("lineage", func(ctx context.Context, _ lazycloud.None) (map[string]bool, error) {
 	child := must(parentage.Spawn(ctx, lazycloud.None{}))
 	seen := must(child.Get(ctx))
-	submitted := must(must(lazycloud.Deployments{App: "conformance"}.Submit(ctx, "parentage", lazycloud.Args{})).Get(ctx))
+	submitted := must(must(lazycloud.Workloads{App: "conformance"}.Submit(ctx, "parentage", lazycloud.Args{})).Get(ctx))
 	var under map[string]string
 	check(json.Unmarshal(submitted, &under))
 	return map[string]bool{
-		"root": seen["root"] == lazycloud.TaskID(ctx), "parent": must(child.Info(ctx)).ParentTaskID.String() == lazycloud.TaskID(ctx), "task": seen["task"] == child.ID(), "submitted": under["root"] == lazycloud.TaskID(ctx),
+		"root": seen["root"] == lazycloud.CurrentTaskID(ctx), "parent": *must(child.Info(ctx)).ParentTaskID == lazycloud.CurrentTaskID(ctx), "task": seen["task"] == child.ID(), "submitted": under["root"] == lazycloud.CurrentTaskID(ctx),
 	}, nil
 }, standard)
 
 var parentage = app.Function("parentage", func(ctx context.Context, _ lazycloud.None) (map[string]string, error) {
-	return map[string]string{"task": lazycloud.TaskID(ctx), "root": lazycloud.RootTaskID(ctx)}, nil
+	return map[string]string{"task": lazycloud.CurrentTaskID(ctx), "root": lazycloud.CurrentRootTaskID(ctx)}, nil
 }, standard)
 
 type grouped struct {
@@ -486,9 +486,9 @@ var parting = app.Function("parting", func(context.Context, lazycloud.None) (laz
 var _ = app.Function("leaving", func(ctx context.Context, _ lazycloud.None) (map[string]any, error) {
 	call := must(parting.Spawn(ctx, lazycloud.None{}))
 	must(call.Get(ctx))
-	container := lazycloud.Container{ID: must(call.Info(ctx)).ContainerID.String()}
+	container := lazycloud.Container{ID: *must(call.Info(ctx)).ContainerID}
 	var output bytes.Buffer
-	must(container.Attach(lazycloud.WithRemoteOutput(ctx, &output)))
+	must(container.Attach(lazycloud.WithRemoteOutput(ctx, &output), lazycloud.AttachOptions{}))
 	return map[string]any{"output": output.String(), "stopped": orNull(endings.Get(ctx, container.ID))}, nil
 }, standard)
 
@@ -508,8 +508,12 @@ var waitForever = app.Function("wait_forever", func(ctx context.Context, _ lazyc
 
 var _ = app.Function("watching", func(ctx context.Context, _ lazycloud.None) (map[string]bool, error) {
 	var seen []lazycloud.PendingProgress
-	watched := lazycloud.WithProgress(ctx, func(pending lazycloud.PendingProgress) { seen = append(seen, pending) })
-	call := must(woken.Spawn(watched, lazycloud.None{}))
+	told := lazycloud.CurrentTaskID(ctx)
+	watched := lazycloud.WithProgress(ctx, func(pending lazycloud.PendingProgress) {
+		seen = append(seen, pending)
+		check(watchers.Set(ctx, told, true))
+	})
+	call := must(woken.SpawnArgs(watched, lazycloud.Args{"told": must(watcherTold.Spawn(ctx, watcher{Name: told}))}))
 	must(call.Get(watched))
 	first, last := seen[0], seen[len(seen)-1]
 	return map[string]bool{
@@ -517,16 +521,35 @@ var _ = app.Function("watching", func(ctx context.Context, _ lazycloud.None) (ma
 	}, nil
 }, standard)
 
-var woken = app.Function("woken", func(context.Context, lazycloud.None) (lazycloud.None, error) {
-	return lazycloud.None{}, nil
-}, standard)
+type watcher struct {
+	Name string `json:"name"`
+}
+
+var (
+	watchers = lazycloud.Map[bool]{Name: "conformance/watchers"}
+
+	// A call that depends on this one stays queued until its caller was told
+	// why, however slowly the caller gets to waiting.
+	watcherTold = app.Function("watcher_told", func(ctx context.Context, in watcher) (bool, error) {
+		for !must(watchers.Has(ctx, in.Name)) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		return true, nil
+	}, standard)
+)
+
+type wake struct {
+	Told bool `json:"told"`
+}
+
+var woken = app.Function("woken", func(_ context.Context, in wake) (bool, error) { return in.Told, nil }, standard)
 
 var _ = app.Function("exchange", func(ctx context.Context, _ lazycloud.None) (map[string]any, error) {
 	held := map[string]any{"count": 3.0, "ratio": 0.5, "none": nil, "words": []any{"é", "✓"}}
 	values, jobs := lazycloud.Map[any]{Name: "conformance/exchange"}, lazycloud.Queue[any]{Name: "conformance/exchange"}
 	check(values.Set(ctx, "mine", held))
 	check(jobs.Put(ctx, held))
-	answer := must(lazycloud.Deployments{App: "conformance_reference"}.Submit(ctx, "answer", lazycloud.Positional{"conformance/exchange"}))
+	answer := must(lazycloud.Workloads{App: "conformance_reference"}.Submit(ctx, "answer", lazycloud.Positional{"conformance/exchange"}))
 	var seen []any
 	check(json.Unmarshal(must(answer.Get(ctx)), &seen))
 	return map[string]any{
@@ -552,7 +575,7 @@ var (
 )
 
 var _ = app.Function("images", func(ctx context.Context, _ lazycloud.None) (map[string]any, error) {
-	image := &lazycloud.Image{Commands: []string{"echo " + lazycloud.TaskID(ctx) + " > /built"}}
+	image := &lazycloud.Image{Commands: []string{"echo " + lazycloud.CurrentTaskID(ctx) + " > /built"}}
 	before := must(image.Verify(ctx))
 	built := must(image.Build(ctx))
 	after := must(image.Verify(ctx))

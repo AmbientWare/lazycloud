@@ -18,8 +18,9 @@ from lazycloud._shared.callables import (
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.serialization import to_json_value
-from lazycloud.client_contracts import ClientContractError, build_client_contract
+from lazycloud.client_contracts import build_client_contract
 from lazycloud.clients.api import ApiClient
+from lazycloud.exceptions import ProgramError
 from lazycloud.session.task import Task
 from pydantic import (
     BaseModel,
@@ -187,7 +188,7 @@ def test_a_result_holds_its_computed_fields_and_is_still_its_type_here_and_as_an
         return value
 
     sent = to_json_value(place(report))
-    contract = build_client_contract(place, kind=DeploymentKind.Function)
+    contract = build_client_contract(place, kind=DeploymentKind.function)
 
     assert sent == {"weeks": [{"gross": 5, "net": 4}], "weekCount": 1}
     assert contract.return_schema is not None
@@ -208,15 +209,15 @@ def test_a_type_that_would_not_survive_json_is_refused_before_deploy(annotation:
 
     work.__annotations__ = {"value": annotation}
 
-    with pytest.raises(ClientContractError, match="value"):
-        build_client_contract(work, kind=DeploymentKind.Function)
+    with pytest.raises(ProgramError, match="value"):
+        build_client_contract(work, kind=DeploymentKind.function)
 
 
 def test_a_described_input_is_required_only_when_the_function_gives_it_no_default() -> None:
     def scale(text: Any, times: Any = 2, note: Any = None) -> None: ...
 
     inputs = schema.Schema({"text": schema.String(), "times": schema.Integer()})
-    contract = build_client_contract(scale, kind=DeploymentKind.Function, inputs=inputs)
+    contract = build_client_contract(scale, kind=DeploymentKind.function, inputs=inputs)
 
     assert [
         (item.name, item.json_schema.get("type"), item.required, item.default)

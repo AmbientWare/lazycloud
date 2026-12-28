@@ -50,9 +50,7 @@ const (
 	WaitNoOffer CapacityWait = "no_offer"
 )
 
-// Message is the sentence a start failure or the fleet page names for the
-// wait.
-func (w CapacityWait) Message() string {
+func (w CapacityWait) OperatorMessage() string {
 	switch w {
 	case WaitNone:
 		return ""
@@ -79,6 +77,16 @@ func (w CapacityWait) Message() string {
 	case WaitNoOffer:
 	}
 	return "no offer fits"
+}
+
+func (w CapacityWait) CustomerMessage() string {
+	if w == WaitNone {
+		return ""
+	}
+	if w == WaitProvisioning {
+		return "a machine is starting for it"
+	}
+	return "no machine that fits is available yet"
 }
 
 // PlanResult summarizes one planning pass.
@@ -582,7 +590,7 @@ func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 			return fmt.Errorf("fail unproven reserves: %w", err)
 		}
 		for _, id := range failed {
-			if _, err := ps.c.containers.StopHostContainers(ctx, tx, HostID(id), "the host failed to stop into the reserve"); err != nil {
+			if _, err := ps.c.containers.StopHostContainers(ctx, tx, HostID(id), "the machine is being replaced"); err != nil {
 				return err
 			}
 			ps.note("reserve failed: its agent never proved it could stop", "host_id", id)

@@ -20,68 +20,28 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
-	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
 type server struct {
 	owners Owners
 	cfg    Config
 	logger *slog.Logger
+	access map[*openapi3.Operation]operationAccess
 }
 
 var _ StrictServerInterface = (*server)(nil)
 
-func refusedToContainers(operationID string) bool {
-	switch operationID {
-	case "ScaleWorkload", "GetDevbox", "StartDevbox", "StopDevbox", "ListSandboxes", "GetSandboxStats",
-		"CreateSshCertificate", "ListSshHosts", "SetContainerTtl", "GetContainerNetwork", "SetContainerNetwork",
-		"SnapshotContainer", "DeleteMemorySnapshot", "CreateFilesystemImage", "OpenContainerShell", "OpenSshTunnel",
-		"GetDatabaseOptions", "ListDatabases", "CreateDatabase", "GetDatabase", "UpdateDatabase", "DeleteDatabase", "StartDatabase", "StopDatabase",
-		"StreamDatabaseLogs", "CreateDatabaseBackup", "ListDatabaseBackups", "GetDatabaseBackup", "DeleteDatabaseBackup",
-		"ListDatabaseCredentials", "CreateDatabaseCredential", "GetDatabaseCredential", "RotateDatabaseCredential", "DeleteDatabaseCredential",
-		"SetSecret", "DeleteSecret":
-		return true
-	}
-	return false
-}
-
-func identityScoped(operationID string) bool {
-	switch operationID {
-	case "GetWorkspace", "RenameWorkspace", "DeleteWorkspace", "ListMembers", "SetMemberRole", "SetViewerApps", "RemoveMember",
-		"ListInvitations", "CreateInvitation", "RevokeInvitation", "ResendInvitation":
-		return true
-	}
-	return false
-}
-
-type viewerAccess int
-
-const (
-	viewerRefused viewerAccess = iota
-	viewerAppInPath
-	viewerScopedByHandler
-)
-
-func viewerAccessTo(operationID string) viewerAccess {
-	switch operationID {
-	case "GetApp", "GetWorkload", "SubmitTasks", "RunTask", "InvokeFunction":
-		return viewerAppInPath
-	case "ListApps", "ListWorkloads", "GetTask", "GetTaskResult", "WaitTasks", "CancelTask":
-		return viewerScopedByHandler
-	}
-	return viewerRefused
-}
-
 type workspaceKey struct{}
 
-const scopeExtension = "x-lazycloud-scope"
-
 func (s *server) authorize(ctx context.Context, operation *openapi3.Operation, params map[string]string) (context.Context, error) {
-	operationID := operation.OperationID
-	if _, ok := containerFrom(ctx); ok && refusedToContainers(operationID) {
+	access, ok := s.access[operation]
+	if !ok {
+		return nil, fmt.Errorf("operation %s has no access rules", operation.OperationID)
+	}
+	if _, ok := containerFrom(ctx); ok && access.refusedToContainers {
 		return nil, errFromContainer
 	}
-	if operation.Extensions[scopeExtension] == "account" {
+	if access.account {
 		p, err := s.principal(ctx)
 		if err == nil {
 			err = p.RequireAccount()
@@ -91,16 +51,15 @@ func (s *server) authorize(ctx context.Context, operation *openapi3.Operation, p
 		}
 	}
 	name := params["workspace"]
-	if name == "" || identityScoped(operationID) {
+	if name == "" || access.identity {
 		return ctx, nil
 	}
-	access := viewerAccessTo(operationID)
 	required := identity.RoleMember
-	if access != viewerRefused {
+	if access.viewers != viewersRefused {
 		required = identity.RoleViewer
 	}
 	var apps []string
-	if access == viewerAppInPath {
+	if access.viewers == viewersAppInPath {
 		apps = []string{params["app"]}
 	}
 	ws, err := s.authorizeWhileAccessLasts(ctx, name, required, apps...)
@@ -243,7 +202,7 @@ func (s *server) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTask
 	if err := s.taskInReach(ctx, ws, execution.TaskID(req.Task)); err != nil {
 		return nil, err
 	}
-	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
+	wait := waitFor(ctx, req.Params.WaitSeconds)
 	task, err := s.owners.Execution.GetTask(ctx, s.owners.Listener, ws.ID, execution.TaskID(req.Task), wait)
 	if err != nil {
 		return nil, err
@@ -281,7 +240,6 @@ func (s *server) egressOf(ctx context.Context, w http.ResponseWriter, workspace 
 }
 
 func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (WaitTasksResponseObject, error) {
-	telemetry.SetWaits(ctx)
 	ws := workspaceFrom(ctx)
 	ids := make([]execution.TaskID, 0, len(req.Body.TaskIds))
 	outOfReach := []uuid.UUID{}
@@ -296,7 +254,7 @@ func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (Wai
 			return nil, err
 		}
 	}
-	wait := time.Duration(pick.Value(req.Body.WaitSeconds)) * time.Second
+	wait := waitFor(ctx, req.Body.WaitSeconds)
 	if len(outOfReach) > 0 {
 		wait = 0
 	}

@@ -9,7 +9,7 @@ The project teaches `Qwen/Qwen2.5-Coder-1.5B-Instruct` to answer a question
 about a database with one SQLite query. It trains a LoRA adapter on a public
 text-to-SQL dataset, runs every query the base model and the tuned model
 write, and counts how often each returns the right rows. You get a Markdown
-report with both accuracies, a vLLM server that hosts both models behind one
+report with both accuracies, a vLLM server that serves both models behind one
 OpenAI-compatible URL, and an endpoint that shows their answers side by side.
 
 ## How it fits together
@@ -111,7 +111,7 @@ the volume.
     cpu=4,
     memory="16Gi",
     volumes=[storage],
-    timeout_seconds=3 * 3600,
+    timeout=3 * 3600,
     # A failure here would fail again; preemption restarts the call anyway,
     # and the run resumes from its last checkpoint.
     retries=0,
@@ -131,7 +131,7 @@ fails the evaluation.
     image=cpu_image,
     cpu=0.25,
     memory="256Mi",
-    timeout_seconds=300,
+    timeout=300,
     retries=2,
     max_pending_tasks=200,
     autoscaler=Autoscaler(max_containers=10, tasks_per_container=1),
@@ -157,16 +157,15 @@ time.
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / f"evaluation-{run}.md"
         path.write_text(report, encoding="utf-8")
-        artifact = Artifact.file(path, content_type="text/markdown")
-        artifact.save()
-        report_url = artifact.public_url(expires=REPORT_DAYS * 24 * 3600)
+        saved = Artifact(path, content_type="text/markdown").save()
+    report_url = saved.public_url(expires=REPORT_DAYS * 24 * 3600).url
 ```
 
 ## A pod behind an endpoint
 
 `sql-server` is a [pod](/concepts/pods) that runs `vllm serve` with
-`health_check_path="/health"` and stops after five idle minutes. Requests to its
-public URL need a LazyCloud token. The [endpoint](/concepts/endpoints) calls it at its
+`health_check=HealthCheck("/health")` and stops after five idle minutes. Requests to its
+public URL need an access token. The [endpoint](/concepts/endpoints) calls it at its
 [internal name](/concepts/pods#reach-a-pod-from-your-other-workloads) instead, which
 only containers of the workspace reach, so it needs no token.
 
@@ -180,7 +179,7 @@ only containers of the workspace reach, so it needs no token.
     memory="256Mi",
     concurrency=8,
     keep_warm=120,
-    timeout_seconds=300,
+    timeout=300,
 )
 async def compare(question: Question, context: Context) -> Comparison:
 ```
@@ -189,7 +188,7 @@ async def compare(question: Question, context: Context) -> Comparison:
 
 The project is in Python because PEFT and vLLM are Python libraries. An app in
 any language can use what it deploys. `sql-server` answers any OpenAI client, and
-a [typed package](/concepts/apps#call-deployed-workloads-from-other-projects),
+a [typed client](/concepts/apps#call-deployed-workloads-from-other-projects),
 exported in that app's project, calls the functions:
 
 <CodeGroup>

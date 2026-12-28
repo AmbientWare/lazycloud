@@ -269,7 +269,7 @@ export function DevboxConnect({
             label="Connections"
             value={devbox.state === "running" ? `${devbox.open_connections} open` : "None"}
           />
-          <Fact label="Idle stop" value={idleStop(devbox)} />
+          <Fact label="Idle time" value={idleTime(devbox)} />
           <Fact
             label="Disk"
             value={devbox.disk ? formatBytes(devbox.disk.size_bytes) : "Created on first start"}
@@ -334,7 +334,7 @@ function FailedStart({ workspace, devbox }: { workspace: string; devbox: Devbox 
   );
 }
 
-function idleStop(devbox: Devbox): ReactNode {
+function idleTime(devbox: Devbox): ReactNode {
   if (devbox.idle_deadline) return <LiveRelativeTime value={devbox.idle_deadline} upcoming />;
   if (devbox.state === "running" && devbox.open_connections > 0) return "Not while connected";
   return "None";

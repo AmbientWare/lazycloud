@@ -7,3 +7,5 @@ output-options:
   # No operation references the stream line schemas, such as TaskRunEvent
   # and ChangeEvent.
   skip-prune: true
+  overlay:
+    path: enum-names.yaml

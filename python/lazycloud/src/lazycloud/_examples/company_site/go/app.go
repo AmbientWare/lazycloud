@@ -70,7 +70,7 @@ var _ = app.Web("site", web.New(signups, queueConfirmation), lazycloud.WebOption
 	Memory:      "256Mi",
 	Concurrency: 16,
 	KeepWarm:    new(5 * time.Minute),
-	// Visitors have no LazyCloud token, so the pages and the form are public.
+	// Visitors have no access token, so the pages and the form are public.
 	Authorized: new(false),
 })
 

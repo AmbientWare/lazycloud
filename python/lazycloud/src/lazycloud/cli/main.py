@@ -22,15 +22,13 @@ from lazycloud.cli.components.output import CliContextState
 from lazycloud.cli.components.runner import run_cli
 from lazycloud.cli.databases import database_app
 from lazycloud.cli.devbox import devbox_app
-from lazycloud.cli.development import dev
 from lazycloud.cli.disks import disk_app
 from lazycloud.cli.domains import domain_app
 from lazycloud.cli.examples import example_app
-from lazycloud.cli.execution import deploy, deployment_app, prepare, run, shell
-from lazycloud.cli.identity import login, profile_app, token_app
+from lazycloud.cli.execution import deploy, prepare, run, shell
+from lazycloud.cli.identity import login, profile_app
 from lazycloud.cli.images import image_app
-from lazycloud.cli.logs import logs
-from lazycloud.cli.requests import requests_app
+from lazycloud.cli.requests import request_app
 from lazycloud.cli.resources import (
     cloud_app,
     compute_app,
@@ -43,8 +41,9 @@ from lazycloud.cli.ssh import ssh, ssh_cert, ssh_config, ssh_proxy
 from lazycloud.cli.stack import stack_app
 from lazycloud.cli.tasks import task_app
 from lazycloud.cli.update import update
-from lazycloud.cli.volumes import volume_app, volume_cp, volume_ls, volume_mv, volume_rm
+from lazycloud.cli.volumes import volume_app
 from lazycloud.cli.webhooks import webhook_app
+from lazycloud.cli.workloads import workload_app
 from lazycloud.cli.workspaces import workspace_app
 from lazycloud.self_update import installed_version
 
@@ -64,8 +63,8 @@ _COMMANDS: tuple[tuple[str, Callable[..., Any], dict[str, Any]], ...] = (
         "shell",
         shell,
         {
-            "help": "Open an interactive shell for a handler or container.",
-            "context_settings": _PASSTHROUGH,
+            "help": "Open a shell on a function's or pod's image, in a running container, "
+            "or on the default image.",
         },
     ),
     (
@@ -91,28 +90,22 @@ _COMMANDS: tuple[tuple[str, Callable[..., Any], dict[str, Any]], ...] = (
         ssh_cert,
         {"help": "Refresh the SSH certificate for the workspace.", "hidden": True},
     ),
-    ("serve", serve, {"help": "Run a cloud preview of a workload that follows your edits."}),
-    ("login", login, {"help": "Authenticate the CLI profile."}),
-    ("dev", dev, {"help": "Open a cloud shell with a directory kept in sync."}),
-    ("logs", logs, {"help": "Inspect task and container logs."}),
+    ("serve", serve, {"help": "Run a preview of a workload that follows your edits."}),
+    ("login", login, {"help": "Sign in and save the profile the CLI and SDKs use."}),
     ("update", update, {"help": "Upgrade the installed lazycloud client."}),
-    ("ls", volume_ls, {"help": "List files in a volume."}),
-    ("cp", volume_cp, {"help": "Copy files to or from a volume."}),
-    ("rm", volume_rm, {"help": "Remove files from a volume."}),
-    ("mv", volume_mv, {"help": "Move or rename files in a volume."}),
 )
 _GROUPS: tuple[tuple[str, typer.Typer], ...] = (
     ("devbox", devbox_app),
     ("profile", profile_app),
-    ("token", token_app),
+    ("app", app_app),
+    ("workload", workload_app),
     ("task", task_app),
-    ("deployment", deployment_app),
+    ("request", request_app),
     ("container", container_app),
     ("machine", machine_app),
     ("secret", secret_app),
     ("domain", domain_app),
     ("webhook", webhook_app),
-    ("requests", requests_app),
     ("volume", volume_app),
     ("disk", disk_app),
     ("image", image_app),
@@ -123,13 +116,12 @@ _GROUPS: tuple[tuple[str, typer.Typer], ...] = (
     ("workspace", workspace_app),
     ("cloud", cloud_app),
     ("compute", compute_app),
-    ("app", app_app),
 )
 
 
 def build_public_cli() -> typer.Typer:
     application = typer.Typer(
-        help="Deploy, run, and manage workloads on lazycloud.",
+        help="Deploy, run, and manage workloads on LazyCloud.",
         context_settings={"help_option_names": ["-h", "--help"]},
         no_args_is_help=True,
         rich_markup_mode="rich",
@@ -208,7 +200,7 @@ def _public_cli_callback(
         if not notified and release_is_newer(recommended, current):
             notified = True
             error_console.print(
-                f"lazycloud {current} is out of date; this server recommends {recommended}. "
+                f"LazyCloud {current} is out of date; this server recommends {recommended}. "
                 "Run `lazycloud update` to upgrade.",
                 markup=False,
                 soft_wrap=True,

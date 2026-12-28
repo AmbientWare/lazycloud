@@ -57,7 +57,7 @@
               "concepts/schedules",
               "concepts/endpoints",
               "concepts/pods",
-              "concepts/dev-machines",
+              "concepts/devboxes",
               "concepts/sandboxes"
             ]
           },
@@ -113,7 +113,7 @@
           "cli/overview",
           "cli/deploy-and-run",
           "cli/tasks-and-logs",
-          "cli/deployments-and-containers",
+          "cli/workloads-and-containers",
           "cli/storage",
           "cli/databases",
           "cli/secrets",

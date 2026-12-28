@@ -200,6 +200,7 @@
   {"name": "an endpoint answers bytes as they are", "request": {"workload": "reply", "method": "POST", "json": {"kind": "bytes"}, "want": {"status": 200, "headers": {"Content-Type": "application/octet-stream"}, "text": "raw"}}},
   {"name": "an endpoint chooses its status and headers", "request": {"workload": "reply", "method": "POST", "json": {"kind": "custom"}, "want": {"status": 201, "headers": {"X-Kind": "custom", "Content-Type": "text/html"}, "text": "<p>"}}},
   {"name": "an endpoint answers an object as JSON with the status it chooses", "request": {"workload": "reply", "method": "POST", "json": {"kind": "created"}, "want": {"status": 201, "headers": {"X-Made": "yes", "Content-Type": "application/json"}, "json": {"made": true}}}},
+  {"name": "an endpoint that chooses its status answers a list whole", "request": {"workload": "reply", "method": "POST", "json": {"kind": "pair"}, "want": {"status": 202, "headers": {"Content-Type": "application/json"}, "json": [10, 200]}}},
 
   {"name": "a web app serves a page and logs the request's output", "containers": true, "request": {"workload": "site", "method": "GET", "path": "/about", "want": {"status": 200, "text": "about this site", "stdout": ["asked about"], "stderr": ["careful"]}}},
   {"name": "a web app answers a path it does not have", "request": {"workload": "site", "method": "GET", "path": "/missing", "want": {"status": 404, "text": "no such page"}}},
@@ -251,7 +252,8 @@
     "name": "a volume's files are written, listed, moved, copied and removed",
     "call": {"workload": "volumes", "input": {}, "want": {"result": {
       "listed": [["notes/a.txt", 5, false], ["notes/b.bin", 2, false]], "root": ["moved", "notes", "tree", "large.bin"], "large": [68157440, true], "read": ["alpha", [0, 1]],
-      "size": 2, "missing": "not_found", "outside": ["refused", "refused", "refused", "refused"], "copied": "alpha", "removed": ["tree/one.txt", "tree/sub/two.txt"]
+      "size": 2, "missing": "not_found", "outside": ["refused", "refused", "refused", "refused"],
+      "whole": ["invalid_request", "invalid_request", "invalid_request", "invalid_request", "refused", "refused"], "copied": "alpha", "removed": ["tree/one.txt", "tree/sub/two.txt"]
     }}}
   },
   {"name": "presigned links and multipart uploads carry a volume's bytes", "call": {"workload": "presigned", "input": {}, "want": {"result": {"read": "sent", "parts": 2, "whole": true, "files": ["parts.bin", "put.txt"]}}}},
@@ -289,7 +291,8 @@
     "twice": "nothing", "name": "two words", "app_name": "lowercase letters", "cron_input": "no default", "file_answer": "only a function has one",
     "methods": "methods", "autoscaler": "cannot exceed", "memory": "lots", "any_gpu": "nothing after it is", "machine_region": "region",
     "callback": "must use http or https", "timeout": "timeout", "retries": "cannot be negative", "database_name": "cannot end in -ro",
-    "cache_disk": "a cache has no disk", "bucket_keys": "secret", "devbox_disk": "at least 10gi", "devbox_agents": "agent"
+    "cache_disk": "a cache has no disk", "bucket_keys": "secret", "root_disk": "a devbox makes its own root disk", "gpu_model": "t5", "pod_name": "two words",
+    "devbox_disk": "at least 10gi", "devbox_agents": "agent"
   }},
   {"name": "a call that cannot tell whether its preview runs fails, and the next one runs in it", "laptop": {"part": "unsure", "previewed": "add", "fault": {"failed": "getPreview"}, "want": {"failed": "internal", "next": true}}},
   {"name": "requests from a laptop reach endpoints, versions and web apps", "containers": true, "laptop": {"part": "requests", "env": {"CONFORMANCE_EDITION": "second"}, "want": {

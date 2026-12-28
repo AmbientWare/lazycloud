@@ -7,7 +7,7 @@ from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
-from lazycloud.exceptions import SdkError
+from lazycloud import SdkError
 from pydantic import ValidationError
 
 from purchase_approvals.ledger import Ledger, LedgerFull

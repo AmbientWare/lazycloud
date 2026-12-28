@@ -34,7 +34,7 @@ function you pass to `lazycloud.Main`.
     A container command you already have, such as a model server, scaled by
     hand.
   </Card>
-  <Card title="Devbox" href="/concepts/dev-machines">
+  <Card title="Devbox" href="/concepts/devboxes">
     A container you log into over SSH, with a disk that keeps its files, for
     coding agents and remote editors.
   </Card>
@@ -56,7 +56,7 @@ secrets, GPU, and retries don't apply.
 `lazycloud run`, or `.remote()`, builds the image if it changed, uploads your
 working tree, and makes one call in a cloud container, which proves the
 image, GPU, and secrets; nothing is deployed, and the container stops after
-its `keep_warm` window. `lazycloud serve` runs the workload in a cloud
+its `keep_warm` time. `lazycloud serve` runs the workload in a cloud
 container until Ctrl+C and syncs each saved file into it, so an edit costs a
 file sync instead of an image build. Functions reload after in-flight calls
 finish, and endpoints restart their server on the same preview URL. A Go program
@@ -73,26 +73,26 @@ so an agent or a script can drive the loop.
 `.remote()`, `.spawn()`, `.map()`, and `lazycloud run` pick a target in order:
 
 1. A preview of this function started from this machine and workspace.
-2. From your machine, a run of the working tree. If it matches the active
-   deployment, the call shares that deployment's queue and containers.
+2. From your machine, your working tree. If it matches the deployed version,
+   the call shares that version's queue and containers.
    Task [webhooks](/platform/webhooks) fire as usual.
 3. Inside a LazyCloud container, the deployed function.
 
 A container has no working tree, so a deployed endpoint reaches the function
 it calls because deploying the app deployed both. To call a function of another app,
 [`lookup`](/concepts/apps#call-one-function-without-an-export) finds it by name and an
-[exported client](/concepts/apps#call-deployed-workloads-from-other-projects) comes
+[typed client](/concepts/apps#call-deployed-workloads-from-other-projects) comes
 with its types. Both always call the deployed function, from your machine too.
 
-An endpoint's `request()` calls the preview if one is running and the deployment
-otherwise, unless you name a target:
+`request()` on an endpoint or a web app calls the preview if one is running and the
+deployed version otherwise, unless you choose a target:
 
 <CodeGroup>
 
 ```python Python
-analyze.target("deployed").request("https://example.com")          # skip the preview
-analyze.target("served").request("https://example.com")            # only the preview
-analyze.target(deployment_version=3).request("https://example.com")
+analyze.target(via="deployed").request("https://example.com")  # skip the preview
+analyze.target(via="preview").request("https://example.com")   # only the preview
+analyze.target(version=3).request("https://example.com")
 ```
 
 ```go Go

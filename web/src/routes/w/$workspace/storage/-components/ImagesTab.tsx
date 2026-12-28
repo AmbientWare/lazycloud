@@ -115,7 +115,7 @@ function DeleteImageDialog({
       title={`Delete ${image.id}?`}
       description={
         image.kind === "filesystem"
-          ? "The sandbox filesystem saved in it is removed for good, and nothing in this workspace can start from it again."
+          ? "The sandbox filesystem saved in it is deleted for good, and nothing in this workspace can start from it again."
           : "Nothing in this workspace can deploy it by ID again. Deploying its definition brings it back."
       }
       confirmLabel="Delete image"

@@ -11,6 +11,7 @@ import threading
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -35,8 +36,11 @@ from tests.records import container_record, image_record
 SUITE = Path(__file__).parent
 LANGUAGES: dict[str, Any] = json.loads((SUITE / "languages.json").read_text())
 EXPECTED: dict[str, Any] = json.loads((SUITE / "options.json").read_text())
+NAMES: dict[str, Any] = json.loads((SUITE / "names.json").read_text())
 Json = dict[str, Any]
+Surface = dict[str, list[str] | None]
 ABSENT = object()
+SEARCHED = os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]])
 # What the platform fills in itself and no SDK sends.
 INTERNAL_OPTIONS = {
     "image.reference",
@@ -127,7 +131,7 @@ def environment(api: FakeApi, home: Path) -> dict[str, str]:
     inherited = {k: v for k, v in os.environ.items() if not k.startswith(("LAZYCLOUD_", "AWS_"))}
     return {
         **inherited,
-        "PATH": os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]]),
+        "PATH": SEARCHED,
         "LAZYCLOUD_HOME": str(home),
         "LAZYCLOUD_ENDPOINT": api.url,
         "LAZYCLOUD_TOKEN": TOKEN,
@@ -358,7 +362,7 @@ def test_a_sandboxs_docker_operations_run_the_command_they_name(
     }
     with running_fake_api() as api:
         ready = container_record(
-            SANDBOX_ID, SANDBOX_ID, "ready", name="scratch", kind="sandbox", timeout_seconds=600
+            SANDBOX_ID, SANDBOX_ID, "ready", name="scratch", kind="sandbox", keep_warm_seconds=600
         )
         api.route("POST", f"{sandbox}/connect")(lambda request: json_reply(ready))
         api.route("GET", sandbox)(lambda request: json_reply(ready))
@@ -438,3 +442,119 @@ def test_a_followed_container_outlives_a_change_that_cannot_be_synced_unless_it_
             limit.cancel()
     assert program.returncode == 0, stderr
     assert json.loads(stdout.splitlines()[-1]) is (ending == "accepted")
+
+
+def standard_object(name: str) -> Json:
+    described: Json = NAMES["objects"][name]
+    base = standard_object(described["extends"]) if "extends" in described else {}
+    return {
+        "new": [*base.get("new", []), *described.get("new", [])],
+        "fields": [*base.get("fields", []), *described.get("fields", [])],
+        "methods": base.get("methods", {}) | described.get("methods", {}),
+    }
+
+
+def surface(names: Json) -> Surface:
+    found: Surface = dict.fromkeys([*names["constants"], *names["aliases"]])
+    found |= names["functions"]
+    for name, values in (names["enums"] | names["errors"]).items():
+        found |= dict.fromkeys([name, *(f"{name}.{value or repr(value)}" for value in values)])
+    for name, described in names["objects"].items():
+        found[name] = described.get("new", [])
+        found |= dict.fromkeys(f"{name}.{field}" for field in described.get("fields", []))
+        found |= {f"{name}.{method}": args for method, args in described.get("methods", {}).items()}
+    for path, args in found.items():
+        for group in [arg for arg in args or [] if arg.startswith("...")]:
+            at = (args := found[path] or []).index(group)
+            found[path] = [*args[:at], *NAMES["groups"][group[3:]], *args[at + 1 :]]
+    return found
+
+
+def paths(names: Surface) -> set[str]:
+    taken = (f"{path}.{arg.strip('*?')}" for path, args in names.items() for arg in args or [])
+    return {*names, *taken} - {f"{path}." for path in names}
+
+
+def is_named(path: str, pattern: str) -> bool:
+    parts, wanted = path.split("."), pattern.replace("?", "[?]").split(".")
+    return len(parts) >= len(wanted) and all(map(fnmatchcase, parts, wanted))
+
+
+def misnamed_arguments(
+    want: list[str], got: list[str], optional: bool
+) -> Iterator[tuple[str, str]]:
+    wanted = {arg.strip("*?"): arg for arg in want}
+    positional = got[: got.index("*") if "*" in got else None]
+    given = [arg.strip("?") for arg in positional if arg.strip("?") in wanted]
+    if given != (ordered := [arg for arg in wanted if arg in given]):
+        yield "", f"takes {', '.join(given)} in this order; want {', '.join(ordered)}"
+    for arg in got:
+        name = arg.strip("*?")
+        if name not in wanted or arg == wanted[name]:
+            continue
+        if arg.startswith("*") != wanted[name].startswith("*"):
+            yield name, f"takes {arg}; want {wanted[name]}"
+        elif optional:
+            yield f"{name}?", f"{name} {'must be given' if arg.endswith('?') else 'is optional'}"
+
+
+def misnamed(language: str, found: Json) -> Iterator[str]:
+    want = surface(NAMES | {"objects": {name: standard_object(name) for name in NAMES["objects"]}})
+    got = surface(found)
+    for name, described in found["objects"].items():
+        for read in described.get("reads", []):
+            got[f"{name}.{read}"] = want.get(f"{name}.{read}")
+    only: Json = NAMES["only"][language]
+    had, missing = paths(got), paths(want) - paths(got)
+    used: set[str] = set()
+
+    def allowed(path: str) -> bool:
+        matching = {pattern for pattern in only if is_named(path, pattern)}
+        used.update(matching)
+        name, _, member = path.partition(".")
+        makers = NAMES["objects"].get(name, {}).get("made_by", [])
+        return bool(matching) or any(f"{maker}.{member}" in had for maker in makers)
+
+    extra = {path for path in had - paths(want) if not allowed(path)}
+    lines = {path: list[str]() for path in ("", *sorted(want | got))}
+    for told, names in (("lacks", missing), ("must not have", extra)):
+        by_owner: dict[str, list[str]] = {}
+        for path in sorted(names):
+            owner, _, name = path.rpartition(".")
+            if names.isdisjoint({owner, path.partition(".")[0]} - {path}):
+                by_owner.setdefault(owner, []).append(name)
+        for owner, members in by_owner.items():
+            lines[owner].append(f"{told} {', '.join(members)}")
+    for path in want.keys() & got.keys():
+        wanted, given = want[path], got[path]
+        if wanted is None or given is None:
+            if "." in path and wanted is not given:
+                kinds = ("a field", "a method")
+                kinds = kinds if wanted is None else kinds[::-1]
+                lines[path].append(f"must be {kinds[0]}, not {kinds[1]}")
+            continue
+        for name, difference in misnamed_arguments(wanted, given, found.get("optional", True)):
+            if not allowed(f"{path}.{name}"):
+                lines[path].append(difference)
+    for name, target in NAMES["aliases"].items():
+        if found["aliases"].get(name) != target:
+            lines[name].append(f"must be another name for {target}")
+    for path, differing in lines.items():
+        if differing:
+            yield f"{path or language}: {'; '.join(differing)}"
+    yield from found.get("problems", [])
+    yield from (f"only.{language}: {name} names nothing" for name in only if name not in used)
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_every_sdk_has_the_same_names(language: str) -> None:
+    read = subprocess.run(
+        LANGUAGES[language]["names"],
+        cwd=SUITE / language,
+        env={**os.environ, "PATH": SEARCHED},
+        capture_output=True,
+        text=True,
+    )
+    assert read.returncode == 0, read.stderr
+    differing = list(misnamed(language, json.loads(read.stdout)))
+    assert not differing, f"the {language} SDK against names.json:\n" + "\n".join(differing)

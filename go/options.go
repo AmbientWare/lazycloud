@@ -55,8 +55,9 @@ type Environment struct {
 // Autoscaler is how many containers a workload gets for its queued work.
 type Autoscaler struct {
 	MinContainers int
-	// MaxContainers and TasksPerContainer are 1 when zero.
-	MaxContainers     int
+	// MaxContainers is at least 1; 1 when nil.
+	MaxContainers *int
+	// TasksPerContainer is 1 when zero.
 	TasksPerContainer int
 }
 
@@ -70,7 +71,7 @@ type RetryPolicy struct {
 	MaxDelay    time.Duration
 	// RetryOn lists the failures another attempt follows; every kind without
 	// it.
-	RetryOn []FailureKind
+	RetryOn []RetryKind
 }
 
 // StartupContext is what an OnStart or OnStop hook learns about its container.
@@ -262,7 +263,8 @@ type PodOptions struct {
 	SSH bool
 }
 
-// DevboxOptions configures a development machine.
+// DevboxOptions configures a devbox. RootDisk is its disk, so
+// Resources.Disk is refused.
 type DevboxOptions struct {
 	Resources
 	Placement
@@ -272,7 +274,7 @@ type DevboxOptions struct {
 	RootDisk string
 	// Agents are the coding agents installed in a Debian or Ubuntu image; all
 	// of them when nil, none when empty.
-	Agents  []AgentHarness
+	Agents  []Agent
 	Command []string
 	Ports   map[string]int
 	// KeepWarm is how long the devbox runs without a connection: half an hour

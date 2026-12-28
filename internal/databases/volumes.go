@@ -25,12 +25,12 @@ func (d *Databases) setVolumeAutoGrow(ctx context.Context, q *Queries, row LockD
 	}
 	if req.VolumeAutoGrow == nil && req.VolumeAutoGrowLimitGiB == nil {
 		if limit != nil && *limit < volume {
-			return 0, apitypes.Invalid("the volume grows by itself to %d GiB at most; raise that limit to grow it to %d GiB", *limit, volume)
+			return 0, apitypes.Invalid("the disk grows by itself to %d GiB at most; raise that limit to grow it to %d GiB", *limit, volume)
 		}
 		return 0, nil
 	}
 	if row.BlockVolumeID == nil {
-		return 0, apitypes.Invalid("a cache keeps no data and has no volume")
+		return 0, apitypes.Invalid("a cache keeps no data and has no disk")
 	}
 	off := req.VolumeAutoGrow != nil && !*req.VolumeAutoGrow
 	if req.VolumeAutoGrowLimitGiB != nil {
@@ -38,13 +38,13 @@ func (d *Databases) setVolumeAutoGrow(ctx context.Context, q *Queries, row LockD
 	}
 	switch {
 	case off && req.VolumeAutoGrowLimitGiB != nil:
-		return 0, apitypes.Invalid("volume_auto_grow_limit_gib turns growth on; send it or volume_auto_grow false, not both")
+		return 0, apitypes.Invalid("a disk limit turns growth on; set one or turn growth off, not both")
 	case off:
 		limit = nil
 	case limit == nil:
-		return 0, apitypes.Invalid("a volume that grows by itself needs volume_auto_grow_limit_gib")
+		return 0, apitypes.Invalid("a disk that grows by itself needs a disk limit")
 	case *limit < volume || *limit > d.config.MaxVolumeGiB:
-		return 0, apitypes.Invalid("a volume grows by itself to between its size of %d GiB and %d GiB", volume, d.config.MaxVolumeGiB)
+		return 0, apitypes.Invalid("a disk grows by itself to between its size of %d GiB and %d GiB", volume, d.config.MaxVolumeGiB)
 	}
 	if err := q.SetVolumeAutoGrowLimit(ctx, SetVolumeAutoGrowLimitParams{ID: row.ID, LimitGib: limit}); err != nil {
 		return 0, fmt.Errorf("keep the volume's limit: %w", err)

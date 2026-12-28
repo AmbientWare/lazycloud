@@ -157,7 +157,7 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 		case route.State == execution.ContainerReady && route.Host != nil:
 			return execution.ReadyContainer{Container: route.ID, Host: *route.Host}, false, nil
 		case route.State == execution.ContainerDraining || route.State == execution.ContainerStopped:
-			return execution.ReadyContainer{}, false, execution.ErrPodStopped
+			return execution.ReadyContainer{}, false, execution.ErrContainerStopped
 		}
 		if err := awaitPod(ctx, wake, deadline); err != nil {
 			return execution.ReadyContainer{}, false, err

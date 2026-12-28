@@ -49,7 +49,8 @@ export function ContainerFilePreviewDialog({
 }) {
   const { path, file } = target;
   const drawable =
-    imageMimeForName(file.name) !== undefined && file.size <= CONTAINER_FILE_IMAGE_PREVIEW_BYTES;
+    imageMimeForName(file.name) !== undefined &&
+    file.size_bytes <= CONTAINER_FILE_IMAGE_PREVIEW_BYTES;
   const query = useQuery(
     containerFilePreviewQueryOptions(
       workspace,
@@ -72,10 +73,10 @@ export function ContainerFilePreviewDialog({
 
   const description = [
     contents?.label,
-    formatBytes(file.size),
+    formatBytes(file.size_bytes),
     formatMode(file.mode),
     file.owner ? `uid ${file.owner} gid ${file.group || file.owner}` : undefined,
-    file.mod_time ? `modified ${relativeTime(file.mod_time)}` : undefined,
+    file.modified_at ? `modified ${relativeTime(file.modified_at)}` : undefined,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -130,7 +131,8 @@ export function ContainerFilePreviewDialog({
             )}
             {contents.kind === "text" && read.truncated ? (
               <p className="shrink-0 border-t px-4 py-2 text-xs text-muted-foreground">
-                Showing the first {formatBytes(read.bytes.length)} of {formatBytes(file.size)}.
+                Showing the first {formatBytes(read.bytes.length)} of {formatBytes(file.size_bytes)}
+                .
               </p>
             ) : null}
           </ContentTransition>

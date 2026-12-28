@@ -18,20 +18,26 @@ import (
 
 // DeployedApp is an app deployed in a workspace, whatever language it is
 // written in. Packages written by `lazycloud app export` call its workloads
-// through the Deployed types, always in that workspace.
+// through the Deployed types, always in that workspace; without one it is the
+// workspace the context selects.
 type DeployedApp struct{ Workspace, Name string }
 
-func (a DeployedApp) in(ctx context.Context) context.Context { return WithWorkspace(ctx, a.Workspace) }
+func (a DeployedApp) in(ctx context.Context) context.Context {
+	if a.Workspace == "" {
+		return ctx
+	}
+	return WithWorkspace(ctx, a.Workspace)
+}
 
 // DeployedFunction is a function of a DeployedApp. Its calls run the active
-// release, as those of a Lookup do.
+// release.
 type DeployedFunction[In, Out any] struct {
 	App  DeployedApp
 	Name string
 }
 
 func (f DeployedFunction[In, Out]) function() *Function[In, Out] {
-	return Lookup[In, Out](f.App.Name, f.Name)
+	return &Function[In, Out]{app: NewApp(f.App.Name), kind: KindFunction, name: f.Name}
 }
 
 // Remote is Function.Remote.
@@ -69,13 +75,18 @@ type DeployedEndpoint[In, Out any] struct {
 	Timeout time.Duration
 }
 
-// Request calls the endpoint and reads its answer. An answer that is not a
-// success is an APIError, except when Out is *Response, which holds any.
-func (e DeployedEndpoint[In, Out]) Request(ctx context.Context, in In) (Out, error) {
+// Call calls the endpoint and reads its answer. An answer that is not a
+// success is an APIError.
+func (e DeployedEndpoint[In, Out]) Call(ctx context.Context, in In) (Out, error) {
+	return readAnswer[Out](e.Request(ctx, in))
+}
+
+// Request calls the endpoint and returns its answer, whatever its status.
+func (e DeployedEndpoint[In, Out]) Request(ctx context.Context, in In) (*Response, error) {
 	endpoint := Endpoint[In, Out]{app: NewApp(e.App.Name), name: e.Name, options: EndpointOptions{
 		Methods: e.Methods, HTTPOptions: HTTPOptions{Timeout: e.Timeout},
 	}}
-	return readAnswer[Out](endpoint.Request(e.App.in(ctx), in, Target{Via: ViaDeployed}))
+	return endpoint.Request(e.App.in(ctx), in, Target{Via: ViaDeployed})
 }
 
 // DeployedWeb is a web app of a DeployedApp.
@@ -97,7 +108,7 @@ func (w DeployedWeb) Request(ctx context.Context, r WebRequest) (*Response, erro
 // field goes: `path:"name"`, `query:"name"`, `header:"name"` or `body:"json"`,
 // with ",omitzero" for one that is left out when it is zero.
 func CallRoute[Out any](ctx context.Context, web DeployedWeb, method, path string, in any) (Out, error) {
-	request := WebRequest{Method: method, Path: path, Query: url.Values{}, Header: http.Header{}}
+	request := WebRequest{Method: method, Path: path, Query: url.Values{}, Headers: http.Header{}}
 	given := reflect.ValueOf(in)
 	if given.Kind() != reflect.Struct {
 		var none Out
@@ -137,7 +148,7 @@ func (r *WebRequest) place(field reflect.StructField, value reflect.Value) error
 			r.Query[name] = append(r.Query[name], texts...)
 		case "header":
 			if len(texts) > 0 {
-				r.Header.Set(name, strings.Join(texts, ","))
+				r.Headers.Set(name, strings.Join(texts, ","))
 			}
 		}
 		return nil
@@ -190,6 +201,10 @@ func readAnswer[Out any](response *Response, err error) (Out, error) {
 	case *None:
 	case *[]byte:
 		*into = response.Body
+	case *jsontext.Value:
+		if *into = response.Body; !response.isJSON() {
+			*into, err = jsontext.AppendQuote(nil, response.Body)
+		}
 	default:
 		target := reflect.ValueOf(into).Elem()
 		if !response.isJSON() && readsText(target.Type()) {

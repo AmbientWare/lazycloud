@@ -42,7 +42,7 @@ export type LanguageSamples = {
       project: string[];
       process: string;
     };
-    services: WorkloadSample & { kind: string };
+    web: WorkloadSample;
     pods: WorkloadSample;
     schedules: WorkloadSample;
   };

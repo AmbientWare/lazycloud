@@ -87,7 +87,7 @@ function DatabaseCard({
   workspace: string;
   database: Schemas["Database"];
 }) {
-  const { status, volume } = database;
+  const { status, disk } = database;
   return (
     <article className="interactive-panel panel min-w-0 rounded-md">
       <Link
@@ -115,11 +115,11 @@ function DatabaseCard({
             <span className="ml-2 text-muted-foreground">{formatCompute(database)}</span>
           </CardFact>
           <CardFact label="Disk">
-            {volume ? diskUsageLabel(volume) : <span className="text-muted-foreground">None</span>}
+            {disk ? diskUsageLabel(disk) : <span className="text-muted-foreground">None</span>}
           </CardFact>
           <CardFact label="High availability">
             {database.high_availability ? (
-              "Standby in another zone"
+              "Standby in another availability zone"
             ) : (
               <span className="text-muted-foreground">Off</span>
             )}

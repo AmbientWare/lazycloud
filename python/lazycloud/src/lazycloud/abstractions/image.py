@@ -1,58 +1,55 @@
 from __future__ import annotations
 
-import builtins
 import copy
 import fnmatch
 import hashlib
 import io
 import json
+import os
 import zipfile
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Self, TypedDict, Unpack
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from lazycloud._shared.errors import rejected_values
+from lazycloud._shared.gpu import gpu_model
 from lazycloud._shared.image_building import load_requirements_file, sanitize_python_packages
 from lazycloud._shared.image_building.authoring import (
     DEFAULT_PYTHON_VERSION,
     PROJECT_BUILD_STEP_KINDS,
+    Architecture,
     ImageBuildStep,
     ImageBuildStepKind,
-    LinuxArchitecture,
 )
 from lazycloud._shared.image_building.credentials import (
-    ImageCredentialEnvVar,
-    ImageCredentialInput,
-    credential_key_names,
+    GOOGLE_CREDENTIALS,
+    ImageCredentials,
+    credential_names,
     dedupe_names,
-    resolve_registry_credentials,
 )
 from lazycloud._shared.image_building.python import normalize_python_version, python_minor_version
 from lazycloud._shared.paths import path_within
-from lazycloud.agent_harness import AgentHarness, agent_install_commands
+from lazycloud.agents import Agent, agent_install_commands
+from lazycloud.exceptions import ConfigurationError
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.image_project import ImageProject
     from lazycloud.clients.api import ApiClient
-    from lazycloud.contracts import api, app
+    from lazycloud.contracts import app
     from lazycloud.contracts.api import ImageDefinition
-    from lazycloud.terminal import Terminal
+    from lazycloud.results import ImageInfo
 
 
 @dataclass(frozen=True)
-class ImageBuildResult:
-    success: bool
-    architecture: LinuxArchitecture
-    image_id: str = ""
+class BuiltImage:
+    architecture: Architecture
+    image_id: str
     python_version: str | None = None
-    build_id: str = ""
-    error: str = ""
 
     def spec_fields(self) -> dict[str, str]:
-        """How a workload's spec names this image."""
         fields = {"image_id": self.image_id}
         if self.python_version is not None:
             fields["python_version"] = python_minor_version(self.python_version)
@@ -61,187 +58,139 @@ class ImageBuildResult:
 
 @dataclass(frozen=True)
 class ImageVerification:
-    """Whether the platform accepts an image definition and has its image ready."""
+    """Whether the platform accepts an image and has it ready, and why not."""
 
     image_id: str
     valid: bool
-    exists: bool
-    build_id: str = ""
+    ready: bool
     reason: str = ""
-    python_version: str | None = None
-    architecture: LinuxArchitecture | None = None
+    build_id: str = ""
 
 
 @dataclass(frozen=True)
 class ImageBuildContext:
-    path: str
     digest: str
     data: bytes
-    files: tuple[str, ...] = field(default_factory=tuple)
 
 
-@dataclass(init=False)
+class ProjectImageOptions(TypedDict, total=False):
+    """The options of `Image` that go with a project's own dependencies.
+
+    The project's folder is the build context, and `include` adds to the files of
+    it that the install reads.
+    """
+
+    base: str | None
+    credentials: ImageCredentials
+    include: Sequence[str]
+    python_version: str | None
+    python_packages: Sequence[str] | str | Path
+    commands: Sequence[str]
+    env: Mapping[str, str]
+    secrets: Sequence[str]
+    docker: bool
+    gpu: str | None
+    architecture: Architecture | str | None
+    workspace: str | None
+
+
 class Image:
-    architecture: LinuxArchitecture = LinuxArchitecture.Amd64
-    follows_machine: bool = True
-    """No architecture was chosen: the image is built for the joined machine
-    its workload is pinned to, and for amd64 where it is pinned to none."""
-    base: str | None = None
-    python_version: str | None = DEFAULT_PYTHON_VERSION
-    """None for an image that installs no Python."""
-    packages: tuple[str, ...] = field(default_factory=tuple)
-    commands: tuple[str, ...] = field(default_factory=tuple)
-    build_steps: tuple[ImageBuildStep, ...] = field(default_factory=tuple)
-    env_vars: tuple[tuple[str, str], ...] = field(default_factory=tuple)
-    dockerfile_content: str | None = None
-    context_path: str | None = None
-    credential_keys: tuple[str, ...] = field(default_factory=tuple)
-    credential_values: tuple[tuple[str, str], ...] = field(default_factory=tuple)
-    secrets: tuple[str, ...] = field(default_factory=tuple)
-    gpu_hint: str | None = None
-    explicit_image_id: str | None = None
-    include_files_patterns: tuple[str, ...] = field(default_factory=tuple)
-    agent_harnesses: tuple[AgentHarness, ...] = ()
+    """What a workload's containers start from.
+
+    Give `id` for an image that is already built, and nothing else with it.
+    The rest is built in this order: `base` or `dockerfile`, Python and
+    `python_packages`, Docker, then `commands`.
+
+    Args:
+        id: An image the workspace built or published.
+        base: A registry image to start from.
+        credentials: What the registry of `base` asks for: the names of
+            environment variables to read, or a mapping with their values.
+        dockerfile: The path of a Dockerfile to build. It names its own base.
+        context_dir: The build context, by default the Dockerfile's folder.
+        include: The paths or patterns of the context the build reads, by default all.
+        python_version: The Python to install, such as "3.13".
+        python_packages: Requirements, or the path of a requirements file.
+        commands: Shell commands to run, in order.
+        env: Environment variables of the build and of every container.
+        secrets: Workspace secrets the build reads.
+        docker: Install Docker.
+        gpu: The GPU model to build on.
+        architecture: "amd64" or "arm64". Without it, that of the machine the
+            workload names, or else amd64.
+        workspace: The workspace `build`, `verify` and `delete` act in.
+    """
 
     def __init__(
         self,
-        python_version: str = "python3.12",
-        python_packages: Sequence[str] | str = (),
-        commands: Sequence[str] = (),
-        base_image: str | None = None,
-        base_image_creds: ImageCredentialInput = None,
-        env_vars: Mapping[str, str] | Sequence[str] | str | None = None,
-        image_id: str | None = None,
-        architecture: LinuxArchitecture | str | None = None,
-    ) -> None:
-        if image_id is not None and not image_id.strip():
-            raise ValueError("An image ID cannot be blank")
-        self.architecture = (
-            LinuxArchitecture.Amd64 if architecture is None else LinuxArchitecture(architecture)
-        )
-        self.follows_machine = architecture is None and image_id is None
-        self.python_version = normalize_python_version(str(python_version))
-        self.base = base_image or None
-        self.packages = tuple(_constructor_python_packages(python_packages))
-        self.commands = tuple(str(command) for command in commands)
-        self.build_steps = ()
-        self.env_vars = ()
-        self.dockerfile_content = None
-        self.context_path = None
-        self.credential_keys = tuple(credential_key_names(base_image_creds))
-        self.credential_values = _credential_values(base_image_creds)
-        self.secrets = ()
-        self.gpu_hint = None
-        self.explicit_image_id = image_id
-        self.include_files_patterns = ()
-        if env_vars is not None:
-            self.with_envs(env_vars)
-
-    @classmethod
-    def from_registry(
-        cls,
-        image_uri: str,
-        credentials: ImageCredentialInput = None,
+        id: str | None = None,
         *,
-        python_version: str = DEFAULT_PYTHON_VERSION,
-    ) -> Self:
-        return cls(
-            base_image=image_uri, base_image_creds=credentials, python_version=python_version
+        base: str | None = None,
+        credentials: ImageCredentials = None,
+        dockerfile: str | Path | None = None,
+        context_dir: str | Path | None = None,
+        include: Sequence[str] = (),
+        python_version: str | None = None,
+        python_packages: Sequence[str] | str | Path = (),
+        commands: Sequence[str] = (),
+        env: Mapping[str, str] | None = None,
+        secrets: Sequence[str] = (),
+        docker: bool = False,
+        gpu: str | None = None,
+        architecture: Architecture | str | None = None,
+        workspace: str | None = None,
+    ) -> None:
+        if id is not None:
+            if not id.strip():
+                raise ValueError("an image ID cannot be blank")
+            built_from = (base, credentials, dockerfile, context_dir, include, python_version)
+            added = (python_packages, commands, env, secrets, docker, gpu, architecture)
+            if any(built_from) or any(added):
+                raise ValueError("an image with an ID is already built; set nothing else with it")
+        if dockerfile is not None and base:
+            raise ValueError("a Dockerfile names its own base image; set dockerfile or base")
+        self._id = id
+        self._workspace = workspace
+        self._architecture = Architecture(architecture or Architecture.amd64)
+        self._follows_machine = architecture is None and id is None
+        self._base = base or None
+        self._credentials = credentials
+        self._python_version: str | None = normalize_python_version(
+            python_version or DEFAULT_PYTHON_VERSION
         )
-
-    @classmethod
-    def from_id(cls, image_id: str) -> Self:
-        return cls(image_id=image_id)
-
-    @classmethod
-    def from_manifest(cls, declared: app.Image) -> Self:
-        """The image a program described in its manifest, built as one defined here is."""
-        from lazycloud.contracts.api import ImageDefinition
-
-        if declared.image_id is not None:
-            return cls.from_id(declared.image_id)
-        definition = ImageDefinition.model_validate(declared.definition or {})
-        release = definition.python_version
-        image = cls(
-            python_packages=[package.root for package in definition.python_packages or ()],
-            commands=[command.root for command in definition.commands or ()],
-            base_image=definition.base_image,
-            base_image_creds=definition.base_image_credentials,
-            architecture=definition.architecture.value,
+        self._python_packages = _python_packages(python_packages)
+        self._project_steps: tuple[ImageBuildStep, ...] = ()
+        self._steps = (
+            *([ImageBuildStep(kind=ImageBuildStepKind.docker)] if docker else []),
+            *_shell_steps(commands),
         )
-        image.python_version = (
-            f"micromamba{release}" if release is not None and definition.micromamba else release
-        )
-        image.follows_machine = declared.follows_machine
-        image.build_steps = tuple(
-            ImageBuildStep.model_validate(step.model_dump(exclude_none=True))
-            for step in definition.steps or ()
-        )
-        image.env_vars = tuple((definition.env or {}).items())
-        image.dockerfile_content = definition.dockerfile
-        image.secrets = tuple(secret.root for secret in definition.secrets or ())
-        image.gpu_hint = definition.gpu
-        image.agent_harnesses = tuple(
-            AgentHarness(harness) for harness in declared.agent_harnesses or ()
-        )
-        if declared.context is not None:
-            image.context_path = declared.context.directory
-            image.include_files_patterns = tuple(declared.context.include or ())
-        return image
-
-    @staticmethod
-    def list(
-        client: ApiClient | None = None, *, workspace: str | None = None
-    ) -> builtins.list[api.Image]:
-        """The images the workspace built or published, newest first."""
-        from lazycloud.abstractions.image_build import session
-        from lazycloud.clients.api import pages
-
-        selected_client, selected = session(client, workspace)
-        return [
-            image
-            for page in pages(lambda cursor: selected_client.list_images(selected, cursor=cursor))
-            for image in page.images
-        ]
-
-    def delete(self, client: ApiClient | None = None, *, workspace: str | None = None) -> None:
-        """Delete this image from the workspace; refused while something there uses it."""
-        from lazycloud.abstractions.image_build import session
-
-        selected_client, selected = session(client, workspace)
-        image_id = self.explicit_image_id
-        if image_id is None:
-            resolved = self.verify(selected_client, workspace=selected)
-            if not resolved.valid:
-                raise ValueError(f"invalid image definition: {resolved.reason}")
-            image_id = resolved.image_id
-        selected_client.delete_image(selected, image_id)
-
-    @classmethod
-    def from_dockerfile(cls, path: str | Path, context_dir: str | Path | None = None) -> Self:
-        return cls()._with_dockerfile(path, context_dir=context_dir)
+        self._env = dict(env or {})
+        self._secrets = tuple(secrets)
+        self._gpu = None if gpu is None else gpu_model(gpu)
+        self._agents: tuple[Agent, ...] = ()
+        self._dockerfile: str | None = None
+        self._context: Path | None = None
+        self._include = tuple(_context_pattern(pattern) for pattern in include)
+        if dockerfile is not None:
+            self._dockerfile = Path(dockerfile).read_text(encoding="utf-8")
+            self._context = Path(dockerfile).parent
+        elif include:
+            self._context = Path()
+        if context_dir is not None:
+            self._context = Path(context_dir)
 
     @classmethod
     def from_uv(
         cls,
         path: str | Path = ".",
         *,
-        python_version: str | None = None,
         extras: Sequence[str] = (),
         groups: Sequence[str] = (),
-        base_image: str | None = None,
-        base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str | None = None,
+        **options: Unpack[ProjectImageOptions],
     ) -> Self:
+        """The locked dependencies of a uv project, with the other options of `Image`."""
         return cls._from_python_project(
-            ImageBuildStepKind.UvProject,
-            path,
-            python_version=python_version,
-            extras=extras,
-            groups=groups,
-            base_image=base_image,
-            base_image_creds=base_image_creds,
-            architecture=architecture,
+            ImageBuildStepKind.uv_project, path, extras, groups, options
         )
 
     @classmethod
@@ -249,22 +198,13 @@ class Image:
         cls,
         path: str | Path = ".",
         *,
-        python_version: str | None = None,
         extras: Sequence[str] = (),
         groups: Sequence[str] = (),
-        base_image: str | None = None,
-        base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str | None = None,
+        **options: Unpack[ProjectImageOptions],
     ) -> Self:
+        """The locked dependencies of a Poetry project, with the other options of `Image`."""
         return cls._from_python_project(
-            ImageBuildStepKind.PoetryProject,
-            path,
-            python_version=python_version,
-            extras=extras,
-            groups=groups,
-            base_image=base_image,
-            base_image_creds=base_image_creds,
-            architecture=architecture,
+            ImageBuildStepKind.poetry_project, path, extras, groups, options
         )
 
     @classmethod
@@ -272,219 +212,177 @@ class Image:
         cls,
         path: str | Path = ".",
         *,
-        python_version: str | None = None,
         extras: Sequence[str] = (),
         groups: Sequence[str] = (),
-        base_image: str | None = None,
-        base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str | None = None,
+        **options: Unpack[ProjectImageOptions],
     ) -> Self:
-        return cls._from_python_project(
-            ImageBuildStepKind.Pyproject,
-            path,
-            python_version=python_version,
-            extras=extras,
-            groups=groups,
-            base_image=base_image,
-            base_image_creds=base_image_creds,
-            architecture=architecture,
-        )
+        """The dependencies a pyproject.toml lists, with the other options of `Image`."""
+        return cls._from_python_project(ImageBuildStepKind.pyproject, path, extras, groups, options)
 
     @classmethod
     def from_micromamba(
-        cls,
-        path: str | Path = "environment.yml",
-        *,
-        python_version: str | None = None,
-        base_image: str | None = None,
-        base_image_creds: ImageCredentialInput = None,
-        architecture: LinuxArchitecture | str | None = None,
+        cls, path: str | Path = "environment.yml", **options: Unpack[ProjectImageOptions]
     ) -> Self:
+        """The dependencies of a conda environment file, with the other options of `Image`."""
         from lazycloud.abstractions.image_project import load_conda_environment
 
-        return cls._from_project(
-            load_conda_environment(path, python_version=python_version),
-            base_image=base_image,
-            base_image_creds=base_image_creds,
-            architecture=architecture,
-        )
+        project = load_conda_environment(path, python_version=options.get("python_version"))
+        return cls._from_project(project, options)
 
     @classmethod
     def _from_python_project(
         cls,
         kind: ImageBuildStepKind,
         path: str | Path,
-        *,
-        python_version: str | None,
         extras: Sequence[str],
         groups: Sequence[str],
-        base_image: str | None,
-        base_image_creds: ImageCredentialInput,
-        architecture: LinuxArchitecture | str | None,
+        options: ProjectImageOptions,
     ) -> Self:
         from lazycloud.abstractions.image_project import load_python_project
 
-        return cls._from_project(
-            load_python_project(
-                path, kind=kind, python_version=python_version, extras=extras, groups=groups
-            ),
-            base_image=base_image,
-            base_image_creds=base_image_creds,
-            architecture=architecture,
+        project = load_python_project(
+            path,
+            kind=kind,
+            python_version=options.get("python_version"),
+            extras=extras,
+            groups=groups,
         )
+        return cls._from_project(project, options)
 
     @classmethod
-    def _from_project(
-        cls,
-        project: ImageProject,
-        *,
-        base_image: str | None,
-        base_image_creds: ImageCredentialInput,
-        architecture: LinuxArchitecture | str | None,
-    ) -> Self:
-        image = cls(
-            python_version=project.python_version,
-            base_image=base_image,
-            base_image_creds=base_image_creds,
-            architecture=architecture,
+    def _from_project(cls, project: ImageProject, options: ProjectImageOptions) -> Self:
+        if refused := options.keys() - ProjectImageOptions.__annotations__.keys():
+            raise TypeError(f"an image of a project does not take {', '.join(sorted(refused))}")
+        options["python_version"] = project.python_version
+        image = cls(**options)
+        image._context = project.root
+        image._include = (*project.context_entries, *image._include)
+        # `uv sync` and `poetry sync` remove what the project does not name, so the
+        # packages added to it come after.
+        image._project_steps = (
+            project.step,
+            *_package_steps(ImageBuildStepKind.pip, image._python_packages),
         )
-        image.context_path = str(project.root)
-        image.include_files_patterns = project.context_entries
-        image.build_steps = (project.step,)
+        image._python_packages = ()
         return image
 
-    def add_commands(self, commands: Sequence[str]) -> Self:
-        self.build_steps = (
-            *self.build_steps,
-            *(
-                ImageBuildStep(kind=ImageBuildStepKind.Shell, command=command)
-                for command in commands
-            ),
-        )
-        return self
+    @classmethod
+    def _from_manifest(cls, declared: app.Image) -> Self:
+        from lazycloud.contracts.api import ImageDefinition
 
-    def add_python_packages(self, packages: Sequence[str] | str | Path) -> Self:
-        values = _packages_or_requirements(packages, missing_file_error=True)
-        self.build_steps = (
-            *self.build_steps,
-            *(
-                ImageBuildStep(kind=ImageBuildStepKind.Pip, args=[package])
-                for package in sanitize_python_packages(values)
-            ),
+        if declared.image_id is not None:
+            return cls(declared.image_id)
+        definition = ImageDefinition.model_validate(declared.definition or {})
+        release = definition.python_version
+        image = cls(
+            base=definition.base_image,
+            credentials=definition.base_image_credentials,
+            architecture=definition.architecture.value,
+            env=definition.env,
+            secrets=[secret.root for secret in definition.secrets or ()],
+            gpu=definition.gpu,
         )
-        return self
+        image._python_version = (
+            f"micromamba{release}" if release is not None and definition.micromamba else release
+        )
+        image._python_packages = tuple(package.root for package in definition.python_packages or ())
+        image._follows_machine = declared.follows_machine
+        image._steps = (
+            *(
+                ImageBuildStep.model_validate(step.model_dump(exclude_none=True))
+                for step in definition.steps or ()
+            ),
+            *_shell_steps([command.root for command in definition.commands or ()]),
+        )
+        image._dockerfile = definition.dockerfile
+        image._agents = tuple(Agent(agent) for agent in declared.agents or ())
+        if declared.context is not None:
+            image._context = Path(declared.context.directory)
+            image._include = tuple(declared.context.include or ())
+        return image
 
     def add_micromamba_packages(
-        self,
-        packages: Sequence[str] | str | Path,
-        *,
-        channels: Sequence[str] = (),
+        self, packages: Sequence[str] | str | Path, *, channels: Sequence[str] = ()
     ) -> Self:
-        if not (self.python_version or "").startswith("micromamba"):
-            msg = "micromamba must be enabled before adding micromamba packages"
-            raise ValueError(msg)
-        values = [
-            *sanitize_python_packages(_packages_or_requirements(packages, missing_file_error=True))
-        ]
-        values.extend(f"-c {channel}" for channel in channels)
-        self.build_steps = (
-            *self.build_steps,
-            *(
-                ImageBuildStep(kind=ImageBuildStepKind.Micromamba, args=[package])
-                for package in values
+        """Install conda packages into an image made by `from_micromamba`."""
+        if not (self._python_version or "").startswith("micromamba"):
+            raise ValueError("micromamba must be enabled before adding micromamba packages")
+        self._project_steps = (
+            *self._project_steps,
+            *_package_steps(
+                ImageBuildStepKind.micromamba,
+                [*_python_packages(packages), *(f"-c {channel}" for channel in channels)],
             ),
         )
         return self
 
-    def with_envs(
-        self,
-        env_vars: Mapping[str, str] | Sequence[str] | str,
-        *,
-        clear: bool = False,
-    ) -> Self:
-        values = tuple(_env_items(env_vars))
-        self.env_vars = values if clear else (*self.env_vars, *values)
-        return self
+    def build(self) -> ImageInfo:
+        """Make the image ready, building it unless it already is, and print the build's log.
 
-    def _with_dockerfile(self, path: str | Path, *, context_dir: str | Path | None = None) -> Self:
-        if self.base is not None:
-            msg = "dockerfile builds cannot also set a custom base image"
-            raise ValueError(msg)
-        dockerfile_path = Path(path)
-        context = Path(context_dir) if context_dir is not None else dockerfile_path.parent
-        self.dockerfile_content = dockerfile_path.read_text(encoding="utf-8")
-        self.context_path = str(context)
-        return self
-
-    def add_local_path(self, pattern: str = "*") -> Self:
-        path = Path(pattern).as_posix()
-        if path == ".":
-            path = "*"
-        self.context_path = self.context_path or "."
-        self.include_files_patterns = (*self.include_files_patterns, path)
-        return self
-
-    def with_secrets(self, secrets: Sequence[str]) -> Self:
-        self.secrets = (*self.secrets, *secrets)
-        return self
-
-    def build_with_gpu(self, hint: str) -> Self:
-        self.gpu_hint = hint
-        return self
-
-    def with_docker(self) -> Self:
-        self.build_steps = (*self.build_steps, ImageBuildStep(kind=ImageBuildStepKind.Docker))
-        return self
-
-    def get_credentials_from_env(self, env: Mapping[str, str] | None = None) -> dict[str, str]:
-        resolved = {key: value for key, value in self.credential_values if key and value}
-        unresolved_keys = [key for key in dedupe_names(self.credential_keys) if key not in resolved]
-        if unresolved_keys:
-            resolved.update(resolve_registry_credentials(unresolved_keys, env=env))
-        return _registry_credentials_for_transport(resolved)
-
-    def definition(
-        self,
-        env: Mapping[str, str] | None = None,
-        context_sha256: str | None = None,
-    ) -> ImageDefinition:
-        """The API definition of this image.
-
-        Credentials named in `base_image_creds` come from `env`, or from the
-        process environment when it is None. Without `context_sha256`, an image
-        with a build context uses the digest of its local archive.
+        Raises ImageBuildError when the platform refuses it or its build fails.
         """
-        fields: dict[str, Any] = {"architecture": self.architecture.value}
-        if self.python_version is not None:
-            release = normalize_python_version(self.python_version)
+        from lazycloud.abstractions.image_build import ImageBuildOperation
+        from lazycloud.control import api_session
+        from lazycloud.terminal import Terminal
+
+        client, workspace = api_session(self._workspace)
+        with ImageBuildOperation(self, client, workspace, Terminal()) as operation:
+            operation.verify()
+            return operation.finish()
+
+    def verify(self) -> ImageVerification:
+        """Ask whether the image is ready, without building it.
+
+        One the platform refuses has `valid=False`, and `reason` says why.
+        """
+        from lazycloud.abstractions.image_build import resolve_image
+        from lazycloud.control import api_session
+
+        return resolve_image(self, *api_session(self._workspace)).verification
+
+    def delete(self) -> None:
+        """Delete this image from the workspace; refused while something there uses it."""
+        from lazycloud.abstractions.image_build import resolve_image
+        from lazycloud.control import api_session
+        from lazycloud.exceptions import ImageBuildError
+
+        client, workspace = api_session(self._workspace)
+        image_id = self._id
+        if image_id is None:
+            resolved = resolve_image(self, client, workspace).verification
+            if not resolved.valid:
+                raise ImageBuildError(resolved.reason)
+            image_id = resolved.image_id
+        client.delete_image(workspace, image_id)
+
+    def _definition(self, context_sha256: str | None = None) -> ImageDefinition:
+        fields: dict[str, Any] = {"architecture": self._architecture.value}
+        if self._python_version is not None:
+            release = normalize_python_version(self._python_version)
             fields["python_version"] = release.removeprefix("micromamba")
             if release.startswith("micromamba"):
                 fields["micromamba"] = True
-        if self.base is not None:
-            fields["base_image"] = self.base
-        credentials = self.get_credentials_from_env(env)
-        if credentials:
+        if self._base is not None:
+            fields["base_image"] = self._base
+        if credentials := _registry_credentials(self._credentials):
             fields["base_image_credentials"] = credentials
-        if self.packages:
-            fields["python_packages"] = list(self.packages)
-        steps = [*self.build_steps, *self._agent_steps()]
-        if steps:
+        if self._python_packages:
+            fields["python_packages"] = list(self._python_packages)
+        agents = _shell_steps(agent_install_commands(self._agents, self._architecture))
+        if steps := [*self._project_steps, *self._steps, *agents]:
             fields["steps"] = [
                 step.model_dump(mode="json", exclude_defaults=True) for step in steps
             ]
-        if self.commands:
-            fields["commands"] = list(self.commands)
-        if self.env_vars:
-            fields["env"] = dict(self.env_vars)
-        if self.dockerfile_content is not None:
-            fields["dockerfile"] = self.dockerfile_content
-        if self._has_context():
+        if self._env:
+            fields["env"] = self._env
+        if self._dockerfile is not None:
+            fields["dockerfile"] = self._dockerfile
+        if self._context is not None:
             fields["context"] = {"sha256": context_sha256 or self._context_archive().digest}
-        secrets = dedupe_names(self.secrets)
-        if secrets:
+        if secrets := dedupe_names(self._secrets):
             fields["secrets"] = secrets
-        if self.gpu_hint:
-            fields["gpu"] = self.gpu_hint
+        if self._gpu:
+            fields["gpu"] = self._gpu.value
         from lazycloud.contracts.api import ImageDefinition
 
         try:
@@ -492,88 +390,51 @@ class Image:
         except ValidationError as exc:
             raise ValueError(f"invalid image definition: {rejected_values(exc)}") from exc
 
-    def verify(
-        self,
-        client: ApiClient | None = None,
-        *,
-        force_rebuild: bool = False,
-        env: Mapping[str, str] | None = None,
-        workspace: str | None = None,
-    ) -> ImageVerification:
-        """Resolve the image without building it.
+    def _uploaded_definition(self, client: ApiClient, workspace: str) -> ImageDefinition:
+        if self._context is None:
+            return self._definition()
+        context = self._context_archive()
+        client.store_source(workspace, context.digest, context.data)
+        return self._definition(context.digest)
 
-        A definition the platform rejects returns `valid=False` with the reason.
-        `force_rebuild` reports a ready image as missing.
-        """
-        from lazycloud.abstractions.image_build import session, verify_definition, verify_id
-
-        api, selected = session(client, workspace)
-        if self.explicit_image_id is not None:
-            return verify_id(api, selected, self.explicit_image_id)
-        definition = self._prepared_definition(api, selected, env)
-        return verify_definition(api, selected, definition, force_rebuild=force_rebuild)
-
-    def exists(
-        self,
-        client: ApiClient | None = None,
-        *,
-        force_rebuild: bool = False,
-        env: Mapping[str, str] | None = None,
-        workspace: str | None = None,
-    ) -> tuple[bool, ImageBuildResult]:
-        verification = self.verify(
-            client, force_rebuild=force_rebuild, env=env, workspace=workspace
-        )
-        from lazycloud.abstractions.image_build import verification_result
-
-        return verification.exists, verification_result(self, verification)
-
-    def build(
-        self,
-        client: ApiClient | None = None,
-        *,
-        terminal: Terminal | None = None,
-        env: Mapping[str, str] | None = None,
-        machine: str = "",
-        workspace: str | None = None,
-    ) -> ImageBuildResult:
-        """Make the image ready, building it unless it already is."""
-        from lazycloud.abstractions.image_build import ImageBuildOperation, session
-
-        api, selected = session(client, workspace)
-        with ImageBuildOperation(
-            self, api, selected, terminal=terminal, env=env, machine=machine
-        ) as operation:
-            operation.verify()
-            return operation.finish()
-
-    def on(self, architecture: LinuxArchitecture) -> Image:
+    def _on(self, architecture: Architecture) -> Image:
         """This image for a machine of `architecture`.
 
         An image that names its architecture, or an image ID, is returned as
         it is; the server refuses it on a machine of another architecture.
         """
-        if not self.follows_machine or architecture is self.architecture:
+        if not self._follows_machine or architecture is self._architecture:
             return self
         image = copy.copy(self)
-        image.architecture = architecture
+        image._architecture = architecture
         return image
 
-    def _agent_steps(self) -> list[ImageBuildStep]:
-        return [
-            ImageBuildStep(kind=ImageBuildStepKind.Shell, command=command)
-            for command in agent_install_commands(self.agent_harnesses, self.architecture)
-        ]
+    @classmethod
+    def _without_python(cls) -> Self:
+        image = cls()
+        image._python_version = None
+        return image
 
-    def _has_context(self) -> bool:
-        return self.context_path is not None
+    def _with_agents(self, agents: Sequence[Agent]) -> Image:
+        if not agents:
+            return self
+        if self._id is not None:
+            raise ValueError(
+                "agents cannot be installed in an image with an ID, which is already built; "
+                "pass agents=[]"
+            )
+        image = copy.copy(self)
+        image._agents = tuple(agents)
+        return image
 
     def _context_archive(self) -> ImageBuildContext:
         from lazycloud.abstractions.image_project import project_context_files
 
-        context = Path(self.context_path or ".").expanduser().resolve()
-        patterns = _inside_context(context, self.include_files_patterns)
-        if any(step.kind in PROJECT_BUILD_STEP_KINDS for step in self.build_steps):
+        context = (self._context or Path()).expanduser().resolve()
+        patterns = _inside_context(context, self._include)
+        if any(
+            step.kind in PROJECT_BUILD_STEP_KINDS for step in (*self._project_steps, *self._steps)
+        ):
             files = project_context_files(context, patterns)
         else:
             files = _context_files(context, patterns)
@@ -589,35 +450,54 @@ class Image:
                 with source.open("rb") as handle:
                     archive.writestr(info, handle.read())
         data = buffer.getvalue()
-        return ImageBuildContext(
-            path=str(context),
-            digest=hashlib.sha256(data).hexdigest(),
-            data=data,
-            files=tuple(str(path).replace("\\", "/") for path in files),
+        return ImageBuildContext(digest=hashlib.sha256(data).hexdigest(), data=data)
+
+
+def images(*, workspace: str | None = None) -> Iterator[ImageInfo]:
+    """The images the workspace built or published, newest first."""
+    from lazycloud.clients.api import pages
+    from lazycloud.control import api_session
+
+    client, selected = api_session(workspace)
+    for page in pages(lambda cursor: client.list_images(selected, cursor=cursor)):
+        yield from page.images
+
+
+def _shell_steps(commands: Sequence[str]) -> tuple[ImageBuildStep, ...]:
+    return tuple(
+        ImageBuildStep(kind=ImageBuildStepKind.shell, command=command) for command in commands
+    )
+
+
+def _package_steps(kind: ImageBuildStepKind, packages: Sequence[str]) -> tuple[ImageBuildStep, ...]:
+    return tuple(ImageBuildStep(kind=kind, args=[package]) for package in packages)
+
+
+def _python_packages(packages: Sequence[str] | str | Path) -> tuple[str, ...]:
+    if not isinstance(packages, str | Path):
+        return tuple(sanitize_python_packages(tuple(packages)))
+    if not Path(packages).is_file():
+        raise ValueError(
+            f"there is no requirements file at {packages}; "
+            "give a list of packages or the path of a requirements file"
         )
-
-    def _prepared_definition(
-        self, client: ApiClient, workspace: str, env: Mapping[str, str] | None
-    ) -> ImageDefinition:
-        if not self._has_context():
-            return self.definition(env)
-        context = self._context_archive()
-        client.store_source(workspace, context.digest, context.data)
-        return self.definition(env, context_sha256=context.digest)
+    return tuple(load_requirements_file(packages))
 
 
-def _credential_values(
-    credentials: ImageCredentialInput,
-) -> tuple[tuple[str, str], ...]:
-    if isinstance(credentials, Mapping):
-        return tuple((str(key), str(value)) for key, value in credentials.items() if value)
-    return ()
-
-
-def _registry_credentials_for_transport(credentials: dict[str, str]) -> dict[str, str]:
-    result = dict(credentials)
-    key = ImageCredentialEnvVar.GoogleApplicationCredentials.value
-    value = result.get(key, "").strip()
+def _registry_credentials(credentials: ImageCredentials) -> dict[str, str]:
+    given = (
+        {name: value for name, value in credentials.items() if value}
+        if isinstance(credentials, Mapping)
+        else {}
+    )
+    result = dict(given)
+    for name in credential_names(credentials):
+        if name in given:
+            continue
+        if not (found := os.environ.get(name)):
+            raise ConfigurationError(f"registry credential {name} is not in the environment")
+        result[name] = found
+    value = result.get(GOOGLE_CREDENTIALS, "").strip()
     if not value:
         return result
     if value.startswith("{"):
@@ -641,55 +521,13 @@ def _registry_credentials_for_transport(credentials: dict[str, str]) -> dict[str
         or not private_key
     ):
         raise ValueError("GOOGLE_APPLICATION_CREDENTIALS is not service-account JSON")
-    result[key] = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    result[GOOGLE_CREDENTIALS] = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return result
 
 
-def _sequence(values: Sequence[str] | str) -> tuple[str, ...]:
-    if isinstance(values, str):
-        return (values,)
-    return tuple(values)
-
-
-def _constructor_python_packages(values: Sequence[str] | str) -> tuple[str, ...]:
-    if isinstance(values, str):
-        return tuple(load_requirements_file(values))
-    return tuple(sanitize_python_packages(values))
-
-
-def _packages_or_requirements(
-    values: Sequence[str] | str | Path,
-    *,
-    missing_file_error: bool = False,
-) -> tuple[str, ...]:
-    if isinstance(values, str | Path):
-        path = Path(values)
-        if path.exists():
-            return tuple(load_requirements_file(path))
-        if missing_file_error:
-            msg = (
-                f"Could not find valid requirements.txt file at {values}. "
-                "Libraries must be specified as a list of valid package names "
-                "or a path to a requirements.txt file."
-            )
-            raise ValueError(msg)
-        return (str(values),)
-    return tuple(values)
-
-
-def _env_items(
-    values: Mapping[str, str] | Sequence[str] | str,
-) -> list[tuple[str, str]]:
-    if isinstance(values, Mapping):
-        return [(str(key), str(value)) for key, value in values.items()]
-    result: list[tuple[str, str]] = []
-    for entry in _sequence(values):
-        key, separator, value = entry.partition("=")
-        if not separator or not key:
-            msg = f"environment variable must use KEY=VALUE format: {entry}"
-            raise ValueError(msg)
-        result.append((key, value))
-    return result
+def _context_pattern(pattern: str) -> str:
+    path = Path(pattern).as_posix()
+    return "*" if path == "." else path
 
 
 def _inside_context(context: Path, patterns: tuple[str, ...]) -> tuple[str, ...]:
@@ -747,3 +585,6 @@ def _ignored_context_path(path: Path) -> bool:
     parts = set(path.parts)
     ignored = {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"}
     return bool(parts.intersection(ignored))
+
+
+__all__ = ["BuiltImage", "Image", "ImageVerification", "images"]

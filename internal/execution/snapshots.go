@@ -44,7 +44,7 @@ type Snapshot struct {
 // snapshot on a host that said it cannot checkpoint.
 type UnsupportedError struct{ Reason string }
 
-const hostCannotCheckpoint = "memory snapshots are not available on the host this container runs on"
+const hostCannotCheckpoint = "memory snapshots are not available on the machine this container runs on"
 
 func (e *UnsupportedError) Error() string { return e.Reason }
 
@@ -71,10 +71,10 @@ func (e *Execution) CreateSnapshot(ctx context.Context, caller Caller, workspace
 		}
 		spec := row.Spec
 		if DockerEnabled(spec) {
-			return apitypes.Invalid("a container with docker_enabled cannot be snapshotted: %s", DockerNotCheckpointable)
+			return apitypes.Invalid("a container with docker cannot be snapshotted: %s", DockerNotCheckpointable)
 		}
 		if !Checkpointable(apitypes.WorkloadKind(row.Kind), ContainerPurpose(row.Purpose), spec) {
-			return apitypes.Invalid("only pods, sandboxes, devboxes and functions with checkpoint set can be snapshotted")
+			return apitypes.Invalid("only pods, sandboxes and devboxes, and endpoints and web apps with checkpoint set, can be snapshotted")
 		}
 		if said := row.HostCheckpoints; said != nil && !*said {
 			return &UnsupportedError{Reason: hostCannotCheckpoint}

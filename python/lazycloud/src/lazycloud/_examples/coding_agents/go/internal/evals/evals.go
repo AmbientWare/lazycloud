@@ -147,8 +147,8 @@ func uploadWorkspace(ctx context.Context, instance *lazycloud.SandboxInstance, t
 		}
 	}
 	_, err = agent.Run(ctx, instance, 30*time.Second, lazycloud.SandboxCommand{
-		Args: []string{"chown", "-R", "agent:agent", taskDir},
-		Dir:  "/",
+		Command: []string{"chown", "-R", "agent:agent", taskDir},
+		CWD:     "/",
 	})
 	return err
 }

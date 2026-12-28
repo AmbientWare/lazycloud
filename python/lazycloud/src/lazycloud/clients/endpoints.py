@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from uuid import UUID
+from itertools import islice
 
-import httpx
-
-from lazycloud.clients.api import ApiClient, ApiConnectionError, _api_error, _path, workspace_path
+from lazycloud.clients.api import ApiClient, _path, _query, pages, workspace_path
 from lazycloud.contracts.api import (
     ContainerLogEntry,
     ContainerLogList,
@@ -31,7 +29,7 @@ def create_preview(client: ApiClient, workspace: str, app: str, request: Preview
 
 
 def get_preview(
-    client: ApiClient, workspace: str, preview: UUID, *, wait_seconds: int = 0
+    client: ApiClient, workspace: str, preview: str, *, wait_seconds: int = 0
 ) -> Preview:
     return client._send(
         Preview,
@@ -42,12 +40,12 @@ def get_preview(
     )
 
 
-def stop_preview(client: ApiClient, workspace: str, preview: UUID) -> Preview:
+def stop_preview(client: ApiClient, workspace: str, preview: str) -> Preview:
     return client._send(Preview, "DELETE", workspace_path(workspace, "previews", str(preview)))
 
 
 def sync_preview_files(
-    client: ApiClient, workspace: str, preview: UUID, source: str, *, wait_seconds: int = 0
+    client: ApiClient, workspace: str, preview: str, source: str, *, wait_seconds: int = 0
 ) -> Preview:
     return client._send(
         Preview,
@@ -60,7 +58,7 @@ def sync_preview_files(
 
 
 def stream_preview_output(
-    client: ApiClient, workspace: str, preview: UUID, *, after: int = 0, follow: bool = False
+    client: ApiClient, workspace: str, preview: str, *, after: int = 0, follow: bool = False
 ) -> Iterator[ContainerLogEntry]:
     path = workspace_path(workspace, "previews", str(preview), "output")
     return client._stream_lines(ContainerLogEntry, path, after=after, tail=None, follow=follow)
@@ -74,28 +72,18 @@ def list_http_requests(
     name: str | None = None,
     limit: int = 50,
 ) -> list[HttpRequest]:
-    requests: list[HttpRequest] = []
-    before = ""
-    while len(requests) < limit:
-        params: dict[str, str | int] = {"limit": min(200, limit - len(requests))}
-        if name:
-            params["name"] = name
-        if before:
-            params["before"] = before
-        page = client._send(
+    def page(cursor: str | None) -> HttpRequestList:
+        return client._send(
             HttpRequestList,
             "GET",
             workspace_path(workspace, "apps", app, "requests"),
-            params=params,
+            params=_query(name=name, limit=min(200, limit), cursor=cursor),
         )
-        requests.extend(page.data)
-        if page.next is None:
-            break
-        before = str(page.next)
-    return requests
+
+    return list(islice((item for found in pages(page) for item in found.requests), limit))
 
 
-def http_request_logs(client: ApiClient, workspace: str, request: UUID) -> list[ContainerLogEntry]:
+def http_request_logs(client: ApiClient, workspace: str, request: str) -> list[ContainerLogEntry]:
     entries: list[ContainerLogEntry] = []
     after = 0
     while True:
@@ -105,54 +93,43 @@ def http_request_logs(client: ApiClient, workspace: str, request: UUID) -> list[
             workspace_path(workspace, "requests", str(request), "logs"),
             params={"after": after, "limit": 1000},
         )
-        entries.extend(page.data)
-        if len(page.data) < 1000:
+        entries.extend(page.logs)
+        if len(page.logs) < 1000:
             return entries
-        after = page.data[-1].id
+        after = page.logs[-1].id
 
 
-def register_domain(client: ApiClient, hostname: str) -> Domain:
+def create_domain(client: ApiClient, hostname: str) -> Domain:
     return client._send(Domain, "POST", "/v1/domains", body=DomainRequest(hostname=hostname))
 
 
 def list_domains(client: ApiClient) -> list[Domain]:
-    domains: list[Domain] = []
-    after = ""
-    while True:
-        params: dict[str, str | int] = {"limit": 100}
-        if after:
-            params["after"] = after
-        page = client._send(DomainList, "GET", "/v1/domains", params=params)
-        domains.extend(page.data)
-        if not page.next:
-            return domains
-        after = page.next
+    def page(cursor: str | None) -> DomainList:
+        return client._send(
+            DomainList, "GET", "/v1/domains", params=_query(limit=100, cursor=cursor)
+        )
+
+    return [domain for found in pages(page) for domain in found.domains]
 
 
 def get_domain(client: ApiClient, hostname: str) -> Domain:
     return client._send(Domain, "GET", _path("v1", "domains", hostname))
 
 
-def remove_domain(client: ApiClient, hostname: str) -> None:
-    path = _path("v1", "domains", hostname)
-    try:
-        response = client._client().delete(path)
-    except httpx.HTTPError as exc:
-        raise ApiConnectionError("DELETE", path, str(exc) or type(exc).__name__) from exc
-    if response.status_code >= 300:
-        raise _api_error(response)
+def delete_domain(client: ApiClient, hostname: str) -> None:
+    client._send(None, "DELETE", _path("v1", "domains", hostname))
 
 
 __all__ = [
     "PREVIEW_WAIT_SECONDS",
+    "create_domain",
     "create_preview",
+    "delete_domain",
     "get_domain",
     "get_preview",
     "http_request_logs",
     "list_domains",
     "list_http_requests",
-    "register_domain",
-    "remove_domain",
     "stop_preview",
     "stream_preview_output",
     "sync_preview_files",

@@ -108,7 +108,7 @@ func demoApp() *lazycloud.App {
 		return lazycloud.None{}, ctx.Err()
 	}, lazycloud.FunctionOptions{})
 	app.Function("sees", func(_ context.Context, in struct {
-		Picture  lazycloud.ImageFile `json:"picture" schema:"formats=png|webp,min=2x2"`
+		Picture  lazycloud.ImageFile `json:"picture" schema:"allowed_formats=png|webp,min_size=2x2"`
 		Attached *lazycloud.File     `json:"attached"`
 	}) (string, error) {
 		attached := "nothing"
@@ -176,6 +176,8 @@ func brokenApps() []*lazycloud.App {
 	}) (lazycloud.None, error) {
 		return lazycloud.None{}, nil
 	}, lazycloud.FunctionOptions{})
+	app.Function("never_runs", nothing, lazycloud.FunctionOptions{Autoscaler: &lazycloud.Autoscaler{MaxContainers: new(0)}})
+	app.Devbox("box", lazycloud.DevboxOptions{Resources: lazycloud.Resources{Memory: "4Gi", Disk: "20Gi"}, RootDisk: "20Gi"})
 	app.Realtime("sends_files", func(context.Context, string) (<-chan lazycloud.ImageFile, error) { return nil, nil }, lazycloud.WebOptions{})
 	return []*lazycloud.App{app}
 }

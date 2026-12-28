@@ -1,64 +1,69 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from pathlib import Path
+from dataclasses import replace
+from functools import partial
 from typing import Annotated, Any
 
 import typer
 from pydantic import JsonValue
+from rich.console import RenderableType
 
 from lazycloud._shared.arguments import read_written
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.errors import InvalidInputError
-from lazycloud._terminal.cards import notice_card, result_card
+from lazycloud._terminal.cards import result_card
 from lazycloud._terminal.formatting import short_id
-from lazycloud.abstractions.pod import start_instance
-from lazycloud.abstractions.shell import Shell, ShellSession
-from lazycloud.cli.apps import app_name
-from lazycloud.cli.components.context import current_workspace
-from lazycloud.cli.components.options import DeploymentAppOption, WorkspaceOption
-from lazycloud.cli.components.output import (
-    emit,
-    json_output_enabled,
-    table,
+from lazycloud.abstractions.pod import Pod
+from lazycloud.abstractions.shell import shell_of_container, shell_of_release
+from lazycloud.cli.components.ids import parse_id
+from lazycloud.cli.components.options import (
+    OptionalReferenceArgument,
+    ReferenceArgument,
+    ResultOutputOption,
+    SyncDirOption,
+    WorkspaceOption,
 )
+from lazycloud.cli.components.output import emit, refuse_json, table
 from lazycloud.cli.components.progress import ConnectingIndicator, command_terminal
 from lazycloud.cli.components.results import emit_result
-from lazycloud.cli.control import api_session, workloads
-from lazycloud.clients.api import ApiClient
 from lazycloud.contracts.api import (
     ClientContract,
+    CreateInstanceRequest,
     Deployment,
     DeploymentPlan,
     ParameterKind,
     PodKind,
     Release,
 )
-from lazycloud.control import control_workspace_scope
-from lazycloud.exceptions import ProgramError
+from lazycloud.control import (
+    DEPLOY_TIMEOUT_SECONDS,
+    api_session,
+    control_workspace_scope,
+    resolve_control_client_config,
+    workloads_client,
+)
+from lazycloud.exceptions import DeploymentRefusedError, ProgramError
 from lazycloud.programs import AppFunctions, WorkloadDefinition, deployed_apps, load_program
 from lazycloud.session.calls import FunctionCaller, called_release
 from lazycloud.session.deployment import (
-    DeploymentClient,
-    DeploymentRefusedError,
     deploy_functions,
-    plan_request,
+    plan_app,
     prepare_release,
 )
 from lazycloud.terminal import Terminal
 from lazycloud.terminal_shell import InteractiveShell
 
 DEFAULT_PROGRAM = "app"
-RUN_KINDS = frozenset({DeploymentKind.Function, DeploymentKind.Pod})
-
-deployment_app = typer.Typer(help="Manage deployments.")
+RUN_KINDS = frozenset({DeploymentKind.function, DeploymentKind.pod})
 
 
 def deploy(
     ctx: typer.Context,
-    handler: Annotated[
+    references: Annotated[
         list[str] | None,
         typer.Argument(
+            metavar="REFERENCE",
             help="Files that define apps, such as billing.app, or a workload in one, as app:name. "
             "The default is the file app.",
             show_default=False,
@@ -66,18 +71,19 @@ def deploy(
     ] = None,
     prune: Annotated[
         bool,
-        typer.Option(
-            "--prune", "-p", help="Remove workloads omitted from the complete app definition."
-        ),
+        typer.Option("--prune", "-p", help="Delete deployed workloads the app no longer defines."),
     ] = False,
-    diff: Annotated[
-        bool, typer.Option("--diff", "-d", help="Preview deployment actions without deploying.")
+    plan: Annotated[
+        bool, typer.Option("--plan", help="Show what a deploy would do, without deploying.")
     ] = False,
     workspace: WorkspaceOption = None,
-    source_root: Annotated[str | None, typer.Option("--source-root")] = None,
+    source_root: Annotated[
+        str | None,
+        typer.Option("--source-root", help="Directory to upload; the current one when left out."),
+    ] = None,
 ) -> None:
     terminal = command_terminal()
-    references = handler or [DEFAULT_PROGRAM]
+    references = references or [DEFAULT_PROGRAM]
     with control_workspace_scope(workspace or ""):
         selected = [load_program(reference, terminal=terminal) for reference in references]
         single = next((item.workload for item in selected if item.workload is not None), None)
@@ -86,14 +92,30 @@ def deploy(
         if prune and single is not None:
             raise typer.BadParameter("--prune requires complete apps")
         targets = deployed_apps(
-            (app for item in selected for app in item.definitions()), prune=prune
+            (
+                _in_workspace(app, workspace or app.workspace)
+                for item in selected
+                for app in item.definitions()
+            ),
+            prune=prune,
         )
         if not targets:
             raise ProgramError(f"{', '.join(references)} defines no app")
-        client, selected_workspace = api_session(workspace=workspace, timeout_seconds=60)
-        if diff:
-            _emit_deployment_plans(
-                ctx, [_plan(client, selected_workspace, target) for target in targets]
+        client, selected_workspace = api_session(
+            _only_workspace(targets), timeout_seconds=DEPLOY_TIMEOUT_SECONDS
+        )
+        if plan:
+            _emit_plans(
+                ctx,
+                [
+                    plan_app(
+                        target,
+                        client=client,
+                        workspace=selected_workspace,
+                        source_root=source_root,
+                    )
+                    for target in targets
+                ],
             )
             return
         deployments = deploy_functions(
@@ -104,19 +126,35 @@ def deploy(
             terminal=terminal,
         )
     if single is None:
-        _emit_app_deployments(ctx, targets, deployments)
-        return
-    (deployment,) = deployments
-    release = next(item for item in deployment.releases if item.name == single.resource_name)
-    emit(
-        ctx,
-        payload=deployment.model_dump(mode="json"),
-        view=result_card(
+        view = _app_deployments(targets, deployments)
+    else:
+        (deployment,) = deployments
+        release = next(item for item in deployment.releases if item.name == single.resource_name)
+        view = result_card(
             _release_summary(deployment.app.name, release),
-            title="Deployment created",
+            title="Workload deployed",
             tone="success",
-        ),
-    )
+        )
+    emit(ctx, payload=_by_app(deployments), view=view)
+
+
+def _in_workspace(app: AppFunctions, workspace: str | None) -> AppFunctions:
+    return replace(app, workspace=resolve_control_client_config(workspace=workspace).workspace)
+
+
+def _only_workspace(targets: Sequence[AppFunctions]) -> str | None:
+    workspaces = {target.workspace for target in targets}
+    if len(workspaces) > 1:
+        named = ", ".join(f"{target.app} in {target.workspace}" for target in targets)
+        raise ProgramError(
+            f"one deploy goes to one workspace, and these apps are in several: {named}",
+            hint="Deploy them one at a time, or pass --workspace to put them all in one.",
+        )
+    return workspaces.pop()
+
+
+def _by_app(items: Sequence[Deployment] | Sequence[DeploymentPlan]) -> dict[str, JsonValue]:
+    return {"apps": [item.model_dump(mode="json") for item in items]}
 
 
 def _release_summary(app: str, release: Release) -> dict[str, JsonValue]:
@@ -136,19 +174,10 @@ def _release_summary(app: str, release: Release) -> dict[str, JsonValue]:
     return summary
 
 
-def _plan(client: ApiClient, workspace: str, target: AppFunctions) -> DeploymentPlan:
-    return client.plan_deployment(workspace, target.app, plan_request(target))
-
-
-def _emit_deployment_plans(ctx: typer.Context, plans: list[DeploymentPlan]) -> None:
-    payload: JsonValue = (
-        plans[0].model_dump(mode="json")
-        if len(plans) == 1
-        else {"apps": [plan.model_dump(mode="json") for plan in plans]}
-    )
+def _emit_plans(ctx: typer.Context, plans: list[DeploymentPlan]) -> None:
     emit(
         ctx,
-        payload=payload,
+        payload=_by_app(plans),
         view=table(
             "deployment actions",
             ["App", "Kind", "Workload", "Action", "Existing versions"],
@@ -164,9 +193,9 @@ def _emit_deployment_plans(ctx: typer.Context, plans: list[DeploymentPlan]) -> N
         raise DeploymentRefusedError(refusals)
 
 
-def _emit_app_deployments(
-    ctx: typer.Context, targets: Sequence[AppFunctions], deployments: Sequence[Deployment]
-) -> None:
+def _app_deployments(
+    targets: Sequence[AppFunctions], deployments: Sequence[Deployment]
+) -> RenderableType:
     summaries: list[JsonValue] = []
     for target, deployment in zip(targets, deployments, strict=True):
         summary: dict[str, JsonValue] = {
@@ -186,139 +215,32 @@ def _emit_app_deployments(
         if target.prune:
             summary["removed_versions"] = deployment.removed_versions
         summaries.append(summary)
-    payload: JsonValue = (
-        deployments[0].model_dump(mode="json")
-        if len(deployments) == 1
-        else {"apps": [item.model_dump(mode="json") for item in deployments]}
-    )
-    emit(
-        ctx,
-        payload=payload,
-        view=result_card(
-            summaries[0] if len(summaries) == 1 else summaries,
-            title="App deployed" if len(summaries) == 1 else "Apps deployed",
-            tone="success",
-        ),
-    )
-
-
-@deployment_app.command("list", help="List deployments, optionally filtered by app.")
-def deployment_list(
-    ctx: typer.Context,
-    app: Annotated[str | None, typer.Option("--app")] = None,
-    limit: Annotated[int, typer.Option("--limit", min=1)] = 100,
-    workspace: WorkspaceOption = None,
-) -> None:
-    client, selected_workspace = api_session(workspace=workspace)
-    selected_app = app_name(client, selected_workspace, app) if app else None
-    deployments = DeploymentClient(workspace=selected_workspace, client=client).list(
-        app=selected_app, limit=limit
-    )
-    rows: list[list[Any]] = [
-        [item.name, item.app, item.kind, item.version, item.state.value, item.url]
-        for item in deployments
-    ]
-    emit(
-        ctx,
-        payload=[item.model_dump(mode="json") for item in deployments],
-        view=table("Deployments", ["name", "app", "kind", "version", "status", "url"], rows),
-    )
-
-
-@deployment_app.command("stop", help="Stop one or more deployments.")
-def deployment_stop(
-    ctx: typer.Context,
-    deployment_ids_or_names: Annotated[list[str], typer.Argument()],
-    app: DeploymentAppOption = None,
-    workspace: WorkspaceOption = None,
-) -> None:
-    deployments = DeploymentClient(workspace=workspace)
-    responses: list[JsonValue] = [
-        deployments.stop(reference, app=app).model_dump(mode="json")
-        for reference in deployment_ids_or_names
-    ]
-    emit(
-        ctx,
-        payload=responses,
-        view=notice_card(
-            f"Stopped {len(responses)} deployment{'s' if len(responses) != 1 else ''}.",
-            tone="success",
-        ),
-    )
-
-
-@deployment_app.command("start", help="Start a stopped deployment.")
-def deployment_start(
-    ctx: typer.Context,
-    deployment_id_or_name: str,
-    app: DeploymentAppOption = None,
-    workspace: WorkspaceOption = None,
-) -> None:
-    response = DeploymentClient(workspace=workspace).start(deployment_id_or_name, app=app)
-    emit(
-        ctx,
-        payload=response.model_dump(mode="json"),
-        view=notice_card(f"Started {response.name}.", tone="success"),
-    )
-
-
-@deployment_app.command("scale", help="Set a deployment's container count.")
-def deployment_scale(
-    ctx: typer.Context,
-    deployment_id_or_name: str,
-    containers: Annotated[int, typer.Option("--containers", min=0)],
-    app: DeploymentAppOption = None,
-    workspace: WorkspaceOption = None,
-) -> None:
-    response = DeploymentClient(workspace=workspace).scale(
-        deployment_id_or_name, containers, app=app
-    )
-    emit(
-        ctx,
-        payload=response.model_dump(mode="json"),
-        view=notice_card(f"Set {response.name} to {containers} containers.", tone="success"),
-    )
-
-
-@deployment_app.command("delete", help="Delete a deployment.")
-def deployment_delete(
-    ctx: typer.Context,
-    deployment_id_or_name: str,
-    app: DeploymentAppOption = None,
-    workspace: WorkspaceOption = None,
-) -> None:
-    DeploymentClient(workspace=workspace).delete(deployment_id_or_name, app=app)
-    emit(
-        ctx,
-        payload={"deployment_id": deployment_id_or_name, "deleted": True},
-        view=notice_card(f"Deleted {deployment_id_or_name}.", tone="success"),
+    return result_card(
+        summaries[0] if len(summaries) == 1 else summaries,
+        title="App deployed" if len(summaries) == 1 else "Apps deployed",
+        tone="success",
     )
 
 
 def run(
     ctx: typer.Context,
-    command: Annotated[list[str] | None, typer.Argument()] = None,
-    workspace: WorkspaceOption = None,
-    output: Annotated[
-        Path | None,
-        typer.Option(
-            "--output",
-            help="Save the result to a .json or .txt file.",
-            dir_okay=False,
-            writable=True,
+    reference: ReferenceArgument,
+    args: Annotated[
+        list[str] | None,
+        typer.Argument(
+            metavar="ARGS", help="Arguments of the function, or the command a pod runs."
         ),
     ] = None,
+    workspace: WorkspaceOption = None,
+    output: ResultOutputOption = None,
 ) -> None:
-    if not command:
-        raise typer.BadParameter("handler is required")
-    reference, *arguments = command
+    arguments = args or []
     terminal = command_terminal()
     with control_workspace_scope(workspace or ""):
         workload = load_program(reference, terminal=terminal).only("run", RUN_KINDS)
-        result = (
-            _start_pod(workload, arguments, workspace=workspace, terminal=terminal)
-            if workload.kind is DeploymentKind.Pod
-            else _call_function(workload, arguments, workspace=workspace, terminal=terminal)
+        execute = _start_pod if workload.kind is DeploymentKind.pod else _call_function
+        result = execute(
+            workload, arguments, workspace=workspace or workload.workspace, terminal=terminal
         )
     emit_result(ctx, result, output=output)
 
@@ -326,18 +248,16 @@ def run(
 def _start_pod(
     workload: WorkloadDefinition, command: list[str], *, workspace: str | None, terminal: Terminal
 ) -> JsonValue:
-    client = workloads(workspace=workspace, timeout_seconds=60)
+    client = workloads_client(workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS)
     release = prepare_release(
         workload, client=client.api, workspace=client.workspace, terminal=terminal
     )
-    instance = start_instance(client, str(release.id), command=command)
-    return {
-        "container_id": instance.container_id,
-        "release_id": instance.stub_id,
-        "url": instance.url,
-        "timeout_seconds": instance.timeout_seconds,
-        "expires_at": instance.expires_at.isoformat() if instance.expires_at else None,
-    }
+    instance = client.create_instance(
+        CreateInstanceRequest.model_validate(
+            {"release_id": release.id, **({"command": command} if command else {})}
+        )
+    )
+    return instance.model_dump(mode="json")
 
 
 def _call_function(
@@ -348,7 +268,7 @@ def _call_function(
     terminal: Terminal,
 ) -> JsonValue:
     values = _call_arguments(workload, arguments)
-    client, selected = api_session(workspace=workspace, timeout_seconds=60)
+    client, selected = api_session(workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS)
     release = called_release(
         workload,
         client=client,
@@ -360,9 +280,8 @@ def _call_function(
     caller = FunctionCaller[JsonValue](
         client,
         selected,
-        workload._app_slug,
+        workload.app,
         workload.resource_name,
-        read=lambda value: value,
         release_id=release,
         terminal=terminal,
     )
@@ -409,95 +328,62 @@ def _positional_schemas(contract: ClientContract, count: int) -> list[dict[str, 
 
 def prepare(
     ctx: typer.Context,
-    handler: Annotated[str, typer.Argument(help="One workload, as app:name.")],
+    reference: ReferenceArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
     terminal = command_terminal()
     with control_workspace_scope(workspace or ""):
-        workload = load_program(handler, terminal=terminal).only("prepare")
-        client, selected = api_session(workspace=workspace, timeout_seconds=60)
+        workload = load_program(reference, terminal=terminal).only("prepare")
+        client, selected = api_session(
+            workspace or workload.workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS
+        )
         release = prepare_release(workload, client=client, workspace=selected, terminal=terminal)
-    emit(ctx, payload={"release_id": str(release.id)}, view=str(release.id))
+    emit(ctx, payload={"release_id": release.id}, view=release.id)
 
 
 def shell(
     ctx: typer.Context,
-    handler: Annotated[str | None, typer.Argument()] = None,
-    container_id: Annotated[str | None, typer.Option("--container-id")] = None,
-    sync_dir: Annotated[str | None, typer.Option("--sync-dir", "--sync")] = None,
+    reference: OptionalReferenceArgument = None,
+    container_id: Annotated[
+        str | None, typer.Option("--container-id", help="Open it in this running container.")
+    ] = None,
+    sync_dir: SyncDirOption = None,
     workspace: WorkspaceOption = None,
 ) -> None:
-    _require_interactive_output(ctx)
-    if handler is None:
-        if container_id is None:
-            raise typer.BadParameter("handler or --container-id is required")
-        open_existing_shell(
-            ctx,
-            container_id=container_id,
-            sync_dir=sync_dir,
-            workspace=workspace,
+    refuse_json(ctx, "an interactive shell")
+    if container_id is not None:
+        if reference is not None:
+            raise typer.BadParameter("give REFERENCE or --container-id, not both")
+        container = parse_id(container_id, "--container-id")
+        client = workloads_client(workspace)
+        _open_shell(
+            short_id(container_id, 12),
+            partial(shell_of_container, client, container, sync_dir=sync_dir),
         )
         return
     terminal = command_terminal()
     with control_workspace_scope(workspace or ""):
-        workload = load_program(handler, terminal=terminal).only("shell")
-        open_workload_shell(
-            ctx, workload, sync_dir=sync_dir, workspace=workspace, terminal=terminal
+        workload = (
+            Pod(_app="dev", name="dev")._definition
+            if reference is None
+            else load_program(reference, terminal=terminal).only("shell")
+        )
+        client = workloads_client(
+            workspace or workload.workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS
+        )
+        release = prepare_release(
+            workload, client=client.api, workspace=client.workspace, terminal=terminal
+        )
+        _open_shell(
+            workload.resource_name, partial(shell_of_release, client, release.id, sync_dir=sync_dir)
         )
 
 
-def open_workload_shell(
-    ctx: typer.Context,
-    workload: WorkloadDefinition,
-    *,
-    sync_dir: str | None,
-    workspace: str | None,
-    terminal: Terminal,
-) -> None:
-    _require_interactive_output(ctx)
-    client = workloads(workspace=workspace, timeout_seconds=60)
-    release = prepare_release(
-        workload, client=client.api, workspace=client.workspace, terminal=terminal
-    )
-    session = Shell(client=client).create_standalone(str(release.id), sync_dir=sync_dir)
-    _connect_shell(lambda _: session, workload.resource_name, workspace=workspace)
-
-
-def open_existing_shell(
-    ctx: typer.Context,
-    *,
-    container_id: str,
-    sync_dir: str | None = None,
-    workspace: str | None = None,
-) -> None:
-    _require_interactive_output(ctx)
-    _connect_shell(
-        lambda shell: shell.create_existing(container_id, sync_dir=sync_dir),
-        short_id(container_id, 12),
-        workspace=workspace,
-    )
-
-
-def _connect_shell(
-    open_session: Callable[[Shell], ShellSession], label: str, *, workspace: str | None
-) -> None:
-    indicator = ConnectingIndicator(label).start()
+def _open_shell(target: str, opened: Callable[..., int]) -> None:
+    indicator = ConnectingIndicator(target).start()
     try:
-        shell_client = Shell(
-            workspace=current_workspace(workspace),
-            interactive_shell=InteractiveShell(on_attached=indicator.connected),
-        )
-        status = shell_client.connect(open_session(shell_client))
+        status = opened(interactive=InteractiveShell(on_attached=indicator.connected))
     finally:
         indicator.connected()
-    _exit_with_shell_status(status)
-
-
-def _require_interactive_output(ctx: typer.Context) -> None:
-    if json_output_enabled(ctx):
-        raise typer.BadParameter("--json cannot be used with an interactive shell")
-
-
-def _exit_with_shell_status(exit_code: int) -> None:
-    if exit_code:
-        raise typer.Exit(exit_code)
+    if status:
+        raise typer.Exit(status)

@@ -41,23 +41,22 @@ DEFINITIONS: dict[str, Callable[[], object]] = {
     "any_gpu": function(gpu=["any", "T4"]),
     "machine_region": function(machine="lab", region="us-east"),
     "callback": function(callback_url="ftp://example.com"),
-    "timeout": function(timeout_seconds=-1),
+    "timeout": function(timeout=-1),
     "retries": function(retries=-1),
     "database_name": lambda: function(databases=[lazycloud.Postgres("main-ro")])(),
     "cache_disk": lambda: function(databases=[lazycloud.Valkey("v", cache=True, disk="10Gi")])(),
     "bucket_keys": lambda: function(
-        volumes=[
-            lazycloud.CloudBucket(
-                "assets", "/assets", lazycloud.CloudBucketConfig(access_key="KEY", secret_key="")
-            )
-        ]
+        volumes=[lazycloud.CloudBucket("assets", "/assets", access_key="KEY", secret_key="")]
     )(),
-    "devbox_disk": lambda: app.devbox("box", disk="1Gi", memory="4Gi"),
+    "root_disk": lambda: app.pod("server", disks=[lazycloud.Disk("state", mount_path="/")]),
+    "gpu_model": function(gpu="T5"),
+    "pod_name": lambda: app.pod("two words"),
+    "devbox_disk": lambda: app.devbox("box", root_disk="1Gi", memory="4Gi"),
     "devbox_agents": lambda: app.devbox(
         "box",
-        disk="20Gi",
+        root_disk="20Gi",
         memory="4Gi",
-        image=lazycloud.Image.from_id("img_0123456789abcdef01234567"),
+        image=lazycloud.Image("img_0123456789abcdef01234567"),
     ),
 }
 

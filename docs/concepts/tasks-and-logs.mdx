@@ -9,7 +9,7 @@ failure or collect the result of background work later. `.local()` calls do not 
 tasks.
 
 A request to an endpoint, web app, or realtime handler isn't a task. It has a record
-of its own, which [`lazycloud requests`](/cli/tasks-and-logs#lazycloud-requests) finds
+of its own, which [`lazycloud request`](/cli/tasks-and-logs#lazycloud-request) finds
 by the `X-Request-Id` header of the response.
 
 ## Live progress
@@ -26,9 +26,9 @@ returns it to the caller. You can silence the display:
 <CodeGroup>
 
 ```python Python
-from lazycloud import output
+from lazycloud import remote_output
 
-with output(enabled=False):
+with remote_output(enabled=False):
     result = summarize_sales.remote([1200, 3500, 800])
 ```
 
@@ -44,7 +44,7 @@ fmt.Println(summary)
 </CodeGroup>
 
 Calls made inside LazyCloud containers are quiet unless you wrap them in
-`with output():` in Python or pass a `WithRemoteOutput` context in Go. Silencing
+`with remote_output():` in Python or pass a `WithRemoteOutput` context in Go. Silencing
 output leaves errors and stored logs intact.
 
 ## Lifecycle
@@ -58,7 +58,7 @@ that ran past its timeout is `failed` with a `timeout` failure.
 
 After five seconds pending, the CLI and dashboard show the reason: compute is
 starting, the container is starting, every container is busy, the workspace is
-at its compute limit, an input call has not finished, or a retry delay is
+at its compute limit, a call it takes as input has not finished, or a retry delay is
 running. If "every container is busy" lasts longer than a container start, the
 workload is at its `max_containers`. See [Scaling](/concepts/scaling).
 
@@ -70,9 +70,9 @@ Your own code can receive the same reason:
 import lazycloud
 
 
-def report(task_id: str, pending: lazycloud.TaskPendingProgress | None) -> None:
-    if pending is not None:
-        print(task_id, pending.reason, pending.message)
+def report(pending: lazycloud.PendingProgress) -> None:
+    if pending.reason:
+        print(pending.task_id, pending.reason, pending.message)
 
 
 with lazycloud.progress(report):
@@ -94,10 +94,8 @@ fmt.Println(summary)
 
 </CodeGroup>
 
-When the reason clears, the callback receives `None` in Python and an empty
-`Reason` in Go. For a call submitted with `.spawn()`, read
-`call.task.pending_progress` in Python and the `Pending` field of `call.Info(ctx)`
-in Go.
+When the reason clears, `report` runs once more with an empty `reason`. For a call
+submitted with `.spawn()`, read `pending` on `call.info()`.
 
 ## Look up a task from code
 
@@ -105,10 +103,10 @@ in Go.
 
 ```python Python
 call = summarize_sales.spawn([1200, 3500, 800])
-print(call.task_id)
+print(call.id)
 
-outcome = call.result(wait=True, timeout_seconds=120)
-print(outcome.status, outcome.value, outcome.error)
+outcome = call.wait(timeout=120)
+print(outcome.task.status, outcome.value, outcome.error)
 ```
 
 ```go Go
@@ -136,11 +134,11 @@ another process, reconnect by ID:
 <CodeGroup>
 
 ```python Python
-from lazycloud import Task
+from lazycloud import task_from_id
 
-task = Task.from_id("<task-id>")
+task = task_from_id("<task-id>")
 outcome = task.wait()
-print(outcome.status)
+print(outcome.task.status)
 ```
 
 ```go Go
@@ -157,13 +155,13 @@ fmt.Println(outcome.Task.Status)
 
 </CodeGroup>
 
-`task.cancel()` cancels pending work.
+`task.cancel()` cancels it, queued or running.
 
 ## Look up a task from the CLI
 
 ```bash
 lazycloud task show <task-id>
-lazycloud logs --task-id <task-id> --follow
+lazycloud task logs <task-id> --follow
 ```
 
 LazyCloud captures everything your code prints. Logs last for your plan's
@@ -206,7 +204,7 @@ logger.
 ## Callbacks
 
 Functions, endpoints, web apps, and realtime handlers accept `callback_url`.
-LazyCloud calls that webhook with execution events as the task changes state,
+LazyCloud calls that URL with an event each time the task changes state,
 so another system can react without polling. Endpoints and web apps call it
 once per request after the response ends, with the request's status code and
 response size; `task_id` is the request's `X-Request-Id`.

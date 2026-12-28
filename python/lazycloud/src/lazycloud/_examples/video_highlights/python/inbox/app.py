@@ -10,13 +10,13 @@ from video_highlights.receiver import SIGNING_KEY, api
 
 app = App("video_highlights_inbox")
 
-receiver = app.asgi(
-    name="highlights-receiver",
+receiver = app.web(
+    "highlights-receiver",
     image=Image.from_uv("."),
     cpu=0.25,
     memory="256Mi",
     concurrency=8,
-    # Callbacks carry a signature, not a workspace token; the route checks it.
+    # Callbacks carry a signature, not an access token; the route checks it.
     authorized=False,
     secrets=[SIGNING_KEY],
 )(api)

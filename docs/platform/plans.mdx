@@ -14,7 +14,7 @@ there or in Change plan.
 Compute bills per second from the moment a container is ready until it stops,
 including warm idle time; pulling its image and loading its code are free.
 Volumes bill per GiB-month, and internet egress is metered: what workloads send
-their callers through LazyCloud, and what containers on LazyCloud's fleet send
+their callers through LazyCloud, and what containers on LazyCloud's machines send
 to the internet themselves. That includes responses from endpoints, web apps and
 function URLs, a function's result when it is fetched from outside LazyCloud,
 what a pod or sandbox sends from its ports or over SSH, and a container's shell
@@ -28,15 +28,15 @@ free. Members past the number your plan includes bill per seat, for the time
 each one is a member.
 
 Every charge comes out of one prepaid credit balance, funded by trial credit,
-subscription credit, and credit you buy. Purchased credit doesn't expire. Trial
-and subscription credit expire on their stated dates; Billing and
-`GET /v1/billing` list each credit with what is left and when it expires. Credit that expires
-first is spent first. Seats are the one exception: only credit you buy pays
-for them. Subscription fees bill separately. The Usage page breaks spend down
-by app and workload.
+subscription credit, and credit you buy. Purchased credit doesn't expire. Trial and
+subscription credit expire on their stated dates; Billing and `GET /v1/billing` list
+each credit with what is left and when it expires. Credit that expires first is
+spent first. Seats are the one exception: only credit you buy pays for them.
+Subscription fees bill separately. The Usage page breaks spend down by app and
+workload.
 
 Idle charges come mostly from warm containers and running pods, so short
-[`keep_warm`](/concepts/cold-starts#keep-containers-warm) windows and stopped pods keep
+[`keep_warm`](/concepts/cold-starts#keep-containers-warm) times and stopped pods keep
 them down. Stored files bill until you delete them.
 
 ## Automatic reload
@@ -51,7 +51,7 @@ concurrency, but adds no credit.
 
 The pricing page lists base rates for automatic placement on preemptible
 capacity, metered per second. One CPU is one physical core, two vCPUs on
-LazyCloud hosts. CPU and memory each bill at the greater of the reservation
+LazyCloud's machines. CPU and memory each bill at the greater of the reservation
 and measured use. GPUs bill per card, on top of the workload's CPU and memory.
 An attempt that ends by preemption isn't charged, so a running job's cost
 reaches the Usage page once its attempt ends, at most its timeout later.
@@ -83,16 +83,16 @@ rate and its effective date.
 
 ## Plans
 
-Free has no fee, a one-time trial credit and one workspace for you alone. Team
-adds monthly usage credit, higher concurrency, custom domains, disks, any
-number of workspaces, and three members across the account's workspaces. Business includes ten members and adds more credit and
-concurrency, longer log and artifact retention, seven daily
-[database backups](/concepts/databases#backups-and-restore) where Team keeps
-three, and a connected AWS account.
-Members count once across your workspaces, you included. Business can add
-more at the seat rate on the pricing page, prorated over a 30-day month. An invitation costs nothing until it's accepted.
-Every plan can join its own machines and use every GPU model, given a saved
-card, credit, and availability.
+Free has no fee, a one-time trial credit and one workspace for you alone. Team adds
+monthly usage credit, higher concurrency, custom domains, disks, any number of
+workspaces, and three members across the account's workspaces. Business includes ten
+members and adds more credit and concurrency, longer log and artifact retention,
+seven daily [database backups](/concepts/databases#backups-and-restore) where Team
+keeps three, and a connected AWS account. Members count once across your workspaces,
+you included. Business can add more at the seat rate on the pricing page, prorated
+over a 30-day month. An invitation costs nothing until it's accepted. Every plan can
+join its own machines and use every GPU model, given a saved card, credit, and
+availability.
 
 Without a saved card, an account has lower concurrency and only the trial GPU
 models. A plan change can't go below limits the account already exceeds, and

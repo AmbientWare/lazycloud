@@ -3,14 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from lazycloud.abstractions.sandbox import (
-    SandboxConnectionError,
-    SandboxFileSystemError,
-    SandboxInstance,
-)
 from lazycloud.clients.api import ApiClient
 from lazycloud.clients.workloads import WorkloadsClient
+from lazycloud.exceptions import SandboxConnectionError, SdkError
 
+from lazycloud import SandboxInstance
 from tests.api_server import (
     TEAM,
     TOKEN,
@@ -28,7 +25,7 @@ from tests.records import NOW, RELEASE_ID, container_record
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
 CONTAINER = "0192f0a0-0000-7000-8000-0000000000c1"
-DEPLOYMENT = "0192f0a0-0000-7000-8000-0000000000d1"
+WORKLOAD = "0192f0a0-0000-7000-8000-0000000000d1"
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 BOX = f"{TEAM}/containers/{CONTAINER}"
 WEB = f"{TEAM}/apps/tools/workloads/pod/web"
@@ -37,7 +34,7 @@ TOOLS = """\
 import lazycloud
 
 app = lazycloud.App("tools")
-scratch = app.sandbox(name="scratch")
+scratch = app.sandbox("scratch")
 """
 
 
@@ -49,7 +46,7 @@ def _instance(state: str = "pending", **extra: object) -> dict[str, object]:
         "name": "scratch",
         "kind": "sandbox",
         "state": state,
-        "timeout_seconds": 600,
+        "keep_warm_seconds": 600,
         "created_at": NOW,
         **extra,
     }
@@ -60,7 +57,6 @@ def test_a_sandbox_the_client_started_and_could_not_hand_over_is_stopped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi, ending: str
 ) -> None:
     tools = import_project(tmp_path, monkeypatch, "tools", TOOLS)
-    tools.scratch.stub_id = RELEASE_ID
 
     @fake_api.route("POST", f"{TEAM}/instances")
     def create(request: ApiRequest) -> Reply:
@@ -80,7 +76,7 @@ def test_a_sandbox_the_client_started_and_could_not_hand_over_is_stopped(
 
     raised = SandboxConnectionError if ending == "start fails" else KeyboardInterrupt
     with pytest.raises(raised):
-        tools.scratch.create()
+        tools.scratch.create(release_id=RELEASE_ID)
 
     assert len(fake_api.calls("POST", f"{BOX}/stop")) == 1
     if ending == "ctrl-c at create":
@@ -89,7 +85,7 @@ def test_a_sandbox_the_client_started_and_could_not_hand_over_is_stopped(
 
 def _sandbox(fake_api: FakeApi) -> SandboxInstance:
     client = WorkloadsClient(ApiClient(endpoint=fake_api.url, token=TOKEN), "team")
-    return SandboxInstance(container_id=CONTAINER, stub_id=RELEASE_ID, client=client)
+    return SandboxInstance(CONTAINER, release_id=RELEASE_ID, _connected=client)
 
 
 def test_a_listing_the_server_cut_short_is_an_error_and_not_a_partial_result(
@@ -97,8 +93,8 @@ def test_a_listing_the_server_cut_short_is_an_error_and_not_a_partial_result(
 ) -> None:
     fake_api.route("GET", f"{BOX}/files")(lambda _: json_reply({"files": [], "truncated": True}))
 
-    with pytest.raises(SandboxFileSystemError):
-        _sandbox(fake_api).fs.list_files("big")
+    with pytest.raises(SdkError, match="more entries"):
+        _sandbox(fake_api).files.list("big")
 
 
 DEVBOX = f"{TEAM}/apps/tools/workloads/pod/box/devbox"
@@ -106,10 +102,10 @@ DEVBOX = f"{TEAM}/apps/tools/workloads/pod/box/devbox"
 
 def _devbox(state: str) -> dict[str, object]:
     return {
-        "deployment_id": DEPLOYMENT,
+        "workload_id": WORKLOAD,
         "name": "box",
         "app": "tools",
-        "ssh_command": "lazycloud devbox box ssh",
+        "ssh_command": "lazycloud ssh box",
         "ssh_host": "lazycloud-team-tools-box",
         "state": state,
         "phase": state,
@@ -120,16 +116,16 @@ def _devbox(state: str) -> dict[str, object]:
 @pytest.mark.parametrize(
     ("command", "states", "stops"),
     [
-        pytest.param("ssh", ["stopped", "starting"], True, id="ssh, start it began"),
-        pytest.param("ssh", ["running", "running"], False, id="ssh, was running"),
-        pytest.param("start", ["starting"], True, id="start, while waiting"),
+        pytest.param(["ssh", "box"], ["stopped", "starting"], True, id="ssh, start it began"),
+        pytest.param(["ssh", "box"], ["running", "running"], False, id="ssh, was running"),
+        pytest.param(["devbox", "start", "box"], ["starting"], True, id="start, while waiting"),
     ],
 )
 def test_ctrl_c_during_a_devbox_start_stops_only_a_start_this_command_began(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_api: FakeApi,
-    command: str,
+    command: list[str],
     states: list[str],
     stops: bool,
 ) -> None:
@@ -137,14 +133,14 @@ def test_ctrl_c_during_a_devbox_start_stops_only_a_start_this_command_began(
         raise KeyboardInterrupt
 
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr("lazycloud.cli.devbox.run_ssh", interrupt)
-    if command == "start":
+    monkeypatch.setattr("lazycloud.cli.ssh.run_ssh", interrupt)
+    if "start" in command:
         monkeypatch.setattr("lazycloud.cli.devbox.time.sleep", interrupt)
     host: dict[str, object] = {
         "app": "tools",
         "pod": "box",
         "role": "devbox",
-        "deployment_id": DEPLOYMENT,
+        "workload_id": WORKLOAD,
         "alias": "lazycloud-team-tools-box",
         "host_public_key": HOST_KEY,
     }
@@ -160,7 +156,7 @@ def test_ctrl_c_during_a_devbox_start_stops_only_a_start_this_command_began(
     fake_api.route("POST", f"{DEVBOX}/start")(lambda _: json_reply(_devbox("starting")))
     fake_api.route("POST", f"{DEVBOX}/stop")(lambda _: json_reply(_devbox("stopped")))
 
-    result = invoke_cli("devbox", "box", command)
+    result = invoke_cli(*command)
 
     assert result.exit_code != 0
     assert len(fake_api.calls("POST", f"{DEVBOX}/stop")) == (1 if stops else 0)

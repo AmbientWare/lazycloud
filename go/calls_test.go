@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"uuid"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
@@ -21,7 +21,7 @@ type addInput struct {
 	B int `json:"b"`
 }
 
-func add() *Function[addInput, int] { return Lookup[addInput, int]("math", "add") }
+func add() DeployedFunction[addInput, int] { return Lookup[addInput, int]("math", "add") }
 
 const (
 	addRun    = "POST /apps/math/workloads/function/add/run"
@@ -57,10 +57,10 @@ func finishedRun(n int, value any) map[string]any {
 	return map[string]any{"task": task(n, TaskSucceeded), "result": map[string]any{"value": value}}
 }
 
-func stopped(platform *fakePlatform) []uuid.UUID {
-	var ids []uuid.UUID
-	for _, asked := range platform.calls("POST /tasks/stop") {
-		var request api.StopTasksRequest
+func stopped(platform *fakePlatform) []string {
+	var ids []string
+	for _, asked := range platform.calls("POST /tasks/cancel") {
+		var request api.CancelTasksRequest
 		_ = json.Unmarshal(asked.body, &request)
 		ids = append(ids, request.TaskIds...)
 	}
@@ -156,7 +156,7 @@ func TestInputsAreSubmittedInOrderedBatches(t *testing.T) {
 				t.Fatalf("%d tasks from %d requests, %v", len(ids), len(platform.calls(addSubmit)), err)
 			}
 			for n, id := range ids {
-				if id != taskNumber(n).String() {
+				if id != taskNumber(n) {
 					t.Fatalf("task %d is %s", n, id)
 				}
 			}
@@ -167,7 +167,7 @@ func TestInputsAreSubmittedInOrderedBatches(t *testing.T) {
 func finishing(w http.ResponseWriter, r *http.Request) {
 	var request api.WaitTasksRequest
 	_ = json.NewDecoder(r.Body).Decode(&request)
-	tasks, missing := []any{}, []uuid.UUID{}
+	tasks, missing := []any{}, []string{}
 	for n := range 8 {
 		switch {
 		case !slices.Contains(request.TaskIds, taskNumber(n)):
@@ -193,7 +193,7 @@ func TestResultsComeInTheOrderOfTheirCalls(t *testing.T) {
 	})
 	var calls []*Call[int]
 	for _, n := range []int{4, 2, 3, 2, 6, 0} {
-		task, err := TaskFromID(t.Context(), taskNumber(n).String())
+		task, err := TaskFromID(t.Context(), taskNumber(n))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -205,7 +205,7 @@ func TestResultsComeInTheOrderOfTheirCalls(t *testing.T) {
 	}
 	var failed *RemoteTaskError
 	var missing *TaskNotFoundError
-	if !errors.As(err, &failed) || failed.TaskID != taskNumber(3).String() || !errors.As(err, &missing) || missing.TaskID != taskNumber(6).String() {
+	if !errors.As(err, &failed) || failed.TaskID != taskNumber(3) || !errors.As(err, &missing) || missing.TaskID != taskNumber(6) {
 		t.Fatalf("got %v, want the failures of tasks 3 and 6", err)
 	}
 
@@ -240,13 +240,13 @@ func TestMapStopsTakingResultsWhileItsFirstTaskLags(t *testing.T) {
 			var finished []string
 			for _, id := range request.TaskIds {
 				if id != taskNumber(0) && len(finished) < most {
-					finished = append(finished, `{"task":{"id":"`+id.String()+`","status":"succeeded"},"result":{"value":"`+value+`"}}`)
+					finished = append(finished, `{"task":{"id":"`+id+`","status":"succeeded"},"result":{"value":"`+value+`"}}`)
 				}
 			}
 			taken += len(finished)
 			if finished == nil {
 				takenWhileFirstLagged = taken
-				finished = []string{`{"task":{"id":"` + taskNumber(0).String() + `","status":"succeeded"},"result":{"value":1}}`}
+				finished = []string{`{"task":{"id":"` + taskNumber(0) + `","status":"succeeded"},"result":{"value":1}}`}
 			}
 			_, _ = io.WriteString(w, `{"tasks":[`+strings.Join(finished, ",")+`],"missing_task_ids":[]}`)
 		},
@@ -267,6 +267,26 @@ func TestNothingIsCalledWhileAProgramDescribesItsApps(t *testing.T) {
 	t.Setenv("LAZYCLOUD_DESCRIBE", "/dev/null")
 	if _, err := add().Spawn(t.Context(), addInput{}); err == nil || len(platform.calls(addSubmit)) != 0 {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAHandlerTakesThePositionsACallOfItsTypeSends(t *testing.T) {
+	type total struct {
+		Label   string `json:"label,omitempty"`
+		Start   int    `json:"start" args:"position"`
+		Amounts []int  `json:"amounts" args:"rest"`
+	}
+	sent, err := encodeArguments(total{Label: "sum", Start: 1, Amounts: []int{2, 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	arguments, err := readArguments(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := callOf(func(_ context.Context, in total) (total, error) { return in, nil })(t.Context(), arguments)
+	if want := (total{Label: "sum", Start: 1, Amounts: []int{2, 3}}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, %v, want %+v", got, err, want)
 	}
 }
 

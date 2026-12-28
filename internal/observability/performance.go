@@ -60,7 +60,7 @@ func (o *Observability) WorkloadPerformance(ctx context.Context, ws identity.Wor
 		return apitypes.WorkloadPerformance{}, fmt.Errorf("read workload performance: %w", err)
 	}
 	out := apitypes.WorkloadPerformance{
-		WorkloadId: workload, WindowSeconds: int(width / time.Second), Start: s.start, End: s.end,
+		WorkloadId: workload, StepSeconds: int(width / time.Second), Start: s.start, End: s.end,
 		Buckets: make([]apitypes.PerformanceBucket, 0, len(rows)),
 	}
 	for _, r := range rows {
@@ -171,7 +171,7 @@ func (o *Observability) TaskActivity(ctx context.Context, ws identity.WorkspaceI
 		sr.Total += int(r.Queued + r.Running + r.Succeeded + r.Failed + r.Cancelled)
 	}
 	out := apitypes.TaskActivity{
-		WindowSeconds: int(width / time.Second), Start: s.start, End: s.end,
+		StepSeconds: int(width / time.Second), Start: s.start, End: s.end,
 		Series: make([]apitypes.ActivitySeries, 0, len(order)),
 	}
 	for _, k := range order {

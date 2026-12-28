@@ -9,7 +9,7 @@ result. That loop needs no browser and asks nothing, and `--json` puts the outco
 stdout as one document with a nonzero exit on failure. Commands that delete things
 [ask first](/cli/overview#commands-that-ask-first), which leaves that decision with
 you unless you allow `--yes`. On a
-[devbox](/concepts/dev-machines) the agent itself runs in the cloud, on a
+[devbox](/concepts/devboxes) the agent itself runs in the cloud, on a
 container whose disk keeps its files, with the same CLI.
 
 ## Point an agent at the docs
@@ -77,6 +77,6 @@ own rules belong outside the markers or in a skill of your own. The
 ## Run the agent in the cloud
 
 A devbox installs Codex, Claude Code, OpenCode and Pi when its image builds,
-unless its definition picks fewer. `lazycloud devbox <name> login <agent>` signs
+unless its definition picks fewer. `lazycloud devbox login <name> <agent>` signs
 one in from your laptop's browser. See [Coding
-agents](/concepts/dev-machines#coding-agents).
+agents](/concepts/devboxes#coding-agents).

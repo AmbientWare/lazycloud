@@ -8,39 +8,33 @@ from lazycloud.contracts import ContractModel
 
 
 class ImageBuildStepKind(StrEnum):
-    Shell = "shell"
-    Docker = "docker"
-    Pip = "pip"
-    UvProject = "uv_project"
-    PoetryProject = "poetry_project"
-    Pyproject = "pyproject"
-    MicromambaEnvironment = "micromamba_environment"
-    Micromamba = "micromamba"
+    shell = "shell"
+    docker = "docker"
+    pip = "pip"
+    uv_project = "uv_project"
+    poetry_project = "poetry_project"
+    pyproject = "pyproject"
+    micromamba_environment = "micromamba_environment"
+    micromamba = "micromamba"
 
 
-class PythonVersion(StrEnum):
-    Py311 = "3.11"
-    Py312 = "3.12"
-    Py313 = "3.13"
-    Py314 = "3.14"
-
-
-DEFAULT_PYTHON_VERSION = PythonVersion.Py312.value
+PYTHON_VERSIONS = ("3.11", "3.12", "3.13", "3.14")
+DEFAULT_PYTHON_VERSION = "3.12"
 
 
 PROJECT_BUILD_STEP_KINDS = frozenset(
     {
-        ImageBuildStepKind.UvProject,
-        ImageBuildStepKind.PoetryProject,
-        ImageBuildStepKind.Pyproject,
-        ImageBuildStepKind.MicromambaEnvironment,
+        ImageBuildStepKind.uv_project,
+        ImageBuildStepKind.poetry_project,
+        ImageBuildStepKind.pyproject,
+        ImageBuildStepKind.micromamba_environment,
     }
 )
 
 
-class LinuxArchitecture(StrEnum):
-    Amd64 = "amd64"
-    Arm64 = "arm64"
+class Architecture(StrEnum):
+    amd64 = "amd64"
+    arm64 = "arm64"
 
 
 class ImageBuildStep(ContractModel):
@@ -53,8 +47,8 @@ class ImageBuildStep(ContractModel):
 __all__ = [
     "DEFAULT_PYTHON_VERSION",
     "PROJECT_BUILD_STEP_KINDS",
+    "PYTHON_VERSIONS",
+    "Architecture",
     "ImageBuildStep",
     "ImageBuildStepKind",
-    "LinuxArchitecture",
-    "PythonVersion",
 ]

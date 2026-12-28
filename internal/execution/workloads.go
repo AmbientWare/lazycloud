@@ -56,10 +56,10 @@ type InstanceRequest struct {
 	Release  *uuid.UUID
 	Snapshot *uuid.UUID
 	Command  []string
-	// Timeout is the idle lifetime in seconds; nil uses the release's
-	// keep-warm window, and 0 or -1 keeps it up until it is stopped.
-	Timeout *int
-	Shell   bool
+	// KeepWarm is the idle seconds it stops after, -1 for never; nil uses
+	// the release's.
+	KeepWarm *int
+	Shell    bool
 	// CreatedBy is the function container that asked for the instance
 	// through the container API; only it may drive the instance there.
 	CreatedBy *ContainerID
@@ -115,7 +115,7 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 			release = &snap.ReleaseID
 		}
 		if release == nil {
-			return apitypes.Invalid("an instance needs a release_id or a snapshot_id")
+			return apitypes.Invalid("a container needs a release_id or a snapshot_id")
 		}
 		row, err := q.InstanceRelease(ctx, InstanceReleaseParams{ReleaseID: *release, WorkspaceID: uuid.UUID(workspace)})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -143,7 +143,7 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 			return err
 		}
 		if req.Snapshot != nil && DockerEnabled(spec) {
-			return apitypes.Invalid("a snapshot of a container with docker_enabled cannot be restored: %s", DockerNotCheckpointable)
+			return apitypes.Invalid("a snapshot of a container with docker cannot be restored: %s", DockerNotCheckpointable)
 		}
 		params, err := instanceParams(workspace, row, spec, req)
 		if err != nil {
@@ -179,10 +179,10 @@ func instanceParams(workspace identity.WorkspaceID, row InstanceReleaseRow, spec
 	kind := apitypes.WorkloadKind(row.Kind)
 	pod := kind == apitypes.WorkloadKindPod || kind == apitypes.WorkloadKindSandbox
 	if !req.Shell && !pod {
-		return InsertInstanceParams{}, apitypes.Invalid("a %s runs no instances; start a shell instead", kind)
+		return InsertInstanceParams{}, apitypes.Invalid("a %s takes no containers of its own; start a shell instead", kind)
 	}
 	if len(req.Command) > 0 && (req.Shell || !pod) {
-		return InsertInstanceParams{}, apitypes.Invalid("only a pod or sandbox instance takes a command")
+		return InsertInstanceParams{}, apitypes.Invalid("only a pod or sandbox container takes a command")
 	}
 	if req.Shell && req.Snapshot != nil {
 		return InsertInstanceParams{}, apitypes.Invalid("a shell container does not restore a snapshot")
@@ -204,11 +204,11 @@ func instanceParams(workspace identity.WorkspaceID, row InstanceReleaseRow, spec
 		params.KeepWarmSeconds = new(int32(shellKeepWarm.Seconds()))
 		return params, nil
 	}
-	field, keepWarm := "keep_warm_seconds", pick.Or(spec.KeepWarmSeconds, 600)
-	if req.Timeout != nil {
-		field, keepWarm = "timeout_seconds", *req.Timeout
+	keepWarm := pick.Or(spec.KeepWarmSeconds, 600)
+	if req.KeepWarm != nil {
+		keepWarm = *req.KeepWarm
 	}
-	if err := CheckIdleSeconds(field, keepWarm); err != nil {
+	if err := CheckKeepWarm(keepWarm); err != nil {
 		return InsertInstanceParams{}, err
 	}
 	params.KeepWarmSeconds = idleLimit(keepWarm)
@@ -370,11 +370,11 @@ func (c Caller) admits(system bool) error {
 
 const noIdleLimit = -1
 
-func CheckIdleSeconds(field string, seconds int) error {
+func CheckKeepWarm(seconds int) error {
 	if seconds > 0 || seconds == noIdleLimit {
 		return nil
 	}
-	return apitypes.Invalid("%s must be above zero, or -1 to stay up until it is stopped, not %d", field, seconds)
+	return apitypes.Invalid("keep_warm must be above zero, or -1 to stay up until it is stopped, not %d", seconds)
 }
 
 func idleLimit(seconds int) *int32 {
@@ -384,32 +384,31 @@ func idleLimit(seconds int) *int32 {
 	return new(arith.ClampInt32(seconds))
 }
 
-// TTL is an instance's idle lifetime after a change.
-type TTL struct {
+type KeepWarm struct {
 	Seconds   int
 	ExpiresAt *time.Time
 }
 
-func (e *Execution) SetTTL(ctx context.Context, caller Caller, workspace identity.WorkspaceID, container ContainerID, ttl int) (TTL, error) {
-	if err := CheckIdleSeconds("ttl", ttl); err != nil {
-		return TTL{}, err
+func (e *Execution) SetKeepWarm(ctx context.Context, caller Caller, workspace identity.WorkspaceID, container ContainerID, seconds int) (KeepWarm, error) {
+	if err := CheckKeepWarm(seconds); err != nil {
+		return KeepWarm{}, err
 	}
 	if err := admitCaller(ctx, e.queries, caller, workspace, container); err != nil {
-		return TTL{}, err
+		return KeepWarm{}, err
 	}
-	row, err := e.queries.SetContainerTTL(ctx, SetContainerTTLParams{
-		KeepWarmSeconds: idleLimit(ttl), ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace),
+	row, err := e.queries.SetContainerKeepWarm(ctx, SetContainerKeepWarmParams{
+		KeepWarmSeconds: idleLimit(seconds), ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, getErr := e.Instance(ctx, workspace, container); getErr != nil {
-			return TTL{}, getErr
+			return KeepWarm{}, getErr
 		}
-		return TTL{}, &apitypes.Error{Code: apitypes.Conflict, Message: "the container has stopped"}
+		return KeepWarm{}, ErrContainerStopped
 	}
 	if err != nil {
-		return TTL{}, fmt.Errorf("set ttl: %w", err)
+		return KeepWarm{}, fmt.Errorf("set keep warm: %w", err)
 	}
-	out := TTL{Seconds: noIdleLimit, ExpiresAt: row.ActiveUntil}
+	out := KeepWarm{Seconds: noIdleLimit, ExpiresAt: row.ActiveUntil}
 	if row.KeepWarmSeconds != nil {
 		out.Seconds = int(*row.KeepWarmSeconds)
 	}
@@ -495,7 +494,7 @@ func (e *Execution) waitNetwork(ctx context.Context, listener *database.Listener
 			case err != nil:
 				return reading[error]{}, fmt.Errorf("read applied network policy: %w", err)
 			case row.NetworkAppliedVersion == version && row.NetworkError != nil:
-				return reading[error]{result: &apitypes.Error{Code: apitypes.Unavailable, Message: "the host could not apply the network policy, and the container keeps its previous one: " + *row.NetworkError}, done: true}, nil
+				return reading[error]{result: &apitypes.Error{Code: apitypes.Unavailable, Message: "the machine could not apply the network policy, and the container keeps its previous one: " + *row.NetworkError}, done: true}, nil
 			case row.NetworkAppliedVersion >= version:
 				return reading[error]{done: true}, nil
 			case ContainerState(row.State) == ContainerStopped:
@@ -507,7 +506,7 @@ func (e *Execution) waitNetwork(ctx context.Context, listener *database.Listener
 	case err != nil:
 		return err
 	case !done:
-		return &apitypes.Error{Code: apitypes.Unavailable, Message: fmt.Sprintf("the host did not confirm the network policy within %s; it still applies it", NetworkApplyTimeout)}
+		return &apitypes.Error{Code: apitypes.Unavailable, Message: fmt.Sprintf("the machine did not confirm the network policy within %s; it still applies it", NetworkApplyTimeout)}
 	}
 	return refused
 }
@@ -646,7 +645,7 @@ func (e *Execution) PodRelease(ctx context.Context, release uuid.UUID) (PodRoute
 	out := PodRoute{
 		Release: row.ID, AppID: row.AppID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind),
 		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, App: row.AppName,
-		Refusal: Refusal(row.AppName, row.AppState, row.DesiredState, ErrPodStopped),
+		Refusal: Refusal(row.AppName, row.Name, row.AppState, row.DesiredState),
 	}
 	out.Spec = row.Spec
 	return out, nil

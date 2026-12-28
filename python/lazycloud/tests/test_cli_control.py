@@ -15,6 +15,7 @@ from tests.api_server import (
     json_reply,
     serve_deployment,
 )
+from tests.cli import invoke_cli
 from tests.project import import_project
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
@@ -37,10 +38,56 @@ def forecast(months: int) -> int:
 """
 
 
+IN_ITS_WORKSPACE = """\
+import lazycloud
+
+lab = lazycloud.App("lab", workspace="lab")
+shared = lazycloud.App("shared")
+
+
+@lab.function()
+def job() -> int: return 1
+
+
+@shared.function()
+def other() -> int: return 2
+"""
+
+
+@pytest.mark.parametrize(
+    ("args", "reached"),
+    [
+        (("deploy", "apps:lab.function.job"), "lab"),
+        (("deploy", "apps:shared.function.other"), "team"),
+        (("deploy", "apps", "--workspace", "other"), "other"),
+        (("prepare", "apps:lab.function.job"), "lab"),
+        (("deploy", "apps"), None),
+    ],
+)
+def test_a_program_goes_to_the_named_workspace_else_its_apps_else_the_profiles(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_api: FakeApi,
+    args: tuple[str, ...],
+    reached: str | None,
+) -> None:
+    import_project(tmp_path, monkeypatch, "apps", IN_ITS_WORKSPACE)
+    stored: set[str] = set()
+    for workspace in ("lab", "team", "other"):
+        serve_deployment(fake_api, stored, workspace=f"/v1/workspaces/{workspace}")
+
+    result = invoke_cli("--json", *args)
+
+    asked = {request.path.split("/")[3] for request in fake_api.calls("POST", "/v1/.*")}
+    assert asked == ({reached} if reached else set()), result.output
+    assert (result.exit_code == 0) is (reached is not None), result.output
+
+
 REFUSALS = [
     {
         "kind": "function",
         "name": "forecast",
+        "label": "function forecast",
         "gate": "region_selection",
         "message": "the Free plan does not include region or availability zone selection",
         "remedy": "upgrade to Team",
@@ -48,6 +95,7 @@ REFUSALS = [
     {
         "kind": "function",
         "name": "forecast",
+        "label": "function forecast",
         "gate": "missing_secrets",
         "message": "the workspace has no secret named API_KEY",
         "remedy": "create it with `lazycloud secret create API_KEY VALUE`",

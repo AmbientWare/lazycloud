@@ -10,16 +10,16 @@ const ENGINE_LABELS: Record<Schemas["DatabaseEngine"], string> = {
 export function statusReasonLabel(reason: Schemas["DatabaseStatusReason"]): string {
   switch (reason) {
     case "waiting_for_host":
-      return "Waiting for a host";
+      return "Waiting for a machine";
     case "host_failed":
-      return "Host launch failed";
-    case "waiting_for_volume":
+      return "Machine failed to start";
+    case "waiting_for_disk":
       return "Waiting for the disk";
     case "previous_container_not_stopping":
-      return "Waiting for the last run to stop";
-    case "volume_lost":
+      return "Waiting for the last container to stop";
+    case "disk_lost":
       return "Disk lost";
-    case "volume_failed":
+    case "disk_failed":
       return "Disk failed";
     case "start_failed":
       return "Start failed";
@@ -66,17 +66,17 @@ export function standbyRateShare(size: SizePrices): string {
   return formatShare(size.high_availability_monthly_nanos - size.monthly_nanos, size.monthly_nanos);
 }
 
-export function diskUsageLabel(volume: Schemas["DatabaseVolume"]): string {
-  return volume.used_bytes === undefined
-    ? `${volume.size_gib} GiB`
-    : `${formatBytes(volume.used_bytes).replace(/ GiB$/, "")} of ${volume.size_gib} GiB used`;
+export function diskUsageLabel(disk: Schemas["DatabaseDisk"]): string {
+  return disk.used_bytes === undefined
+    ? `${disk.size_gib} GiB`
+    : `${formatBytes(disk.used_bytes).replace(/ GiB$/, "")} of ${disk.size_gib} GiB used`;
 }
 
-export function diskLabel(volume: Schemas["DatabaseVolume"]): string {
-  const parts = [diskUsageLabel(volume)];
-  if (volume.target_gib > volume.size_gib) parts.push(`growing to ${volume.target_gib} GiB`);
-  if (volume.auto_grow_limit_gib !== undefined) {
-    parts.push(`auto grows to ${volume.auto_grow_limit_gib} GiB`);
+export function diskLabel(disk: Schemas["DatabaseDisk"]): string {
+  const parts = [diskUsageLabel(disk)];
+  if (disk.target_gib > disk.size_gib) parts.push(`growing to ${disk.target_gib} GiB`);
+  if (disk.auto_grow_limit_gib !== undefined) {
+    parts.push(`auto grows to ${disk.auto_grow_limit_gib} GiB`);
   }
   return parts.join(", ");
 }

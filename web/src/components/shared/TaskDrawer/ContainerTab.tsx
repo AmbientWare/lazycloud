@@ -77,7 +77,7 @@ function ContainerDetails({
   const facts = [
     { label: "Container ID", value: <CopyId value={container.id} className="-ml-1.5" /> },
     { label: "Image", value: container.image || "None", mono: true },
-    { label: "Machine", value: lifecycle.data?.host || "None", mono: true },
+    { label: "Machine", value: lifecycle.data?.machine || "None", mono: true },
     ...(container.exit_code === undefined
       ? []
       : [{ label: "Exit code", value: String(container.exit_code), mono: true }]),
@@ -109,7 +109,7 @@ function ContainerDetails({
             id="container-identity-heading"
             className="font-mono min-w-0 truncate text-sm font-medium"
           >
-            {`${container.function}-${shortId(container.id)}`}
+            {`${container.name}-${shortId(container.id)}`}
           </h3>
           <StatusChip status={container.state} live={container.state === "ready"} />
         </div>
@@ -154,8 +154,8 @@ function ContainerCapacity({ metrics }: { metrics: Schemas["ContainerMetrics"] }
     {
       label: "CPU allocation",
       value:
-        sample && metrics.cpu_total_millicores > 0
-          ? formatCpu(metrics.cpu_total_millicores)
+        sample && metrics.cpu_total_millis > 0
+          ? formatCpu(metrics.cpu_total_millis)
           : "Not reported",
     },
     {

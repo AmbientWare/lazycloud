@@ -73,17 +73,16 @@ func (e *Execution) cancelAttemptsThenDependents(ctx context.Context, tx pgx.Tx,
 	return e.finishTasks(ctx, tx, CallbackCancelled, tasks, cascadeDependents)
 }
 
-// StopResult says which requested tasks a stop cancelled.
-type StopResult struct {
-	Stopped []TaskID
+type CancelResult struct {
+	Cancelled []TaskID
 	// Skipped were already finished or are not in the workspace.
 	Skipped []TaskID
 }
 
-// StopTasks cancels each queued or running task of ids, each in its own
+// CancelTasks cancels each queued or running task of ids, each in its own
 // transaction so one failure keeps the others' outcomes.
-func (e *Execution) StopTasks(ctx context.Context, workspace identity.WorkspaceID, ids []TaskID) (StopResult, error) {
-	result := StopResult{Stopped: []TaskID{}, Skipped: []TaskID{}}
+func (e *Execution) CancelTasks(ctx context.Context, workspace identity.WorkspaceID, ids []TaskID) (CancelResult, error) {
+	result := CancelResult{Cancelled: []TaskID{}, Skipped: []TaskID{}}
 	for _, id := range ids {
 		var cancelled bool
 		err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
@@ -93,11 +92,11 @@ func (e *Execution) StopTasks(ctx context.Context, workspace identity.WorkspaceI
 		})
 		switch {
 		case err == nil && cancelled:
-			result.Stopped = append(result.Stopped, id)
+			result.Cancelled = append(result.Cancelled, id)
 		case err == nil, errors.Is(err, ErrNotFound):
 			result.Skipped = append(result.Skipped, id)
 		default:
-			return result, fmt.Errorf("stop task %s: %w", id, err)
+			return result, fmt.Errorf("cancel task %s: %w", id, err)
 		}
 	}
 	return result, nil

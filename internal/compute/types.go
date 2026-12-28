@@ -95,9 +95,9 @@ func (p Phase) Message() string {
 	case PhaseRequested:
 		return "Waiting for the machine to be launched"
 	case PhaseProvisioning:
-		return "Instance is starting; waiting for the node to report"
+		return "The machine is starting; waiting for it to report"
 	case PhaseBooting:
-		return "Node is installing the agent"
+		return "The machine is installing the agent"
 	case PhaseJoining:
 		return "Agent joined; waiting for its first heartbeat"
 	case PhaseReady:
@@ -115,7 +115,7 @@ func (p Phase) Message() string {
 	case PhaseTerminating:
 		return "Shutting down"
 	case PhaseDeleted:
-		return "Removed"
+		return "Deleted"
 	case PhaseFailed:
 		return "Failed"
 	}

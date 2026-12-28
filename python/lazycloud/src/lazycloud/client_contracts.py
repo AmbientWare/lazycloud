@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable, Mapping
-from typing import Any, get_origin, get_type_hints
+from typing import Any, cast, get_origin, get_type_hints
 
 from pydantic import (
     JsonValue,
@@ -15,14 +15,12 @@ from pydantic_core import core_schema
 from typing_inspection.typing_objects import is_newtype, is_typealiastype, is_typevar
 
 from lazycloud._shared.deployments import DeploymentKind
+from lazycloud._shared.replies import Reply
 from lazycloud._shared.serialization import to_json_value
 from lazycloud.abstractions.metadata import SchemaInput, schema_metadata
 from lazycloud.contracts.api import ClientContract, ClientParameter, ParameterKind
+from lazycloud.exceptions import ProgramError
 from lazycloud.json_contracts import validate_json_object
-
-
-class ClientContractError(ValueError):
-    pass
 
 
 def build_client_contract(
@@ -52,7 +50,7 @@ def build_client_contract(
         func,
         hints=hints,
         outputs=outputs,
-        contract=_ResponseSchema if kind is DeploymentKind.Endpoint else _ResultSchema,
+        contract=_ResponseSchema if kind is DeploymentKind.endpoint else _ResultSchema,
     )
     return ClientContract(parameters=parameters, return_schema=return_schema)
 
@@ -64,7 +62,7 @@ def _type_hints(func: Callable[..., Any]) -> dict[str, Any]:
         annotations = getattr(func, "__annotations__", {})
         if not annotations:
             return {}
-        raise ClientContractError(
+        raise ProgramError(
             f"could not resolve type annotations for {_name(func)}; "
             "client-exported callables must use importable annotations"
         ) from exc
@@ -109,7 +107,7 @@ def _described_inputs(
         fields = schema
     unknown = [name for name in fields if name not in signature.parameters]
     if unknown:
-        raise ClientContractError(f"inputs describes {unknown[0]!r}, which is not a parameter")
+        raise ProgramError(f"inputs describes {unknown[0]!r}, which is not a parameter")
     return {name: _json_schema_from_metadata(field) for name, field in fields.items()}
 
 
@@ -149,7 +147,7 @@ class _ValueSchema(GenerateJsonSchema):
     def bytes_schema(self, schema: core_schema.BytesSchema) -> dict[str, Any]:
         described = super().bytes_schema(schema)
         if described.get("format") == "binary":
-            raise ClientContractError(
+            raise ProgramError(
                 "bytes cannot be sent as JSON; put a file in a volume and pass its path"
             )
         return described
@@ -157,7 +155,7 @@ class _ValueSchema(GenerateJsonSchema):
     def model_field_schema(self, schema: core_schema.ModelField) -> dict[str, Any]:
         sent = schema.get("serialization_alias")
         if sent != _accepted_name(schema.get("validation_alias")):
-            raise ClientContractError(
+            raise ProgramError(
                 f"a model field sent as {sent or 'its own name'!r} is read under another name; "
                 "give it one alias for both"
             )
@@ -187,7 +185,14 @@ class _ResultSchema(_ValueSchema):
 
 
 class _ResponseSchema(_ResultSchema):
-    """An endpoint may answer with bytes, which are its response body."""
+    """An endpoint may answer with bytes, which are its response body, or choose it in a Reply."""
+
+    def dataclass_schema(self, schema: core_schema.DataclassSchema) -> dict[str, Any]:
+        if schema["cls"] is Reply:
+            args = cast("core_schema.DataclassArgsSchema", schema["schema"])
+            body = next(field for field in args["fields"] if field["name"] == "body")
+            return self.generate_inner(body["schema"])
+        return super().dataclass_schema(schema)
 
     def bytes_schema(self, schema: core_schema.BytesSchema) -> dict[str, Any]:
         return GenerateJsonSchema.bytes_schema(self, schema)
@@ -210,7 +215,7 @@ def _annotation_schema(
     ):
         return {}
     if inspect.isroutine(annotation):
-        raise ClientContractError(
+        raise ProgramError(
             f"{place}: invalid type annotation {annotation!r}; "
             "use a type, not a constructor or value"
         )
@@ -218,8 +223,8 @@ def _annotation_schema(
         schema = TypeAdapter(annotation).json_schema(
             ref_template="#/$defs/{model}", schema_generator=contract
         )
-    except ClientContractError as exc:
-        raise ClientContractError(f"{place}: {exc}") from None
+    except ProgramError as exc:
+        raise ProgramError(f"{place}: {exc}") from None
     except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema) as exc:
         if not (
             isinstance(annotation, type)
@@ -229,8 +234,8 @@ def _annotation_schema(
             or is_typevar(annotation)
             or getattr(annotation, "__module__", "") == "typing"
         ):
-            raise ClientContractError(f"{place}: invalid type annotation {annotation!r}") from exc
-        raise ClientContractError(
+            raise ProgramError(f"{place}: invalid type annotation {annotation!r}") from exc
+        raise ProgramError(
             f"{place}: {inspect.formatannotation(annotation)} cannot be sent as JSON; "
             "use JSON types, a dataclass or a Pydantic model, "
             "or pass a file in a volume or artifact"
@@ -270,10 +275,7 @@ def _default_payload(value: object) -> JsonValue:
     try:
         return to_json_value(value)
     except (TypeError, ValueError) as exc:
-        raise ClientContractError("default value is not JSON serializable") from exc
+        raise ProgramError("default value is not JSON serializable") from exc
 
 
-__all__ = [
-    "ClientContractError",
-    "build_client_contract",
-]
+__all__ = ["build_client_contract"]

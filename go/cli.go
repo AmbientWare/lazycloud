@@ -34,9 +34,13 @@ func askCLI[T any](ctx context.Context, arguments ...string) (T, error) {
 		err = said.failure(stopped)
 	}
 	if err == nil && unread != nil {
-		err = &CLIError{Command: strings.Join(arguments, " "), Message: "its answer cannot be read; update the CLI", Err: unread}
+		err = unreadAnswer(arguments, unread)
 	}
 	return answer, err
+}
+
+func unreadAnswer(arguments []string, reason error) error {
+	return &CLIError{Command: strings.Join(arguments, " "), Message: "its answer cannot be read; update the CLI", Err: reason}
 }
 
 func attachCLI(ctx context.Context, arguments ...string) error {

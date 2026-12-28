@@ -121,15 +121,15 @@ export function selectVersionList(
 }
 
 export function performanceQueryOptions(workspace: string, workload: Schemas["Workload"]) {
-  const windowSeconds = 3600;
+  const stepSeconds = 3600;
   return queryOptions({
-    queryKey: workspaceQueryKeys.workloads.performance(workspace, workload.id, windowSeconds),
+    queryKey: workspaceQueryKeys.workloads.performance(workspace, workload.id, stepSeconds),
     queryFn: ({ signal }) =>
       ok(
         api.GET("/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/performance", {
           params: {
             path: workloadPath(workspace, workload),
-            query: { window_seconds: windowSeconds, start: activityStart() },
+            query: { step_seconds: stepSeconds, start: activityStart() },
           },
           signal,
         }),

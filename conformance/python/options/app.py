@@ -26,8 +26,10 @@ def plain() -> None: ...
 
 
 @app.function(
-    cpu=(0.5, 2),
-    memory=("512Mi", "1Gi"),
+    cpu=0.5,
+    cpu_limit=2,
+    memory="512Mi",
+    memory_limit="1Gi",
     disk="20Gi",
     gpu=["T4", "any"],
     gpu_count=2,
@@ -42,7 +44,7 @@ def resourced() -> None: ...
 
 
 @app.function(
-    timeout_seconds=90,
+    timeout=90,
     concurrency=4,
     in_process=True,
     keep_warm=0,
@@ -51,9 +53,9 @@ def resourced() -> None: ...
     retries=4,
     retry_policy=lazycloud.RetryPolicy(
         max_attempts=2,
-        delay_seconds=1.5,
-        backoff=lazycloud.RetryBackoff.Exponential,
-        max_delay_seconds=30,
+        delay=1.5,
+        backoff=lazycloud.Backoff.exponential,
+        max_delay=30,
         retry_on=("timeout",),
     ),
     callback_url=" https://example.com/done ",
@@ -62,12 +64,12 @@ def resourced() -> None: ...
 def queued() -> None: ...
 
 
-@app.function(cron="every 5m", retries=2, retry_delay_seconds=3)
+@app.function(cron="every 5m", retries=2, retry_delay=3)
 def scheduled(day: str = "today") -> str:
     return day
 
 
-@app.function(cron="@daily", retries=0, timeout_seconds=60)
+@app.function(cron="@daily", retries=0, timeout=60)
 def daily() -> None: ...
 
 
@@ -90,14 +92,14 @@ def pinned() -> None: ...
 
 @app.function(
     image=lazycloud.Image(architecture="arm64"),
-    retry_policy=lazycloud.RetryPolicy(max_attempts=3, delay_seconds=60),
-    retry_delay_seconds=1,
+    retry_policy=lazycloud.RetryPolicy(max_attempts=3, delay=60),
+    retry_delay=1,
     autoscaler=lazycloud.Autoscaler(min_containers=1, max_containers=3),
 )
 def armed() -> None: ...
 
 
-@app.function(docker_enabled=True, image=lazycloud.Image().with_docker())
+@app.function(docker=True, image=lazycloud.Image(docker=True))
 def dockered() -> None: ...
 
 
@@ -108,20 +110,16 @@ def dockered() -> None: ...
         lazycloud.CloudBucket(
             "assets",
             "/assets",
-            lazycloud.CloudBucketConfig(
-                read_only=True,
-                access_key="ASSETS_KEY",
-                secret_key="ASSETS_SECRET",
-                endpoint="https://objects.example.com",
-                region="us-east-1",
-                force_path_style=True,
-                bucket="company-assets",
-                prefix="public",
-            ),
+            access_key="ASSETS_KEY",
+            secret_key="ASSETS_SECRET",
+            endpoint="https://objects.example.com",
+            region="us-east-1",
+            force_path_style=True,
+            bucket="company-assets",
+            prefix="public",
+            read_only=True,
         ),
-        lazycloud.CloudBucket(
-            "logs", "/logs", lazycloud.CloudBucketConfig(access_key="KEY", secret_key="SECRET")
-        ),
+        lazycloud.CloudBucket("logs", "/logs", access_key="KEY", secret_key="SECRET"),
     ],
 )
 def stored() -> None: ...
@@ -218,24 +216,24 @@ def media(photo: Any, notes: Any) -> Any:
     route="quote",
     domain="Quotes.example.com.",
     methods=["get", "PUT"],
-    timeout_seconds=30,
+    timeout=30,
     workers=2,
     concurrency=8,
     keep_warm=60,
     max_pending_tasks=20,
     autoscaler=lazycloud.Autoscaler(max_containers=3, tasks_per_container=4),
     retries=1,
-    retry_delay_seconds=2,
+    retry_delay=2,
     callback_url="https://example.com/quoted",
     authorized=False,
-    checkpoint_enabled=True,
+    checkpoint=True,
     on_start=hook,
 )
 def quote(text: str) -> dict[str, str]:
     return {"text": text}
 
 
-@app.endpoint(name="patient", retry_policy=lazycloud.RetryPolicy(delay_seconds=7))
+@app.endpoint(name="patient", retry_policy=lazycloud.RetryPolicy(delay=7))
 def patient() -> None: ...
 
 
@@ -245,8 +243,8 @@ def simple() -> str:
 
 
 @app.endpoint(name="download")
-def download() -> bytes:
-    return b""
+def download() -> lazycloud.Reply[bytes]:
+    return lazycloud.Reply(b"")
 
 
 async def _pages(scope: Any, receive: Any, send: Any) -> None: ...
@@ -257,13 +255,13 @@ def talk(message: str) -> str:
     return message
 
 
-pages = app.asgi(
+pages = app.web(
     name="pages",
     workers=2,
     concurrency=16,
     keep_warm=30,
     max_pending_tasks=40,
-    timeout_seconds=45,
+    timeout=45,
     on_start=hook,
 )(_pages)
 
@@ -271,18 +269,18 @@ pages = app.asgi(
 app.pod(name="bare")
 app.pod(
     name="server",
-    command=["serve", "--port", "8080"],
+    command="serve --port '8080'",
     ports={"http": 8080, "admin": 9090},
     keep_warm=120,
     disks=[lazycloud.Disk("state", size="20Gi", mount_path="/state")],
     authorized=True,
-    checkpoint_enabled=True,
-    checkpoint_readiness_path="/ready",
-    checkpoint_readiness_port=9090,
-    checkpoint_readiness_timeout_seconds=60,
-    checkpoint_readiness_interval_seconds=2,
-    health_check_path="/health",
-    health_check_port=8080,
+    checkpoint=lazycloud.Checkpoint(
+        readiness_path="/ready",
+        readiness_port=9090,
+        readiness_timeout=60,
+        readiness_interval=2,
+    ),
+    health_check=lazycloud.HealthCheck("/health", port=8080),
     allow_list=["10.0.0.0/8"],
 )
 app.pod(
@@ -296,9 +294,7 @@ app.pod(
 app.pod(
     name="restored",
     ports={"http": 80},
-    checkpoint_enabled=True,
-    checkpoint_readiness_path="/ready",
-    checkpoint_readiness_port=80,
+    checkpoint=lazycloud.Checkpoint(readiness_path="/ready", readiness_port=80),
 )
 app.sandbox(name="empty")
 app.sandbox(
@@ -308,16 +304,16 @@ app.sandbox(
     keep_warm=-1,
     sync_local_dir=True,
     allow_list=["10.0.0.0/8"],
-    docker_enabled=True,
+    docker=True,
     authorized=True,
 )
 app.sandbox(name="sealed", block_network=True)
 app.devbox(
     "box",
-    image=lazycloud.Image(base_image="debian:trixie"),
-    disk="100Gi",
+    image=lazycloud.Image(base="debian:trixie"),
+    root_disk="100Gi",
     memory="4Gi",
-    agent_harnesses=[lazycloud.AgentHarness.Codex],
+    agents=[lazycloud.Agent.codex],
     command=["sleep", "infinity"],
     ports={"web": 3000},
     keep_warm=900,
@@ -329,29 +325,27 @@ def image_pod(name: str, image: lazycloud.Image) -> None:
     app.pod(name=name, image=image, command=["true"])
 
 
-image_pod("image_by_id", lazycloud.Image.from_id("img_0123456789abcdef01234567"))
+image_pod("image_by_id", lazycloud.Image("img_0123456789abcdef01234567"))
 image_pod(
     "image_from_registry",
     lazycloud.Image(
-        base_image="registry.example.com/tools:1",
-        base_image_creds={"REGISTRY_USERNAME": "robot", "REGISTRY_PASSWORD": "sesame"},
+        base="registry.example.com/tools:1",
+        credentials={"REGISTRY_USERNAME": "robot", "REGISTRY_PASSWORD": "sesame"},
         architecture="arm64",
-    )
-    .add_commands(["install one", "install two"])
-    .with_envs({"FLAGS": "-mode=fast -x", "LANG": "C.UTF-8"})
-    .with_secrets(["BUILD_TOKEN"])
-    .build_with_gpu("T4"),
+        commands=["install one", "install two"],
+        env={"FLAGS": "-mode=fast -x", "LANG": "C.UTF-8"},
+        secrets=["BUILD_TOKEN"],
+        gpu="T4",
+    ),
 )
 image_pod(
     "image_with_python",
     lazycloud.Image(
-        base_image="registry.example.com/python:3",
-        base_image_creds=["REGISTRY_USERNAME", "REGISTRY_PASSWORD"],
+        base="registry.example.com/python:3",
+        credentials=["REGISTRY_USERNAME", "REGISTRY_PASSWORD"],
         python_version="3.13",
         python_packages=["httpx", "httpx"],
     ),
 )
-image_pod("image_from_dockerfile", lazycloud.Image.from_dockerfile("files/Dockerfile"))
-image_pod(
-    "image_with_files", lazycloud.Image(base_image="debian:trixie").add_local_path("./files/*")
-)
+image_pod("image_from_dockerfile", lazycloud.Image(dockerfile="files/Dockerfile"))
+image_pod("image_with_files", lazycloud.Image(base="debian:trixie", include=["./files/*"]))

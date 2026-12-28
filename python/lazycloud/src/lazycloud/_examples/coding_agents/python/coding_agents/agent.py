@@ -54,12 +54,12 @@ class AgentRun(BaseModel):
 
 @contextmanager
 def started(sandbox: Sandbox) -> Iterator[SandboxInstance]:
-    """A running sandbox, terminated however the block ends so it stops billing."""
-    instance = sandbox.create(timeout_seconds=600)
+    """A running sandbox, stopped however the block ends so it stops billing."""
+    instance = sandbox.create()
     try:
         yield instance
     finally:
-        instance.terminate()
+        instance.stop()
 
 
 def as_agent(*args: str) -> list[str]:
@@ -72,11 +72,11 @@ def run_checked(
     command: list[str],
     *,
     cwd: str,
-    timeout_seconds: float,
+    timeout: float,
     env: dict[str, str] | None = None,
 ) -> str:
     """Run a command to completion and return its stdout; a non-zero exit raises."""
-    response = instance.run(command, cwd=cwd, env=env, timeout_seconds=timeout_seconds)
+    response = instance.run(command, cwd=cwd, env=env, timeout=timeout)
     if response.exit_code != 0:
         output = (response.stdout + response.stderr)[-2000:]
         raise SandboxCommandError(f"{command[0]} exited with {response.exit_code}: {output}")
@@ -102,7 +102,7 @@ def pin_model_api(instance: SandboxInstance) -> None:
         instance,
         ["sh", "-c", 'printf "%s %s\\n" "$1" "$2" >> /etc/hosts', "sh", address, MODEL_API_HOST],
         cwd="/",
-        timeout_seconds=30,
+        timeout=30,
     )
 
 
@@ -134,11 +134,11 @@ def run_agent(instance: SandboxInstance, *, cwd: str, prompt: str, api_key: str)
         "ANTHROPIC_API_KEY": api_key,
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     }
-    response = instance.run(command, cwd=cwd, env=env, timeout_seconds=AGENT_TIMEOUT_SECONDS)
+    response = instance.run(command, cwd=cwd, env=env, timeout=AGENT_TIMEOUT_SECONDS)
     return parse_agent_output(response.stdout, response.stderr, response.exit_code)
 
 
-def parse_agent_output(stdout: str, stderr: str, exit_code: int) -> AgentRun:
+def parse_agent_output(stdout: str, stderr: str, exit_code: int | None) -> AgentRun:
     """Claude Code prints one JSON result, also when it stops at a limit.
 
     A limit stops a run with its own subtype. An API failure, such as a rejected

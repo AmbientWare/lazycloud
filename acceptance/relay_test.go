@@ -22,8 +22,8 @@ import (
 func TestRequestRelaysToTheEdgeHoldingTheHost(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
-	source := p.upload(map[string]string{"app.py": faultApp, "web.py": asgiApp})
-	p.deploy("faults", faultSpec(source), asgiSpec(source, "service", "web:service", 4))
+	source := p.upload(map[string]string{"app.py": faultApp, "web.py": webApp})
+	p.deploy("faults", faultSpec(source), webSpec(source, "service", "web:service", 4))
 	base := p.describe("faults", apitypes.WorkloadKindWeb, "faults").Url
 	service := p.describe("faults", apitypes.WorkloadKindWeb, "service").Url
 	for _, url := range []string{base + "/ok", service + "/headers"} {

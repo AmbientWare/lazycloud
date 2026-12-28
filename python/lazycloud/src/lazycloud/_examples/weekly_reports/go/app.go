@@ -46,7 +46,7 @@ type sendResult struct {
 var _ = app.Function("send-report", func(ctx context.Context, in weekInput) (sendResult, error) {
 	// Retries keep the task ID, so a retried run sends only what the first
 	// attempt did not.
-	id := lazycloud.TaskID(ctx)
+	id := lazycloud.CurrentTaskID(ctx)
 	email := delivery.Email{
 		APIKey: os.Getenv(resendAPIKey.Name),
 		From:   os.Getenv(emailFrom.Name),

@@ -23,7 +23,7 @@ func (s *server) RunTask(ctx context.Context, req RunTaskRequestObject) (RunTask
 	if err != nil {
 		return nil, err
 	}
-	return taskRun{ctx: ctx, server: s, workspace: ws.ID, task: tasks[0], wait: invokeWait(req.Params.WaitSeconds)}, nil
+	return taskRun{ctx: ctx, server: s, workspace: ws.ID, task: tasks[0], wait: invokeWait(ctx, req.Params.WaitSeconds)}, nil
 }
 
 type taskRun struct {

@@ -71,7 +71,7 @@ func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RemoveVolumeFiles(ctx, f.ws, "data", "a.txt"); err != nil {
+	if _, err := s.DeleteVolumeFiles(ctx, f.ws, "data", "a.txt"); err != nil {
 		t.Fatal(err)
 	}
 	putFile(t, s, f, "a.txt", []byte("replaced"))

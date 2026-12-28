@@ -48,7 +48,7 @@ function taskActivity(workspace: string, app?: string): Promise<Schemas["TaskAct
     api.GET("/v1/workspaces/{workspace}/metrics/activity", {
       params: {
         path: { workspace },
-        query: { window_seconds: 3600, start: activityStart(), app },
+        query: { step_seconds: 3600, start: activityStart(), app },
       },
     }),
   );

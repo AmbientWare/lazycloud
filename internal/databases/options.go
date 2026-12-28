@@ -17,8 +17,8 @@ import (
 type UnavailableReason string
 
 const (
-	NoCloudFleet        UnavailableReason = "no_cloud_fleet"
-	AccountLacksVolumes UnavailableReason = "account_lacks_volumes"
+	NoCloudFleet      UnavailableReason = "no_cloud_fleet"
+	AccountLacksDisks UnavailableReason = "account_lacks_disks"
 	// AccountNotAuthorized: compute refuses the workspace's connection.
 	AccountNotAuthorized UnavailableReason = "account_not_authorized"
 )
@@ -66,7 +66,7 @@ func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID)
 	case errors.Is(err, ErrUnsupported):
 		out.Unavailable = &Unavailable{Reason: NoCloudFleet, Message: err.Error()}
 	case errors.Is(err, ErrNoVolumeCapability):
-		out.Unavailable = &Unavailable{Reason: AccountLacksVolumes, Message: err.Error()}
+		out.Unavailable = &Unavailable{Reason: AccountLacksDisks, Message: err.Error()}
 	case apitypes.CodeOf(err) == apitypes.Conflict:
 		refusal, _ := errors.AsType[*apitypes.Error](err)
 		out.Unavailable = &Unavailable{Reason: AccountNotAuthorized, Message: refusal.Message}

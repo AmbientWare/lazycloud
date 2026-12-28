@@ -34,7 +34,7 @@ func objectStore(t *testing.T, serve route) *httptest.Server {
 func TestAPopWhoseAnswerWasLostIsNotRepeated(t *testing.T) {
 	platform := newPlatform(t, map[string]route{"POST /queues/jobs/pop": drop})
 	_, _, err := Queue[int]{Name: "jobs"}.Pop(t.Context())
-	var lost *ConnectionError
+	var lost *APIConnectionError
 	if !errors.As(err, &lost) || len(platform.calls("POST /queues/jobs/pop")) != 1 {
 		t.Fatalf("got %v after %d pops", err, len(platform.calls("POST /queues/jobs/pop")))
 	}
@@ -43,7 +43,7 @@ func TestAPopWhoseAnswerWasLostIsNotRepeated(t *testing.T) {
 func TestAPresignedURLsSignatureStaysOutOfErrors(t *testing.T) {
 	store := objectStore(t, drop)
 	newPlatform(t, map[string]route{"POST /volumes/data/files/url": replyJSON(map[string]any{"url": store.URL + "/object?signature=secret"})})
-	_, err := Volume{Name: "data"}.ReadBytes(t.Context(), "a")
+	_, err := Volume{Name: "data"}.Files().Read(t.Context(), "a")
 	var failed *StorageTransferError
 	if !errors.As(err, &failed) || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("got %v", err)
@@ -74,7 +74,7 @@ func TestADownloadThatFailsKeepsTheFileThatWasThere(t *testing.T) {
 			if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			err := Volume{Name: "data"}.Get(t.Context(), "file", path)
+			err := Volume{Name: "data"}.Files().Download(t.Context(), "file", path)
 			kept, readErr := os.ReadFile(path)
 			if (err != nil) != test.fails || readErr != nil || string(kept) != test.want {
 				t.Fatalf("got %v, file %q", err, kept)
@@ -160,7 +160,7 @@ func TestALargeFileIsUploadedInParts(t *testing.T) {
 				"POST /volumes/data/uploads/complete": complete,
 				"POST /volumes/data/uploads/abort":    done,
 			})
-			err := Volume{Name: "data"}.Put(t.Context(), sparse, "")
+			err := Volume{Name: "data"}.Files().Upload(t.Context(), sparse, "large")
 			if aborts := len(platform.calls("POST /volumes/data/uploads/abort")); (aborts == 1) != test.aborted {
 				t.Fatalf("aborted %d times after %v", aborts, err)
 			}

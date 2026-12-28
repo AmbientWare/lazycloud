@@ -1,5 +1,5 @@
 export type RunModeExample = {
-  key: "apis" | "functions" | "sandboxes" | "services" | "pods" | "schedules";
+  key: "apis" | "functions" | "sandboxes" | "web" | "pods" | "schedules";
   label: string;
   name: string;
   local: {
@@ -60,25 +60,25 @@ export const runModeExamples: RunModeExample[] = [
   {
     key: "sandboxes",
     label: "Sandboxes",
-    name: "workspace",
+    name: "sandbox",
     local: {
-      description: "Define the workspace and prepare the files your agent will use.",
+      description: "Define the sandbox and prepare the files your agent will use.",
       state: "Definition",
       inspector: "Files",
     },
     cloud: {
-      description: "Start an isolated workspace and run your agent's tests inside it.",
+      description: "Start an isolated sandbox and run your agent's tests inside it.",
     },
     deployment: {
-      description: "Make the sandbox definition available for agents to create workspaces.",
+      description: "Make the definition available for agents to create sandboxes.",
       kind: "Sandbox",
       status: "Exit 0",
-      footer: "Workspace available",
+      footer: "Sandbox available",
     },
   },
   {
-    key: "services",
-    label: "Services",
+    key: "web",
+    label: "Web apps",
     name: "web",
     local: {
       description: "Build your web app and check its routes on localhost.",
@@ -86,7 +86,7 @@ export const runModeExamples: RunModeExample[] = [
       inspector: "Request",
     },
     cloud: {
-      description: "Start the service on cloud compute and check its HTTP response.",
+      description: "Start the web app on cloud compute and check its HTTP response.",
     },
     deployment: {
       description: "Publish the complete app with its routes and middleware.",

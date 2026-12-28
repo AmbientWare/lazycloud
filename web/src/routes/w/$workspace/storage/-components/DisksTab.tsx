@@ -23,7 +23,7 @@ export function DisksTab({ workspace }: { workspace: string }) {
       resourceLabel="disks"
       empty={{
         message: "No disks",
-        detail: "A devbox or a pod with disks=[Disk(...)] creates its disks when it first starts.",
+        detail: "A devbox, or a pod with a disk, creates it when it first starts.",
       }}
       columns={
         <>

@@ -24,9 +24,9 @@ func (s *server) GetDatabaseOptions(ctx context.Context, _ GetDatabaseOptionsReq
 		Available: options.Unavailable == nil,
 		Sizes:     options.Sizes,
 		Engines:   make([]apitypes.DatabaseEngineOption, len(options.Engines)),
-		Volume: apitypes.DatabaseVolumeOptions{
+		Disk: apitypes.DatabaseDiskOptions{
 			MinGib: options.MinVolumeGiB, MaxGib: options.MaxVolumeGiB, DefaultGib: options.DefaultVolumeGiB,
-			AutoGrow: apitypes.DatabaseVolumeAutoGrow{
+			AutoGrow: apitypes.DatabaseDiskAutoGrow{
 				AtPercent: int(options.AutoGrow.AtPercent), StepPercent: int(options.AutoGrow.StepPercent),
 				StepMinGib: int(options.AutoGrow.StepMinGiB), WaitHours: int(options.AutoGrow.Wait / time.Hour),
 			},
@@ -64,7 +64,7 @@ func (s *server) CreateDatabase(ctx context.Context, req CreateDatabaseRequestOb
 		return nil, fmt.Errorf("%w: a restore takes its engine from the backup and is durable; name neither", errInvalidRequest)
 	case body.RestoreFrom != nil:
 		db, err = s.owners.Databases.Restore(ctx, ws.ID, databases.RestoreRequest{
-			Backup: *body.RestoreFrom, Name: body.Name, Size: body.Size, VolumeGiB: pick.Value(body.VolumeGib),
+			Backup: *body.RestoreFrom, Name: body.Name, Size: body.Size, VolumeGiB: pick.Value(body.DiskGib),
 			HighAvailability: pick.Value(body.HighAvailability), Public: pick.Value(body.Public),
 		})
 	case body.Engine == nil:
@@ -72,7 +72,7 @@ func (s *server) CreateDatabase(ctx context.Context, req CreateDatabaseRequestOb
 	default:
 		db, err = s.owners.Databases.Create(ctx, ws.ID, databases.CreateRequest{
 			Name: body.Name, Engine: *body.Engine, Size: body.Size,
-			Mode: databases.Mode(pick.Or(body.Mode, apitypes.Durable)), VolumeGiB: body.VolumeGib,
+			Mode: databases.Mode(pick.Or(body.Mode, apitypes.Durable)), VolumeGiB: body.DiskGib,
 			HighAvailability: pick.Value(body.HighAvailability), Public: pick.Value(body.Public),
 		})
 	}
@@ -102,8 +102,8 @@ func (s *server) GetDatabase(ctx context.Context, req GetDatabaseRequestObject) 
 func (s *server) UpdateDatabase(ctx context.Context, req UpdateDatabaseRequestObject) (UpdateDatabaseResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	db, err := s.owners.Databases.Update(ctx, ws.ID, databases.ID(req.Database), databases.UpdateRequest{
-		Size: req.Body.Size, VolumeGiB: req.Body.VolumeGib,
-		VolumeAutoGrow: req.Body.VolumeAutoGrow, VolumeAutoGrowLimitGiB: req.Body.VolumeAutoGrowLimitGib,
+		Size: req.Body.Size, VolumeGiB: req.Body.DiskGib,
+		VolumeAutoGrow: req.Body.DiskAutoGrow, VolumeAutoGrowLimitGiB: req.Body.DiskAutoGrowLimitGib,
 		HighAvailability: req.Body.HighAvailability, Public: req.Body.Public,
 	})
 	if err != nil {
@@ -216,7 +216,7 @@ func (s *server) databaseWithNodes(ctx context.Context, db databases.Database) (
 	out := databaseOut(db)
 	listed := make([]apitypes.DatabaseNode, len(nodes))
 	for n, node := range nodes {
-		listed[n] = apitypes.DatabaseNode{Role: apitypes.DatabaseNodeRole(node.Role), Phase: apitypes.DatabasePhase(node.Status.Phase), Zone: node.Zone}
+		listed[n] = apitypes.DatabaseNode{Role: apitypes.DatabaseNodeRole(node.Role), Phase: apitypes.DatabasePhase(node.Status.Phase), AvailabilityZone: node.Zone}
 		if node.Role == databases.RoleStandby {
 			listed[n].Streaming = &node.Streaming
 		}
@@ -247,7 +247,7 @@ func databaseOut(db databases.Database) apitypes.Database {
 		out.Status.Reason = new(apitypes.DatabaseStatusReason(db.Status.Reason))
 	}
 	if db.Volume != nil {
-		out.Volume = &apitypes.DatabaseVolume{
+		out.Disk = &apitypes.DatabaseDisk{
 			SizeGib: db.Volume.SizeGiB, TargetGib: db.Volume.TargetGiB,
 			UsedBytes: pick.NilIfZero(db.Volume.UsedBytes), AutoGrowLimitGib: db.Volume.AutoGrowLimitGiB,
 		}
@@ -328,6 +328,6 @@ func backupOut(b databases.Backup) apitypes.DatabaseBackup {
 	return apitypes.DatabaseBackup{
 		Id: b.ID, DatabaseId: b.Database, DatabaseName: b.DatabaseName, Engine: apitypes.DatabaseEngine(b.Engine),
 		MajorVersion: int(b.MajorVersion), Kind: apitypes.DatabaseBackupKind(b.Kind), State: apitypes.DatabaseBackupState(b.State),
-		TakenAt: b.TakenAt, ExpiresAt: b.ExpiresAt, Bytes: b.Bytes, DataBytes: b.DataBytes,
+		CreatedAt: b.TakenAt, ExpiresAt: b.ExpiresAt, SizeBytes: b.Bytes, DataBytes: b.DataBytes,
 	}
 }

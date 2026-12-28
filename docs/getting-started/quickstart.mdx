@@ -144,8 +144,9 @@ app's workloads when the same program starts in the cloud. `Remote` has the
 An app name takes lowercase letters, digits, and underscores. `my_app` works and
 `my-app` is refused.
 
-`stack init` adds [skills and rules](/getting-started/agents#give-the-agent-skills-and-rules)
-that a coding agent follows in this project, for Python and Go alike.
+`stack init` adds
+[skills and rules](/getting-started/agents#give-the-agent-skills-and-rules) that a
+coding agent follows in this project, for Python and Go alike.
 
 ## Run it
 
@@ -221,7 +222,7 @@ fmt.Println(string(response.Body))
 
 </CodeGroup>
 
-From another project, a generated package gives typed calls without your
+From another project, a typed client makes the same call without your
 source. The project needs the
 [SDK](/getting-started/installation#add-the-sdk-to-a-project), and the export
 runs in its root:
@@ -243,7 +244,7 @@ lazycloud app export quickstart --language go
 ```python Python
 from lazycloud_clients.quickstart import greet
 
-print(greet.request("LazyCloud").greeting)
+print(greet.call("LazyCloud").greeting)
 ```
 
 ```go Go
@@ -259,7 +260,7 @@ import (
 
 func main() {
 	in := quickstart.GreetInput{Name: "LazyCloud"}
-	greeting, err := quickstart.Greet.Request(context.Background(), in)
+	greeting, err := quickstart.Greet.Call(context.Background(), in)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -270,9 +271,9 @@ func main() {
 </CodeGroup>
 
 The endpoint answers `{"greeting": "hello LazyCloud"}` each time, and the
-generated package reads that into a typed object. [Calls from other
+typed client reads that into a typed object. [Calls from other
 projects](/concepts/apps#call-deployed-workloads-from-other-projects) covers
-regenerating the package after a deploy.
+exporting the client again after a deploy.
 
 ## Clean up
 
@@ -281,7 +282,7 @@ lazycloud app pause quickstart
 ```
 
 `pause` stops the app's workloads and keeps their definitions.
-`lazycloud app delete quickstart` asks, then removes the app.
+`lazycloud app delete quickstart` asks, then deletes the app.
 
 ## Next
 

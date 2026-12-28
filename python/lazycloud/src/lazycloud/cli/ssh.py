@@ -9,13 +9,13 @@ from typing import Annotated
 import typer
 
 from lazycloud.cli.components.errors import ClientError
-from lazycloud.cli.components.options import WorkspaceOption
+from lazycloud.cli.components.options import AppOption, WorkspaceOption
 from lazycloud.cli.components.output import emit, write_stream
 from lazycloud.cli.components.progress import ConnectingIndicator
-from lazycloud.cli.control import workloads
+from lazycloud.cli.control import selected_app
 from lazycloud.clients.workloads import WorkloadsClient
 from lazycloud.contracts.api import DevboxPhase, DevboxState, PodRole, WorkloadKind, WorkloadState
-from lazycloud.control import resolve_control_client_config
+from lazycloud.control import resolve_control_client_config, workloads_client
 from lazycloud.session.ssh import (
     SshAccess,
     SshPaths,
@@ -28,15 +28,10 @@ from lazycloud.session.ssh import (
     run_ssh,
 )
 
-AppOption = Annotated[
-    str | None,
-    typer.Option("--app", help="App the pod belongs to; needed when several apps have the pod."),
-]
-
 
 def ssh(
     ctx: typer.Context,
-    pod: Annotated[str, typer.Argument(help="Devbox or pod to connect to.")],
+    pod: Annotated[str, typer.Argument(metavar="NAME", help="Devbox or pod to connect to.")],
     app: AppOption = None,
     workspace: WorkspaceOption = None,
 ) -> None:
@@ -50,7 +45,8 @@ def ssh_connection(
     pod: str, *, app: str | None, workspace: str | None, role: PodRole | None = None
 ) -> Iterator[tuple[SshAccess, SshPodHost]]:
     with _setup_errors():
-        client = workloads(workspace=workspace)
+        client = workloads_client(workspace)
+        app = selected_app(client.api, client.workspace, app)
         listed = list_ssh_hosts(client, app=app, pod=pod, role=role)
         access = _access(client, listed.workspace)
         host = _one_host(client, listed.hosts, pod, app=app)
@@ -83,7 +79,7 @@ def ssh_proxy(
     config = resolve_control_client_config(workspace=workspace)
     if not config.token:
         raise ClientError("not logged in; run `lazycloud login`", type="not_authenticated")
-    client = workloads(workspace=workspace)
+    client = workloads_client(workspace)
     indicator = ConnectingIndicator(pod, describe=_DevboxPhase(client, pod=pod, app=app)).start()
 
     def report(message: str) -> None:
@@ -139,7 +135,7 @@ def ssh_cert(
     force: Annotated[bool, typer.Option("--force", help="Sign even if still fresh.")] = False,
 ) -> None:
     with _setup_errors():
-        client = workloads(workspace=workspace)
+        client = workloads_client(workspace)
         access = _access(client, client.workspace)
         refreshed = access.refresh_certificate(force=force)
     if quiet:
@@ -156,7 +152,10 @@ def ssh_config(
     ctx: typer.Context,
     pods: Annotated[
         list[str] | None,
-        typer.Argument(help="Devboxes and pods to configure; every one serving SSH when omitted."),
+        typer.Argument(
+            metavar="NAME",
+            help="Devboxes and pods to configure; every one serving SSH when left out.",
+        ),
     ] = None,
     prune: Annotated[
         bool,
@@ -173,7 +172,8 @@ def ssh_config(
         raise typer.BadParameter("--prune needs every host, so it takes no names")
     removed: list[str] = []
     with _setup_errors():
-        client = workloads(workspace=workspace)
+        client = workloads_client(workspace)
+        app = selected_app(client.api, client.workspace, app)
         if pods:
             named = [list_ssh_hosts(client, app=app, pod=pod) for pod in pods]
             workspace_name = named[0].workspace
@@ -246,25 +246,25 @@ def _one_host(
 
 
 def unreachable_pod(client: WorkloadsClient, pod: str, *, app: str | None) -> ClientError:
-    deployments = client.api.list_workloads(
+    deployed = client.api.list_workloads(
         client.workspace, app=app, kind=WorkloadKind.pod, name=pod
     ).workloads
-    if not deployments:
+    if not deployed:
         return ClientError(
             f"no devbox or pod named {pod!r}",
             type="pod_not_found",
             hint="Check the name, or pass --app or --workspace.",
         )
-    paused = [item.app for item in deployments if item.state is WorkloadState.paused]
-    if paused and len(paused) == len(deployments):
+    paused = [item.app for item in deployed if item.state is WorkloadState.paused]
+    if paused and len(paused) == len(deployed):
         return ClientError(
             f"{pod!r} is paused with its app; resume it with `lazycloud app resume {paused[0]}`",
             type="pod_paused",
             hint="Connect again once the app is resumed.",
         )
-    if all(item.state is not WorkloadState.active for item in deployments):
+    if all(item.state is not WorkloadState.active for item in deployed):
         return ClientError(
-            f"{pod!r} is stopped; start it with `lazycloud deployment start {pod}` "
+            f"{pod!r} is stopped; start it with `lazycloud workload start {pod}` "
             "or deploy it again",
             type="pod_stopped",
             hint="Connect again once it is running.",

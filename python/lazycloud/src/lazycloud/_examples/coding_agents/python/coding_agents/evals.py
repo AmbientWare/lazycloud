@@ -80,20 +80,20 @@ def run_eval_task(instance: SandboxInstance, name: str, *, api_key: str) -> Eval
     began = time.monotonic()
     pin_model_api(instance)
     for source in sorted((task / "workspace").iterdir()):
-        instance.fs.upload_file(source, f"{TASK_DIR}/{source.name}")
-    run_checked(instance, ["chown", "-R", "agent:agent", TASK_DIR], cwd="/", timeout_seconds=30)
+        instance.files.upload(source, f"{TASK_DIR}/{source.name}")
+    run_checked(instance, ["chown", "-R", "agent:agent", TASK_DIR], cwd="/", timeout=30)
     prompt = EVAL_PROMPT.format(instructions=(task / "task.md").read_text(encoding="utf-8"))
     agent = run_agent(instance, cwd=TASK_DIR, prompt=prompt, api_key=api_key)
     # Uploaded after the agent stops; --noconftest keeps a conftest.py the
     # agent wrote from changing how the hidden checks run.
-    instance.fs.upload_file(task / HIDDEN_CHECKS, f"{TASK_DIR}/{HIDDEN_CHECKS}")
+    instance.files.upload(task / HIDDEN_CHECKS, f"{TASK_DIR}/{HIDDEN_CHECKS}")
     checks = instance.run(
         as_agent(
             "python", "-m", "pytest", "-q", "--noconftest", "-p", "no:cacheprovider", HIDDEN_CHECKS
         ),
         cwd=TASK_DIR,
         env=AGENT_ENV,
-        timeout_seconds=120,
+        timeout=120,
     )
     return EvalResult(
         task=name,

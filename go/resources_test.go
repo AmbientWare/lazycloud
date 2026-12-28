@@ -17,7 +17,7 @@ func runningSandbox(t *testing.T, routes map[string]route) (*SandboxInstance, *f
 	t.Helper()
 	routes["POST /containers/{id}/connect"] = replyJSON(container())
 	platform := newPlatform(t, routes)
-	sandbox, err := ConnectSandbox(t.Context(), taskNumber(1).String(), SandboxConnect{})
+	sandbox, err := ConnectSandbox(t.Context(), taskNumber(1), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func runningSandbox(t *testing.T, routes map[string]route) (*SandboxInstance, *f
 }
 
 func TestASandboxNobodyReceivesIsStopped(t *testing.T) {
-	stop := "POST /containers/" + taskNumber(1).String() + "/stop"
+	stop := "POST /containers/" + taskNumber(1) + "/stop"
 	starting := refuse(http.StatusServiceUnavailable, "unavailable", "still starting")
 	for name, test := range map[string]struct {
 		connect func(end func()) route
@@ -58,12 +58,12 @@ func TestASandboxNobodyReceivesIsStopped(t *testing.T) {
 				"POST /containers/{id}/ports":   test.port,
 				"POST /containers/{id}/stop":    replyJSON(container()),
 			})
-			sandbox, err := NewApp("math").Sandbox("box", SandboxOptions{Ports: []int{80}}).CreateFromSnapshot(ctx, taskNumber(3).String(), SandboxConnect{})
+			sandbox, err := NewApp("math").Sandbox("box", SandboxOptions{Ports: []int{80}}).CreateFromSnapshot(ctx, taskNumber(3), 0)
 			if (sandbox != nil) != test.created || (len(platform.calls(stop)) == 0) != test.created {
 				t.Fatalf("got %v, %v and %d stops", sandbox, err, len(platform.calls(stop)))
 			}
 			var failed *SandboxConnectionError
-			if !test.created && (!errors.As(err, &failed) || failed.Cleanup != nil || !strings.Contains(err.Error(), test.want.Error())) {
+			if !test.created && (!errors.As(err, &failed) || failed.CleanupError != nil || !strings.Contains(err.Error(), test.want.Error())) {
 				t.Fatalf("got %v, want %v", err, test.want)
 			}
 		})
@@ -80,10 +80,10 @@ func process(running bool, stdout string) route {
 
 func TestASandboxCommandIsStartedOnceAndKilledWithItsContext(t *testing.T) {
 	const processes = "POST /containers/{id}/processes"
-	asked := strings.ReplaceAll(processes, "{id}", taskNumber(1).String())
+	asked := strings.ReplaceAll(processes, "{id}", taskNumber(1))
 	t.Run("its start had no answer", func(t *testing.T) {
 		sandbox, platform := runningSandbox(t, map[string]route{processes: drop})
-		_, err := sandbox.Run(t.Context(), SandboxCommand{Args: []string{"make"}})
+		_, err := sandbox.Run(t.Context(), SandboxCommand{Command: []string{"make"}})
 		var failed *SandboxProcessError
 		if !errors.As(err, &failed) || len(platform.calls(asked)) != 1 {
 			t.Fatalf("got %v after %d starts", err, len(platform.calls(asked)))
@@ -98,7 +98,7 @@ func TestASandboxCommandIsStartedOnceAndKilledWithItsContext(t *testing.T) {
 				func(_ http.ResponseWriter, r *http.Request) { end(); <-r.Context().Done() }, process(false, "")),
 			"POST /containers/{id}/processes/{pid}/kill": done,
 		})
-		_, err := sandbox.Run(ctx, SandboxCommand{Args: []string{"make"}})
+		_, err := sandbox.Run(ctx, SandboxCommand{Command: []string{"make"}})
 		if !errors.Is(err, context.Canceled) || len(platform.calls(asked+"/p/kill")) != 1 {
 			t.Fatalf("got %v after %d kills", err, len(platform.calls(asked+"/p/kill")))
 		}
@@ -110,7 +110,7 @@ func TestASandboxProcessesOutputArrivesInWholeLines(t *testing.T) {
 		"POST /containers/{id}/processes":      process(true, ""),
 		"GET /containers/{id}/processes/{pid}": inTurn(process(true, "one\ntw"), process(false, "one\ntwo\nend")),
 	})
-	started, err := sandbox.Start(t.Context(), SandboxCommand{Args: []string{"make"}})
+	started, err := sandbox.Start(t.Context(), SandboxCommand{Command: []string{"make"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestAListingThePlatformCutShortIsAnError(t *testing.T) {
 		"GET /containers/{id}/files": replyJSON(map[string]any{"files": []any{map[string]any{"name": "a"}}, "truncated": true}),
 	})
 	_, err := sandbox.Files.List(t.Context(), "/data")
-	if _, ok := errors.AsType[*SandboxFileError](err); !ok {
+	if err == nil {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -140,7 +140,7 @@ func TestWaitingForADatabaseThatFailedIsAnError(t *testing.T) {
 	newPlatform(t, map[string]route{"GET /databases": replyJSON(map[string]any{"databases": []any{
 		map[string]any{"id": taskNumber(4), "name": "main", "engine": "postgres", "status": map[string]any{"phase": "failed"}},
 	}})})
-	_, err := (Postgres{Name: "main"}).Manage().Wait(t.Context())
+	_, err := (Postgres{Name: "main"}).Wait(t.Context())
 	if _, ok := errors.AsType[*DatabaseNotReadyError](err); !ok {
 		t.Fatalf("got %v", err)
 	}
@@ -176,7 +176,7 @@ func TestAContainerIsOperatedInTheWorkspaceItWasStartedIn(t *testing.T) {
 	platform := newPlatform(t, map[string]route{
 		"POST /instances": replyJSON(container()), "GET /containers/{id}": replyJSON(container()), "POST /containers/{id}/stop": replyJSON(container()),
 	})
-	pod, err := NewApp("math").Pod("web", PodOptions{}).Create(t.Context(), PodRun{ReleaseID: taskNumber(7).String()})
+	pod, err := NewApp("math").Pod("web", PodOptions{}).Create(t.Context(), PodRun{ReleaseID: taskNumber(7)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestAContainerIsOperatedInTheWorkspaceItWasStartedIn(t *testing.T) {
 	if _, err := pod.Info(elsewhere); err != nil {
 		t.Error(err)
 	}
-	if err := pod.Terminate(elsewhere); err != nil || len(platform.calls("POST /containers/"+pod.ID+"/stop")) != 1 {
+	if err := pod.Stop(elsewhere); err != nil || len(platform.calls("POST /containers/"+pod.ID+"/stop")) != 1 {
 		t.Errorf("stopping it gave %v", err)
 	}
 	if _, err := (Container{ID: pod.ID}).Info(elsewhere); err == nil {

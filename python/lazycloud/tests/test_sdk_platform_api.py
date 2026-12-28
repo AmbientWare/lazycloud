@@ -6,6 +6,7 @@ import traceback
 from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from lazycloud.cli.components.errors import ClientError
@@ -13,10 +14,11 @@ from lazycloud.cli.main import start
 from lazycloud.config import ConfigError, get_profile
 from lazycloud.exceptions import (
     FunctionOperationError,
+    ImageBuildError,
+    ProgramError,
     RemoteTaskError,
 )
 from lazycloud.programs import load_program
-from lazycloud.session.deployment import DeploymentOperationError
 from lazycloud.terminal import Terminal
 
 import lazycloud
@@ -116,7 +118,7 @@ def test_deploy_builds_each_missing_image_once_and_releases_nothing_when_a_build
     )
 
     if status == "failed":
-        with pytest.raises(DeploymentOperationError, match=BUILD_ID):
+        with pytest.raises(ImageBuildError, match=BUILD_ID):
             reports.app.deploy()
     else:
         reports.app.deploy()
@@ -348,7 +350,7 @@ def test_map_and_spawn_map_submit_within_the_batch_limit_and_keep_input_order(
     assert [len(request.json()["inputs"]) for request in submitted] == [1000, 1]
 
     calls = reports.summarize_sales.spawn_map(inputs)
-    assert [call.task_id for call in calls] == [record_id(n) for n in range(1001)]
+    assert [call.id for call in calls] == [record_id(n) for n in range(1001)]
 
 
 def test_map_stops_taking_results_while_its_first_task_lags(
@@ -482,9 +484,92 @@ def test_a_function_looked_up_by_name_runs_its_active_release_and_never_while_co
     ):
         file = tmp_path / f"eager{number}.py"
         file.write_text(f"import lazycloud\n{call}\n", encoding="utf-8")
-        with pytest.raises(FunctionOperationError, match="importing"):
+        with pytest.raises(ProgramError, match=rf"^eager{number}\.py:2: ") as failed:
             load_program(f"eager{number}", terminal=Terminal(quiet=True))
+        assert isinstance(failed.value.__cause__, FunctionOperationError)
     assert len(fake_api.requests) == 1
+
+
+def test_a_call_runs_on_the_release_of_the_workspace_it_goes_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
+) -> None:
+    reports = import_project(tmp_path, monkeypatch, "reports", REPORTS)
+    task_id = record_id(81)
+    finished: dict[str, object] = {
+        "task": task_record(task_id, "succeeded"),
+        "result": {"value": 1},
+    }
+    stored: set[str] = set()
+    releases = {"team": record_id(82), "lab": record_id(83)}
+    for name, release_id in releases.items():
+        workspace = f"/v1/workspaces/{name}"
+        serve_deployment(fake_api, stored, workspace=workspace)
+        release = {"id": release_id, "name": "summarize_sales", "created_at": NOW}
+        fake_api.route("POST", f"{workspace}/apps/reports/releases")(
+            lambda request, release=release: json_reply({**release, "spec": request.json()})
+        )
+        fake_api.route("POST", RUN.replace(TEAM, workspace))(
+            lambda _: _events({"task": task_record(task_id)}, finished)
+        )
+
+    for name in ("team", "lab", "team"):
+        monkeypatch.setenv("LAZYCLOUD_WORKSPACE", name)
+        assert reports.summarize_sales.remote([1]) == 1
+
+    runs = fake_api.calls("POST", ".*/summarize_sales/run")
+    assert [(run.path.split("/")[3], run.json()["release_id"]) for run in runs] == [
+        (name, releases[name]) for name in ("team", "lab", "team")
+    ]
+
+
+def test_an_argument_may_have_any_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
+) -> None:
+    source = """\
+import lazycloud
+
+app = lazycloud.App("reports")
+
+
+@app.function()
+def summarize_sales(self: str, func: str, input: str, timeout: str) -> str:
+    return self
+"""
+    reports = import_project(tmp_path, monkeypatch, "reports", source)
+    serve_deployment(fake_api, set())
+    task_id = record_id(84)
+    finished: dict[str, object] = {
+        "task": task_record(task_id, "succeeded"),
+        "result": {"value": "done"},
+    }
+    fake_api.route("POST", RUN)(lambda _: _events({"task": task_record(task_id)}, finished))
+    names = {"self": "a", "func": "b", "input": "c", "timeout": "d"}
+
+    assert reports.summarize_sales.local(**names) == "a"
+    assert reports.summarize_sales.remote(**names) == "done"
+    assert lazycloud.lookup("reports", "summarize_sales").remote(**names) == "done"
+
+    assert [run.json()["input"]["value"]["kwargs"] for run in fake_api.calls("POST", RUN)] == [
+        names,
+        names,
+    ]
+
+
+@pytest.mark.parametrize("written", ["..", "../secrets/key", "not-an-id"])
+def test_an_id_that_is_not_one_finds_nothing_and_no_name_reaches_another_route(
+    fake_api: FakeApi, written: str
+) -> None:
+    with pytest.raises(lazycloud.TaskNotFoundError):
+        lazycloud.task_from_id(written).info()
+    with pytest.raises(lazycloud.ArtifactNotFoundError):
+        lazycloud.SavedArtifact(written).info()
+    with pytest.raises(lazycloud.SdkError):
+        lazycloud.Secret(written).delete()
+
+    assert [request.path for request in fake_api.requests] in (
+        [],
+        [f"{TEAM}/secrets/{quote(written, safe='')}"],
+    )
 
 
 def _me(*workspaces: str, owned: str = "") -> Reply:

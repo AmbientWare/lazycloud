@@ -442,7 +442,7 @@ select o.id, s.id from o, s`).Scan(&owner, &stranger)
 	if !serves() {
 		t.Fatal("the owner's ready registration does not serve the route")
 	}
-	if err := e.RemoveDomain(ctx, identity.UserID(owner), "shop.example.com"); apitypes.CodeOf(err) != apitypes.Conflict {
+	if err := e.DeleteDomain(ctx, identity.UserID(owner), "shop.example.com"); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("remove a domain a route holds: %v; want a DomainConflict refusal", err)
 	}
 }
@@ -747,7 +747,7 @@ func TestARequestForAStoppedDeploymentOrAPausedAppNamesTheCommandThatStartsIt(t 
 		{"a paused app", "update apps set state = 'paused'", "lazycloud app resume shop",
 			[]string{sharedSubdomain, podRelease.String() + "-" + strconv.Itoa(podFixturePort)}},
 		{"a stopped deployment", "with a as (update apps set state = 'active') update workloads set desired_state = 'stopped'",
-			"lazycloud deployment start web --app shop", []string{sharedSubdomain, version.String()}},
+			"lazycloud workload start web --app shop", []string{sharedSubdomain, version.String()}},
 	} {
 		dbtest.Exec(t, pool, row.change)
 		e := newTestEdge(t, pool)

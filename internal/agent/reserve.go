@@ -141,7 +141,7 @@ func (a *Agent) reserveBlocker(ctx context.Context) string {
 		if err != nil {
 			return "listing disks failed: " + err.Error()
 		}
-		if slices.ContainsFunc(disks, func(d diskengine.LocalDisk) bool { return d.Attached }) {
+		if slices.ContainsFunc(disks, func(d diskengine.LocalDisk) bool { return d.Mountpoint != "" }) {
 			return "a disk is attached"
 		}
 	}

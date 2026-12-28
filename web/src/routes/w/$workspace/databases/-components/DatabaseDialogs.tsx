@@ -31,7 +31,7 @@ export function DeleteDatabaseDialog({
 }: DialogProps & { onDeleted: () => void }) {
   const queryClient = useQueryClient();
   const checkboxId = useId();
-  const durable = database.volume !== undefined;
+  const durable = database.disk !== undefined;
   const [finalBackup, setFinalBackup] = useState(true);
   const remove = useMutation({
     mutationFn: () => deleteDatabase(workspace, database.id, durable && finalBackup),
@@ -102,7 +102,7 @@ export function StopDatabaseDialog({ workspace, database, onClose }: DialogProps
       onCancel={onClose}
       title={`Stop ${database.name}?`}
       description={`Every connection drops, and workloads that connect to ${database.name} will fail until it starts again. ${
-        database.volume
+        database.disk
           ? "Its disk and backups are kept."
           : "A cache keeps its data in memory, so the data is lost."
       }`}
@@ -168,33 +168,33 @@ export function ResizeDatabaseDialog({
 }
 
 export function ConfigureDiskDialog({
-  volume,
+  disk,
   options,
   ...props
 }: DialogProps & {
-  volume: Schemas["DatabaseVolume"];
-  options: Schemas["DatabaseVolumeOptions"];
+  disk: Schemas["DatabaseDisk"];
+  options: Schemas["DatabaseDiskOptions"];
 }) {
   const { database, onClose } = props;
   const { max_gib: maxGib, auto_grow: rule } = options;
   const autoGrowId = useId();
-  const [size, setSize] = useState(String(volume.target_gib));
-  const [autoGrow, setAutoGrow] = useState(volume.auto_grow_limit_gib !== undefined);
-  const [limit, setLimit] = useState(String(volume.auto_grow_limit_gib ?? ""));
+  const [size, setSize] = useState(String(disk.target_gib));
+  const [autoGrow, setAutoGrow] = useState(disk.auto_grow_limit_gib !== undefined);
+  const [limit, setLimit] = useState(String(disk.auto_grow_limit_gib ?? ""));
   const update = useUpdate(props);
 
   const gib = Number(size);
-  const sizeValid = Number.isInteger(gib) && gib >= volume.target_gib && gib <= maxGib;
+  const sizeValid = Number.isInteger(gib) && gib >= disk.target_gib && gib <= maxGib;
   const limitGib = Number(limit);
   const limitValid = Number.isInteger(limitGib) && limitGib >= gib && limitGib <= maxGib;
 
   const body: Schemas["UpdateDatabaseRequest"] = {};
-  if (gib > volume.target_gib) body.volume_gib = gib;
-  if (autoGrow && limitGib !== volume.auto_grow_limit_gib) {
-    body.volume_auto_grow = true;
-    body.volume_auto_grow_limit_gib = limitGib;
+  if (gib > disk.target_gib) body.disk_gib = gib;
+  if (autoGrow && limitGib !== disk.auto_grow_limit_gib) {
+    body.disk_auto_grow = true;
+    body.disk_auto_grow_limit_gib = limitGib;
   }
-  if (!autoGrow && volume.auto_grow_limit_gib !== undefined) body.volume_auto_grow = false;
+  if (!autoGrow && disk.auto_grow_limit_gib !== undefined) body.disk_auto_grow = false;
   const ready = sizeValid && (!autoGrow || limitValid) && Object.keys(body).length > 0;
 
   return (
@@ -202,7 +202,7 @@ export function ConfigureDiskDialog({
       open
       onCancel={onClose}
       title={`Configure the disk of ${database.name}`}
-      description={`The disk holds ${volume.target_gib} GiB and can grow to ${maxGib.toLocaleString()} GiB. It grows while the database runs and never shrinks.`}
+      description={`The disk holds ${disk.target_gib} GiB and can grow to ${maxGib.toLocaleString()} GiB. It grows while the database runs and never shrinks.`}
       confirmLabel="Save"
       destructive={false}
       pending={update.isPending}
@@ -230,7 +230,7 @@ export function ConfigureDiskDialog({
             onCheckedChange={(checked) => {
               setAutoGrow(checked === true);
               if (checked === true && limit.trim() === "") {
-                setLimit(String(Math.min((sizeValid ? gib : volume.target_gib) * 2, maxGib)));
+                setLimit(String(Math.min((sizeValid ? gib : disk.target_gib) * 2, maxGib)));
               }
             }}
           />
@@ -282,7 +282,7 @@ export function HighAvailabilityOnDialog({
       open
       onCancel={onClose}
       title={`Turn on high availability for ${database.name}`}
-      description={`A standby in another zone copies the primary while the database runs, then takes over when the primary fails and serves reads. It adds ${cost}, and a second disk. Connections stay open.`}
+      description={`A standby in another availability zone copies the primary while the database runs, then takes over when the primary fails and serves reads. It adds ${cost}, and a second disk. Connections stay open.`}
       confirmLabel="Turn on"
       destructive={false}
       pending={update.isPending}

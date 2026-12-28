@@ -25,7 +25,7 @@ db = Postgres("shop")
 
 
 @app.function(
-    image=Image().add_python_packages(["psycopg[binary]"]),
+    image=Image(python_packages=["psycopg[binary]"]),
     databases=[db],
 )
 def add_note(body: str) -> int:
@@ -104,8 +104,7 @@ ready.
 existing database keeps the size and disk it has.
 
 Your code can also operate a database, with the operations this page names for the
-CLI. In Python they are methods of the database, such as `db.wait()`. In Go they are
-methods of `db.Manage()`, such as `db.Manage().Wait(ctx)`.
+CLI. They are methods of the database, such as `db.wait()` and `db.stop()`.
 
 ## Valkey
 
@@ -122,7 +121,7 @@ app = App("hits")
 cache = Valkey("hits", cache=True)
 
 
-@app.function(image=Image().add_python_packages(["valkey"]), databases=[cache])
+@app.function(image=Image(python_packages=["valkey"]), databases=[cache])
 def count_hit(page: str) -> int:
     import valkey
 
@@ -197,7 +196,7 @@ Reading them in a workload that doesn't list the database is an error.
 That URL reaches the database inside the platform and works only from the
 workspace's containers. Without a [public address](#public-address), your own
 machine reaches the database through a workload, such as a
-[devbox](/concepts/dev-machines) that lists it.
+[devbox](/concepts/devboxes) that lists it.
 
 A workload with `block_network` or an `allow_list` can't reach a database by name in
 this version.
@@ -210,7 +209,7 @@ container keeps the total under the database's limit.
 
 High availability adds a standby, a second machine with its own disk
 in another availability zone of the same region, that copies the primary as
-it writes. When the primary's machine or zone fails, LazyCloud promotes the
+it writes. When the primary's machine or availability zone fails, LazyCloud promotes the
 standby and the URL reaches it. The URL and the secrets stay the same, so a
 workload reconnects and carries on. A database is a single machine unless you
 turn it on.
@@ -234,13 +233,13 @@ an update changes it:
 
 ```bash
 lazycloud database update shop --high-availability
-lazycloud database get shop
+lazycloud database show shop
 ```
 
-`--no-high-availability` removes the standby and its disk. `get` lists each node
-with its role, state, and zone, and how far the standby is behind. A deploy that
-declares high availability for a database without a standby stops and names the
-command that turns it on.
+`--no-high-availability` deletes the standby and its disk. `show` lists each node
+with its role, state, and availability zone, and how far the standby is behind. A
+deploy that declares high availability for a database without a standby stops and
+names the command that turns it on.
 
 What a failover can lose depends on the engine:
 
@@ -251,7 +250,7 @@ What a failover can lose depends on the engine:
   lose the last moments of writes.
 
 A Postgres standby that is new or was just replaced first catches up. Until
-then `get` shows the sync state `solo`, the primary commits alone, and the
+then `show` shows the sync state `solo`, the primary commits alone, and the
 standby isn't promoted. A primary that fails in that state comes back on a new
 machine with the same disk, the way a database without high availability does.
 
@@ -278,7 +277,7 @@ db = Postgres("shop", high_availability=True)
 
 
 @app.function(
-    image=Image().add_python_packages(["psycopg[binary]"]),
+    image=Image(python_packages=["psycopg[binary]"]),
     databases=[db],
 )
 def count_notes() -> int:
@@ -353,7 +352,7 @@ reports = db.credential("reports", access="read_only")
 
 
 @app.function(
-    image=Image().add_python_packages(["psycopg[binary]"]),
+    image=Image(python_packages=["psycopg[binary]"]),
     databases=[reports],
 )
 def count_notes() -> int:
@@ -406,15 +405,15 @@ instead of the default credential's secrets. A deploy creates a declared
 credential the database lacks and never changes one that exists. Access is
 `admin`, `read_write` (the default), or `read_only`.
 
-`admin` manages the data but not the server. In Postgres its sessions act
-as the `postgres` role, which owns the `postgres` database and can create
-databases and roles, so what an admin creates belongs to `postgres` and
-outlasts the credential. In a database it owns it can create trusted
-extensions such as `pgcrypto` or `hstore`. It isn't a superuser, so server
-files, programs, untrusted languages, untrusted extensions, and server
-settings are out of reach. In Valkey it runs every command except those that change or read the server's
-configuration, load modules, or reach another server, such as `CONFIG`,
-`MODULE`, `DEBUG`, `SAVE`, `REPLICAOF`, `MIGRATE`, `MONITOR`, and `ACL`.
+`admin` manages the data but not the server. In Postgres its sessions act as the
+`postgres` role, which owns the `postgres` database and can create databases and
+roles, so what an admin creates belongs to `postgres` and outlasts the credential.
+In a database it owns it can create trusted extensions such as `pgcrypto` or
+`hstore`. It isn't a superuser, so server files, programs, untrusted languages,
+untrusted extensions, and server settings are out of reach. In Valkey it runs every
+command except those that change or read the server's configuration, load modules,
+or reach another server, such as `CONFIG`, `MODULE`, `DEBUG`, `SAVE`, `REPLICAOF`,
+`MIGRATE`, `MONITOR`, and `ACL`.
 
 A credential name has lowercase letters, digits, and single underscores,
 starts with a letter, and doesn't end in `_ro` or `_public`. `default`,
@@ -458,11 +457,11 @@ var db = lazycloud.Postgres{Name: "shop", Public: true}
 ```bash
 lazycloud database update shop --public
 lazycloud database url shop
-lazycloud database url shop --credential reports --read
+lazycloud database url shop reports --read
 ```
 
 `update --public` opens the address of an existing database, and
-`--no-public` closes it. `get` shows the public host and port. Each
+`--no-public` closes it. `show` has the public host and port. Each
 credential then has one URL on the internet, and `database url` prints it.
 `--read` prints the one for the standby. The public address follows the
 primary through a failover. Closing the address and opening it again gives
@@ -505,15 +504,15 @@ costs a month, the engine versions and ports, and the smallest, largest, and
 default disk. It also says whether your workspace can have a database, and
 why not when it can't.
 
-Resizing moves a database to another size, which restarts its engine. With high
-availability the standby moves first and then takes over, so connections drop once.
-Growing enlarges the disk while the database runs. A disk never shrinks. With auto
-growth a disk enlarges itself as it fills, up to a limit, which suits a database
+`update` changes a database that exists. A new size restarts its engine, and with
+high availability the standby moves first and then takes over, so connections drop
+once. A larger disk grows while the database runs, and a disk never shrinks. With auto
+growth a disk grows by itself as it fills, up to a limit, which suits a database
 whose data keeps growing:
 
 ```bash
-lazycloud database resize shop medium
-lazycloud database grow shop 50Gi
+lazycloud database update shop --size medium
+lazycloud database update shop --disk 50Gi
 lazycloud database update shop --disk-limit 200Gi   # turn auto growth on
 lazycloud database update shop --no-auto-grow
 ```
@@ -523,21 +522,21 @@ The same from code:
 <CodeGroup>
 
 ```python Python
-db.resize("medium")
-db.grow("50Gi")
+db.update(size="medium")
+db.update(disk="50Gi")
 db.update(disk_limit="200Gi")   # turn auto growth on
-db.update(auto_grow=False)
+db.update(disk_limit="")        # and off
 ```
 
 ```go Go
 changes := []lazycloud.DatabaseChange{
 	{Size: new("medium")},
-	{DiskGiB: new(int32(50))},
-	{AutoGrowGiB: new(int32(200))}, // turn auto growth on
-	{AutoGrowGiB: new(int32(0))},   // and off
+	{Disk: new("50Gi")},
+	{DiskLimit: new("200Gi")}, // turn auto growth on
+	{DiskLimit: new("")},      // and off
 }
 for _, change := range changes {
-	if _, err := db.Manage().Update(ctx, change); err != nil {
+	if _, err := db.Update(ctx, change); err != nil {
 		return err
 	}
 }
@@ -550,10 +549,10 @@ growth toggle, and the limit.
 
 A disk that is about 80% full grows by a tenth of its size, at least 10 GiB,
 and never past the limit. There is one growth every six hours at most, so
-data that fills a disk faster than that still calls for `grow`. Growing by
+data that fills a disk faster than that still calls for `--disk`. Growing by
 hand past the limit means raising the limit first. A grown disk bills at its
 new size and counts toward the plan's disk cap, and it never shrinks, with
-auto growth off too. `lazycloud database options` prints the rule, and `get`
+auto growth off too. `lazycloud database options` prints the rule, and `database show`
 shows how much of the disk is used and the limit.
 
 ## What you get
@@ -610,11 +609,12 @@ lazycloud database backup restore BACKUP_ID shop-restored
 The new database has its own name and its own secrets, and a workload moves
 to it by listing it in `databases`.
 
-Deleting a database takes a final backup first and, once it is ready, removes
-the database's earlier backups. `backup list` shows the final one after
-the database is gone, and it stays, and bills for the data it holds, until you delete it with
-`backup delete`. `--no-final-backup` skips it, so no backup is left. A cache
-has nothing to back up.
+Deleting a database takes a final backup first and, once it is ready, deletes the
+database's earlier backups. `backup list` shows the final one after the database is
+gone, and it stays, and bills for the data it holds, until you delete it with
+`backup delete`. `--no-final-backup` skips it, so no backup is left. In code,
+`delete` always takes the choice, as `db.delete(final_backup=True)`. A cache has
+nothing to back up.
 
 The same from code:
 
@@ -624,18 +624,18 @@ The same from code:
 from lazycloud import Postgres
 
 db = Postgres("shop")
-latest = db.backups()[0]
+latest = next(db.backups())
 restored = Postgres("shop-restored").restore(latest.id)
 print(restored.status.phase)
 ```
 
 ```go Go
 db := lazycloud.Postgres{Name: "shop"}
-for backup, err := range db.Manage().Backups(ctx) { // newest first
+for backup, err := range db.Backups(ctx) { // newest first
 	if err != nil {
 		return err
 	}
-	restored, err := lazycloud.Postgres{Name: "shop-restored"}.Manage().Restore(ctx, backup.ID.String())
+	restored, err := lazycloud.Postgres{Name: "shop-restored"}.Restore(ctx, backup.ID)
 	if err != nil {
 		return err
 	}
@@ -652,17 +652,15 @@ whose state is `ready`. `backup()` takes one, and the
 
 ## Pricing
 
-A database bills the CPU and memory of its size at the base compute rate
-while it runs, plus its disk and its backup storage.
-The [pricing page](https://lazycloud.dev/pricing) lists what each size costs
-a month, and
-[Plans and pricing](/platform/plans#compute-pricing) explains them. A database is always placed in one region and its primary is
-never preempted, and neither adds a multiplier. With high availability the
-standby bills at half that rate, and its disk at the full storage rate, so
-the compute costs one and a half times as much. In a
-[connected AWS account](/platform/compute#your-own-aws-account), AWS bills
-the disks and backups, and the management fee halves for the standby the
-same way.
+A database bills the CPU and memory of its size at the base compute rate while it
+runs, plus its disk and its backup storage. The
+[pricing page](https://lazycloud.dev/pricing) lists what each size costs a month,
+and [Plans and pricing](/platform/plans#compute-pricing) explains them. A database
+is always placed in one region and its primary is never preempted, and neither adds
+a multiplier. With high availability the standby bills at half that rate, and its
+disk at the full storage rate, so the compute costs one and a half times as much. In
+a [connected AWS account](/platform/compute#your-own-aws-account), AWS bills the
+disks and backups, and the management fee halves for the standby the same way.
 
 `lazycloud database options` and the dashboard's size picker show what
 each size costs over a 730-hour month, with and without high availability.
@@ -673,13 +671,12 @@ disk needs a paid plan. A cache has no disk and runs on any plan.
 
 ## Use an outside service for data you can't lose {#use-an-outside-service-for-data-you-cant-lose}
 
-A managed database here keeps daily backups and has no point-in-time
-recovery. High availability covers a failed machine, disk or zone. It doesn't cover a
-mistake such as a dropped table, which the standby copies too, and then the
-latest backup is what remains, and it can be a day old.
-A database service with point-in-time recovery fits that data. The
-connection URL it gives you goes in a secret, and each workload that lists
-the secret reads it from its environment:
+A managed database here keeps daily backups and has no point-in-time recovery. High
+availability covers a failed machine, disk or availability zone. It doesn't cover a
+mistake such as a dropped table, which the standby copies too, and then the latest
+backup is what remains, and it can be a day old. A database service with
+point-in-time recovery fits that data. The connection URL it gives you goes in a
+secret, and each workload that lists the secret reads it from its environment:
 
 <CodeGroup>
 
@@ -693,7 +690,7 @@ database_url = Secret("DATABASE_URL")
 
 
 @app.function(
-    image=Image().add_python_packages(["psycopg[binary]"]),
+    image=Image(python_packages=["psycopg[binary]"]),
     secrets=[database_url.name],
 )
 def count_orders() -> int:
@@ -766,8 +763,8 @@ app = App("shop")
 password = Secret("POSTGRES_PASSWORD")
 
 db = app.pod(
-    name="db",
-    image=Image.from_registry("postgres:17"),
+    "db",
+    image=Image(base="postgres:17"),
     ports={"postgres": 5432},
     env={"PGDATA": "/var/lib/postgresql/data/pgdata"},
     secrets=[password.name],

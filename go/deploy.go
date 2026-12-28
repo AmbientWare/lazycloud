@@ -3,18 +3,25 @@ package lazycloud
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 )
 
-// DeployOptions configures a deploy.
+// DeployOptions configures the deploy of an app.
 type DeployOptions struct {
 	// SourceRoot is the directory sent along with the program; the working
 	// directory when empty.
 	SourceRoot string
-	// Prune removes the deployed workloads the app no longer defines. Only an
-	// App can: deploying one workload with it is refused.
+	// Prune removes the deployed workloads the app no longer defines.
 	Prune bool
+}
+
+// WorkloadDeployOptions configures the deploy of one workload.
+type WorkloadDeployOptions struct {
+	// SourceRoot is the directory sent along with the program; the working
+	// directory when empty.
+	SourceRoot string
 }
 
 // ServeOptions configures a preview.
@@ -63,8 +70,8 @@ func (a *App) Plan(ctx context.Context, options DeployOptions) (DeploymentPlan, 
 	if err != nil {
 		return DeploymentPlan{}, err
 	}
-	plan, err := askCLI[DeploymentPlan](ctx, append(arguments, "--diff")...)
-	if _, refused := errors.AsType[*DeploymentRefusedError](err); refused {
+	plan, err := askDeploy[DeploymentPlan](ctx, append(arguments, "--plan")...)
+	if _, refused := errors.AsType[*DeploymentRefusedError](err); refused && plan.App != "" {
 		err = nil
 	}
 	return plan, err
@@ -78,8 +85,8 @@ func (a *App) Serve(ctx context.Context, options ServeOptions) error {
 
 // Deploy builds the program with the lazycloud CLI and makes this workload
 // current. The app's other workloads stay as they are.
-func (d *Deployable) Deploy(ctx context.Context, options DeployOptions) (Deployment, error) {
-	return d.app.deploy(ctx, selector(d.identity()), options)
+func (d *Deployable) Deploy(ctx context.Context, options WorkloadDeployOptions) (Deployment, error) {
+	return d.app.deploy(ctx, selector(d.identity()), DeployOptions{SourceRoot: options.SourceRoot})
 }
 
 // Shell opens a shell on this process's terminal, in a new container of the
@@ -114,7 +121,21 @@ func (a *App) deploy(ctx context.Context, selected string, options DeployOptions
 	if err != nil {
 		return Deployment{}, err
 	}
-	return askCLI[Deployment](ctx, arguments...)
+	return askDeploy[Deployment](ctx, arguments...)
+}
+
+func askDeploy[T any](ctx context.Context, arguments ...string) (T, error) {
+	answer, err := askCLI[struct {
+		Apps []T `json:"apps"`
+	}](ctx, arguments...)
+	if len(answer.Apps) == 1 {
+		return answer.Apps[0], err
+	}
+	if err == nil {
+		err = unreadAnswer(arguments, fmt.Errorf("it is about %d apps, not one", len(answer.Apps)))
+	}
+	var none T
+	return none, err
 }
 
 func (a *App) deployment(selected string, options DeployOptions) ([]string, error) {

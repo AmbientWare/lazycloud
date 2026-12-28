@@ -1,20 +1,40 @@
 from __future__ import annotations
 
+import math
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Protocol, runtime_checkable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Protocol, TypeVar, runtime_checkable
 
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
+from lazycloud._shared.autoscaling import Autoscaler
+from lazycloud._shared.callables import undecorated
 from lazycloud._shared.callbacks import normalize_callback_url
+from lazycloud._shared.deployment_records import DEFAULT_CPU, DEFAULT_MEMORY
+from lazycloud._shared.deployments import workload_label
 from lazycloud._shared.gpu import GpuInput, gpu_preference
 from lazycloud._shared.lifecycle import LifecycleHookName
-from lazycloud._shared.tasks import FAILURE_KINDS, RetryPolicy
-from lazycloud.abstractions.database import DatabaseDeclaration, DatabaseUse, workload_secrets
-from lazycloud.abstractions.image import Image
-from lazycloud.abstractions.volume import VolumeMount, volume_mounts
-from lazycloud.references import dotted_reference
+from lazycloud._shared.resources import parse_mebibytes
+from lazycloud._shared.tasks import RETRY_KINDS, RetryPolicy
+from lazycloud.abstractions.database import (
+    DatabaseDeclaration,
+    DatabaseUse,
+    declared_databases,
+    workload_secrets,
+)
+from lazycloud.abstractions.image import BuiltImage, Image
+from lazycloud.abstractions.volume import CloudBucket, Volume, VolumeMount, volume_mounts
+from lazycloud.control import ApiConnection
+from lazycloud.exceptions import ProgramError
+from lazycloud.programs import WorkloadSource
+from lazycloud.references import dotted_reference, import_folders, module_source
+
+if TYPE_CHECKING:
+    from lazycloud._shared.deployments import DeploymentKind
+    from lazycloud.contracts.api import ClientContract, WorkloadSpec
 
 
 @runtime_checkable
@@ -27,95 +47,260 @@ class ModelDumpable(Protocol):
     def model_dump(self, *, mode: str) -> Mapping[str, JsonValue]: ...
 
 
-@runtime_checkable
-class CallableWrapper(Protocol):
-    func: Callable[..., Any]
-
-
-LifecycleHookReference = str | Callable[..., Any] | CallableWrapper
-LifecycleHookInput = LifecycleHookReference | Iterable[LifecycleHookReference] | None
+HookReference = str | Callable[..., Any]
+HookInput = HookReference | Iterable[HookReference]
 SchemaInput = Mapping[str, JsonValue] | DictExportable | ModelDumpable | None
-MachineInput = str | None
-"""A joined machine this workload must run on, by name; unset runs in the workspace."""
-RetryPolicyInput = RetryPolicy | Mapping[str, JsonValue] | None
 
-
-def callback_reference(value: LifecycleHookReference | None) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, CallableWrapper):
-        return dotted_reference(value.func)
-    if callable(value):
-        return dotted_reference(value)
-    msg = "callback must be a callable, decorated SDK object, import reference, or None"
-    raise TypeError(msg)
-
-
-def lifecycle_hook_references(value: LifecycleHookInput = None) -> tuple[str, ...]:
-    if value is None:
-        return ()
-    if isinstance(value, str):
-        return (callback_reference(value),)
-    if callable(value) or isinstance(value, CallableWrapper):
-        return (callback_reference(value),)
-    refs = tuple(callback_reference(item) for item in value)
-    return tuple(ref for ref in refs if ref)
-
-
-def lifecycle_hooks(owner: Any) -> dict[str, list[str]]:
-    hooks: dict[str, list[str]] = {}
-    for hook in LifecycleHookName:
-        refs = lifecycle_hook_references(getattr(owner, hook.value, None))
-        if refs:
-            hooks[hook.value] = list(refs)
-    return hooks
-
-
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,62}", re.ASCII)
 REGIONS = ("us-east", "us-west", "eu-central", "eu-north", "ap-southeast")
 
 
-@dataclass(kw_only=True, slots=True)
+@dataclass(kw_only=True, eq=False)
 class WorkloadOptions:
+    _app: str = field(repr=False)
+    _workspace: str | None = field(default=None, repr=False)
+    _connection: ApiConnection = field(default_factory=ApiConnection, init=False, repr=False)
+    name: str
     image: Image = field(default_factory=Image)
+    cpu: float = DEFAULT_CPU
+    cpu_limit: float | None = None
+    memory: str = DEFAULT_MEMORY
+    memory_limit: str | None = None
     disk: str | None = None
     gpu: GpuInput = None
     gpu_count: int = 0
-    env: dict[str, str] = field(default_factory=dict)
-    secrets: list[str] = field(default_factory=list)
-    volumes: list[VolumeMount] = field(default_factory=list)
-    databases: list[DatabaseUse] = field(default_factory=list)
-    docker_enabled: bool = False
+    env: Mapping[str, str] = field(default_factory=dict[str, str])
+    secrets: Iterable[str] = ()
+    volumes: Iterable[Volume | CloudBucket] = ()
+    databases: Iterable[DatabaseUse] = ()
+    docker: bool = False
+    preemptible: bool = True
     region: str | None = None
-    availability_zone: str = ""
-    machine: MachineInput = None
-    metadata: dict[str, Any] = field(default_factory=dict)
+    availability_zone: str | None = None
+    machine: str | None = None
+    metadata: Mapping[str, Any] = field(default_factory=dict[str, Any])
 
     def __post_init__(self) -> None:
-        self.image = self.image or Image()
-        self.env = dict(self.env or {})
-        self.databases = list(self.databases or ())
-        self.secrets = workload_secrets(self.secrets, self.databases)
-        self.volumes = volume_mounts(self.volumes or ())
-        self.metadata = dict(self.metadata or {})
-        check_workload_options(self)
+        if not _NAME.fullmatch(self.name):
+            raise ValueError(
+                f"{self.name!r} is not a name: use letters, digits, underscores and hyphens, "
+                "start with a letter or underscore, and stay within 63 characters"
+            )
+        self.env = dict(self.env)
+        self.databases = tuple(self.databases)
+        self.secrets = tuple(workload_secrets(self.secrets, self.databases))
+        self.volumes = tuple(self.volumes)
+        self.metadata = dict(self.metadata)
+        volume_mounts(self.volumes)
+        self._resources()
+        if (self.region or self.availability_zone) and self.machine:
+            raise ValueError(
+                "region or availability zone and a named machine cannot be selected together"
+            )
+        if self.region is not None and self.region not in REGIONS:
+            raise ValueError(f"region {self.region!r} is not one of {', '.join(REGIONS)}")
+
+    def _resources(self) -> dict[str, Any]:
+        if self.gpu_count < 0:
+            raise ValueError("gpu_count cannot be negative")
+        resources: dict[str, Any] = {
+            "cpu_millis": _millis("cpu", self.cpu),
+            "memory_mib": _mebibytes("memory", self.memory),
+        }
+        if self.cpu_limit is not None:
+            resources["cpu_limit_millis"] = _millis("cpu_limit", self.cpu_limit)
+        if self.memory_limit is not None:
+            resources["memory_limit_mib"] = _mebibytes("memory_limit", self.memory_limit)
+        if self.disk is not None:
+            resources["disk_mib"] = _mebibytes("disk", self.disk)
+        if gpu := gpu_preference(self.gpu):
+            resources["gpu"] = list(gpu)
+        if self.gpu_count:
+            resources["gpu_count"] = self.gpu_count
+        return resources
+
+
+@dataclass(kw_only=True, eq=False)
+class HandlerOptions(WorkloadOptions):
+    timeout: int | None = None
+    concurrency: int | None = None
+    keep_warm: int | None = None
+    max_pending_tasks: int | None = None
+    autoscaler: Autoscaler | None = None
+    callback_url: str | None = None
+    authorized: bool = True
+    on_start: HookInput = ()
+    on_stop: HookInput = ()
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.callback_url = normalize_callback_url(self.callback_url)
+
+
+OptionsT = TypeVar("OptionsT", bound=WorkloadOptions)
+HandlerOptionsT = TypeVar("HandlerOptionsT", bound=HandlerOptions)
+
+
+class OptionsDefinition(Generic[OptionsT]):
+    kind: ClassVar[DeploymentKind]
+
+    def __init__(self, options: OptionsT) -> None:
+        self.options = options
+
+    @property
+    def app(self) -> str:
+        return self.options._app
+
+    @property
+    def workspace(self) -> str | None:
+        return self.options._workspace
+
+    @property
+    def resource_name(self) -> str:
+        return self.options.name
+
+    @property
+    def label(self) -> str:
+        return workload_label(self.kind.value, self.resource_name)
+
+    @property
+    def image(self) -> Image:
+        return self.options.image
+
+    @property
+    def machine(self) -> str | None:
+        return self.options.machine
+
+    def client_contract(self) -> ClientContract | None:
+        return None
+
+    def source(self, root: Path) -> WorkloadSource:
+        del root
+        return WorkloadSource()
 
     def declared_databases(self) -> list[DatabaseDeclaration]:
-        return [use.declaration() for use in self.databases]
+        return declared_databases(self.options.databases)
+
+    def _spec(self, *, source_sha256: str, image: BuiltImage, **own: Any) -> WorkloadSpec:
+        from lazycloud._shared.options import option_problems
+        from lazycloud.contracts.api import WorkloadSpec
+
+        options = self.options
+        placement: dict[str, Any] = {
+            "machine": options.machine,
+            "region": options.region,
+            "availability_zone": options.availability_zone,
+            "preemptible": None if options.preemptible else False,
+        }
+        fields: dict[str, Any] = {
+            "environment": options.env,
+            "metadata": options.metadata,
+            "secrets": options.secrets,
+            "volumes": [_volume_spec(mount) for mount in volume_mounts(options.volumes)],
+            "docker_enabled": options.docker or None,
+            "placement": {name: value for name, value in placement.items() if value is not None},
+        }
+        spec: dict[str, Any] = {
+            "kind": self.kind,
+            "name": self.resource_name,
+            "source": {"sha256": source_sha256},
+            "image": image.spec_fields(),
+            "resources": options._resources(),
+        }
+        spec |= {name: value for name, value in fields.items() if value}
+        spec |= {name: value for name, value in own.items() if value is not None}
+        try:
+            return WorkloadSpec.model_validate(spec)
+        except ValidationError as exc:
+            raise ProgramError(f"{self.label} has invalid options: {option_problems(exc)}") from exc
 
 
-def check_workload_options(owner: WorkloadOptions) -> None:
-    gpu_preference(owner.gpu)
-    normalize_callback_url(getattr(owner, "callback_url", None))
-    if owner.gpu_count < 0:
-        raise ValueError("gpu_count cannot be negative")
-    if owner.region is not None and owner.region not in REGIONS:
-        raise ValueError(f"region {owner.region!r} is not one of {', '.join(REGIONS)}")
-    if (owner.region is not None or owner.availability_zone) and owner.machine:
-        raise ValueError(
-            "region or availability zone and a named machine cannot be selected together"
-        )
+class HandlerDefinition(OptionsDefinition[HandlerOptionsT]):
+    def __init__(self, options: HandlerOptionsT, func: Callable[..., Any]) -> None:
+        super().__init__(options)
+        self._func = func
+
+    @property
+    def _reference(self) -> str:
+        return dotted_reference(self._func)
+
+    def source(self, root: Path) -> WorkloadSource:
+        return module_source(self._reference, root)
+
+    def _handler_spec(self, *, source_sha256: str, image: BuiltImage, **own: Any) -> WorkloadSpec:
+        options = self.options
+        contract = self.client_contract()
+        fields: dict[str, Any] = {
+            "environment": _with_import_folders(options.env),
+            "runtime": "python",
+            "handler": self._reference,
+            "timeout_seconds": options.timeout,
+            "concurrency": options.concurrency,
+            "keep_warm_seconds": options.keep_warm,
+            "max_pending_tasks": options.max_pending_tasks,
+            "autoscaler": (
+                options.autoscaler.model_dump(exclude_unset=True) if options.autoscaler else None
+            ),
+            "callback_url": options.callback_url,
+            "authorized": None if options.authorized else False,
+            "lifecycle_hooks": _lifecycle_hooks(options),
+            "client_contract": (
+                contract.model_dump(mode="json", exclude_unset=True) if contract else None
+            ),
+        }
+        return self._spec(source_sha256=source_sha256, image=image, **fields, **own)
+
+
+def _with_import_folders(environment: Mapping[str, str]) -> dict[str, str] | None:
+    folders = [f"/workspace/{folder.as_posix()}" for folder in import_folders()]
+    if not folders:
+        return None
+    own = environment.get("PYTHONPATH")
+    return {**environment, "PYTHONPATH": ":".join([own, *folders] if own else folders)}
+
+
+def _volume_spec(mount: VolumeMount) -> dict[str, Any]:
+    spec: dict[str, Any] = {
+        "name": mount.name,
+        "mount_path": mount.mount_path,
+        "read_only": mount.read_only,
+    }
+    if mount.cloud_bucket is not None:
+        spec["cloud_bucket"] = mount.cloud_bucket
+    return spec
+
+
+def _mebibytes(option: str, size: str) -> int:
+    try:
+        return parse_mebibytes(size)
+    except ValueError as exc:
+        raise ValueError(f"{option}: {exc}") from None
+
+
+def _millis(option: str, cores: float) -> int:
+    if not (math.isfinite(cores) and cores > 0):
+        raise ValueError(f"{option}: {cores!r} is not a positive number of cores")
+    return round(cores * 1000)
+
+
+def _lifecycle_hooks(options: HandlerOptions) -> dict[str, list[str]] | None:
+    hooks = {
+        hook.value: _hook_references(getattr(options, hook.value, ())) for hook in LifecycleHookName
+    }
+    return {name: references for name, references in hooks.items() if references} or None
+
+
+def _hook_references(value: HookInput) -> list[str]:
+    hooks = [value] if isinstance(value, str) or callable(value) else list(value)
+    return [reference for reference in map(_hook_reference, hooks) if reference]
+
+
+def _hook_reference(hook: HookReference) -> str:
+    if isinstance(hook, str):
+        return hook
+    if not callable(hook):
+        raise TypeError(f"a hook is a function or a reference to one, not {hook!r}")
+    return dotted_reference(undecorated(hook))
 
 
 def schema_metadata(value: SchemaInput) -> dict[str, JsonValue]:
@@ -131,33 +316,38 @@ def schema_metadata(value: SchemaInput) -> dict[str, JsonValue]:
 
 
 def retry_policy_config(
-    value: RetryPolicyInput = None,
+    policy: RetryPolicy | None,
     *,
-    retries: int | None = None,
-    retry_delay_seconds: float | None = None,
+    retries: int | None,
+    retry_delay: float | None,
     default_retries: int,
 ) -> RetryPolicy:
-    if (retries or 0) < 0 or (retry_delay_seconds or 0) < 0:
-        raise ValueError("retries and retry_delay_seconds cannot be negative")
-    fields = RetryPolicy.model_validate(value or {}).model_dump(exclude_unset=True)
+    if (retries or 0) < 0 or (retry_delay or 0) < 0:
+        raise ValueError("retries and retry_delay cannot be negative")
+    fields = policy.model_dump(exclude_unset=True) if policy is not None else {}
     if retries is not None:
         fields["max_attempts"] = retries + 1
     elif fields.get("max_attempts") is None:
         fields["max_attempts"] = default_retries + 1
-    if retry_delay_seconds is not None:
-        fields["delay_seconds"] = retry_delay_seconds
+    if retry_delay is not None:
+        fields["delay"] = retry_delay
     return RetryPolicy.model_validate(fields)
 
 
 def retry_policy_spec(policy: RetryPolicy) -> dict[str, Any]:
-    spec = policy.model_dump(
-        mode="json",
-        include={"max_attempts", "delay_seconds", "backoff", "max_delay_seconds"},
-        exclude_none=True,
-        exclude_unset=True,
-    )
+    given = policy.model_dump(mode="json", exclude_none=True, exclude_unset=True)
+    spec = {
+        name: given[option]
+        for name, option in (
+            ("max_attempts", "max_attempts"),
+            ("delay_seconds", "delay"),
+            ("backoff", "backoff"),
+            ("max_delay_seconds", "max_delay"),
+        )
+        if option in given
+    }
     kinds = list(dict.fromkeys(policy.retry_on))
-    if set(kinds) != set(FAILURE_KINDS):
+    if set(kinds) != set(RETRY_KINDS):
         spec["retry_on"] = kinds
     return spec
 
@@ -187,16 +377,12 @@ def _json_value(value: JsonValue, *, field: str) -> JsonValue:
 
 __all__ = [
     "REGIONS",
-    "CallableWrapper",
-    "LifecycleHookInput",
-    "LifecycleHookReference",
-    "MachineInput",
-    "RetryPolicyInput",
+    "HandlerDefinition",
+    "HandlerOptions",
+    "HookInput",
+    "OptionsDefinition",
     "SchemaInput",
-    "callback_reference",
-    "check_workload_options",
-    "lifecycle_hook_references",
-    "lifecycle_hooks",
+    "WorkloadOptions",
     "retry_policy_config",
     "retry_policy_spec",
     "schema_metadata",

@@ -173,7 +173,7 @@ function ActivityChart({
   labels: string[];
 }) {
   const series = activity.series;
-  const windowSeconds = activity.window_seconds;
+  const stepSeconds = activity.step_seconds;
   const keys = useMemo(() => series.map((_entry, index) => activitySeriesKey(index)), [series]);
   const config = useMemo<ChartConfig>(
     () =>
@@ -189,7 +189,7 @@ function ActivityChart({
     const spine = series[0]?.buckets ?? [];
     return spine.map((bucket, bucketIndex) => {
       const row: ChartRow = {
-        label: formatBucket(bucket.timestamp, windowSeconds),
+        label: formatBucket(bucket.timestamp, stepSeconds),
         full: exactTime(bucket.timestamp),
       };
       for (const [index, entry] of series.entries()) {
@@ -197,7 +197,7 @@ function ActivityChart({
       }
       return row;
     });
-  }, [series, windowSeconds]);
+  }, [series, stepSeconds]);
   const peak = useMemo(
     () =>
       Math.max(
@@ -411,8 +411,8 @@ function ActivitySkeleton() {
   );
 }
 
-function formatBucket(timestamp: string, windowSeconds: number): string {
-  return formatTimestamp(timestamp, windowSeconds > 3600 ? "EEE HH:mm" : "HH:mm");
+function formatBucket(timestamp: string, stepSeconds: number): string {
+  return formatTimestamp(timestamp, stepSeconds > 3600 ? "EEE HH:mm" : "HH:mm");
 }
 
 function bucketTooltipLabel(payload: readonly { payload?: unknown }[] | undefined): string {

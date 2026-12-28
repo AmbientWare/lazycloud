@@ -33,7 +33,7 @@ lazycloud run app:preview-report 2026-11-23
 Send the report now, without waiting for Monday, with
 `lazycloud run app:send-report`.
 
-Stop the schedule with `lazycloud deployment stop send-report`. Delete
+Stop the schedule with `lazycloud workload stop send-report`. Delete
 the app, the `weekly-reports-runs` map and the six secrets when you no longer
 need them.
 

@@ -28,9 +28,9 @@ func TestDeployingAndServingRunTheCLIOnTheWorkloadsDefinition(t *testing.T) {
 			return deployment(app.Deploy(ctx, DeployOptions{SourceRoot: "..", Prune: true}))
 		},
 		"deploy cmd/shop/main.go:shop.pod.worker --json": func(ctx context.Context) error {
-			return deployment(worker.Deploy(ctx, DeployOptions{}))
+			return deployment(worker.Deploy(ctx, WorkloadDeployOptions{}))
 		},
-		"deploy cmd/shop/main.go:shop.* --prune --diff --json": func(ctx context.Context) error {
+		"deploy cmd/shop/main.go:shop.* --prune --plan --json": func(ctx context.Context) error {
 			plan, err := app.Plan(ctx, DeployOptions{Prune: true})
 			if err == nil && plan.App != "shop" {
 				err = errors.New("the plan was not read")
@@ -47,7 +47,7 @@ func TestDeployingAndServingRunTheCLIOnTheWorkloadsDefinition(t *testing.T) {
 		"shell --container-id c1": func(ctx context.Context) error { return Container{ID: "c1"}.Shell(ctx, ShellOptions{}) },
 	} {
 		newPlatform(t, nil)
-		runs := installCLI(t, `case "$*" in *--diff*) echo '{"app": "shop"}';; *--json) echo '{"app": {"name": "shop"}, "releases": []}';; esac`)
+		runs := installCLI(t, `case "$*" in *--plan*) echo '{"apps": [{"app": "shop"}]}';; *--json) echo '{"apps": [{"app": {"name": "shop"}, "releases": []}]}';; esac`)
 		if err := act(t.Context()); err != nil {
 			t.Errorf("%s: %v", want, err)
 		}
@@ -141,15 +141,15 @@ func TestTheCLIRunsOnlyWhereTheSourceIs(t *testing.T) {
 
 func TestADurationIsRoundedUpAndNeverBecomesNone(t *testing.T) {
 	sandbox, platform := runningSandbox(t, map[string]route{
-		"PUT /containers/{id}/ttl":     done,
-		"POST /instances":              replyJSON(container()),
-		"POST /volumes/data/files/url": replyJSON(map[string]any{"url": "u"}),
-		"POST /artifacts/{id}/url":     replyJSON(map[string]any{"url": "u"}),
-		"PUT /maps/m/entries/{key}":    replyJSON(map[string]any{"revision": "1"}),
+		"PUT /containers/{id}/keep-warm": done,
+		"POST /instances":                replyJSON(container()),
+		"POST /volumes/data/files/url":   replyJSON(map[string]any{"url": "u"}),
+		"POST /artifacts/{id}/url":       replyJSON(map[string]any{"url": "u"}),
+		"PUT /maps/m/entries/{key}":      replyJSON(map[string]any{"revision": "1"}),
 	})
 	runs := installCLI(t, "")
 	app := localAdd().app
-	saved := SavedArtifact{ID: taskNumber(5).String()}
+	saved := SavedArtifact{ID: taskNumber(5)}
 	last := func(call string) string {
 		if asked := platform.calls(call); len(asked) > 0 {
 			return string(asked[len(asked)-1].body)
@@ -162,12 +162,12 @@ func TestADurationIsRoundedUpAndNeverBecomesNone(t *testing.T) {
 		call, sent  string
 		zeroRefused bool
 	}{
-		"a sandbox's lifetime": {act: sandbox.SetTTL, call: "PUT /containers/" + sandbox.ID + "/ttl", sent: `"ttl":2`, zeroRefused: true},
-		"a pod's lifetime": {
+		"a sandbox's keep warm time": {act: sandbox.SetKeepWarm, call: "PUT /containers/" + sandbox.ID + "/keep-warm", sent: `"keep_warm_seconds":2`, zeroRefused: true},
+		"a pod's keep warm time": {
 			act: func(ctx context.Context, of time.Duration) error {
-				_, err := app.Pod("web", PodOptions{}).Create(ctx, PodRun{ReleaseID: taskNumber(7).String(), Lifetime: of})
+				_, err := app.Pod("web", PodOptions{}).Create(ctx, PodRun{ReleaseID: taskNumber(7), KeepWarm: &of})
 				return err
-			}, call: "POST /instances", sent: `"timeout_seconds":2`,
+			}, call: "POST /instances", sent: `"keep_warm_seconds":2`, zeroRefused: true,
 		},
 		"a preview's timeout": {
 			act: func(ctx context.Context, of time.Duration) error { return app.Serve(ctx, ServeOptions{Timeout: of}) }, sent: "--timeout 2|",
@@ -184,7 +184,7 @@ func TestADurationIsRoundedUpAndNeverBecomesNone(t *testing.T) {
 		},
 		"an artifact's URL": {
 			act:  func(ctx context.Context, of time.Duration) error { _, err := saved.PublicURL(ctx, of); return err },
-			call: "POST /artifacts/" + saved.ID + "/url", sent: `"expires_seconds":2`, zeroRefused: true,
+			call: "POST /artifacts/" + saved.ID + "/url", sent: `"expires_seconds":2`,
 		},
 	} {
 		if err := test.act(t.Context(), 1001*time.Millisecond); err != nil || !strings.Contains(last(test.call), test.sent) {

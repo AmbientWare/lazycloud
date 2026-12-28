@@ -13,7 +13,7 @@ type AwsConnectionPresentation = {
     | "Checking"
     | "Connected"
     | "Needs attention"
-    | "Removing"
+    | "Disconnecting"
     | "Action required";
   live: boolean;
 };
@@ -67,7 +67,7 @@ export function awsConnectionPresentation(connection: AwsConnection): AwsConnect
     case "disconnect_draining":
     case "revoking":
     case "verifying_revocation":
-      return { label: "Removing", live: false };
+      return { label: "Disconnecting", live: false };
     case "action_required":
       return { label: "Action required", live: false };
   }
@@ -104,8 +104,8 @@ export function awsConnectionIsUsable(connection: AwsConnection): boolean {
   return connection.hosts_workloads || connection.can_manage_existing_capacity;
 }
 
-export function awsConnectionIsRemoving(connection: AwsConnection): boolean {
-  return awsConnectionPresentation(connection).label === "Removing";
+export function awsConnectionIsDisconnecting(connection: AwsConnection): boolean {
+  return awsConnectionPresentation(connection).label === "Disconnecting";
 }
 
 type AwsConnectionConfirmation = {
@@ -129,16 +129,16 @@ export function awsRemovalConfirmation(connection: AwsConnection): AwsConnection
     return {
       title: "Cancel AWS setup?",
       description:
-        "This unfinished connection will be removed, along with its stack if LazyCloud finds one. If you are still creating the stack in CloudFormation, delete it there.",
+        "This disconnects the unfinished connection and deletes its stack if LazyCloud finds one. If you are still creating the stack in CloudFormation, delete it there.",
       cancelLabel: "Keep setup",
       confirmLabel: "Cancel setup",
     };
   }
   return {
-    title: "Remove AWS connection?",
+    title: "Disconnect AWS?",
     description:
-      "Delete this account's workspaces first. LazyCloud then terminates its instances, deletes the connection stacks and removes the connection.",
+      "Delete this account's workspaces first. LazyCloud then terminates its instances, deletes the connection stacks and disconnects the account.",
     cancelLabel: "Keep connected",
-    confirmLabel: "Remove connection",
+    confirmLabel: "Disconnect",
   };
 }

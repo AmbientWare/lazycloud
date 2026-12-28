@@ -3,7 +3,7 @@
 from getpass import getpass
 from secrets import token_urlsafe
 
-from lazycloud import Secret
+from lazycloud import ApiError, ErrorCode, Secret
 
 from app import BUCKET_ACCESS_KEY, BUCKET_SECRET_KEY, OPENAI_API_KEY
 from video_highlights.receiver import SIGNING_KEY
@@ -21,11 +21,11 @@ def ensure_signing_key() -> None:
     LazyCloud creates it with the first callback, but the receiver lists it as
     a secret, and a deploy that names a missing secret is refused.
     """
-    signing_key = Secret(SIGNING_KEY)
     try:
-        signing_key.record()
-    except RuntimeError:
-        signing_key.create("whsec_" + token_urlsafe(32))
+        Secret(SIGNING_KEY).create("whsec_" + token_urlsafe(32))
+    except ApiError as refused:
+        if refused.code != ErrorCode.conflict:
+            raise
 
 
 def main() -> None:

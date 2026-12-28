@@ -796,13 +796,13 @@ insert into containers (workspace_id, release_id, workload_id, state, slots, cpu
 select $1, w.active_release_id, w.id, 'pending', 1, 1000, 1 << 30 from workloads w where w.id = $2`, uuid.UUID(f.ws), uuid.UUID(db.Workload))
 		}, phase: databases.PhaseCreating, reason: databases.ReasonWaitingForHost},
 		{name: "its volume is lost", arrange: func(f *fixture, db databases.Database) { f.loseVolume(db) },
-			phase: databases.PhaseFailed, reason: databases.ReasonVolumeLost},
+			phase: databases.PhaseFailed, reason: databases.ReasonDiskLost},
 		{name: "its volume is failing", arrange: func(f *fixture, db databases.Database) { f.failVolume(db, true) },
-			phase: databases.PhaseFailed, reason: databases.ReasonVolumeFailed},
+			phase: databases.PhaseFailed, reason: databases.ReasonDiskFailed},
 		{name: "serving on a volume whose grow failed", arrange: func(f *fixture, db databases.Database) { f.Run(db); f.failVolume(db, true) },
-			phase: databases.PhaseReady, reason: databases.ReasonVolumeFailed},
+			phase: databases.PhaseReady, reason: databases.ReasonDiskFailed},
 		{name: "serving on a volume that is lost", arrange: func(f *fixture, db databases.Database) { f.Run(db); f.loseVolume(db) },
-			phase: databases.PhaseFailed, reason: databases.ReasonVolumeLost},
+			phase: databases.PhaseFailed, reason: databases.ReasonDiskLost},
 		{name: "its engine's version has no image any more", arrange: func(f *fixture, db databases.Database) {
 			dbtest.Exec(f.t, f.pool, `update databases set major_version = major_version + 100 where id = $1`, uuid.UUID(db.ID))
 		}, phase: databases.PhaseFailed, reason: databases.ReasonEngineUnsupported},

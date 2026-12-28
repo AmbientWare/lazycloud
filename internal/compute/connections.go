@@ -89,15 +89,15 @@ func (p ConnectionPhase) Detail() string {
 	case ConnReconnecting:
 		return "AWS compute remains available while replacement authorization is completed."
 	case ConnRetiring:
-		return "Moving workloads onto hosts of the new authorization. A database or a pod with a disk stops for about a minute while it moves."
+		return "Moving workloads onto machines of the new authorization. A database or a pod with a disk stops for about a minute while it moves."
 	case ConnDraining:
-		return "Removing AWS compute."
+		return "Disconnecting AWS compute."
 	case ConnRevoking:
 		return "Revoking AWS authorization."
 	case ConnVerifying:
-		return "Verifying AWS removal."
+		return "Checking that AWS is disconnected."
 	case ConnActionRequire:
-		return "Automatic AWS cleanup needs attention before removal can finish."
+		return "Automatic AWS cleanup needs attention before the account is disconnected."
 	}
 	return ""
 }
@@ -366,7 +366,7 @@ func (c *Compute) Connect(ctx context.Context, account identity.UserID, req Conn
 			return err
 		default:
 			if view.removing() {
-				return &apitypes.Error{Code: apitypes.Conflict, Message: "this account's AWS connection is being removed; connect again once `lazycloud cloud status` shows none"}
+				return &apitypes.Error{Code: apitypes.Conflict, Message: "this account's AWS account is being disconnected; connect again once `lazycloud cloud status` shows none"}
 			}
 			if view.Active == nil && view.Pending != nil && existing.AwsAccountID == req.AWSAccountID &&
 				(view.Pending.Mode == ModeExistingRole) == (req.RoleARN != "") &&

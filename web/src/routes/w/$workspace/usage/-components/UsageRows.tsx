@@ -44,7 +44,7 @@ export function UsageRows({
           {scope.category === "image-build"
             ? "Build"
             : scope.groupBy === "task"
-              ? "Run / resource"
+              ? "Task / resource"
               : "Workload"}
         </span>
         <span className="text-right">Runtime</span>
@@ -70,7 +70,7 @@ function UsageRow({
   currency: string;
 }) {
   const [open, setOpen] = useState(false);
-  const runs =
+  const tasks =
     open && scope.groupBy === "workload" && row.workload_id && row.workload_kind === "function";
   return (
     <details
@@ -100,10 +100,10 @@ function UsageRow({
       </summary>
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 pb-3 pl-10">
         <CostComponents components={row.components} currency={currency} />
-        {row.task_id && canView(row) ? <ViewRun row={row} taskId={row.task_id} /> : null}
+        {row.task_id && canView(row) ? <ViewTask row={row} taskId={row.task_id} /> : null}
       </div>
-      {runs ? (
-        <UsageRuns
+      {tasks ? (
+        <UsageTasks
           window={window}
           scope={{
             groupBy: "task",
@@ -118,7 +118,7 @@ function UsageRow({
   );
 }
 
-function UsageRuns({
+function UsageTasks({
   window,
   scope,
   currency,
@@ -131,7 +131,7 @@ function UsageRuns({
   if (costs.isPending) return <RowsSkeleton rows={2} height="h-7" />;
   if (costs.isError && !costs.isFetchNextPageError)
     return <PanelError message={costs.error.message} />;
-  if (!rows.length) return <PanelEmpty message="No runs in this period" className="py-3" />;
+  if (!rows.length) return <PanelEmpty message="No tasks in this period" className="py-3" />;
   return (
     <div className="min-w-0 pb-2 pl-10">
       {rows.map((row) => (
@@ -141,14 +141,14 @@ function UsageRuns({
         >
           {row.task_id ? (
             <span className="font-mono truncate text-muted-foreground">
-              Run {shortId(row.task_id)}
+              Task {shortId(row.task_id)}
             </span>
           ) : row.category === "network" ? (
             <span className="truncate text-muted-foreground">Network egress</span>
           ) : row.workload_kind === "function" ? (
             <span
               className="truncate text-muted-foreground"
-              title="Container time no run used: starting up and staying warm."
+              title="Container time no task used: starting up and staying warm."
             >
               Idle
             </span>
@@ -162,23 +162,23 @@ function UsageRuns({
             {formatCostNanos(row.cost_nanos, currency)}
           </span>
           <span className="text-right">
-            {row.task_id && canView(row) ? <ViewRun row={row} taskId={row.task_id} /> : null}
+            {row.task_id && canView(row) ? <ViewTask row={row} taskId={row.task_id} /> : null}
           </span>
         </div>
       ))}
-      <InfiniteScrollBoundary nextCursor={nextCursor} query={costs} resourceLabel="runs" />
+      <InfiniteScrollBoundary nextCursor={nextCursor} query={costs} resourceLabel="tasks" />
     </div>
   );
 }
 
-function ViewRun({ row, taskId }: { row: UsageCostRow; taskId: string }) {
+function ViewTask({ row, taskId }: { row: UsageCostRow; taskId: string }) {
   return (
     <Link
       className="interactive-link text-xs text-brand"
       to="/w/$workspace/tasks/$taskId"
       params={{ workspace: row.workspace_name ?? "", taskId }}
     >
-      View run
+      View task
     </Link>
   );
 }
@@ -189,8 +189,8 @@ function rowTitle(row: UsageCostRow): string {
     return row.image_id ? "Build of" : `Build ${shortId(row.image_build_id)}`;
   }
   if (row.workload_name) return row.workload_name;
-  if (row.task_id) return `Run ${shortId(row.task_id)}`;
-  return row.workload_id ? "Workload removed" : "Compute";
+  if (row.task_id) return `Task ${shortId(row.task_id)}`;
+  return row.workload_id ? "Workload deleted" : "Compute";
 }
 
 function canView(row: UsageCostRow): boolean {

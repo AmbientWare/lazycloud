@@ -30,7 +30,7 @@ async def events() -> StreamingResponse:
     return StreamingResponse(steps(), media_type="text/event-stream")
 
 
-service = app.asgi(name="service", image=Image().add_python_packages(["fastapi"]))(api)
+service = app.web("service", image=Image(python_packages=["fastapi"]))(api)
 ```
 
 ```go Go
@@ -91,7 +91,7 @@ framework streams: server-sent events, as above, chunked JSON lines, or a
 file. An endpoint is the wrong tool for this. It turns the function's return
 value into one response, sent when the function ends.
 
-`timeout_seconds`, 180 by default, bounds the wait until the response starts.
+`timeout`, three minutes by default, bounds the wait until the response starts.
 Once the first bytes arrive the stream may run as long as the app keeps
 writing.
 

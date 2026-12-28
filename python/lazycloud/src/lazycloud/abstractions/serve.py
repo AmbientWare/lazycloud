@@ -6,12 +6,11 @@ import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import UUID
 
 import httpx
 
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.image_building.authoring import LinuxArchitecture
+from lazycloud._shared.image_building.authoring import Architecture
 from lazycloud._shared.paths import state_home
 from lazycloud.abstractions.http_calls import request_method
 from lazycloud.abstractions.workspace_sync import (
@@ -21,7 +20,7 @@ from lazycloud.abstractions.workspace_sync import (
     snapshot_files,
     snapshot_inputs,
 )
-from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError
+from lazycloud.clients.api import ApiClient
 from lazycloud.clients.endpoints import (
     PREVIEW_WAIT_SECONDS,
     create_preview,
@@ -38,19 +37,19 @@ from lazycloud.contracts.api import (
     PreviewRequest,
     PreviewState,
 )
-from lazycloud.control import api_client, require_workspace, resolve_control_client_config
-from lazycloud.exceptions import ProgramError, SdkError
+from lazycloud.control import DEPLOY_TIMEOUT_SECONDS, api_session
+from lazycloud.exceptions import ApiConnectionError, ApiError, ProgramError, SdkError
 from lazycloud.programs import WorkloadDefinition, WorkloadSource
 from lazycloud.session.interrupts import uninterrupted
 from lazycloud.source_sync import source_archive
 from lazycloud.terminal import Terminal
 
-DEFAULT_PREVIEW_RECORD_TTL_SECONDS = 24 * 60 * 60
+PREVIEW_RECORD_SECONDS = 24 * 60 * 60
 SYNC_WAIT_SECONDS = 5
 
 
-class ServeError(SdkError):
-    pass
+class PreviewStoppedError(ProgramError):
+    """The program was built and sent, and its container stopped."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +110,6 @@ def write_serve_preview(
     preview_id: str,
     container_id: str,
     url: str,
-    ttl_seconds: float = DEFAULT_PREVIEW_RECORD_TTL_SECONDS,
 ) -> ServePreviewRecord:
     now = time.time()
     record = ServePreviewRecord(
@@ -124,7 +122,7 @@ def write_serve_preview(
         container_id=container_id,
         url=url,
         created_at=now,
-        expires_at=now + ttl_seconds,
+        expires_at=now + PREVIEW_RECORD_SECONDS,
     )
     path = _preview_record_path(
         kind=kind, name=name, app=app, workspace=workspace, endpoint=endpoint
@@ -157,7 +155,7 @@ def read_serve_preview(
         record = None
     if record is not None and record.expires_at > time.time():
         try:
-            preview = get_preview(client, workspace, UUID(record.preview_id))
+            preview = get_preview(client, workspace, record.preview_id)
         except ApiError as exc:
             if exc.code is not ErrorCode.not_found:
                 raise
@@ -225,9 +223,9 @@ class WorkspaceSyncer(DirectorySync):
         *,
         client: ApiClient,
         workspace: str,
-        preview: UUID,
+        preview: str,
         source: WorkloadSource,
-        architecture: LinuxArchitecture,
+        architecture: Architecture,
         inputs: Collection[Path],
         snapshot: dict[str, FileState],
         terminal: Terminal,
@@ -237,7 +235,7 @@ class WorkspaceSyncer(DirectorySync):
         self._workspace = workspace
         self._preview = preview
         self._source = source
-        self._architecture: LinuxArchitecture = architecture
+        self._architecture: Architecture = architecture
         self._inputs = inputs
         self._changes: dict[str, Path | None] = {}
         self._delivered = ""
@@ -259,11 +257,11 @@ class WorkspaceSyncer(DirectorySync):
         return self.files()
 
     def failed(self, failure: Exception) -> None:
-        if self.terminal is None or not isinstance(failure, (ProgramError, ServeError)):
+        if self.terminal is None or not isinstance(failure, ProgramError):
             super().failed(failure)
             return
         self.terminal.error(str(failure))
-        if isinstance(failure, ProgramError):
+        if not isinstance(failure, PreviewStoppedError):
             self.terminal.warn("the last program that built keeps running")
 
     def apply(self, changed: list[str], removed: list[str]) -> None:
@@ -301,7 +299,7 @@ class WorkspaceSyncer(DirectorySync):
                     self._client, self._workspace, self._preview, wait_seconds=SYNC_WAIT_SECONDS
                 )
         if preview.state is PreviewState.stopped and not _ended(preview):
-            raise ServeError(f"your last change does not run: {preview.error}")
+            raise PreviewStoppedError(f"your last change does not run: {preview.error}")
         self._delivered = changes
 
     def _path(self, relative: str) -> str:
@@ -403,23 +401,20 @@ def serve_workload(
     timeout: int = 0,
     sync_dir: str | None = None,
     workspace: str | None = None,
-    terminal: Terminal | None = None,
-) -> Preview:
+    terminal: Terminal,
+) -> None:
     from lazycloud.session.deployment import prepare_workload
 
-    terminal = terminal or Terminal()
-    config = resolve_control_client_config(workspace=workspace, timeout_seconds=60)
-    client = api_client(config)
-    selected = require_workspace(config)
+    client, selected = api_session(workspace, timeout_seconds=DEPLOY_TIMEOUT_SECONDS)
     root = Path(sync_dir or ".").expanduser().resolve()
     program = workload.source(root).program
-    inputs = program.inputs(workload.image.architecture) if program is not None else ()
+    inputs = program.inputs(workload.image._architecture) if program is not None else ()
     snapshot = _watched_files(root, inputs)
     prepared = prepare_workload(
         workload, client=client, workspace=selected, source_root=root, terminal=terminal
     )
     spec = prepared.spec
-    app = workload._app_slug
+    app = workload.app
     with terminal.step("Preview", "starting") as step:
         preview = create_preview(
             client, selected, app, PreviewRequest(spec=spec, timeout_seconds=timeout)
@@ -436,7 +431,7 @@ def serve_workload(
             reason = preview.stop_reason.value if preview.stop_reason else "stopped"
             step.fail(f"{reason} before it was ready")
             detail = f": {preview.error}" if preview.error else ""
-            raise ServeError(
+            raise PreviewStoppedError(
                 f"the preview of {spec.name} stopped before its container was ready{detail}"
             )
         step.done("ready")
@@ -445,9 +440,9 @@ def serve_workload(
         name=spec.name,
         app=app,
         workspace=selected,
-        endpoint=config.endpoint,
-        preview_id=str(preview.id),
-        container_id=str(preview.container_id or ""),
+        endpoint=client.endpoint,
+        preview_id=preview.id,
+        container_id=preview.container_id or "",
         url=preview.url,
     )
     ServePreviewSession(
@@ -456,8 +451,8 @@ def serve_workload(
         preview=preview,
         terminal=terminal,
         http=spec.http,
-        authorized=workload.kind is DeploymentKind.Function or spec.authorized is not False,
-        token_configured=bool(config.token),
+        authorized=workload.kind is DeploymentKind.function or spec.authorized is not False,
+        token_configured=bool(client.token),
         syncer=WorkspaceSyncer(
             root,
             client=client,
@@ -471,11 +466,10 @@ def serve_workload(
         ),
         record=record,
     ).run()
-    return preview
 
 
 __all__ = [
-    "ServeError",
+    "PreviewStoppedError",
     "ServePreviewRecord",
     "ServePreviewSession",
     "WorkspaceSyncer",

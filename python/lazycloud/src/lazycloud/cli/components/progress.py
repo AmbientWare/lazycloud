@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from lazycloud.cli.components.errors import debug_errors_enabled
-from lazycloud.clients.api import ApiConnectionError, ApiError
+from lazycloud.exceptions import ApiConnectionError, ApiError
 from lazycloud.terminal import Terminal, TerminalStep
 
 CONNECTING_POLL_SECONDS = 1.0

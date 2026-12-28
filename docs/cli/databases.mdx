@@ -1,6 +1,6 @@
 ---
 title: "database"
-description: "Create, inspect, resize, back up, and restore managed databases from a terminal."
+description: "Create, inspect, change, back up, and restore managed databases from a terminal."
 ---
 
 import WorkspaceFlag from '/snippets/workspace-flag.mdx';
@@ -14,16 +14,14 @@ in code, so these commands suit one-off work, inspection, and backups.
 ```bash
 lazycloud database list
 lazycloud database options
-lazycloud database create NAME --engine postgres|valkey [--size SIZE] [--disk SIZE] [--cache] [--high-availability] [--public] [--wait]
-lazycloud database get NAME
-lazycloud database url NAME [--credential CREDENTIAL] [--read]
-lazycloud database start NAME [--wait]
-lazycloud database stop NAME
-lazycloud database resize NAME SIZE
-lazycloud database grow NAME DISK
-lazycloud database update NAME [--high-availability|--no-high-availability] [--public|--no-public] [--disk-limit SIZE] [--no-auto-grow]
-lazycloud database logs NAME [-n LINES] [-f] [--show-timestamp] [--max-events N]
-lazycloud database delete NAME [-y] [--no-final-backup]
+lazycloud database create NAME --engine postgres|valkey [--size SIZE] [--disk SIZE] [--disk-limit SIZE] [--cache] [--high-availability] [--public] [--wait]
+lazycloud database show DATABASE
+lazycloud database url DATABASE [CREDENTIAL] [--read]
+lazycloud database start DATABASE [--wait]
+lazycloud database stop DATABASE
+lazycloud database update DATABASE [--size SIZE] [--disk SIZE] [--disk-limit SIZE | --no-auto-grow] [--high-availability | --no-high-availability] [--public | --no-public]
+lazycloud database logs DATABASE [--tail N] [--follow] [--timestamps]
+lazycloud database delete DATABASE [--no-final-backup] [--yes]
 ```
 
 `options` prints the sizes and what each costs a month, the engine versions
@@ -32,16 +30,17 @@ how to turn on high availability.
 It also says whether the workspace can have a database, and `create` stops
 with that reason when it can't.
 
-`create` returns while the database starts, and `get` shows its status and
-its credentials. With `--wait`, `create` and `start`
-return once the database is ready, or fail with the reason it isn't. `--size`
-is a name from `options` and defaults to `small`. `--disk` is a size in whole
-Gi such as `50Gi`. `--cache` makes a Valkey database with no disk.
+`create` returns while the database starts, and `show` prints its status and its
+credentials. With `--wait`, `create` and `start` return once the database is ready,
+or fail with the reason it isn't. `--size` is a name from `options` and defaults to
+`small`. `--disk` is a size in whole Gi such as `50Gi`, and `--disk-limit` lets it
+[grow by itself](/concepts/databases#sizes) up to a size. `--cache` makes a Valkey
+database with no disk.
 
 ```bash
 lazycloud database create shop --engine postgres --size medium --disk 50Gi --wait
-lazycloud database get shop
-lazycloud database grow shop 100Gi
+lazycloud database show shop
+lazycloud database update shop --disk 100Gi
 ```
 
 `--high-availability` adds a [standby](/concepts/databases#high-availability)
@@ -50,54 +49,54 @@ reads. `--public` gives the database a
 [public address](/concepts/databases#public-address) on the internet, behind
 TLS and its password.
 
-`update` changes those on a database that exists. `--high-availability` adds
-the standby and `--no-high-availability` removes it with its disk. `--public`
-opens the public address and `--no-public` closes it. `--disk-limit 200Gi`
-lets the disk [grow by itself](/concepts/databases#sizes) as it fills, never
-past that size, and `--no-auto-grow` stops that.
+`update` changes a database that exists:
+
+- `--size` restarts the engine at the new size.
+- `--disk` grows the disk while the database runs. A disk never shrinks.
+- `--disk-limit 200Gi` lets the disk grow by itself as it fills, never past that size, and
+  `--no-auto-grow` stops that.
+- `--high-availability` adds the standby and `--no-high-availability` deletes it with
+  its disk.
+- `--public` opens the public address and `--no-public` closes it.
 
 ```bash
 lazycloud database update shop --high-availability
 lazycloud database update shop --public
-lazycloud database get shop
+lazycloud database show shop
 ```
 
-For a database with a standby, `get` also lists each node's role, state, and
-zone, whether the standby is streaming and how far it is behind, and the sync
+For a database with a standby, `show` also lists each node's role, state, and
+availability zone, whether the standby is streaming and how far it is behind, and the sync
 state. For a public one it shows the public host and port.
 
-`url` prints a credential's URL on the internet, password included, and fits
-a client outside LazyCloud. `--credential` picks a credential other than
-`default`, and `--read` prints the standby's URL. It works only while the
-database is public. Workloads that list the database receive
-its URL as a secret and reach it inside the platform.
+`url` prints a credential's URL on the internet, password included, and fits a
+client outside LazyCloud. `CREDENTIAL` is `default` when left out, and `--read`
+prints the standby's URL. It works only while the database is public. Workloads that
+list the database receive its URL as a secret and reach it inside the platform.
 
-`logs` prints the last 250 lines the engine wrote, `-n` changes the count, and
-`-f` follows new ones. `--max-events` stops a follow after that many.
-
-`resize` restarts the engine at the new size. `grow` enlarges the
-disk while the database runs. `stop` keeps the disk and the backups, and
+`logs` prints what the engine wrote, with the
+[flags every log has](/cli/tasks-and-logs#logs). `stop` keeps the disk and the backups, and
 `start` runs the database again.
 
-`delete` removes the database, its secrets, and its disk after a prompt that
-`-y` skips. Once the final backup is ready, it replaces all earlier backups.
+`delete` deletes the database, its secrets, and its disk after a question that
+`--yes` skips. Once the final backup is ready, it replaces all earlier backups.
 If the disk is lost, LazyCloud keeps the latest available backup instead.
-`--no-final-backup` removes every backup. A cache has no disk or backup.
+`--no-final-backup` deletes every backup. A cache has no disk or backup.
 
 ## lazycloud database credential
 
 ```bash
-lazycloud database credential list NAME
-lazycloud database credential create NAME CREDENTIAL [--access admin|read_write|read_only]
-lazycloud database credential rotate NAME [CREDENTIAL]
-lazycloud database credential delete NAME CREDENTIAL [-y]
+lazycloud database credential list DATABASE
+lazycloud database credential create DATABASE CREDENTIAL [--access admin|read_write|read_only]
+lazycloud database credential rotate DATABASE [CREDENTIAL]
+lazycloud database credential delete DATABASE CREDENTIAL [--yes]
 ```
 
 A [credential](/concepts/databases#credentials) is a user with a password of
 its own. `create` defaults to `read_write` access. `rotate` gives a credential,
 `default` when unnamed, a new password, keeps open sessions, and lists the
 workloads whose containers LazyCloud replaces so they start with it. `delete`
-ends the credential's sessions after a prompt that `-y` skips, and is refused
+ends the credential's sessions after a question that `--yes` skips, and is refused
 for `default` and while a deployed workload receives the credential.
 
 ```bash
@@ -108,16 +107,16 @@ lazycloud database credential rotate shop reports
 ## lazycloud database backup
 
 ```bash
-lazycloud database backup list [NAME]
-lazycloud database backup create NAME
-lazycloud database backup restore BACKUP_ID NEW_NAME [--size SIZE] [--disk SIZE] [--high-availability] [--public]
-lazycloud database backup delete BACKUP_ID [-y]
+lazycloud database backup list [DATABASE]
+lazycloud database backup create DATABASE
+lazycloud database backup restore BACKUP_ID NAME [--size SIZE] [--disk SIZE] [--high-availability] [--public]
+lazycloud database backup delete BACKUP_ID [--yes]
 ```
 
-`backup list` without a name includes the backups of deleted databases. Its
-`size` is the data each backup holds, which is what counts toward backup
-storage. `backup restore` creates a new database from a backup whose state is `ready`.
-Its disk is at least as large as the backup's data, and it takes the
+`backup list` without a database includes the backups of deleted databases. Its
+`size` is the data each backup holds, which is what counts toward backup storage.
+`backup restore` creates a new database, `NAME`, from a backup whose state is
+`ready`. Its disk is at least as large as the backup's data, and it takes the
 `--high-availability` and `--public` flags `create` does.
 
 ```bash

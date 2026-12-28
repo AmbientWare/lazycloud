@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import filecmp
+import io
 import json
 import os
 import subprocess
@@ -13,28 +15,22 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import parse_qs
 from uuid import UUID, uuid4
 
-from lazycloud._shared.lifecycle import LifecycleStartupContext, LifecycleTaskContext
-from lazycloud.abstractions.artifact import ArtifactNotFoundError
-from lazycloud.abstractions.endpoint import RealtimeContext
-from lazycloud.abstractions.volume import CompletedPart, PresignedUrlMethod
-from lazycloud.clients.api import ApiConnectionError, ApiError
-from lazycloud.exceptions import FunctionNotDeployedError, RemoteTaskError, TaskCancelledError
-from lazycloud.session.deployment import DeploymentClient
 from pydantic import BaseModel, Field
 
 import lazycloud
-from lazycloud import schema
+from lazycloud import AttemptContext, StartupContext, schema
 
 app = lazycloud.App("conformance")
 released = lazycloud.App("conformance_release")
 
 told_to_crash = Path(__file__).with_name("crash_on_load")
-if told_to_crash.exists() and not lazycloud.env.is_local():
+if told_to_crash.exists() and not lazycloud.is_local():
     while told_to_crash.exists():
         time.sleep(0.01)
     raise RuntimeError("told to crash")
@@ -196,38 +192,62 @@ def meet(name: str) -> str:
     return name
 
 
-started: list[LifecycleStartupContext] = []
+started: list[StartupContext] = []
 attempts: dict[str, int] = {}
 
 
-def on_start(context: LifecycleStartupContext) -> None:
+def on_start(context: StartupContext) -> None:
     started.append(context)
 
 
-def report(context: LifecycleTaskContext) -> None:
-    attempts[context.task_id] = context.attempt_number
-    known = all((context.workspace_name, context.container_id, context.container_hostname))
-    timed = context.duration_seconds > 0
+def report(hook: str, context: AttemptContext) -> None:
+    attempts[context.task_id] = context.attempt
+    known = all((context.workspace, context.container_id, context.container_hostname))
+    timed = context.duration > 0
     own = context.root_task_id == context.task_id and not context.parent_task_id
     print(
-        f"{context.hook.value} {context.attempt_number}/{context.max_attempts}"
-        f" error={context.error_message or 'none'} retrying={str(context.retry_scheduled).lower()}"
+        f"{hook} {context.attempt}/{context.max_attempts}"
+        f" error={context.error or 'none'} retrying={str(context.retrying).lower()}"
         f" own={str(own).lower()} known={str(known).lower()} timed={str(timed).lower()}"
     )
 
 
-def broken_hook(context: LifecycleTaskContext) -> None:
+def on_running(context: AttemptContext) -> None:
+    report("on_running", context)
+
+
+def on_success(context: AttemptContext) -> None:
+    report("on_success", context)
+
+
+def on_error(context: AttemptContext) -> None:
+    report("on_error", context)
+
+
+def on_retry(context: AttemptContext) -> None:
+    report("on_retry", context)
+
+
+def on_failure(context: AttemptContext) -> None:
+    report("on_failure", context)
+
+
+def on_finish(context: AttemptContext) -> None:
+    report("on_finish", context)
+
+
+def broken_hook(context: AttemptContext) -> None:
     raise RuntimeError("the hook is broken")
 
 
 HOOKS: dict[str, Any] = {
     "on_start": on_start,
-    "on_running": report,
-    "on_success": report,
-    "on_error": report,
-    "on_retry": report,
-    "on_failure": report,
-    "on_finish": report,
+    "on_running": on_running,
+    "on_success": on_success,
+    "on_error": on_error,
+    "on_retry": on_retry,
+    "on_failure": on_failure,
+    "on_finish": on_finish,
 }
 
 
@@ -239,13 +259,13 @@ def unsteady(failures: int) -> str:
     return f"attempt {attempt} succeeds"
 
 
-@app.function(**SMALL, retry_delay_seconds=0.01)
+@app.function(**SMALL, retry_delay=0.01)
 def persistent() -> None:
     print("tried")
     raise ValueError("never works")
 
 
-@app.function(**SMALL, timeout_seconds=3600)
+@app.function(**SMALL, timeout=3600)
 def limited() -> bool:
     deadline = lazycloud.current_task_deadline()
     if deadline is None:
@@ -258,24 +278,26 @@ def limited() -> bool:
 TIMEOUTS = lazycloud.RetryPolicy(max_attempts=2, retry_on=("timeout",))
 
 
-@app.function(**SMALL, retry_policy=TIMEOUTS, on_error=report, on_retry=report, on_failure=report)
+@app.function(
+    **SMALL, retry_policy=TIMEOUTS, on_error=on_error, on_retry=on_retry, on_failure=on_failure
+)
 def selective() -> None:
     print("tried")
     raise ValueError("not again")
 
 
-@app.function(**SMALL, retry_policy=TIMEOUTS, timeout_seconds=1)
+@app.function(**SMALL, retry_policy=TIMEOUTS, timeout=1)
 def late() -> None:
     print("tried")
     threading.Event().wait()
 
 
-@app.function(**SMALL, on_success=[broken_hook, report])
+@app.function(**SMALL, on_success=[broken_hook, on_success])
 def hooked() -> str:
     return "unharmed"
 
 
-def refuse_to_start(context: LifecycleStartupContext) -> None:
+def refuse_to_start(context: StartupContext) -> None:
     raise RuntimeError("no model")
 
 
@@ -287,7 +309,7 @@ def unready() -> None: ...
 def prepared() -> dict[str, bool]:
     (context,) = started
     return {
-        "workspace": bool(context.workspace_name),
+        "workspace": bool(context.workspace),
         "container": bool(context.container_id),
         "hostname": bool(context.container_hostname),
         "handler": bool(context.handler),
@@ -333,15 +355,17 @@ def reply(kind: str) -> Any:
     if kind == "bytes":
         return b"raw"
     if kind == "custom":
-        return "<p>", 201, {"X-Kind": "custom", "content-type": "text/html"}
+        return lazycloud.Reply("<p>", 201, {"X-Kind": "custom", "content-type": "text/html"})
     if kind == "created":
-        return {"made": True}, 201, {"X-Made": "yes"}
+        return lazycloud.Reply({"made": True}, 201, {"X-Made": "yes"})
+    if kind == "pair":
+        return lazycloud.Reply((10, 200), 202)
     if kind == "empty":
         return None, 204
     if kind == "informational":
-        return "", 103
+        return lazycloud.Reply("", 103)
     if kind == "beyond":
-        return "", 600
+        return lazycloud.Reply("", 600)
     if kind == "opaque":
         return threading.Lock()
     if kind == "child":
@@ -418,7 +442,7 @@ async def _site(scope: Any, receive: Any, send: Any) -> None:
             await _respond(send, 404, b"no such page", "text/plain")
 
 
-site = app.asgi(name="site", image=IMAGE, cpu=0.125, memory="256Mi", concurrency=8)(_site)
+site = app.web(name="site", image=IMAGE, cpu=0.125, memory="256Mi", concurrency=8)(_site)
 
 
 both_sockets = threading.Barrier(2)
@@ -430,7 +454,7 @@ def falter() -> Iterator[int]:
 
 
 @app.realtime(name="chat", image=IMAGE, cpu=0.125, memory="256Mi", concurrency=8)
-def chat(context: RealtimeContext, message: str) -> Any:
+def chat(context: lazycloud.RealtimeContext, message: str) -> Any:
     if message == "falter":
         return falter()
     if message.startswith("note "):
@@ -452,7 +476,7 @@ def chat(context: RealtimeContext, message: str) -> Any:
     if message == "break":
         raise ValueError("broken")
     if message == "count":
-        return (f"{n}" for n in range(3))
+        return map(str, range(3))
     if message == "object":
         return {"heard": message}
     return f"heard {message}"
@@ -467,12 +491,11 @@ def receipts(order: Order) -> dict[str, float]:
 def lineage() -> dict[str, bool]:
     child = parentage.spawn()
     seen = child.get()
-    client = DeploymentClient()
-    submitted: Any = client.submit(client.get("parentage", app="conformance")).result(wait=True)
+    submitted: Any = lazycloud.Workloads("conformance").submit("parentage").get()
     return {
         "root": seen["root"] == lazycloud.current_task_id(),
-        "parent": str(child.task.get().parent_task_id) == lazycloud.current_task_id(),
-        "task": seen["task"] == child.task_id,
+        "parent": child.info().parent_task_id == lazycloud.current_task_id(),
+        "task": seen["task"] == child.id,
         "submitted": submitted["root"] == lazycloud.current_task_id(),
     }
 
@@ -492,7 +515,7 @@ def uncalled() -> bool:
     ghost = lazycloud.App("conformance_absent").function(name="ghost")(parentage.local)
     try:
         ghost.spawn()
-    except FunctionNotDeployedError:
+    except lazycloud.FunctionNotDeployedError:
         return True
     return False
 
@@ -505,14 +528,14 @@ def calls() -> dict[str, Any]:
     chained = add.spawn(spawned, b=other)
     nested = add_groups.spawn({"both": [spawned, other], "again": [spawned]})
     again = spawned.rerun()
-    reached = lazycloud.Task.from_id(spawned.task_id)
+    reached = lazycloud.task_from_id(spawned.id)
     broken = fail.spawn("deliberate")
     try:
         broken.get()
         raised, line = "", ""
-    except RemoteTaskError as exc:
+    except lazycloud.RemoteTaskError as exc:
         raised, line = exc.message, str(exc)
-    named = line.startswith(f"task {broken.task_id} failed: ") and line.endswith("deliberate")
+    named = line.startswith(f"task {broken.id} failed: ") and line.endswith("deliberate")
     return {
         "remote": add.remote(20, b=22),
         "local": add.local(2, 3),
@@ -520,27 +543,27 @@ def calls() -> dict[str, Any]:
         "chained": chained.get(),
         "nested": nested.get(),
         "mapped": list(add.map([(1, 1), (2, 2), 3])),
-        "spawn_mapped": lazycloud.FunctionCall.gather(*add.spawn_map([(4, 4), 5])),
-        "rerun": [again.get(), again.task_id != spawned.task_id],
-        "from_id": reached.get().status.value,
-        "finished": spawned.result().ok,
-        "failed": [broken.result().status.value, raised, named and "\n" not in line],
+        "spawn_mapped": lazycloud.gather(*add.spawn_map([(4, 4), 5])),
+        "rerun": [again.get(), again.id != spawned.id],
+        "from_id": reached.wait().task.status.value,
+        "finished": spawned.result().error is None,
+        "failed": [broken.result().task.status.value, raised, named and "\n" not in line],
         "output": broken.output(),
         "logs": [f"{entry.stream.value}: {entry.data}" for entry in broken.logs()][:1],
     }
 
 
 def outcome(value: object) -> object:
-    return "failed" if isinstance(value, RemoteTaskError) else value
+    return "failed" if isinstance(value, lazycloud.RemoteTaskError) else value
 
 
 @app.function(**SMALL)
 def failures() -> dict[str, Any]:
     inputs = [0, 7, 2]
     try:
-        lazycloud.FunctionCall.gather(*pick.spawn_map(inputs))
+        lazycloud.gather(*pick.spawn_map(inputs))
         gather_failed = False
-    except RemoteTaskError:
+    except lazycloud.RemoteTaskError:
         gather_failed = True
     return {
         "mapped": [outcome(value) for value in pick.map(inputs, return_exceptions=True)],
@@ -551,11 +574,11 @@ def failures() -> dict[str, Any]:
 endings = lazycloud.Map("conformance/endings")
 
 
-def on_stop(context: LifecycleStartupContext) -> None:
+def on_stop(context: StartupContext) -> None:
     endings[context.container_id] = endings.get(context.container_id, 0) + 1
 
 
-def broken_stop(context: LifecycleStartupContext) -> None:
+def broken_stop(context: StartupContext) -> None:
     raise RuntimeError("the hook is broken")
 
 
@@ -573,9 +596,16 @@ def closing() -> str:
 def leaving() -> dict[str, Any]:
     call = parting.spawn()
     call.get()
-    container = str(call.task.get().container_id)
-    attached = lazycloud.Container(container).attach(hide_logs=True)
-    return {"output": attached.output, "stopped": endings.get(container)}
+    container = call.info().container_id
+    assert container is not None
+    output, _ = attached(container)
+    return {"output": output, "stopped": endings.get(container)}
+
+
+def attached(container: str) -> tuple[str, int | None]:
+    with contextlib.redirect_stderr(io.StringIO()) as output, lazycloud.remote_output():
+        ended = lazycloud.Container(container).attach()
+    return output.getvalue(), ended.exit_code
 
 
 @app.function(**SMALL)
@@ -584,8 +614,8 @@ def cancelling() -> str:
     call.cancel()
     try:
         call.get()
-    except TaskCancelledError:
-        return call.result(wait=True).status.value
+    except lazycloud.TaskCancelledError:
+        return call.wait().task.status.value
     return "not cancelled"
 
 
@@ -594,29 +624,47 @@ def wait_forever() -> None:
     threading.Event().wait()
 
 
+watchers = lazycloud.Map("conformance/watchers")
+
+
 @app.function(**SMALL)
 def watching() -> dict[str, bool]:
     seen: list[tuple[str, bool]] = []
-    with lazycloud.progress(lambda task_id, pending: seen.append((task_id, pending is not None))):
-        call = woken.spawn()
+    told = lazycloud.current_task_id()
+
+    def report(pending: lazycloud.PendingProgress) -> None:
+        seen.append((pending.task_id, bool(pending.reason)))
+        watchers[told] = True
+
+    blocker = watcher_told.spawn(told)
+    with lazycloud.progress(report):
+        call = woken.spawn(blocker)
         call.get()
-    return {"told": seen[0] == (call.task_id, True), "cleared": seen[-1] == (call.task_id, False)}
+    return {"told": seen[0] == (call.id, True), "cleared": seen[-1] == (call.id, False)}
 
 
 @app.function(**SMALL)
-def woken() -> None:
-    return None
+def watcher_told(name: str) -> bool:
+    # A call that depends on this one stays queued until its caller was told
+    # why, however slowly the caller gets to waiting.
+    while name not in watchers:
+        time.sleep(0.01)
+    return True
+
+
+@app.function(**SMALL)
+def woken(told: bool) -> bool:
+    return told
 
 
 @app.function(**SMALL)
 def exchange() -> dict[str, Any]:
-    client = DeploymentClient()
     held: dict[str, Any] = {"count": 3, "ratio": 0.5, "none": None, "words": ["é", "✓"]}
     values, jobs = lazycloud.Map("conformance/exchange"), lazycloud.Queue("conformance/exchange")
     values["mine"] = held
     jobs.put(held)
-    answer = client.get("answer", app="conformance_reference")
-    seen: Any = client.submit(answer, "conformance/exchange").result(wait=True)
+    reference = lazycloud.Workloads("conformance_reference")
+    seen: Any = reference.submit("answer", "conformance/exchange").get()
     return {"seen": seen == [held, held], "value": values["theirs"], "job": jobs.pop()}
 
 
@@ -688,12 +736,11 @@ def maps() -> dict[str, Any]:
 def refusal(action: Callable[[], object]) -> str:
     try:
         action()
-    except Exception as error:
-        for cause in (error, error.__cause__):
-            if isinstance(cause, ApiError):
-                return cause.code.value if cause.code else str(cause.status_code)
-            if isinstance(cause, ApiConnectionError):
-                return "unanswered"
+    except lazycloud.ApiError as error:
+        return error.code.value if error.code else str(error.status_code)
+    except lazycloud.ApiConnectionError:
+        return "unanswered"
+    except Exception:
         return "refused"
     return "accepted"
 
@@ -702,41 +749,48 @@ def refusal(action: Callable[[], object]) -> str:
 def volumes() -> dict[str, Any]:
     volume = lazycloud.Volume("conformance-files")
     volume.create()
-    volume.write_text("notes/a.txt", "alpha")
-    volume.write_bytes("notes/b.bin", b"\x00\x01")
+    volume.files.write("notes/a.txt", b"alpha")
+    volume.files.write("notes/b.bin", b"\x00\x01")
     listed: list[list[Any]] = [
-        [item.path, item.size, item.is_dir] for item in volume.list_path("notes")
+        [item.path, item.size_bytes, item.is_dir] for item in volume.files.list("notes")
     ]
-    volume.move("notes/a.txt", "moved/a.txt")
-    missing = refusal(lambda: volume.stat("notes/a.txt"))
+    volume.files.move("notes/a.txt", "moved/a.txt")
+    missing = refusal(lambda: volume.files.stat("notes/a.txt"))
     outside = [
-        refusal(lambda: volume.write_text("/etc/outside.txt", "")),
-        refusal(lambda: volume.write_text("../outside.txt", "")),
-        refusal(lambda: volume.write_text("a/../../outside.txt", "")),
-        refusal(lambda: volume.remove("../outside.txt")),
+        refusal(lambda: volume.files.write("/etc/outside.txt", b"")),
+        refusal(lambda: volume.files.write("../outside.txt", b"")),
+        refusal(lambda: volume.files.write("a/../../outside.txt", b"")),
+        refusal(lambda: volume.files.delete("../outside.txt")),
     ]
-    copy = volume.get("moved/a.txt", f"/tmp/{uuid4()}/a.txt")
+    whole = [
+        refusal(partial(volume.files.delete, path))
+        for path in ("", ".", "./", "notes/..", "/", "..")
+    ]
     tree = Path("/tmp") / str(uuid4())
     (tree / "sub").mkdir(parents=True)
+    copy = tree.with_name(f"{tree.name}.txt")
+    volume.files.download("moved/a.txt", copy)
     (tree / "one.txt").write_text("1")
     (tree / "sub" / "two.txt").write_text("2")
     (tree / "gone").symlink_to("removed")
-    volume.put(tree, "tree")
+    volume.files.upload(tree, "tree")
     large = tree / "large.bin"
     with large.open("wb") as file:
         file.writelines(bytes([n]) * (1 << 20) for n in range(65))
-    volume.put(large, "large.bin")
-    fetched = volume.get("large.bin", tree / "fetched.bin")
+    volume.files.upload(large, "large.bin")
+    fetched = tree / "fetched.bin"
+    volume.files.download("large.bin", fetched)
     seen: dict[str, Any] = {
         "listed": listed,
-        "root": volume.list(),
+        "root": [item.path for item in volume.files.list()],
         "large": [fetched.stat().st_size, filecmp.cmp(large, fetched, shallow=False)],
-        "read": [volume.read_text("moved/a.txt"), list(volume.read_bytes("notes/b.bin"))],
-        "size": volume.stat("notes/b.bin").size,
+        "read": [volume.files.read("moved/a.txt").decode(), list(volume.files.read("notes/b.bin"))],
+        "size": volume.files.stat("notes/b.bin").size_bytes,
         "missing": missing,
         "outside": outside,
+        "whole": whole,
         "copied": copy.read_text(),
-        "removed": sorted(volume.remove("tree")),
+        "removed": sorted(volume.files.delete("tree")),
     }
     volume.delete()
     return seen
@@ -748,6 +802,10 @@ def _send(url: str, body: bytes) -> str:
         return response.headers["ETag"]
 
 
+def _section(body: bytes, part: lazycloud.UploadPart) -> bytes:
+    return body[part.offset : part.offset + part.size_bytes]
+
+
 def _fetch(url: str) -> bytes:
     with urllib.request.urlopen(url) as response:
         return response.read()
@@ -757,18 +815,21 @@ def _fetch(url: str) -> bytes:
 def presigned() -> dict[str, Any]:
     volume = lazycloud.Volume("conformance-links")
     volume.create()
-    _send(volume.presigned_url("put.txt", method=PresignedUrlMethod.PutObject).url, b"sent")
+    _send(volume.presigned_url("put.txt", method="put").url, b"sent")
     body = b"p" * (5 << 20) + b"tail"
-    plan = volume.create_multipart_upload("parts.bin", file_size=len(body), chunk_size=5 << 20)
-    parts = [CompletedPart(p.number, _send(p.url, body[p.start : p.end])) for p in plan.parts]
-    volume.complete_multipart_upload(plan.upload_id, "parts.bin", parts)
-    dropped = volume.create_multipart_upload("dropped.bin", file_size=1)
-    volume.abort_multipart_upload(dropped.upload_id, "dropped.bin")
+    plan = volume.create_multipart_upload("parts.bin", len(body), part_size=5 << 20)
+    parts = [
+        lazycloud.CompletedPart(number=part.number, etag=_send(part.url, _section(body, part)))
+        for part in plan.parts
+    ]
+    volume.complete_multipart_upload("parts.bin", plan.upload_id, parts)
+    dropped = volume.create_multipart_upload("dropped.bin", 1)
+    volume.abort_multipart_upload("dropped.bin", dropped.upload_id)
     seen: dict[str, Any] = {
-        "read": volume.read_text("put.txt"),
+        "read": volume.files.read("put.txt").decode(),
         "parts": len(parts),
         "whole": _fetch(volume.presigned_url("parts.bin").url) == body,
-        "files": volume.list(),
+        "files": [item.path for item in volume.files.list()],
     }
     volume.delete()
     return seen
@@ -777,7 +838,10 @@ def presigned() -> dict[str, Any]:
 @app.function(**SMALL, volumes=[VOLUME])
 def mounted(text: str) -> dict[str, str]:
     Path("/data/inside.txt").write_text(text)
-    return {"mount": Path("/data/inside.txt").read_text(), "api": VOLUME.read_text("inside.txt")}
+    return {
+        "mount": Path("/data/inside.txt").read_text(),
+        "api": VOLUME.files.read("inside.txt").decode(),
+    }
 
 
 @app.function(
@@ -787,15 +851,13 @@ def mounted(text: str) -> dict[str, str]:
         lazycloud.CloudBucket(
             "conformance-bucket",
             "/bucket",
-            lazycloud.CloudBucketConfig(
-                access_key="BUCKET_KEY",
-                secret_key="BUCKET_SECRET",
-                endpoint=os.environ.get("CONFORMANCE_BUCKET_ENDPOINT", "https://bucket.example"),
-                region=os.environ.get("CONFORMANCE_BUCKET_REGION", "us-east-1"),
-                bucket=os.environ.get("CONFORMANCE_BUCKET", "conformance"),
-                prefix="conformance/",
-                force_path_style=True,
-            ),
+            access_key="BUCKET_KEY",
+            secret_key="BUCKET_SECRET",
+            endpoint=os.environ.get("CONFORMANCE_BUCKET_ENDPOINT", "https://bucket.example"),
+            region=os.environ.get("CONFORMANCE_BUCKET_REGION", "us-east-1"),
+            bucket=os.environ.get("CONFORMANCE_BUCKET", "conformance"),
+            prefix="conformance/",
+            force_path_style=True,
         )
     ],
 )
@@ -810,20 +872,16 @@ def artifacts() -> dict[str, Any]:
     folder.mkdir(parents=True)
     report_file = folder / "report.txt"
     report_file.write_text("quarterly")
-    artifact = lazycloud.Artifact.file(report_file)
-    saved = artifact.save()
+    artifact = lazycloud.Artifact(report_file).save()
+    saved = artifact.info()
     seen: dict[str, Any] = {
         "saved": [saved.filename, saved.task_id == lazycloud.current_task_id()],
-        "size": artifact.stat().size,
-        "public": _fetch(artifact.public_url(expires=60)).decode(),
-        "folder": lazycloud.Artifact(path=folder).save().filename,
+        "size": saved.size_bytes,
+        "public": _fetch(artifact.public_url(expires=60).url).decode(),
+        "folder": lazycloud.Artifact(folder).save().info().filename,
         "exists": artifact.exists(),
         "types": {
-            name: lazycloud.Artifact.from_id(
-                lazycloud.Artifact.from_bytes(b"x", name=name).save().artifact_id
-            )
-            .info()
-            .content_type
+            name: lazycloud.Artifact.from_bytes(b"x", name=name).save().info().content_type
             for name in (
                 "notes.md",
                 "table.csv",
@@ -840,7 +898,7 @@ def artifacts() -> dict[str, Any]:
     try:
         artifact.delete()
         gone = False
-    except ArtifactNotFoundError:
+    except lazycloud.ArtifactNotFoundError:
         gone = True
     return {**seen, "deleted": not artifact.exists(), "gone": gone}
 
@@ -861,12 +919,11 @@ scratch = app.sandbox(name="scratch", image=IMAGE, cpu=0.125, memory="256Mi", po
 
 @app.function(**SMALL)
 def pods() -> dict[str, Any]:
-    created = worker.create(timeout_seconds=600)
-    ran = worker.run("sh", "-c", "echo ran; exit 3")
-    ended = lazycloud.Container(ran.container_id).attach(hide_logs=True)
+    created = worker.create(keep_warm=600)
+    ran = worker.create(["sh", "-c", "echo ran; exit 3"])
     return {
-        "terminated": created.terminate(),
-        "ran": [ended.output, ended.exit_code],
+        "terminated": refusal(created.stop) == "accepted",
+        "ran": list(attached(ran.id)),
     }
 
 
@@ -875,67 +932,68 @@ def sandboxes() -> dict[str, Any]:
     box = scratch.create()
     try:
         ran = box.run(["sh", "-c", "echo out; echo err >&2; exit 3"], env={"A": "b"})
-        sleeper = box.process.exec("sleep", "infinity")
-        listed = any(item.pid == sleeper.pid for item in box.list_processes())
+        sleeper = box.start(["sleep", "infinity"])
+        listed = any(item.pid == sleeper.pid for item in box.processes())
         sleeper.kill()
         local = Path("/tmp") / f"{uuid4()}.txt"
         local.write_text("alpha beta\nbeta\n")
-        box.fs.create_directory("data/nested")
-        box.fs.upload_file(local, "data/notes.txt")
-        found = box.fs.find_in_files("data", "beta")
-        box.fs.replace_in_files("data", "beta", "gamma")
-        box.fs.download_file("data/notes.txt", local)
-        entries = sorted((item.name, item.is_dir) for item in box.fs.list_files("data"))
-        size = box.fs.stat_file("data/notes.txt").size
-        box.fs.delete_file("data/notes.txt")
-        missing = refusal(lambda: box.fs.read_bytes("data/notes.txt"))
-        box.fs.delete_directory("data")
-        left = [item.name for item in box.fs.list_files(".")]
+        box.files.create_dir("data/nested")
+        box.files.upload(local, "data/notes.txt")
+        found = box.files.find("data", "beta")
+        box.files.replace("data", "beta", "gamma")
+        box.files.download("data/notes.txt", local)
+        entries = sorted((item.name, item.is_dir) for item in box.files.list("data"))
+        size = box.files.stat("data/notes.txt").size_bytes
+        box.files.delete("data/notes.txt")
+        missing = refusal(lambda: box.files.read("data/notes.txt"))
+        box.files.delete_dir("data")
+        left = [item.name for item in box.files.list(".")]
         url = box.expose_port(8000)
         return {
             "ran": [ran.stdout, ran.stderr, ran.exit_code],
-            "killed": [listed, sleeper.wait()],
+            "killed": [listed, sleeper.wait().exit_code],
             "entries": entries,
             "size": size,
-            "found": [len(item.matches) for item in found.files],
+            "found": [len(found.matches)],
             "replaced": local.read_text(),
             "deleted": "data" not in left,
             "missing": missing,
-            "urls": box.list_urls() == {8000: url},
-            "connected": scratch.connect(box.container_id).run("echo again").stdout,
+            "urls": box.urls() == {8000: url},
+            "connected": lazycloud.connect_sandbox(box.id).run("echo again").stdout,
         }
     finally:
-        box.terminate()
+        box.stop()
 
 
 @app.function(**SMALL)
 def images() -> dict[str, Any]:
-    image = lazycloud.Image(python_version="3.12").add_commands(
-        [f"echo {lazycloud.current_task_id()} > /built"]
+    image = lazycloud.Image(
+        python_version="3.12", commands=[f"echo {lazycloud.current_task_id()} > /built"]
     )
     before = image.verify()
     built = image.build()
-    if not built.success:
-        raise RuntimeError(built.error)
     after = image.verify()
-    listed = built.image_id in [item.id for item in lazycloud.Image.list()]
-    by_id = lazycloud.Image.from_id(built.image_id)
+    listed = built.id in [item.id for item in lazycloud.images()]
+    by_id = lazycloud.Image(built.id)
     reused = by_id.verify()
     image.delete()
     return {
-        "before": [before.valid, before.exists],
-        "after": after.exists,
+        "before": [before.valid, before.ready],
+        "after": after.ready,
         "listed": listed,
-        "reused": reused.exists,
+        "reused": reused.ready,
         "deleted": not by_id.verify().valid,
     }
 
 
 @app.function(**SMALL)
 def broken_image() -> dict[str, bool]:
-    image = lazycloud.Image(python_version="3.12").add_commands(["echo no such tool >&2; exit 9"])
-    built = image.build()
-    return {"built": built.success, "why": bool(built.error)}
+    image = lazycloud.Image(python_version="3.12", commands=["echo no such tool >&2; exit 9"])
+    try:
+        image.build()
+    except lazycloud.ImageBuildError as error:
+        return {"built": False, "why": bool(error.reason)}
+    return {"built": True, "why": False}
 
 
 @app.function(cpu=0.125, memory="256Mi", keep_warm=1)

@@ -62,7 +62,7 @@ var weeklyReport = app.Function("weekly_report",
     },
     sandboxes: {
       file: "agent.go",
-      code: `var workspace = app.Sandbox("workspace",
+      code: `var sandbox = app.Sandbox("sandbox",
 	lazycloud.SandboxOptions{
 		CPU:    2,
 		Memory: "2Gi",
@@ -82,7 +82,7 @@ var weeklyReport = app.Function("weekly_report",
       result: "ok",
       deployed: "ok",
     },
-    services: {
+    web: {
       file: "web.go",
       code: `var web = app.Web("web", routes(), lazycloud.WebOptions{})
 
@@ -94,7 +94,6 @@ func routes() http.Handler {
 	return mux
 }`,
       focusLine: 6,
-      kind: "http.Handler",
       resultType: "GET /orders/7",
       result: "200 OK",
       deployed: "http.ServeMux",

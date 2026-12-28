@@ -10,15 +10,15 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from lazycloud._shared.arguments import parse_json
 from lazycloud._shared.errors import InvalidInputError
-from lazycloud._shared.lifecycle import LifecycleHookName, LifecycleTaskContext
+from lazycloud._shared.lifecycle import AttemptContext, LifecycleHookName
 from lazycloud._shared.serialization import to_json_value
 from lazycloud._shared.task_context import task_context
-from lazycloud._shared.tasks import TaskStatus
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from runner import routed_output
@@ -199,23 +199,20 @@ class _Attempts:
     def run(self, invoke: Invoke, payload: bytearray) -> tuple[Succeeded | Failed, bytes] | None:
         """The attempt's answer, or None once it timed out: the platform records that itself."""
         root = invoke.root_task_id or invoke.task_id
-        context = LifecycleTaskContext(
-            hook=LifecycleHookName.Running,
-            task_id=invoke.task_id,
-            status=TaskStatus.Running,
-            root_task_id=root,
-            parent_task_id=invoke.parent_task_id or "",
-            workspace_name=self._startup.workspace_name,
+        context = AttemptContext(
+            workspace=self._startup.workspace,
             container_id=self._startup.container_id,
             container_hostname=self._startup.container_hostname,
             handler=self._startup.handler,
-            attempt_number=invoke.attempt_number,
+            task_id=invoke.task_id,
+            root_task_id=root,
+            parent_task_id=invoke.parent_task_id or "",
+            attempt=invoke.attempt_number,
             max_attempts=invoke.max_attempts,
-            deadline=invoke.deadline,
         )
         started = time.monotonic()
         with task_context(invoke.task_id, root, invoke.deadline):
-            run_task_hooks(self._hooks, LifecycleHookName.Running, context)
+            run_task_hooks(self._hooks, LifecycleHookName.on_running, context)
             try:
                 args, kwargs = _decode_arguments(payload)
                 result = invoke_handler(self._handler, args, kwargs)
@@ -225,47 +222,27 @@ class _Attempts:
             except BaseException as exc:
                 if invoke.deadline is not None and datetime.now(UTC) >= invoke.deadline:
                     return None
-                failure = context.model_copy(
-                    update={
-                        "status": TaskStatus.Failed,
-                        "duration_seconds": time.monotonic() - started,
-                        "error_type": type(exc).__name__,
-                        "error_message": _message(exc),
-                        "retry_scheduled": invoke.retry_on_error,
-                    }
+                failure = replace(
+                    context,
+                    duration=time.monotonic() - started,
+                    error=exc,
+                    retrying=invoke.retry_on_error,
                 )
                 self._run_failure_hooks(failure)
                 failed = Failed(
                     type="failed", attempt_id=invoke.attempt_id, error=_runner_error(exc)
                 )
                 return failed, b""
-            done = context.model_copy(
-                update={
-                    "status": TaskStatus.Complete,
-                    "duration_seconds": time.monotonic() - started,
-                    "result_available": True,
-                }
-            )
-            run_task_hooks(self._hooks, LifecycleHookName.Success, done)
-            run_task_hooks(self._hooks, LifecycleHookName.Finish, done)
+            done = replace(context, duration=time.monotonic() - started)
+            run_task_hooks(self._hooks, LifecycleHookName.on_success, done)
+            run_task_hooks(self._hooks, LifecycleHookName.on_finish, done)
         return Succeeded(type="succeeded", attempt_id=invoke.attempt_id), encoded
 
-    def _run_failure_hooks(self, failure: LifecycleTaskContext) -> None:
-        run_task_hooks(self._hooks, LifecycleHookName.Error, failure)
-        if failure.retry_scheduled:
-            final = failure.model_copy(update={"status": TaskStatus.Retry})
-            run_task_hooks(self._hooks, LifecycleHookName.Retry, final)
-        else:
-            final = failure
-            run_task_hooks(self._hooks, LifecycleHookName.Failure, final)
-        run_task_hooks(self._hooks, LifecycleHookName.Finish, final)
-
-
-def _message(exc: BaseException) -> str:
-    try:
-        return str(exc)
-    except Exception:
-        return f"<unprintable {type(exc).__name__}>"
+    def _run_failure_hooks(self, failure: AttemptContext) -> None:
+        run_task_hooks(self._hooks, LifecycleHookName.on_error, failure)
+        outcome = LifecycleHookName.on_retry if failure.retrying else LifecycleHookName.on_failure
+        run_task_hooks(self._hooks, outcome, failure)
+        run_task_hooks(self._hooks, LifecycleHookName.on_finish, failure)
 
 
 def _decode_arguments(payload: bytearray) -> tuple[tuple[Any, ...], dict[str, Any]]:

@@ -16,12 +16,12 @@ export function accountMetricsQueryOptions() {
 export type AccountActivityRange = "6h" | "24h" | "7d";
 
 export const accountActivityRanges = {
-  "6h": { label: RANGE_LABELS["6h"], spanSeconds: 6 * 3600, windowSeconds: 900 },
-  "24h": { label: RANGE_LABELS["24h"], spanSeconds: 24 * 3600, windowSeconds: 3600 },
-  "7d": { label: RANGE_LABELS["7d"], spanSeconds: 7 * 24 * 3600, windowSeconds: 6 * 3600 },
+  "6h": { label: RANGE_LABELS["6h"], spanSeconds: 6 * 3600, stepSeconds: 900 },
+  "24h": { label: RANGE_LABELS["24h"], spanSeconds: 24 * 3600, stepSeconds: 3600 },
+  "7d": { label: RANGE_LABELS["7d"], spanSeconds: 7 * 24 * 3600, stepSeconds: 6 * 3600 },
 } as const satisfies Record<
   AccountActivityRange,
-  { label: string; spanSeconds: number; windowSeconds: number }
+  { label: string; spanSeconds: number; stepSeconds: number }
 >;
 
 export function accountActivityQueryOptions(options: {
@@ -30,7 +30,7 @@ export function accountActivityQueryOptions(options: {
   limit: number;
 }) {
   const { measure, range, limit } = options;
-  const { spanSeconds, windowSeconds } = accountActivityRanges[range];
+  const { spanSeconds, stepSeconds } = accountActivityRanges[range];
   return queryOptions({
     queryKey: accountQueryKeys.metrics.activity({ measure, range, limit }),
     queryFn: () =>
@@ -39,7 +39,7 @@ export function accountActivityQueryOptions(options: {
           params: {
             query: {
               measure,
-              window_seconds: windowSeconds,
+              step_seconds: stepSeconds,
               start: new Date(Date.now() - spanSeconds * 1000).toISOString(),
               limit,
             },

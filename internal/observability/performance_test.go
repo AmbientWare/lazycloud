@@ -66,7 +66,7 @@ func TestWorkloadPerformanceBucketsLatencyAndColdStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(perf.Buckets) != 2 || perf.WindowSeconds != 3600 {
+	if len(perf.Buckets) != 2 || perf.StepSeconds != 3600 {
 		t.Fatalf("buckets %+v", perf)
 	}
 	a, b := perf.Buckets[0], perf.Buckets[1]

@@ -31,9 +31,9 @@ reader_image = Image.from_uv(".", groups=["read"])
     concurrency=4,
     autoscaler=Autoscaler(max_containers=5, tasks_per_container=4),
     max_pending_tasks=2 * MAX_FOLDER_FILES,
-    timeout_seconds=90,
+    timeout=90,
     retries=2,
-    retry_delay_seconds=10,
+    retry_delay=10,
     secrets=[OPENAI_API_KEY.name],
     volumes=[PDFS],
 )
@@ -46,8 +46,8 @@ def read_invoice(filename: str, pdf_name: str) -> InvoiceRow | Rejection:
 
 
 api = create_api(ROWS, PDFS.path(), read_invoice.remote)
-service = app.asgi(
-    name="invoices",
+service = app.web(
+    "invoices",
     image=image,
     cpu=0.25,
     memory="512Mi",
@@ -55,5 +55,5 @@ service = app.asgi(
     concurrency=8,
     keep_warm=60,
     # An upload waits for every attempt of its read-invoice call.
-    timeout_seconds=360,
+    timeout=360,
 )(api)

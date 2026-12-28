@@ -32,12 +32,25 @@ import (
 // ErrNotFound means the app or function does not exist.
 var ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
 
-// ErrNothingToDeploy rejects a deploy that lists no function and does not
-// prune.
-var ErrNothingToDeploy error = apitypes.Invalid("a deploy needs at least one function unless it prunes")
+var ErrNothingToDeploy error = apitypes.Invalid("a deploy needs at least one workload unless it prunes")
 
-func invalidSpec(function, reason string) error {
-	return apitypes.Invalid("function %s: %s", function, reason)
+func workloadLabel(w apitypes.DeploymentPlanWorkload) string {
+	kind := string(w.Kind)
+	switch {
+	case w.Kind == apitypes.WorkloadKindWeb:
+		kind = "web app"
+	case w.PodKind != nil:
+		kind = string(*w.PodKind)
+	}
+	return kind + " " + w.Name
+}
+
+func labelled(spec apitypes.WorkloadSpec) string {
+	return workloadLabel(planned(spec))
+}
+
+func invalidSpec(spec apitypes.WorkloadSpec, reason string) error {
+	return apitypes.Invalid("%s: %s", labelled(spec), reason)
 }
 
 type Control struct {
@@ -57,17 +70,17 @@ func Resolve(spec apitypes.WorkloadSpec) (apitypes.WorkloadSpec, error) {
 		return out, err
 	}
 	if database := spec.Pod != nil && spec.Pod.Database != nil; !database && spec.Image.PythonVersion == nil && spec.Image.ImageId == nil {
-		return out, invalidSpec(spec.Name, "image.image_id is required without image.python_version")
+		return out, invalidSpec(spec, "the image has no ID and names no python_version")
 	}
 	out.TimeoutSeconds = new(pick.Or(spec.TimeoutSeconds, 3600))
 	out.Concurrency = new(pick.Or(spec.Concurrency, 1))
 	out.MaxPendingTasks = new(pick.Or(spec.MaxPendingTasks, 100))
 
 	if r := spec.Resources; r.CpuLimitMillis != nil && *r.CpuLimitMillis < r.CpuMillis {
-		return out, invalidSpec(spec.Name, "the cpu limit is below the cpu the workload requests")
+		return out, invalidSpec(spec, "the cpu limit is below the cpu the workload requests")
 	}
 	if r := spec.Resources; r.MemoryLimitMib != nil && *r.MemoryLimitMib < r.MemoryMib {
-		return out, invalidSpec(spec.Name, "the memory limit is below the memory the workload requests")
+		return out, invalidSpec(spec, "the memory limit is below the memory the workload requests")
 	}
 
 	scaler := apitypes.Autoscaler{}
@@ -78,7 +91,7 @@ func Resolve(spec apitypes.WorkloadSpec) (apitypes.WorkloadSpec, error) {
 	scaler.MaxContainers = new(pick.Or(scaler.MaxContainers, 1))
 	scaler.TasksPerContainer = new(pick.Or(scaler.TasksPerContainer, 1))
 	if *scaler.MinContainers > *scaler.MaxContainers {
-		return out, invalidSpec(spec.Name, "autoscaler.min_containers exceeds max_containers")
+		return out, invalidSpec(spec, "min_containers is above max_containers")
 	}
 	out.Autoscaler = &scaler
 
@@ -99,7 +112,7 @@ func Resolve(spec apitypes.WorkloadSpec) (apitypes.WorkloadSpec, error) {
 	out.Environment = &env
 	if spec.Volumes != nil {
 		if err := storage.ValidateVolumes(*spec.Volumes); err != nil {
-			return out, invalidSpec(spec.Name, err.Error())
+			return out, invalidSpec(spec, err.Error())
 		}
 	}
 	if err := resolveLifecycle(spec, &out); err != nil {
@@ -132,7 +145,7 @@ func resolveFunction(spec apitypes.WorkloadSpec) (resolvedFunction, error) {
 	digest := sha256.Sum256(encoded)
 	source, err := storage.ParseDigest(spec.Source.Sha256)
 	if err != nil {
-		return resolvedFunction{}, invalidSpec(spec.Name, "source.sha256 is not a lowercase hex digest")
+		return resolvedFunction{}, invalidSpec(spec, "the source digest is not lowercase hex SHA-256")
 	}
 	return resolvedFunction{spec: resolved, digest: digest[:], source: source}, nil
 }
@@ -153,7 +166,7 @@ func addRelease(ctx context.Context, q *Queries, workload uuid.UUID, f resolvedF
 func admit(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, prune bool, functions []resolvedFunction) (UpsertAppRow, error) {
 	for _, f := range functions {
 		if f.spec.Pod != nil && f.spec.Pod.Kind == apitypes.PodKindDatabase {
-			return UpsertAppRow{}, invalidSpec(f.spec.Name, "a database is created as a database, not deployed")
+			return UpsertAppRow{}, invalidSpec(f.spec, "a database is created as a database, not deployed")
 		}
 	}
 	appRow, err := ensureApp(ctx, tx, q, workspace, app, false, prune, functions)
@@ -202,7 +215,7 @@ func requireSources(ctx context.Context, q *Queries, workspace identity.Workspac
 	}
 	for _, f := range functions {
 		if !have[string(f.source[:])] {
-			return invalidSpec(f.spec.Name, "source "+f.source.String()+" is not uploaded")
+			return invalidSpec(f.spec, "source "+f.source.String()+" is not uploaded")
 		}
 	}
 	return nil
@@ -223,7 +236,7 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 	for n, spec := range req.Workloads {
 		key := workloadKey(spec)
 		if seen[key] {
-			return apitypes.Deployment{}, invalidSpec(spec.Name, "listed more than once")
+			return apitypes.Deployment{}, invalidSpec(spec, "listed more than once")
 		}
 		seen[key] = true
 		f, err := resolveFunction(spec)

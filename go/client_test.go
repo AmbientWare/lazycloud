@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"uuid"
 )
 
 const testToken = "test-token"
@@ -144,8 +143,8 @@ func read[T any](t *testing.T, body []byte) T {
 	return value
 }
 
-func taskNumber(n int) uuid.UUID {
-	return uuid.MustParse(fmt.Sprintf("00000000-0000-4000-8000-%012d", n))
+func taskNumber(n int) string {
+	return fmt.Sprintf("00000000-0000-4000-8000-%012d", n)
 }
 
 func TestCallsGoWhereTheConfigurationSays(t *testing.T) {
@@ -221,7 +220,7 @@ func TestAHandleNeverShowsTheTokenItCallsWith(t *testing.T) {
 		"POST /containers/{id}/connect":   replyJSON(container()),
 		"POST /containers/{id}/processes": process(true, ""),
 	})
-	installCLI(t, `echo '{"release_id": "`+taskNumber(7).String()+`"}'`)
+	installCLI(t, `echo '{"release_id": "`+taskNumber(7)+`"}'`)
 	call, err := localAdd().Spawn(t.Context(), addInput{})
 	if err != nil {
 		t.Fatal(err)
@@ -230,15 +229,15 @@ func TestAHandleNeverShowsTheTokenItCallsWith(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pod, err := NewApp("math").Pod("web", PodOptions{}).Create(t.Context(), PodRun{ReleaseID: taskNumber(7).String()})
+	pod, err := NewApp("math").Pod("web", PodOptions{}).Create(t.Context(), PodRun{ReleaseID: taskNumber(7)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sandbox, err := ConnectSandbox(t.Context(), taskNumber(1).String(), SandboxConnect{})
+	sandbox, err := ConnectSandbox(t.Context(), taskNumber(1), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	command, err := sandbox.Start(t.Context(), SandboxCommand{Args: []string{"make"}})
+	command, err := sandbox.Start(t.Context(), SandboxCommand{Command: []string{"make"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +261,7 @@ func TestAHandleNeverShowsTheTokenItCallsWith(t *testing.T) {
 	}
 }
 
-const noSecret = `{"kind": "function", "name": "add", "gate": "missing_secrets", "message": "no secret KEY", "remedy": "create it"}`
+const noSecret = `{"kind": "function", "name": "add", "label": "function add", "gate": "missing_secrets", "message": "no secret KEY", "remedy": "create it"}`
 
 func TestRefusalsAreTypedErrors(t *testing.T) {
 	for name, test := range map[string]struct {
@@ -283,7 +282,7 @@ func TestRefusalsAreTypedErrors(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"code": "invalid_request", "message": "refused", "refusals": [` + noSecret + `]}`))
 			},
-			want: &DeploymentRefusedError{Refusals: []Refusal{{Kind: KindFunction, Name: "add", Gate: GateMissingSecrets, Message: "no secret KEY", Remedy: "create it"}}},
+			want: &DeploymentRefusedError{Refusals: []Refusal{{Kind: KindFunction, Name: "add", Label: "function add", Gate: GateMissingSecrets, Message: "no secret KEY", Remedy: "create it"}}},
 		},
 		"a redirect": {
 			answer: func(w http.ResponseWriter, r *http.Request) {

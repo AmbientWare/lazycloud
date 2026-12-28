@@ -3,6 +3,7 @@
 package acceptance
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -28,6 +29,9 @@ def read() -> int:
     return -1
 `
 
+// The bucket compose.test.yaml makes, whose host name CI's machines know.
+const hostedBucket = "lazycloud-hosted"
+
 // A cloud bucket mounts over HTTPS from a store whose CA only the host's
 // trust bundle holds, named in the host name or in the path, and a
 // read-only mount refuses writes.
@@ -36,11 +40,17 @@ func TestCloudBucketsMountOverHTTPS(t *testing.T) {
 	p := startPlatform(t)
 	ctx := t.Context()
 	prefix := "cloud/" + uuid.NewString() + "/"
+	object := aws.String(prefix + "n")
 	if _, err := tlsStore.Client(true).PutObject(ctx, &s3.PutObjectInput{
-		Bucket: aws.String(objectStore.Bucket), Key: aws.String(prefix + "n"), Body: strings.NewReader("20"),
+		Bucket: aws.String(hostedBucket), Key: object, Body: strings.NewReader("20"),
 	}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if _, err := tlsStore.Client(true).DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(hostedBucket), Key: object}); err != nil {
+			t.Error(err)
+		}
+	})
 	for name, value := range map[string]string{"STORE_KEY": objectStore.AccessKeyID, "STORE_SECRET": objectStore.SecretAccessKey} {
 		if _, err := p.secrets.Create(ctx, p.workspace.ID, name, value); err != nil {
 			t.Fatal(err)
@@ -49,7 +59,7 @@ func TestCloudBucketsMountOverHTTPS(t *testing.T) {
 	bucket := func(name, mountPath string, pathStyle bool) apitypes.VolumeMountSpec {
 		readOnly := true
 		return apitypes.VolumeMountSpec{Name: name, MountPath: &mountPath, ReadOnly: &readOnly, CloudBucket: &apitypes.CloudBucketSpec{
-			Bucket: objectStore.Bucket, Prefix: &prefix, Region: &objectStore.Region, Endpoint: &tlsStore.Endpoint,
+			Bucket: hostedBucket, Prefix: &prefix, Region: &objectStore.Region, Endpoint: &tlsStore.Endpoint,
 			ForcePathStyle: &pathStyle, AccessKeySecret: "STORE_KEY", SecretKeySecret: "STORE_SECRET",
 		}}
 	}

@@ -2,122 +2,33 @@ from __future__ import annotations
 
 import builtins
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
-from enum import StrEnum
-from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic import JsonValue
 
 from lazycloud._shared.paths import path_within
-from lazycloud.control import (
-    StorageControlBinding,
-    resolve_control_client_config,
-    storage_client,
-)
+from lazycloud.control import StorageObject, storage_client
 
 if TYPE_CHECKING:
-    from lazycloud.contracts import api
+    from lazycloud.clients.storage import StorageClient
+    from lazycloud.results import (
+        CompletedPart,
+        MultipartUpload,
+        PresignedUrl,
+        PresignMethod,
+        VolumeFile,
+        VolumeInfo,
+    )
 
 DEFAULT_VOLUME_MOUNT_ROOT = "/volumes"
-DEFAULT_MULTIPART_CHUNK_SIZE_BYTES = 5 * 1024 * 1024
 MULTIPART_THRESHOLD_BYTES = 64 * 1024 * 1024
-_PUT_PART_SIZE_BYTES = 16 * 1024 * 1024
+_UPLOAD_PART_SIZE_BYTES = 16 * 1024 * 1024
 _MAX_UPLOAD_PARTS = 10_000
 
-
-class PresignedUrlMethod(StrEnum):
-    GetObject = "get-object"
-    HeadObject = "head-object"
-    PutObject = "put-object"
-    UploadPart = "upload-part"
-
-
-class CloudBucketConfig(BaseModel):
-    """An S3-compatible bucket a workload mounts with keys held in the
-    workspace secrets that `access_key` and `secret_key` name; hosts have no
-    credentials of their own for it."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    prefix: str = ""
-    region: str | None = None
-    endpoint: str | None = None
-    read_only: bool = False
-    force_path_style: bool = False
-    access_key: str = Field(min_length=1)
-    secret_key: str = Field(min_length=1)
-    bucket: str | None = None
-
-    @field_validator("prefix")
-    @classmethod
-    def prefix_must_be_mountpoint_compatible(cls, value: str) -> str:
-        normalized = value.strip().lstrip("/")
-        if not normalized:
-            return ""
-        if ".." in normalized.split("/"):
-            msg = "mount prefix cannot contain '..' path segments"
-            raise ValueError(msg)
-        return normalized if normalized.endswith("/") else normalized + "/"
-
-
-@dataclass(frozen=True)
-class VolumePathInfo:
-    path: str
-    size: int
-    modified_at: datetime | None
-    """Absent for directories."""
-    is_dir: bool
-
-
-@dataclass(frozen=True)
-class PresignedUrl:
-    method: PresignedUrlMethod
-    url: str
-    expires_seconds: int
-    upload_id: str | None = None
-    part_number: int | None = None
-
-
-@dataclass(frozen=True)
-class FileUploadPart:
-    number: int
-    start: int
-    end: int
-    url: str
-
-
-@dataclass(frozen=True)
-class MultipartUploadPlan:
-    upload_id: str
-    volume_name: str
-    volume_path: str
-    chunk_size: int
-    file_size: int
-    parts: list[FileUploadPart]
-
-
-@dataclass(frozen=True)
-class CompletedPart:
-    number: int
-    etag: str
-
-
-@dataclass(frozen=True)
-class MultipartCompletion:
-    upload_id: str
-    volume_name: str
-    volume_path: str
-    completed_parts: list[CompletedPart]
-
-
-@dataclass(frozen=True)
-class MultipartAbort:
-    upload_id: str
-    volume_name: str
-    volume_path: str
+PresignMethodName: TypeAlias = Literal["get", "head", "put", "upload_part"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,358 +36,271 @@ class VolumeMount:
     name: str
     mount_path: str
     read_only: bool = False
-    config: dict[str, JsonValue] | None = None
+    cloud_bucket: dict[str, JsonValue] | None = None
 
 
-@runtime_checkable
-class VolumeExport(Protocol):
-    def export(self) -> VolumeMount: ...
-
-
-def volume_mounts(volumes: Iterable[VolumeMount | VolumeExport]) -> list[VolumeMount]:
-    mounts: list[VolumeMount] = []
-    for volume in volumes:
-        if isinstance(volume, VolumeMount):
-            mounts.append(volume)
-            continue
-        if isinstance(volume, VolumeExport):
-            mounts.append(volume.export())
-            continue
-        msg = f"unsupported volume type: {type(volume).__name__}"
-        raise TypeError(msg)
-    return mounts
-
-
-class VolumeOperationError(RuntimeError):
-    pass
-
-
-@dataclass(init=False, slots=True)
+@dataclass(frozen=True, slots=True)
 class CloudBucket:
+    """An S3-compatible bucket a workload mounts.
+
+    `access_key` and `secret_key` name the workspace secrets that hold its keys;
+    hosts have no credentials of their own for it. `bucket` is `name` when unset.
+    """
+
     name: str
     mount_path: str
-    config: CloudBucketConfig
+    access_key: str
+    secret_key: str
+    bucket: str | None = field(default=None, kw_only=True)
+    prefix: str = field(default="", kw_only=True)
+    region: str | None = field(default=None, kw_only=True)
+    endpoint: str | None = field(default=None, kw_only=True)
+    read_only: bool = field(default=False, kw_only=True)
+    force_path_style: bool = field(default=False, kw_only=True)
 
-    def __init__(self, name: str, mount_path: str, config: CloudBucketConfig) -> None:
-        self.name = name
-        self.mount_path = mount_path
-        self.config = config
+    def __post_init__(self) -> None:
+        if not self.access_key or not self.secret_key:
+            raise ValueError("access_key and secret_key name the secrets that hold a bucket's keys")
+        if ".." in self.prefix.split("/"):
+            raise ValueError("a bucket's prefix cannot contain '..' path segments")
 
-    def get_or_create(self) -> bool:
-        return True
+    def _mount(self) -> VolumeMount:
+        from lazycloud.contracts.api import CloudBucketSpec
 
-    def export(self) -> VolumeMount:
+        prefix = self.prefix.strip().lstrip("/")
+        if prefix and not prefix.endswith("/"):
+            prefix += "/"
+        spec = CloudBucketSpec(
+            bucket=self.bucket or self.name,
+            prefix=prefix,
+            region=self.region,
+            endpoint=self.endpoint,
+            force_path_style=self.force_path_style,
+            access_key_secret=self.access_key,
+            secret_key_secret=self.secret_key,
+        )
         return VolumeMount(
             name=self.name,
             mount_path=self.mount_path,
-            read_only=self.config.read_only,
-            config=_cloud_bucket_config(self.name, self.config),
+            read_only=self.read_only,
+            cloud_bucket=spec.model_dump(exclude_none=True),
         )
 
 
 @dataclass(slots=True)
-class Volume(StorageControlBinding):
+class Volume(StorageObject):
+    """Files, named in the workspace, that any number of workloads mount."""
+
     name: str
     mount_path: str | None = None
-    workspace: str | None = None
     read_only: bool = field(default=False, kw_only=True)
     """Workloads that mount it can read its files and write none."""
-    ready: bool = field(default=False, init=False)
-    volume_id: str | None = field(default=None, init=False)
+    workspace: str | None = field(default=None, kw_only=True)
 
-    @staticmethod
-    def list_all(*, workspace: str | None = None) -> builtins.list[api.Volume]:
-        """Every volume in the workspace, by name."""
-        from lazycloud.clients.api import pages
+    @property
+    def files(self) -> VolumeFiles:
+        """The files in the volume, reached without mounting it."""
+        return VolumeFiles(self)
 
-        client = storage_client(resolve_control_client_config(workspace=workspace))
-        return [
-            volume
-            for page in pages(lambda cursor: client.list_volumes(cursor=cursor))
-            for volume in page.volumes
-        ]
-
-    def get_or_create(self) -> bool:
-        self.create()
-        return True
-
-    def create(self) -> api.Volume:
+    def create(self) -> VolumeInfo:
         """Create the volume, or return the one that already has this name."""
-        volume = self.control_client.create_volume(self.name)
-        self.ready = True
-        self.volume_id = str(volume.id)
-        return volume
+        return self._client.create_volume(self.name)
 
-    def export(self) -> VolumeMount:
-        return VolumeMount(name=self.name, mount_path=str(self.path()), read_only=self.read_only)
+    def delete(self) -> None:
+        """Delete the volume and all its files. The name is free again at once."""
+        self._client.delete_volume(self.name)
 
     def path(self) -> Path:
-        return Path(self.mount_path or _default_mount_path(self.name))
-
-    def write_text(self, relative_path: str | Path, content: str) -> str:
-        return self.write_bytes(relative_path, content.encode("utf-8"))
-
-    def write_bytes(self, relative_path: str | Path, content: bytes) -> str:
-        from lazycloud.clients.storage import put_presigned
-
-        url = self.presigned_url(relative_path, method=PresignedUrlMethod.PutObject).url
-        put_presigned(url, content)
-        return self._volume_path(relative_path)
-
-    def read_text(self, relative_path: str | Path, *, encoding: str = "utf-8") -> str:
-        return self.read_bytes(relative_path).decode(encoding)
-
-    def read_bytes(self, relative_path: str | Path) -> bytes:
-        from lazycloud.clients.storage import get_presigned
-
-        return get_presigned(self.presigned_url(relative_path).url)
-
-    def list(self, relative_path: str | Path = ".") -> list[str]:
-        return [item.path for item in self.list_path(relative_path)]
-
-    def list_path(self, relative_path: str | Path = ".") -> list[VolumePathInfo]:
-        """The entries of one directory; a missing directory is empty."""
-        path = _relative_path(relative_path).as_posix()
-        from lazycloud.clients.api import pages
-
-        return [
-            _path_info(item)
-            for page in pages(
-                lambda cursor: self.control_client.list_volume_files(self.name, path, cursor=cursor)
-            )
-            for item in page.files
-        ]
-
-    def stat(self, relative_path: str | Path) -> VolumePathInfo:
-        path = _relative_path(relative_path).as_posix()
-        return _path_info(self.control_client.stat_volume_file(self.name, path))
-
-    def put(self, source: str | Path, destination: str | Path | None = None) -> str:
-        """Upload a file or a directory tree and return `<volume>/<destination>`.
-
-        Files above 64 MiB go up as multipart uploads, a few parts at a time.
-        """
-        source_path = Path(source).expanduser().resolve()
-        if not source_path.exists():
-            raise FileNotFoundError(source_path)
-        destination_root = _relative_path(destination or source_path.name)
-        if source_path.is_file():
-            return self._upload_file(source_path, destination_root.as_posix())
-        for path in sorted(item for item in source_path.rglob("*") if item.is_file()):
-            relative = path.relative_to(source_path)
-            self._upload_file(path, (destination_root / relative.as_posix()).as_posix())
-        return self._volume_path(destination_root.as_posix())
-
-    def get(self, source: str | Path, destination: str | Path) -> Path:
-        from lazycloud.clients.storage import download_presigned
-
-        destination_path = Path(destination).expanduser().resolve()
-        destination_path.parent.mkdir(parents=True, exist_ok=True)
-        download_presigned(self.presigned_url(source).url, destination_path)
-        return destination_path
-
-    def move(self, source: str | Path, destination: str | Path) -> str:
-        paths = _relative_path(source).as_posix(), _relative_path(destination).as_posix()
-        self.control_client.move_volume_file(self.name, *paths)
-        return self._volume_path(destination)
-
-    def remove(self, relative_path: str | Path) -> tuple[str, ...]:
-        """Remove a file, or a directory and everything in it; returns the removed files."""
-        path = _relative_path(relative_path).as_posix()
-        return tuple(self.control_client.remove_volume_files(self.name, path).removed)
-
-    def delete(self) -> bool:
-        """Delete the volume and its files. The name is free again at once."""
-        self.control_client.delete_volume(self.name)
-        self.ready = False
-        self.volume_id = None
-        return True
+        """Where a workload that mounts the volume finds it."""
+        return Path(self.mount_path or f"{DEFAULT_VOLUME_MOUNT_ROOT}/{self.name}")
 
     def presigned_url(
         self,
-        relative_path: str | Path,
+        path: str | Path,
         *,
-        method: PresignedUrlMethod = PresignedUrlMethod.GetObject,
-        expires_seconds: int = 3600,
+        method: PresignMethod | PresignMethodName = "get",
+        expires: int = 3600,
         upload_id: str | None = None,
         part_number: int | None = None,
     ) -> PresignedUrl:
-        from lazycloud.contracts import api
+        """A URL anyone can use for one file for `expires` seconds.
 
-        methods = {
-            PresignedUrlMethod.GetObject: api.Method.get,
-            PresignedUrlMethod.HeadObject: api.Method.head,
-            PresignedUrlMethod.PutObject: api.Method.put,
-            PresignedUrlMethod.UploadPart: api.Method.upload_part,
-        }
+        `upload_id` and `part_number` name the part an ``upload_part`` URL receives.
+        """
+        from lazycloud.contracts.api import PresignVolumeFileRequest
+
         fields: dict[str, object] = {
-            "path": _relative_path(relative_path).as_posix(),
-            "method": methods[method],
-            "expires_seconds": expires_seconds,
-            "upload_id": upload_id,
-            "part_number": part_number,
+            "path": _path(path),
+            "method": method,
+            "expires_seconds": expires,
         }
-        request = api.PresignVolumeFileRequest.model_validate(
-            {name: value for name, value in fields.items() if value is not None}
-        )
-        response = self.control_client.presign_volume_file(self.name, request)
-        return PresignedUrl(
-            method=method,
-            url=response.url,
-            expires_seconds=expires_seconds,
-            upload_id=upload_id,
-            part_number=part_number,
-        )
+        if upload_id is not None:
+            fields["upload_id"] = upload_id
+        if part_number is not None:
+            fields["part_number"] = part_number
+        request = PresignVolumeFileRequest.model_validate(fields)
+        return self._client.presign_volume_file(self.name, request)
 
     def create_multipart_upload(
-        self,
-        relative_path: str | Path,
-        *,
-        file_size: int,
-        chunk_size: int = DEFAULT_MULTIPART_CHUNK_SIZE_BYTES,
-    ) -> MultipartUploadPlan:
-        """Start a multipart upload with every part presigned; the caller sends the parts."""
-        upload = self._start_upload(relative_path, file_size=file_size, chunk_size=chunk_size)
-        return MultipartUploadPlan(
-            upload_id=upload.upload_id,
-            volume_name=self.name,
-            volume_path=upload.path,
-            chunk_size=upload.part_size_bytes,
-            file_size=file_size,
-            parts=[
-                FileUploadPart(
-                    number=part.number,
-                    start=part.offset,
-                    end=part.offset + part.size_bytes,
-                    url=part.url,
-                )
-                for part in upload.parts
-            ],
-        )
+        self, path: str | Path, size: int, *, part_size: int | None = None
+    ) -> MultipartUpload:
+        """Start an upload whose parts the caller sends to the URLs it returns.
+
+        The platform chooses the size of the parts when `part_size` is unset.
+        """
+        from lazycloud.contracts.api import CreateVolumeUploadRequest
+
+        request = CreateVolumeUploadRequest(path=_path(path), size_bytes=size)
+        if part_size is not None:
+            request = CreateVolumeUploadRequest(
+                path=request.path, size_bytes=size, part_size_bytes=part_size
+            )
+        return self._client.create_volume_upload(self.name, request)
 
     def complete_multipart_upload(
-        self,
-        upload_id: str,
-        relative_path: str | Path,
-        completed_parts: list[CompletedPart],
-    ) -> MultipartCompletion:
-        from lazycloud.contracts import api
+        self, path: str | Path, upload_id: str, parts: Sequence[CompletedPart]
+    ) -> VolumeFile:
+        """Make the uploaded parts the file."""
+        from lazycloud.contracts.api import CompleteVolumeUploadRequest
 
-        path = _relative_path(relative_path).as_posix()
-        self._complete_upload(
-            upload_id,
-            path,
-            [api.CompletedPart(number=part.number, etag=part.etag) for part in completed_parts],
+        request = CompleteVolumeUploadRequest(
+            path=_path(path), upload_id=upload_id, parts=list(parts)
         )
-        return MultipartCompletion(
-            upload_id=upload_id,
-            volume_name=self.name,
-            volume_path=path,
-            completed_parts=completed_parts,
+        return self._client.complete_volume_upload(self.name, request)
+
+    def abort_multipart_upload(self, path: str | Path, upload_id: str) -> None:
+        """Drop an upload and the parts it has."""
+        from lazycloud.contracts.api import AbortVolumeUploadRequest
+
+        self._client.abort_volume_upload(
+            self.name, AbortVolumeUploadRequest(path=_path(path), upload_id=upload_id)
         )
 
-    def abort_multipart_upload(self, upload_id: str, relative_path: str | Path) -> MultipartAbort:
-        from lazycloud.contracts import api
+    def _mount(self) -> VolumeMount:
+        return VolumeMount(name=self.name, mount_path=str(self.path()), read_only=self.read_only)
 
-        path = _relative_path(relative_path).as_posix()
-        self.control_client.abort_volume_upload(
-            self.name, api.AbortVolumeUploadRequest(path=path, upload_id=upload_id)
-        )
-        return MultipartAbort(upload_id=upload_id, volume_name=self.name, volume_path=path)
 
-    def _upload_file(self, source: Path, destination: str) -> str:
+@dataclass(frozen=True, slots=True)
+class VolumeFiles:
+    """A volume's files. Every path is relative to the top of the volume."""
+
+    _volume: Volume = field(repr=False)
+
+    @property
+    def _client(self) -> StorageClient:
+        return self._volume._client
+
+    def stat(self, path: str | Path) -> VolumeFile:
+        return self._client.stat_volume_file(self._volume.name, _path(path))
+
+    def list(self, path: str | Path = "") -> Iterator[VolumeFile]:
+        """The entries of one directory, the volume's top when unset; a missing one is empty."""
+        from lazycloud.clients.api import pages
+
+        directory = _path(path)
+        for page in pages(
+            lambda cursor: self._client.list_volume_files(
+                self._volume.name, directory, cursor=cursor
+            )
+        ):
+            yield from page.files
+
+    def read(self, path: str | Path) -> bytes:
+        from lazycloud.clients.storage import get_presigned
+
+        return get_presigned(self._volume.presigned_url(path).url)
+
+    def write(self, path: str | Path, data: bytes) -> None:
+        """Write a whole file."""
+        from lazycloud.clients.storage import put_presigned
+
+        put_presigned(self._volume.presigned_url(path, method="put").url, data)
+
+    def upload(self, local_path: str | Path, path: str | Path) -> None:
+        """Upload a file to a path, or everything in a directory to under it.
+
+        Files above 64 MiB go up as multipart uploads, a few parts at a time.
+        """
+        source = Path(local_path).expanduser().resolve()
+        if not source.exists():
+            raise FileNotFoundError(source)
+        if source.is_file():
+            self._upload_file(source, _path(path))
+            return
+        target = Path(_path(path))
+        for file in sorted(item for item in source.rglob("*") if item.is_file()):
+            self._upload_file(file, (target / file.relative_to(source)).as_posix())
+
+    def download(self, path: str | Path, local_path: str | Path) -> None:
+        """Download a file. One already there stays until the whole download has arrived."""
+        from lazycloud.clients.storage import download_presigned
+
+        target = Path(local_path).expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        download_presigned(self._volume.presigned_url(path).url, target)
+
+    def delete(self, path: str | Path) -> builtins.list[str]:
+        """Delete a file, or a directory and everything in it, and return the files deleted.
+
+        The platform refuses the top of the volume; `Volume.delete` deletes everything.
+        """
+        return self._client.delete_volume_files(self._volume.name, _path(path)).deleted
+
+    def move(self, source: str | Path, destination: str | Path) -> VolumeFile:
+        """Rename a file or directory."""
+        return self._client.move_volume_file(self._volume.name, _path(source), _path(destination))
+
+    def _upload_file(self, source: Path, path: str) -> None:
         from lazycloud.clients.storage import upload_file_parts
 
         size = source.stat().st_size
         if size <= MULTIPART_THRESHOLD_BYTES:
-            return self.write_bytes(destination, source.read_bytes())
-        part_size = max(_PUT_PART_SIZE_BYTES, math.ceil(size / _MAX_UPLOAD_PARTS))
-        upload = self._start_upload(destination, file_size=size, chunk_size=part_size)
+            self.write(path, source.read_bytes())
+            return
+        volume = self._volume
+        upload = volume.create_multipart_upload(
+            path, size, part_size=max(_UPLOAD_PART_SIZE_BYTES, math.ceil(size / _MAX_UPLOAD_PARTS))
+        )
         try:
             parts = upload_file_parts(source, upload.parts)
-            self._complete_upload(upload.upload_id, upload.path, parts)
+            volume.complete_multipart_upload(path, upload.upload_id, parts)
         except BaseException:
-            self.abort_multipart_upload(upload.upload_id, upload.path)
+            volume.abort_multipart_upload(path, upload.upload_id)
             raise
-        return self._volume_path(destination)
-
-    def _start_upload(
-        self, relative_path: str | Path, *, file_size: int, chunk_size: int
-    ) -> api.MultipartUpload:
-        from lazycloud.contracts import api
-
-        request = api.CreateVolumeUploadRequest(
-            path=_relative_path(relative_path).as_posix(),
-            size_bytes=file_size,
-            part_size_bytes=chunk_size,
-        )
-        return self.control_client.create_volume_upload(self.name, request)
-
-    def _complete_upload(self, upload_id: str, path: str, parts: list[api.CompletedPart]) -> None:
-        from lazycloud.contracts import api
-
-        self.control_client.complete_volume_upload(
-            self.name, api.CompleteVolumeUploadRequest(path=path, upload_id=upload_id, parts=parts)
-        )
-
-    def _volume_path(self, relative_path: str | Path) -> str:
-        relative = _relative_path(relative_path)
-        if str(relative) == ".":
-            return self.name
-        return f"{self.name}/{relative.as_posix()}"
 
 
-def _default_mount_path(name: str) -> str:
-    return f"{DEFAULT_VOLUME_MOUNT_ROOT}/{name}"
+def volumes(*, workspace: str | None = None) -> Iterator[VolumeInfo]:
+    """Every volume in the workspace, by name."""
+    from lazycloud.clients.api import pages
+
+    client = storage_client(workspace)
+    for page in pages(lambda cursor: client.list_volumes(cursor=cursor)):
+        yield from page.volumes
 
 
-def _cloud_bucket_config(name: str, config: CloudBucketConfig) -> dict[str, JsonValue]:
-    from lazycloud.contracts import api
-
-    spec = api.CloudBucketSpec(
-        bucket=config.bucket or name,
-        prefix=config.prefix,
-        region=config.region,
-        endpoint=config.endpoint,
-        force_path_style=config.force_path_style,
-        access_key_secret=config.access_key,
-        secret_key_secret=config.secret_key,
-    )
-    return spec.model_dump(exclude_none=True)
+def volume_mounts(volumes: Iterable[Volume | CloudBucket]) -> list[VolumeMount]:
+    mounts: list[VolumeMount] = []
+    for volume in volumes:
+        if not isinstance(volume, Volume | CloudBucket):
+            raise TypeError(f"unsupported volume type: {type(volume).__name__}")
+        mounts.append(volume._mount())
+    return mounts
 
 
-def _relative_path(value: str | Path | PurePosixPath) -> PurePosixPath:
-    path = path_within(str(value))
-    if path is None:
-        raise ValueError(f'volume path "{value}" must be relative and stay inside the volume')
-    return PurePosixPath(path)
-
-
-def _path_info(info: api.VolumeFile) -> VolumePathInfo:
-    return VolumePathInfo(
-        path=info.path,
-        size=info.size_bytes,
-        modified_at=info.modified_at,
-        is_dir=info.is_dir,
-    )
+def _path(path: str | Path) -> str:
+    inside = path_within(str(path))
+    if inside is None:
+        raise ValueError(f'volume path "{path}" must be relative and stay inside the volume')
+    return inside
 
 
 __all__ = [
-    "DEFAULT_MULTIPART_CHUNK_SIZE_BYTES",
     "DEFAULT_VOLUME_MOUNT_ROOT",
     "MULTIPART_THRESHOLD_BYTES",
     "CloudBucket",
-    "CloudBucketConfig",
-    "CompletedPart",
-    "FileUploadPart",
-    "MultipartAbort",
-    "MultipartCompletion",
-    "MultipartUploadPlan",
-    "PresignedUrl",
-    "PresignedUrlMethod",
     "Volume",
-    "VolumeExport",
+    "VolumeFiles",
     "VolumeMount",
-    "VolumeOperationError",
-    "VolumePathInfo",
+    "volume_mounts",
+    "volumes",
 ]

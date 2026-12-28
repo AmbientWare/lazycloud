@@ -7,10 +7,11 @@ from contextlib import AbstractContextManager, contextmanager
 from typing import Any
 
 import pytest
-from lazycloud.abstractions.shell import Shell, ShellSession
+from lazycloud.abstractions.shell import shell_of_container, shell_of_release
+from lazycloud.control import workloads_client
+from lazycloud.exceptions import SdkError
 from lazycloud.terminal_shell import (
     InteractiveShell,
-    ShellConnectionError,
     ShellWebSocket,
     _connect_websocket,
 )
@@ -41,7 +42,7 @@ def instance(state: str = "ready") -> dict[str, object]:
         "name": "web",
         "kind": "pod",
         "state": state,
-        "timeout_seconds": 600,
+        "keep_warm_seconds": 600,
         "created_at": NOW,
     }
 
@@ -94,11 +95,11 @@ def test_a_shell_waits_for_its_container_and_bridges_the_terminal(fake_api: Fake
 
     terminal = ScriptedTerminal([b"echo hi\r"])
     with shell_server(handler) as (url, paths):
-        shell = Shell(
-            interactive_shell=InteractiveShell(connector=redirect_to(url), terminal=terminal),
-            ready_retry_seconds=0,
+        status = shell_of_release(
+            workloads_client(None),
+            RELEASE,
+            interactive=InteractiveShell(connector=redirect_to(url), terminal=terminal),
         )
-        status = shell.connect(shell.create_standalone(RELEASE))
 
     assert status == 3
     assert fake_api.calls("POST", "/v1/workspaces/team/instances")[0].json() == {
@@ -114,14 +115,17 @@ def test_a_shell_waits_for_its_container_and_bridges_the_terminal(fake_api: Fake
     def refuse(connection: ServerConnection) -> None:
         connection.send(json.dumps({"type": "error", "message": "no shell in this image"}))
 
-    with shell_server(refuse) as (url, _):
-        refused = Shell(
-            interactive_shell=InteractiveShell(
+    with (
+        shell_server(refuse) as (url, _),
+        pytest.raises(SdkError, match="no shell in this image"),
+    ):
+        shell_of_container(
+            workloads_client(None),
+            CONTAINER,
+            interactive=InteractiveShell(
                 connector=redirect_to(url), terminal=ScriptedTerminal([b"echo hi\r"])
-            )
+            ),
         )
-        with pytest.raises(ShellConnectionError, match="no shell in this image"):
-            refused.connect(ShellSession(container_id=CONTAINER, stub_id=RELEASE))
 
 
 @pytest.mark.parametrize("pressed", ["create", "wait"])
@@ -144,9 +148,8 @@ def test_ctrl_c_before_a_standalone_shell_attaches_stops_its_container(
     fake_api.route("POST", f"{team}/containers/{CONTAINER}/stop")(
         lambda request: json_reply(container_record(CONTAINER, RELEASE))
     )
-    shell = Shell()
 
     with pytest.raises(KeyboardInterrupt):
-        shell.connect(shell.create_standalone(RELEASE))
+        shell_of_release(workloads_client(None), RELEASE)
 
     assert len(fake_api.calls("POST", f"{team}/containers/{CONTAINER}/stop")) == 1

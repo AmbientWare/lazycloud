@@ -14,7 +14,7 @@ func dockerSandbox(t *testing.T, routes map[string]route) (*SandboxInstance, fun
 	sandbox, platform := runningSandbox(t, routes)
 	return sandbox, func() []api.ProcessRequest {
 		var started []api.ProcessRequest
-		for _, call := range platform.calls("POST /containers/" + taskNumber(1).String() + "/processes") {
+		for _, call := range platform.calls("POST /containers/" + taskNumber(1) + "/processes") {
 			started = append(started, read[api.ProcessRequest](t, call.body))
 		}
 		return started

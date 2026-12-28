@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
@@ -11,7 +11,7 @@ import { Route as WorkloadRoute } from "./$app_.workloads.$kind.$name";
 
 const fetchMock = stubFetch();
 
-it("deletes a deployment once confirmed and leaves its page", async () => {
+it("deletes a workload once confirmed and leaves its page", async () => {
   const workloadPath = "/v1/workspaces/dev/apps/audit_k_demo/workloads/pod/audit-k-pod";
   const pod = workloadFixture({
     app: "audit_k_demo",
@@ -61,9 +61,11 @@ it("deletes a deployment once confirmed and leaves its page", async () => {
   });
 
   fireEvent.mouseDown(await screen.findByRole("tab", { name: "Versions" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Delete deployment v1" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete workload" }));
   expect(deletes).toEqual([]);
-  fireEvent.click(screen.getByRole("button", { name: "Confirm: Delete deployment v1" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Delete workload" }),
+  );
 
   expect(await screen.findByText("App page")).toBeVisible();
   expect(deletes).toHaveLength(1);

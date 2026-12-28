@@ -60,7 +60,7 @@ var embed = app.Endpoint("embed", func(ctx context.Context, in EmbedInput) ([][]
 	Memory:     "16Gi",
 	Volumes:    []lazycloud.VolumeMount{weights},
 	OnStart:    []lazycloud.StartHook{loadModel},
-	Autoscaler: &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: 4, TasksPerContainer: 8},
+	Autoscaler: &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: new(4), TasksPerContainer: 8},
 })
 
 func main() { lazycloud.Main(nil, app) }
@@ -78,10 +78,10 @@ its code runs:
 
 | Stage | What happens |
 | --- | --- |
-| Placement | Waiting for a host with the CPU, memory, or GPU the workload asks for. A host may have to boot. |
-| Conversion | The first start of a new image waits while the image is converted to the format hosts pull from. |
-| Image | The host pulls the image, or finds it already on disk. Layers load lazily, so a container opens files before the whole image has arrived. |
-| Source | The host fetches your code as a source archive. |
+| Placement | Waiting for a machine with the CPU, memory, or GPU the workload asks for. A machine may have to boot. |
+| Conversion | The first start of a new image waits while the image is converted to the format machines pull from. |
+| Image | The machine pulls the image, or finds it already on disk. Layers load lazily, so a container opens files before the whole image has arrived. |
+| Source | The machine fetches your code as a source archive. |
 | Disk | Disks and volumes attach. |
 | Create | The container process starts. |
 | Runtime | The runner loads your code and runs `on_start`. |
@@ -100,14 +100,14 @@ is whether it started a container at all.
 ## Load once per container
 
 `on_start` runs once before a container accepts calls, so a model loaded there
-serves every call the container handles. Loading inside the function body
-repeats the work per call. [Lifecycle hooks](/concepts/functions#load-a-model-once-per-container)
-covers the hook's arguments.
+serves every call the container handles. Loading inside the function body repeats
+the work per call.
+[Lifecycle hooks](/concepts/functions#load-a-model-once-per-container) covers the
+hook's arguments.
 
-On endpoints and web apps, `checkpoint_enabled=True` in Python and
-`Checkpoint: true` in Go let a new container restore a worker that already ran
-`on_start` instead of running it again. A workload with its own Docker daemon can't
-use a checkpoint.
+On endpoints and web apps, `checkpoint` set to true lets a new container restore a
+worker that already ran `on_start` instead of running it again. A workload with its
+own Docker daemon can't use a checkpoint.
 
 ## Keep containers warm
 
@@ -118,17 +118,17 @@ warm containers while they run.
 
 `min_containers` on the [autoscaler](/concepts/scaling#more-containers) keeps
 containers running even with no work, so the first call after a quiet hour
-doesn't wait. With `min_containers` above zero, `keep_warm` is ignored: the
-floor stays up and containers above it stop once idle. One warm container is
+doesn't wait. With `min_containers` above zero, `keep_warm` is ignored: that
+many stay up, and containers beyond them stop once idle. One warm container is
 the usual choice for an API whose first request of the day can't wait for a
 start.
 
 ## Keep weights out of the image
 
 Model weights in a [volume](/concepts/volumes) leave the image small and let
-the weights change without a rebuild. Each host reads volumes through a cache
+the weights change without a rebuild. Each machine reads volumes through a cache
 and records which files a workload read during its first call, so later
-starts on that host read those files from local disk instead of the bucket.
+starts on that machine read those files from local disk instead of the bucket.
 
 Images are cached by content, so a workload whose image has not changed never
 waits for a build or conversion, and editing your code changes only the

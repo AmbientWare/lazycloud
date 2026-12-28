@@ -24,8 +24,8 @@ export function buildMetricData(metrics: Schemas["ContainerMetrics"]): MetricDat
       return {
         timestamp: point.timestamp,
         label: formatTimestamp(point.timestamp, "HH:mm:ss"),
-        cpuUsed: point.cpu_millicores,
-        cpuTotal: metrics.cpu_total_millicores,
+        cpuUsed: point.cpu_millis,
+        cpuTotal: metrics.cpu_total_millis,
         memoryUsed: point.memory_rss_bytes,
         memoryTotal: metrics.memory_total_bytes,
         gpuMemoryUsed: point.gpu_memory_used_bytes ?? 0,

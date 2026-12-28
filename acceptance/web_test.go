@@ -20,7 +20,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-const asgiApp = `
+const webApp = `
 import asyncio
 import json
 
@@ -71,16 +71,16 @@ async def service_app(scope, receive, send):
     await respond(send, 404, b"{}")
 
 
-service = app.asgi(name="service", concurrency=8)(service_app)
+service = app.web(name="service", concurrency=8)(service_app)
 `
 
-func asgiSpec(source, name, handler string, concurrency int) apitypes.WorkloadSpec {
+func webSpec(source, name, handler string, concurrency int) apitypes.WorkloadSpec {
 	s := spec(name, handler, source, &apitypes.HttpSpec{Kind: apitypes.HttpKindWeb})
 	s.Concurrency = &concurrency
 	return s
 }
 
-// heldEvents reads the first event of asgiApp's stream, which the app sent
+// heldEvents reads the first event of webApp's stream, which the app sent
 // before it waits for /proceed, then calls proceed and reads the rest.
 func heldEvents(t *testing.T, body io.ReadCloser, proceed func()) {
 	t.Helper()

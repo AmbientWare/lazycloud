@@ -1,5 +1,7 @@
 """Serve the base model and the adapter from one vLLM server with an OpenAI-compatible API."""
 
+from lazycloud import HealthCheck
+
 from .resources import (
     BASE_MODEL_DIR,
     BASE_MODEL_NAME,
@@ -21,7 +23,7 @@ SERVER_PORT = 8000
 SERVER_URL = f"http://sql-server.lora_sql.internal:{SERVER_PORT}/v1"
 
 sql_server = app.pod(
-    name="sql-server",
+    "sql-server",
     image=gpu_image,
     command=[
         "vllm",
@@ -42,7 +44,7 @@ sql_server = app.pod(
         str(SERVER_PORT),
     ],
     ports={"http": SERVER_PORT},
-    health_check_path="/health",
+    health_check=HealthCheck("/health"),
     gpu=GPUS,
     cpu=4,
     memory="16Gi",

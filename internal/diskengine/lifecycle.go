@@ -208,8 +208,8 @@ func (e *Engine) Detach(ctx context.Context, diskID string) error {
 // unmounting, disconnecting and stopping its daemon, and seals a head that
 // may hold writes nobody sealed so the next Publish uploads them. The writes
 // are crash-consistent: whatever had reached the file. Call it for every
-// disk List reports attached whose container no longer runs when the agent
-// starts. A disk with no local state, or detached with a head known to be
+// disk List reports attached at a mount of the agent whose container no
+// longer runs when the agent starts. A disk with no local state, or detached with a head known to be
 // empty, needs nothing.
 func (e *Engine) Recover(ctx context.Context, diskID string) error {
 	return e.withDisk(ctx, diskID, loadState, func(p diskPaths, state *diskState) error {
@@ -298,7 +298,10 @@ func (e *Engine) List(ctx context.Context) ([]LocalDisk, error) {
 		}
 		disk := LocalDisk{DiskID: entry.Name()}
 		if state != nil {
-			disk.Attached, disk.Lost = state.Attachment != nil, state.Lost
+			disk.Lost = state.Lost
+			if state.Attachment != nil {
+				disk.Mountpoint = state.Attachment.Mountpoint
+			}
 		}
 		disks = append(disks, disk)
 	}

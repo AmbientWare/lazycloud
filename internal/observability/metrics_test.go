@@ -40,10 +40,10 @@ func TestMetricSamplesComeOnlyFromTheAssignedHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metrics.StepSeconds != 5 || metrics.CpuTotalMillicores != 1000 || metrics.MemoryTotalBytes != 1<<28 || len(metrics.Points) != 2 {
+	if metrics.StepSeconds != 5 || metrics.CpuTotalMillis != 1000 || metrics.MemoryTotalBytes != 1<<28 || len(metrics.Points) != 2 {
 		t.Fatalf("metrics %+v", metrics)
 	}
-	if p := metrics.Points[1]; p.CpuMillicores != 1000 || p.MemoryRssBytes != 96<<20 || p.NetworkRecvBytes != 100 || p.GpuUtilizationPct != nil {
+	if p := metrics.Points[1]; p.CpuMillis != 1000 || p.MemoryRssBytes != 96<<20 || p.NetworkRecvBytes != 100 || p.GpuUtilizationPct != nil {
 		t.Fatalf("second point %+v", p)
 	}
 	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", now.Add(time.Minute))
@@ -101,7 +101,7 @@ func TestRollupFoldsMinutesAndKeepsWhatIsNotFolded(t *testing.T) {
 		t.Fatalf("%d minute points, step %d", len(metrics.Points), metrics.StepSeconds)
 	}
 	for i, p := range metrics.Points[:20] {
-		if p.IntervalMs != 60_000 || p.CpuMillicores != 200 || p.MemoryRssBytes != int64(12*i+11)<<20 || p.NetworkRecvBytes != 1200 {
+		if p.IntervalMs != 60_000 || p.CpuMillis != 200 || p.MemoryRssBytes != int64(12*i+11)<<20 || p.NetworkRecvBytes != 1200 {
 			t.Fatalf("minute %d: %+v", i, p)
 		}
 	}
@@ -180,7 +180,7 @@ func TestLifecycleCombinesTransitionsAndHostStages(t *testing.T) {
 	if *image.DurationMs != 1000 || image.Cached == nil || !*image.Cached || *lifecycle.Stages[0].DurationMs != 1000 {
 		t.Fatalf("image stage %+v, placement %+v", image, lifecycle.Stages[0])
 	}
-	if draining := lifecycle.Stages[3]; draining.FinishedAt != nil || lifecycle.State != apitypes.ContainerStateDraining || *lifecycle.Host != "h1" {
+	if draining := lifecycle.Stages[3]; draining.FinishedAt != nil || lifecycle.State != apitypes.ContainerStateDraining || *lifecycle.Machine != "h1" {
 		t.Fatalf("draining lifecycle %+v", lifecycle)
 	}
 	otherWS, _, _, _ := f.addFunction("other", "reports", "summarize", `{}`)

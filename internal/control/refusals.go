@@ -19,12 +19,14 @@ import (
 
 // RefusedError refuses a deploy before it changes anything, with every
 // reason its workloads would fail once deployed.
-type RefusedError struct{ Refusals []apitypes.DeploymentRefusal }
+type RefusedError struct {
+	Refusals []apitypes.DeploymentRefusal
+}
 
 func (e *RefusedError) Error() string {
 	lines := make([]string, len(e.Refusals))
 	for n, r := range e.Refusals {
-		lines[n] = fmt.Sprintf("%s %s: %s; %s", r.Kind, r.Name, r.Message, r.Remedy)
+		lines[n] = fmt.Sprintf("%s: %s; %s", r.Label, r.Message, r.Remedy)
 	}
 	return "the deploy is refused: " + strings.Join(lines, "; ")
 }
@@ -50,7 +52,7 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, app string, pru
 		return nil, nil, err
 	}
 	add := func(w apitypes.DeploymentPlanWorkload, gate apitypes.DeploymentGate, message, remedy string) {
-		out = append(out, apitypes.DeploymentRefusal{Kind: w.Kind, Name: w.Name, Gate: gate, Message: message, Remedy: remedy})
+		out = append(out, apitypes.DeploymentRefusal{Kind: w.Kind, Name: w.Name, Label: workloadLabel(w), Gate: gate, Message: message, Remedy: remedy})
 	}
 	floors := make([]billing.WarmFloors, len(workloads))
 	var floor billing.WarmFloors
@@ -68,7 +70,7 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, app string, pru
 			if devbox := w.PodKind != nil && *w.PodKind == apitypes.PodKindDevbox; devbox && d.MountPath == rootMountPath && d.SizeBytes < rootdisk.MinBytes {
 				add(w, apitypes.DiskMinimum,
 					fmt.Sprintf("the root disk %s is %s GiB, below the %s GiB a devbox needs", d.Name, rootdisk.GiB(d.SizeBytes), rootdisk.GiB(rootdisk.MinBytes)),
-					fmt.Sprintf("set disk to at least %s GiB", rootdisk.GiB(rootdisk.MinBytes)))
+					fmt.Sprintf("set root_disk to at least %s GiB", rootdisk.GiB(rootdisk.MinBytes)))
 			}
 		}
 		if w.Secrets != nil {
@@ -108,8 +110,14 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, app string, pru
 			lacks = slices.DeleteFunc(slices.Clone(*w.Secrets), func(name string) bool { return !slices.Contains(missing, name) })
 		}
 		if len(lacks) > 0 {
-			add(w, apitypes.MissingSecrets, "the workspace has no secret named "+strings.Join(lacks, ", "),
-				fmt.Sprintf("create it with `lazycloud secret create %s VALUE`", lacks[0]))
+			remedies := make([]string, len(lacks))
+			for i, name := range lacks {
+				remedies[i] = fmt.Sprintf("run `lazycloud secret create %s VALUE`", name)
+				if secrets.OfDatabase(name) {
+					remedies[i] = "list the database of " + name + " in the workload's databases"
+				}
+			}
+			add(w, apitypes.MissingSecrets, "the workspace has no secret named "+strings.Join(lacks, ", "), strings.Join(remedies, "; "))
 		}
 	}
 	slices.SortStableFunc(out, byWorkload)
@@ -136,6 +144,17 @@ func checkDeploy(ctx context.Context, db DBTX, workspace uuid.UUID, app string, 
 	return nil
 }
 
+func withoutDatabaseSecrets(workloads []apitypes.DeploymentPlanWorkload) []apitypes.DeploymentPlanWorkload {
+	out := slices.Clone(workloads)
+	for n, w := range out {
+		if w.Secrets != nil {
+			own := slices.DeleteFunc(slices.Clone(*w.Secrets), secrets.OfDatabase)
+			out[n].Secrets = &own
+		}
+	}
+	return out
+}
+
 func byWorkload(a, b apitypes.DeploymentRefusal) int {
 	return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 }
@@ -156,10 +175,10 @@ func imageRefusals(ctx context.Context, db DBTX, workspace uuid.UUID, specs []ap
 			continue
 		}
 		out = append(out, apitypes.DeploymentRefusal{
-			Kind: spec.Kind, Name: spec.Name, Gate: apitypes.DiskImage,
+			Kind: spec.Kind, Name: spec.Name, Label: labelled(spec), Gate: apitypes.DiskImage,
 			Message: fmt.Sprintf("the root disk %s of %s GiB is too small for its image's unpacked root of up to %s GiB",
 				root.Name, rootdisk.GiB(root.SizeBytes), rootdisk.GiB(unpacked)),
-			Remedy: fmt.Sprintf("set disk to at least %s GiB", rootdisk.GiB(need)),
+			Remedy: fmt.Sprintf("set root_disk to at least %s GiB", rootdisk.GiB(need)),
 		})
 	}
 	return out, nil
