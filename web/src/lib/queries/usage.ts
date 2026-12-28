@@ -2,7 +2,7 @@ import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { api, ok, type Schemas } from "@/lib/api/client";
 
-import { nextListCursor } from "./infinite-list";
+import { LIST_PAGE_SIZE, nextListCursor } from "./infinite-list";
 import { accountQueryKeys } from "./workspace-keys";
 
 export type UsageCostWindow = {
@@ -10,41 +10,31 @@ export type UsageCostWindow = {
   end: string;
 };
 
-export type UsageCostScope = {
-  groupBy: Schemas["UsageCostGroup"];
-  appId?: string;
-  workspaceId?: string;
-  workloadId?: string;
-  category?: Schemas["UsageCostCategory"];
-  limit?: number;
+export type UsageCostFilter = {
+  section?: Schemas["UsageCostSection"];
+  workspace_id?: string;
+  app_id?: string;
+  workload_id?: string;
+  without_app?: boolean;
 };
 
-export function accountCostsQueryOptions(window: UsageCostWindow, scope: UsageCostScope) {
-  const { groupBy, appId, workspaceId, workloadId, category, limit = 50 } = scope;
+export function accountCostsQueryOptions(
+  window: UsageCostWindow,
+  filter: UsageCostFilter,
+  groupBy: Schemas["UsageCostGroup"],
+) {
   return infiniteQueryOptions({
-    queryKey: accountQueryKeys.usage.costs({
-      start: window.start,
-      end: window.end,
-      groupBy,
-      appId: appId ?? null,
-      workspaceId: workspaceId ?? null,
-      workloadId: workloadId ?? null,
-      category: category ?? null,
-    }),
+    queryKey: accountQueryKeys.usage.costs({ ...window, ...filter, groupBy }),
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
       const page = await ok(
         api.GET("/v1/billing/costs", {
           params: {
             query: {
-              start: window.start,
-              end: window.end,
+              ...window,
+              ...filter,
               group_by: groupBy,
-              limit,
-              app_id: appId,
-              workspace_id: workspaceId,
-              workload_id: workloadId,
-              category,
+              limit: LIST_PAGE_SIZE,
               cursor: pageParam || undefined,
             },
           },
@@ -61,13 +51,14 @@ export function accountCostsQueryOptions(window: UsageCostWindow, scope: UsageCo
 export function accountCostSeriesQueryOptions(
   window: UsageCostWindow,
   bucket: Schemas["UsageCostBucket"],
+  filter: UsageCostFilter = {},
 ) {
   return queryOptions({
-    queryKey: accountQueryKeys.usage.series({ start: window.start, end: window.end, bucket }),
+    queryKey: accountQueryKeys.usage.series({ ...window, ...filter, bucket }),
     queryFn: () =>
       ok(
         api.GET("/v1/billing/cost-series", {
-          params: { query: { start: window.start, end: window.end, bucket } },
+          params: { query: { ...window, ...filter, bucket } },
         }),
       ),
     staleTime: 30_000,

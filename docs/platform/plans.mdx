@@ -32,8 +32,8 @@ subscription credit, and credit you buy. Purchased credit doesn't expire. Trial 
 subscription credit expire on their stated dates; Billing and `GET /v1/billing` list
 each credit with what is left and when it expires. Credit that expires first is
 spent first. Seats are the one exception: only credit you buy pays for them.
-Subscription fees bill separately. The Usage page breaks spend down by app and
-workload.
+Subscription fees bill separately. The Usage page breaks spend down by app,
+workload, and task, with databases, storage, image builds, and members apart.
 
 Idle charges come mostly from warm containers and running pods, so short
 [`keep_warm`](/concepts/cold-starts#keep-containers-warm) times and stopped pods keep

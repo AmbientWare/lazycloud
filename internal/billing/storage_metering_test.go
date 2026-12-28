@@ -65,10 +65,8 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 			t.Fatalf("a joined machine priced %d", want)
 		}
 	}
-	builds := apitypes.UsageCostCategoryImageBuild
-	page, err := f.billing.Costs(t.Context(), owner, CostQuery{
-		Start: base.Add(-time.Hour), End: stopped.Add(time.Hour), GroupBy: apitypes.UsageCostGroupTask, Category: &builds, Limit: 50,
-	})
+	builds := apitypes.UsageCostSectionImageBuild
+	page, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: CostScope{Start: base.Add(-time.Hour), End: stopped.Add(time.Hour), Section: &builds}, GroupBy: apitypes.UsageCostGroupTask, Limit: 50})
 	if err != nil || len(page.Rows) != 1 || page.Rows[0].ImageBuildId == nil || *page.Rows[0].ImageBuildId != build || page.Rows[0].ImageId == nil {
 		t.Fatalf("image build rows %+v %v", page.Rows, err)
 	}
@@ -178,7 +176,7 @@ func TestStorageIsMeteredAndShownOnTheUsagePage(t *testing.T) {
 	}
 
 	start, end := created.Truncate(24*time.Hour), closed.Add(time.Hour)
-	page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: start, End: end, GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
+	page, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: CostScope{Start: start, End: end}, GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,29 +196,20 @@ func TestStorageIsMeteredAndShownOnTheUsagePage(t *testing.T) {
 		t.Fatalf("disk row %+v", r)
 	}
 	if r := rows[string(apitypes.UsageCostCategoryVolume)]; r.VolumeId == nil || *r.VolumeId != volume || r.VolumeName == nil || *r.VolumeName != "data" ||
-		len(r.Components) != 1 || r.Components[0].Dimension != apitypes.BilledDimensionVolumeStorage {
+		len(r.Components) != 1 || r.Components[0].Component != apitypes.UsageCostComponentKindVolumeStorage {
 		t.Fatalf("volume row %+v", r)
 	}
 	if r := rows["app"]; r.AppId == nil || *r.AppId != rel.app {
 		t.Fatalf("app row with its artifacts %+v", r)
 	}
-	byWorkload, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: start, End: end, GroupBy: apitypes.UsageCostGroupWorkload, App: &rel.app, Limit: 50})
+	byWorkload, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: CostScope{Start: start, End: end, App: &rel.app}, GroupBy: apitypes.UsageCostGroupWorkload, Limit: 50})
 	if err != nil || len(byWorkload.Rows) != 1 || byWorkload.Rows[0].WorkloadName == nil {
 		t.Fatalf("an app's artifacts by workload: %+v %v", byWorkload.Rows, err)
 	}
-	series, err := f.billing.CostSeries(t.Context(), owner, start, start.Add(48*time.Hour), apitypes.Day)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dimensions := map[apitypes.BilledDimension]bool{}
-	for _, i := range series.Intervals {
-		for _, d := range i.Dimensions {
-			dimensions[d.Dimension] = true
-		}
-	}
-	if !dimensions[apitypes.BilledDimensionDisk] || !dimensions[apitypes.BilledDimensionVolumeStorage] || series.CostNanos != page.CostNanos {
-		t.Fatalf("series dimensions %v, cost %d against the page's %d", dimensions, series.CostNanos, page.CostNanos)
-	}
+	f.bills(owner, CostScope{Start: start, End: start.Add(48 * time.Hour)}, map[apitypes.UsageCostSection][]apitypes.UsageCostComponentKind{
+		apitypes.UsageCostSectionApp:     {apitypes.UsageCostComponentKindArtifacts},
+		apitypes.UsageCostSectionStorage: {apitypes.UsageCostComponentKindDisk, apitypes.UsageCostComponentKindVolumeStorage},
+	})
 
 	type shown struct {
 		name    string
@@ -228,7 +217,7 @@ func TestStorageIsMeteredAndShownOnTheUsagePage(t *testing.T) {
 	}
 	names := func() map[string]shown {
 		t.Helper()
-		page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: start, End: end, GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
+		page, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: CostScope{Start: start, End: end}, GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -329,7 +318,7 @@ func TestAPodsAndASandboxsEgressIsPricedAndShownOnTheirCostRows(t *testing.T) {
 	f.meter()
 	shown := func(group apitypes.UsageCostGroup) map[uuid.UUID]row {
 		t.Helper()
-		page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: sent.Add(-time.Hour), End: sent.Add(time.Hour), GroupBy: group, Limit: 50})
+		page, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: CostScope{Start: sent.Add(-time.Hour), End: sent.Add(time.Hour)}, GroupBy: group, Limit: 50})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -700,12 +689,12 @@ func TestSeatsBillTheTimeTheyAreHeld(t *testing.T) {
 		t.Fatalf("seats first seen after %s bill from %s", before, taken)
 	}
 	pass("two seats", 2*MeteringPeriod, 2)
-	page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: time.Now().Add(-24 * time.Hour), End: time.Now().Add(time.Hour), GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
+	page, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: CostScope{Start: time.Now().Add(-24 * time.Hour), End: time.Now().Add(time.Hour)}, GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
 	if err != nil || len(page.Rows) != 1 || page.Rows[0].WorkspaceId != nil || page.Rows[0].CostNanos == 0 ||
 		page.Rows[0].Category == nil || *page.Rows[0].Category != apitypes.UsageCostCategorySeats {
 		t.Fatalf("the account's seat row %+v: %v", page.Rows, err)
 	}
-	scoped, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: page.Start, End: page.End, GroupBy: apitypes.UsageCostGroupApp, Workspace: &ws, Limit: 50})
+	scoped, err := f.billing.Costs(t.Context(), owner, CostQuery{CostScope: CostScope{Start: page.Start, End: page.End, Workspace: &ws}, GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
 	if err != nil || len(scoped.Rows) != 0 || scoped.CostNanos != 0 {
 		t.Fatalf("seats in one workspace's costs %+v: %v", scoped, err)
 	}
@@ -722,4 +711,46 @@ func TestSeatsBillTheTimeTheyAreHeld(t *testing.T) {
 	dbtest.Exec(t, f.pool, "delete from workspace_members where user_id = $1", members[1])
 	pass("one seat until it is seen dropped", MeteringPeriod, 1)
 	pass("no seats", 2*time.Hour, 0)
+}
+
+func (f *fixture) bills(owner uuid.UUID, scope CostScope, want map[apitypes.UsageCostSection][]apitypes.UsageCostComponentKind) {
+	f.t.Helper()
+	whole, err := f.billing.CostSeries(f.t.Context(), owner, scope, apitypes.Day)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var total int64
+	got := map[apitypes.UsageCostSection][]apitypes.UsageCostComponentKind{}
+	for _, part := range whole.Sections {
+		total += part.CostNanos
+		scope.Section = &part.Section
+		series, err := f.billing.CostSeries(f.t.Context(), owner, scope, apitypes.Day)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		page, err := f.billing.Costs(f.t.Context(), owner, CostQuery{CostScope: scope, GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		charted, listed := map[apitypes.UsageCostComponentKind]int64{}, map[apitypes.UsageCostComponentKind]int64{}
+		for _, i := range series.Intervals {
+			for _, c := range i.Components {
+				charted[c.Component] += c.CostNanos
+			}
+		}
+		for _, r := range page.Rows {
+			for _, c := range r.Components {
+				if c.CostNanos > 0 {
+					listed[c.Component] += c.CostNanos
+				}
+			}
+		}
+		if !maps.Equal(charted, listed) || series.CostNanos != part.CostNanos || page.CostNanos != part.CostNanos {
+			f.t.Fatalf("%s costs %d; its series is %d of %v and its rows %d of %v", part.Section, part.CostNanos, series.CostNanos, charted, page.CostNanos, listed)
+		}
+		got[part.Section] = slices.Sorted(maps.Keys(charted))
+	}
+	if !maps.EqualFunc(got, want, slices.Equal) || total != whole.CostNanos {
+		f.t.Fatalf("the bill's parts are %v adding to %d of %d, want %v", got, total, whole.CostNanos, want)
+	}
 }
