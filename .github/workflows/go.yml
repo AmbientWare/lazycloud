@@ -123,7 +123,8 @@ jobs:
           registry-role: ${{ vars.AWS_TEST_IMAGES_ROLE_ARN }}
       - name: Object store for layers and volumes
         run: docker compose -f compose.test.yaml up -d --wait object-store-bootstrap
-      - run: deploy/local/host-runtime.sh general
+      - run: deploy/local/host-runtime.sh agent
+      - run: deploy/local/host-runtime.sh host
       - name: Docker set up as on a database pool host
         id: database-host
         run: |

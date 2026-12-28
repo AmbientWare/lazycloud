@@ -59,6 +59,10 @@ snapshotter with CI's script. It mounts the
 main checkout, worktrees included, at the same path, so edits need no copy,
 and reaches the compose test stack on this machine, which must be up.
 
+- `all` runs every host test, in three VMs side by side, in about seven
+  minutes. The first run creates the other two, `lazycloud-test-agent` and
+  `lazycloud-test-host`. The three hold up to 32 GiB of memory; a command
+  below runs in one of them when `LAZYCLOUD_VM_NAME` names it.
 - `up` creates or starts the VM, marks it a host-test machine and installs
   this tree's snapshotter while no container runs there. The first takes
   about three minutes after a one-time 1.8 GB image download; later ones

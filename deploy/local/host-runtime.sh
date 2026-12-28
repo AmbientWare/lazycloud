@@ -5,9 +5,9 @@
 # tests in files that carry the hostruntime tag; the rest of each package
 # needs no host and runs with go test ./....
 #
-# Usage: deploy/local/host-runtime.sh general|database
-#   general   every suite on Docker as most hosts have it, and what gVisor
-#             changes once more under it
+# Usage: deploy/local/host-runtime.sh agent|host|database
+#   agent     the agent's suite, and what gVisor changes once more under it
+#   host      the image, supervisor and disk engine suites
 #   database  the suites that need a database pool host's Docker
 #             (install-snapshotter.sh --database-host)
 #
@@ -34,13 +34,17 @@ suite() {
 }
 
 case "${1:-}" in
-  general)
+  agent)
+    deploy/local/fetch-geesefs.sh
+    suite ./internal/agent -race -skip "$database"
+    LAZYCLOUD_TEST_OCI_RUNTIME=runsc suite ./internal/agent -race -run "$gvisor"
+    ;;
+  host)
     deploy/local/fetch-geesefs.sh
     # It converts every layer of a real image, which the race detector makes
     # several times slower.
     suite ./internal/imagefs
-    suite "./internal/agent ./internal/imagefs/snapshotter" -race -skip "$database"
-    LAZYCLOUD_TEST_OCI_RUNTIME=runsc suite ./internal/agent -race -run "$gvisor"
+    suite ./internal/imagefs/snapshotter -race
     suite ./cmd/agent -race
     suite ./internal/supervisor -race
     suite ./internal/diskengine -race
@@ -49,7 +53,7 @@ case "${1:-}" in
     suite ./internal/agent -race -run "$database"
     suite ./internal/databases
     ;;
-  *) echo "usage: $0 general|database" >&2; exit 2 ;;
+  *) echo "usage: $0 agent|host|database" >&2; exit 2 ;;
 esac
 
 results() { sed -n "s/^ *--- $1: \\([^ ]*\\) .*/\\1/p" "$log" | sort -u; }
