@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -35,16 +36,20 @@ var ErrCostWindowTooLarge error = &apitypes.Error{
 	Code: apitypes.Unavailable, Message: "this window holds too much usage to answer in time; ask for a shorter one",
 }
 
-// CostQuery selects the account's usage cost over [Start, End).
-type CostQuery struct {
+type CostScope struct {
 	Start, End time.Time
-	GroupBy    apitypes.UsageCostGroup
 	Workspace  *uuid.UUID
 	App        *uuid.UUID
 	Workload   *uuid.UUID
-	Category   *apitypes.UsageCostCategory
-	Cursor     string
-	Limit      int
+	Section    *apitypes.UsageCostSection
+	WithoutApp bool
+}
+
+type CostQuery struct {
+	CostScope
+	GroupBy apitypes.UsageCostGroup
+	Cursor  string
+	Limit   int
 }
 
 type costCursor struct {
@@ -58,11 +63,11 @@ type costCursor struct {
 	Build     uuid.UUID `json:"b"`
 }
 
-func checkWindow(start, end time.Time) error {
-	if !end.After(start) {
+func (s CostScope) check() error {
+	if !s.End.After(s.Start) {
 		return apitypes.Invalid("a cost window must end after it starts")
 	}
-	if end.Sub(start) > maxCostWindow {
+	if s.End.Sub(s.Start) > maxCostWindow {
 		return apitypes.Invalid("a cost window may span at most 400 days")
 	}
 	return nil
@@ -79,7 +84,7 @@ func checkWindow(start, end time.Time) error {
 // by the time they ran, leaving idle container time on the workload's row
 // and its network egress on a row of its own.
 func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apitypes.UsageCostPage, error) {
-	if err := checkWindow(q.Start, q.End); err != nil {
+	if err := q.check(); err != nil {
 		return apitypes.UsageCostPage{}, err
 	}
 	size := database.PageSize[int32](q.Limit)
@@ -87,9 +92,7 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 		ByWorkload: q.GroupBy != apitypes.UsageCostGroupApp, ByTask: q.GroupBy == apitypes.UsageCostGroupTask,
 		UserID: user, StartAt: q.Start, EndAt: q.End, PeriodSeconds: MeteringPeriod.Seconds(),
 		WorkspaceID: q.Workspace, AppID: q.App, WorkloadID: q.Workload, RowLimit: size + 1,
-	}
-	if q.Category != nil {
-		params.Category = string(*q.Category)
+		Section: string(pick.Value(q.Section)), WithoutApp: q.WithoutApp,
 	}
 	if q.Cursor != "" {
 		var c costCursor
@@ -115,7 +118,7 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 		}
 		total, err = read.WindowCost(ctx, WindowCostParams{
 			UserID: user, StartAt: q.Start, EndAt: q.End, WorkspaceID: q.Workspace, AppID: q.App, WorkloadID: q.Workload,
-			Category: params.Category,
+			Section: params.Section, WithoutApp: params.WithoutApp,
 		})
 		if err != nil {
 			return fmt.Errorf("window total: %w", err)
@@ -202,41 +205,50 @@ func costRow(r CostRowsRow) apitypes.UsageCostRow {
 			out.Category = &c
 		}
 	}
-	compute := apitypes.BilledDimensionComputeRuntime
 	if r.Seconds > 0 {
 		out.Components = append(out.Components,
-			apitypes.UsageCostComponent{Dimension: compute, Component: apitypes.UsageCostComponentKindContainerTime, Quantity: float32(r.Seconds), CostNanos: r.ContainerNanos},
-			apitypes.UsageCostComponent{Dimension: compute, Component: apitypes.UsageCostComponentKindCpu, Quantity: float32(r.CoreSeconds), CostNanos: r.CpuNanos},
-			apitypes.UsageCostComponent{Dimension: compute, Component: apitypes.UsageCostComponentKindMemory, Quantity: float32(r.GibSeconds), CostNanos: r.MemoryNanos},
+			apitypes.UsageCostComponent{Component: apitypes.UsageCostComponentKindContainerTime, Quantity: float32(r.Seconds), CostNanos: r.ContainerNanos},
+			apitypes.UsageCostComponent{Component: apitypes.UsageCostComponentKindCpu, Quantity: float32(r.CoreSeconds), CostNanos: r.CpuNanos},
+			apitypes.UsageCostComponent{Component: apitypes.UsageCostComponentKindMemory, Quantity: float32(r.GibSeconds), CostNanos: r.MemoryNanos},
 		)
 	}
 	if r.CardSeconds > 0 {
 		out.Components = append(out.Components, apitypes.UsageCostComponent{
-			Dimension: compute, Component: apitypes.UsageCostComponentKindGpu, Quantity: float32(r.CardSeconds), CostNanos: r.GpuNanos,
+			Component: apitypes.UsageCostComponentKindGpu, Quantity: float32(r.CardSeconds), CostNanos: r.GpuNanos,
 		})
 	}
-	if r.VolumeGibSeconds > 0 || r.VolumeNanos > 0 {
-		out.Components = append(out.Components, apitypes.UsageCostComponent{
-			Dimension: apitypes.BilledDimensionVolumeStorage, Component: apitypes.UsageCostComponentKindVolumeStorage,
-			Quantity: float32(r.VolumeGibSeconds), CostNanos: r.VolumeNanos,
-		})
+	for _, stored := range []struct {
+		kind       apitypes.UsageCostComponentKind
+		gibSeconds float64
+		nanos      int64
+	}{
+		{apitypes.UsageCostComponentKindVolumeStorage, r.VolumeGibSeconds, r.VolumeNanos},
+		{apitypes.UsageCostComponentKindArtifacts, r.ArtifactGibSeconds, r.ArtifactNanos},
+		{apitypes.UsageCostComponentKindBackup, r.BackupGibSeconds, r.BackupNanos},
+	} {
+		if stored.gibSeconds > 0 || stored.nanos > 0 {
+			out.Components = append(out.Components, apitypes.UsageCostComponent{
+				Component: stored.kind,
+				Quantity:  float32(stored.gibSeconds), CostNanos: stored.nanos,
+			})
+		}
 	}
 	if r.DiskGibSeconds > 0 || r.DiskNanos > 0 {
 		out.Components = append(out.Components, apitypes.UsageCostComponent{
-			Dimension: apitypes.BilledDimensionDisk, Component: apitypes.UsageCostComponentKindDisk,
-			Quantity: float32(r.DiskGibSeconds), CostNanos: r.DiskNanos,
+			Component: apitypes.UsageCostComponentKindDisk,
+			Quantity:  float32(r.DiskGibSeconds), CostNanos: r.DiskNanos,
 		})
 	}
 	if r.EgressGib > 0 || r.EgressNanos > 0 {
 		out.Components = append(out.Components, apitypes.UsageCostComponent{
-			Dimension: apitypes.BilledDimensionNetworkEgress, Component: apitypes.UsageCostComponentKindEgress,
-			Quantity: float32(r.EgressGib), CostNanos: r.EgressNanos,
+			Component: apitypes.UsageCostComponentKindEgress,
+			Quantity:  float32(r.EgressGib), CostNanos: r.EgressNanos,
 		})
 	}
 	if r.SeatSeconds > 0 {
 		out.Components = append(out.Components, apitypes.UsageCostComponent{
-			Dimension: apitypes.BilledDimensionSeats, Component: apitypes.UsageCostComponentKindSeats,
-			Quantity: float32(r.SeatSeconds), CostNanos: r.SeatNanos,
+			Component: apitypes.UsageCostComponentKindSeats,
+			Quantity:  float32(r.SeatSeconds), CostNanos: r.SeatNanos,
 		})
 	}
 	if out.Components == nil {
@@ -245,47 +257,82 @@ func costRow(r CostRowsRow) apitypes.UsageCostRow {
 	return out
 }
 
-// CostSeries is the account's spend over [start, end) in whole buckets from
-// start, every bucket present, and how much of it subscription credit
-// covered.
-func (b *Billing) CostSeries(ctx context.Context, user uuid.UUID, start, end time.Time, bucket apitypes.UsageCostBucket) (apitypes.UsageCostSeries, error) {
-	if err := checkWindow(start, end); err != nil {
+func (b *Billing) CostSeries(ctx context.Context, user uuid.UUID, scope CostScope, bucket apitypes.UsageCostBucket) (apitypes.UsageCostSeries, error) {
+	if err := scope.check(); err != nil {
 		return apitypes.UsageCostSeries{}, err
 	}
 	width := 24 * time.Hour
 	if bucket == apitypes.Hour {
 		width = time.Hour
 	}
-	count := int(arith.CeilDiv(end.Sub(start), width))
+	count := int(arith.CeilDiv(scope.End.Sub(scope.Start), width))
 	if count > maxCostIntervals {
 		return apitypes.UsageCostSeries{}, apitypes.Invalid(
 			"a cost series holds at most %d intervals; this window is %d of them", maxCostIntervals, count)
 	}
-	rows, err := b.queries.CostBuckets(ctx, CostBucketsParams{UserID: user, StartAt: start, EndAt: end, WidthSeconds: width.Seconds()})
+	rows, err := b.queries.CostBuckets(ctx, CostBucketsParams{
+		UserID: user, StartAt: scope.Start, EndAt: scope.End, WidthSeconds: width.Seconds(),
+		WorkspaceID: scope.Workspace, AppID: scope.App, WorkloadID: scope.Workload,
+		Section: string(pick.Value(scope.Section)), WithoutApp: scope.WithoutApp,
+	})
 	if err != nil {
 		return apitypes.UsageCostSeries{}, fmt.Errorf("read cost buckets: %w", err)
 	}
-	covered, err := b.queries.SubscriptionCovered(ctx, SubscriptionCoveredParams{UserID: user, StartAt: start, EndAt: end})
+	covered, err := b.queries.SubscriptionCovered(ctx, SubscriptionCoveredParams{UserID: user, StartAt: scope.Start, EndAt: scope.End})
 	if err != nil {
 		return apitypes.UsageCostSeries{}, fmt.Errorf("read subscription coverage: %w", err)
 	}
-	costs := make(map[int32][]apitypes.UsageCostDimension, len(rows))
-	for _, r := range rows {
-		costs[r.Bucket] = append(costs[r.Bucket], apitypes.UsageCostDimension{Dimension: apitypes.BilledDimension(r.Dimension), CostNanos: r.CostNanos})
-	}
 	out := apitypes.UsageCostSeries{
-		Start: start, End: end, Currency: Currency, Bucket: bucket, SubscriptionCreditNanos: covered,
-		Intervals: make([]apitypes.UsageCostInterval, count),
+		Start: scope.Start, End: scope.End, Currency: Currency, Bucket: bucket, SubscriptionCreditNanos: covered,
+		Sections: []apitypes.UsageCostSectionTotal{}, Intervals: make([]apitypes.UsageCostInterval, count),
 	}
-	for n := range count {
-		from := start.Add(time.Duration(n) * width)
-		interval := apitypes.UsageCostInterval{StartedAt: from, EndedAt: pick.Earlier(from.Add(width), end), Dimensions: []apitypes.UsageCostDimension{}}
-		for _, d := range costs[int32(n)] {
-			interval.CostNanos += d.CostNanos
-			interval.Dimensions = append(interval.Dimensions, d)
+	for n := range out.Intervals {
+		from := scope.Start.Add(time.Duration(n) * width)
+		out.Intervals[n] = apitypes.UsageCostInterval{
+			StartedAt: from, EndedAt: pick.Earlier(from.Add(width), scope.End), Components: []apitypes.UsageCostIntervalComponent{},
 		}
-		out.CostNanos += interval.CostNanos
-		out.Intervals[n] = interval
+	}
+	for _, r := range rows {
+		interval, section := &out.Intervals[r.Bucket], apitypes.UsageCostSection(r.Section)
+		at := slices.IndexFunc(out.Sections, func(t apitypes.UsageCostSectionTotal) bool { return t.Section == section })
+		if at < 0 {
+			at = len(out.Sections)
+			out.Sections = append(out.Sections, apitypes.UsageCostSectionTotal{Section: section})
+		}
+		out.CostNanos += r.CostNanos
+		interval.CostNanos += r.CostNanos
+		out.Sections[at].CostNanos += r.CostNanos
+		for _, part := range r.components() {
+			at := slices.IndexFunc(interval.Components, func(c apitypes.UsageCostIntervalComponent) bool { return c.Component == part.Component })
+			switch {
+			case part.CostNanos == 0:
+			case at < 0:
+				interval.Components = append(interval.Components, part)
+			default:
+				interval.Components[at].CostNanos += part.CostNanos
+			}
+		}
 	}
 	return out, nil
+}
+
+func (r CostBucketsRow) components() []apitypes.UsageCostIntervalComponent {
+	stored := apitypes.UsageCostComponentKindDisk
+	switch r.SourceKind {
+	case kindVolume:
+		stored = apitypes.UsageCostComponentKindVolumeStorage
+	case kindArtifacts:
+		stored = apitypes.UsageCostComponentKindArtifacts
+	case kindDatabaseBackup:
+		stored = apitypes.UsageCostComponentKindBackup
+	}
+	return []apitypes.UsageCostIntervalComponent{
+		{Component: apitypes.UsageCostComponentKindContainerTime, CostNanos: r.ContainerNanos},
+		{Component: apitypes.UsageCostComponentKindCpu, CostNanos: r.CpuNanos},
+		{Component: apitypes.UsageCostComponentKindMemory, CostNanos: r.MemoryNanos},
+		{Component: apitypes.UsageCostComponentKindGpu, CostNanos: r.GpuNanos},
+		{Component: stored, CostNanos: r.StorageNanos},
+		{Component: apitypes.UsageCostComponentKindEgress, CostNanos: r.EgressNanos},
+		{Component: apitypes.UsageCostComponentKindSeats, CostNanos: r.SeatNanos},
+	}
 }

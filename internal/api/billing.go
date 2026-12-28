@@ -114,9 +114,12 @@ func (s *server) ListCosts(ctx context.Context, req ListCostsRequestObject) (Lis
 		return nil, err
 	}
 	q := billing.CostQuery{
-		Start: req.Params.Start, End: req.Params.End, GroupBy: pick.Or(req.Params.GroupBy, apitypes.UsageCostGroupApp),
-		Workspace: req.Params.WorkspaceId, App: req.Params.AppId, Workload: req.Params.WorkloadId, Category: req.Params.Category,
-		Cursor: pick.Value(req.Params.Cursor), Limit: pick.Or(req.Params.Limit, 50),
+		CostScope: billing.CostScope{
+			Start: req.Params.Start, End: req.Params.End, Workspace: req.Params.WorkspaceId, App: req.Params.AppId,
+			Workload: req.Params.WorkloadId, Section: req.Params.Section, WithoutApp: pick.Value(req.Params.WithoutApp),
+		},
+		GroupBy: pick.Or(req.Params.GroupBy, apitypes.UsageCostGroupApp),
+		Cursor:  pick.Value(req.Params.Cursor), Limit: pick.Or(req.Params.Limit, 50),
 	}
 	page, err := s.owners.Billing.Costs(ctx, uuid.UUID(p.User), q)
 	if err != nil {
@@ -130,7 +133,10 @@ func (s *server) GetCostSeries(ctx context.Context, req GetCostSeriesRequestObje
 	if err != nil {
 		return nil, err
 	}
-	series, err := s.owners.Billing.CostSeries(ctx, uuid.UUID(p.User), req.Params.Start, req.Params.End, pick.Or(req.Params.Bucket, apitypes.Day))
+	series, err := s.owners.Billing.CostSeries(ctx, uuid.UUID(p.User), billing.CostScope{
+		Start: req.Params.Start, End: req.Params.End, Workspace: req.Params.WorkspaceId, App: req.Params.AppId,
+		Workload: req.Params.WorkloadId, Section: req.Params.Section, WithoutApp: pick.Value(req.Params.WithoutApp),
+	}, pick.Or(req.Params.Bucket, apitypes.Day))
 	if err != nil {
 		return nil, err
 	}

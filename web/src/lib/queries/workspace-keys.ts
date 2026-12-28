@@ -1,4 +1,6 @@
 import type { Schemas } from "@/lib/api/client";
+
+import type { UsageCostFilter, UsageCostWindow } from "./usage";
 import type { LogSource } from "@/lib/api/logs";
 
 import type { AccountActivityRange } from "./account-metrics";
@@ -23,21 +25,11 @@ type AccountActivityKeyParts = {
   limit: number;
 };
 
-type AccountCostKeyParts = {
-  start: string;
-  end: string;
-  groupBy: Schemas["UsageCostGroup"];
-  appId: string | null;
-  workspaceId: string | null;
-  workloadId: string | null;
-  category: Schemas["UsageCostCategory"] | null;
-};
+type AccountCostKeyParts = UsageCostWindow &
+  UsageCostFilter & { groupBy: Schemas["UsageCostGroup"] };
 
-type AccountCostSeriesKeyParts = {
-  start: string;
-  end: string;
-  bucket: Schemas["UsageCostBucket"];
-};
+type AccountCostSeriesKeyParts = UsageCostWindow &
+  UsageCostFilter & { bucket: Schemas["UsageCostBucket"] };
 
 const workspaceRoot = (workspaceId: string) => ["workspace", workspaceId] as const;
 

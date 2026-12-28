@@ -3360,9 +3360,8 @@ paths:
           in: query
           description: Only this workload's usage, such as its runs by task.
           schema: { type: string, format: uuid }
-        - name: category
-          in: query
-          schema: { $ref: "#/components/schemas/UsageCostCategory" }
+        - $ref: "#/components/parameters/CostSection"
+        - $ref: "#/components/parameters/CostWithoutApp"
         - $ref: "#/components/parameters/Cursor"
         - name: limit
           in: query
@@ -3390,6 +3389,17 @@ paths:
         - name: bucket
           in: query
           schema: { $ref: "#/components/schemas/UsageCostBucket" }
+        - name: workspace_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: app_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: workload_id
+          in: query
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/CostSection"
+        - $ref: "#/components/parameters/CostWithoutApp"
       responses:
         "200":
           description: The series
@@ -4817,6 +4827,16 @@ components:
       required: true
       description: After start, and at most 400 days later.
       schema: { type: string, format: date-time }
+    CostSection:
+      name: section
+      in: query
+      description: Only this part of the bill.
+      schema: { $ref: "#/components/schemas/UsageCostSection" }
+    CostWithoutApp:
+      name: without_app
+      in: query
+      description: Only usage that belongs to no app.
+      schema: { type: boolean, default: false }
 
   responses:
     Error:
@@ -9579,30 +9599,32 @@ components:
       type: string
       enum: [database, image-build, disk, volume, seats, unattributed, network]
 
+    UsageCostSection:
+      description: >-
+        The parts of the bill; all usage is in one. app holds every app and
+        usage outside any app, storage the disks and volumes, and database
+        all a database bills, its disks and backups included.
+      type: string
+      enum: [app, database, storage, image-build, seats]
+
     UsageCostBucket:
       type: string
       enum: [hour, day]
       default: day
 
-    BilledDimension:
-      description: The invoice line a component rolls up into.
-      type: string
-      enum: [compute_runtime, network_egress, volume_storage, disk, seats]
-
     UsageCostComponentKind:
       description: >-
         What a quantity counts: container_time in seconds, cpu in
-        core-seconds, memory, volume_storage and disk in GiB-seconds, gpu in
-        card-seconds, egress in GiB, seats in seat-seconds. A disk's cost
-        includes its declared size while held.
+        core-seconds, memory, volume_storage, artifacts, backup and disk in
+        GiB-seconds, gpu in card-seconds, egress in GiB, seats in
+        seat-seconds. A disk's cost includes its declared size while held.
       type: string
-      enum: [container_time, cpu, memory, gpu, volume_storage, disk, egress, seats]
+      enum: [container_time, cpu, memory, gpu, volume_storage, artifacts, backup, disk, egress, seats]
 
     UsageCostComponent:
       type: object
-      required: [dimension, component, quantity, cost_nanos]
+      required: [component, quantity, cost_nanos]
       properties:
-        dimension: { $ref: "#/components/schemas/BilledDimension" }
         component: { $ref: "#/components/schemas/UsageCostComponentKind" }
         quantity: { type: number }
         cost_nanos: { type: integer, format: int64 }
@@ -9687,26 +9709,33 @@ components:
 
     UsageCostInterval:
       type: object
-      required: [started_at, ended_at, cost_nanos, dimensions]
+      required: [started_at, ended_at, cost_nanos, components]
       properties:
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
         cost_nanos: { type: integer, format: int64 }
-        dimensions:
-          description: Only the invoice lines metered in the interval.
+        components:
+          description: Only the components that cost something in the interval.
           type: array
-          items: { $ref: "#/components/schemas/UsageCostDimension" }
+          items: { $ref: "#/components/schemas/UsageCostIntervalComponent" }
 
-    UsageCostDimension:
+    UsageCostIntervalComponent:
       type: object
-      required: [dimension, cost_nanos]
+      required: [component, cost_nanos]
       properties:
-        dimension: { $ref: "#/components/schemas/BilledDimension" }
+        component: { $ref: "#/components/schemas/UsageCostComponentKind" }
+        cost_nanos: { type: integer, format: int64 }
+
+    UsageCostSectionTotal:
+      type: object
+      required: [section, cost_nanos]
+      properties:
+        section: { $ref: "#/components/schemas/UsageCostSection" }
         cost_nanos: { type: integer, format: int64 }
 
     UsageCostSeries:
       type: object
-      required: [start, end, currency, bucket, cost_nanos, subscription_credit_nanos, intervals]
+      required: [start, end, currency, bucket, cost_nanos, subscription_credit_nanos, sections, intervals]
       properties:
         start: { type: string, format: date-time }
         end: { type: string, format: date-time }
@@ -9714,9 +9743,17 @@ components:
         bucket: { $ref: "#/components/schemas/UsageCostBucket" }
         cost_nanos: { type: integer, format: int64 }
         subscription_credit_nanos:
-          description: Usage in the window that subscription credit covered.
+          description: >-
+            The account's usage in the window that subscription credit
+            covered, whatever the filters.
           type: integer
           format: int64
+        sections:
+          description: >-
+            The parts of the bill with usage in the window, free usage
+            included.
+          type: array
+          items: { $ref: "#/components/schemas/UsageCostSectionTotal" }
         intervals:
           type: array
           items: { $ref: "#/components/schemas/UsageCostInterval" }
