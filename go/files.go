@@ -256,7 +256,7 @@ func (i ImageFile) link(ctx context.Context) (string, error) {
 var errFileWithoutTask = errors.New("a File in a result is saved as an artifact of its task, and only a function has one; return bytes or a URL")
 
 func publish(ctx context.Context, artifact Artifact) (string, error) {
-	if TaskID(ctx) == "" {
+	if CurrentTaskID(ctx) == "" {
 		return "", errFileWithoutTask
 	}
 	saved, err := artifact.Save(ctx)

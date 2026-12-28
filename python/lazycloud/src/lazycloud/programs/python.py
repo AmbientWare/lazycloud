@@ -36,7 +36,7 @@ def load_module(file: Path) -> tuple[AppFunctions, ...]:
             f"{file} defines no app",
             hint='Create one with lazycloud.App("name"), or import the one its workloads use.',
         )
-    return tuple(app.definition() for app in apps.values())
+    return tuple(app._functions() for app in apps.values())
 
 
 def _enter_project(file: Path) -> None:

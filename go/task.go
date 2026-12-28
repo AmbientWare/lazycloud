@@ -372,9 +372,9 @@ func (c platform) cancelTasks(ctx context.Context, ids []uuid.UUID) error {
 	defer stop()
 	var failures []error
 	for batch := range slices.Chunk(ids, maxTaskBatch) {
-		_, err := retry(ctx, c.reads(), func() (api.StopTasksResponse, error) {
-			return fetch[api.StopTasksResponse](ctx, c, apiRequest{
-				method: http.MethodPost, path: []string{"tasks", "stop"}, body: api.StopTasksRequest{TaskIds: batch},
+		_, err := retry(ctx, c.reads(), func() (api.CancelTasksResponse, error) {
+			return fetch[api.CancelTasksResponse](ctx, c, apiRequest{
+				method: http.MethodPost, path: []string{"tasks", "cancel"}, body: api.CancelTasksRequest{TaskIds: batch},
 			})
 		})
 		if err != nil {

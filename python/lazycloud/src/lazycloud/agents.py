@@ -7,10 +7,13 @@ from enum import StrEnum
 from functools import cache
 from urllib.parse import quote
 
-from lazycloud._shared.image_building.authoring import LinuxArchitecture
+from lazycloud._shared.image_building.authoring import Architecture
+from lazycloud.exceptions import ImageBuildError
 
 
-class AgentHarness(StrEnum):
+class Agent(StrEnum):
+    """A coding agent a devbox can install."""
+
     Codex = "codex"
     ClaudeCode = "claude"
     OpenCode = "opencode"
@@ -36,7 +39,7 @@ class AgentInstallation:
 
 
 AGENT_INSTALLATIONS = {
-    AgentHarness.Codex: AgentInstallation(
+    Agent.Codex: AgentInstallation(
         "Codex",
         "@openai/codex",
         ("codex", "login"),
@@ -44,20 +47,20 @@ AGENT_INSTALLATIONS = {
         ("codex", "login", "status"),
         (AgentSystemDependency("ps", "procps"),),
     ),
-    AgentHarness.ClaudeCode: AgentInstallation(
+    Agent.ClaudeCode: AgentInstallation(
         "Claude Code",
         "@anthropic-ai/claude-code",
         ("claude", "auth", "login"),
         "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json",
         ("claude", "auth", "status"),
     ),
-    AgentHarness.OpenCode: AgentInstallation(
+    Agent.OpenCode: AgentInstallation(
         "OpenCode",
         "opencode-ai",
         ("opencode", "auth", "login"),
         "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json",
     ),
-    AgentHarness.Pi: AgentInstallation(
+    Agent.Pi: AgentInstallation(
         "Pi",
         "@earendil-works/pi-coding-agent",
         ("pi",),
@@ -67,19 +70,15 @@ AGENT_INSTALLATIONS = {
 
 _NODE_VERSION = "22.23.3"
 _NODE_RELEASES = {
-    LinuxArchitecture.Amd64: (
+    Architecture.Amd64: (
         "x64",
         "df450af89261115ef9f9e3830c3eeb2cc9213b63c720b1af623cb5dcbe2e02de",
     ),
-    LinuxArchitecture.Arm64: (
+    Architecture.Arm64: (
         "arm64",
         "a44aeb94849a299b22df10b9e622ec2f605c2183501bc40590705131de7c740f",
     ),
 }
-
-
-class AgentVersionError(RuntimeError):
-    pass
 
 
 @cache
@@ -92,18 +91,16 @@ def latest_version(package: str) -> str:
         response.raise_for_status()
         version = response.json()["version"]
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        raise AgentVersionError(
+        raise ImageBuildError(
             f"could not read the latest release of {package} from the npm registry: {exc}"
         ) from exc
     if not isinstance(version, str) or not version or any(c.isspace() for c in version):
-        raise AgentVersionError(f"the npm registry named no usable latest release of {package}")
+        raise ImageBuildError(f"the npm registry named no usable latest release of {package}")
     return version
 
 
-def agent_install_commands(
-    harnesses: Iterable[AgentHarness], architecture: LinuxArchitecture
-) -> list[str]:
-    selected = tuple(dict.fromkeys(AgentHarness(item) for item in harnesses))
+def agent_install_commands(agents: Iterable[Agent], architecture: Architecture) -> list[str]:
+    selected = tuple(dict.fromkeys(Agent(item) for item in agents))
     if not selected:
         return []
     node_arch, checksum = _NODE_RELEASES[architecture]
@@ -139,4 +136,4 @@ def agent_install_commands(
     ]
 
 
-__all__ = ["AgentHarness", "AgentVersionError"]
+__all__ = ["AGENT_INSTALLATIONS", "Agent", "AgentInstallation", "agent_install_commands"]

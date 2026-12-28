@@ -56,7 +56,7 @@ test("empty workspace guides the quickstart and flips to the grid live", async (
   });
   await page.route(workspaceRoute("metrics/activity"), async (route) => {
     const now = new Date().toISOString();
-    await route.fulfill({ json: { window_seconds: 3600, start: now, end: now, series: [] } });
+    await route.fulfill({ json: { step_seconds: 3600, start: now, end: now, series: [] } });
   });
 
   await page.goto("/w/acme/apps");

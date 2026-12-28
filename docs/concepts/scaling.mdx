@@ -1,6 +1,6 @@
 ---
 title: "Scaling and concurrency"
-description: "Concurrency, autoscaling, idle windows, and queue limits, with sizing patterns for batch jobs, GPU models, and APIs."
+description: "Concurrency, autoscaling, idle time, and queue limits, with sizing patterns for batch jobs, GPU models, and APIs."
 ---
 
 Capacity is containers times what each container handles at once, and both
@@ -134,7 +134,7 @@ var transform = app.Function("transform", func(ctx context.Context, in Transform
 	Memory:          "2Gi",
 	Concurrency:     4,
 	MaxPendingTasks: 1000,
-	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: 20, TasksPerContainer: 4},
+	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: new(20), TasksPerContainer: 4},
 })
 ```
 
@@ -147,7 +147,7 @@ The autoscaler runs one container per `tasks_per_container` queued calls, up to
 
 Without an `autoscaler`, a workload runs at most one container. With one,
 `tasks_per_container` defaults to `1`, so it's worth setting. Pods scale by hand
-with `lazycloud deployment scale`. See [Pods](/concepts/pods).
+with `lazycloud workload scale`. See [Pods](/concepts/pods).
 
 ## Warm containers
 
@@ -176,7 +176,7 @@ the CLI and dashboard show
 @app.function(
     cpu=1,
     memory="1Gi",
-    timeout_seconds=600,
+    timeout=600,
     retries=2,
     max_pending_tasks=5000,
     autoscaler=Autoscaler(max_containers=50, tasks_per_container=1),
@@ -205,7 +205,7 @@ var processPage = app.Function("process_page", func(ctx context.Context, in Page
 	Timeout:         10 * time.Minute,
 	Retries:         new(2),
 	MaxPendingTasks: 5000,
-	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: 50, TasksPerContainer: 1},
+	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: new(50), TasksPerContainer: 1},
 })
 
 func processAll(ctx context.Context, pages []PageInput) {
@@ -272,7 +272,7 @@ var embed = app.Endpoint("embed", func(ctx context.Context, in EmbedInput) ([][]
 	Workers:     1,
 	Concurrency: 8,
 	OnStart:     []lazycloud.StartHook{loadModel},
-	Autoscaler:  &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: 6, TasksPerContainer: 8},
+	Autoscaler:  &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: new(6), TasksPerContainer: 8},
 })
 ```
 
@@ -286,8 +286,8 @@ stays warm for the first request of the day.
 <CodeGroup>
 
 ```python Python
-service = app.asgi(
-    name="api",
+service = app.web(
+    "api",
     cpu=4,
     memory="2Gi",
     workers=4,
@@ -301,7 +301,7 @@ var service = app.Web("api", routes(), lazycloud.WebOptions{
 	CPU:         4,
 	Memory:      "2Gi",
 	Concurrency: 128,
-	Autoscaler:  &lazycloud.Autoscaler{MaxContainers: 10, TasksPerContainer: 128},
+	Autoscaler:  &lazycloud.Autoscaler{MaxContainers: new(10), TasksPerContainer: 128},
 })
 ```
 

@@ -1,6 +1,6 @@
 ---
 title: "Endpoints, web apps, and realtime"
-description: "HTTPS and WebSocket services, each with a stable URL and bearer-token auth by default."
+description: "HTTPS and WebSocket workloads, each with a stable URL and bearer-token auth by default."
 ---
 
 Save this as `app.py` or `app.go`:
@@ -66,26 +66,26 @@ curl --fail --show-error "<endpoint-url>" \
 The deploy prints the URL, and the response is `{"words": 4}`. LazyCloud maps
 the JSON request body and the query to the function's arguments and sends the
 returned model or struct as JSON; its type also becomes the response schema that
-[typed client packages](/concepts/apps#call-deployed-workloads-from-other-projects)
+[typed clients](/concepts/apps#call-deployed-workloads-from-other-projects)
 use. `route` defaults to `/` and `methods` to `GET` and `POST`. The token is an
 [access token](/platform/auth#ci-and-scripts). Before deploying, the same
 code previews with [`lazycloud serve`](/concepts#develop-test-deploy).
 
-A returned string goes out as text and bytes as they are. To set the status and
-headers, return a `(body, status, headers)` tuple in Python or a
-`lazycloud.Reply` in Go. An error your function raises or returns answers `500`
+A returned string goes out as text and bytes as they are. To set the status or
+headers, return a `lazycloud.Reply`, such as `Reply({"queued": True}, status_code=202)`
+in Python. An error your function raises or returns answers `500`
 with the error's type and text in the body, so set a status yourself for a failure
 the caller should read differently. A request still unanswered at the endpoint's
-`timeout_seconds` gets `504`; see
+`timeout` gets `504`; see
 [Cap one attempt](/concepts/timeouts-and-retries#cap-one-attempt).
 
 ## Choose the kind
 
-| You have | Python | Go |
-| --- | --- | --- |
-| A function that answers HTTP requests | `@app.endpoint` | `app.Endpoint` |
-| A web app with several routes | `app.asgi(...)`, for FastAPI or Starlette | `app.Web`, for any `http.Handler` |
-| A WebSocket message handler | `@app.realtime` | `app.Realtime` |
+| You have | Use |
+| --- | --- |
+| A function that answers HTTP requests | `app.endpoint` |
+| A web app with several routes: FastAPI or Starlette in Python, any `http.Handler` in Go | `app.web` |
+| A WebSocket message handler | `app.realtime` |
 
 ## Call it from your code
 
@@ -115,13 +115,13 @@ fmt.Println(response.StatusCode, count.Words)
 </CodeGroup>
 
 `request()` uses your `lazycloud login` sign-in and goes to a running preview or
-the deployment. See [Where a call goes](/concepts#where-a-call-goes). A status
+the deployed version. See [Where a call goes](/concepts#where-a-call-goes). A status
 such as `404` or `500` is a response, not an error.
 
 ## Serve an existing web app {#serve-an-existing-fastapi-app}
 
-`app.asgi(...)` wraps a FastAPI or Starlette app, and `app.Web` takes any Go
-`http.Handler`, such as an `http.ServeMux` or another router. Save this in a folder of
+`app.web` serves a FastAPI or Starlette app in Python and any `http.Handler` in
+Go, such as an `http.ServeMux` or another router. Save this in a folder of
 its own, as `web/app.py` or `web/app.go`:
 
 <CodeGroup>
@@ -139,9 +139,9 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-service = app.asgi(
-    name="service",
-    image=Image().add_python_packages(["fastapi"]),
+service = app.web(
+    "service",
+    image=Image(python_packages=["fastapi"]),
 )(api)
 ```
 
@@ -180,7 +180,7 @@ lazycloud deploy web.app:service
 In Python, the file is imported on your machine too, so FastAPI also belongs in
 your project, with `uv add fastapi`. The container imports the app by its
 module-level name, so assign it to a variable such as `api` before wrapping it. An
-app built inline in the `app.asgi(...)(...)` call fails at import.
+app built inline in the `app.web(...)(...)` call fails at import.
 
 `request()` sends a full request to a route:
 
@@ -189,7 +189,7 @@ app built inline in the `app.asgi(...)(...)` call fails at import.
 ```python Python
 from web.app import service
 
-response = service.request(method="GET", path="/health", target="deployed")
+response = service.target(via="deployed").request("GET", "/health")
 print(response.json())
 ```
 
@@ -206,7 +206,7 @@ fmt.Println(string(response.Body))
 </CodeGroup>
 
 A request can also carry a JSON or raw body, headers, and query parameters. An
-[exported client](/concepts/apps#call-deployed-workloads-from-other-projects)
+[typed client](/concepts/apps#call-deployed-workloads-from-other-projects)
 gives each route a typed method instead. Web apps take an endpoint's options except
 its route, methods and retries.
 
@@ -253,7 +253,7 @@ var countWordsScaled = app.Endpoint("word-count-scaled", func(ctx context.Contex
 	CPU:         2,
 	Workers:     2,
 	Concurrency: 8,
-	Autoscaler:  &lazycloud.Autoscaler{MaxContainers: 8, TasksPerContainer: 16},
+	Autoscaler:  &lazycloud.Autoscaler{MaxContainers: new(8), TasksPerContainer: 16},
 })
 ```
 
@@ -273,12 +273,13 @@ from a hostname you own. See [Custom domains](/platform/domains).
 ## Take it offline
 
 ```bash
-lazycloud deployment stop count_words
-lazycloud deployment delete count_words
+lazycloud workload stop count_words
+lazycloud workload delete count_words
 ```
 
-`stop` takes it offline and keeps the definition, and `delete` removes it, as
-does [`--prune`](/concepts/apps#remove-workloads) once it's gone from the code.
+`stop` takes it offline until `workload start`, and `delete` deletes the
+definition too, as does [`--prune`](/concepts/apps#delete-workloads) once it's gone
+from the code.
 
 ## Set what every workload shares
 

@@ -196,7 +196,7 @@ func syncFilesystem(path string) error {
 }
 
 func rootTooSmall(diskBytes, imageBytes int64) error {
-	return fmt.Errorf("the root disk of %s GiB is too small for its image of %s GiB; set disk to at least %s GiB",
+	return fmt.Errorf("the root disk of %s GiB is too small for its image of %s GiB; make the root disk at least %s GiB",
 		rootdisk.GiB(diskBytes), rootdisk.GiB(imageBytes), rootdisk.GiB(rootdisk.Needed(imageBytes)))
 }
 

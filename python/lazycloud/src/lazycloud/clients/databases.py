@@ -90,12 +90,9 @@ class DatabasesClient:
             params=_query(cursor=cursor),
         )
 
-    def all_credentials(self, database: UUID) -> list[DatabaseCredential]:
-        return [
-            credential
-            for page in pages(lambda cursor: self.list_credentials(database, cursor=cursor))
-            for credential in page.credentials
-        ]
+    def all_credentials(self, database: UUID) -> Iterator[DatabaseCredential]:
+        for page in pages(lambda cursor: self.list_credentials(database, cursor=cursor)):
+            yield from page.credentials
 
     def get_credential(self, database: UUID, credential: str) -> DatabaseCredential:
         return self.api._send(

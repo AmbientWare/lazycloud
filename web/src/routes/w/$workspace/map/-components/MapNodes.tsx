@@ -336,7 +336,7 @@ function ResourceDetail({ resource }: { resource: Resource }) {
     case "map":
       return <Detail>{countLabel(resource.map.count, "key")}</Detail>;
     case "queue":
-      return <Detail>{countLabel(resource.queue.size, "message")}</Detail>;
+      return <Detail>{countLabel(resource.queue.size, "item")}</Detail>;
   }
 }
 

@@ -10,13 +10,13 @@ const ENGINE_LABELS: Record<Schemas["DatabaseEngine"], string> = {
 export function statusReasonLabel(reason: Schemas["DatabaseStatusReason"]): string {
   switch (reason) {
     case "waiting_for_host":
-      return "Waiting for a host";
+      return "Waiting for a machine";
     case "host_failed":
-      return "Host launch failed";
+      return "Machine failed to start";
     case "waiting_for_volume":
       return "Waiting for the disk";
     case "previous_container_not_stopping":
-      return "Waiting for the last run to stop";
+      return "Waiting for the last container to stop";
     case "volume_lost":
       return "Disk lost";
     case "volume_failed":

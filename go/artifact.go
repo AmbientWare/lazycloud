@@ -38,7 +38,7 @@ type SavedArtifact struct{ ID, Path string }
 // uploads nothing: it packs a directory, or writes the Reader, to a temporary
 // file, and leaves a file where it is.
 func (a Artifact) Save(ctx context.Context) (SavedArtifact, error) {
-	id := cmp.Or(a.TaskID, TaskID(ctx))
+	id := cmp.Or(a.TaskID, CurrentTaskID(ctx))
 	if id == "" {
 		return a.keepLocal()
 	}
@@ -181,9 +181,10 @@ func (a SavedArtifact) Exists(ctx context.Context) (bool, error) {
 }
 
 // PublicURL makes an address anyone can download the artifact from until it
-// expires, at the latest when the artifact does.
+// expires: after an hour when expires is zero, and at the latest when the
+// artifact does.
 func (a SavedArtifact) PublicURL(ctx context.Context, expires time.Duration) (PresignedURL, error) {
-	seconds, err := wholeSeconds("a public URL's lifetime", expires)
+	seconds, err := wholeSeconds("a public URL's expires", cmp.Or(expires, defaultExpiry))
 	if err != nil {
 		return PresignedURL{}, err
 	}

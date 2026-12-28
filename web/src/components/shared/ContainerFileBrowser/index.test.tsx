@@ -64,8 +64,8 @@ function renderBrowser() {
   const queryKey = workspaceQueryKeys.containers.files("dev", "container-1", "/workspace");
   const listing: Schemas["ContainerFileList"] = {
     files: [
-      { ...file, name: "old.txt", size: 4 },
-      { ...file, name: "logo.svg", size: 90 },
+      { ...file, name: "old.txt", size_bytes: 4 },
+      { ...file, name: "logo.svg", size_bytes: 90 },
     ],
     truncated: false,
   };

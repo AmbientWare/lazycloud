@@ -160,7 +160,7 @@ function AppCard({ item, workspace }: { item: AppSummary; workspace: string }) {
             workspace={workspace}
             name={app.name}
             noun="app"
-            description="This permanently deletes the app and stops its deployments and containers."
+            description="This permanently deletes the app and stops its workloads and containers."
             cancelLabel="Keep app"
             remove={deleteAppMutationOptions(workspace, app.name).mutationFn}
             triggerClassName="bg-card/85"

@@ -245,7 +245,7 @@ function TaskDrawerBody({
                 ) : (
                   <RotateCcw className="size-3" />
                 )}
-                {rerunPending ? "Starting" : "Re-run"}
+                {rerunPending ? "Starting" : "Rerun"}
               </Button>
             ) : null}
             {task && !finished ? (

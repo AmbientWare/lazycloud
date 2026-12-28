@@ -8,7 +8,6 @@ import httpx
 
 from lazycloud.clients.api import (
     ApiClient,
-    ApiConnectionError,
     _api_error,
     _query,
     workload_path,
@@ -26,6 +25,8 @@ from lazycloud.contracts.api import (
     FilesystemImage,
     FindInFilesRequest,
     Instance,
+    KeepWarm,
+    KeepWarmRequest,
     KillRequest,
     MemorySnapshot,
     NetworkPolicy,
@@ -41,10 +42,9 @@ from lazycloud.contracts.api import (
     SshCertificate,
     SshCertificateRequest,
     SshHostPage,
-    Ttl,
-    TtlRequest,
     WorkloadKind,
 )
+from lazycloud.exceptions import ApiConnectionError
 
 _WAIT_MARGIN_SECONDS = 15.0
 _PUBLISH_TIMEOUT_SECONDS = 900.0
@@ -191,9 +191,12 @@ class WorkloadsClient:
             NetworkPolicy, "PUT", self._container(container_id, "network"), body=policy
         )
 
-    def set_ttl(self, container_id: UUID, ttl: int) -> Ttl:
+    def set_keep_warm(self, container_id: UUID, keep_warm: int) -> KeepWarm:
         return self.api._send(
-            Ttl, "PUT", self._container(container_id, "ttl"), body=TtlRequest(ttl=ttl)
+            KeepWarm,
+            "PUT",
+            self._container(container_id, "keep-warm"),
+            body=KeepWarmRequest(keep_warm_seconds=keep_warm),
         )
 
     def snapshot(self, container_id: UUID, *, snapshot_id: UUID | None = None) -> MemorySnapshot:

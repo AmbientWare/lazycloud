@@ -32,9 +32,9 @@ sync_image = Image.from_uv(".", groups=["sync"])
     cron=f"*/{SYNC_MINUTES} * * * *",
     cpu=0.25,
     memory="256Mi",
-    timeout_seconds=300,
+    timeout=300,
     retries=2,
-    retry_delay_seconds=30,
+    retry_delay=30,
     secrets=[STRIPE_API_KEY.name],
 )
 def sync_revenue() -> Ledger:
@@ -45,8 +45,8 @@ def sync_revenue() -> Ledger:
 
 
 api = create_api(LEDGER)
-dashboard = app.asgi(
-    name="dashboard",
+dashboard = app.web(
+    "dashboard",
     image=image,
     cpu=0.25,
     memory="256Mi",

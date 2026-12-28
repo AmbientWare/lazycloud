@@ -696,9 +696,9 @@ class VolumeFilePage(APIModel):
     next_cursor: str | None = None
 
 
-class RemovedVolumeFiles(APIModel):
-    removed: Annotated[
-        list[str], Field(description="Removed file paths relative to the volume root.")
+class DeletedVolumeFiles(APIModel):
+    deleted: Annotated[
+        list[str], Field(description="Deleted file paths relative to the volume root.")
     ]
 
 
@@ -1383,12 +1383,12 @@ class VersionPage(APIModel):
     next_cursor: str | None = None
 
 
-class StopTasksRequest(APIModel):
+class CancelTasksRequest(APIModel):
     task_ids: Annotated[list[UUID], Field(max_length=1000, min_length=1)]
 
 
-class StopTasksResponse(APIModel):
-    stopped: Annotated[list[UUID], Field(description="Tasks this request cancelled.")]
+class CancelTasksResponse(APIModel):
+    cancelled: Annotated[list[UUID], Field(description="Tasks this request cancelled.")]
     skipped: Annotated[
         list[UUID],
         Field(description="Tasks that were already finished or are not in the workspace."),
@@ -1623,10 +1623,8 @@ class Domain(APIModel):
 
 
 class DomainList(APIModel):
-    data: list[Domain]
-    next: Annotated[
-        str | None, Field(description="Pass as `after` for the next page; absent on the last.")
-    ] = None
+    domains: list[Domain]
+    next_cursor: str | None = None
 
 
 class PreviewState(StrEnum):
@@ -1696,10 +1694,8 @@ class HttpRequest(APIModel):
 
 
 class HttpRequestList(APIModel):
-    data: list[HttpRequest]
-    next: Annotated[
-        UUID | None, Field(description="Pass as `before` for the next page; absent on the last.")
-    ] = None
+    requests: list[HttpRequest]
+    next_cursor: str | None = None
 
 
 class ContainerLogEntry(APIModel):
@@ -1760,7 +1756,7 @@ class ChangeReset(APIModel):
 class ContainerMetricPoint(APIModel):
     timestamp: AwareDatetime
     interval_ms: int
-    cpu_millicores: Annotated[float, Field(description="Average CPU use over the interval.")]
+    cpu_millis: Annotated[float, Field(description="Average CPU use over the interval.")]
     memory_rss_bytes: int
     memory_swap_bytes: int
     network_recv_bytes: int
@@ -1803,7 +1799,7 @@ class LifecycleStage(APIModel):
 class ContainerLifecycle(APIModel):
     container_id: UUID
     app: Annotated[str | None, Field(pattern="^[a-z][a-z0-9_]{0,62}$")] = None
-    function: Annotated[str | None, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")] = None
+    name: Annotated[str | None, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")] = None
     state: ContainerState
     stop_reason: StopReason | None = None
     exit_message: str | None = None
@@ -1872,7 +1868,7 @@ class PerformanceBucket(APIModel):
 
 class WorkloadPerformance(APIModel):
     workload_id: UUID
-    window_seconds: int
+    step_seconds: int
     start: AwareDatetime
     end: AwareDatetime
     buckets: list[PerformanceBucket]
@@ -1916,7 +1912,7 @@ class ActivitySeries(APIModel):
 
 
 class TaskActivity(APIModel):
-    window_seconds: int
+    step_seconds: int
     start: AwareDatetime
     end: AwareDatetime
     series: Annotated[
@@ -1976,7 +1972,7 @@ class AccountActivitySeries(APIModel):
 class AccountActivity(APIModel):
     measure: ActivityMeasure
     unit: ActivityUnit
-    window_seconds: int
+    step_seconds: int
     start: AwareDatetime
     end: AwareDatetime
     total: float
@@ -2092,8 +2088,8 @@ class Machine(APIModel):
     lifecycle_message: str
     lifecycle_failure: MachineFailure | None = None
     lifecycle_at: AwareDatetime
-    cpu: Annotated[int, Field(description="Offered CPU in millicores.")]
-    memory: Annotated[int, Field(description="Offered memory in MiB.")]
+    cpu_millis: Annotated[int, Field(description="The CPU it offers, in thousandths of a core.")]
+    memory_mib: Annotated[int, Field(description="The memory it offers.")]
     gpu: str
     gpu_count: int
     architecture: Annotated[
@@ -2182,8 +2178,8 @@ class ComputeInstance(APIModel):
     capacity_reason: str
     gpu: str | None = None
     gpu_count: int
-    cpu_millicores: int
-    memory_mb: int
+    cpu_millis: int
+    memory_mib: int
     launch_attempt: int
     booted_template_version: Annotated[
         str, Field(description="The agent release the instance runs.")
@@ -2212,15 +2208,15 @@ class Cost(APIModel):
 
 
 class ComputeWorkload(APIModel):
-    deployment_id: Annotated[UUID, Field(description="The workload id.")]
+    workload_id: UUID
     app: str
     name: str
     kind: WorkloadKind
     machine: Annotated[
         str, Field(description="The machine the workload is pinned to; empty when unpinned.")
     ]
-    cpu_millicores: int
-    memory_mb: int
+    cpu_millis: int
+    memory_mib: int
     gpu: list[GpuType]
     gpu_count: int
 
@@ -2382,7 +2378,7 @@ class AwsForgetResult(APIModel):
 
 
 class FleetCapacity(APIModel):
-    cpu_millicores: int
+    cpu_millis: int
     memory_mib: int
     gpu_count: int
 
@@ -3084,7 +3080,7 @@ class CreateInstanceRequest(APIModel):
         list[CommandItem] | None,
         Field(description="Run this instead of the pod's command.", max_length=1024),
     ] = None
-    timeout_seconds: Annotated[
+    keep_warm_seconds: Annotated[
         int | None,
         Field(
             description="Idle seconds before the instance stops; -1 never. 0 is refused.",
@@ -3107,7 +3103,7 @@ class Instance(APIModel):
     url: Annotated[
         str | None, Field(description="The first port's URL, when the instance has ports.")
     ] = None
-    timeout_seconds: Annotated[
+    keep_warm_seconds: Annotated[
         int,
         Field(description="The idle seconds it stops after; -1 keeps it up until it is stopped."),
     ]
@@ -3183,8 +3179,8 @@ class KillRequest(APIModel):
 class ContainerFile(APIModel):
     name: str
     mode: Annotated[int, Field(description="The raw st_mode, file type bits included.")]
-    size: int
-    mod_time: AwareDatetime | None = None
+    size_bytes: int
+    modified_at: AwareDatetime | None = None
     owner: Annotated[str, Field(description="The owner's uid.")]
     group: Annotated[str, Field(description="The group's gid.")]
     is_dir: bool
@@ -3246,19 +3242,19 @@ class NetworkPolicy(APIModel):
     ]
 
 
-class TtlRequest(APIModel):
-    ttl: Annotated[
+class KeepWarmRequest(APIModel):
+    keep_warm_seconds: Annotated[
         int,
         Field(
-            description="Seconds above 0, or -1 to keep the instance up until it is stopped.",
+            description="Idle seconds above 0, or -1 to keep the container up until it is stopped.",
             ge=-1,
             le=604800,
         ),
     ]
 
 
-class Ttl(APIModel):
-    ttl: int
+class KeepWarm(APIModel):
+    keep_warm_seconds: int
     expires_at: AwareDatetime | None = None
 
 
@@ -3341,7 +3337,7 @@ class SshHost(APIModel):
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     pod: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     role: PodRole
-    deployment_id: UUID
+    workload_id: UUID
     alias: Annotated[
         str,
         Field(
@@ -3676,7 +3672,7 @@ class WorkloadPage(APIModel):
 class Container(APIModel):
     id: UUID
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
-    function: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
+    name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     release_id: UUID
     version: Annotated[
         int | None,
@@ -3802,7 +3798,7 @@ class ClientParameter(APIModel):
 
 
 class ContainerLogList(APIModel):
-    data: list[ContainerLogEntry]
+    logs: list[ContainerLogEntry]
 
 
 class ChangeEvent(APIModel):
@@ -3814,7 +3810,7 @@ class ChangeEvent(APIModel):
 
 class ContainerMetrics(APIModel):
     container_id: UUID
-    cpu_total_millicores: Annotated[int, Field(description="The container's CPU reservation.")]
+    cpu_total_millis: Annotated[int, Field(description="The container's CPU reservation.")]
     memory_total_bytes: Annotated[int, Field(description="The container's memory reservation.")]
     step_seconds: int
     points: list[ContainerMetricPoint]
@@ -3895,7 +3891,7 @@ class AdminMetrics(APIModel):
     signed_in: Annotated[
         int, Field(description="People who signed in to the dashboard over the range.")
     ]
-    window_seconds: Annotated[int, Field(description="The width of each bucket.")]
+    step_seconds: Annotated[int, Field(description="The width of each bucket.")]
     buckets: Annotated[
         list[AdminMetricsBucket], Field(description="One entry per hour or day, oldest first.")
     ]
@@ -4040,7 +4036,7 @@ class PodSpec(APIModel):
 
 
 class Devbox(APIModel):
-    deployment_id: UUID
+    workload_id: UUID
     name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     ssh_command: Annotated[

@@ -71,7 +71,7 @@ async def service_app(scope, receive, send):
     await respond(send, 404, b"{}")
 
 
-service = app.asgi(name="service", concurrency=8)(service_app)
+service = app.web(name="service", concurrency=8)(service_app)
 `
 
 func asgiSpec(source, name, handler string, concurrency int) apitypes.WorkloadSpec {

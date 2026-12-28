@@ -45,7 +45,7 @@ export function PodInstanceDrawer({
     container.data &&
     pod &&
     container.data.app === pod.workload.app &&
-    container.data.function === pod.workload.name,
+    container.data.name === pod.workload.name,
   );
   const metrics = useQuery({
     ...containerMetricsQueryOptions(workspace, containerId, container.data?.state === "ready"),
@@ -56,7 +56,7 @@ export function PodInstanceDrawer({
   const error = container.error ?? detail.error;
   const membershipError =
     !pending && !error && (!container.data || !pod || !member)
-      ? new Error("This instance is not part of the current Pod deployment")
+      ? new Error("This container is not part of the current pod")
       : null;
 
   return (
@@ -69,11 +69,11 @@ export function PodInstanceDrawer({
           <PodInstanceDrawerSkeleton />
         ) : error || membershipError || !container.data || !pod ? (
           <div className="flex min-h-0 flex-1 flex-col">
-            <SheetTitle className="sr-only">Pod instance</SheetTitle>
+            <SheetTitle className="sr-only">Pod container</SheetTitle>
             <div className="flex min-h-0 flex-1 items-center justify-center p-4">
               <ApiErrorNotice
-                error={error ?? membershipError ?? new Error("Pod instance could not be loaded")}
-                title="Pod instance could not be loaded"
+                error={error ?? membershipError ?? new Error("Pod container could not be loaded")}
+                title="Pod container could not be loaded"
                 onRetry={() => {
                   void Promise.all([container.refetch(), detail.refetch()]);
                 }}
@@ -109,14 +109,14 @@ function PodInstanceDrawerBody({
     <div className="content-transition flex min-h-0 flex-1 flex-col">
       <DrawerHeader>
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <SheetTitle>Pod instance</SheetTitle>
+          <SheetTitle>Pod container</SheetTitle>
           <StatusChip status={record.state} live={running} />
           <div className="ml-auto">
             <ShellButton containerId={record.id} running={running} />
           </div>
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
-          <span className="font-mono text-foreground">{record.function}</span>
+          <span className="font-mono text-foreground">{record.name}</span>
           <span aria-hidden="true"> · </span>
           <span>v{record.version ?? pod.workload.version}</span>
           {record.ready_at ? (
@@ -133,7 +133,7 @@ function PodInstanceDrawerBody({
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         <section
           className="panel shrink-0 overflow-hidden rounded-md"
-          aria-label="Instance summary"
+          aria-label="Container summary"
         >
           <FactGrid columns={4} className="gap-x-5 p-4">
             <Fact label="Placement" value={podInstancePlacement(record)} title={record.host} />
@@ -172,7 +172,7 @@ function PodInstanceDrawerBody({
 
         <section
           className="panel min-h-[24rem] shrink-0 overflow-hidden rounded-md"
-          aria-label="Instance compute"
+          aria-label="Container compute"
         >
           <div className="flex min-h-11 items-center justify-between gap-3 border-b border-border/80 px-4 py-2.5">
             <div>
@@ -188,7 +188,7 @@ function PodInstanceDrawerBody({
             {metrics.isError ? (
               <PanelError message={metrics.error.message} layout="centered" />
             ) : (
-              <PanelErrorBoundary title="Instance metrics could not be displayed">
+              <PanelErrorBoundary title="Container metrics could not be displayed">
                 <ContainerMetricsCharts
                   metrics={metrics.data}
                   pending={metrics.isPending}
@@ -206,7 +206,7 @@ function PodInstanceDrawerBody({
 function PodInstanceDrawerSkeleton() {
   return (
     <div className="flex min-h-0 flex-1 flex-col" aria-hidden="true">
-      <SheetTitle className="sr-only">Pod instance</SheetTitle>
+      <SheetTitle className="sr-only">Pod container</SheetTitle>
       <DrawerHeaderSkeleton>
         <Skeleton className="h-5 w-32" />
         <Skeleton className="h-5 w-16" />

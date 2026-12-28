@@ -48,11 +48,11 @@ var (
 	ErrUnsupported        error = &apitypes.Error{Code: apitypes.Unsupported, Message: "this server has no cloud fleet to run databases on"}
 	ErrNoVolumeCapability error = &apitypes.Error{
 		Code:    apitypes.Unsupported,
-		Message: "the connected AWS account does not let LazyCloud keep database volumes; update its connection to add them",
+		Message: "the connected AWS account does not let LazyCloud keep database disks; update its connection to add them",
 	}
 	ErrVolumeLost error = &apitypes.Error{
 		Code:    apitypes.Conflict,
-		Message: "the database's volume no longer exists; restore a backup into a new database",
+		Message: "the database's disk no longer exists; restore a backup into a new database",
 	}
 )
 
@@ -207,7 +207,7 @@ func sizeNamed(name string) (billing.DatabaseSize, error) {
 
 func (d *Databases) checkVolume(gib int32) error {
 	if gib < d.config.MinVolumeGiB || gib > d.config.MaxVolumeGiB {
-		return apitypes.Invalid("a database volume is between %d and %d GiB", d.config.MinVolumeGiB, d.config.MaxVolumeGiB)
+		return apitypes.Invalid("a database disk is between %d and %d GiB", d.config.MinVolumeGiB, d.config.MaxVolumeGiB)
 	}
 	return nil
 }
@@ -231,7 +231,7 @@ func (d *Databases) Create(ctx context.Context, workspace identity.WorkspaceID, 
 	case !p.durable && e.name != apitypes.Valkey:
 		return Database{}, apitypes.Invalid("only Valkey runs as a cache; a %s database is durable", e.name)
 	case !p.durable && req.VolumeGiB != nil:
-		return Database{}, apitypes.Invalid("a cache keeps no data and has no volume")
+		return Database{}, apitypes.Invalid("a cache keeps no data and has no disk")
 	}
 	if p.durable {
 		p.volumeGiB = d.config.DefaultVolumeGiB
@@ -268,7 +268,7 @@ func (d *Databases) Restore(ctx context.Context, workspace identity.WorkspaceID,
 	const gib = 1 << 30
 	volume := max(int64(req.VolumeGiB), (*backup.Bytes+gib-1)/gib)
 	if volume > int64(d.config.MaxVolumeGiB) {
-		return Database{}, apitypes.Invalid("a database volume is at most %d GiB", d.config.MaxVolumeGiB)
+		return Database{}, apitypes.Invalid("a database disk is at most %d GiB", d.config.MaxVolumeGiB)
 	}
 	return d.create(ctx, workspace, plan{
 		name: req.Name, engine: e, size: size, durable: true, volumeGiB: arith.ClampInt32(volume), restore: &req.Backup,
@@ -579,9 +579,9 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 	if grow {
 		switch {
 		case c.primary.BlockVolumeID == nil:
-			return apitypes.Invalid("a cache keeps no data and has no volume")
+			return apitypes.Invalid("a cache keeps no data and has no disk")
 		case *req.VolumeGiB < volume:
-			return apitypes.Invalid("a database volume only grows; it is %d GiB", volume)
+			return apitypes.Invalid("a database disk only grows; it is %d GiB", volume)
 		}
 		if err := d.checkVolume(*req.VolumeGiB); err != nil {
 			return err

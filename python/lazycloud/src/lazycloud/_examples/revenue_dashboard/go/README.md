@@ -40,7 +40,7 @@ each currency has its own totals. A refund lowers the day it was made. When a
 sync fails the page keeps the last good numbers under a warning that gives
 their time.
 
-Stop the schedule with `lazycloud deployment stop sync_revenue`. Delete the
+Stop the schedule with `lazycloud workload stop sync_revenue`. Delete the
 app and the `STRIPE_API_KEY` secret when you no longer need them.
 `go run . delete-ledger` deletes the `revenue-dashboard` map.
 

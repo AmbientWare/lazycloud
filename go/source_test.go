@@ -80,7 +80,7 @@ func TestSourceIsWhatTheIgnoreFileLeaves(t *testing.T) {
 				writeFiles(t, directory, "zz.last")
 				has("zz.last")
 			}
-			if _, err := (Container{ID: id}).AttachSync(t.Context(), link); err != nil {
+			if _, err := (Container{ID: id}).Attach(t.Context(), AttachOptions{SyncDir: link}); err != nil {
 				t.Fatal(err)
 			}
 			if files := slices.Sorted(maps.Keys(container.files)); !slices.Equal(files, append(test.want, "zz.last")) {
@@ -131,7 +131,7 @@ func (c *containerFiles) wait(ctx context.Context, done func(map[string]string) 
 	}
 }
 
-func TestAttachSyncKeepsADirectoryInTheContainer(t *testing.T) {
+func TestAttachKeepsADirectoryInTheContainer(t *testing.T) {
 	directory := t.TempDir()
 	writeFiles(t, directory, "app.go", "sub/old", ".env")
 	container := newContainerFiles()
@@ -158,7 +158,7 @@ func TestAttachSyncKeepsADirectoryInTheContainer(t *testing.T) {
 		"GET /containers/{id}": replyJSON(map[string]any{"id": taskNumber(1), "state": "stopped", "exit_code": 0}),
 	})
 	var output strings.Builder
-	if _, err := (Container{ID: taskNumber(1).String()}).AttachSync(WithRemoteOutput(t.Context(), &output), directory); err != nil || output.String() != "seen\n" {
+	if _, err := (Container{ID: taskNumber(1).String()}).Attach(WithRemoteOutput(t.Context(), &output), AttachOptions{SyncDir: directory}); err != nil || output.String() != "seen\n" {
 		t.Fatalf("got %v, %q", err, output.String())
 	}
 	if _, err := os.Stat(filepath.Join(directory, sourceIgnoreFile)); err != nil {
@@ -202,7 +202,7 @@ func TestAFirstCopyThatFailsEndsItsAttach(t *testing.T) {
 				"GET /containers/{id}/output":        func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
 				"GET /containers/{id}":               replyJSON(container()),
 			})
-			_, err := Container{ID: taskNumber(1).String()}.AttachSync(t.Context(), directory)
+			_, err := Container{ID: taskNumber(1).String()}.Attach(t.Context(), AttachOptions{SyncDir: directory})
 			var failed *DirectorySyncError
 			if !errors.As(err, &failed) {
 				t.Fatalf("got %v", err)

@@ -1,5 +1,5 @@
 ---
-title: "deploy, run, prepare, serve, shell, dev"
+title: "deploy, run, prepare, serve, shell, devbox"
 description: "Deploy apps, call a function once, run a live preview, and open remote shells."
 ---
 
@@ -12,11 +12,11 @@ its definition in code.
 ## lazycloud deploy
 
 ```bash
-lazycloud deploy [HANDLER ...] [options]
+lazycloud deploy [REFERENCE]... [--plan] [--prune] [--source-root DIR]
 ```
 
 Deploys one workload or a whole app, chosen by
-[handler reference](/cli/overview#handler-references):
+[reference](/cli/overview#references):
 
 ```bash
 lazycloud deploy                     # everything the file app defines
@@ -25,32 +25,32 @@ lazycloud deploy app:hello           # one app or workload
 lazycloud deploy app billing.app     # several files together
 ```
 
-The deployment name is the workload's name. `--source-root <dir>`
-uploads a different directory. A failure stops the command and leaves what
-already deployed. Deploying one pod or devbox prints its role and the
-idle time and capacity it resolved to; an app deploy lists its devboxes.
+`--source-root` uploads a different directory than the current one. A failure stops
+the command and leaves what already deployed. Deploying one pod or devbox prints its
+role and the idle time and capacity it resolved to; an app deploy lists its
+devboxes.
 
 ```bash
-lazycloud deploy --diff
-lazycloud deploy -d -p
-lazycloud deploy -p
+lazycloud deploy --plan
+lazycloud deploy --plan --prune
+lazycloud deploy --prune
 ```
 
-`--diff`, or `-d`, lists each workload as `add`, `redeploy`, `retain`, or,
+`--plan` lists each workload as `add`, `redeploy`, `retain`, or,
 with `--prune`, `remove`, and changes nothing. It loads your program but
 compares no source or configuration. `--prune`, or `-p`,
-[removes workloads](/concepts/apps#remove-workloads) the code no longer
+[deletes workloads](/concepts/apps#delete-workloads) the code no longer
 declares.
 
 ## lazycloud run
 
 ```bash
-lazycloud run HANDLER [ARGS]... [options]
+lazycloud run REFERENCE [ARGS]... [--output FILE]
 ```
 
 Calls a function once in the cloud and prints the result. See
 [where a call goes](/concepts#where-a-call-goes) for when it uses a preview
-or an existing deployment. Each argument is read as JSON. One that is not
+or the deployed version. Each argument is read as JSON. One that is not
 JSON, or that fills a text parameter, is passed as text.
 
 ```bash
@@ -59,14 +59,14 @@ lazycloud run app:summarize_sales '[1200, 3500, 800]'
 ```
 
 Arguments are positional, in the order of the function's parameters or its input
-struct's fields. Lists and objects need quotes. A pod handler starts an instance with
+struct's fields. Lists and objects need quotes. For a pod, `run` starts a container with
 the given command. Logs go to stderr and the result to stdout. `--json` prints
 the result as JSON, and `--output result.json` saves it to a file.
 
 ## lazycloud prepare
 
 ```bash
-lazycloud prepare HANDLER [--json]
+lazycloud prepare REFERENCE
 ```
 
 Uploads the working tree of one workload and prints the ID of the release
@@ -76,7 +76,7 @@ the same release.
 ## lazycloud serve
 
 ```bash
-lazycloud serve HANDLER [--timeout <seconds>] [--sync-dir <dir>]
+lazycloud serve REFERENCE [--timeout SECONDS] [--sync-dir DIR]
 ```
 
 Runs a function, endpoint, or web app as a
@@ -109,22 +109,27 @@ func main() {
 ## lazycloud shell
 
 ```bash
-lazycloud shell HANDLER [--sync-dir <dir>] [options]
-lazycloud shell --container-id <id>
+lazycloud shell [REFERENCE] [--sync-dir DIR]
+lazycloud shell --container-id ID [--sync-dir DIR]
 ```
 
-Opens a shell in a new container of the handler's image, which stops when
-its last shell closes, or attaches one to a running container. The SDKs open the
-same shell from code.
+Opens a shell in a new container with that workload's image, GPU, and other resources.
+Without a reference, the container has the default image and resources. It stops when
+its last shell closes. `--container-id` opens a shell in a container that is already
+running instead.
+
+`--sync-dir` copies a directory into the container and keeps it in sync as you edit, so
+`lazycloud shell app:hello --sync-dir .` is a place to try your working tree. The SDKs open
+the same shell from code.
 
 ## lazycloud ssh
 
 ```bash
-lazycloud ssh NAME [--app <app>] [-- <ssh options> <command>]
-lazycloud ssh-config [NAME...] [--app <app>] [--prune]
+lazycloud ssh NAME [--app APP] [-- SSH_ARGS]
+lazycloud ssh-config [NAME]... [--app APP] [--prune]
 ```
 
-`ssh` opens a session on a [devbox](/concepts/dev-machines) or a pod with its `ssh`
+`ssh` opens a session on a [devbox](/concepts/devboxes) or a pod with its `ssh`
 option on. Anything after `--` goes to `ssh`, such as
 `-L 8080:localhost:8080` or a command. `ssh-config` writes host entries named
 `lazycloud-<workspace>-<app>-<name>` for VS Code, Cursor, and plain `ssh`, one
@@ -137,39 +142,25 @@ renew the login certificate.
 ## lazycloud devbox
 
 ```bash
-lazycloud devbox list [--app <app>] [--limit <n>] [--cursor <cursor>]
-lazycloud devbox NAME status [--app <app>]
-lazycloud devbox NAME start [--app <app>]
-lazycloud devbox NAME stop [--app <app>]
-lazycloud devbox NAME ssh [--app <app>] [-- <ssh options> <command>]
-lazycloud devbox NAME login HARNESS [--app <app>]
+lazycloud devbox list [--app APP] [--limit N]
+lazycloud devbox show NAME [--app APP]
+lazycloud devbox start NAME [--app APP]
+lazycloud devbox stop NAME [--app APP]
+lazycloud devbox login NAME AGENT [--app APP]
 ```
 
-`list` returns a page of deployed devboxes and `status` shows one box's live
-state and resources; both support `--json` and leave sleeping boxes asleep.
-`start` waits until the box runs. `stop` stops it in any state, even mid-start
-or while a failing start retries, and saves its disk. Ctrl-C while `start` or
-`ssh` waits on a box it woke stops the box again. Every command accepts
-`--workspace <workspace>`. See
-[devboxes](/concepts/dev-machines#find-and-inspect-boxes) for listing and
+`list` shows the deployed devboxes and `show` one's live state and resources. Neither
+starts a stopped devbox. `start` waits until the devbox runs. `stop` stops it in any
+state, even mid-start or while a failing start retries, and saves its disk. Ctrl-C while
+`start` or `lazycloud ssh` waits on a devbox it started stops it again. See
+[devboxes](/concepts/devboxes#find-and-inspect-devboxes) for listing and
 selection.
 
 `login` runs the installed agent's own browser login inside the devbox;
-`HARNESS` is `codex`, `claude`, `opencode`, or `pi`. The local CLI opens your
-browser and forwards the callback over SSH. It needs an interactive terminal
+`AGENT` is `codex`, `claude`, `opencode`, or `pi`. The local CLI opens your
+browser and forwards the sign-in back over SSH. It needs an interactive terminal
 and rejects `--json`. See
-[coding agents](/concepts/dev-machines#coding-agents) for installation,
+[coding agents](/concepts/devboxes#coding-agents) for installation,
 provider selection, and credential persistence.
-
-## lazycloud dev
-
-```bash
-lazycloud dev [HANDLER] [--sync <dir>] [options]
-```
-
-Opens a shell in a remote container with your working directory synced in.
-`--sync` defaults to `./`. Without a handler, the container has default resources
-and the managed Python image. A handler gives it that workload's image, GPU, and
-other resources.
 
 <WorkspaceFlag />

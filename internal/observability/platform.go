@@ -29,7 +29,7 @@ func (o *Observability) PlatformMetrics(ctx context.Context, width time.Duration
 	out := apitypes.AdminMetrics{
 		ObservedAt: now, Users: int(totals.Users), Workspaces: int(totals.Workspaces), Apps: int(totals.Apps),
 		LiveContainers: int(totals.LiveContainers), SignedIn: int(totals.SignedIn),
-		WindowSeconds: int(width / time.Second), Buckets: make([]apitypes.AdminMetricsBucket, len(rows)),
+		StepSeconds: int(width / time.Second), Buckets: make([]apitypes.AdminMetricsBucket, len(rows)),
 	}
 	for i, r := range rows {
 		out.Buckets[i] = apitypes.AdminMetricsBucket{

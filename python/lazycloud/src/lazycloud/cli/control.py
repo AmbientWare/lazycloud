@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from lazycloud.cli.components.ids import is_id
 from lazycloud.clients.api import ApiClient
 from lazycloud.clients.databases import DatabasesClient
 from lazycloud.clients.storage import StorageClient
@@ -21,6 +22,15 @@ def api_session(
 ) -> tuple[ApiClient, str]:
     config = resolve_control_client_config(workspace=workspace, timeout_seconds=timeout_seconds)
     return api_client(config), require_workspace(config)
+
+
+def app_name(client: ApiClient, workspace: str, app: str) -> str:
+    """The name of an app given by name or ID; only an ID costs a request."""
+    return client.get_app(workspace, app).name if is_id(app) else app
+
+
+def selected_app(client: ApiClient, workspace: str, app: str | None) -> str | None:
+    return None if app is None else app_name(client, workspace, app)
 
 
 def workloads(*, workspace: str | None = None, timeout_seconds: float = 10.0) -> WorkloadsClient:
@@ -51,6 +61,8 @@ def workspace_storage(
 
 __all__ = [
     "api_session",
+    "app_name",
+    "selected_app",
     "workloads",
     "workspace_databases",
     "workspace_storage",

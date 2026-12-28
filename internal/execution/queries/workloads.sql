@@ -65,7 +65,7 @@ set active_until = now() + make_interval(secs => keep_warm_seconds)
 where id = @id and keep_warm_seconds is not null and state <> 'stopped'
   and (active_until is null or active_until < now() + make_interval(secs => keep_warm_seconds / 2.0));
 
--- name: SetContainerTTL :one
+-- name: SetContainerKeepWarm :one
 update containers
 set keep_warm_seconds = sqlc.narg('keep_warm_seconds'),
     active_until = case when sqlc.narg('keep_warm_seconds')::int is null then null
@@ -226,7 +226,7 @@ where workload_id = @workload_id and state <> 'stopped' and purpose = 'serve' an
 select 1 from workloads where id = @id for update;
 
 -- name: PodWorkload :one
-select w.id, w.kind, w.desired_state, a.name as app_name, a.state as app_state, w.active_release_id,
+select w.id, w.name, w.kind, w.desired_state, a.name as app_name, a.state as app_state, w.active_release_id,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        coalesce((r.spec ->> 'keep_warm_seconds')::int = -1, false)::bool as always_on
 from workloads w
@@ -288,7 +288,7 @@ join apps a on a.id = w.app_id
 where c.id = @id and c.workspace_id = @workspace_id;
 
 -- name: PodRelease :one
-select r.id, r.workload_id, w.app_id, w.kind, a.name as app_name, a.workspace_id, ws.name as workspace_name, r.spec,
+select r.id, r.workload_id, w.app_id, w.name, w.kind, a.name as app_name, a.workspace_id, ws.name as workspace_name, r.spec,
        w.desired_state, a.state as app_state
 from releases r
 join workloads w on w.id = r.workload_id

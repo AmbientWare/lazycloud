@@ -35,13 +35,13 @@ func (f SandboxFiles) failure(operation, path string, err error) error {
 }
 
 // Stat describes a file or directory.
-func (f SandboxFiles) Stat(ctx context.Context, path string) (SandboxFile, error) {
-	file, err := fetch[SandboxFile](ctx, f.conn, f.request(http.MethodGet, path, "files", "stat"))
+func (f SandboxFiles) Stat(ctx context.Context, path string) (FileInfo, error) {
+	file, err := fetch[FileInfo](ctx, f.conn, f.request(http.MethodGet, path, "files", "stat"))
 	return file, f.failure("stat", path, err)
 }
 
 // List is a directory's entries. One with more than 10,000 is an error.
-func (f SandboxFiles) List(ctx context.Context, path string) ([]SandboxFile, error) {
+func (f SandboxFiles) List(ctx context.Context, path string) ([]FileInfo, error) {
 	listed, err := fetch[containerFileList](ctx, f.conn, f.request(http.MethodGet, path, "files"))
 	if err == nil && listed.Truncated {
 		err = errors.New("the directory holds more entries than one listing returns")
@@ -118,24 +118,24 @@ func withMode(r apiRequest, mode, standard fs.FileMode) apiRequest {
 	return r
 }
 
-// Remove deletes a file. A missing one is no error; a directory is.
-func (f SandboxFiles) Remove(ctx context.Context, path string) error {
-	return f.failure("remove", path, f.remove(ctx, path))
+// Delete deletes a file. A missing one is no error; a directory is.
+func (f SandboxFiles) Delete(ctx context.Context, path string) error {
+	return f.failure("delete", path, f.remove(ctx, path))
 }
 
 func (f SandboxFiles) remove(ctx context.Context, path string) error {
 	return f.conn.tell(ctx, f.request(http.MethodDelete, path, "files"))
 }
 
-// MakeDir makes a directory; mode is 0755 when zero.
-func (f SandboxFiles) MakeDir(ctx context.Context, path string, mode fs.FileMode) error {
+// CreateDir makes a directory; mode is 0755 when zero.
+func (f SandboxFiles) CreateDir(ctx context.Context, path string, mode fs.FileMode) error {
 	r := withMode(f.request(http.MethodPost, path, "directories"), mode, defaultDirectoryMode)
-	return f.failure("make directory", path, f.conn.tell(ctx, r))
+	return f.failure("create directory", path, f.conn.tell(ctx, r))
 }
 
-// RemoveDir deletes a directory.
-func (f SandboxFiles) RemoveDir(ctx context.Context, path string) error {
-	return f.failure("remove directory", path, f.conn.tell(ctx, f.request(http.MethodDelete, path, "directories")))
+// DeleteDir deletes a directory.
+func (f SandboxFiles) DeleteDir(ctx context.Context, path string) error {
+	return f.failure("delete directory", path, f.conn.tell(ctx, f.request(http.MethodDelete, path, "directories")))
 }
 
 // Find is where the text files under a path hold a literal text.
@@ -148,10 +148,10 @@ func (f SandboxFiles) Find(ctx context.Context, path, text string) (FileMatches,
 
 // Replace puts another text in place of a literal one in the text files under
 // a path.
-func (f SandboxFiles) Replace(ctx context.Context, path, old, replacement string) (ReplacedFiles, error) {
+func (f SandboxFiles) Replace(ctx context.Context, path, old, new string) (ReplacedFiles, error) {
 	replaced, err := fetch[ReplacedFiles](ctx, f.conn, apiRequest{
 		method: http.MethodPost, path: []string{"containers", f.id, "files", "replace"},
-		body: api.ReplaceInFilesRequest{Path: path, Pattern: old, Replacement: replacement},
+		body: api.ReplaceInFilesRequest{Path: path, Pattern: old, Replacement: new},
 	})
 	return replaced, f.failure("replace in", path, err)
 }

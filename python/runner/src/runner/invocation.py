@@ -4,7 +4,7 @@ import inspect
 from collections.abc import Callable
 from typing import Any
 
-from lazycloud._shared.callables import InvocationHandler, prepare_callable_arguments
+from lazycloud._shared.callables import DecoratedHandler, prepare_callable_arguments
 
 
 def invoke_handler(
@@ -20,8 +20,8 @@ def call_handler(
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
 ) -> Any:
-    if isinstance(handler, InvocationHandler):
-        return handler.invoke_arguments(args, kwargs)
+    if isinstance(handler, DecoratedHandler):
+        return handler._invoke(args, kwargs)
     args, kwargs = prepare_callable_arguments(handler, args, kwargs)
     return handler(*args, **kwargs)
 

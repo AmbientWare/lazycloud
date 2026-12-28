@@ -23,9 +23,19 @@ from lazycloud.abstractions.database import (
 )
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.ids import parse_id
-from lazycloud.cli.components.options import WorkspaceOption, YesOption
+from lazycloud.cli.components.options import (
+    DEFAULT_TAIL,
+    FollowOption,
+    TailOption,
+    TimestampsOption,
+    WorkspaceOption,
+    YesOption,
+    wait_option,
+)
 from lazycloud.cli.components.output import (
     emit,
+    emit_deleted,
+    emit_list,
     json_output_enabled,
     print_json_line,
     table,
@@ -37,20 +47,31 @@ from lazycloud.cli.logs import print_logs
 from lazycloud.clients.api import pages
 from lazycloud.clients.databases import DatabasesClient
 from lazycloud.contracts import api
+from lazycloud.exceptions import ApiConnectionError, ApiError
 from lazycloud.terminal import Terminal
 
 database_app = typer.Typer(help="Manage databases.")
 backup_app = typer.Typer(help="Manage database backups.")
 database_app.add_typer(backup_app, name="backup")
-credential_app = typer.Typer(help="Manage the users a database's clients sign in as.")
+credential_app = typer.Typer(help="Manage the credentials a database's clients sign in with.")
 database_app.add_typer(credential_app, name="credential")
 
 SizeOption = Annotated[
     str, typer.Option("--size", help="A size from `lazycloud database options`.")
 ]
-WaitOption = Annotated[
-    bool, typer.Option("--wait", help="Wait until the database is ready or has failed.")
+DiskLimitOption = Annotated[
+    str | None,
+    typer.Option(
+        "--disk-limit",
+        help="Let the disk grow by itself as it fills, never past this size in whole Gi.",
+    ),
 ]
+WaitOption = Annotated[bool, wait_option(help="Wait until the database is ready or has failed.")]
+DatabaseArgument = Annotated[str, typer.Argument(metavar="DATABASE", help="Name of the database.")]
+CredentialArgument = Annotated[
+    str, typer.Argument(metavar="CREDENTIAL", help="Name of the credential.")
+]
+BackupIdArgument = Annotated[str, typer.Argument(metavar="BACKUP_ID", help="ID of the backup.")]
 HighAvailabilityOption = Annotated[
     bool,
     typer.Option(
@@ -87,11 +108,8 @@ def database_list(ctx: typer.Context, workspace: WorkspaceOption = None) -> None
         ]
         for item in databases
     ]
-    emit(
-        ctx,
-        payload=[item.model_dump(mode="json") for item in databases],
-        view=table("Databases", ["name", "engine", "size", "disk", "status", "created"], rows),
-    )
+    columns = ["name", "engine", "size", "disk", "status", "created"]
+    emit_list(ctx, databases, table("Databases", columns, rows))
 
 
 @database_app.command(
@@ -134,7 +152,7 @@ def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> N
 @database_app.command("create", help="Create a database.")
 def database_create(
     ctx: typer.Context,
-    name: str,
+    name: Annotated[str, typer.Argument(metavar="NAME", help="Name of the new database.")],
     engine: Annotated[api.DatabaseEngine, typer.Option("--engine", help="postgres or valkey.")],
     size: SizeOption = DEFAULT_DATABASE_SIZE,
     disk: Annotated[
@@ -143,6 +161,7 @@ def database_create(
             "--disk", help="Disk size in whole Gi; unset, `database options` shows the default."
         ),
     ] = None,
+    disk_limit: DiskLimitOption = None,
     cache: Annotated[
         bool, typer.Option("--cache", help="A Valkey cache: no disk, empty after a restart.")
     ] = False,
@@ -160,8 +179,19 @@ def database_create(
         high_availability=high_availability,
         public=public,
     )
+    growth = _disk_growth(disk_limit, cache=cache)
     client = workspace_databases(workspace=workspace)
     database = create_database(client, request)
+    if growth is not None:
+        try:
+            database = client.update_database(database.id, growth)
+        except (ApiError, ApiConnectionError) as exc:
+            raise ClientError(
+                f"Created {name}, but its disk does not grow by itself: {exc}",
+                type="disk_limit_not_set",
+                title="Disk limit not set",
+                hint=f"Set it with `lazycloud database update {name} --disk-limit SIZE`.",
+            ) from exc
     if wait:
         database = wait_ready(client, database, terminal=Terminal())
     emit(
@@ -175,11 +205,13 @@ def database_create(
     )
 
 
-@database_app.command("get", help="Show a database's status, size, nodes and credentials.")
-def database_get(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
+@database_app.command("show", help="Show a database's status, size, nodes and credentials.")
+def database_show(
+    ctx: typer.Context, name: DatabaseArgument, workspace: WorkspaceOption = None
+) -> None:
     client = workspace_databases(workspace=workspace)
     database = client.get_database(_named(client, name).id)
-    credentials = client.all_credentials(database.id)
+    credentials = list(client.all_credentials(database.id))
     emit(
         ctx,
         payload={
@@ -210,10 +242,8 @@ def database_get(ctx: typer.Context, name: str, workspace: WorkspaceOption = Non
 @database_app.command("url", help="Print a credential's URL on the internet.")
 def database_url(
     ctx: typer.Context,
-    name: str,
-    credential: Annotated[
-        str, typer.Option("--credential", help="The credential; unset, the default one.")
-    ] = "default",
+    name: DatabaseArgument,
+    credential: CredentialArgument = "default",
     read: Annotated[bool, typer.Option("--read", help="The URL of the read address.")] = False,
     workspace: WorkspaceOption = None,
 ) -> None:
@@ -249,7 +279,10 @@ def database_url(
 
 @database_app.command("start", help="Run a stopped database again.")
 def database_start(
-    ctx: typer.Context, name: str, wait: WaitOption = False, workspace: WorkspaceOption = None
+    ctx: typer.Context,
+    name: DatabaseArgument,
+    wait: WaitOption = False,
+    workspace: WorkspaceOption = None,
 ) -> None:
     client = workspace_databases(workspace=workspace)
     database = client.start_database(_named(client, name).id)
@@ -259,41 +292,32 @@ def database_start(
 
 
 @database_app.command("stop", help="Stop a database and keep its disk and backups.")
-def database_stop(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
+def database_stop(
+    ctx: typer.Context, name: DatabaseArgument, workspace: WorkspaceOption = None
+) -> None:
     client = workspace_databases(workspace=workspace)
     database = client.stop_database(_named(client, name).id)
     _changed(ctx, database, f"Stopping {database.name}")
 
 
-@database_app.command("resize", help="Move a database to another size; its engine restarts.")
-def database_resize(
-    ctx: typer.Context, name: str, size: str, workspace: WorkspaceOption = None
-) -> None:
-    client = workspace_databases(workspace=workspace)
-    database = client.update_database(_named(client, name).id, api.UpdateDatabaseRequest(size=size))
-    _changed(ctx, database, f"Resizing {database.name} to {database.size}")
-
-
-@database_app.command("grow", help="Grow a database's disk while it runs.")
-def database_grow(
-    ctx: typer.Context, name: str, disk: str, workspace: WorkspaceOption = None
-) -> None:
-    volume_gib = _volume_gib(disk)
-    client = workspace_databases(workspace=workspace)
-    database = client.update_database(
-        _named(client, name).id, api.UpdateDatabaseRequest(volume_gib=volume_gib)
-    )
-    _changed(ctx, database, f"Growing the disk of {database.name} to {volume_gib}Gi")
-
-
-@database_app.command(
-    "update",
-    help="Turn a database's high availability or disk auto growth on or off, "
-    "or open or close its public address.",
-)
+@database_app.command("update", help="Change a database's size, disk, availability or address.")
 def database_update(
     ctx: typer.Context,
-    name: str,
+    name: DatabaseArgument,
+    size: Annotated[
+        str | None,
+        typer.Option(
+            "--size", help="Another size from `lazycloud database options`; the engine restarts."
+        ),
+    ] = None,
+    disk: Annotated[
+        str | None,
+        typer.Option("--disk", help="Grow the disk to this size in whole Gi while it runs."),
+    ] = None,
+    disk_limit: DiskLimitOption = None,
+    no_auto_grow: Annotated[
+        bool, typer.Option("--no-auto-grow", help="Stop the disk growing by itself.")
+    ] = False,
     high_availability: Annotated[
         bool | None,
         typer.Option(
@@ -307,47 +331,45 @@ def database_update(
             "--public/--no-public", help="Open or close the database's address on the internet."
         ),
     ] = None,
-    disk_limit: Annotated[
-        str | None,
-        typer.Option(
-            "--disk-limit",
-            help="Let the disk grow by itself as it fills, never past this size in whole Gi.",
-        ),
-    ] = None,
-    no_auto_grow: Annotated[
-        bool, typer.Option("--no-auto-grow", help="Stop the disk growing by itself.")
-    ] = False,
     workspace: WorkspaceOption = None,
 ) -> None:
+    if no_auto_grow and disk_limit is not None:
+        raise typer.BadParameter("choose only one of --disk-limit or --no-auto-grow")
     try:
         request = database_update_request(
+            size=size,
+            disk=disk,
+            disk_limit="" if no_auto_grow else disk_limit,
             high_availability=high_availability,
             public=public,
-            auto_grow=False if no_auto_grow else None,
-            disk_limit=disk_limit,
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
     client = workspace_databases(workspace=workspace)
-    database = client.update_database(_named(client, name).id, request)
+    before = _named(client, name)
+    database = client.update_database(before.id, request)
     changes: list[str] = []
+    if size is not None and size != before.size:
+        changes.append(f"moving it to {size}, which restarts its engine")
+    if disk is not None:
+        changes.append(f"growing its disk to {request.volume_gib}Gi")
+    if request.volume_auto_grow_limit_gib is not None:
+        changes.append(f"letting its disk grow by itself to {request.volume_auto_grow_limit_gib}Gi")
+    elif no_auto_grow:
+        changes.append("stopping its disk growing by itself")
     if high_availability is not None:
         changes.append(
             "turning high availability on" if high_availability else "turning high availability off"
         )
     if public is not None:
         changes.append("opening its public address" if public else "closing its public address")
-    if request.volume_auto_grow_limit_gib is not None:
-        changes.append(f"turning disk auto growth on up to {request.volume_auto_grow_limit_gib}Gi")
-    elif no_auto_grow:
-        changes.append("turning disk auto growth off")
-    _changed(ctx, database, f"Changing {database.name}, {' and '.join(changes)}")
+    _changed(ctx, database, f"Changing {database.name}: {', '.join(changes) or 'nothing to do'}")
 
 
 @database_app.command("delete", help="Delete a database, its secrets and its disk.")
 def database_delete(
     ctx: typer.Context,
-    name: str,
+    name: DatabaseArgument,
     yes: YesOption = False,
     final_backup: Annotated[
         bool,
@@ -372,63 +394,47 @@ def database_delete(
     client = workspace_databases(workspace=workspace)
     deletion = client.delete_database(_named(client, name).id, final_backup=final_backup)
     kept = deletion.final_backup_id or deletion.kept_backup_id
-    emit(
+    emit_deleted(
         ctx,
-        payload={"name": name, "deleted": True, **deletion.model_dump(mode="json")},
-        view=notice_card(
-            f"Deleted {name}." + (f" Backup {kept} is kept." if kept else ""),
-            tone="success",
-        ),
+        name,
+        key="name",
+        notice=f"Deleted {name}." + (f" Backup {kept} is kept." if kept else ""),
+        **deletion.model_dump(mode="json"),
     )
 
 
-@database_app.command("logs", help="Show what a database's engine wrote.")
+@database_app.command("logs", help="Print what a database's engine wrote.")
 def database_logs(
     ctx: typer.Context,
-    name: str,
-    lines: Annotated[
-        int, typer.Option("--lines", "-n", min=1, max=1000, help="Display the last N lines.")
-    ] = 250,
-    show_timestamp: Annotated[
-        bool, typer.Option("--show-timestamp", help="Include log timestamps.")
-    ] = False,
-    follow: Annotated[bool, typer.Option("--follow", "-f", help="Follow new logs.")] = False,
-    max_events: Annotated[
-        int, typer.Option("--max-events", min=0, help="Stop after N streamed log events.")
-    ] = 0,
+    name: DatabaseArgument,
+    tail: TailOption = DEFAULT_TAIL,
+    follow: FollowOption = False,
+    timestamps: TimestampsOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
     client = workspace_databases(workspace=workspace)
     database = _named(client, name).id
-    print_logs(
-        ctx,
-        partial(client.stream_database_logs, database),
-        lines=lines,
-        show_timestamp=show_timestamp,
-        follow=follow,
-        max_events=max_events,
-    )
+    stream = partial(client.stream_database_logs, database)
+    print_logs(ctx, stream, tail=tail, follow=follow, timestamps=timestamps)
 
 
 @credential_app.command("list", help="List a database's credentials, the default first.")
-def credential_list(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
+def credential_list(
+    ctx: typer.Context, name: DatabaseArgument, workspace: WorkspaceOption = None
+) -> None:
     client = workspace_databases(workspace=workspace)
-    credentials = client.all_credentials(_named(client, name).id)
-    emit(
-        ctx,
-        payload=[item.model_dump(mode="json") for item in credentials],
-        view=_credential_table(credentials),
-    )
+    credentials = list(client.all_credentials(_named(client, name).id))
+    emit_list(ctx, credentials, _credential_table(credentials))
 
 
-@credential_app.command("create", help="Add a user with a password of its own.")
+@credential_app.command("create", help="Create a credential with a password of its own.")
 def credential_create(
     ctx: typer.Context,
-    name: str,
-    credential: str,
+    name: DatabaseArgument,
+    credential: CredentialArgument,
     access: Annotated[
         api.DatabaseCredentialAccess,
-        typer.Option("--access", help="What the user may do: admin, read_write or read_only."),
+        typer.Option("--access", help="What it may do: admin, read_write or read_only."),
     ] = api.DatabaseCredentialAccess.CredentialReadWrite,
     workspace: WorkspaceOption = None,
 ) -> None:
@@ -453,10 +459,8 @@ def credential_create(
 @credential_app.command("rotate", help="Give a credential a new password; sessions stay open.")
 def credential_rotate(
     ctx: typer.Context,
-    name: str,
-    credential: Annotated[
-        str, typer.Argument(help="The credential; unset, the default one.")
-    ] = "default",
+    name: DatabaseArgument,
+    credential: CredentialArgument = "default",
     workspace: WorkspaceOption = None,
 ) -> None:
     client = workspace_databases(workspace=workspace)
@@ -479,11 +483,11 @@ def credential_rotate(
     )
 
 
-@credential_app.command("delete", help="Remove a credential and end its sessions.")
+@credential_app.command("delete", help="Delete a credential and end its sessions.")
 def credential_delete(
     ctx: typer.Context,
-    name: str,
-    credential: str,
+    name: DatabaseArgument,
+    credential: CredentialArgument,
     yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
@@ -495,17 +499,18 @@ def credential_delete(
     )
     client = workspace_databases(workspace=workspace)
     client.delete_credential(_named(client, name).id, credential)
-    emit(
-        ctx,
-        payload={"database": name, "name": credential, "deleted": True},
-        view=notice_card(f"Deleted {credential} of {name}.", tone="success"),
+    emit_deleted(
+        ctx, credential, key="name", notice=f"Deleted {credential} of {name}.", database=name
     )
 
 
 @backup_app.command("list", help="List backups, those of deleted databases included.")
 def backup_list(
     ctx: typer.Context,
-    name: Annotated[str | None, typer.Argument(help="Only this database's backups.")] = None,
+    name: Annotated[
+        str | None,
+        typer.Argument(metavar="DATABASE", help="Only this database's backups."),
+    ] = None,
     workspace: WorkspaceOption = None,
 ) -> None:
     client = workspace_databases(workspace=workspace)
@@ -525,15 +530,13 @@ def backup_list(
         ]
         for item in backups
     ]
-    emit(
-        ctx,
-        payload=[item.model_dump(mode="json") for item in backups],
-        view=table("Backups", ["database", "state", "taken", "size", "id"], rows),
-    )
+    emit_list(ctx, backups, table("Backups", ["database", "status", "taken", "size", "id"], rows))
 
 
 @backup_app.command("create", help="Take a backup of a database now.")
-def backup_create(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
+def backup_create(
+    ctx: typer.Context, name: DatabaseArgument, workspace: WorkspaceOption = None
+) -> None:
     client = workspace_databases(workspace=workspace)
     backup = client.create_backup(_named(client, name).id)
     emit(
@@ -546,7 +549,7 @@ def backup_create(ctx: typer.Context, name: str, workspace: WorkspaceOption = No
 @backup_app.command("delete", help="Delete a backup.")
 def backup_delete(
     ctx: typer.Context,
-    backup_id: str,
+    backup_id: BackupIdArgument,
     yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
@@ -558,18 +561,14 @@ def backup_delete(
         yes=yes,
     )
     workspace_databases(workspace=workspace).delete_backup(backup)
-    emit(
-        ctx,
-        payload={"id": str(backup), "deleted": True},
-        view=notice_card(f"Deleted {backup}.", tone="success"),
-    )
+    emit_deleted(ctx, backup, key="id")
 
 
 @backup_app.command("restore", help="Create a new database from a backup.")
 def backup_restore(
     ctx: typer.Context,
-    backup_id: str,
-    name: Annotated[str, typer.Argument(help="Name of the new database.")],
+    backup_id: BackupIdArgument,
+    name: Annotated[str, typer.Argument(metavar="NAME", help="Name of the new database.")],
     size: SizeOption = DEFAULT_DATABASE_SIZE,
     disk: Annotated[
         str | None,
@@ -620,6 +619,17 @@ def _changed(ctx: typer.Context, database: api.Database, change: str) -> None:
 def _volume_gib(disk: str | None, *, cache: bool = False) -> int | None:
     try:
         return database_volume_gib(disk, cache=cache)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+
+
+def _disk_growth(disk_limit: str | None, *, cache: bool) -> api.UpdateDatabaseRequest | None:
+    if disk_limit is None:
+        return None
+    if cache:
+        raise typer.BadParameter("a cache has no disk, so --disk-limit cannot be used with --cache")
+    try:
+        return database_update_request(disk_limit=disk_limit)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
 
@@ -675,7 +685,7 @@ def _public_addresses(database: api.Database) -> dict[str, str]:
 
 
 def _reach(database: api.Database, credential: str = "default") -> str:
-    option = "" if credential == "default" else f" --credential {credential}"
+    option = "" if credential == "default" else f" {credential}"
     if database.public:
         return f"`lazycloud database url {database.name}{option}` prints its URL."
     return (
@@ -689,7 +699,7 @@ def _credential_table(credentials: list[api.DatabaseCredential]) -> RenderableTy
         [item.name, item.access.value, item.state.value, timestamp(item.rotated_at)]
         for item in credentials
     ]
-    return table("Credentials", ["name", "access", "state", "rotated"], rows)
+    return table("Credentials", ["name", "access", "status", "rotated"], rows)
 
 
 def _public(host: str, port: int | None) -> str:

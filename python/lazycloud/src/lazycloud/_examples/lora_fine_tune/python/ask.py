@@ -25,7 +25,7 @@ def main() -> None:
         question=args.question, context=args.database.read_text(encoding="utf-8")
     )
     if response.status_code != 200:
-        raise SystemExit(f"compare returned {response.status_code}: {response.text}")
+        raise SystemExit(f"compare returned {response.status_code}: {response.body.decode()}")
     comparison = Comparison.model_validate(response.json())
     for label, answer in (("base", comparison.base), ("tuned", comparison.tuned)):
         print(f"--- {label}\n{answer.sql}\n{_outcome(answer)}\n")

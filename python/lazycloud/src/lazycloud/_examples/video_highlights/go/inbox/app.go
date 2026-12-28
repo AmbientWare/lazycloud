@@ -19,7 +19,7 @@ var _ = app.Web("highlights-receiver", callback.New(os.Getenv(callback.SigningKe
 	CPU:         0.25,
 	Memory:      "256Mi",
 	Concurrency: 8,
-	// Callbacks carry a signature, not a workspace token; the route checks it.
+	// Callbacks carry a signature, not an access token; the route checks it.
 	Authorized: new(false),
 	Secrets:    []string{callback.SigningKey},
 })

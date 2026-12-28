@@ -46,7 +46,7 @@ func TestUnfundedWorkspacesStoreNothingNewButReadWhatTheyHave(t *testing.T) {
 	if _, err := s.PresignVolumeFile(ctx, f.ws, "data", apitypes.PresignVolumeFileRequest{Path: "kept.txt", Method: apitypes.PresignVolumeFileRequestMethodGet}); err != nil {
 		t.Fatalf("reading stored data stays open: %v", err)
 	}
-	if _, err := s.RemoveVolumeFiles(ctx, f.ws, "data", "kept.txt"); err != nil {
+	if _, err := s.DeleteVolumeFiles(ctx, f.ws, "data", "kept.txt"); err != nil {
 		t.Fatalf("removing stored data stays open: %v", err)
 	}
 }

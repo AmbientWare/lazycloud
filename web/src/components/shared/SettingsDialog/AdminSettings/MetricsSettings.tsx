@@ -240,7 +240,7 @@ function BucketChart({
   metrics,
 }: Chart & { metrics: Metrics }) {
   const buckets = metrics.buckets;
-  const hourly = metrics.window_seconds < 86_400;
+  const hourly = metrics.step_seconds < 86_400;
   const config: ChartConfig = Object.fromEntries(
     series.map((s) => [s.key, { label: s.label, color: s.color }]),
   );

@@ -10,6 +10,7 @@ from lazycloud._terminal.formatting import timestamp
 from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import (
     emit,
+    emit_deleted,
     table,
 )
 from lazycloud.cli.components.prompts import confirm_destructive
@@ -20,6 +21,9 @@ from lazycloud.contracts.api import Secret, SecretValue
 MASKED_SECRET_VALUE = "********"
 
 secret_app = typer.Typer(help="Manage secrets.")
+
+NameArgument = Annotated[str, typer.Argument(metavar="NAME", help="Name of the secret.")]
+ValueArgument = Annotated[str, typer.Argument(metavar="VALUE", help="Value to store.")]
 
 
 @secret_app.command("list", help="List secret names and update times.")
@@ -44,31 +48,31 @@ def secret_list(
 @secret_app.command("create", help="Create a secret.")
 def secret_create(
     ctx: typer.Context,
-    name: str,
-    value: str,
+    name: NameArgument,
+    value: ValueArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     secret = client.set_secret(selected, name, value, exists=False)
     emit(
         ctx,
-        payload={"id": secret.name, "name": secret.name},
+        payload=_secret_payload(secret),
         view=notice_card(f"Created {secret.name}.", tone="success"),
     )
 
 
-@secret_app.command("modify", help="Replace a secret value.")
-def secret_modify(
+@secret_app.command("update", help="Replace a secret value.")
+def secret_update(
     ctx: typer.Context,
-    name: str,
-    value: str,
+    name: NameArgument,
+    value: ValueArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
-    client.set_secret(selected, name, value, exists=True)
+    secret = client.set_secret(selected, name, value, exists=True)
     emit(
         ctx,
-        payload={"name": name, "updated": True},
+        payload=_secret_payload(secret),
         view=notice_card(f"Updated {name}.", tone="success"),
     )
 
@@ -76,7 +80,7 @@ def secret_modify(
 @secret_app.command("delete", help="Delete a secret.")
 def secret_delete(
     ctx: typer.Context,
-    name: str,
+    name: NameArgument,
     yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
@@ -88,17 +92,13 @@ def secret_delete(
     )
     client, selected = api_session(workspace=workspace)
     client.delete_secret(selected, name)
-    emit(
-        ctx,
-        payload={"name": name, "deleted": True},
-        view=notice_card(f"Deleted {name}.", tone="success"),
-    )
+    emit_deleted(ctx, name, key="name")
 
 
 @secret_app.command("show", help="Show a secret, masked unless explicitly revealed.")
 def secret_show(
     ctx: typer.Context,
-    name: str,
+    name: NameArgument,
     reveal: Annotated[
         bool,
         typer.Option("--reveal", help="Print the secret value."),

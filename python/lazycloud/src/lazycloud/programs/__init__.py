@@ -18,9 +18,9 @@ from lazycloud.exceptions import ProgramError
 from lazycloud.programs.languages import LANGUAGES
 
 if TYPE_CHECKING:
-    from lazycloud._shared.image_building.authoring import LinuxArchitecture
+    from lazycloud._shared.image_building.authoring import Architecture
     from lazycloud.abstractions.database import DatabaseDeclaration
-    from lazycloud.abstractions.image import Image, ImageBuildResult
+    from lazycloud.abstractions.image import BuiltImage, Image
     from lazycloud.contracts.api import ClientContract, WorkloadSpec
     from lazycloud.terminal import Terminal
 
@@ -28,11 +28,11 @@ PREVIEWED_KINDS = frozenset({DeploymentKind.Function, DeploymentKind.Endpoint, D
 
 
 class BuiltProgram(Protocol):
-    def build(self, architecture: LinuxArchitecture) -> Mapping[str, Path]:
+    def build(self, architecture: Architecture) -> Mapping[str, Path]:
         """Compile the program as it is now; the files go at these workspace paths."""
         ...
 
-    def inputs(self, architecture: LinuxArchitecture) -> Collection[Path]: ...
+    def inputs(self, architecture: Architecture) -> Collection[Path]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +48,8 @@ class WorkloadSource:
 
 
 class WorkloadDefinition(Protocol):
-    _app_slug: str
+    @property
+    def app(self) -> str: ...
 
     @property
     def image(self) -> Image: ...
@@ -68,7 +69,7 @@ class WorkloadDefinition(Protocol):
 
     def declared_databases(self) -> Sequence[DatabaseDeclaration]: ...
 
-    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec: ...
+    def workload_spec(self, *, source_sha256: str, image: BuiltImage) -> WorkloadSpec: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +90,7 @@ class Selection:
     def definitions(self) -> tuple[AppFunctions, ...]:
         if self.workload is None:
             return self.apps
-        return (AppFunctions(self.workload._app_slug, (self.workload,)),)
+        return (AppFunctions(self.workload.app, (self.workload,)),)
 
     def only(
         self, command: str, kinds: Collection[DeploymentKind] = tuple(DeploymentKind)
@@ -208,7 +209,7 @@ def _choices(
 
 
 def _full_name(workload: WorkloadDefinition) -> str:
-    return f"{workload._app_slug}.{workload.kind.value}.{workload.resource_name}"
+    return f"{workload.app}.{workload.kind.value}.{workload.resource_name}"
 
 
 def deployed_apps(defined: Iterable[AppFunctions], *, prune: bool = False) -> list[AppFunctions]:

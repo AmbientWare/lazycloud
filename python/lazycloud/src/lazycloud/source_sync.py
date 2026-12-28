@@ -15,6 +15,7 @@ from pathspec import PathSpec
 from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
 
 from lazycloud._shared.resources import binary_size
+from lazycloud.exceptions import ProgramError
 
 SOURCE_IGNORE_FILE = ".lazycloudignore"
 PLATFORM_DIRECTORY = ".lazycloud/"
@@ -67,10 +68,6 @@ SOURCE_IGNORE_FILE_HEADER = (
 SOURCE_IGNORE_FILE_WRITTEN_NOTICE = (
     f"Wrote {SOURCE_IGNORE_FILE} with the default ignore patterns. Edit and commit it."
 )
-
-
-class SourceSyncError(RuntimeError):
-    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,7 +268,7 @@ def _zip_files(
 def _validate_archive_prefix(parts: Sequence[str]) -> tuple[str, ...]:
     selected = tuple(parts)
     if any(not part or not part.isidentifier() for part in selected):
-        raise SourceSyncError("source archive prefix must contain importable module names")
+        raise ProgramError("source archive prefix must contain importable module names")
     return selected
 
 
@@ -300,7 +297,6 @@ __all__ = [
     "SOURCE_IGNORE_FILE",
     "SOURCE_IGNORE_FILE_WRITTEN_NOTICE",
     "SourceArchive",
-    "SourceSyncError",
     "collect_source_files",
     "ensure_source_ignore_file",
     "source_archive",

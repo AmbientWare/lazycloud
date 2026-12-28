@@ -1,4 +1,8 @@
 {
-  "python": {"laptop": ["python3", "laptop.py"], "image": {"python_version": "3.12"}},
-  "go": {"laptop": ["go", "run", "."], "program": ".lazycloud/app", "links": ["go"]}
+  "python": {
+    "laptop": ["python3", "laptop.py"], "names": ["python3", "names.py"], "image": {"python_version": "3.12"}
+  },
+  "go": {
+    "laptop": ["go", "run", "."], "names": ["go", "run", "./names"], "program": ".lazycloud/app", "links": ["go"]
+  }
 }

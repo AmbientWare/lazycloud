@@ -13,11 +13,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from lazycloud.abstractions.database import DatabaseNotFoundError, DatabaseNotReadyError
-from lazycloud.abstractions.pod import PodOperationError
-from lazycloud.exceptions import AmbiguousDeploymentError, DeploymentNotFoundError
-from lazycloud.session.deployment import DeploymentClient, DeploymentRefusedError
-
 import lazycloud
 from app import (
     add,
@@ -48,16 +43,16 @@ def refused(kind: type[Exception], action: Callable[[], object]) -> bool:
 
 def calls() -> dict[str, Any]:
     speak.remote("home")
-    with lazycloud.output(enabled=False):
+    with lazycloud.remote_output(enabled=False):
         return {
-            "local": lazycloud.env.is_local(),
+            "local": lazycloud.is_local(),
             "remote": add.remote(20, b=22),
             "mapped": list(add.map([(1, 1), (2, 2)])),
         }
 
 
 def release() -> dict[str, Any]:
-    with lazycloud.output(enabled=False):
+    with lazycloud.remote_output(enabled=False):
         prepared = step.prepare()
         plan = released.plan()
         deployed = released.deploy()
@@ -65,7 +60,7 @@ def release() -> dict[str, Any]:
         "prepared": bool(prepared),
         "plan": [[item.name, item.action.value] for item in plan.items],
         "deployed": [item.name for item in deployed.releases],
-        "version": DeploymentClient().get("add", app="conformance_release").version,
+        "version": lazycloud.Workloads("conformance_release").get("add").version,
     }
 
 
@@ -73,53 +68,52 @@ def lacking() -> dict[str, Any]:
     (item,) = released.plan().items
     return {
         "planned": [refusal.gate.value for refusal in item.refusals or ()],
-        "refused": refused(DeploymentRefusedError, released.deploy),
+        "refused": refused(lazycloud.DeploymentRefusedError, released.deploy),
     }
 
 
 def versions() -> dict[str, Any]:
-    client = DeploymentClient()
-
-    def get(reference: str) -> Any:
-        return client.get(reference, app="conformance")
-
+    workloads = lazycloud.Workloads("conformance")
+    get = workloads.get
     first = get("spare")
-    with lazycloud.output(enabled=False):
+    with lazycloud.remote_output(enabled=False):
         spare.deploy()
     second = get("spare")
-    one = client.submit(get("spare-v1")).task.get()
+    one = workloads.submit("spare-v1").info()
     seen: dict[str, Any] = {
         "got": [first.name, first.kind.value, first.version],
-        "by_id": client.get(str(first.id)).name,
+        "by_id": lazycloud.Workloads().get(str(first.id)).name,
         "deployed": [second.version, get("spare-v1").version],
         "called": [one.version, one.release_id == first.release_id],
         "unknown": [
-            refused(DeploymentNotFoundError, lambda: get("spare-v9")),
-            refused(DeploymentNotFoundError, lambda: get("nobody")),
-            refused(DeploymentNotFoundError, lambda: client.submit("spare-v9")),
+            refused(lazycloud.WorkloadNotFoundError, lambda: get("spare-v9")),
+            refused(lazycloud.WorkloadNotFoundError, lambda: get("nobody")),
+            refused(lazycloud.WorkloadNotFoundError, lambda: workloads.submit("spare-v9")),
         ],
-        "in_two_apps": refused(AmbiguousDeploymentError, lambda: client.get("add")),
+        "in_two_apps": refused(
+            lazycloud.AmbiguousWorkloadError, lambda: lazycloud.Workloads().get("add")
+        ),
         "one_version": [
-            refusal(lambda: client.stop("spare-v1")),
-            refusal(lambda: client.delete("spare-v1")),
-            refusal(lambda: client.delete("spare-v2")),
+            refusal(lambda: workloads.stop("spare-v1")),
+            refusal(lambda: workloads.delete("spare-v1")),
+            refusal(lambda: workloads.delete("spare-v2")),
         ],
         "unchanged": [get("spare").state.value, get("spare").version],
-        "stopped": client.stop("spare-v2").state.value,
-        "started": [client.start("spare-v1").state.value, get("spare").version],
+        "stopped": workloads.stop("spare-v2").state.value,
+        "started": [workloads.start("spare-v1").state.value, get("spare").version],
     }
-    client.delete("spare")
-    left = [item.name for item in client.list(app="conformance")]
+    workloads.delete("spare")
+    left = [item.name for item in workloads.list()]
     return {**seen, "left": ["add" in left, "spare" in left]}
 
 
 def cancelled() -> dict[str, Any]:
-    with lazycloud.output(enabled=False):
+    with lazycloud.remote_output(enabled=False):
         call = wait_forever.spawn()
     call.cancel()
-    result = call.result(wait=True)
+    result = call.wait()
     return {
-        "ok": result.ok,
+        "ok": result.error is None,
         "says_so": "cancelled" in str(result.error),
         "requested_with": refusal(lambda: search.request(tags=[], untyped=[call])),
     }
@@ -134,13 +128,14 @@ def crowd() -> list[None]:
 
 
 def stopped() -> int | None:
-    container = closing.request().text
-    lazycloud.Container(container).attach(hide_logs=True)
+    container = closing.request().body.decode()
+    with lazycloud.remote_output(enabled=False):
+        lazycloud.Container(container).attach()
     return endings.get(container)
 
 
 def previewed() -> str:
-    return greet.request(name="eve").text
+    return greet.request(name="eve").body.decode()
 
 
 def unsure() -> dict[str, Any]:
@@ -152,22 +147,22 @@ def unsure() -> dict[str, Any]:
 def synced(container: str, directory: str) -> bool:
     try:
         lazycloud.Container(container).attach(sync_dir=directory)
-    except PodOperationError:
+    except lazycloud.SdkError:
         return False
     return True
 
 
 def requests() -> dict[str, Any]:
     answer = greet.request(name="ada", times=2)
-    with lazycloud.output(enabled=False):
+    with lazycloud.remote_output(enabled=False):
         (deployed,) = edition.deploy().releases
-    latest = edition.target("deployed", deployment_version=deployed.version).request()
-    first = edition.target("deployed", deployment_version=1).request()
+    latest = edition.target("deployed", version=deployed.version).request()
+    first = edition.target("deployed", version=1).request()
     page = site.request(method="GET", path="/about")
     return {
-        "endpoint": [answer.status_code, answer.text],
-        "versions": [latest.text, first.text],
-        "web": [page.status_code, page.text],
+        "endpoint": [answer.status_code, answer.body.decode()],
+        "versions": [latest.body.decode(), first.body.decode()],
+        "web": [page.status_code, page.body.decode()],
     }
 
 
@@ -176,8 +171,10 @@ def secrets() -> dict[str, Any]:
     secret.create("one")
     repeated = refusal(lambda: secret.create("again"))
     created = secret.get()
-    updated = secret.update("two").value
-    replaced = secret.set("three").value
+    secret.update("two")
+    updated = secret.get()
+    secret.set("three")
+    replaced = secret.get()
     secret.delete()
     return {
         "values": [created, updated, replaced],
@@ -187,11 +184,11 @@ def secrets() -> dict[str, Any]:
 
 
 def scaling() -> dict[str, Any]:
-    paused = held.pause().state.value
-    resumed = held.resume().state.value
+    paused = held.stop().state.value
+    resumed = held.start().state.value
     scaled = held.scale(2).scaling
     held.delete()
-    names = [item.name for item in DeploymentClient().list(app="conformance")]
+    names = [item.name for item in lazycloud.Workloads("conformance").list()]
     return {
         "paused": paused,
         "resumed": resumed,
@@ -203,45 +200,45 @@ def scaling() -> dict[str, Any]:
 def sandboxes() -> dict[str, Any]:
     box = scratch.create()
     try:
-        blocked = box.update_network_permissions(block_network=True).block_network
-        opened = box.update_network_permissions().block_network
-        box.update_ttl(600)
-        listed = [str(item.id) for item in scratch.list(app_id="conformance")]
+        blocked = box.set_network(block_network=True).block_network
+        opened = box.set_network().block_network
+        box.set_keep_warm(600)
+        listed = [str(item.id) for item in lazycloud.sandboxes("conformance")]
         return {
-            "blocked": [blocked, opened, box.network_permissions().block_network],
-            "listed": box.container_id in listed,
-            "counted": scratch.stats(app_id="conformance").concurrent >= 1,
+            "blocked": [blocked, opened, box.network().block_network],
+            "listed": box.id in listed,
+            "counted": lazycloud.get_sandbox_stats("conformance").concurrent >= 1,
         }
     finally:
-        box.terminate()
+        box.stop()
 
 
 def snapshots() -> dict[str, Any]:
     box = scratch.create()
     try:
-        box.fs.write_bytes("kept.txt", b"kept")
-        snapshot = box.snapshot_memory()
+        box.files.write("kept.txt", b"kept")
+        snapshot = box.snapshot()
         # Saving an image takes as long as it is large.
         box.run("rm -rf /opt/runtime-python")
-        saved = box.create_image_from_filesystem()
+        saved = box.create_image()
     finally:
-        box.terminate()
-    image = lazycloud.Image.from_id(saved)
+        box.stop()
+    image = lazycloud.Image(saved)
     copy = lazycloud.App("conformance").sandbox(name="copy", image=image).create()
     try:
-        copied = copy.fs.read_bytes("kept.txt").decode()
+        copied = copy.files.read("kept.txt").decode()
     finally:
-        copy.terminate()
-    restored = scratch.create_from_memory_snapshot(snapshot)
+        copy.stop()
+    restored = scratch.create_from_snapshot(snapshot)
     try:
         return {
             "image": copied,
-            "snapshot": restored.fs.read_bytes("kept.txt").decode(),
-            "new": restored.container_id != box.container_id,
+            "snapshot": restored.files.read("kept.txt").decode(),
+            "new": restored.id != box.id,
         }
     finally:
-        restored.terminate()
-        scratch.delete_memory_snapshot(snapshot)
+        restored.stop()
+        lazycloud.delete_snapshot(snapshot)
 
 
 SAVED = 1580702706
@@ -257,8 +254,9 @@ def artifacts() -> dict[str, Any]:
         os.utime(file, (SAVED, SAVED))
     for name, target in (("latest", "sub/run.sh"), ("model", elsewhere), ("gone", "removed")):
         (folder / name).symlink_to(target)
-    artifact = lazycloud.Artifact(path=folder)
+    artifact = lazycloud.Artifact(folder)
     saved = artifact.save()
+    assert saved.path is not None
     with zipfile.ZipFile(saved.path) as packed:
         members: dict[str, Any] = {
             item.filename: [
@@ -271,13 +269,13 @@ def artifacts() -> dict[str, Any]:
     return {
         "name": saved.path.name,
         "members": members,
-        "id": saved.artifact_id,
-        "public": not refused(Exception, artifact.public_url),
+        "id": saved.id,
+        "public": not refused(Exception, saved.public_url),
     }
 
 
 def docker(sandbox: str) -> list[str]:
-    box = scratch.connect(sandbox)
+    box = lazycloud.connect_sandbox(sandbox)
     docker = box.docker
     docker.images()
     docker.run(
@@ -300,40 +298,46 @@ def docker(sandbox: str) -> list[str]:
     docker.ps()
     docker.ps(all=True)
     docker.logs("web")
-    docker.exec("web", ["ls", "-l"])
+    docker.exec("web", "ls", "-l")
     docker.stop("a", "b")
     docker.rm("a", "b", force=True)
     docker.rmi("a")
     docker.volume_create("v")
     docker.volume_ls()
     docker.volume_rm("v", "w")
-    stack = docker.compose_up()
-    docker.compose_up(file="dev.yml", detach=False, build=True, cwd="/srv")
-    docker.compose_down(volumes=True, remove_orphans=True)
-    docker.compose_logs(service="web", tail=0)
-    docker.compose_logs(file="dev.yml", follow=True, cwd="/srv")
-    docker.compose_ps()
-    docker.compose_build(no_cache=True, pull=True)
-    box.process.run_code("print(1)", cwd="/srv", env={"A": "1"})
-    return stack.services
+    stack, elsewhere = docker.compose(), docker.compose("dev.yml", cwd="/srv")
+    stack.up()
+    services = stack.services()
+    elsewhere.up(attach=True, build=True)
+    elsewhere.services()
+    stack.down(volumes=True, remove_orphans=True)
+    stack.logs("web", tail=0)
+    elsewhere.follow_logs()
+    stack.ps()
+    stack.build(no_cache=True, pull=True)
+    box.run_code("print(1)", cwd="/srv", env={"A": "1"})
+    return services
 
 
 def images() -> dict[str, Any]:
-    built = lazycloud.Image(base_image="not a reference").build()
-    outside = lazycloud.Image().add_local_path("../python/*")
+    built, why = True, ""
+    try:
+        lazycloud.Image(base="not a reference").build()
+    except lazycloud.ImageBuildError as error:
+        built, why = False, error.reason
     return {
-        "with_files": lazycloud.Image().add_local_path("app.*").verify().valid,
-        "outside": refusal(outside.verify),
-        "built": built.success,
-        "why": bool(built.error),
+        "with_files": lazycloud.Image(include=["app.*"]).verify().valid,
+        "outside": refusal(lazycloud.Image(include=["../python/*"]).verify),
+        "built": built,
+        "why": bool(why),
     }
 
 
 def disks() -> dict[str, Any]:
     disk = lazycloud.Disk("laptop-disk")
-    listed = [item.name for item in lazycloud.Disk.list()]
+    listed = [item.name for item in lazycloud.disks()]
     disk.delete()
-    left = [item.name for item in lazycloud.Disk.list()]
+    left = [item.name for item in lazycloud.disks()]
     return {"listed": listed, "left": left, "again": refusal(disk.delete)}
 
 
@@ -344,7 +348,7 @@ def volumes() -> list[list[str]]:
 
     def listed() -> list[str]:
         names = {volume.name for volume in made}
-        return sorted(item.name for item in lazycloud.Volume.list_all() if item.name in names)
+        return sorted(item.name for item in lazycloud.volumes() if item.name in names)
 
     created = listed()
     for volume in made:
@@ -354,7 +358,7 @@ def volumes() -> list[list[str]]:
 
 def databases() -> dict[str, Any]:
     orders = lazycloud.Postgres("laptop-orders", disk="20Gi")
-    unknown = refused(DatabaseNotFoundError, orders.get)
+    unknown = refused(lazycloud.DatabaseNotFoundError, orders.get)
     made = orders.create()
     assert made.volume is not None
     orders.create_credential("reader", "read_only")
@@ -367,30 +371,30 @@ def databases() -> dict[str, Any]:
     orders.delete_credential("reader")
     nothing = uuid4()
     seen: dict[str, Any] = {
-        "available": orders.options().available,
+        "available": lazycloud.get_database_options().available,
         "unknown": unknown,
         "made": [made.engine.value, made.status.phase.value, made.volume.size_gib],
         "again": orders.create().id == made.id,
         "engine": refusal(lazycloud.Valkey("laptop-orders").get),
-        "listed": made.id in [item.id for item in lazycloud.Postgres.list()],
+        "listed": made.id in [item.id for item in lazycloud.databases()],
         "credentials": [shared, rotated, credentials()],
         "logged": len(list(orders.logs())),
         "backups": [
             refusal(orders.backup),
-            len(orders.backups()),
+            len(list(orders.backups())),
             refusal(lambda: lazycloud.Postgres("copy").restore(nothing)),
-            refusal(lambda: orders.delete_backup(nothing)),
+            refusal(lambda: lazycloud.delete_database_backup(nothing)),
         ],
         "stopped": [
             orders.stop().status.phase.value in ("stopping", "stopped"),
-            refused(DatabaseNotReadyError, orders.wait),
+            refused(lazycloud.DatabaseNotReadyError, orders.wait),
         ],
         "started": orders.start().status.phase.value,
     }
-    grown = orders.grow("30Gi").volume
+    grown = orders.update(disk="30Gi").volume
     seen["grown"] = grown.target_gib if grown is not None else None
     orders.delete(final_backup=False)
-    return {**seen, "deleted": refused(DatabaseNotFoundError, orders.get)}
+    return {**seen, "deleted": refused(lazycloud.DatabaseNotFoundError, orders.get)}
 
 
 PARTS: list[Callable[..., Any]] = [

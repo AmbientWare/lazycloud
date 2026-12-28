@@ -27,8 +27,10 @@ import (
 var (
 	// ErrNotFound means the function or task does not exist in the
 	// workspace.
-	ErrNotFound        error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
-	ErrSystemContainer error = &apitypes.Error{Code: apitypes.Conflict, Message: "the container runs a database; manage it as a database"}
+	ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
+	// ErrContainerStopped refuses a change to a container that has stopped.
+	ErrContainerStopped error = &apitypes.Error{Code: apitypes.Conflict, Message: "the container has stopped"}
+	ErrSystemContainer  error = &apitypes.Error{Code: apitypes.Conflict, Message: "the container runs a database; manage it as a database"}
 	// ErrPayloadTooLarge means an input or result exceeds MaxPayloadBytes.
 	ErrPayloadTooLarge = errors.New("payload exceeds 16 MiB")
 	// ErrInvalidSubmit marks a submit the schema cannot reject.
@@ -327,35 +329,30 @@ func ReleaseKindOf(version *int, preview bool) ReleaseKind {
 // a preview takes it while its lease lives, a working tree until its app or
 // workload is deleted, and a deployed version as Refusal decides.
 func ReleaseRefusal(kind ReleaseKind, previewLive bool, app, workload, appState, desiredState string) error {
-	conflict := func(message string) error {
-		return &apitypes.Error{Code: apitypes.Conflict, Message: message}
-	}
 	switch {
 	case kind == ReleasePreview && previewLive:
 		return nil
 	case kind == ReleasePreview:
-		return conflict(fmt.Sprintf("the preview of %s has stopped", workload))
-	case appState == "deleted" || desiredState == "deleted":
-		return conflict(workload + " was deleted")
-	case kind == ReleaseWorkingTree:
+		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("the preview of %s has stopped", workload)}
+	case kind == ReleaseWorkingTree && appState != "deleted" && desiredState != "deleted":
 		return nil
 	}
-	return Refusal(app, appState, desiredState,
-		conflict(fmt.Sprintf("%s is stopped; start it with `lazycloud deployment start %s --app %s`", workload, workload, app)))
+	return Refusal(app, workload, appState, desiredState)
 }
 
 // Refusal is why a workload of app takes no new work, or nil while it and
-// its app are active. An active workload of a paused app is refused for the
-// pause, naming the command that resumes the app; any other is refused as
-// stopped, which the caller words.
-func Refusal(app, appState, desiredState string, stopped error) error {
+// its app are active. It names the command that lifts it.
+func Refusal(app, workload, appState, desiredState string) error {
 	switch {
+	case appState == "deleted" || desiredState == "deleted":
+		return &apitypes.Error{Code: apitypes.Conflict, Message: workload + " was deleted"}
 	case appState == "active" && desiredState == "active":
 		return nil
 	case appState == "paused" && desiredState == "active":
 		return appPaused(app)
 	}
-	return stopped
+	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
+		"%s is stopped; start it with `lazycloud workload start %s --app %s`", workload, workload, app)}
 }
 
 func appPaused(app string) error {

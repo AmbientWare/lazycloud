@@ -114,7 +114,7 @@ func alignedSpan(start, end *time.Time, width time.Duration, defaultBuckets int,
 		return span{}, fmt.Errorf("%w: the range exceeds 31 days", ErrInvalidRange)
 	}
 	if n := e.Sub(s) / width; n > maxBuckets {
-		return span{}, fmt.Errorf("%w: %d buckets exceed %d; widen window_seconds", ErrInvalidRange, n, maxBuckets)
+		return span{}, fmt.Errorf("%w: %d buckets exceed %d; widen step_seconds", ErrInvalidRange, n, maxBuckets)
 	}
 	return span{start: s.UTC(), end: e.UTC(), width: width}, nil
 }

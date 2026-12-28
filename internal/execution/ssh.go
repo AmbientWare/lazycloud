@@ -251,11 +251,11 @@ type SSHPod struct {
 	Spec     apitypes.WorkloadSpec
 }
 
-// ErrPodStopped and ErrPodWithoutSSH refuse a tunnel to a pod that cannot
-// take one.
+// ErrPodNotDeployed and ErrPodWithoutSSH refuse a tunnel to a pod that
+// cannot take one.
 var (
-	ErrPodStopped    error = &apitypes.Error{Code: apitypes.Conflict, Message: "the pod is stopped; deploy it again to connect"}
-	ErrPodWithoutSSH error = &apitypes.Error{Code: apitypes.Conflict, Message: "the pod does not serve SSH; deploy it with ssh turned on"}
+	ErrPodNotDeployed error = &apitypes.Error{Code: apitypes.Conflict, Message: "the pod is not deployed; deploy it to connect"}
+	ErrPodWithoutSSH  error = &apitypes.Error{Code: apitypes.Conflict, Message: "the pod does not serve SSH; deploy it with ssh turned on"}
 )
 
 // PodForSSH resolves the pod a tunnel connects to.
@@ -267,11 +267,11 @@ func (e *Execution) PodForSSH(ctx context.Context, workspace identity.WorkspaceI
 	if err != nil {
 		return SSHPod{}, fmt.Errorf("read pod: %w", err)
 	}
-	if err := Refusal(app, row.AppState, row.DesiredState, ErrPodStopped); err != nil {
+	if err := Refusal(app, name, row.AppState, row.DesiredState); err != nil {
 		return SSHPod{}, err
 	}
 	if !row.Released {
-		return SSHPod{}, ErrPodStopped
+		return SSHPod{}, ErrPodNotDeployed
 	}
 	out := SSHPod{App: row.AppID, Workload: row.ID}
 	if err := json.Unmarshal(row.Spec, &out.Spec); err != nil {

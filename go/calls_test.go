@@ -21,7 +21,7 @@ type addInput struct {
 	B int `json:"b"`
 }
 
-func add() *Function[addInput, int] { return Lookup[addInput, int]("math", "add") }
+func add() DeployedFunction[addInput, int] { return Lookup[addInput, int]("math", "add") }
 
 const (
 	addRun    = "POST /apps/math/workloads/function/add/run"
@@ -59,8 +59,8 @@ func finishedRun(n int, value any) map[string]any {
 
 func stopped(platform *fakePlatform) []uuid.UUID {
 	var ids []uuid.UUID
-	for _, asked := range platform.calls("POST /tasks/stop") {
-		var request api.StopTasksRequest
+	for _, asked := range platform.calls("POST /tasks/cancel") {
+		var request api.CancelTasksRequest
 		_ = json.Unmarshal(asked.body, &request)
 		ids = append(ids, request.TaskIds...)
 	}

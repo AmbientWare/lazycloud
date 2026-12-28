@@ -110,7 +110,7 @@ func (i *Identity) RevokeToken(ctx context.Context, p Principal, id TokenID) err
 		return err
 	}
 	if p.Token != nil && *p.Token == id {
-		return &apitypes.Error{Code: apitypes.Conflict, Message: "a token cannot revoke itself"}
+		return &apitypes.Error{Code: apitypes.Conflict, Message: "a token cannot delete itself"}
 	}
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		revoked, err := i.queries.WithTx(tx).RevokeUserToken(ctx, RevokeUserTokenParams{ID: uuid.UUID(id), UserID: uuid.UUID(p.User)})

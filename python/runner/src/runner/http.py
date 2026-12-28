@@ -16,6 +16,7 @@ from urllib.parse import parse_qs
 
 import uvicorn
 from lazycloud._shared.arguments import QueryValue, parse_json
+from lazycloud._shared.callables import DecoratedApplication
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.serialization import is_tuple, to_json_value
 
@@ -141,8 +142,9 @@ def request_output(app: ASGIApp, connection: _FrameConnection) -> ASGIApp:
 
 
 def asgi_application(handler: Any) -> ASGIApp:
-    local = getattr(handler, "local", None)
-    target: Callable[..., Any] = local if callable(local) else handler
+    target: Callable[..., Any] = (
+        handler._serve if isinstance(handler, DecoratedApplication) else handler
+    )
 
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
         result = target(scope, receive, send)

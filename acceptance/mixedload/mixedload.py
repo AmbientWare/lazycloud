@@ -23,13 +23,13 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from lazycloud import App
+from lazycloud import App, Autoscaler
 
 RUN = time.strftime("%m%d%H%M")
 app = App(f"mixedload_{RUN}")
 MINUTES = 3600
 # One container per task, gone when the task ends, as the recorded run had.
-SCALE = {"min_containers": 0, "max_containers": 200, "tasks_per_container": 1}
+SCALE = Autoscaler(min_containers=0, max_containers=200, tasks_per_container=1)
 
 
 def hold(seconds: float) -> dict:
@@ -44,7 +44,7 @@ def fleet(cpu: float, memory: str, *, gpu: str | None = None, preemptible: bool 
         memory=memory,
         gpu=gpu,
         preemptible=preemptible,
-        timeout_seconds=MINUTES,
+        timeout=MINUTES,
         retries=0,
         keep_warm=0,
         autoscaler=SCALE,
@@ -97,7 +97,7 @@ def smallfiles_gpu(seconds: float) -> dict:
 
 
 FUNCTIONS = {
-    f.name or f.func.__name__: f
+    f.name: f
     for f in (
         quick,
         medium,
@@ -131,7 +131,7 @@ def bursts(size: int = 30, gap: float = 90, runs: float = 30) -> None:
         print(f"burst {n + 1} at {time.strftime('%H:%M:%S')}", flush=True)
         calls = [medium.spawn(runs) for _ in range(size)]
         for call in calls:
-            call.result()
+            call.wait()
     print(f"done at {time.strftime('%H:%M:%S')}", flush=True)
 
 
@@ -176,7 +176,7 @@ def main() -> None:
     failed = 0
     for fn, call in calls:
         try:
-            call.result()
+            call.get()
         except Exception as e:
             failed += 1
             print(f"{fn}: {e}", flush=True)

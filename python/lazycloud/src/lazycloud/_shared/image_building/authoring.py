@@ -18,14 +18,8 @@ class ImageBuildStepKind(StrEnum):
     Micromamba = "micromamba"
 
 
-class PythonVersion(StrEnum):
-    Py311 = "3.11"
-    Py312 = "3.12"
-    Py313 = "3.13"
-    Py314 = "3.14"
-
-
-DEFAULT_PYTHON_VERSION = PythonVersion.Py312.value
+PYTHON_VERSIONS = ("3.11", "3.12", "3.13", "3.14")
+DEFAULT_PYTHON_VERSION = "3.12"
 
 
 PROJECT_BUILD_STEP_KINDS = frozenset(
@@ -38,7 +32,7 @@ PROJECT_BUILD_STEP_KINDS = frozenset(
 )
 
 
-class LinuxArchitecture(StrEnum):
+class Architecture(StrEnum):
     Amd64 = "amd64"
     Arm64 = "arm64"
 
@@ -53,8 +47,8 @@ class ImageBuildStep(ContractModel):
 __all__ = [
     "DEFAULT_PYTHON_VERSION",
     "PROJECT_BUILD_STEP_KINDS",
+    "PYTHON_VERSIONS",
+    "Architecture",
     "ImageBuildStep",
     "ImageBuildStepKind",
-    "LinuxArchitecture",
-    "PythonVersion",
 ]

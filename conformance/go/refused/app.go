@@ -35,7 +35,7 @@ var definitions = map[string]func(){
 		app.Endpoint("filed", func(context.Context, lazycloud.None) (lazycloud.File, error) { return lazycloud.File{}, nil }, lazycloud.EndpointOptions{})
 	},
 	"methods":        func() { app.Endpoint("nothing", nothing, lazycloud.EndpointOptions{Methods: []string{"FETCH"}}) },
-	"autoscaler":     function(lazycloud.FunctionOptions{Autoscaler: &lazycloud.Autoscaler{MinContainers: 3, MaxContainers: 2}}),
+	"autoscaler":     function(lazycloud.FunctionOptions{Autoscaler: &lazycloud.Autoscaler{MinContainers: 3, MaxContainers: new(2)}}),
 	"memory":         function(lazycloud.FunctionOptions{Memory: "lots"}),
 	"any_gpu":        function(lazycloud.FunctionOptions{GPU: []lazycloud.GPUType{lazycloud.AnyGPU, lazycloud.T4}}),
 	"machine_region": function(lazycloud.FunctionOptions{Machine: "lab", Region: "us-east"}),

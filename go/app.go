@@ -86,19 +86,19 @@ type Endpoint[In, Out any] struct {
 	options EndpointOptions
 }
 
-// Reply is an endpoint's result with its own status and headers. Without a
-// Status it is 200.
+// Reply is an endpoint's result with its own status and headers.
 type Reply[T any] struct {
-	Status int
-	Header http.Header
-	Body   T
+	Body T
+	// StatusCode is 200 when zero.
+	StatusCode int
+	Headers    http.Header
 }
 
 type replier interface {
 	reply() (int, http.Header, any)
 }
 
-func (r Reply[T]) reply() (int, http.Header, any) { return r.Status, r.Header, r.Body }
+func (r Reply[T]) reply() (int, http.Header, any) { return r.StatusCode, r.Headers, r.Body }
 
 // Endpoint registers a handler that answers HTTP requests. The JSON body and
 // the query become In, and Out becomes the response: text and bytes as they

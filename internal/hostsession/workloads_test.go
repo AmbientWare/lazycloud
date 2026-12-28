@@ -30,7 +30,7 @@ select workspace_id, release_id, (select workload_id from releases where id = re
 	}
 	refused := []struct{ method, target string }{
 		{"PUT", "/v1/workspaces/ws/containers/" + other.String() + "/network"},
-		{"PUT", "/v1/workspaces/ws/containers/" + other.String() + "/ttl"},
+		{"PUT", "/v1/workspaces/ws/containers/" + other.String() + "/keep-warm"},
 		{"POST", "/v1/workspaces/ws/containers/" + other.String() + "/snapshots"},
 		{"DELETE", "/v1/workspaces/ws/memory-snapshots/" + uuid.NewString()},
 		{"POST", "/v1/workspaces/ws/containers/" + other.String() + "/filesystem-images"},
@@ -40,7 +40,7 @@ select workspace_id, release_id, (select workload_id from releases where id = re
 		{"GET", "/v1/workspaces/ws/ssh/hosts"},
 	}
 	bodies := map[string][]byte{
-		"network": []byte(`{"block_network": false, "allow_list": []}`), "ttl": []byte(`{"ttl": 60}`),
+		"network": []byte(`{"block_network": false, "allow_list": []}`), "keep-warm": []byte(`{"keep_warm_seconds": 60}`),
 		"certificates": []byte(`{"public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC8acQNNRzh90eTcyMlzscI+Ptp/zWkhxkBBzlbQQ3ES"}`),
 	}
 	for _, r := range refused {

@@ -7,23 +7,23 @@ Every deployed HTTP workload gets a LazyCloud hostname. Custom domains need a
 Team or Business plan. They belong to your account and work in every workspace
 you own.
 
-## Register the domain
+## Create the domain
 
-Registering a domain and verifying its DNS are account setup. A workload's
-`domain` setting selects a registered hostname and creates no DNS records.
+Creating a domain and verifying its DNS are account setup. A workload's
+`domain` setting selects a hostname you created and makes no DNS records.
 
 ```bash
-lazycloud domain add app.acme.com
+lazycloud domain create app.acme.com
 ```
 
 The command prints a CNAME record to create at your DNS provider, and any
 records needed to prove you own the name. Create them, then check:
 
 ```bash
-lazycloud domain status app.acme.com
+lazycloud domain show app.acme.com
 ```
 
-The status reports DNS and certificate progress; the hostname serves HTTPS
+It reports DNS and certificate progress; the hostname serves HTTPS
 once its certificate is ready.
 
 The dashboard has the same flow under Settings, then Domains.
@@ -87,12 +87,12 @@ your custom URL. The endpoint still requires a token by default.
 
 Endpoints, web apps, and realtime handlers all take a domain.
 
-## Remove it
+## Delete it
 
 ```bash
 lazycloud domain list
-lazycloud domain remove app.acme.com
+lazycloud domain delete app.acme.com
 ```
 
-Removing a domain discards its certificate. Deployments keep their LazyCloud
+Deleting a domain discards its certificate. Workloads keep their LazyCloud
 hostnames.

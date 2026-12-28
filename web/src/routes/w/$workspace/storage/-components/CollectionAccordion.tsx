@@ -132,7 +132,7 @@ function CollectionRow({
   onToggle: (element: HTMLElement) => void;
 }) {
   const { name, amount } = row;
-  const singularUnit = kind === "queues" ? "message" : "key";
+  const singularUnit = kind === "queues" ? "item" : "key";
   const unit = amount === 1 ? singularUnit : `${singularUnit}s`;
 
   return (

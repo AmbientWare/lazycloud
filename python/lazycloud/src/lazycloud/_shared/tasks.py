@@ -7,51 +7,39 @@ from pydantic import Field, model_validator
 
 from lazycloud.contracts import ContractModel
 
+RetryKind = Literal["user_error", "timeout", "lost"]
+"""A failure another attempt may follow: its own error, its timeout, or a lost container."""
 
-class TaskStatus(StrEnum):
-    Pending = "pending"
-    Running = "running"
-    Retry = "retry"
-    Complete = "complete"
-    Failed = "failed"
-    Expired = "expired"
-    Timeout = "timeout"
-    Cancelled = "cancelled"
+RETRY_KINDS: tuple[RetryKind, ...] = get_args(RetryKind)
 
 
-FailureKind = Literal["user_error", "timeout", "lost"]
-"""Why an attempt failed: the workload's own error, its timeout, or a lost container."""
-
-FAILURE_KINDS: tuple[FailureKind, ...] = get_args(FailureKind)
-
-
-class RetryBackoff(StrEnum):
+class Backoff(StrEnum):
     Fixed = "fixed"
     Exponential = "exponential"
 
 
 class RetryPolicy(ContractModel):
+    """The attempts after a failure. Delays are in seconds."""
+
     max_attempts: int | None = Field(default=None, ge=1)
     """Attempts including the first; the workload's own default unless set."""
 
-    delay_seconds: float = Field(default=0.0, ge=0)
-    backoff: RetryBackoff = RetryBackoff.Fixed
-    max_delay_seconds: float | None = Field(default=None, ge=0)
-    retry_on: tuple[FailureKind, ...] = Field(default=FAILURE_KINDS, min_length=1)
+    delay: float = Field(default=0.0, ge=0)
+    backoff: Backoff = Backoff.Fixed
+    max_delay: float | None = Field(default=None, ge=0)
+    retry_on: tuple[RetryKind, ...] = Field(default=RETRY_KINDS, min_length=1)
     """The failures another attempt follows; every kind unless set."""
 
     @model_validator(mode="after")
-    def max_delay_must_not_be_lower_than_base_delay(self) -> RetryPolicy:
-        if self.max_delay_seconds is not None and self.max_delay_seconds < self.delay_seconds:
-            msg = "max_delay_seconds cannot be lower than delay_seconds"
-            raise ValueError(msg)
+    def _delays_fit(self) -> RetryPolicy:
+        if self.max_delay is not None and self.max_delay < self.delay:
+            raise ValueError("max_delay cannot be lower than delay")
         return self
 
 
 __all__ = [
-    "FAILURE_KINDS",
-    "FailureKind",
-    "RetryBackoff",
+    "RETRY_KINDS",
+    "Backoff",
+    "RetryKind",
     "RetryPolicy",
-    "TaskStatus",
 ]

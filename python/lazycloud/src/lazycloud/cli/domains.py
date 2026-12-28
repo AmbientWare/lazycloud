@@ -1,41 +1,39 @@
 from __future__ import annotations
 
+from typing import Annotated
+
 import typer
 
 from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal.cards import notice_card, result_card
+from lazycloud._terminal.formatting import timestamp
 from lazycloud._terminal.streams import console
-from lazycloud.cli.components.options import WorkspaceOption
+from lazycloud.cli.components.options import YesOption
 from lazycloud.cli.components.output import (
     emit,
+    emit_deleted,
+    emit_list,
     json_output_enabled,
     table,
 )
+from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.clients.api import ApiClient
-from lazycloud.clients.endpoints import get_domain, list_domains, register_domain, remove_domain
-from lazycloud.contracts.api import Domain as CustomDomainResponse
-from lazycloud.contracts.api import DomainPhase as CustomDomainPhase
+from lazycloud.clients.endpoints import create_domain, delete_domain, get_domain, list_domains
+from lazycloud.contracts.api import Domain, DomainPhase
 from lazycloud.control import api_client, resolve_control_client_config
 
-domain_app = typer.Typer(help="Manage the domains this workspace can serve from.")
+domain_app = typer.Typer(help="Manage the domains your account serves from.")
+
+HostnameArgument = Annotated[
+    str, typer.Argument(metavar="HOSTNAME", help="The domain, as app.example.com.")
+]
 
 
-def _client(workspace: str | None) -> ApiClient:
-    return api_client(resolve_control_client_config(workspace=workspace, timeout_seconds=30))
+def _client() -> ApiClient:
+    return api_client(resolve_control_client_config(timeout_seconds=30))
 
 
-def _payload(domain: CustomDomainResponse) -> dict[str, object]:
-    return {
-        "hostname": domain.hostname,
-        "phase": domain.phase.value,
-        "cname_target": domain.cname_target,
-        "required_records": [r.model_dump(mode="json") for r in domain.required_records],
-        "error": domain.error_message,
-        "verified_at": domain.verified_at.isoformat() if domain.verified_at else None,
-    }
-
-
-def _print(ctx: typer.Context, domain: CustomDomainResponse) -> None:
+def _show(ctx: typer.Context, domain: Domain) -> None:
     summary: dict[str, object] = {
         "hostname": domain.hostname,
         "status": domain.phase.value,
@@ -44,18 +42,22 @@ def _print(ctx: typer.Context, domain: CustomDomainResponse) -> None:
         summary["verified"] = domain.verified_at.isoformat()
     emit(
         ctx,
-        payload=_payload(domain),
+        payload=domain.model_dump(mode="json"),
         view=result_card(to_json_value(summary)),
     )
+    _show_what_is_missing(ctx, domain)
+
+
+def _show_what_is_missing(ctx: typer.Context, domain: Domain) -> None:
     if json_output_enabled(ctx):
         return
     if domain.error_message:
         console.print(notice_card(domain.error_message, title="Domain error", tone="warning"))
-    if domain.phase is not CustomDomainPhase.ready and domain.cname_target:
+    if domain.phase is not DomainPhase.ready and domain.cname_target:
         _print_dns_record(domain)
 
 
-def _print_dns_record(domain: CustomDomainResponse) -> None:
+def _print_dns_record(domain: Domain) -> None:
     console.print(
         table(
             "DNS record",
@@ -75,76 +77,44 @@ def _print_dns_record(domain: CustomDomainResponse) -> None:
         )
 
 
-@domain_app.command("add")
-def domain_add(
-    ctx: typer.Context,
-    domain: str,
-    workspace: WorkspaceOption = None,
-) -> None:
-    """Register a domain, then point it at the platform with the CNAME shown."""
-
-    registered = register_domain(_client(workspace), domain)
+@domain_app.command("create", help="Create a domain, then point it here with the CNAME shown.")
+def domain_create(ctx: typer.Context, hostname: HostnameArgument) -> None:
+    created = create_domain(_client(), hostname)
     emit(
         ctx,
-        payload=_payload(registered),
+        payload=created.model_dump(mode="json"),
         view=notice_card(
-            f"{registered.hostname} is {registered.phase.value.replace('_', ' ')}.",
-            title="Domain added",
-            hint=f"Run `lazycloud domain status {registered.hostname}` to check it.",
-            tone="success" if registered.phase is CustomDomainPhase.ready else "info",
+            f"{created.hostname} is {created.phase.value.replace('_', ' ')}.",
+            title="Domain created",
+            hint=f"Run `lazycloud domain show {created.hostname}` to check it.",
+            tone="success" if created.phase is DomainPhase.ready else "info",
         ),
     )
-    if json_output_enabled(ctx):
-        return
-    if registered.error_message:
-        console.print(notice_card(registered.error_message, title="Domain error", tone="warning"))
-    if registered.phase is not CustomDomainPhase.ready and registered.cname_target:
-        _print_dns_record(registered)
+    _show_what_is_missing(ctx, created)
 
 
-@domain_app.command("list", help="List registered custom domains.")
-def domain_list(
-    ctx: typer.Context,
-    workspace: WorkspaceOption = None,
-) -> None:
-    domains = list_domains(_client(workspace))
-    rows = [[item.hostname, item.phase.value] for item in domains]
-    emit(
+@domain_app.command("list", help="List domains.")
+def domain_list(ctx: typer.Context) -> None:
+    domains = list_domains(_client())
+    rows = [[item.hostname, item.phase.value, timestamp(item.created_at)] for item in domains]
+    emit_list(ctx, domains, table("Domains", ["hostname", "status", "created"], rows))
+
+
+@domain_app.command("show", help="Show one domain and the DNS records it still needs.")
+def domain_show(ctx: typer.Context, hostname: HostnameArgument) -> None:
+    _show(ctx, get_domain(_client(), hostname))
+
+
+@domain_app.command("delete", help="Delete a domain and its certificate.")
+def domain_delete(ctx: typer.Context, hostname: HostnameArgument, yes: YesOption = False) -> None:
+    confirm_destructive(
         ctx,
-        payload=[_payload(item) for item in domains],
-        view=table("Domains", ["hostname", "status"], rows),
+        subject=f"domain delete `{hostname}`",
+        consequence=f"Workloads stop answering on {hostname} and its certificate is discarded.",
+        yes=yes,
     )
-
-
-@domain_app.command("status")
-def domain_status(
-    ctx: typer.Context,
-    hostname: str,
-    workspace: WorkspaceOption = None,
-) -> None:
-    """Show one domain as the edge currently reports it.
-
-    A single read, not a wait: certificate issuance follows the customer's DNS and
-    printing a spinner against it would only hide how long that takes.
-    """
-
-    _print(ctx, get_domain(_client(workspace), hostname))
-
-
-@domain_app.command("remove")
-def domain_remove(
-    ctx: typer.Context,
-    hostname: str,
-    workspace: WorkspaceOption = None,
-) -> None:
-    """Retire a domain, discarding its certificate."""
-
-    remove_domain(_client(workspace), hostname)
-    emit(
-        ctx,
-        payload={"hostname": hostname, "removed": True},
-        view=notice_card(f"Removed {hostname}.", tone="success"),
-    )
+    delete_domain(_client(), hostname)
+    emit_deleted(ctx, hostname, key="name")
 
 
 __all__ = ["domain_app"]

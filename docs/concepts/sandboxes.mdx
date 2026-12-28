@@ -13,7 +13,7 @@ from lazycloud import App, Image
 app = App("agents")
 
 sandbox = app.sandbox(
-    name="worker",
+    "worker",
     image=Image(python_version="3.12"),
     cpu=1.0,
     memory="1Gi",
@@ -26,7 +26,7 @@ if __name__ == "__main__":
         result = instance.run("python --version")
         print(result.exit_code, result.stdout)
     finally:
-        instance.terminate()
+        instance.stop()
 ```
 
 ```go Go
@@ -43,7 +43,7 @@ import (
 var app = lazycloud.NewApp("agents")
 
 var sandbox = app.Sandbox("worker", lazycloud.SandboxOptions{
-	Image:    &lazycloud.Image{Python: "3.12"},
+	Image:    &lazycloud.Image{PythonVersion: "3.12"},
 	CPU:      1,
 	Memory:   "1Gi",
 	KeepWarm: new(10 * time.Minute),
@@ -56,9 +56,9 @@ func main() {
 			return err
 		}
 		// WithoutCancel, so that Ctrl+C still stops the sandbox.
-		defer instance.Terminate(context.WithoutCancel(ctx))
+		defer instance.Stop(context.WithoutCancel(ctx))
 
-		result, err := instance.Run(ctx, lazycloud.SandboxCommand{Args: []string{"python", "--version"}})
+		result, err := instance.Run(ctx, lazycloud.SandboxCommand{Command: []string{"python", "--version"}})
 		if err != nil {
 			return err
 		}
@@ -83,9 +83,9 @@ go run .
 </CodeGroup>
 
 It prints exit code `0` and the sandbox's Python version. A sandbox is a container
-in the cloud that your code starts, drives, and terminates, for running generated
+in the cloud that your code starts, drives, and stops, for running generated
 code, testing a patch, or giving an agent a development environment. It bills until
-it stops, so the program terminates it even when a command fails.
+it stops, so the program stops it even when a command fails.
 
 ## Reconnect to a running sandbox
 
@@ -94,11 +94,12 @@ Another process can reconnect by ID before the sandbox expires:
 <CodeGroup>
 
 ```python Python
-instance = sandbox.create()
-sandbox_id = instance.sandbox_id()
+from lazycloud import connect_sandbox
 
-same = sandbox.connect(sandbox_id)   # reconnect later
-same.update_ttl(1800)                # extend the idle lifetime
+instance = sandbox.create()
+
+same = connect_sandbox(instance.id)  # reconnect later
+same.set_keep_warm(1800)             # stop after 30 idle minutes instead
 ```
 
 ```go Go
@@ -107,11 +108,11 @@ if err != nil {
 	return err
 }
 
-same, err := lazycloud.ConnectSandbox(ctx, instance.ID, lazycloud.SandboxConnect{}) // reconnect later
+same, err := lazycloud.ConnectSandbox(ctx, instance.ID, 0) // reconnect later
 if err != nil {
 	return err
 }
-if err := same.SetTTL(ctx, 30*time.Minute); err != nil { // extend the idle lifetime
+if err := same.SetKeepWarm(ctx, 30*time.Minute); err != nil { // stop after 30 idle minutes instead
 	return err
 }
 ```
@@ -119,13 +120,12 @@ if err := same.SetTTL(ctx, 30*time.Minute); err != nil { // extend the idle life
 </CodeGroup>
 
 Creating, restoring, and connecting each wait up to two minutes for the container to
-be ready. `timeout_seconds` on the call changes that in Python. In Go it is
-`ReadyTimeout`, on the sandbox's options or on the call, as in
-`sandbox.Create(ctx, lazycloud.SandboxRun{ReadyTimeout: 5 * time.Minute})`.
+be ready. `ready_timeout` changes that, on the sandbox's options or on one call, such as
+`sandbox.create(ready_timeout=300)`.
 
-`sandbox.list()` in Python and `lazycloud.Sandboxes` in Go yield every running and
-stopped sandbox, newest first, and `sandbox.stats()` and `lazycloud.GetSandboxStats`
-count them. Each covers the workspace, or one app when you name it.
+`lazycloud.sandboxes()` yields every running and stopped sandbox, newest first, and
+`lazycloud.get_sandbox_stats()` counts them. Each covers the workspace, or one app when
+you name it.
 
 ## Run commands and processes
 
@@ -135,15 +135,15 @@ runs a snippet of Python:
 <CodeGroup>
 
 ```python Python
-result = instance.run("pytest -q", cwd="/workspace", timeout_seconds=300)
+result = instance.run("pytest -q", cwd="/workspace", timeout=300)
 print(result.exit_code, result.stdout)
 
-server = instance.process.exec("python", "-m", "http.server", "8000")
-print(server.status())
+server = instance.start(["python", "-m", "http.server", "8000"])
+print(server.info().running)
 server.kill()
 server.wait()
 
-answer = instance.process.run_code("print(2 + 2)")
+answer = instance.run_code("print(2 + 2)")
 print(answer.stdout)
 ```
 
@@ -151,8 +151,8 @@ print(answer.stdout)
 limited, cancel := context.WithTimeout(ctx, 5*time.Minute)
 defer cancel()
 result, err := instance.Run(limited, lazycloud.SandboxCommand{
-	Args: []string{"pytest", "-q"},
-	Dir:  "/workspace",
+	Command: []string{"pytest", "-q"},
+	CWD:     "/workspace",
 })
 if err != nil {
 	return err
@@ -160,7 +160,7 @@ if err != nil {
 fmt.Println(*result.ExitCode, result.Stdout)
 
 server, err := instance.Start(ctx, lazycloud.SandboxCommand{
-	Args: []string{"python", "-m", "http.server", "8000"},
+	Command: []string{"python", "-m", "http.server", "8000"},
 })
 if err != nil {
 	return err
@@ -188,8 +188,7 @@ fmt.Println(answer.Stdout)
 
 A command that exits with a failure is a result, not an error, so check its exit
 code. A process also streams its `stdout` and `stderr` while it runs, and
-`instance.list_processes()` in Python and `instance.Processes(ctx)` in Go list what
-is running. A snippet needs `python3` in the image.
+`instance.processes()` lists what is running. A snippet needs `python3` in the image.
 
 ## Read and write files
 
@@ -199,9 +198,9 @@ Copy files in and out, and work with the ones already there. Paths are rooted at
 <CodeGroup>
 
 ```python Python
-instance.fs.upload_file("model.pt", "/workspace/model.pt")
-instance.fs.download_file("/workspace/out.json", "out.json")
-for entry in instance.fs.list_files("/workspace"):
+instance.files.upload("model.pt", "/workspace/model.pt")
+instance.files.download("/workspace/out.json", "out.json")
+for entry in instance.files.list("/workspace"):
     print(entry.name)
 ```
 
@@ -223,12 +222,16 @@ for _, entry := range entries {
 
 </CodeGroup>
 
-| `instance.fs` in Python | `instance.Files` in Go | What it does |
-| --- | --- | --- |
-| `stat_file` | `Stat` | Describe a file |
-| `create_directory`, `delete_directory` | `MakeDir`, `RemoveDir` | Make or remove a directory |
-| `delete_file` | `Remove` | Remove a file |
-| `find_in_files`, `replace_in_files` | `Find`, `Replace` | Search or change text under a directory |
+| Method of `instance.files` | What it does |
+| --- | --- |
+| `read`, `write` | Read or write a file's bytes |
+| `stat` | Describe a file |
+| `create_dir`, `delete_dir` | Create or delete a directory |
+| `delete` | Delete a file |
+| `find`, `replace` | Search or change text under a directory |
+
+A [volume](/concepts/volumes#read-and-write-from-your-machine) shares these methods
+where they fit it.
 
 ## Give a sandbox the network
 
@@ -237,7 +240,7 @@ for _, entry := range entries {
 ```python Python
 print(instance.expose_port(8000))
 
-instance.update_network_permissions(allow_list=["203.0.113.10/32"])
+instance.set_network(allow_list=["203.0.113.10/32"])
 ```
 
 ```go Go
@@ -268,27 +271,29 @@ volumes keep working: its machine serves them, not its network.
 <CodeGroup>
 
 ```python Python
-snapshot_id = instance.snapshot_memory()
-restored = sandbox.create_from_memory_snapshot(snapshot_id)
-restored.terminate()
-sandbox.delete_memory_snapshot(snapshot_id)
+from lazycloud import delete_snapshot
 
-print(instance.create_image_from_filesystem())
+snapshot_id = instance.snapshot()
+restored = sandbox.create_from_snapshot(snapshot_id)
+restored.stop()
+delete_snapshot(snapshot_id)
+
+print(instance.create_image())
 ```
 
 ```go Go
-snapshot, err := instance.SnapshotMemory(ctx)
+snapshot, err := instance.Snapshot(ctx)
 if err != nil {
 	return err
 }
-restored, err := sandbox.CreateFromSnapshot(ctx, snapshot, lazycloud.SandboxConnect{})
+restored, err := sandbox.CreateFromSnapshot(ctx, snapshot, 0)
 if err != nil {
 	return err
 }
-if err := restored.Terminate(ctx); err != nil {
+if err := restored.Stop(ctx); err != nil {
 	return err
 }
-if err := lazycloud.DeleteMemorySnapshot(ctx, snapshot); err != nil {
+if err := lazycloud.DeleteSnapshot(ctx, snapshot); err != nil {
 	return err
 }
 
@@ -301,14 +306,15 @@ fmt.Println(imageID)
 
 </CodeGroup>
 
-A memory snapshot restores a running sandbox, `/workspace` included. A
-filesystem image captures the disk, and another workload can
+`snapshot()` takes a memory snapshot, which restores the running sandbox with its
+processes and `/workspace`. `create_image()` saves the sandbox's files as a filesystem
+image, and another workload can
 [start from its ID](/concepts/images#start-from-an-existing-image). A sandbox
 started from it finds the image's `/workspace` in place of a fresh copy of the app's
 files. A sandbox with its own Docker daemon has no memory snapshots, so taking one
 is refused there.
 
-Take and start from snapshots in a program outside LazyCloud. Code running in a
+Take and restore memory snapshots in a program outside LazyCloud. Code running in a
 container is refused both.
 
 A memory snapshot is stored until you delete it. The delete is refused while a
@@ -324,19 +330,19 @@ goroutines.
 ## Configure a sandbox
 
 Sandboxes accept `env`, `secrets`, `volumes`, `gpu` and `gpu_count`, `command` for
-the initial process, `ports`, `docker_enabled`, and `machine`. `sync_local_dir`
+the initial process, `ports`, `docker`, and `machine`. `sync_local_dir`
 copies your working directory in at creation. An idle sandbox stays up for ten
 minutes unless you set `keep_warm`, to any time above zero, or to `-1`
-(`lazycloud.KeepWarmAlways` in Go) to keep it until you terminate it.
+(`lazycloud.KeepWarmAlways` in Go) to keep it until you stop it.
 
 ## Run Docker inside a sandbox
 
-An image with Docker and the Docker option run a Docker daemon in the sandbox:
+`docker` on the image installs Docker, and on the sandbox it runs the daemon:
 
 <CodeGroup>
 
 ```python Python
-sandbox = app.sandbox(name="docker", image=Image().with_docker(), docker_enabled=True)
+sandbox = app.sandbox("docker", image=Image(docker=True), docker=True)
 ```
 
 ```go Go
@@ -356,8 +362,8 @@ internet over TCP and UDP, so `ping` from a container gets no reply.
 
 ## Stop a sandbox
 
-`instance.terminate()` stops a sandbox at once. Otherwise it stops once it has been
-idle for its keep-warm time. The [dashboard](/platform/dashboard)
+`instance.stop()` stops a sandbox at once. Otherwise it stops once it has been
+idle for its `keep_warm` time. The [dashboard](/platform/dashboard)
 shows running sandboxes with a terminal, file browser, and process list.
 
 ## Set what every workload shares

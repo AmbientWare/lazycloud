@@ -261,7 +261,7 @@ function workspaceTree(contents: WorkspaceContents, depth: MapDepth): Tree {
   const byApp = groupBy(workloads, (workload) => workload.app);
   const containers = groupBy(
     contents.containers,
-    (container) => `${container.app}/${container.function}`,
+    (container) => `${container.app}/${container.name}`,
   );
 
   const apps = [...byApp.entries()]

@@ -7,17 +7,20 @@ import typer
 from lazycloud._terminal.cards import notice_card
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.options import YesOption
-from lazycloud.cli.components.output import emit, table
+from lazycloud.cli.components.output import emit, emit_deleted, emit_list, table
 from lazycloud.cli.components.prompts import confirm_destructive
-from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError
+from lazycloud.clients.api import ApiClient
 from lazycloud.config import ClientProfile, ConfigError, get_profile, set_profile, settings
 from lazycloud.contracts.api import WorkspaceState
 from lazycloud.control import api_client, resolve_control_client_config
+from lazycloud.exceptions import ApiConnectionError, ApiError
 
 workspace_app = typer.Typer(help="Manage workspaces.")
 
+NameArgument = Annotated[str, typer.Argument(metavar="NAME", help="Name of the workspace.")]
 
-def workspace_client() -> ApiClient:
+
+def _workspace_client() -> ApiClient:
     return api_client(resolve_control_client_config())
 
 
@@ -49,18 +52,6 @@ def _require_profile_workspace() -> None:
     )
 
 
-def _current_workspace(profile: ClientProfile) -> str:
-    name = profile.workspace.strip()
-    if not name:
-        raise ClientError(
-            "No workspace is selected.",
-            type="workspace_not_selected",
-            title="No workspace",
-            hint="Run `lazycloud workspace use NAME` first.",
-        )
-    return name
-
-
 def _selection_error(
     *,
     title: str,
@@ -77,7 +68,7 @@ def _selection_error(
 
 @workspace_app.command("list", help="List accessible workspaces.")
 def workspace_list(ctx: typer.Context) -> None:
-    with workspace_client() as client:
+    with _workspace_client() as client:
         workspaces = client.me().workspaces
     current = get_profile().workspace
     rows = [
@@ -89,11 +80,7 @@ def workspace_list(ctx: typer.Context) -> None:
         ]
         for workspace in sorted(workspaces, key=lambda item: item.name)
     ]
-    emit(
-        ctx,
-        payload={"workspaces": [ws.model_dump(mode="json") for ws in workspaces]},
-        view=table("Workspaces", ["name", "current"], rows),
-    )
+    emit_list(ctx, workspaces, table("Workspaces", ["name", "current"], rows))
 
 
 @workspace_app.command(
@@ -102,7 +89,7 @@ def workspace_list(ctx: typer.Context) -> None:
 )
 def workspace_create(
     ctx: typer.Context,
-    name: str,
+    name: NameArgument,
     cloud: Annotated[
         str | None,
         typer.Option(
@@ -117,7 +104,7 @@ def workspace_create(
     _require_profile_workspace()
     location = _require_cloud_supported(cloud)
     profile = get_profile()
-    with workspace_client() as client:
+    with _workspace_client() as client:
         workspace = client.create_workspace(name, cloud=location)
     try:
         _save_workspace(profile, workspace.name)
@@ -139,10 +126,10 @@ def workspace_create(
 
 
 @workspace_app.command("use", help="Select the workspace used by later commands.")
-def workspace_use(ctx: typer.Context, name: str) -> None:
+def workspace_use(ctx: typer.Context, name: NameArgument) -> None:
     _require_profile_workspace()
     profile = get_profile()
-    with workspace_client() as client:
+    with _workspace_client() as client:
         try:
             workspace = client.get_workspace(name)
         except ApiError as exc:
@@ -173,14 +160,17 @@ def workspace_use(ctx: typer.Context, name: str) -> None:
     )
 
 
-@workspace_app.command("rename", help="Rename the selected workspace.")
-def workspace_rename(ctx: typer.Context, name: str) -> None:
+@workspace_app.command("rename", help="Rename a workspace.")
+def workspace_rename(
+    ctx: typer.Context,
+    name: NameArgument,
+    new_name: Annotated[str, typer.Argument(metavar="NEW_NAME", help="Its new name.")],
+) -> None:
     profile = get_profile()
-    current = _current_workspace(profile)
-    with workspace_client() as client:
-        workspace = client.rename_workspace(current, name)
+    with _workspace_client() as client:
+        workspace = client.rename_workspace(name, new_name)
     try:
-        if get_profile(profile.name, apply_env=False).workspace == current:
+        if get_profile(profile.name, apply_env=False).workspace == name:
             _save_workspace(profile, workspace.name)
     except (ConfigError, OSError) as exc:
         raise _selection_error(
@@ -192,7 +182,7 @@ def workspace_rename(ctx: typer.Context, name: str) -> None:
         ctx,
         payload=workspace.model_dump(mode="json"),
         view=notice_card(
-            f"{current} is now {workspace.name}.",
+            f"{name} is now {workspace.name}.",
             title="Workspace renamed",
             tone="success",
         ),
@@ -205,7 +195,7 @@ def workspace_rename(ctx: typer.Context, name: str) -> None:
 )
 def workspace_delete(
     ctx: typer.Context,
-    name: str,
+    name: NameArgument,
     yes: YesOption = False,
 ) -> None:
     profile = get_profile()
@@ -214,7 +204,7 @@ def workspace_delete(
         _require_profile_workspace()
     confirm_destructive(
         ctx,
-        subject=f"Delete workspace {name}?",
+        subject=f"workspace delete `{name}`",
         consequence=(
             "This permanently deletes its access tokens, configuration, and owned resources."
         ),
@@ -222,7 +212,7 @@ def workspace_delete(
         confirmation_label="Workspace name",
         yes=yes,
     )
-    with workspace_client() as client:
+    with _workspace_client() as client:
         deleted = client.delete_workspace(name)
         fallback = ""
         if current == name:
@@ -249,28 +239,15 @@ def workspace_delete(
                     message=f"Deleted {name}, but the CLI could not select a remaining workspace",
                     workspace=recovery_workspace,
                 ) from exc
-    emit(
+    emit_deleted(
         ctx,
-        payload={
-            "name": name,
-            "deleted": True,
-            "state": deleted.state.value,
-            "current": fallback or current,
-        },
-        view=notice_card(
-            f"Deleted {name}; its data is removed in the background."
-            + (f" Using {fallback}." if fallback else ""),
-            tone="success",
-        ),
+        name,
+        key="name",
+        notice=f"Deleted {name}; its data is removed in the background."
+        + (f" Using {fallback}." if fallback else ""),
+        state=deleted.state.value,
+        current=fallback or current,
     )
 
 
-__all__ = [
-    "workspace_app",
-    "workspace_client",
-    "workspace_create",
-    "workspace_delete",
-    "workspace_list",
-    "workspace_rename",
-    "workspace_use",
-]
+__all__ = ["workspace_app"]

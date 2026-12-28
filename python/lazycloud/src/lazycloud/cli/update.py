@@ -44,9 +44,9 @@ def update(
     location = f"{installation.kind}: {installation.environment}"
     if not release_is_newer(latest, current):
         message = (
-            f"lazycloud {current} is the latest release."
+            f"LazyCloud {current} is the latest release."
             if current == latest
-            else f"lazycloud {current} is ahead of the latest release, {latest}."
+            else f"LazyCloud {current} is ahead of the latest release, {latest}."
         )
         emit(ctx, payload=payload, view=notice_card(f"{message}\n{location}"))
         return
@@ -55,7 +55,7 @@ def update(
             ctx,
             payload=payload,
             view=notice_card(
-                f"lazycloud {current} is installed; {latest} is the latest release.\n{location}",
+                f"LazyCloud {current} is installed; {latest} is the latest release.\n{location}",
                 hint="Run `lazycloud update` to upgrade.",
             ),
         )
@@ -79,7 +79,7 @@ def update(
         raise ClientError(str(exc), title="Update verification failed") from exc
     if not release_is_newer(actual, current):
         raise ClientError(
-            f"lazycloud remains at {actual} in {installation.environment}.",
+            f"LazyCloud remains at {actual} in {installation.environment}.",
             title="No upgrade installed",
             hint=(
                 "Check the dependency constraints and sources in your project's pyproject.toml. "
@@ -93,5 +93,5 @@ def update(
     emit(
         ctx,
         payload=payload,
-        view=notice_card(f"lazycloud {actual} is installed.\n{location}"),
+        view=notice_card(f"LazyCloud {actual} is installed.\n{location}"),
     )

@@ -7,8 +7,16 @@ servers:
 security:
   - bearer: []
   - session: []
-# An operation with x-lazycloud-scope: account acts for the caller's account.
-# A token restricted to one workspace, or a container, is refused it.
+# Who may call an operation is declared beside it. The server refuses to start
+# on an extension or a value it does not know. Without any of these, members of
+# the workspace in the path may call it, and so may the workspace's containers.
+# x-lazycloud-scope: account    acts for the caller's account. A token
+#   restricted to one workspace, or a container, is refused it.
+# x-lazycloud-workspace: identity   the identity owner checks the workspace itself.
+# x-lazycloud-containers: refused   a container may not call it.
+# x-lazycloud-viewers: app        viewers may call it for the {app} they see.
+# x-lazycloud-viewers: filtered   viewers may call it; it answers with only the
+#   apps and tasks they see.
 # One with x-lazycloud-sdk: true is part of every SDK: the conformance rows of
 # each language must reach it on a platform run.
 paths:
@@ -229,6 +237,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: getWorkspace
+      x-lazycloud-workspace: identity
       summary: One workspace, in any state
       responses:
         "200":
@@ -239,6 +248,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     patch:
       operationId: renameWorkspace
+      x-lazycloud-workspace: identity
       summary: Rename a workspace; any member may
       requestBody:
         required: true
@@ -254,6 +264,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteWorkspace
+      x-lazycloud-workspace: identity
       x-lazycloud-scope: account
       summary: Delete a workspace, or resume an unfinished deletion; its owner only
       description: >-
@@ -275,6 +286,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listMembers
+      x-lazycloud-workspace: identity
       summary: The workspace's members, owner first
       responses:
         "200":
@@ -293,6 +305,7 @@ paths:
         schema: { type: string, format: uuid }
     patch:
       operationId: setMemberRole
+      x-lazycloud-workspace: identity
       summary: Change a member's role; administrators only, never the owner's
       description: >-
         A member made a viewer starts with no apps, and a viewer given
@@ -311,6 +324,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: removeMember
+      x-lazycloud-workspace: identity
       summary: Remove a member, or leave when the user is the caller
       responses:
         "204":
@@ -326,6 +340,7 @@ paths:
         schema: { type: string, format: uuid }
     put:
       operationId: setViewerApps
+      x-lazycloud-workspace: identity
       summary: Replace the apps a viewer may use; administrators only
       requestBody:
         required: true
@@ -345,6 +360,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listInvitations
+      x-lazycloud-workspace: identity
       summary: Open invitations with their email delivery state; administrators only
       responses:
         "200":
@@ -355,6 +371,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: createInvitation
+      x-lazycloud-workspace: identity
       summary: Invite an email address; administrators only
       description: >-
         Returns once the invitation and its email are committed. The email is
@@ -379,6 +396,7 @@ paths:
       - $ref: "#/components/parameters/InvitationPath"
     delete:
       operationId: revokeInvitation
+      x-lazycloud-workspace: identity
       summary: Withdraw an invitation and its unsent email
       responses:
         "204":
@@ -391,6 +409,7 @@ paths:
       - $ref: "#/components/parameters/InvitationPath"
     post:
       operationId: resendInvitation
+      x-lazycloud-workspace: identity
       summary: Send the invitation again on a new link; the previous link stops working
       responses:
         "200":
@@ -597,6 +616,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: submitTasks
+      x-lazycloud-viewers: app
       x-lazycloud-sdk: true
       summary: Admit one task per input against the function's active release
       requestBody:
@@ -619,6 +639,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: runTask
+      x-lazycloud-viewers: app
       x-lazycloud-sdk: true
       summary: Admit one task and stream it until it finishes or the wait passes
       description: >-
@@ -648,6 +669,7 @@ paths:
       - $ref: "#/components/parameters/TaskPath"
     get:
       operationId: getTask
+      x-lazycloud-viewers: filtered
       x-lazycloud-sdk: true
       summary: Read a task, optionally waiting until it finishes
       parameters:
@@ -668,6 +690,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     post:
       operationId: waitTasks
+      x-lazycloud-viewers: filtered
       x-lazycloud-sdk: true
       summary: Read the listed tasks that have finished, waiting until one has
       description: >-
@@ -693,6 +716,7 @@ paths:
       - $ref: "#/components/parameters/TaskPath"
     get:
       operationId: getTaskResult
+      x-lazycloud-viewers: filtered
       x-lazycloud-sdk: true
       summary: The value a succeeded task returned
       responses:
@@ -736,6 +760,7 @@ paths:
       - $ref: "#/components/parameters/TaskPath"
     post:
       operationId: cancelTask
+      x-lazycloud-viewers: filtered
       x-lazycloud-sdk: true
       summary: Cancel a queued or running task
       responses:
@@ -753,6 +778,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listApps
+      x-lazycloud-viewers: filtered
       tags: [control]
       summary: Apps by name, whether or not anything in them is deployed
       parameters:
@@ -780,6 +806,7 @@ paths:
       - $ref: "#/components/parameters/AppRefPath"
     get:
       operationId: getApp
+      x-lazycloud-viewers: app
       tags: [control]
       responses:
         "200":
@@ -876,6 +903,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listWorkloads
+      x-lazycloud-viewers: filtered
       x-lazycloud-sdk: true
       tags: [control]
       summary: Deployed workloads, by app, name and kind
@@ -915,6 +943,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     get:
       operationId: getWorkload
+      x-lazycloud-viewers: app
       x-lazycloud-sdk: true
       tags: [control]
       summary: The workload, the definition its active version runs and where it answers
@@ -994,6 +1023,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: scaleWorkload
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [workloads]
       summary: Hold a pod at a number of containers
@@ -1106,7 +1136,7 @@ paths:
         start to finish of a finished task. A cold start is a container started
         for the workload. The default range is the last 24 hours.
       parameters:
-        - $ref: "#/components/parameters/WindowSeconds"
+        - $ref: "#/components/parameters/StepSeconds"
         - $ref: "#/components/parameters/RangeStart"
         - $ref: "#/components/parameters/RangeEnd"
       responses:
@@ -1157,24 +1187,24 @@ paths:
               schema: { $ref: "#/components/schemas/TaskPage" }
         default: { $ref: "#/components/responses/Error" }
 
-  /v1/workspaces/{workspace}/tasks/stop:
+  /v1/workspaces/{workspace}/tasks/cancel:
     parameters:
       - $ref: "#/components/parameters/WorkspacePath"
     post:
-      operationId: stopTasks
+      operationId: cancelTasks
       tags: [control]
       summary: Cancel each listed task that is queued or running
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/StopTasksRequest" }
+            schema: { $ref: "#/components/schemas/CancelTasksRequest" }
       responses:
         "200":
-          description: Which tasks stopped and which were already finished or unknown
+          description: Which tasks it cancelled and which were already finished or unknown
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/StopTasksResponse" }
+              schema: { $ref: "#/components/schemas/CancelTasksResponse" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{workspace}/tasks/{task}/rerun:
@@ -1324,6 +1354,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     put:
       operationId: setSecret
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [secrets]
       summary: Create the secret or replace its value
@@ -1351,6 +1382,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteSecret
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [secrets]
       responses:
@@ -1562,10 +1594,10 @@ paths:
               schema: { $ref: "#/components/schemas/VolumeFilePage" }
         default: { $ref: "#/components/responses/Error" }
     delete:
-      operationId: removeVolumeFiles
+      operationId: deleteVolumeFiles
       x-lazycloud-sdk: true
       tags: [storage]
-      summary: Remove a file, or a directory and everything under it
+      summary: Delete a file, or a directory and everything under it
       parameters:
         - name: path
           in: query
@@ -1573,10 +1605,10 @@ paths:
           schema: { $ref: "#/components/schemas/VolumeFilePath" }
       responses:
         "200":
-          description: The removed paths
+          description: The deleted paths
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/RemovedVolumeFiles" }
+              schema: { $ref: "#/components/schemas/DeletedVolumeFiles" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{workspace}/volumes/{volume}/files/stat:
@@ -1743,6 +1775,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listDatabases
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Databases in the workspace, by name
@@ -1762,6 +1795,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: createDatabase
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Create a database, empty or from a backup
@@ -1792,6 +1826,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: getDatabaseOptions
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Whether the workspace can have databases, and what a database can be
@@ -1809,6 +1844,7 @@ paths:
       - $ref: "#/components/parameters/DatabasePath"
     get:
       operationId: getDatabase
+      x-lazycloud-containers: refused
       tags: [databases]
       responses:
         "200":
@@ -1819,6 +1855,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     patch:
       operationId: updateDatabase
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Change the database's size, volume, high availability or public address
@@ -1842,6 +1879,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteDatabase
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Delete the database, its secrets and its volume
@@ -1870,6 +1908,7 @@ paths:
       - $ref: "#/components/parameters/DatabasePath"
     post:
       operationId: startDatabase
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Run a stopped database again
@@ -1887,6 +1926,7 @@ paths:
       - $ref: "#/components/parameters/DatabasePath"
     post:
       operationId: stopDatabase
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Stop the engine and keep the database, its volume and its backups
@@ -1904,6 +1944,7 @@ paths:
       - $ref: "#/components/parameters/DatabasePath"
     get:
       operationId: streamDatabaseLogs
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: What the database's engine wrote, one JSON ContainerLogEntry per line
@@ -1931,6 +1972,7 @@ paths:
       - $ref: "#/components/parameters/DatabasePath"
     post:
       operationId: createDatabaseBackup
+      x-lazycloud-containers: refused
       tags: [databases]
       summary: Take a backup of a durable database now
       description: >-
@@ -1951,6 +1993,7 @@ paths:
       - $ref: "#/components/parameters/DatabasePath"
     get:
       operationId: listDatabaseCredentials
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: The database's credentials, the default first and then by name
@@ -1966,6 +2009,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: createDatabaseCredential
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Add a user to the database with a password of its own
@@ -1998,6 +2042,7 @@ paths:
       - $ref: "#/components/parameters/DatabaseCredentialPath"
     get:
       operationId: getDatabaseCredential
+      x-lazycloud-containers: refused
       tags: [databases]
       responses:
         "200":
@@ -2008,6 +2053,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteDatabaseCredential
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Remove the user, its secrets and its sessions
@@ -2025,6 +2071,7 @@ paths:
       - $ref: "#/components/parameters/DatabaseCredentialPath"
     post:
       operationId: rotateDatabaseCredential
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Give the credential a new password
@@ -2046,6 +2093,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listDatabaseBackups
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
       summary: Backups in the workspace, newest first, those of deleted databases included
@@ -2070,6 +2118,7 @@ paths:
       - $ref: "#/components/parameters/DatabaseBackupPath"
     get:
       operationId: getDatabaseBackup
+      x-lazycloud-containers: refused
       tags: [databases]
       responses:
         "200":
@@ -2080,6 +2129,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteDatabaseBackup
+      x-lazycloud-containers: refused
       tags: [databases]
       summary: Delete a backup
       description: Refused with `conflict` while a database is being restored from it.
@@ -2673,6 +2723,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: invokeFunction
+      x-lazycloud-viewers: app
       summary: Run the function's active release with JSON arguments
       description: >-
         The body's `args` and `kwargs`, or else the whole body, become the
@@ -2697,12 +2748,9 @@ paths:
     get:
       operationId: listDomains
       x-lazycloud-scope: account
-      summary: Domains the caller registered, by hostname
+      summary: The domains of the caller, by hostname
       parameters:
-        - name: after
-          in: query
-          description: Return domains whose hostname sorts after this.
-          schema: { type: string }
+        - $ref: "#/components/parameters/Cursor"
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
@@ -2714,9 +2762,9 @@ paths:
               schema: { $ref: "#/components/schemas/DomainList" }
         default: { $ref: "#/components/responses/Error" }
     post:
-      operationId: registerDomain
+      operationId: createDomain
       x-lazycloud-scope: account
-      summary: Register a hostname the caller's workspaces may serve from
+      summary: Create a domain for a hostname the caller's workspaces may serve from
       requestBody:
         required: true
         content:
@@ -2748,12 +2796,12 @@ paths:
               schema: { $ref: "#/components/schemas/Domain" }
         default: { $ref: "#/components/responses/Error" }
     delete:
-      operationId: removeDomain
+      operationId: deleteDomain
       x-lazycloud-scope: account
-      summary: Retire a registration no deployment serves from
+      summary: Delete a domain no workload serves from
       responses:
         "204":
-          description: Removed
+          description: Deleted
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{workspace}/apps/{app}/previews:
@@ -2881,10 +2929,7 @@ paths:
           in: query
           description: Only the requests of this endpoint or web app.
           schema: { $ref: "#/components/schemas/WorkloadName" }
-        - name: before
-          in: query
-          description: Return requests older than this request id.
-          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/Cursor"
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
@@ -3065,10 +3110,10 @@ paths:
       tags: [observability]
       summary: Tasks submitted per time bucket and status, one series per app or, with `app`, per function
       description: >-
-        Buckets are dense and aligned to multiples of window_seconds since the
+        Buckets are dense and aligned to multiples of step_seconds since the
         epoch. The default range is the last 24 buckets.
       parameters:
-        - $ref: "#/components/parameters/WindowSeconds"
+        - $ref: "#/components/parameters/StepSeconds"
         - $ref: "#/components/parameters/RangeStart"
         - $ref: "#/components/parameters/RangeEnd"
         - name: app
@@ -3110,7 +3155,7 @@ paths:
         - name: measure
           in: query
           schema: { $ref: "#/components/schemas/ActivityMeasure" }
-        - $ref: "#/components/parameters/WindowSeconds"
+        - $ref: "#/components/parameters/StepSeconds"
         - $ref: "#/components/parameters/RangeStart"
         - $ref: "#/components/parameters/RangeEnd"
         - name: limit
@@ -3855,15 +3900,15 @@ paths:
               schema: { $ref: "#/components/schemas/Machine" }
         default: { $ref: "#/components/responses/Error" }
     delete:
-      operationId: removeMachine
+      operationId: deleteMachine
       x-lazycloud-scope: account
       tags: [compute]
-      summary: Remove a machine and revoke its host credential
+      summary: Delete a machine and revoke its host credential
       description: >-
         Its containers stop and their running tasks retry elsewhere; an agent
-        still running on the host stops. Removing a removed machine succeeds.
+        still running on the host stops. Deleting a deleted machine succeeds.
       responses:
-        "204": { description: Removed }
+        "204": { description: Deleted }
         default: { $ref: "#/components/responses/Error" }
 
   # Workloads: pods, devboxes, sandboxes, shells and SSH.
@@ -3875,6 +3920,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     get:
       operationId: getDevbox
+      x-lazycloud-containers: refused
       tags: [workloads]
       summary: How to reach a devbox and what it is doing
       responses:
@@ -3892,6 +3938,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: startDevbox
+      x-lazycloud-containers: refused
       tags: [workloads]
       summary: Start the devbox now, activating its workload if it is stopped
       description: A start also retries a release that stopped after failed starts.
@@ -3910,6 +3957,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     post:
       operationId: stopDevbox
+      x-lazycloud-containers: refused
       tags: [workloads]
       summary: Stop the devbox's container until the next connection or start
       description: The workload stays active; the root disk is saved as the container stops.
@@ -3928,7 +3976,7 @@ paths:
       operationId: createInstance
       x-lazycloud-sdk: true
       tags: [workloads]
-      summary: Start a container of a release outside its deployment's count
+      summary: Start a container of a release outside its workload's count
       description: >-
         An instance of a pod or sandbox release, a shell container of any
         release, or a sandbox restored from a memory snapshot. It is placed
@@ -4283,6 +4331,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     get:
       operationId: getContainerNetwork
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [workloads]
       responses:
@@ -4294,6 +4343,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     put:
       operationId: setContainerNetwork
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [workloads]
       summary: Block outbound traffic, limit it to CIDR ranges, or open it
@@ -4311,26 +4361,27 @@ paths:
               schema: { $ref: "#/components/schemas/NetworkPolicy" }
         default: { $ref: "#/components/responses/Error" }
 
-  /v1/workspaces/{workspace}/containers/{container}/ttl:
+  /v1/workspaces/{workspace}/containers/{container}/keep-warm:
     parameters:
       - $ref: "#/components/parameters/WorkspacePath"
       - $ref: "#/components/parameters/ContainerPath"
     put:
-      operationId: setContainerTtl
+      operationId: setContainerKeepWarm
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [workloads]
-      summary: Keep an instance up for ttl more idle seconds, or without a limit for -1
+      summary: Set how long the container stays up while idle, from now
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/TtlRequest" }
+            schema: { $ref: "#/components/schemas/KeepWarmRequest" }
       responses:
         "200":
-          description: The instance's lifetime
+          description: How long the container stays up while idle
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Ttl" }
+              schema: { $ref: "#/components/schemas/KeepWarm" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{workspace}/containers/{container}/snapshots:
@@ -4339,6 +4390,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     post:
       operationId: snapshotContainer
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [workloads]
       summary: Checkpoint the container's memory and filesystem; it keeps running
@@ -4363,6 +4415,7 @@ paths:
       - $ref: "#/components/parameters/MemorySnapshotPath"
     delete:
       operationId: deleteMemorySnapshot
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [workloads]
       summary: Delete a memory snapshot and its stored checkpoint
@@ -4380,6 +4433,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     post:
       operationId: createFilesystemImage
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [workloads]
       summary: Publish the container's filesystem, without its mounts, as an image
@@ -4398,6 +4452,7 @@ paths:
       - $ref: "#/components/parameters/ContainerPath"
     get:
       operationId: openContainerShell
+      x-lazycloud-containers: refused
       tags: [workloads]
       summary: An interactive login shell in the container, over a WebSocket
       description: >-
@@ -4425,6 +4480,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listSandboxes
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [workloads]
       summary: Sandbox containers, newest first
@@ -4451,6 +4507,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: getSandboxStats
+      x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [workloads]
       parameters:
@@ -4470,6 +4527,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     post:
       operationId: createSshCertificate
+      x-lazycloud-containers: refused
       tags: [workloads]
       summary: Sign a public key for 12 hours of SSH as root to the workspace's pods
       requestBody:
@@ -4490,6 +4548,7 @@ paths:
       - $ref: "#/components/parameters/WorkspacePath"
     get:
       operationId: listSshHosts
+      x-lazycloud-containers: refused
       tags: [workloads]
       summary: Active pods and devboxes that serve SSH, by app and name
       parameters:
@@ -4519,6 +4578,7 @@ paths:
       - $ref: "#/components/parameters/WorkloadPath"
     get:
       operationId: openSshTunnel
+      x-lazycloud-containers: refused
       tags: [workloads]
       summary: A WebSocket carrying an SSH connection to the pod, starting it when it is stopped
       description: >-
@@ -4554,6 +4614,7 @@ components:
       name: app
       in: path
       required: true
+      description: The app's name.
       schema: { $ref: "#/components/schemas/AppName" }
     RequestPath:
       name: http_request
@@ -4699,8 +4760,8 @@ components:
       in: query
       description: The end of the range, exclusive; defaults to now.
       schema: { type: string, format: date-time }
-    WindowSeconds:
-      name: window_seconds
+    StepSeconds:
+      name: step_seconds
       in: query
       description: Seconds per bucket. A range holds at most 500 buckets and 31 days.
       schema: { type: integer, minimum: 60, maximum: 604800, default: 3600 }
@@ -6188,12 +6249,12 @@ components:
           items: { $ref: "#/components/schemas/VolumeFile" }
         next_cursor: { type: string }
 
-    RemovedVolumeFiles:
+    DeletedVolumeFiles:
       type: object
-      required: [removed]
+      required: [deleted]
       properties:
-        removed:
-          description: Removed file paths relative to the volume root.
+        deleted:
+          description: Deleted file paths relative to the volume root.
           type: array
           items: { type: string }
 
@@ -7356,7 +7417,7 @@ components:
           items: { $ref: "#/components/schemas/Task" }
         next_cursor: { type: string }
 
-    StopTasksRequest:
+    CancelTasksRequest:
       type: object
       required: [task_ids]
       properties:
@@ -7367,11 +7428,11 @@ components:
           uniqueItems: true
           items: { type: string, format: uuid }
 
-    StopTasksResponse:
+    CancelTasksResponse:
       type: object
-      required: [stopped, skipped]
+      required: [cancelled, skipped]
       properties:
-        stopped:
+        cancelled:
           description: Tasks this request cancelled.
           type: array
           items: { type: string, format: uuid }
@@ -7391,11 +7452,11 @@ components:
 
     Container:
       type: object
-      required: [id, app, function, release_id, state, slots, running_tasks, cpu_millis, memory_mib, created_at]
+      required: [id, app, name, release_id, state, slots, running_tasks, cpu_millis, memory_mib, created_at]
       properties:
         id: { type: string, format: uuid }
         app: { $ref: "#/components/schemas/AppName" }
-        function: { $ref: "#/components/schemas/WorkloadName" }
+        name: { $ref: "#/components/schemas/WorkloadName" }
         release_id: { type: string, format: uuid }
         version:
           description: The deployed version; absent for a working-tree or preview release.
@@ -7796,14 +7857,12 @@ components:
 
     DomainList:
       type: object
-      required: [data]
+      required: [domains]
       properties:
-        data:
+        domains:
           type: array
           items: { $ref: "#/components/schemas/Domain" }
-        next:
-          description: Pass as `after` for the next page; absent on the last.
-          type: string
+        next_cursor: { type: string }
 
     PreviewRequest:
       type: object
@@ -7884,21 +7943,18 @@ components:
 
     HttpRequestList:
       type: object
-      required: [data]
+      required: [requests]
       properties:
-        data:
+        requests:
           type: array
           items: { $ref: "#/components/schemas/HttpRequest" }
-        next:
-          description: Pass as `before` for the next page; absent on the last.
-          type: string
-          format: uuid
+        next_cursor: { type: string }
 
     ContainerLogList:
       type: object
-      required: [data]
+      required: [logs]
       properties:
-        data:
+        logs:
           type: array
           items: { $ref: "#/components/schemas/ContainerLogEntry" }
 
@@ -7981,10 +8037,10 @@ components:
 
     ContainerMetrics:
       type: object
-      required: [container_id, cpu_total_millicores, memory_total_bytes, step_seconds, points]
+      required: [container_id, cpu_total_millis, memory_total_bytes, step_seconds, points]
       properties:
         container_id: { type: string, format: uuid }
-        cpu_total_millicores:
+        cpu_total_millis:
           description: The container's CPU reservation.
           type: integer
           format: int64
@@ -8003,12 +8059,12 @@ components:
         moved in interval_ms, the sampled time the point covers; memory and
         GPU memory are the peak.
       type: object
-      required: [timestamp, interval_ms, cpu_millicores, memory_rss_bytes, memory_swap_bytes,
+      required: [timestamp, interval_ms, cpu_millis, memory_rss_bytes, memory_swap_bytes,
         network_recv_bytes, network_sent_bytes, disk_read_bytes, disk_write_bytes]
       properties:
         timestamp: { type: string, format: date-time }
         interval_ms: { type: integer, format: int64 }
-        cpu_millicores:
+        cpu_millis:
           description: Average CPU use over the interval.
           type: number
           format: double
@@ -8061,7 +8117,7 @@ components:
       properties:
         container_id: { type: string, format: uuid }
         app: { $ref: "#/components/schemas/AppName" }
-        function: { $ref: "#/components/schemas/WorkloadName" }
+        name: { $ref: "#/components/schemas/WorkloadName" }
         state: { $ref: "#/components/schemas/ContainerState" }
         stop_reason: { $ref: "#/components/schemas/StopReason" }
         exit_message: { type: string }
@@ -8154,10 +8210,10 @@ components:
 
     WorkloadPerformance:
       type: object
-      required: [workload_id, window_seconds, start, end, buckets]
+      required: [workload_id, step_seconds, start, end, buckets]
       properties:
         workload_id: { type: string, format: uuid }
-        window_seconds: { type: integer }
+        step_seconds: { type: integer }
         start: { type: string, format: date-time }
         end: { type: string, format: date-time }
         buckets:
@@ -8209,9 +8265,9 @@ components:
 
     TaskActivity:
       type: object
-      required: [window_seconds, start, end, series]
+      required: [step_seconds, start, end, series]
       properties:
-        window_seconds: { type: integer }
+        step_seconds: { type: integer }
         start: { type: string, format: date-time }
         end: { type: string, format: date-time }
         series:
@@ -8277,11 +8333,11 @@ components:
 
     AccountActivity:
       type: object
-      required: [measure, unit, window_seconds, start, end, total, series]
+      required: [measure, unit, step_seconds, start, end, total, series]
       properties:
         measure: { $ref: "#/components/schemas/ActivityMeasure" }
         unit: { $ref: "#/components/schemas/ActivityUnit" }
-        window_seconds: { type: integer }
+        step_seconds: { type: integer }
         start: { type: string, format: date-time }
         end: { type: string, format: date-time }
         total: { type: number, format: double }
@@ -8371,7 +8427,7 @@ components:
     Machine:
       type: object
       required: [id, name, workspaces, placement, provider, lifecycle, lifecycle_message, lifecycle_at,
-                 cpu, memory, gpu, gpu_count, connected, schedulable, capacity_state, capacity_reason,
+                 cpu_millis, memory_mib, gpu, gpu_count, connected, schedulable, capacity_state, capacity_reason,
                  preflight_checks, remediation, agent_version, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
@@ -8391,12 +8447,12 @@ components:
         lifecycle_message: { type: string }
         lifecycle_failure: { $ref: "#/components/schemas/MachineFailure" }
         lifecycle_at: { type: string, format: date-time }
-        cpu:
-          description: Offered CPU in millicores.
+        cpu_millis:
+          description: The CPU it offers, in thousandths of a core.
           type: integer
           format: int64
-        memory:
-          description: Offered memory in MiB.
+        memory_mib:
+          description: The memory it offers.
           type: integer
           format: int64
         gpu: { type: string }
@@ -8480,7 +8536,7 @@ components:
       type: object
       required: [id, placement, provider, region, availability_zone, instance_id, instance_type, lifecycle,
                  lifecycle_message, lifecycle_at, connected, capacity_state, capacity_reason, gpu_count,
-                 cpu_millicores, memory_mb, launch_attempt, booted_template_version, created_at]
+                 cpu_millis, memory_mib, launch_attempt, booted_template_version, created_at]
       properties:
         id: { type: string, format: uuid }
         placement:
@@ -8504,8 +8560,8 @@ components:
         capacity_reason: { type: string }
         gpu: { type: string }
         gpu_count: { type: integer }
-        cpu_millicores: { type: integer, format: int64 }
-        memory_mb: { type: integer, format: int64 }
+        cpu_millis: { type: integer, format: int64 }
+        memory_mib: { type: integer, format: int64 }
         launch_attempt: { type: integer }
         booted_template_version:
           description: The agent release the instance runs.
@@ -8564,20 +8620,17 @@ components:
 
     ComputeWorkload:
       type: object
-      required: [deployment_id, app, name, kind, machine, cpu_millicores, memory_mb, gpu, gpu_count]
+      required: [workload_id, app, name, kind, machine, cpu_millis, memory_mib, gpu, gpu_count]
       properties:
-        deployment_id:
-          description: The workload id.
-          type: string
-          format: uuid
+        workload_id: { type: string, format: uuid }
         app: { type: string }
         name: { type: string }
         kind: { $ref: "#/components/schemas/WorkloadKind" }
         machine:
           description: The machine the workload is pinned to; empty when unpinned.
           type: string
-        cpu_millicores: { type: integer, format: int64 }
-        memory_mb: { type: integer, format: int64 }
+        cpu_millis: { type: integer, format: int64 }
+        memory_mib: { type: integer, format: int64 }
         gpu:
           type: array
           items: { $ref: "#/components/schemas/GpuType" }
@@ -8776,9 +8829,9 @@ components:
 
     FleetCapacity:
       type: object
-      required: [cpu_millicores, memory_mib, gpu_count]
+      required: [cpu_millis, memory_mib, gpu_count]
       properties:
-        cpu_millicores: { type: integer, format: int64 }
+        cpu_millis: { type: integer, format: int64 }
         memory_mib: { type: integer, format: int64 }
         gpu_count: { type: integer }
 
@@ -8956,7 +9009,7 @@ components:
 
     AdminMetrics:
       type: object
-      required: [observed_at, users, workspaces, apps, live_containers, signed_in, window_seconds, buckets]
+      required: [observed_at, users, workspaces, apps, live_containers, signed_in, step_seconds, buckets]
       properties:
         observed_at: { type: string, format: date-time }
         users: { type: integer, description: Accounts that can sign in. }
@@ -8964,7 +9017,7 @@ components:
         apps: { type: integer, description: Apps not deleted. }
         live_containers: { type: integer, description: Containers not stopped. }
         signed_in: { type: integer, description: People who signed in to the dashboard over the range. }
-        window_seconds: { type: integer, description: The width of each bucket. }
+        step_seconds: { type: integer, description: The width of each bucket. }
         buckets:
           type: array
           description: One entry per hour or day, oldest first.
@@ -9856,9 +9909,9 @@ components:
 
     Devbox:
       type: object
-      required: [deployment_id, name, app, ssh_command, ssh_host, state, phase, open_connections]
+      required: [workload_id, name, app, ssh_command, ssh_host, state, phase, open_connections]
       properties:
-        deployment_id: { type: string, format: uuid }
+        workload_id: { type: string, format: uuid }
         name: { $ref: "#/components/schemas/WorkloadName" }
         app: { $ref: "#/components/schemas/AppName" }
         ssh_command:
@@ -9907,7 +9960,7 @@ components:
           type: array
           maxItems: 1024
           items: { type: string, maxLength: 65536 }
-        timeout_seconds:
+        keep_warm_seconds:
           description: Idle seconds before the instance stops; -1 never. 0 is refused.
           type: integer
           minimum: -1
@@ -9919,8 +9972,11 @@ components:
           default: false
 
     Instance:
+      description: >-
+        A container started on its own, outside its workload's count. Its id is
+        the container's.
       type: object
-      required: [id, release_id, app, name, kind, state, timeout_seconds, created_at]
+      required: [id, release_id, app, name, kind, state, keep_warm_seconds, created_at]
       properties:
         id: { type: string, format: uuid }
         release_id: { type: string, format: uuid }
@@ -9931,7 +9987,7 @@ components:
         url:
           description: The first port's URL, when the instance has ports.
           type: string
-        timeout_seconds:
+        keep_warm_seconds:
           description: The idle seconds it stops after; -1 keeps it up until it is stopped.
           type: integer
         expires_at:
@@ -10016,15 +10072,15 @@ components:
 
     ContainerFile:
       type: object
-      required: [name, mode, size, owner, group, is_dir, permissions]
+      required: [name, mode, size_bytes, owner, group, is_dir, permissions]
       properties:
         name: { type: string }
         mode:
           description: The raw st_mode, file type bits included.
           type: integer
           format: int64
-        size: { type: integer, format: int64 }
-        mod_time: { type: string, format: date-time }
+        size_bytes: { type: integer, format: int64 }
+        modified_at: { type: string, format: date-time }
         owner:
           description: The owner's uid.
           type: string
@@ -10127,21 +10183,21 @@ components:
           maxItems: 10
           items: { type: string, maxLength: 64 }
 
-    TtlRequest:
+    KeepWarmRequest:
       type: object
-      required: [ttl]
+      required: [keep_warm_seconds]
       properties:
-        ttl:
-          description: Seconds above 0, or -1 to keep the instance up until it is stopped.
+        keep_warm_seconds:
+          description: Idle seconds above 0, or -1 to keep the container up until it is stopped.
           type: integer
           minimum: -1
           maximum: 604800
 
-    Ttl:
+    KeepWarm:
       type: object
-      required: [ttl]
+      required: [keep_warm_seconds]
       properties:
-        ttl: { type: integer }
+        keep_warm_seconds: { type: integer }
         expires_at: { type: string, format: date-time }
 
     SnapshotRequest:
@@ -10256,12 +10312,12 @@ components:
 
     SshHost:
       type: object
-      required: [app, pod, role, deployment_id, alias, host_public_key]
+      required: [app, pod, role, workload_id, alias, host_public_key]
       properties:
         app: { $ref: "#/components/schemas/AppName" }
         pod: { $ref: "#/components/schemas/WorkloadName" }
         role: { $ref: "#/components/schemas/PodRole" }
-        deployment_id: { type: string, format: uuid }
+        workload_id: { type: string, format: uuid }
         alias:
           description: lazycloud-<workspace>-<app>-<pod>, lowercased with other characters as -.
           type: string

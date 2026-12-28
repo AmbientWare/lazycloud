@@ -18,9 +18,11 @@ example_app = typer.Typer(help="List and download standalone example projects.")
 @example_app.command("download", help="Write a bundled example project to disk.")
 def example_download(
     ctx: typer.Context,
-    name: str,
+    name: Annotated[str, typer.Argument(metavar="NAME", help="An example's name, or all.")],
     language: Annotated[str, language_option(help="Language to write it in.")] = DEFAULT_LANGUAGE,
-    output: Annotated[Path | None, typer.Option("--output", "-o")] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Folder to write to.")
+    ] = None,
     force: Annotated[bool, typer.Option("--force", help="Overwrite example files.")] = False,
 ) -> None:
     catalog = example_catalog()

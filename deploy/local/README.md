@@ -30,7 +30,7 @@ host address. Presigned URLs name the Docker bridge address, which the VM
 answers too.
 
 With that environment exported, `lazycloud deploy` and the SDK work against
-the stack, and `lazycloud machine join --name m1 --workspaces dev` enrolls
+the stack, and `lazycloud machine join m1 --workspace dev` enrolls
 another machine from the agent release run.sh published. A join runs as root
 and switches that machine's Docker to the snapshotter, restarting it
 (docs/platform/compute.mdx says how to revert), so the VM is the easier host.

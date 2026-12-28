@@ -34,24 +34,24 @@ def build_snapshot(token: str) -> RepoSnapshot:
             ),
             cwd=AGENT_HOME,
             env={**AGENT_ENV, **git_auth_env(token)},
-            timeout_seconds=15 * 60,
+            timeout=15 * 60,
         )
         run_checked(
             instance,
             as_agent("sh", "-c", SETUP_COMMAND),
             cwd=REPO_DIR,
             env=AGENT_ENV,
-            timeout_seconds=30 * 60,
+            timeout=30 * 60,
         )
         revision = run_checked(
             instance,
             as_agent("git", "rev-parse", "HEAD", "--abbrev-ref", "HEAD"),
             cwd=REPO_DIR,
             env=AGENT_ENV,
-            timeout_seconds=30,
+            timeout=30,
         )
         commit, branch = revision.split()
-        image_id = instance.create_image_from_filesystem()
+        image_id = instance.create_image()
     return RepoSnapshot(image_id=image_id, commit=commit, branch=branch)
 
 

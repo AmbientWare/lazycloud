@@ -114,7 +114,7 @@ only for transcription.
     and skips the GPU. The receiver's log shows each verified callback:
 
     ```bash
-    lazycloud logs --deployment highlights-receiver --follow
+    lazycloud workload logs highlights-receiver --follow
     ```
   </Step>
 </Steps>
@@ -132,12 +132,10 @@ volume keeps the transcripts between runs.
 source = CloudBucket(
     settings.BUCKET_NAME,
     str(VIDEOS),
-    CloudBucketConfig(
-        access_key=BUCKET_ACCESS_KEY.name,
-        secret_key=BUCKET_SECRET_KEY.name,
-        region=settings.BUCKET_REGION,
-        read_only=True,
-    ),
+    access_key=BUCKET_ACCESS_KEY.name,
+    secret_key=BUCKET_SECRET_KEY.name,
+    region=settings.BUCKET_REGION,
+    read_only=True,
 )
 work = Volume("video-highlights-work", str(WORK))
 ```
@@ -176,7 +174,7 @@ result goes.
     cpu=0.25,
     memory="1Gi",
     concurrency=4,
-    timeout_seconds=3 * 3600,
+    timeout=3 * 3600,
     retries=0,
     preemptible=False,
     callback_url=settings.CALLBACK_URL,
@@ -258,9 +256,8 @@ anyone can open, for seven days at most.
 # app.py
 def share(path: Path, content_type: str) -> str:
     """Save a file as an artifact of the current task and return a public link."""
-    artifact = Artifact.file(path, content_type=content_type)
-    artifact.save()
-    return artifact.public_url(expires=SHARE_SECONDS)
+    saved = Artifact(path, content_type=content_type).save()
+    return saved.public_url(expires=SHARE_SECONDS).url
 ```
 
 ```go Go

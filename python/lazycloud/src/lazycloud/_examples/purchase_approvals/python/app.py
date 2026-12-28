@@ -27,9 +27,9 @@ notify_image = Image.from_uv(".", groups=["notify"])
     image=notify_image,
     cpu=0.25,
     memory="256Mi",
-    timeout_seconds=30,
+    timeout=30,
     retries=3,
-    retry_delay_seconds=20,
+    retry_delay=20,
     secrets=[SLACK_WEBHOOK_URL.name],
 )
 def notify_decision(request: PurchaseRequest) -> None:
@@ -39,8 +39,8 @@ def notify_decision(request: PurchaseRequest) -> None:
 
 
 api = create_api(Ledger(REQUESTS), notify=notify_decision.spawn)
-service = app.asgi(
-    name="approvals",
+service = app.web(
+    "approvals",
     image=image,
     cpu=0.25,
     memory="256Mi",

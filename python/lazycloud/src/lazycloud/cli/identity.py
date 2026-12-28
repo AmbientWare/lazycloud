@@ -12,11 +12,12 @@ import typer
 from pydantic import SecretStr
 
 from lazycloud._terminal.cards import notice_card, result_card
-from lazycloud._terminal.streams import console, error_console
+from lazycloud._terminal.streams import error_console
 from lazycloud.cli.components.errors import ClientError
-from lazycloud.cli.components.options import WorkspaceOption
-from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
-from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError
+from lazycloud.cli.components.options import WorkspaceOption, YesOption
+from lazycloud.cli.components.output import emit, emit_deleted, table
+from lazycloud.cli.components.prompts import confirm_destructive
+from lazycloud.clients.api import ApiClient
 from lazycloud.config import (
     DEFAULT_PROFILE,
     ClientProfile,
@@ -37,9 +38,26 @@ from lazycloud.contracts.api import (
     WorkspaceState,
 )
 from lazycloud.control import endpoint_url
+from lazycloud.exceptions import ApiConnectionError, ApiError
 
-profile_app = typer.Typer(help="Manage client profiles.")
-token_app = typer.Typer(help="Manage access tokens.")
+profile_app = typer.Typer(help="Manage the endpoints, workspaces and tokens saved here.")
+
+NameArgument = Annotated[str, typer.Argument(metavar="NAME", help="Name of the profile.")]
+OptionalNameArgument = Annotated[
+    str | None,
+    typer.Argument(metavar="NAME", help="Name of the profile; the active one when left out."),
+]
+ProfileOption = Annotated[
+    str | None, typer.Option("--profile", help="Profile to save; the active one when left out.")
+]
+TokenOption = Annotated[str | None, typer.Option("--token", help="Access token to save.")]
+TlsOption = Annotated[
+    bool | None,
+    typer.Option("--tls/--no-tls", help="Use HTTPS when the endpoint names no scheme."),
+]
+ActivateOption = Annotated[
+    bool, typer.Option("--activate/--no-activate", help="Make the profile the active one.")
+]
 
 DEVICE_LOGIN_TIMEOUT_SECONDS = 900.0
 
@@ -118,7 +136,7 @@ def device_login(
                 )
                 raise DeviceLoginError(msg)
         except ApiConnectionError as exc:
-            msg = f"Could not reach {endpoint}: {exc.reason}"
+            msg = f"Could not sign in: {exc}"
             raise DeviceLoginError(msg) from exc
     msg = "The sign-in code expired."
     raise DeviceLoginError(msg)
@@ -179,7 +197,7 @@ def select_workspace(client: ApiClient, me: Me, requested: str) -> str:
 
 def login(
     ctx: typer.Context,
-    profile: Annotated[str | None, typer.Option("--profile")] = None,
+    profile: ProfileOption = None,
     endpoint: Annotated[
         str | None,
         typer.Option(
@@ -191,9 +209,9 @@ def login(
         ),
     ] = None,
     workspace: WorkspaceOption = None,
-    token: Annotated[str | None, typer.Option("--token")] = None,
-    tls: Annotated[bool | None, typer.Option("--tls/--no-tls")] = None,
-    activate: Annotated[bool, typer.Option("--activate/--no-activate")] = True,
+    token: TokenOption = None,
+    tls: TlsOption = None,
+    activate: ActivateOption = True,
 ) -> None:
     profile_name = _target_profile_name(profile)
     existing = _stored_profile_or_default(profile_name)
@@ -248,7 +266,7 @@ def login(
                 f"Saved profile {saved.name} for {selected_endpoint_url} without making it active."
             ),
             title="Signed in" if activate else "Profile saved",
-            hint=("" if activate else f"Run `lazycloud profile activate {saved.name}` to use it."),
+            hint=("" if activate else f"Run `lazycloud profile use {saved.name}` to use it."),
             tone="success",
         ),
     )
@@ -266,68 +284,59 @@ def profile_list(ctx: typer.Context) -> None:
         ]
         for item in profiles
     ]
-    if json_output_enabled(ctx):
-        print_payload(
-            ctx,
-            [{**profile_payload(item), "active": item.name == active} for item in profiles],
-        )
-        return
-    console.print(
-        table(
-            "Profiles",
-            ["name", "endpoint", "active"],
-            rows,
-        )
+    emit(
+        ctx,
+        payload=[{**profile_payload(item), "active": item.name == active} for item in profiles],
+        view=table("Profiles", ["name", "endpoint", "active"], rows),
     )
 
 
-@profile_app.command("current", help="Show the active client profile.")
-def profile_current(ctx: typer.Context) -> None:
-    profile = get_profile(apply_env=False)
-    payload: dict[str, object] = {**profile_payload(profile), "active": True}
+@profile_app.command("show", help="Show a profile, with what the environment changes in it.")
+def profile_show(ctx: typer.Context, name: OptionalNameArgument = None) -> None:
+    stored = get_profile(name, apply_env=False)
+    profile = get_profile(name)
+    overridden = sorted(
+        key for key in ClientProfile.model_fields if getattr(profile, key) != getattr(stored, key)
+    )
+
+    def shown(key: str, value: str) -> str:
+        return f"{value} (from the environment)" if key in overridden else value
+
+    active = profile.name == _active_profile_name_or_default()
     emit(
         ctx,
-        payload=payload,
+        payload={
+            **profile_payload(profile),
+            "active": active,
+            "from_environment": overridden,
+        },
         view=result_card(
             {
                 "name": profile.name,
-                "endpoint": profile.resolved_endpoint(),
-                "workspace": profile.workspace,
+                "active": "yes" if active else "no",
+                "endpoint": shown("endpoint", profile.resolved_endpoint()),
+                "workspace": shown("workspace", profile.workspace),
+                "token": shown("token", "set" if profile.token.get_secret_value() else "not set"),
             },
         ),
     )
 
 
-@profile_app.command("show", help="Show a client profile.")
-def profile_show(
-    ctx: typer.Context,
-    profile: Annotated[str | None, typer.Option("--profile")] = None,
-) -> None:
-    selected = get_profile(profile)
-    emit(
-        ctx,
-        payload=profile_payload(selected),
-        view=result_card(
-            {
-                "name": selected.name,
-                "endpoint": selected.resolved_endpoint(),
-                "workspace": selected.workspace,
-            },
-        ),
-    )
-
-
-@profile_app.command("set", help="Create or update a client profile.")
+@profile_app.command(
+    "set", help="Create or change a profile without checking it. `lazycloud login` checks it."
+)
 def profile_set(
     ctx: typer.Context,
-    profile: Annotated[str | None, typer.Option("--profile")] = None,
-    endpoint: Annotated[str | None, typer.Option("--endpoint")] = None,
+    name: OptionalNameArgument = None,
+    endpoint: Annotated[
+        str | None, typer.Option("--endpoint", help="Control plane endpoint URL.")
+    ] = None,
     workspace: WorkspaceOption = None,
-    token: Annotated[str | None, typer.Option("--token")] = None,
-    tls: Annotated[bool | None, typer.Option("--tls/--no-tls")] = None,
-    activate: Annotated[bool, typer.Option("--activate/--no-activate")] = True,
+    token: TokenOption = None,
+    tls: TlsOption = None,
+    activate: ActivateOption = True,
 ) -> None:
-    profile_name = _target_profile_name(profile)
+    profile_name = _target_profile_name(name)
     existing = _stored_profile_or_default(profile_name)
     updates: dict[str, object] = {}
     if endpoint is not None:
@@ -355,73 +364,27 @@ def profile_set(
     )
 
 
-@profile_app.command("activate", help="Make a profile active.")
-def profile_activate(ctx: typer.Context, name: str) -> None:
+@profile_app.command("use", help="Make a profile the active one.")
+def profile_use(ctx: typer.Context, name: NameArgument) -> None:
     profile = activate_profile(name)
-    payload: dict[str, object] = {**profile_payload(profile), "active": True}
     emit(
         ctx,
-        payload=payload,
-        view=notice_card(
-            f"Using profile {profile.name}.",
-            tone="success",
-        ),
+        payload={**profile_payload(profile), "active": True},
+        view=notice_card(f"Using profile {profile.name}.", tone="success"),
     )
 
 
-@profile_app.command("delete", help="Delete a client profile.")
-def profile_delete(ctx: typer.Context, name: str) -> None:
+@profile_app.command("delete", help="Delete a profile and its saved token.")
+def profile_delete(ctx: typer.Context, name: NameArgument, yes: YesOption = False) -> None:
+    get_profile(name, apply_env=False)
+    confirm_destructive(
+        ctx,
+        subject=f"Deleting profile {name}",
+        consequence=f"Profile {name} and the token saved in it will be deleted.",
+        yes=yes,
+    )
     delete_profile(name)
-    emit(
-        ctx,
-        payload={"name": name, "deleted": True},
-        view=notice_card(
-            f"Deleted profile {name}.",
-            tone="success",
-        ),
-    )
-
-
-@token_app.command("set", help="Save an access token for a profile.")
-def token_set(
-    ctx: typer.Context,
-    value: str,
-    profile: Annotated[str | None, typer.Option("--profile")] = None,
-) -> None:
-    profile_name = _target_profile_name(profile)
-    selected = _stored_profile_or_default(profile_name)
-    set_profile(
-        selected.model_copy(update={"token": value}),
-        activate=profile_name == _active_profile_name_or_default(),
-    )
-    emit(
-        ctx,
-        payload={"profile": profile_name, "token": "set"},
-        view=notice_card(
-            f"Saved the token for profile {profile_name}.",
-            tone="success",
-        ),
-    )
-
-
-@token_app.command("show", help="Show whether a profile has an access token.")
-def token_show(
-    ctx: typer.Context,
-    profile: Annotated[str | None, typer.Option("--profile")] = None,
-) -> None:
-    selected = get_profile(profile)
-    emit(
-        ctx,
-        payload={
-            "profile": selected.name,
-            "token": "set" if selected.token.get_secret_value() else "not set",
-        },
-        view=notice_card(
-            f"Profile {selected.name} has "
-            f"{'a saved token.' if selected.token.get_secret_value() else 'no saved token.'}",
-            tone="neutral",
-        ),
-    )
+    emit_deleted(ctx, name, key="name", notice=f"Deleted profile {name}.")
 
 
 def _target_profile_name(name: str | None) -> str:
@@ -467,5 +430,4 @@ __all__ = [
     "resolve_login_endpoint",
     "resolve_login_token",
     "select_workspace",
-    "token_app",
 ]

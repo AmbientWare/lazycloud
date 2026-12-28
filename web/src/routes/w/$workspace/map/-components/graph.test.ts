@@ -37,7 +37,7 @@ function contents(resources: Resource[]): WorkspaceContents {
       {
         id: "c1",
         app: "studio",
-        function: "render",
+        name: "render",
         kind: "function",
         state: "ready",
       } as WorkspaceContents["containers"][number],

@@ -152,7 +152,7 @@ func TestARequestCarriesTheTokenOnlyWhereItIsAskedFor(t *testing.T) {
 		"past the preview":   {authorized: true, preview: true, target: Target{Via: ViaDeployed}, auth: bearer, path: "/live"},
 		"no preview":         {target: Target{Via: ViaPreview}, refused: "no preview"},
 		"another deployment": {authorized: true, preview: true, target: Target{Name: "total"}, auth: bearer, path: "/total"},
-		"not deployed":       {target: Target{Name: "other"}, refused: "deployment not found: math.other"},
+		"not deployed":       {target: Target{Name: "other"}, refused: "workload not found: math.other"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			platform := newPlatform(t, map[string]route{

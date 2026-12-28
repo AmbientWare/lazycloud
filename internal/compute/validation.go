@@ -80,7 +80,7 @@ func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual b
 		conn = locked
 		switch conn.Phase {
 		case ConnDraining, ConnRevoking, ConnVerifying, ConnActionRequire, ConnRetiring:
-			return &apitypes.Error{Code: apitypes.Conflict, Message: "AWS account connection is being removed"}
+			return &apitypes.Error{Code: apitypes.Conflict, Message: "the AWS account is being disconnected"}
 		case ConnValidating:
 			if manual {
 				return &apitypes.Error{Code: apitypes.Conflict, Message: "AWS account connection validation is already running"}

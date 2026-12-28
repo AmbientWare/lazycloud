@@ -5,8 +5,8 @@ description: "Inspect compute, connect an AWS account, join your own machines, a
 
 import WorkspaceFlag from '/snippets/workspace-flag.mdx';
 
-Workloads use LazyCloud compute by default. [Compute](/platform/compute)
-covers setup and host requirements.
+Workloads run on LazyCloud's machines by default. [Compute](/platform/compute)
+covers setup and what a machine of yours needs.
 
 ## lazycloud compute
 
@@ -23,60 +23,61 @@ account. Workspaces created with `workspace create --cloud aws` run in it, and
 existing workspaces stay where they are.
 
 ```bash
-lazycloud cloud connect aws --account-id <id> [--role-arn <arn>]
+lazycloud cloud connect aws --account-id ID [--role-arn ARN]
 lazycloud cloud authorize           # reopen the pending stack in the AWS Console
-lazycloud cloud status [--watch] [--until <phase>] [--interval <s>] [--timeout <s>]
+lazycloud cloud status [--until PHASE [--interval SECONDS] [--timeout SECONDS]]
 lazycloud cloud validate            # recheck the current authorization
-lazycloud cloud reconnect           # start a replacement authorization
+lazycloud cloud reconnect [--role-arn ARN]   # start a replacement authorization
 lazycloud cloud cancel-reconnect
 lazycloud cloud retry               # retry the connection's pending action
-lazycloud cloud disconnect [--wait] [-y]
-lazycloud cloud forget [-y]         # drop a connection whose disconnect cannot finish
+lazycloud cloud disconnect [--wait] [--yes]
+lazycloud cloud forget [--yes]      # drop a connection whose disconnect cannot finish
 ```
 
 `cloud connect aws` prints an AWS Console link and opens it in your browser.
 The link opens the connection stack ready to create. Once you're signed in to
 that account, tick the IAM acknowledgement and choose Create stack. No AWS CLI
 or access keys are involved. LazyCloud checks the connection once the stack finishes, and
-`cloud status --watch --until ready` waits for that. `cloud reconnect` and
+`cloud status --until ready` waits for that. `cloud reconnect` and
 `cloud authorize` print and open the same kind of link.
 
 `cloud disconnect` and `cloud forget`
-[ask first](/cli/overview#commands-that-ask-first), and `-y` skips the question.
+[ask first](/cli/overview#commands-that-ask-first), and `--yes` skips the question.
 
 `cloud disconnect --wait` ends in one of two ways. Either the account is
-removed, or the connection is in `action_required` and exits with status 1.
+disconnected, or the connection is in `action_required` and exits with status 1.
 The detail names what failed. LazyCloud keeps retrying and finishes once
 it's fixed; `cloud retry` retries at once, and `cloud forget` gives up on it.
-`forget` removes the connection and lists each stack or instance LazyCloud
+`forget` deletes the connection and lists each stack or instance LazyCloud
 could not delete, with a Console link to delete it yourself.
 
 ## lazycloud machine
 
 ```bash
 lazycloud machine list
-lazycloud machine join --name <name> --workspaces <a,b> [options]   # run on the machine you are joining
-lazycloud machine update <name-or-id> --workspaces <a,b>
-lazycloud machine remove MACHINE_ID [-y]
+lazycloud machine join NAME --workspace WORKSPACE... [--gpu TYPE]...   # run on the machine itself
+lazycloud machine update MACHINE --workspace WORKSPACE...
+lazycloud machine delete MACHINE [--yes]
 ```
 
-A joined machine has an account-unique name and a list of workspaces whose
-workloads may run on it. A workload whose `machine` option names it runs there
-or fails. `machine remove` ends the work running on the machine, so it asks first.
+A joined machine has a name, unique in your account, and a list of workspaces whose
+workloads may run on it. `MACHINE` is its name or ID. A workload whose `machine`
+option names it runs there or fails. `machine delete` ends the work running on the
+machine, so it asks first.
 
 `machine join` options:
 
 | Option | What it does |
 | --- | --- |
-| `--name <name>` | Machine name workloads pin to. Lowercase letters, digits, and hyphens. Required. |
-| `--workspaces <a,b>` | Workspace names whose workloads may run here, comma-separated or repeated. Required. |
-| `--gpu <model>` | GPU model this machine contributes. |
+| `NAME` | Machine name workloads pin to. Lowercase letters, digits, and hyphens. |
+| `--workspace WORKSPACE` | A workspace whose workloads may run here. Repeat it for several. Required. |
+| `--gpu TYPE` | GPU model this machine contributes. Repeat it for several. |
 | `--max-cpu`, `--max-memory`, `--max-gpus` | Capacity to advertise, for example `--max-cpu 4` (physical cores) or `--max-memory 32Gi`. |
-| `--gpu-ids <ids>` | Comma-separated GPU device ids to expose, instead of `--max-gpus`. |
+| `--gpu-id ID` | A GPU to expose by its device ID, instead of `--max-gpus`. Repeat it for several. |
 | `--background`, `--foreground` | Install the agent as a service that keeps running, or run it in the terminal. Default is `--background`. |
 | `--service-manager`, `--service-name`, `--state-dir` | Service installation details. |
 
-The [host requirements](/platform/compute#your-own-machines) list what the
+[Your own machines](/platform/compute#your-own-machines) lists what the
 machine needs.
 
 ## lazycloud domain
@@ -84,10 +85,10 @@ machine needs.
 Custom domains need a Team or Business plan.
 
 ```bash
-lazycloud domain add HOSTNAME       # prints the DNS records to create
-lazycloud domain status HOSTNAME
+lazycloud domain create HOSTNAME    # prints the DNS records to create
+lazycloud domain show HOSTNAME
 lazycloud domain list
-lazycloud domain remove HOSTNAME
+lazycloud domain delete HOSTNAME [--yes]
 ```
 
 See [Custom domains](/platform/domains).

@@ -26,61 +26,22 @@ type server struct {
 	owners Owners
 	cfg    Config
 	logger *slog.Logger
+	access map[*openapi3.Operation]operationAccess
 }
 
 var _ StrictServerInterface = (*server)(nil)
 
-func refusedToContainers(operationID string) bool {
-	switch operationID {
-	case "ScaleWorkload", "GetDevbox", "StartDevbox", "StopDevbox", "ListSandboxes", "GetSandboxStats",
-		"CreateSshCertificate", "ListSshHosts", "SetContainerTtl", "GetContainerNetwork", "SetContainerNetwork",
-		"SnapshotContainer", "DeleteMemorySnapshot", "CreateFilesystemImage", "OpenContainerShell", "OpenSshTunnel",
-		"GetDatabaseOptions", "ListDatabases", "CreateDatabase", "GetDatabase", "UpdateDatabase", "DeleteDatabase", "StartDatabase", "StopDatabase",
-		"StreamDatabaseLogs", "CreateDatabaseBackup", "ListDatabaseBackups", "GetDatabaseBackup", "DeleteDatabaseBackup",
-		"ListDatabaseCredentials", "CreateDatabaseCredential", "GetDatabaseCredential", "RotateDatabaseCredential", "DeleteDatabaseCredential",
-		"SetSecret", "DeleteSecret":
-		return true
-	}
-	return false
-}
-
-func identityScoped(operationID string) bool {
-	switch operationID {
-	case "GetWorkspace", "RenameWorkspace", "DeleteWorkspace", "ListMembers", "SetMemberRole", "SetViewerApps", "RemoveMember",
-		"ListInvitations", "CreateInvitation", "RevokeInvitation", "ResendInvitation":
-		return true
-	}
-	return false
-}
-
-type viewerAccess int
-
-const (
-	viewerRefused viewerAccess = iota
-	viewerAppInPath
-	viewerScopedByHandler
-)
-
-func viewerAccessTo(operationID string) viewerAccess {
-	switch operationID {
-	case "GetApp", "GetWorkload", "SubmitTasks", "RunTask", "InvokeFunction":
-		return viewerAppInPath
-	case "ListApps", "ListWorkloads", "GetTask", "GetTaskResult", "WaitTasks", "CancelTask":
-		return viewerScopedByHandler
-	}
-	return viewerRefused
-}
-
 type workspaceKey struct{}
 
-const scopeExtension = "x-lazycloud-scope"
-
 func (s *server) authorize(ctx context.Context, operation *openapi3.Operation, params map[string]string) (context.Context, error) {
-	operationID := operation.OperationID
-	if _, ok := containerFrom(ctx); ok && refusedToContainers(operationID) {
+	access, ok := s.access[operation]
+	if !ok {
+		return nil, fmt.Errorf("operation %s has no access rules", operation.OperationID)
+	}
+	if _, ok := containerFrom(ctx); ok && access.refusedToContainers {
 		return nil, errFromContainer
 	}
-	if operation.Extensions[scopeExtension] == "account" {
+	if access.account {
 		p, err := s.principal(ctx)
 		if err == nil {
 			err = p.RequireAccount()
@@ -90,16 +51,15 @@ func (s *server) authorize(ctx context.Context, operation *openapi3.Operation, p
 		}
 	}
 	name := params["workspace"]
-	if name == "" || identityScoped(operationID) {
+	if name == "" || access.identity {
 		return ctx, nil
 	}
-	access := viewerAccessTo(operationID)
 	required := identity.RoleMember
-	if access != viewerRefused {
+	if access.viewers != viewersRefused {
 		required = identity.RoleViewer
 	}
 	var apps []string
-	if access == viewerAppInPath {
+	if access.viewers == viewersAppInPath {
 		apps = []string{params["app"]}
 	}
 	ws, err := s.authorizeWhileAccessLasts(ctx, name, required, apps...)

@@ -28,9 +28,9 @@ email_image = Image.from_uv(".", groups=["email"])
     image=email_image,
     cpu=0.25,
     memory="256Mi",
-    timeout_seconds=60,
+    timeout=60,
     retries=4,
-    retry_delay_seconds=30,
+    retry_delay=30,
     max_pending_tasks=200,
     secrets=[RESEND_API_KEY.name, WAITLIST_SENDER.name],
 )
@@ -56,7 +56,7 @@ def send_confirmation(signup_id: str) -> Signup | None:
     image=image,
     cpu=0.25,
     memory="256Mi",
-    timeout_seconds=300,
+    timeout=300,
     retries=1,
 )
 def list_signups() -> list[Signup]:
@@ -68,13 +68,13 @@ def queue_confirmation(signup_id: str) -> None:
 
 
 api = create_site(SIGNUPS, queue_confirmation)
-site = app.asgi(
-    name="site",
+site = app.web(
+    "site",
     image=image,
     cpu=0.25,
     memory="256Mi",
     concurrency=16,
     keep_warm=300,
-    # Visitors have no LazyCloud token, so the pages and the form are public.
+    # Visitors have no access token, so the pages and the form are public.
     authorized=False,
 )(api)

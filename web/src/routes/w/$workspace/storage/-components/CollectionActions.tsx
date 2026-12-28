@@ -66,7 +66,7 @@ export function DeleteCollection({
   return (
     <ConfirmCollectionAction
       label={kind === "maps" ? "Delete map" : "Delete queue"}
-      description={`Delete "${name}" and all its ${kind === "maps" ? "keys" : "remaining messages"}? This cannot be undone. Running code can recreate it.`}
+      description={`Delete "${name}" and all its ${kind === "maps" ? "keys" : "remaining items"}? This cannot be undone. Running code can recreate it.`}
       action={async () => {
         await deleteCollection(workspace, kind, name);
         await forgetCollection(client, workspace, kind, name);

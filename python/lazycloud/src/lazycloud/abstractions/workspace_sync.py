@@ -14,7 +14,7 @@ from watchdog.observers import Observer
 
 from lazycloud.clients.api import is_transient
 from lazycloud.clients.workloads import WorkloadsClient
-from lazycloud.exceptions import SdkError
+from lazycloud.exceptions import DirectorySyncError, SdkError
 from lazycloud.session.task import retry_transient
 from lazycloud.source_sync import (
     SOURCE_IGNORE_FILE_WRITTEN_NOTICE,
@@ -26,10 +26,6 @@ from lazycloud.terminal import Terminal
 SYNC_DEBOUNCE_SECONDS = 0.1
 SYNC_CONCURRENCY = 8
 SYNC_RETRY_SECONDS = 2.0
-
-
-class WorkspaceSyncError(SdkError):
-    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +72,9 @@ class DirectorySync(ABC):
     def apply(self, changed: list[str], removed: list[str]) -> None:
         pass
 
+    def error(self, reason: str) -> SdkError:
+        return SdkError(f"sync {self.root}: {reason}")
+
     def failed(self, failure: Exception) -> None:
         if self.terminal is not None:
             self.terminal.error(f"your last change was not synced: {failure}")
@@ -94,7 +93,7 @@ class DirectorySync(ABC):
         try:
             self._observer.schedule(self._events, str(directory), recursive=recursive)
         except OSError as exc:
-            raise WorkspaceSyncError(f"cannot watch {directory} for changes: {exc}") from exc
+            raise self.error(f"cannot watch {directory} for changes: {exc}") from exc
 
     def stop(self, *, wait: bool = True) -> None:
         self._stopped.set()
@@ -104,7 +103,7 @@ class DirectorySync(ABC):
 
     def raise_if_failed(self) -> None:
         if self._failure is not None:
-            raise WorkspaceSyncError(f"directory sync failed: {self._failure}") from self._failure
+            raise self.error(str(self._failure)) from self._failure
 
     def superseded(self) -> bool:
         return self._stopped.is_set() or (self._wake.is_set() and self.files() != self._tried)
@@ -169,6 +168,11 @@ class ContainerWorkspaceSyncer(DirectorySync):
         self._container = UUID(container_id)
         self._client = client
 
+    def error(self, reason: str) -> DirectorySyncError:
+        return DirectorySyncError(
+            reason, container_id=str(self._container), directory=str(self.root)
+        )
+
     def sync_once(self) -> None:
         if ensure_source_ignore_file(self.root):
             self.detail(SOURCE_IGNORE_FILE_WRITTEN_NOTICE)
@@ -186,7 +190,7 @@ class ContainerWorkspaceSyncer(DirectorySync):
     def _write(self, relative: str) -> None:
         path = self.root / relative
         if not path.resolve().is_relative_to(self.root):
-            raise WorkspaceSyncError(f"source file escapes the directory: {relative}")
+            raise self.error(f"source file escapes the directory: {relative}")
         try:
             content = path.read_bytes()
             mode = path.stat().st_mode & 0o777
@@ -198,10 +202,7 @@ class ContainerWorkspaceSyncer(DirectorySync):
         self._send(lambda: self._client.delete_file(self._container, relative))
 
     def _send(self, call: Callable[[], None]) -> None:
-        retry_transient(
-            call,
-            not_found=lambda: WorkspaceSyncError(f"container {self._container} is not running"),
-        )
+        retry_transient(call, not_found=lambda: self.error("the container is not running"))
 
 
 class _FileEvents(FileSystemEventHandler):
@@ -247,7 +248,6 @@ __all__ = [
     "DirectorySync",
     "FileState",
     "FilesChangedError",
-    "WorkspaceSyncError",
     "snapshot_files",
     "snapshot_inputs",
 ]

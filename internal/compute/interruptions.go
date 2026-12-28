@@ -37,7 +37,7 @@ func (c *Compute) ReportInterruption(ctx context.Context, host HostID, reason st
 		if row.InterruptionAt != nil {
 			return nil
 		}
-		message := fmt.Sprintf("The provider reclaims this instance at %s", reclaimAt.UTC().Format(time.RFC3339))
+		message := fmt.Sprintf("The provider reclaims this machine at %s", reclaimAt.UTC().Format(time.RFC3339))
 		if err := q.MarkInterrupted(ctx, MarkInterruptedParams{
 			ID: row.ID, Message: message, Reason: reason, ReclaimAt: &reclaimAt,
 		}); err != nil {
@@ -68,7 +68,7 @@ func (c *Compute) Preempt(ctx context.Context, logger *slog.Logger) (int, error)
 		var stopped int
 		err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 			var err error
-			if stopped, err = c.containers.StopHostContainers(ctx, tx, HostID(id), "the host was reclaimed"); err != nil {
+			if stopped, err = c.containers.StopHostContainers(ctx, tx, HostID(id), "the machine was reclaimed"); err != nil {
 				return err
 			}
 			return notifyMachines(ctx, tx, id)

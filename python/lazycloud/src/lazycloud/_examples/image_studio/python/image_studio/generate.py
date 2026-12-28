@@ -46,7 +46,7 @@ def load_pipeline(_context: object) -> None:
     volumes=[models, gallery],
     on_start=load_pipeline,
     keep_warm=300,
-    timeout_seconds=300,
+    timeout=300,
     retries=0,
     max_pending_tasks=16,
 )

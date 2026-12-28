@@ -66,7 +66,7 @@ it("a function's runs, its idle time and its egress add up to the function's row
   row.open = true;
   fireEvent(row, new Event("toggle"));
 
-  expect(await within(row).findAllByText(/^Run /)).toHaveLength(3);
+  expect(await within(row).findAllByText(/^Task /)).toHaveLength(3);
   expect(within(row).getByText("Idle").parentElement).toHaveTextContent("$0.000159583");
   expect(within(row).getByText("Network egress").parentElement).toHaveTextContent("$0.000004");
 });

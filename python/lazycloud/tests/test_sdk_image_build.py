@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from lazycloud.abstractions.image import ProjectImageOptions
 
 from lazycloud import Image
 from tests.api_server import (
@@ -20,7 +21,11 @@ IMAGES = "/v1/workspaces/team/images"
 
 
 def _definition(image: Image) -> dict[str, Any]:
-    return image.definition(env={}).model_dump(mode="json", exclude_unset=True)
+    return image._definition().model_dump(mode="json", exclude_unset=True)
+
+
+def _archived(image: Image) -> list[str]:
+    return zipfile.ZipFile(io.BytesIO(image._context_archive().data)).namelist()
 
 
 def test_a_micromamba_environment_keeps_its_python_version_and_channels(tmp_path: Path) -> None:
@@ -40,6 +45,62 @@ def test_a_micromamba_environment_keeps_its_python_version_and_channels(tmp_path
         {"kind": "micromamba", "args": ["-c bioconda"]},
     ]
     assert definition["context"]["sha256"]
+
+
+@pytest.mark.parametrize("kind", ["uv", "poetry", "pyproject", "micromamba"])
+def test_a_projects_image_takes_every_other_option_and_installs_the_project_first(
+    kind: str, tmp_path: Path
+) -> None:
+    _write_uv_project(tmp_path)
+    (tmp_path / "poetry.lock").write_text("", encoding="utf-8")
+    environment = tmp_path / "environment.yml"
+    environment.write_text("dependencies: [numpy]\n", encoding="utf-8")
+    options: ProjectImageOptions = {
+        "base": "registry.example/base:1",
+        "credentials": {"USERNAME": "user", "PASSWORD": "pass"},
+        "include": ["src"],
+        "python_version": "3.13",
+        "python_packages": ["httpx", "rich"],
+        "commands": ["echo 1", "echo 2"],
+        "env": {"MODE": "test"},
+        "secrets": ["TOKEN"],
+        "docker": True,
+        "gpu": "A10G",
+        "architecture": "arm64",
+    }
+    match kind:
+        case "uv":
+            image, step = Image.from_uv(tmp_path, **options), "uv_project"
+        case "poetry":
+            image, step = Image.from_poetry(tmp_path, **options), "poetry_project"
+        case "pyproject":
+            image, step = Image.from_pyproject(tmp_path, **options), "pyproject"
+        case _:
+            image, step = Image.from_micromamba(environment, **options), "micromamba_environment"
+
+    definition = _definition(image)
+
+    assert "src/app.py" in _archived(image)
+    del definition["context"]
+    project = definition["steps"].pop(0)
+    assert project["kind"] == step
+    assert definition.pop("micromamba", False) is (kind == "micromamba")
+    assert definition == {
+        "base_image": "registry.example/base:1",
+        "base_image_credentials": {"USERNAME": "user", "PASSWORD": "pass"},
+        "python_version": "3.13",
+        "steps": [
+            {"kind": "pip", "args": ["httpx"]},
+            {"kind": "pip", "args": ["rich"]},
+            {"kind": "docker"},
+            {"kind": "shell", "command": "echo 1"},
+            {"kind": "shell", "command": "echo 2"},
+        ],
+        "env": {"MODE": "test"},
+        "secrets": ["TOKEN"],
+        "gpu": "A10G",
+        "architecture": "arm64",
+    }
 
 
 def _write_uv_project(root: Path, *, members: tuple[str, ...] = (), others: str = "") -> None:
@@ -94,8 +155,8 @@ source = { registry = "https://pypi.org/simple" }
     image = Image.from_uv(root)
     before = _definition(image)
 
-    assert image.verify().exists is True
-    assert image.verify().exists is True
+    assert image.verify().ready is True
+    assert image.verify().ready is True
 
     (upload,) = fake_api.calls("PUT", "/upload/.*")
     sha = upload.path.rsplit("/", 1)[1]
@@ -130,4 +191,4 @@ source = { registry = "https://pypi.org/simple" }
     (context / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
     (context / "secret.txt").symlink_to(secret)
     with pytest.raises(ValueError, match="symlink"):
-        Image.from_dockerfile(context / "Dockerfile", context_dir=context).definition()
+        Image(dockerfile=context / "Dockerfile", context_dir=context).verify()

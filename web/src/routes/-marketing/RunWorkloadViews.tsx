@@ -35,7 +35,7 @@ export function LocalInspection({ example, workloads }: WorkloadViewProps) {
       </div>
     );
   }
-  if (example.key === "services") {
+  if (example.key === "web") {
     return (
       <div className="run-local-http">
         <code>localhost:8000/orders/7</code>
@@ -112,7 +112,7 @@ export function CloudWorkloadView({ example, workloads }: WorkloadViewProps) {
       </MarketingCard>
     );
   }
-  if (example.key === "services") {
+  if (example.key === "web") {
     return (
       <MarketingCard surface="raised" className="run-http-document">
         <div className="run-browser-address">
@@ -263,12 +263,12 @@ export function DeployedWorkloadView({ example, workloads }: WorkloadViewProps) 
       </RevisionCard>
     );
   }
-  if (example.key === "services") {
+  if (example.key === "web") {
     return (
       <RevisionCard className="run-route-table">
         <div className="run-view-label">
           <span>web</span>
-          <span>{workloads.services.kind}</span>
+          <span>{example.deployment.kind}</span>
         </div>
         {["/orders", "/orders/{id}", "/status"].map((route) => (
           <div className="run-route-table-row" key={route}>

@@ -15,7 +15,7 @@ from pathlib import Path
 from secrets import token_hex
 from urllib.parse import parse_qs, urlsplit
 
-from lazycloud.agent_harness import AGENT_INSTALLATIONS, AgentHarness
+from lazycloud.agents import AGENT_INSTALLATIONS, Agent
 from lazycloud.session.claude_login import CLAUDE_ONBOARDING_SCRIPT
 from lazycloud.session.ssh import SshSetupError
 
@@ -138,13 +138,13 @@ _OUTCOME_STATUS = {
 }
 
 
-def login_shell_command(harness: AgentHarness, nonce: str) -> str:
+def login_shell_command(agent: Agent, nonce: str) -> str:
     # Detached browser openers lose their controlling terminal. Preserve its
     # device path so the handoff still reaches the same SSH channel.
     opener = (
         f'#!/bin/sh\nprintf \'\\033]777;lazycloud-{nonce};%s\\007\' "$1" > "$LAZYCLOUD_LOGIN_TTY"\n'
     )
-    installation = AGENT_INSTALLATIONS[harness]
+    installation = AGENT_INSTALLATIONS[agent]
     executable = installation.login_command[0]
     install_command = shlex.join(["npm", "install", "--global", installation.package])
     prerequisites = [
@@ -164,7 +164,7 @@ def login_shell_command(harness: AgentHarness, nonce: str) -> str:
             for dependency in installation.system_dependencies
         ),
     ]
-    if harness is AgentHarness.ClaudeCode:
+    if agent is Agent.ClaudeCode:
         prerequisites.append(
             ("node", "Claude login requires Node.js 22 on the devbox. Install Node.js and retry.")
         )
@@ -175,7 +175,7 @@ def login_shell_command(harness: AgentHarness, nonce: str) -> str:
     )
     setup = (
         f"node -e {shlex.quote(CLAUDE_ONBOARDING_SCRIPT)} || :; "
-        if harness is AgentHarness.ClaudeCode
+        if agent is Agent.ClaudeCode
         else ""
     )
     credentials = f'"{installation.credentials}"'
@@ -283,7 +283,7 @@ class LoginBrowser:
             sys.stdout.buffer.flush()
 
 
-def login_agent(config: Path, alias: str, harness: AgentHarness) -> LoginOutcome:
+def login_agent(config: Path, alias: str, agent: Agent) -> LoginOutcome:
     if os.name != "posix":
         raise SshSetupError("Agent browser login requires OpenSSH on macOS, Linux, or WSL")
     ssh = shutil.which("ssh")
@@ -293,7 +293,7 @@ def login_agent(config: Path, alias: str, harness: AgentHarness) -> LoginOutcome
         raise SshSetupError("Agent login requires an interactive terminal")
     nonce = token_hex(16)
     requests = BrowserRequests(nonce)
-    printed_urls = OpenCodeLoginUrls() if harness is AgentHarness.OpenCode else None
+    printed_urls = OpenCodeLoginUrls() if agent is Agent.OpenCode else None
     # macOS's per-user temporary directory can exceed OpenSSH's socket path limit.
     with tempfile.TemporaryDirectory(prefix="lc-login-", dir="/tmp") as directory:
         control_path = Path(directory) / "ssh"
@@ -314,7 +314,7 @@ def login_agent(config: Path, alias: str, harness: AgentHarness) -> LoginOutcome
                 "LogLevel=ERROR",
                 "-tt",
                 alias,
-                login_shell_command(harness, nonce),
+                login_shell_command(agent, nonce),
             ],
             stdout=subprocess.PIPE,
         )

@@ -55,7 +55,7 @@ func (python) Command() []string { return []string{"python3", "-m", "runner"} }
 
 func (python) Check(spec apitypes.WorkloadSpec) error {
 	if spec.Image.PythonVersion == nil {
-		return errors.New("a python handler needs an image with Python, named by image.python_version")
+		return errors.New("a Python handler needs an image with Python; set python_version")
 	}
 	return checkReferences(spec, pythonReference, "module:qualname")
 }

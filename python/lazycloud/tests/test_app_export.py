@@ -12,7 +12,7 @@ import pytest
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud.client_contracts import build_client_contract
 from lazycloud.client_export import ClientGenerationError, OpenApiSources, write_client_package
-from lazycloud.exceptions import HttpApiError
+from lazycloud.exceptions import ApiError
 from pydantic import BaseModel, Field
 from typer.testing import Result
 
@@ -380,12 +380,12 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
     assert fake_api.calls("POST", "/edge/shop/items")[0].json() == {"name": "mug", "price": 3}
 
     fake_api.route("GET", "/edge/shop/items/8")(lambda _: json_reply({"detail": "no item 8"}, 404))
-    with pytest.raises(HttpApiError, match="no item 8"):
+    with pytest.raises(ApiError, match="no item 8"):
         clients.shop.get_item(item_id=8)
 
     fake_api.route("GET", "/edge/status_page/health")(lambda _: (200, {}, b"ok"))
     response = clients.status_page.request(method="GET", path="/health")
-    assert (response.status_code, response.text) == (200, "ok")
+    assert (response.status_code, response.body) == (200, b"ok")
     assert "authorization" not in fake_api.calls("GET", "/edge/status_page/health")[0].headers
 
     schema = tmp_path / "status.json"

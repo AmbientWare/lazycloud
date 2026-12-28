@@ -1,0 +1,654 @@
+{
+  "groups": {
+    "resources": ["cpu?", "cpu_limit?", "memory?", "memory_limit?", "disk?", "gpu?", "gpu_count?"],
+    "placement": ["preemptible?", "region?", "availability_zone?", "machine?"],
+    "environment": ["image?", "env?", "secrets?", "volumes?", "databases?", "docker?", "metadata?"],
+    "network": ["block_network?", "allow_list?"],
+    "hooks": ["on_start?", "on_stop?"],
+    "attempt_hooks": ["on_running?", "on_success?", "on_error?", "on_retry?", "on_failure?", "on_finish?"],
+    "retries": ["retries?", "retry_delay?", "retry_policy?"],
+    "http": [
+      "domain?", "timeout?", "workers?", "concurrency?", "keep_warm?", "max_pending_tasks?", "autoscaler?",
+      "callback_url?", "authorized?", "checkpoint?"
+    ]
+  },
+  "functions": {
+    "connect_sandbox": ["id", "ready_timeout?"],
+    "current_root_task_id": [],
+    "current_task_id": [],
+    "databases": [],
+    "delete_database_backup": ["id"],
+    "delete_snapshot": ["id"],
+    "disks": [],
+    "gather": ["*calls"],
+    "get_database_options": [],
+    "get_sandbox_stats": ["app?"],
+    "images": [],
+    "is_local": [],
+    "lookup": ["app", "name"],
+    "progress": ["report"],
+    "remote_output": [],
+    "sandboxes": ["app?"],
+    "task_from_id": ["id"],
+    "volumes": []
+  },
+  "constants": ["max_map_ttl"],
+  "aliases": {"task": "call"},
+  "objects": {
+    "app": {
+      "new": ["name"],
+      "methods": {
+        "function": [
+          "name", "...resources", "...placement", "...environment", "...hooks", "...attempt_hooks", "...retries",
+          "cron?", "timeout?", "concurrency?", "in_process?", "keep_warm?", "max_pending_tasks?", "autoscaler?",
+          "callback_url?", "authorized?"
+        ],
+        "endpoint": [
+          "name", "...resources", "...placement", "...environment", "...hooks", "...retries", "...http", "route?",
+          "methods?"
+        ],
+        "web": ["name", "...resources", "...placement", "...environment", "...hooks", "...http"],
+        "realtime": ["name", "...resources", "...placement", "...environment", "...hooks", "...http"],
+        "pod": [
+          "name", "...resources", "...placement", "...environment", "...network", "command?", "ports?", "keep_warm?",
+          "disks?", "authorized?", "checkpoint?", "health_check?", "tcp?", "ssh?"
+        ],
+        "devbox": [
+          "name", "root_disk", "memory", "memory_limit?", "cpu?", "cpu_limit?", "gpu?", "gpu_count?", "...placement",
+          "...environment", "agents?", "command?", "ports?", "keep_warm?", "disks?"
+        ],
+        "sandbox": [
+          "name", "...resources", "...placement", "...environment", "...network", "command?", "ports?", "keep_warm?",
+          "authorized?", "sync_local_dir?", "ready_timeout?"
+        ],
+        "deploy": ["source_root?", "prune?"],
+        "plan": ["source_root?", "prune?"],
+        "serve": ["timeout?", "sync_dir?"]
+      }
+    },
+    "function": {
+      "made_by": ["app.function"],
+      "methods": {
+        "remote": ["input"],
+        "local": ["input"],
+        "spawn": ["input"],
+        "map": ["inputs"],
+        "spawn_map": ["inputs"],
+        "deploy": ["source_root?"],
+        "serve": ["timeout?", "sync_dir?"],
+        "shell": ["sync_dir?"],
+        "prepare": []
+      }
+    },
+    "endpoint": {
+      "made_by": ["app.endpoint"],
+      "methods": {
+        "request": ["input"],
+        "local": ["input"],
+        "deploy": ["source_root?"],
+        "serve": ["timeout?", "sync_dir?"],
+        "shell": ["sync_dir?"]
+      }
+    },
+    "web": {
+      "made_by": ["app.web"],
+      "methods": {
+        "request": ["method?", "path?", "query?", "headers?", "body?", "json?"],
+        "deploy": ["source_root?"],
+        "serve": ["timeout?", "sync_dir?"],
+        "shell": ["sync_dir?"]
+      }
+    },
+    "realtime": {
+      "made_by": ["app.realtime"],
+      "methods": {
+        "deploy": ["source_root?"],
+        "serve": ["timeout?", "sync_dir?"],
+        "shell": ["sync_dir?"]
+      }
+    },
+    "deployed_function": {
+      "new": ["app", "name"],
+      "methods": {
+        "remote": ["input"],
+        "spawn": ["input"],
+        "map": ["inputs"],
+        "spawn_map": ["inputs"]
+      }
+    },
+    "deployed_endpoint": {
+      "new": ["app", "name", "methods?", "timeout?"],
+      "methods": {"request": ["input"]}
+    },
+    "deployed_web": {
+      "new": ["app", "name", "timeout?"],
+      "methods": {"request": ["method?", "path?", "query?", "headers?", "body?", "json?"]}
+    },
+    "reply": {"new": ["body", "status_code?", "headers?"]},
+    "response": {"fields": ["status_code", "headers", "body", "url"], "methods": {"json": []}},
+
+    "call": {
+      "fields": ["id"],
+      "methods": {
+        "info": [],
+        "get": [],
+        "wait": [],
+        "result": [],
+        "logs": ["tail?", "after?", "follow?"],
+        "output": [],
+        "cancel": [],
+        "rerun": []
+      }
+    },
+    "task_result": {"fields": ["task", "value", "error"]},
+    "pending_progress": {"fields": ["task_id", "reason", "message", "since", "pending_since"]},
+
+    "workloads": {
+      "new": ["app?"],
+      "methods": {
+        "list": [],
+        "get": ["reference"],
+        "start": ["reference"],
+        "stop": ["reference"],
+        "scale": ["reference", "containers"],
+        "delete": ["reference"],
+        "submit": ["reference", "input"]
+      }
+    },
+
+    "container": {
+      "new": ["id"],
+      "methods": {"attach": ["sync_dir?"], "info": [], "shell": ["sync_dir?"], "stop": []}
+    },
+    "pod": {
+      "made_by": ["app.pod", "app.devbox"],
+      "methods": {
+        "create": ["command?", "keep_warm?", "release_id?"],
+        "start": ["version?"],
+        "stop": [],
+        "scale": ["containers"],
+        "delete": [],
+        "deploy": ["source_root?"],
+        "shell": ["sync_dir?"],
+        "prepare": []
+      }
+    },
+    "pod_instance": {"extends": "container", "fields": ["release_id", "url", "expires_at"]},
+
+    "sandbox": {
+      "made_by": ["app.sandbox"],
+      "methods": {
+        "create": ["release_id?", "ready_timeout?"],
+        "create_from_snapshot": ["snapshot_id", "ready_timeout?"],
+        "prepare": []
+      }
+    },
+    "sandbox_instance": {
+      "extends": "container",
+      "fields": ["release_id", "files", "docker"],
+      "methods": {
+        "run": ["command", "cwd?", "env?"],
+        "start": ["command", "cwd?", "env?"],
+        "run_code": ["code", "cwd?", "env?"],
+        "start_code": ["code", "cwd?", "env?"],
+        "processes": [],
+        "expose_port": ["port"],
+        "urls": [],
+        "network": [],
+        "set_network": ["block_network?", "allow_list?"],
+        "set_keep_warm": ["keep_warm"],
+        "snapshot": [],
+        "create_image": []
+      }
+    },
+    "sandbox_process": {
+      "fields": ["pid", "command"],
+      "methods": {"info": [], "wait": [], "kill": [], "stdout": [], "stderr": []}
+    },
+    "sandbox_files": {
+      "methods": {
+        "stat": ["path"],
+        "list": ["path"],
+        "read": ["path"],
+        "write": ["path", "data", "mode?"],
+        "upload": ["local_path", "path"],
+        "download": ["path", "local_path"],
+        "delete": ["path"],
+        "create_dir": ["path", "mode?"],
+        "delete_dir": ["path"],
+        "find": ["path", "text"],
+        "replace": ["path", "old", "new"]
+      }
+    },
+    "sandbox_docker": {
+      "methods": {
+        "run": ["image", "command?", "name?", "detach?", "remove?", "ports?", "env?", "volumes?", "cwd?"],
+        "exec": ["container", "*command"],
+        "ps": ["all?"],
+        "logs": ["container"],
+        "stop": ["*containers"],
+        "rm": ["*containers", "force?"],
+        "images": [],
+        "build": ["tag", "context?", "dockerfile?", "build_args?", "cwd?"],
+        "pull": ["image"],
+        "push": ["image"],
+        "tag": ["source", "destination"],
+        "rmi": ["*images", "force?"],
+        "login": ["registry?", "username", "password?", "password_env?"],
+        "volume_create": ["name"],
+        "volume_ls": [],
+        "volume_rm": ["*names"],
+        "compose": ["file?", "cwd?"]
+      }
+    },
+    "compose_stack": {
+      "fields": ["file", "cwd"],
+      "methods": {
+        "up": ["attach?", "build?"],
+        "down": ["volumes?", "remove_orphans?"],
+        "build": ["no_cache?", "pull?"],
+        "logs": ["service?", "tail?"],
+        "follow_logs": ["service?", "tail?"],
+        "ps": [],
+        "services": []
+      }
+    },
+
+    "image": {
+      "new": [
+        "id?", "base?", "credentials?", "dockerfile?", "context_dir?", "include?", "python_version?",
+        "python_packages?", "commands?", "env?", "secrets?", "docker?", "gpu?", "architecture?"
+      ],
+      "methods": {"build": [], "verify": [], "delete": []}
+    },
+    "image_verification": {"fields": ["image_id", "valid", "ready", "reason", "build_id"]},
+
+    "volume": {
+      "new": ["name", "mount_path?", "read_only?"],
+      "fields": ["files"],
+      "methods": {
+        "create": [],
+        "delete": [],
+        "path": [],
+        "presigned_url": ["path", "method?", "expires?", "upload_id?", "part_number?"],
+        "create_multipart_upload": ["path", "size", "part_size?"],
+        "complete_multipart_upload": ["upload_id", "path", "parts"],
+        "abort_multipart_upload": ["upload_id", "path"]
+      }
+    },
+    "volume_files": {
+      "methods": {
+        "stat": ["path"],
+        "list": ["path?"],
+        "read": ["path"],
+        "write": ["path", "data"],
+        "upload": ["local_path", "path"],
+        "download": ["path", "local_path"],
+        "delete": ["path"],
+        "move": ["source", "destination"]
+      }
+    },
+    "cloud_bucket": {
+      "new": [
+        "name", "mount_path", "access_key", "secret_key", "bucket?", "prefix?", "region?", "endpoint?", "read_only?",
+        "force_path_style?"
+      ]
+    },
+    "disk": {"new": ["name", "size?", "mount_path?"], "methods": {"delete": []}},
+    "map": {
+      "new": ["name"],
+      "methods": {"get": ["key"], "set": ["key", "value"], "delete_key": ["key"], "delete": []}
+    },
+    "queue": {
+      "new": ["name"],
+      "methods": {"put": ["value"], "pop": [], "peek": [], "empty": [], "delete": []}
+    },
+    "secret": {
+      "new": ["name"],
+      "methods": {
+        "create": ["value"], "update": ["value"], "set": ["value"], "get": [], "info": [], "delete": []
+      }
+    },
+    "artifact": {
+      "new": ["path", "name?", "content_type?", "task_id?"],
+      "methods": {"save": []}
+    },
+    "saved_artifact": {
+      "new": ["id"],
+      "fields": ["path"],
+      "methods": {"info": [], "exists": [], "public_url": ["expires?"], "delete": []}
+    },
+
+    "postgres": {
+      "new": ["name", "size?", "disk?", "high_availability?", "public?"],
+      "fields": ["url", "password", "read_url", "url_secret", "password_secret", "read_url_secret"],
+      "methods": {
+        "create": [],
+        "restore": ["backup_id"],
+        "get": [],
+        "wait": [],
+        "start": [],
+        "stop": [],
+        "update": ["size?", "disk?", "disk_limit?", "high_availability?", "public?"],
+        "delete": ["final_backup"],
+        "backup": [],
+        "backups": [],
+        "logs": ["tail?", "after?", "follow?"],
+        "credential": ["name", "access?"],
+        "credentials": [],
+        "create_credential": ["name", "access?"],
+        "rotate_credential": ["name?"],
+        "delete_credential": ["name"]
+      }
+    },
+    "valkey": {"extends": "postgres", "new": ["cache?"]},
+    "database_credential": {"fields": ["url", "read_url", "url_secret", "read_url_secret"]},
+
+    "autoscaler": {"new": ["min_containers?", "max_containers?", "tasks_per_container?"]},
+    "retry_policy": {"new": ["max_attempts?", "delay?", "backoff?", "max_delay?", "retry_on?"]},
+    "checkpoint": {
+      "new": ["readiness_path?", "readiness_port?", "readiness_timeout?", "readiness_interval?"]
+    },
+    "health_check": {"new": ["path", "port?"]},
+    "network": {"fields": ["block_network", "allow_list"]},
+    "startup_context": {"fields": ["workspace", "container_id", "container_hostname", "handler"]},
+    "attempt_context": {
+      "extends": "startup_context",
+      "fields": [
+        "task_id", "root_task_id", "parent_task_id", "attempt", "max_attempts", "duration", "error", "retrying"
+      ]
+    },
+
+    "app_info": {"fields": ["id", "name", "state", "workloads", "running_containers", "created_at"]},
+    "artifact_info": {
+      "fields": [
+        "id", "task_id", "app", "filename", "content_type", "size_bytes", "state", "created_at", "stored_at",
+        "expires_at"
+      ]
+    },
+    "completed_part": {"new": ["number", "etag"]},
+    "container_info": {
+      "fields": [
+        "id", "app", "name", "release_id", "version", "state", "stop_reason", "exit_message", "slots",
+        "running_tasks", "cpu_millis", "memory_mib", "image", "created_at", "ready_at", "stopped_at", "kind",
+        "purpose", "exit_code", "host", "gpu_count", "expires_at"
+      ]
+    },
+    "credential_rotation": {"fields": ["credential", "restarted_workloads"]},
+    "credential_secret": {"fields": ["name", "holds"]},
+    "database_backup": {
+      "fields": [
+        "id", "database_id", "database_name", "engine", "major_version", "kind", "state", "taken_at", "expires_at",
+        "bytes", "data_bytes"
+      ]
+    },
+    "database_credential_info": {
+      "fields": [
+        "name", "access", "default", "secrets", "username", "state", "message", "url_secret", "read_url_secret",
+        "created_at", "rotated_at"
+      ]
+    },
+    "database_deletion": {"fields": ["final_backup_id", "kept_backup_id"]},
+    "database_engine_option": {"fields": ["engine", "major_version", "port"]},
+    "database_info": {
+      "fields": [
+        "id", "name", "engine", "major_version", "mode", "size", "cpu_millis", "memory_bytes", "volume", "status",
+        "high_availability", "sync_state", "nodes", "public", "public_host", "public_port", "public_read_host",
+        "restored_from", "workload_id", "container_id", "created_at"
+      ]
+    },
+    "database_node": {"fields": ["role", "phase", "zone", "streaming", "lag_bytes"]},
+    "database_options": {
+      "fields": ["available", "unavailable_reason", "unavailable_message", "sizes", "engines", "volume"]
+    },
+    "database_size": {
+      "fields": ["name", "cpu_millis", "memory_bytes", "monthly_nanos", "high_availability_monthly_nanos"]
+    },
+    "database_status": {"fields": ["phase", "reason", "message", "since", "retry_at"]},
+    "database_volume": {"fields": ["size_gib", "target_gib", "auto_grow_limit_gib", "used_bytes"]},
+    "database_volume_auto_grow": {"fields": ["at_percent", "step_percent", "step_min_gib", "wait_hours"]},
+    "database_volume_options": {"fields": ["default_gib", "min_gib", "max_gib", "auto_grow"]},
+    "deployment": {"fields": ["app", "releases", "pruned", "removed_versions"]},
+    "deployment_plan": {"fields": ["app", "prune", "items"]},
+    "deployment_plan_item": {"fields": ["kind", "name", "action", "versions", "refusals"]},
+    "disk_failure": {"fields": ["operation", "message", "failed_at"]},
+    "disk_info": {
+      "fields": [
+        "id", "name", "size_bytes", "stored_bytes", "generation", "status", "holder_container_id", "holder",
+        "failure", "created_at", "updated_at"
+      ]
+    },
+    "file_info": {
+      "fields": ["name", "mode", "size_bytes", "modified_at", "owner", "group", "is_dir", "permissions"]
+    },
+    "file_match": {"fields": ["path", "line", "column", "text"]},
+    "file_matches": {"fields": ["matches", "truncated"]},
+    "image_info": {"fields": ["id", "kind", "python_version", "architecture", "ready", "created_at", "ready_at"]},
+    "log_entry": {"fields": ["id", "task_id", "attempt", "stream", "data", "time"]},
+    "multipart_upload": {"fields": ["upload_id", "path", "part_size_bytes", "parts", "expires_at"]},
+    "presigned_url": {"fields": ["url", "expires_at"]},
+    "process_info": {
+      "fields": [
+        "process_id", "pid", "command", "cwd", "running", "exit_code", "stdout", "stderr", "stdout_truncated",
+        "stderr_truncated", "expires_at"
+      ]
+    },
+    "refusal": {"fields": ["kind", "name", "gate", "message", "remedy"]},
+    "release": {"fields": ["id", "name", "version", "created_at", "spec", "url", "invoke_path"]},
+    "replaced_files": {"fields": ["files", "replacements"]},
+    "sandbox_created_bucket": {"fields": ["timestamp", "count"]},
+    "sandbox_info": {
+      "fields": [
+        "id", "release_id", "app", "name", "status", "gpu", "created_at", "ready_at", "stopped_at",
+        "time_to_started_ms", "lifetime_ms"
+      ]
+    },
+    "sandbox_stats": {
+      "fields": ["concurrent", "total_created", "rate_per_second", "status_counts", "created_buckets"]
+    },
+    "scaling": {"fields": ["min_containers", "max_containers"]},
+    "secret_info": {"fields": ["name", "created_at", "updated_at", "used_by"]},
+    "task_failure": {"fields": ["kind", "type", "message", "traceback"]},
+    "task_info": {
+      "fields": [
+        "id", "app", "function", "release_id", "version", "status", "attempts", "max_attempts", "preemptions",
+        "parent_task_id", "root_task_id", "scheduled_for", "container_id", "next_attempt_at", "pending",
+        "created_at", "started_at", "finished_at", "failure"
+      ]
+    },
+    "task_pending": {"fields": ["reason", "message", "since", "pending_since", "observed_at"]},
+    "upload_part": {"fields": ["number", "offset", "size_bytes", "url"]},
+    "volume_file": {"fields": ["path", "is_dir", "size_bytes", "modified_at"]},
+    "volume_info": {"fields": ["id", "name", "size_bytes", "size_measured_at", "created_at", "used_by"]},
+    "workload_info": {
+      "fields": [
+        "id", "app", "name", "kind", "state", "app_state", "running_containers", "version", "release_id",
+        "created_at", "deployed_at", "role", "scaling", "url"
+      ]
+    },
+    "workload_ref": {"fields": ["app", "kind", "name"]}
+  },
+  "enums": {
+    "access": ["admin", "read_write", "read_only"],
+    "agent": ["codex", "claude", "opencode", "pi"],
+    "app_state": ["active", "paused", "deleted"],
+    "architecture": ["amd64", "arm64"],
+    "artifact_state": ["uploading", "stored"],
+    "backoff": ["fixed", "exponential"],
+    "backup_kind": ["scheduled", "manual", "final"],
+    "backup_state": ["creating", "ready", "failed"],
+    "container_purpose": ["serve", "instance", "shell"],
+    "container_state": ["pending", "starting", "ready", "draining", "stopped"],
+    "credential_secret_holds": ["url", "read_url", "public_url", "public_read_url", "password"],
+    "credential_state": ["applying", "ready", "failed"],
+    "database_engine": ["postgres", "valkey"],
+    "database_mode": ["durable", "cache"],
+    "database_node_role": ["primary", "standby"],
+    "database_phase": ["creating", "starting", "ready", "stopping", "stopped", "failed"],
+    "database_status_reason": [
+      "waiting_for_host", "host_failed", "waiting_for_volume", "previous_container_not_stopping", "volume_lost",
+      "volume_failed", "start_failed", "restoring", "payment_required", "container_limit", "resizing",
+      "engine_unsupported"
+    ],
+    "database_sync_state": ["solo", "sync"],
+    "database_unavailable_reason": ["no_cloud_fleet", "account_lacks_volumes", "account_not_authorized"],
+    "disk_operation": ["publish", "release"],
+    "disk_status": ["detached", "attached", "saving"],
+    "error_code": [
+      "invalid_request", "unauthenticated", "forbidden", "not_found", "conflict", "payload_too_large", "unsupported",
+      "too_many_pending_tasks", "task_not_finished", "unavailable", "internal", "payment_required", "limit_reached",
+      "rate_limited"
+    ],
+    "failure_kind": [
+      "user_error", "load_error", "timeout", "lost", "preempted", "start_failed", "system", "dependency_failed",
+      "unfunded"
+    ],
+    "gpu_type": ["T4", "A10G", "L4", "L40S", "A100-40", "RTXPro6000", "H100", "any"],
+    "image_kind": ["built", "filesystem", "mirror"],
+    "log_stream": ["stdout", "stderr", "system"],
+    "pending_reason": [
+      "queued", "dependencies", "retry", "capacity_busy", "capacity_unavailable", "capacity_limit",
+      "provisioning_compute", "starting_container"
+    ],
+    "plan_action": ["add", "redeploy", "retain", "remove"],
+    "pod_role": ["pod", "devbox"],
+    "presign_method": ["get", "head", "put", "upload_part"],
+    "refusal_gate": [
+      "disk_allowance", "disk_minimum", "disk_image", "region_selection", "gpu_model", "gpu_count",
+      "gpu_unavailable", "warm_floor", "missing_secrets"
+    ],
+    "retry_kind": ["user_error", "timeout", "lost"],
+    "sandbox_status": ["pending", "running", "stopping", "stopped", "failed"],
+    "stop_reason": ["stopped", "load_error", "start_failed", "crashed", "out_of_memory", "host_lost", "exited"],
+    "task_status": ["queued", "running", "succeeded", "failed", "cancelled"],
+    "via": ["any", "preview", "deployed"],
+    "workload_kind": ["function", "endpoint", "web", "pod", "sandbox"],
+    "workload_state": ["active", "paused", "stopped", "deleted"]
+  },
+  "errors": {
+    "ambiguous_workload_error": ["name", "apps"],
+    "api_connection_error": ["method", "url"],
+    "api_error": ["status_code", "code", "message"],
+    "artifact_not_found_error": ["artifact_id"],
+    "configuration_error": [],
+    "database_not_found_error": ["name"],
+    "database_not_listed_error": ["secret", "listing"],
+    "database_not_ready_error": ["database"],
+    "database_unavailable_error": ["reason"],
+    "deployment_refused_error": ["refusals"],
+    "directory_sync_error": ["container_id", "directory"],
+    "function_not_deployed_error": ["app", "function", "workspace"],
+    "function_operation_error": [],
+    "image_build_error": ["image_id", "build_id", "reason"],
+    "local_file_changed_error": ["path", "expected_bytes"],
+    "map_submission_error": ["submitted", "requested"],
+    "remote_task_error": ["task_id", "kind", "type", "message", "traceback"],
+    "sandbox_connection_error": ["container_id", "cleanup_error"],
+    "sandbox_file_error": ["container_id", "operation", "path"],
+    "sandbox_process_error": ["container_id", "command"],
+    "storage_transfer_error": ["action"],
+    "task_cancelled_error": ["task_id"],
+    "task_not_found_error": ["task_id"],
+    "workload_not_found_error": ["reference"],
+    "workspace_not_found_error": ["workspace"]
+  },
+  "only": {
+    "python": {
+      "*.workspace": "Go chooses the workspace once, with WithWorkspace",
+      "app.function.func": "a decorator receives the function it is written above",
+      "app.endpoint.func": "a decorator receives the function it is written above",
+      "app.function.name?": "the Python function has a name already",
+      "app.endpoint.name?": "the Python function has a name already",
+      "app.function.inputs": "a Go handler's types say this",
+      "app.function.outputs": "a Go handler's types say this",
+      "app.endpoint.inputs": "a Go handler's types say this",
+      "app.endpoint.outputs": "a Go handler's types say this",
+      "schema": "a Go handler's types say this",
+      "*.async_remote": "asyncio",
+      "*.async_spawn": "asyncio",
+      "*.async_request": "asyncio",
+      "*.aio": "asyncio",
+      "async_*": "asyncio; names.py checks that each has the methods of the class it is named after",
+      "call.get.timeout": "Go bounds a wait with its context",
+      "call.wait.timeout": "Go bounds a wait with its context",
+      "gather.timeout": "Go bounds a wait with its context",
+      "postgres.wait.timeout": "Go bounds a wait with its context",
+      "valkey.wait.timeout": "Go bounds a wait with its context",
+      "sandbox_instance.run.timeout": "Go bounds a wait with its context",
+      "sandbox_process.wait.timeout": "Go bounds a wait with its context",
+      "sandbox_process_timeout_error": "Go bounds a wait with its context",
+      "current_task_deadline": "a Go context has its own Deadline",
+      "function.map.return_exceptions": "a Go iterator yields each error",
+      "deployed_function.map.return_exceptions": "a Go iterator yields each error",
+      "gather.return_exceptions": "a Go caller waits for each call to read each error",
+      "lookup.returns": "Go says the result's type as a type argument",
+      "deployed_function.returns": "Go says the result's type as a type argument",
+      "endpoint.target": "the keywords of request are the handler's own inputs",
+      "web.target": "the same way of choosing as on an endpoint",
+      "targeted_endpoint": "what target returns",
+      "targeted_web": "what target returns",
+      "web.local": "the decorator hides the app it wraps",
+      "realtime.local": "the decorator hides the handler it wraps",
+      "realtime_context": "a Go handler reads the request from its context",
+      "map.get.default": "as a dict's get",
+      "map.set.ttl": "Go has no optional arguments; it has set_ttl",
+      "queue.pop.default": "Go returns whether there was an item",
+      "queue.peek.default": "Go returns whether there was an item",
+      "remote_output.enabled": "on or off; it goes to standard error",
+      "image.from_uv": "a Python project",
+      "image.from_poetry": "a Python project",
+      "image.from_pyproject": "a Python project",
+      "image.from_micromamba": "a Python project",
+      "image.add_micromamba_packages": "a Python project",
+      "artifact.from_bytes": "Go sets the Reader field",
+      "artifact.from_file": "Go sets the Reader field",
+      "artifact.from_pil_image": "a Python library",
+      "sdk_error": "the class every SDK error derives from",
+      "program_error": "Python loads the program itself"
+    },
+    "go": {
+      "app.*.handler": "Python writes the decorator above it",
+      "app.file": "Python finds the file of the app itself",
+      "app.devbox.disk": "part of the embedded Resources; a devbox refuses it",
+      "main": "a Go app is a program with its own main",
+      "workspace": "WithWorkspace; Python takes workspace= where an object is made",
+      "remote_output.w": "an io.Writer; io.Discard turns it off",
+      "output": "a goroutine's prints cannot be told apart",
+      "error_output": "a goroutine's prints cannot be told apart",
+      "request": "net/http's request; Python has RealtimeContext",
+      "args": "no keyword or variable arguments in Go",
+      "positional": "no keyword or variable arguments in Go",
+      "function.spawn_args": "no keyword or variable arguments in Go",
+      "deployed_function.spawn_args": "no keyword or variable arguments in Go",
+      "none": "no value for a type argument",
+      "deployed_app": "an app and its workspace in one value",
+      "call_route": "exported packages call typed routes of a web app with it",
+      "endpoint.request.target": "Python chooses with target() before request",
+      "web.request.target": "Python chooses with target() before request",
+      "target": "Python chooses with target() before request",
+      "response.json.into": "Go decodes into a value",
+      "map.set_ttl": "Go has no optional arguments",
+      "map.has": "Python has the operators of a dict",
+      "map.keys": "Python has the operators of a dict",
+      "map.len": "Python has the operators of a dict",
+      "queue.len": "Python has len()",
+      "artifact.reader": "Python has from_bytes and from_file",
+      "keep_warm_always": "Python writes -1, which a time.Duration would hide",
+      "file": "a type a handler takes; Python has schema",
+      "image_file": "a type a handler takes; Python has schema",
+      "date": "a type a handler takes; Python has schema",
+      "date_time": "a type a handler takes; Python has schema",
+      "deployable": "Go embeds it where several types share its methods",
+      "previewable": "Go embeds it where several types share its methods",
+      "volume_mount": "Go names the type of what an option takes",
+      "database_use": "Go names the type of what an option takes",
+      "start_hook": "Go names the type of what an option takes",
+      "stop_hook": "Go names the type of what an option takes",
+      "attempt_hook": "Go names the type of what an option takes",
+      "cli_error": "Go runs the CLI; Python is the CLI",
+      "configuration_error.message": "str(error) in Python",
+      "function_operation_error.message": "str(error) in Python",
+      "database_unavailable_error.message": "str(error) in Python"
+    }
+  }
+}

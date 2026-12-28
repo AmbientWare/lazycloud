@@ -5,9 +5,8 @@ import time
 from collections.abc import Callable
 
 import pytest
-from lazycloud.abstractions.disk import DiskOperationError
-from lazycloud.clients.api import ApiError
 from lazycloud.contracts.api import ErrorCode
+from lazycloud.exceptions import ApiError
 
 ENDPOINT = os.environ.get("LAZYCLOUD_TEST_ENDPOINT", "")
 TOKEN = os.environ.get("LAZYCLOUD_TEST_TOKEN", "")
@@ -32,13 +31,8 @@ def until_free(action: Callable[[], object], *, seconds: float = 120.0) -> None:
         try:
             action()
             return
-        except (ApiError, DiskOperationError) as exc:
-            api = exc if isinstance(exc, ApiError) else exc.__cause__
-            if (
-                not isinstance(api, ApiError)
-                or api.code is not ErrorCode.conflict
-                or time.monotonic() > deadline
-            ):
+        except ApiError as exc:
+            if exc.code is not ErrorCode.conflict or time.monotonic() > deadline:
                 raise
         time.sleep(1)
 

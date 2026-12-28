@@ -55,10 +55,10 @@ func work(ctx context.Context) error {
 </CodeGroup>
 
 `pop()` hands each item to exactly one caller, and returns at once when the queue is
-empty. `peek()` reads the next item and leaves it. In Python both return `None` for an
-empty queue, or the `default=` you pass, which tells it from a stored `None`. Work that needs results and
-retries fits a [function call](/concepts/functions#submit-work-in-the-background)
-better.
+empty. `peek()` reads the next item and leaves it. In Python both return `None` for
+an empty queue, or the `default=` you pass, which tells it from a stored `None`.
+Work that needs results and retries fits a
+[function call](/concepts/functions#submit-work-in-the-background) better.
 
 ## Coordinate containers
 
@@ -78,7 +78,7 @@ seen = Map("crawl-seen")
 @app.function(
     cpu=1,
     memory="512Mi",
-    timeout_seconds=3600,
+    timeout=3600,
     retries=0,
     autoscaler=Autoscaler(max_containers=8),
 )
@@ -122,7 +122,7 @@ var crawlWorker = app.Function("crawl_worker", crawl, lazycloud.FunctionOptions{
 	Memory:     "512Mi",
 	Timeout:    time.Hour,
 	Retries:    new(0),
-	Autoscaler: &lazycloud.Autoscaler{MaxContainers: 8},
+	Autoscaler: &lazycloud.Autoscaler{MaxContainers: new(8)},
 })
 
 func crawl(ctx context.Context, _ lazycloud.None) (int, error) {
@@ -243,5 +243,5 @@ both by hand.
 
 ## Delete a queue or map
 
-`q.delete()` removes the queue and its remaining items. `state.delete()`
-removes the map and all its keys.
+`q.delete()` deletes the queue and its remaining items. `state.delete()`
+deletes the map and all its keys.

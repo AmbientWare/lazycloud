@@ -12,7 +12,13 @@ from typing import assert_never
 
 from pydantic import BaseModel
 
-from lazycloud.client_export.contracts import ExportedApp, Resource, Route, WrittenPackage
+from lazycloud.client_export.contracts import (
+    ExportedApp,
+    Resource,
+    ResourceKind,
+    Route,
+    WrittenPackage,
+)
 from lazycloud.client_export.schemas import (
     ANY,
     Choice,
@@ -29,7 +35,6 @@ from lazycloud.client_export.schemas import (
     TupleOf,
     Union,
 )
-from lazycloud.client_handles import ResourceKind
 from lazycloud.contracts.api import ParameterKind
 from lazycloud.json_contracts import JsonValue
 
@@ -42,7 +47,6 @@ from datetime import date as _date
 from datetime import datetime as _datetime
 from datetime import time as _time
 from datetime import timedelta as _timedelta
-from json import loads as _json_loads
 from typing import Any as _Any
 from typing import Literal as _Literal
 from typing import overload as _overload
@@ -54,20 +58,18 @@ from pydantic import ConfigDict as _ConfigDict
 from pydantic import Field as _Field
 from pydantic import JsonValue as _JsonValue
 from pydantic import TypeAdapter as _TypeAdapter
-from lazycloud.exceptions import http_api_error_from_body as _http_api_error_from_body
-from lazycloud import FunctionCall as _FunctionCall
-from lazycloud.abstractions.http_calls import EndpointResponse as _EndpointResponse
+from lazycloud import Call as _Call
+from lazycloud import DeployedEndpoint as _DeployedEndpoint
+from lazycloud import DeployedFunction as _DeployedFunction
+from lazycloud import DeployedWeb as _DeployedWeb
+from lazycloud import Response as _Response
 from lazycloud.abstractions.http_calls import (
+    answer_value as _answer_value,
+    is_json as _is_json,
     parameter_texts as _parameter_texts,
-    text_answer as _text_answer,
+    successful as _successful,
 )
-from lazycloud.client_handles import (
-    FileContent as _FileContent,
-    WebHandle as _WebHandle,
-    EndpointHandle as _EndpointHandle,
-    FunctionHandle as _FunctionHandle,
-    ResourceManifest as _ResourceManifest,
-)
+from lazycloud.client_handles import FileContent as _FileContent
 """
 
 _WEB_REQUEST = """\
@@ -76,13 +78,13 @@ _WEB_REQUEST = """\
         *,
         method: str = 'POST',
         path: str = '',
-        json: _Any = None,
-        data: bytes | str | None = None,
+        query: dict[str, _Any] | list[tuple[str, _Any]] | None = None,
         headers: dict[str, str] | None = None,
-        params: dict[str, _Any] | list[tuple[str, _Any]] | None = None,
-    ) -> _EndpointResponse:
-        return self._handle.request(
-            method=method, path=path, json=json, data=data, headers=headers, params=params
+        body: bytes | str | None = None,
+        json: _Any = None,
+    ) -> _Response:
+        return self._deployed.request(
+            method=method, path=path, query=query, headers=headers, body=body, json=json
         )
 
     async def async_request(
@@ -90,13 +92,13 @@ _WEB_REQUEST = """\
         *,
         method: str = 'POST',
         path: str = '',
-        json: _Any = None,
-        data: bytes | str | None = None,
+        query: dict[str, _Any] | list[tuple[str, _Any]] | None = None,
         headers: dict[str, str] | None = None,
-        params: dict[str, _Any] | list[tuple[str, _Any]] | None = None,
-    ) -> _EndpointResponse:
-        return await self._handle.async_request(
-            method=method, path=path, json=json, data=data, headers=headers, params=params
+        body: bytes | str | None = None,
+        json: _Any = None,
+    ) -> _Response:
+        return await self._deployed.async_request(
+            method=method, path=path, query=query, headers=headers, body=body, json=json
         )"""
 
 # A generated name that hides one of these breaks the annotations after it.
@@ -148,17 +150,9 @@ def _write_module(path: Path, source: str) -> None:
 
 def _version_source(app: ExportedApp) -> str:
     symbols = _resource_symbols(app.resources)
-    manifests = json.dumps(
-        [item.manifest.model_dump(mode="json") for item in app.resources], indent=4, sort_keys=True
-    )
-    lines = [
-        _HEADER,
-        f"_MANIFEST = _json_loads({manifests!r})",
-        f"_WORKSPACE = {app.workspace!r}",
-        "",
-    ]
-    for index, (symbol, resource) in enumerate(zip(symbols, app.resources, strict=True)):
-        lines += _resource_lines(resource, symbol=symbol, index=index)
+    lines = [_HEADER, f"_WORKSPACE = {app.workspace!r}", ""]
+    for symbol, resource in zip(symbols, app.resources, strict=True):
+        lines += _resource_lines(resource, symbol=symbol)
     lines += ["", f"__all__ = {json.dumps(symbols, indent=4)}", ""]
     return "\n".join(lines)
 
@@ -327,7 +321,7 @@ def _signature(arguments: Sequence[_Argument], *, accepts_calls: bool = False) -
     for index, argument in enumerate(arguments):
         annotation = argument.annotation
         if accepts_calls:
-            annotation = f"{annotation} | _FunctionCall[{annotation}]"
+            annotation = f"{annotation} | _Call[{annotation}]"
         declared = f"{argument.name}: {annotation}"
         if argument.default is not None:
             declared += f" = {argument.default}"
@@ -369,7 +363,7 @@ def _forwarded(arguments: Iterable[_Argument]) -> str:
     return ", ".join(positional)
 
 
-def _resource_lines(resource: Resource, *, symbol: str, index: int) -> list[str]:
+def _resource_lines(resource: Resource, *, symbol: str) -> list[str]:
     manifest = resource.manifest
     reader = SchemaReader()
     call = reader.signature(manifest.client_contract) if manifest.client_contract else None
@@ -377,19 +371,19 @@ def _resource_lines(resource: Resource, *, symbol: str, index: int) -> list[str]
     body = [f"    {public} = {private}" for public, private in types.aliases]
     classes = types.class_lines()
     returns = types.annotation(call.returns) if call and call.returns else "_JsonValue"
-    read = (
-        [f"            read=_TypeAdapter({returns}).validate_python,"]
-        if manifest.kind is ResourceKind.Function
-        else []
-    )
+    settings: dict[str, str] = {}
+    if manifest.timeout_seconds is not None:
+        settings["timeout"] = str(manifest.timeout_seconds)
     operations: list[str]
     match manifest.kind:
         case ResourceKind.Function:
-            handle = "_FunctionHandle"
+            deployed = "_DeployedFunction"
+            settings = {"returns": returns}
             arguments = _arguments(call.parameters if call else (), types)
             operations = _function_lines(arguments, returns)
         case ResourceKind.Endpoint:
-            handle = "_EndpointHandle"
+            deployed = "_DeployedEndpoint"
+            settings["methods"] = repr(manifest.methods)
             arguments = _arguments(call.parameters if call else (), types)
             operations = _request_lines(
                 "request",
@@ -399,7 +393,7 @@ def _resource_lines(resource: Resource, *, symbol: str, index: int) -> list[str]
                 types,
             )
         case ResourceKind.Web:
-            handle = "_WebHandle"
+            deployed = "_DeployedWeb"
             operations = [_WEB_REQUEST]
         case _:
             assert_never(manifest.kind)
@@ -416,14 +410,15 @@ def _resource_lines(resource: Resource, *, symbol: str, index: int) -> list[str]
     return [
         *classes,
         f"class {class_name}:",
-        '    __slots__ = ("_handle",)',
+        '    __slots__ = ("_deployed",)',
         *body,
         "",
         "    def __init__(self) -> None:",
-        f"        self._handle = {handle}(",
-        f"            _ResourceManifest.model_validate(_MANIFEST[{index}]),",
+        f"        self._deployed = {deployed}(",
+        f"            {manifest.app!r},",
+        f"            {manifest.name!r},",
+        *[f"            {name}={value}," for name, value in settings.items()],
         "            workspace=_WORKSPACE,",
-        *read,
         "        )",
         "",
         *operations,
@@ -436,21 +431,21 @@ def _resource_lines(resource: Resource, *, symbol: str, index: int) -> list[str]
 def _function_lines(arguments: list[_Argument], returns: str) -> list[str]:
     forwarded = _forwarded(arguments)
     lines: list[str] = []
-    for name, result in (("remote", returns), ("spawn", f"_FunctionCall[{returns}]")):
+    for name, result in (("remote", returns), ("spawn", f"_Call[{returns}]")):
         signature = _signature(arguments, accepts_calls=name == "spawn")
         lines += [
             f"    def {name}({signature}) -> {result}:",
-            f"        return self._handle.{name}({forwarded})",
+            f"        return self._deployed.{name}({forwarded})",
             "",
             f"    async def async_{name}({signature}) -> {result}:",
-            f"        return await self._handle.async_{name}({forwarded})",
+            f"        return await self._deployed.async_{name}({forwarded})",
             "",
         ]
     inputs = "self, inputs: _Sequence[_Any]"
     return [
         *lines,
-        f"    def spawn_map({inputs}) -> list[_FunctionCall[{returns}]]:",
-        "        return self._handle.spawn_map(inputs)",
+        f"    def spawn_map({inputs}) -> list[_Call[{returns}]]:",
+        "        return self._deployed.spawn_map(inputs)",
         "",
         "    @_overload",
         f"    def map({inputs}, *, return_exceptions: _Literal[False] = False)"
@@ -459,7 +454,7 @@ def _function_lines(arguments: list[_Argument], returns: str) -> list[str]:
         f"    def map({inputs}, *, return_exceptions: bool)"
         f" -> _Iterator[{returns} | Exception]: ...",
         f"    def map({inputs}, *, return_exceptions: bool = False) -> _Iterator[_Any]:",
-        "        return self._handle.map(inputs, return_exceptions=return_exceptions)",
+        "        return self._deployed.map(inputs, return_exceptions=return_exceptions)",
         "",
     ]
 
@@ -481,7 +476,7 @@ def _route_lines(route: Route, *, symbol: str, name: str) -> tuple[list[str], li
     sent = [f"method={route.method!r}", f"path={path}"]
     if "query" in placed:
         entries = ", ".join(f"({item.wire_name!r}, {item.name})" for item in placed["query"])
-        sent.append(f"params=[{entries}]")
+        sent.append(f"query=[{entries}]")
     if "header" in placed:
         entries = ", ".join(f"{item.wire_name!r}: {item.name}" for item in placed["header"])
         sent.append(f"headers={{{entries}}}")
@@ -511,42 +506,30 @@ def _request_lines(
     raw_response: bool = False,
 ) -> list[str]:
     body_is_file = returns == Scalar(ScalarKind.binary)
-    annotation = "_EndpointResponse"
+    annotation = "_Response"
     if returns is not None:
         annotation = "bytes" if body_is_file else types.annotation(returns)
-    result = f"{annotation} | _EndpointResponse" if returns and raw_response else annotation
+    result = f"{annotation} | _Response" if returns and raw_response else annotation
     lines: list[str] = []
     for prefix, awaited, defined in (("", "", "def"), ("async_", "await ", "async def")):
-        call = f"{awaited}self._handle.{prefix}request({arguments})"
+        call = f"{awaited}self._deployed.{prefix}request({arguments})"
         lines.append(f"    {defined} {prefix}{name}({signature}) -> {result}:")
         if returns is None:
             lines += [f"        return {call}", ""]
             continue
-        lines += [
-            f"        response = {call}",
-            "        if not 200 <= response.status_code < 300:",
-            "            raise _http_api_error_from_body(",
-            "                response.status_code,",
-            "                response.content.decode('utf-8', errors='replace'),",
-            "            )",
-        ]
+        lines.append(f"        response = _successful({call})")
         if body_is_file:
-            lines += ["        return response.content", ""]
+            lines += ["        return response.body", ""]
             continue
         if raw_response:
             lines += [
-                "        if response.content and not response.is_json:",
+                "        if response.body and not _is_json(response):",
                 "            return response",
             ]
-        value = "response.json() if response.content else None"
+        value = "response.json() if response.body else None"
         if _may_be_text(returns):
-            value = "_text_answer(response)"
-        lines += [
-            f"        return _TypeAdapter({annotation}).validate_python(",
-            f"            {value}",
-            "        )",
-            "",
-        ]
+            value = "_answer_value(response)"
+        lines += [f"        return _TypeAdapter({annotation}).validate_python({value})", ""]
     return lines
 
 

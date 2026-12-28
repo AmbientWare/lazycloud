@@ -29,22 +29,18 @@ type Args map[string]any
 // value.
 type Positional []any
 
-// Lookup is a function another program deployed, in any language. Its calls
-// run the active release.
+// Lookup is a function another program deployed, in any language, in the
+// workspace each call's context selects.
 //
 // In is a struct whose fields are the function's parameters by JSON name, an
 // Args or a Positional. A field tagged `args:"position"` is sent by position,
 // and one tagged `args:"rest"`, a slice, as the positions that follow.
-func Lookup[In, Out any](app, name string) *Function[In, Out] {
-	return &Function[In, Out]{app: NewApp(app), kind: KindFunction, name: name}
+func Lookup[In, Out any](app, name string) DeployedFunction[In, Out] {
+	return DeployedFunction[In, Out]{App: DeployedApp{Name: app}, Name: name}
 }
 
 // Local runs the handler in this process.
 func (f *Function[In, Out]) Local(ctx context.Context, in In) (Out, error) {
-	if f.handler == nil {
-		var none Out
-		return none, &FunctionOperationError{Message: fmt.Sprintf("function %s.%s was looked up; it has no handler to run here", f.app.name, f.name)}
-	}
 	return f.handler(ctx, in)
 }
 
@@ -186,7 +182,7 @@ func refuseWhileDescribing() error {
 }
 
 func parentTask(ctx context.Context) *uuid.UUID {
-	id, err := uuid.Parse(TaskID(ctx))
+	id, err := uuid.Parse(CurrentTaskID(ctx))
 	if err != nil {
 		return nil
 	}

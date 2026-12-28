@@ -36,7 +36,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from lazycloud import App, CloudBucket, CloudBucketConfig, Volume
+from lazycloud import App, CloudBucket, Volume
 
 # Containers import this module too; they get the run's settings from the
 # workloads' environment, so both sides declare the same names.
@@ -57,13 +57,11 @@ volume = Volume(f"smoke-{RUN}", "/smoke")
 bucket = CloudBucket(
     "smoke-bucket",
     "/bucket",
-    CloudBucketConfig(
-        bucket=BUCKET or None,
-        region=SMOKE_ENV.get("LAZYCLOUD_SMOKE_BUCKET_REGION") or None,
-        read_only=True,
-        access_key="SMOKE_BUCKET_ACCESS_KEY",
-        secret_key="SMOKE_BUCKET_SECRET_KEY",
-    ),
+    access_key="SMOKE_BUCKET_ACCESS_KEY",
+    secret_key="SMOKE_BUCKET_SECRET_KEY",
+    bucket=BUCKET or None,
+    region=SMOKE_ENV.get("LAZYCLOUD_SMOKE_BUCKET_REGION") or None,
+    read_only=True,
 )
 
 

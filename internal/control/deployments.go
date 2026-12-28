@@ -41,9 +41,9 @@ const (
 var ErrVersionNotFound = errors.New("no such version")
 
 func versionNotFound(version *int) error {
-	message := "the deployment has no active version"
+	message := "the workload has no active version"
 	if version != nil {
-		message = fmt.Sprintf("the deployment has no version %d", *version)
+		message = fmt.Sprintf("the workload has no version %d", *version)
 	}
 	return fmt.Errorf("%w: %w", ErrVersionNotFound, &apitypes.Error{Code: apitypes.NotFound, Message: message})
 }
@@ -364,7 +364,7 @@ func (c *Control) PlanDeployment(ctx context.Context, workspace identity.Workspa
 	for _, w := range req.Workloads {
 		k := key{string(w.Kind), w.Name}
 		if listed[k] {
-			return apitypes.DeploymentPlan{}, invalidSpec(w.Name, "listed more than once")
+			return apitypes.DeploymentPlan{}, apitypes.Invalid("%s: listed more than once", workloadLabel(w))
 		}
 		listed[k] = true
 	}

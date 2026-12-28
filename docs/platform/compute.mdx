@@ -1,12 +1,12 @@
 ---
 title: "Compute"
-description: "Where workloads run: LazyCloud compute, your own AWS account, or machines you join."
+description: "Where workloads run: LazyCloud's machines, your own AWS account, or machines you join."
 ---
 
 ## Where a workload runs
 
 The workspace decides. Its location is fixed when it is created, either
-LazyCloud's compute or a connected AWS account, and its workloads and volumes
+LazyCloud's machines or a connected AWS account, and its workloads and volumes
 live there. Moving work means a new workspace in the other location and a copy
 of the data.
 
@@ -17,10 +17,11 @@ lazycloud workspace create research --cloud aws  # runs in your AWS account
 
 `workspace create` selects the new workspace. Any account can create
 workspaces up to its [plan's limit](/platform/plans#when-you-reach-a-limit),
-and `workspace delete` removes one it owns while it keeps another.
+and `workspace delete` deletes one it owns while it keeps another.
 
 The exception is a machine you joined. A workload whose `machine` option
-names it runs only there. While the machine is offline, deployments wait and new runs fail.
+names it runs only there. While the machine is offline, deployed workloads wait and
+`lazycloud run` fails.
 
 ## Check usage
 
@@ -35,8 +36,8 @@ lazycloud compute workloads
 ## Your own AWS account
 
 On the Business plan, one AWS account can back your workspaces. LazyCloud runs
-its fleet there exactly as it runs its own: the same instance types, regions,
-warm hosts and stopped reserves, launched when work arrives and shut down when
+machines there exactly as it runs its own: the same instance types, regions,
+warm machines and stopped reserves, launched when work arrives and shut down when
 idle. The instances, containers, and an S3 bucket per workspace holding its
 volumes and disks all live in your account. So do the EBS volumes and
 snapshots of its [databases](/concepts/databases). AWS bills the machines, the bucket, those
@@ -49,15 +50,15 @@ from the CLI:
 
 ```bash
 lazycloud cloud connect aws --account-id 123456789012
-lazycloud cloud status --watch --until ready
+lazycloud cloud status --until ready
 ```
 
-Either way you get an AWS Console link that opens a CloudFormation stack ready
-to create. The stack makes the management role, which LazyCloud uses to set up
-a network in each region it runs in. After a look at what it
-creates, tick the IAM acknowledgement and choose Create stack. You don't need the AWS CLI, and
-LazyCloud never sees your AWS keys. The connection turns ready on its own once
-the stack finishes. If it stalls, the stack's events in AWS show why.
+Either way you get an AWS Console link that opens a CloudFormation stack ready to
+create. The stack makes the management role, which LazyCloud uses to set up a
+network in each region it runs in. After a look at what it creates, tick the IAM
+acknowledgement and choose Create stack. You don't need the AWS CLI, and LazyCloud
+never sees your AWS keys. The connection turns ready on its own once the stack
+finishes. If it stalls, the stack's events in AWS show why.
 
 LazyCloud picks instance types, regions, and warm capacity. Each workload still
 sets its own CPU, memory, and GPU. While no workspace uses the account,
@@ -66,7 +67,7 @@ nothing runs there.
 LazyCloud checks the authorization again whenever AWS refuses it, so
 `cloud status` reports a broken one within a minute or two, for example
 after a role change, and names what AWS refused. `cloud reconnect` starts a
-replacement. Once it is ready, workloads move onto new hosts. A database or
+replacement. Once it is ready, workloads move onto new machines. A database or
 a pod with a disk stops for about a minute while it moves. Deleting a
 workspace empties and deletes its bucket.
 
@@ -75,14 +76,14 @@ needs the tag `lazycloud:fleet` set to the stack's `FleetName` for
 databases to keep EBS volumes and snapshots there.
 
 Disconnecting needs every workspace in the account deleted first.
-`lazycloud cloud disconnect` asks before it starts, and `-y` skips the question. LazyCloud
-then terminates its instances, deletes the networks it made and the stacks it
-asked you to create, then the role LazyCloud acted through deletes itself
-and the connection goes. If a step can't finish, the connection shows
-Action required with what AWS reported and a link to what is left.
-LazyCloud keeps retrying and finishes once the cause is fixed; retry runs
-the removal again at once. Forgetting the connection removes it at once and
-lists what stayed in AWS, each with a Console link, for you to delete.
+`lazycloud cloud disconnect` asks before it starts, and `--yes` skips the question.
+LazyCloud then shuts down its instances, deletes the networks it made and the stacks
+it asked you to create, then the role LazyCloud acted through deletes itself and the
+connection goes. If a step can't finish, the connection shows Action required with
+what AWS reported and a link to what is left. LazyCloud keeps retrying and finishes
+once the cause is fixed; `cloud retry` tries again at once. `cloud forget` drops the
+connection at once and lists what stayed in AWS, each with a Console link, for you
+to delete.
 
 ## Your own machines
 
@@ -90,7 +91,7 @@ Any Linux server you own can join your account and run workloads for the
 workspaces you choose, with no compute charge. Volumes and egress through
 LazyCloud still bill.
 
-The host needs Linux on amd64 or arm64 with systemd, nftables and root
+The machine needs Linux on amd64 or arm64 with systemd, nftables and root
 access, a rootful Docker 25 or later on the system containerd, and outbound
 DNS and TCP 443. No inbound port or static IP.
 
@@ -108,26 +109,26 @@ from `/etc/docker/daemon.json` and the `proxy_plugins.lazycloud` block from
 `/etc/containerd/config.toml`, restart containerd and Docker, then
 `systemctl disable --now lazycloud-snapshotter`.
 
-The agent also adds a Docker network named `lazycloud-build` for image builds
-and nftables tables named `lazycloud-bridge-…`. The tables send connections to
-[pod names](/concepts/pods#reach-a-pod-from-your-other-workloads) and to
-LazyCloud's storage to the agent, and keep workload containers from each other and from the machine's own ports.
-Your own containers keep their network.
+The agent also adds a Docker network named `lazycloud-build` for image builds and
+nftables tables named `lazycloud-bridge-…`. The tables send connections to
+[pod names](/concepts/pods#reach-a-pod-from-your-other-workloads) and to LazyCloud's
+storage to the agent, and keep workload containers from each other and from the
+machine's own ports. Your own containers keep their network.
 
 A workload on your machine reaches the internet, your network and your own
 containers. It can't open a port of the machine itself, so a database or model
-server listening on the host doesn't answer it, and neither does a DNS
+server listening on the machine doesn't answer it, and neither does a DNS
 resolver at the Docker bridge address. Running the service in a container of
 its own, or pointing Docker at a resolver elsewhere, keeps it reachable.
 
-`machine remove` deletes the tables. If you stop the agent for good another
+`machine delete` deletes the tables. If you stop the agent for good another
 way, `nft list tables` shows the tables to delete: they still block the
 addresses its containers had, and Docker gives those to your next containers.
 
 On the machine:
 
 ```bash
-lazycloud machine join --name gpu-1 --workspaces research,staging --gpu h100 --max-gpus 4
+lazycloud machine join gpu-1 --workspace research --workspace staging --gpu h100 --max-gpus 4
 ```
 
 The name is unique in your account and is what workloads pin to. Only the
@@ -164,12 +165,12 @@ var train = app.Function("train", func(ctx context.Context, _ lazycloud.None) (l
 machine needs nothing extra. An image built for the other architecture is
 refused at deploy.
 
-A deployment stays on its machine. If the machine leaves, the deployment waits
-until one joins under that name again, then serves without a redeploy. Runs
-and sandboxes fail at once while the machine is gone.
-`lazycloud machine remove <id>` asks, then retires a machine, ends the work running
-on it, and stops any agent still there, even while deployments name the machine.
-`-y` skips the question.
+A deployed workload stays on its machine. If the machine leaves, the workload waits
+until one joins under that name again, then serves without a redeploy.
+`lazycloud run` and sandboxes fail at once while the machine is gone.
+`lazycloud machine delete gpu-1` asks, then ends the work running on the machine and
+stops any agent still there, even while workloads name the machine.
+`--yes` skips the question.
 
 ## Machine phases
 

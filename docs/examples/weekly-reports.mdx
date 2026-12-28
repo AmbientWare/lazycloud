@@ -145,9 +145,9 @@ so the function reports on the last full week.
     cron="0 9 * * 1",
     cpu=0.5,
     memory="512Mi",
-    timeout_seconds=300,
+    timeout=300,
     retries=2,
-    retry_delay_seconds=60,
+    retry_delay=60,
     secrets=[
         DATABASE_URL.name,
         OPENAI_API_KEY.name,
@@ -165,7 +165,7 @@ def send_report(week_start: str | None = None) -> SendResult:
 var _ = app.Function("send-report", func(ctx context.Context, in weekInput) (sendResult, error) {
 	// Retries keep the task ID, so a retried run sends only what the first
 	// attempt did not.
-	id := lazycloud.TaskID(ctx)
+	id := lazycloud.CurrentTaskID(ctx)
 	email := delivery.Email{
 		APIKey: os.Getenv(resendAPIKey.Name),
 		From:   os.Getenv(emailFrom.Name),
@@ -431,7 +431,7 @@ text. Its list of secrets leaves out the Resend key and the Slack webhook.
     image=image,
     cpu=0.5,
     memory="512Mi",
-    timeout_seconds=300,
+    timeout=300,
     retries=0,
     secrets=[DATABASE_URL.name, OPENAI_API_KEY.name],
 )
@@ -494,5 +494,5 @@ go run . delete-runs
 
 </CodeGroup>
 
-`deployment stop send-report` pauses only the schedule and keeps the secrets
+`lazycloud workload stop send-report` stops only the schedule and keeps the secrets
 and the map.

@@ -41,7 +41,7 @@ var models = []model{
 	{contract: "ArtifactState", name: "ArtifactState", prefix: "Artifact", doc: "is whether an artifact's bytes have arrived."},
 	{contract: "CompletedPart", name: "CompletedPart", doc: "is a part of a multipart upload that the object store took."},
 	{contract: "Container", name: "ContainerInfo", doc: "is a container as the platform describes it."},
-	{contract: "ContainerFile", name: "SandboxFile", doc: "is a file or directory of a sandbox."},
+	{contract: "ContainerFile", name: "FileInfo", doc: "is a file or directory of a sandbox."},
 	{contract: "ContainerPurpose", name: "ContainerPurpose", prefix: "Purpose", doc: "is why a container was started. A PurposeServe one runs for its deployment; the others were started on request and have their own lifetime."},
 	{contract: "ContainerState", name: "ContainerState", prefix: "Container", doc: "is where a container is in its life."},
 	{contract: "Database", name: "DatabaseInfo", doc: "is a database as the platform describes it."},
@@ -98,6 +98,7 @@ var models = []model{
 	{contract: "Release", name: "Release", doc: "is one version of a workload."},
 	{contract: "ReplacedFiles", name: "ReplacedFiles", doc: "is how much a replacement in a sandbox's files changed."},
 	{contract: "RetryPolicyBackoff", name: "Backoff", prefix: "Backoff", doc: "is how the delay between attempts grows."},
+	{contract: "RetryPolicyRetryOn", name: "RetryKind", prefix: "Retry", doc: "is a failure a RetryPolicy may follow with another attempt."},
 	{contract: "Sandbox", name: "SandboxInfo", doc: "is a sandbox as the platform describes it."},
 	{contract: "SandboxCreatedBucket", name: "SandboxCreatedBucket", doc: "is how many sandboxes were created on one day."},
 	{contract: "SandboxStats", name: "SandboxStats", doc: "counts a workspace's or an app's sandboxes."},
@@ -141,7 +142,7 @@ var models = []model{
 }
 
 var (
-	fieldNames = map[string]string{"Etag": "ETag", "MemoryMib": "MemoryMiB"}
+	fieldNames = map[string]string{"Cwd": "CWD", "Etag": "ETag", "MemoryMib": "MemoryMiB"}
 	valueNames = map[string]string{
 		"A100-40": "A100With40GB", "any": "AnyGPU",
 		"amd64": "AMD64", "arm64": "ARM64",

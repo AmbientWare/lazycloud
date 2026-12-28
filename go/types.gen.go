@@ -69,7 +69,6 @@ type ContainerInfo struct {
 	ExitMessage *string `json:"exit_message,omitempty"`
 	// When an instance with a timeout stops unless it is used again.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	Function  string     `json:"function"`
 	GPUCount  *int       `json:"gpu_count,omitempty"`
 	// The name of the host the container was placed on.
 	Host *string   `json:"host,omitempty"`
@@ -78,6 +77,7 @@ type ContainerInfo struct {
 	Image     *string           `json:"image,omitempty"`
 	Kind      *WorkloadKind     `json:"kind,omitempty"`
 	MemoryMiB int64             `json:"memory_mib"`
+	Name      string            `json:"name"`
 	Purpose   *ContainerPurpose `json:"purpose,omitempty"`
 	ReadyAt   *time.Time        `json:"ready_at,omitempty"`
 	ReleaseID uuid.UUID         `json:"release_id"`
@@ -91,20 +91,20 @@ type ContainerInfo struct {
 	Version *int `json:"version,omitempty"`
 }
 
-// SandboxFile is a file or directory of a sandbox.
-type SandboxFile struct {
+// FileInfo is a file or directory of a sandbox.
+type FileInfo struct {
 	// The group's gid.
-	Group   string     `json:"group"`
-	IsDir   bool       `json:"is_dir"`
-	ModTime *time.Time `json:"mod_time,omitempty"`
+	Group string `json:"group"`
+	IsDir bool   `json:"is_dir"`
 	// The raw st_mode, file type bits included.
-	Mode int64  `json:"mode"`
-	Name string `json:"name"`
+	Mode       int64      `json:"mode"`
+	ModifiedAt *time.Time `json:"modified_at,omitempty"`
+	Name       string     `json:"name"`
 	// The owner's uid.
 	Owner string `json:"owner"`
 	// The permission bits, mode & 0777.
 	Permissions int   `json:"permissions"`
-	Size        int64 `json:"size"`
+	SizeBytes   int64 `json:"size_bytes"`
 }
 
 // ContainerPurpose is why a container was started. A PurposeServe one runs
@@ -714,7 +714,7 @@ type PresignedURL struct {
 // that signal N ended has the ExitCode 128+N.
 type ProcessInfo struct {
 	Command  string  `json:"command"`
-	Cwd      *string `json:"cwd,omitempty"`
+	CWD      *string `json:"cwd,omitempty"`
 	ExitCode *int    `json:"exit_code,omitempty"`
 	// When an exited process's result is forgotten.
 	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
@@ -754,6 +754,15 @@ type Backoff string
 const (
 	BackoffExponential Backoff = "exponential"
 	BackoffFixed       Backoff = "fixed"
+)
+
+// RetryKind is a failure a RetryPolicy may follow with another attempt.
+type RetryKind string
+
+const (
+	RetryLost      RetryKind = "lost"
+	RetryTimeout   RetryKind = "timeout"
+	RetryUserError RetryKind = "user_error"
 )
 
 // SandboxInfo is a sandbox as the platform describes it.
@@ -1007,8 +1016,8 @@ type completeVolumeUploadRequest struct {
 }
 
 type containerFileList struct {
-	Files     []SandboxFile `json:"files"`
-	Truncated bool          `json:"truncated"`
+	Files     []FileInfo `json:"files"`
+	Truncated bool       `json:"truncated"`
 }
 
 type databaseBackupPage struct {
@@ -1054,20 +1063,20 @@ type imageResolution struct {
 }
 
 type instance struct {
-	App            string         `json:"app"`
-	CreatedAt      time.Time      `json:"created_at"`
-	ExitCode       *int           `json:"exit_code,omitempty"`
-	ExitMessage    *string        `json:"exit_message,omitempty"`
-	ExpiresAt      *time.Time     `json:"expires_at,omitempty"`
-	ID             uuid.UUID      `json:"id"`
-	Kind           WorkloadKind   `json:"kind"`
-	Name           string         `json:"name"`
-	ReadyAt        *time.Time     `json:"ready_at,omitempty"`
-	ReleaseID      uuid.UUID      `json:"release_id"`
-	State          ContainerState `json:"state"`
-	StopReason     *StopReason    `json:"stop_reason,omitempty"`
-	TimeoutSeconds int            `json:"timeout_seconds"`
-	URL            *string        `json:"url,omitempty"`
+	App             string         `json:"app"`
+	CreatedAt       time.Time      `json:"created_at"`
+	ExitCode        *int           `json:"exit_code,omitempty"`
+	ExitMessage     *string        `json:"exit_message,omitempty"`
+	ExpiresAt       *time.Time     `json:"expires_at,omitempty"`
+	ID              uuid.UUID      `json:"id"`
+	KeepWarmSeconds int            `json:"keep_warm_seconds"`
+	Kind            WorkloadKind   `json:"kind"`
+	Name            string         `json:"name"`
+	ReadyAt         *time.Time     `json:"ready_at,omitempty"`
+	ReleaseID       uuid.UUID      `json:"release_id"`
+	State           ContainerState `json:"state"`
+	StopReason      *StopReason    `json:"stop_reason,omitempty"`
+	URL             *string        `json:"url,omitempty"`
 }
 
 type sandboxPage struct {

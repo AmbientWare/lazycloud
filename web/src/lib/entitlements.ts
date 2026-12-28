@@ -85,7 +85,7 @@ function planPoints(e: Entitlements, seatNanos: number): PlanPoint[] {
     {
       key: "self-hosted",
       held: e.self_hosted,
-      label: "Self-hosted",
+      label: "Your machines",
     },
   ];
   for (const { key, held, label } of capabilities) {

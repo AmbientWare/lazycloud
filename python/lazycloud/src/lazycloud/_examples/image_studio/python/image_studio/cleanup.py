@@ -15,7 +15,7 @@ KEEP_IMAGES_FOR = timedelta(days=7)
     cpu=0.25,
     memory="256Mi",
     volumes=[gallery],
-    timeout_seconds=900,
+    timeout=900,
     retries=2,
 )
 def delete_expired_images() -> int:

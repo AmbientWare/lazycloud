@@ -24,7 +24,7 @@ func gpuUnavailable(models []GPUType) error {
 		verb, pronoun = "are", "them"
 	}
 	return &apitypes.Error{Code: apitypes.Unsupported, Message: fmt.Sprintf(
-		"%s %s coming soon to the platform fleet, which offers %s; a joined machine or a connected AWS account can run %s now",
+		"%s %s coming soon to LazyCloud's machines, which offer %s; a joined machine or a connected AWS account can run %s now",
 		joinModels(models), verb, joinModels(enabledGPUs()), pronoun)}
 }
 

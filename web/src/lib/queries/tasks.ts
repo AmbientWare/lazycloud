@@ -168,7 +168,7 @@ export function requestsQueryOptions(workspace: string, app: string, name: strin
             signal,
           }),
         )
-      ).data,
+      ).requests,
     meta: criticalLiveQueryMeta,
   });
 }

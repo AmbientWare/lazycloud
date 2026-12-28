@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import re
 import tomllib
 from collections.abc import Sequence
@@ -17,9 +18,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from lazycloud._shared.image_building.authoring import (
     DEFAULT_PYTHON_VERSION,
+    PYTHON_VERSIONS,
     ImageBuildStep,
     ImageBuildStepKind,
-    PythonVersion,
 )
 from lazycloud._shared.image_building.python import normalize_python_version
 from lazycloud.source_sync import collect_source_files
@@ -159,13 +160,20 @@ class ImageProject:
 
 
 def project_context_files(root: Path, entries: Sequence[str]) -> list[Path]:
+    """The files `entries` name: files, folders without what they ignore, or patterns."""
     files: set[Path] = set()
     for entry in entries:
         source = root / entry
         if source.is_dir():
             files.update(path.relative_to(root) for path in collect_source_files(source))
-        else:
+        elif source.exists() or source.is_symlink():
             files.add(Path(entry))
+        else:
+            files.update(
+                path
+                for found in collect_source_files(root)
+                if fnmatch.fnmatch(str(path := found.relative_to(root)), entry)
+            )
     return sorted(files)
 
 
@@ -336,9 +344,7 @@ def select_project_python(pin: str | None, requirements: Sequence[str]) -> str:
                 f"Python {selected} conflicts with project requirements: {requirements}"
             )
         return selected
-    for candidate in dict.fromkeys(
-        [DEFAULT_PYTHON_VERSION, *(version.value for version in PythonVersion)]
-    ):
+    for candidate in dict.fromkeys([DEFAULT_PYTHON_VERSION, *PYTHON_VERSIONS]):
         if compatible(candidate):
             return candidate
     raise ValueError(f"no supported Python version satisfies project requirements: {requirements}")

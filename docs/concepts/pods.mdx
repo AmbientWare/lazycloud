@@ -13,7 +13,7 @@ from lazycloud import App, Image
 app = App("tools")
 
 web = app.pod(
-    name="web",
+    "web",
     image=Image(python_version="3.12"),
     command=["python", "-m", "http.server", "8080"],
     ports={"http": 8080},
@@ -31,7 +31,7 @@ import lazycloud "github.com/AmbientWare/lazycloud-go"
 var app = lazycloud.NewApp("tools")
 
 var web = app.Pod("web", lazycloud.PodOptions{
-	Image:      &lazycloud.Image{Python: "3.12"},
+	Image:      &lazycloud.Image{PythonVersion: "3.12"},
 	Command:    []string{"python", "-m", "http.server", "8080"},
 	Ports:      map[string]int{"http": 8080},
 	CPU:        0.5,
@@ -58,15 +58,16 @@ you want to call as a function or serve over HTTP, an
 [endpoint](/concepts/endpoints) needs less setup.
 
 A deploy that changes the pod gives it a new URL. The earlier one keeps working and
-reaches the current version, so nothing you already shared breaks. An address that
+reaches the newest version, so nothing you already shared breaks. An address that
 never changes is the pod's
 [internal name](#reach-a-pod-from-your-other-workloads), for callers in the workspace.
 
 ## Keep a container up
 
 A deployed pod starts a container when something connects to it, and stops it after
-its `keep_warm` time idle, 10 minutes by default. A pod with no ports has nothing to
-connect to, so it needs a [count](#run-more-than-one-container) to start.
+its `keep_warm` time without a connection, 10 minutes by default. A pod with no
+ports has nothing to connect to, so it needs a [count](#run-more-than-one-container)
+to start.
 
 `keep_warm` is above zero, or `-1` (`lazycloud.KeepWarmAlways` in Go) to keep one
 container up from the deploy on, which suits a model server that can't wait for a
@@ -77,17 +78,17 @@ cold start.
 Pods don't autoscale, so more containers means a count:
 
 ```bash
-lazycloud deployment scale web --containers 2
+lazycloud workload scale web --containers 2
 ```
 
 The count holds until the next `scale`, with or without connections, so
 `--containers 0` keeps the pod down. `web.scale()` does the same from code.
 
-## Create an instance on demand
+## Start a container on demand
 
-A pod can also run once without a deployment. With an
+A pod can also run without being deployed. With an
 [access token](/platform/auth#ci-and-scripts) in `LAZYCLOUD_TOKEN`, this starts
-an instance, fetches the directory listing, and stops it. The Go code goes in the
+a container, fetches the directory listing, and stops it. The Go code goes in the
 function you pass to `lazycloud.Main`:
 
 <CodeGroup>
@@ -107,7 +108,7 @@ try:
     with urllib.request.urlopen(request, timeout=60) as response:
         print(response.read().decode())
 finally:
-    instance.terminate()
+    instance.stop()
 ```
 
 ```go Go
@@ -115,7 +116,7 @@ instance, err := web.Create(ctx, lazycloud.PodRun{})
 if err != nil {
 	return err
 }
-defer instance.Terminate(context.WithoutCancel(ctx))
+defer instance.Stop(context.WithoutCancel(ctx))
 
 request, err := http.NewRequestWithContext(ctx, http.MethodGet, instance.URL, nil)
 if err != nil {
@@ -133,21 +134,35 @@ return err
 
 </CodeGroup>
 
-`web.run()` starts one with a different command, such as `"python", "--version"`.
-An instance lives for the pod's `keep_warm` time unless you give it another, as
-`timeout_seconds` in Python and `PodRun.Lifetime` in Go.
+`create` also takes a `command` to run in place of the pod's own, and a `keep_warm`
+for this container alone:
+
+<CodeGroup>
+
+```python Python
+instance = web.create(command=["python", "-m", "http.server", "8080", "-d", "/tmp"], keep_warm=60)
+```
+
+```go Go
+instance, err := web.Create(ctx, lazycloud.PodRun{
+	Command:  []string{"python", "-m", "http.server", "8080", "-d", "/tmp"},
+	KeepWarm: new(time.Minute),
+})
+```
+
+</CodeGroup>
 
 ## Configure the container
 
-| Python | Go | What it does |
-| --- | --- | --- |
-| `command`, `ports` | `Command`, `Ports` | What runs, and the named ports it listens on, such as `{"http": 8080}`. |
-| `health_check_path`, `health_check_port` | `HealthCheck` | An HTTP probe that must pass before traffic arrives. |
-| `block_network`, `allow_list` | `BlockNetwork`, `AllowList` | Cut outbound access, or limit it to CIDR ranges. An allow list still reaches LazyCloud's own storage. Mounted volumes work either way. |
-| `checkpoint_enabled`, `checkpoint_readiness_path`, `checkpoint_readiness_port` | `Checkpoint` | Allow checkpoints, each taken once the readiness path and port answer. |
-| `docker_enabled` | `Docker` | Give the pod its own Docker daemon. A deploy that also sets a checkpoint is refused. |
-| `ssh` | `SSH` | Serve SSH through `lazycloud ssh`. [`app.devbox`](/concepts/dev-machines) sets it up for a devbox. |
-| `disks` | `Disks` | Durable [disks](/concepts/disks); a pod with one runs one container. |
+| Option | What it does |
+| --- | --- |
+| `command`, `ports` | What runs, and the named ports it listens on, such as `{"http": 8080}`. |
+| `health_check` | An HTTP probe that must pass before traffic arrives: `HealthCheck("/health")` in Python, `&lazycloud.HealthCheck{Path: "/health"}` in Go. |
+| `block_network`, `allow_list` | Cut outbound access, or limit it to CIDR ranges. An allow list still reaches LazyCloud's own storage. Mounted volumes work either way. |
+| `checkpoint` | Start new containers from a [checkpoint](/concepts/cold-starts#load-once-per-container), taken once its `readiness_path` and `readiness_port` answer. |
+| `docker` | Give the pod its own Docker daemon. A deploy that also sets a checkpoint is refused. |
+| `ssh` | Serve SSH through `lazycloud ssh`. [`app.devbox`](/concepts/devboxes) sets it up for a devbox. |
+| `disks` | Durable [disks](/concepts/disks); a pod with one runs one container. |
 
 `env`, `secrets`, `volumes`, and `machine` work as on every workload, and
 `lazycloud shell` or `web.shell()` opens a shell in a pod container.
@@ -169,7 +184,7 @@ from lazycloud import App, Image
 
 app = App("tcp_example")
 tcp_server = app.pod(
-    name="tcp-web",
+    "tcp-web",
     image=Image(python_version="3.12"),
     command=["python", "-m", "http.server", "8080"],
     ports={"http": 8080},
@@ -205,7 +220,7 @@ import (
 var app = lazycloud.NewApp("tcp_example")
 
 var tcpServer = app.Pod("tcp-web", lazycloud.PodOptions{
-	Image:   &lazycloud.Image{Python: "3.12"},
+	Image:   &lazycloud.Image{PythonVersion: "3.12"},
 	Command: []string{"python", "-m", "http.server", "8080"},
 	Ports:   map[string]int{"http": 8080},
 	TCP:     true,
@@ -213,7 +228,7 @@ var tcpServer = app.Pod("tcp-web", lazycloud.PodOptions{
 
 func main() {
 	lazycloud.Main(func(ctx context.Context) error {
-		deployed, err := tcpServer.Deploy(ctx, lazycloud.DeployOptions{})
+		deployed, err := tcpServer.Deploy(ctx, lazycloud.WorkloadDeployOptions{})
 		if err != nil {
 			return err
 		}
@@ -265,13 +280,13 @@ workspaces can't use them.
 ## Stop a pod
 
 ```bash
-lazycloud deployment stop web
-lazycloud deployment delete web
+lazycloud workload stop web
+lazycloud workload delete web
 ```
 
-`stop` keeps the definition and `delete` removes it, like `web.pause()` and
-`web.delete()` in code. A running deployment replaces any container you stop by
-hand, so stopping the deployment is what keeps a pod down.
+`stop` keeps the definition for `workload start`, and `delete` deletes it. In code
+these are `web.stop()`, `web.start()` and `web.delete()`. A deployed pod replaces any
+container you stop by hand, so stopping the pod is what keeps it down.
 
 ## Set what every workload shares
 

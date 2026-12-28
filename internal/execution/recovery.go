@@ -155,7 +155,7 @@ func (e *Execution) ReleaseLostHosts(ctx context.Context, logger *slog.Logger) e
 			if err != nil || !marked {
 				return false, err
 			}
-			live, err := e.stopHostContainers(ctx, tx, host.ID, "host stopped reporting")
+			live, err := e.stopHostContainers(ctx, tx, host.ID, "the machine stopped reporting")
 			if err != nil {
 				return false, err
 			}
@@ -189,9 +189,9 @@ func (e *Execution) timeOutPending(ctx context.Context, logger *slog.Logger) err
 			if err != nil || n != 1 {
 				return false, err
 			}
-			message := fmt.Sprintf("no capacity within %s: %s", timeout, compute.CapacityWait(container.Wait).Message())
+			message := fmt.Sprintf("no machine that fits was available within %s", timeout)
 			if compute.CapacityWait(container.Wait) == compute.WaitQuota && container.Connected {
-				message += "; raise it in AWS Service Quotas, linked from your AWS connection"
+				message += "; your AWS account's vCPU quota is reached, raise it in AWS Service Quotas, linked from your AWS connection"
 			}
 			return true, e.containerExited(ctx, tx, ContainerID(container.ID), ContainerExit{Reason: StopStartFailed, Message: message})
 		},

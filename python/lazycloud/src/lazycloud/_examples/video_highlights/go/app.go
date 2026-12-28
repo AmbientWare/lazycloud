@@ -74,7 +74,7 @@ var extractAudio = app.Function("extract_audio", func(ctx context.Context, video
 	Timeout:    30 * time.Minute,
 	Retries:    new(2),
 	RetryDelay: 10 * time.Second,
-	Autoscaler: &lazycloud.Autoscaler{MaxContainers: 4},
+	Autoscaler: &lazycloud.Autoscaler{MaxContainers: new(4)},
 })
 
 var transcribe = app.Function("transcribe", func(ctx context.Context, video media.Video) (highlights.Transcript, error) {
@@ -94,7 +94,7 @@ var transcribe = app.Function("transcribe", func(ctx context.Context, video medi
 	Retries:    new(2),
 	RetryDelay: 10 * time.Second,
 	KeepWarm:   new(time.Minute),
-	Autoscaler: &lazycloud.Autoscaler{MaxContainers: 2},
+	Autoscaler: &lazycloud.Autoscaler{MaxContainers: new(2)},
 })
 
 type pickInput struct {
@@ -131,7 +131,7 @@ var cutClip = app.Function("cut_clip", func(ctx context.Context, in cutInput) (h
 	Timeout:    15 * time.Minute,
 	Retries:    new(2),
 	RetryDelay: 10 * time.Second,
-	Autoscaler: &lazycloud.Autoscaler{MaxContainers: highlights.Max},
+	Autoscaler: &lazycloud.Autoscaler{MaxContainers: new(highlights.Max)},
 })
 
 func main() {

@@ -1,8 +1,9 @@
 import json
 from datetime import datetime
 
-from lazycloud._shared.http.errors import HttpApiError
 from lazycloud_clients import conformance, conformance_reference
+
+from lazycloud import ApiError
 
 placed = datetime.fromisoformat("2026-01-02T03:04:05+02:00")
 receipt = conformance.receipt
@@ -15,7 +16,7 @@ stamp = conformance.site.stamp(
 try:
     conformance.greet.request(times=0)
     failed = 0
-except HttpApiError as error:
+except ApiError as error:
     failed = error.status_code
 
 print(

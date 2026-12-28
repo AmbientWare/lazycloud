@@ -202,7 +202,7 @@ func (i *Identity) decideDeviceLogin(ctx context.Context, userCode string, statu
 		return DeviceCode{}, err
 	}
 	if current.Status == DeviceExpired {
-		return DeviceCode{}, &apitypes.Error{Code: apitypes.Conflict, Message: "the code has expired; run lazycloud login again"}
+		return DeviceCode{}, &apitypes.Error{Code: apitypes.Conflict, Message: "the code has expired; run `lazycloud login` again"}
 	}
 	return DeviceCode{}, &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("the code was already %s", current.Status)}
 }

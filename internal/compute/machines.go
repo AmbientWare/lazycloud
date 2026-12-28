@@ -144,7 +144,7 @@ func (c *Compute) CreateMachineJoin(ctx context.Context, req MachineJoin) (JoinC
 			return fmt.Errorf("lock machine: %w", err)
 		case Phase(existing.Phase) != PhaseRequested && Phase(existing.Phase) != PhaseFailed:
 			return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
-				"machine %q is already joined; remove it with `lazycloud machine remove` before joining another host under that name", req.Name)}
+				"machine %q is already joined; delete it with `lazycloud machine delete %s` before joining another under that name", req.Name, req.Name)}
 		default:
 			host = existing.ID
 			if err := q.ResetMachine(ctx, ResetMachineParams{ID: host, GpuType: gpu}); err != nil {
@@ -314,7 +314,7 @@ func (c *Compute) UpdateMachineWorkspaces(ctx context.Context, account identity.
 			}
 			if len(pinned) > 0 {
 				return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
-					"deployments in %s still name machine %q; remove them before dropping those workspaces", strings.Join(pinned, ", "), row.Name)}
+					"workloads in %s still name machine %q; remove them before dropping those workspaces", strings.Join(pinned, ", "), row.Name)}
 			}
 		}
 		if err := q.ReplaceMachineWorkspaces(ctx, ReplaceMachineWorkspacesParams{HostID: host, WorkspaceIds: workspaces}); err != nil {
@@ -331,10 +331,10 @@ func (c *Compute) UpdateMachineWorkspaces(ctx context.Context, account identity.
 	return c.machine(ctx, HostID(host))
 }
 
-// RemoveMachine retires an account's machine by id or name: its host token
+// DeleteMachine retires an account's machine by id or name: its host token
 // stops working and its live containers stop in the same transaction, so
-// their running attempts retry. Removing a removed machine succeeds.
-func (c *Compute) RemoveMachine(ctx context.Context, account identity.UserID, machine string) error {
+// their running attempts retry. Deleting a deleted machine succeeds.
+func (c *Compute) DeleteMachine(ctx context.Context, account identity.UserID, machine string) error {
 	acct := uuid.UUID(account)
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
@@ -348,9 +348,9 @@ func (c *Compute) RemoveMachine(ctx context.Context, account identity.UserID, ma
 		if Phase(row.Phase) == PhaseDeleted {
 			return nil
 		}
-		message := "Removed"
+		message := PhaseDeleted.Message()
 		if row.Enrolled {
-			message = "Removed; the host's credential was revoked"
+			message = "Deleted; the machine's credential was revoked"
 		}
 		if err := q.RetireMachine(ctx, RetireMachineParams{ID: row.ID, Message: message}); err != nil {
 			return fmt.Errorf("retire machine: %w", err)
@@ -358,13 +358,13 @@ func (c *Compute) RemoveMachine(ctx context.Context, account identity.UserID, ma
 		if err := q.RevokeMachineJoinTokens(ctx, &row.ID); err != nil {
 			return fmt.Errorf("revoke join tokens: %w", err)
 		}
-		if _, err := c.containers.StopHostContainers(ctx, tx, HostID(row.ID), "the machine was removed"); err != nil {
+		if _, err := c.containers.StopHostContainers(ctx, tx, HostID(row.ID), "the machine was deleted"); err != nil {
 			return err
 		}
 		return notifyMachines(ctx, tx, row.ID)
 	})
 	if err != nil {
-		return fmt.Errorf("remove machine: %w", err)
+		return fmt.Errorf("delete machine: %w", err)
 	}
 	return nil
 }

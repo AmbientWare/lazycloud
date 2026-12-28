@@ -17,12 +17,12 @@ const (
 )
 
 func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
-	invalid := func(reason string) error { return invalidSpec(spec.Name, reason) }
+	invalid := func(reason string) error { return invalidSpec(spec, reason) }
 	if err := resolveDisks(spec, out); err != nil {
 		return err
 	}
 	if spec.Checkpoint != nil && execution.DockerEnabled(spec) {
-		return invalid("checkpoint cannot be combined with docker_enabled: " + execution.DockerNotCheckpointable)
+		return invalid("checkpoint cannot be combined with docker: " + execution.DockerNotCheckpointable)
 	}
 	if spec.Pod == nil {
 		return checkHandler(*out)
@@ -32,7 +32,7 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	case !p.Kind.Valid():
 		return invalid(fmt.Sprintf("unknown pod kind %q", p.Kind))
 	case (p.Database != nil) != (p.Kind == apitypes.PodKindDatabase):
-		return invalid("pod.database describes a managed database's engine, which a pod of kind database has and no other")
+		return invalid("database describes a managed database's engine, which a pod of kind database has and no other")
 	case p.Database != nil && !p.Database.Engine.Valid():
 		return invalid(fmt.Sprintf("unknown database engine %q", p.Database.Engine))
 	case spec.Handler != nil:
@@ -53,7 +53,7 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	if spec.KeepWarmSeconds != nil {
 		keepWarm = *spec.KeepWarmSeconds
 	}
-	if err := execution.CheckIdleSeconds("keep_warm_seconds", keepWarm); err != nil {
+	if err := execution.CheckKeepWarm(keepWarm); err != nil {
 		return invalid(err.Error())
 	}
 	out.KeepWarmSeconds = &keepWarm
@@ -78,7 +78,7 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	if h := p.HealthCheck; h != nil && h.Port == nil {
 		first, ok := firstPort(ports)
 		if !ok {
-			return invalid("health_check needs a port: declare ports or set health_check.port")
+			return invalid("health_check needs a port; declare ports or give it one")
 		}
 		p.HealthCheck = &apitypes.HealthCheck{Path: h.Path, Port: &first}
 	}
@@ -111,7 +111,7 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 		}
 	case apitypes.PodKindDatabase:
 		if len(pick.Value(spec.Volumes)) > 0 || len(pick.Value(spec.Disks)) > 0 {
-			return invalid("a database keeps its data on its own volume and mounts no volumes or disks")
+			return invalid("a database keeps its data on its own disk and mounts no volumes or disks")
 		}
 		p.Ssh, p.Tcp = new(false), new(false)
 		out.Authorized = new(true)
@@ -122,7 +122,7 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 			return invalid("a sandbox serves its ports over HTTP; tcp and ssh apply to pods")
 		}
 		if spec.Checkpoint != nil {
-			return invalid("a sandbox is snapshotted with a memory snapshot of its instance, not checkpoint")
+			return invalid("a sandbox has no checkpoint; take a memory snapshot of its container")
 		}
 		fallthrough
 	case apitypes.PodKindPod:
@@ -156,16 +156,16 @@ func resolveDisks(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error 
 	for _, d := range *spec.Disks {
 		switch {
 		case seen[d.Name]:
-			return invalidSpec(spec.Name, "disk "+d.Name+" is declared twice")
+			return invalidSpec(spec, "disk "+d.Name+" is declared twice")
 		case paths[d.MountPath]:
-			return invalidSpec(spec.Name, "two disks mount at "+d.MountPath)
+			return invalidSpec(spec, "two disks mount at "+d.MountPath)
 		case d.SizeBytes%4096 != 0:
-			return invalidSpec(spec.Name, "disk "+d.Name+" size must be whole 4096-byte blocks")
+			return invalidSpec(spec, "disk "+d.Name+" size must be whole 4096-byte blocks")
 		}
 		seen[d.Name], paths[d.MountPath] = true, true
 	}
 	if out.Autoscaler != nil && out.Autoscaler.MaxContainers != nil && *out.Autoscaler.MaxContainers > 1 {
-		return invalidSpec(spec.Name, "a workload with a disk runs one container; set max_containers to 1")
+		return invalidSpec(spec, "a workload with a disk runs one container; set max_containers to 1")
 	}
 	return nil
 }

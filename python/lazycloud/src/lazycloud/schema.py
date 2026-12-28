@@ -41,11 +41,6 @@ class OutputValidationError(ValueError):
 
 
 @runtime_checkable
-class PublicUrlProvider(Protocol):
-    def public_url(self) -> str: ...
-
-
-@runtime_checkable
 class TextPathLike(Protocol):
     def __fspath__(self) -> str: ...
 
@@ -193,17 +188,15 @@ class File(SchemaField):
     def dump(self, value: Any) -> str:
         if isinstance(value, str) and _is_url(value):
             return value
+        from lazycloud.abstractions.artifact import Artifact, SavedArtifact
+
         raw = _text_path(value)
         if raw is not None:
             path = Path(raw).expanduser()
             if _is_file_path(raw):
-                from lazycloud.abstractions.artifact import Artifact
-
-                artifact = Artifact.file(path)
-                artifact.save()
-                return artifact.public_url()
-        if isinstance(value, PublicUrlProvider):
-            return str(value.public_url())
+                return Artifact(path).save().public_url().url
+        if isinstance(value, SavedArtifact):
+            return value.public_url().url
 
         validated = self.validate(value)
         return _publish_bytes(_binary_reader(validated).read(), suffix=".bin")
@@ -426,9 +419,7 @@ class Schema:
 def _publish_bytes(data: bytes, *, suffix: str) -> str:
     from lazycloud.abstractions.artifact import Artifact
 
-    artifact = Artifact.from_bytes(data, name=f"output{suffix}")
-    artifact.save()
-    return artifact.public_url()
+    return Artifact.from_bytes(data, name=f"output{suffix}").save().public_url().url
 
 
 def _is_url(value: str) -> bool:

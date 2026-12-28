@@ -1,6 +1,6 @@
 ---
-title: "volume, disk, image, and file commands"
-description: "Volumes, disks, images, files, and artifacts from a terminal."
+title: "volume, disk, image, artifact"
+description: "Volumes and their files, disks, images, and artifacts from a terminal."
 ---
 
 import WorkspaceFlag from '/snippets/workspace-flag.mdx';
@@ -16,14 +16,40 @@ inspection.
 ```bash
 lazycloud volume list
 lazycloud volume create NAME
-lazycloud volume delete NAME [-y]     # deletes the files too; -y skips the prompt
+lazycloud volume delete NAME [--yes]   # deletes the files too; --yes skips the question
 ```
+
+### Files
+
+The example below creates a volume before any workload uses it; once a
+workload has mounted its declared volume, `volume create` is unnecessary.
+
+Volume paths are `lazycloud://<volume>/<path>`. The scheme is optional except
+on the source of a download, where it marks the path as remote.
+
+```bash
+lazycloud volume ls PATH
+lazycloud volume cp SOURCE DESTINATION
+lazycloud volume mv SOURCE DESTINATION
+lazycloud volume rm PATH [--yes]
+```
+
+```bash
+lazycloud volume create models
+lazycloud volume cp model.safetensors lazycloud://models/checkpoints/model.safetensors
+lazycloud volume ls models/checkpoints
+lazycloud volume cp lazycloud://models/checkpoints/model.safetensors ./model.safetensors
+lazycloud volume mv models/checkpoints/model.safetensors models/archive/model.safetensors
+```
+
+This uploads a local file, downloads a copy, and archives the remote
+one. `lazycloud volume rm models/archive/model.safetensors` then deletes it.
 
 ## lazycloud disk
 
 ```bash
 lazycloud disk list
-lazycloud disk delete NAME [-y]       # deletes everything on the disk; -y skips the prompt
+lazycloud disk delete NAME [--yes]     # deletes everything on the disk; --yes skips the question
 ```
 
 A pod's first container creates the [disks](/concepts/disks) it declares, so
@@ -33,39 +59,12 @@ there is no `create`.
 
 ```bash
 lazycloud image list
-lazycloud image delete IMAGE_ID [-y]  # refused while something uses the image; -y skips the prompt
+lazycloud image delete IMAGE_ID [--yes]   # refused while something uses the image
 ```
 
-Deploying builds [images](/concepts/images), and a sandbox saves its
-filesystem as one. The refusal names what still uses the image: stop that
+Deploying builds [images](/concepts/images), and a sandbox can save its
+files as one. The refusal names what still uses the image: stop that
 container, or delete or redeploy that workload, then delete again.
-
-## Files
-
-The example below creates a volume before any workload uses it; once a
-workload has mounted its declared volume, `volume create` is unnecessary.
-
-Volume paths are `lazycloud://<volume>/<path>`. The scheme is optional except
-on the source of a download, where it marks the path as remote.
-
-```bash
-lazycloud ls REMOTE_PATH
-lazycloud cp SOURCE DESTINATION
-lazycloud rm REMOTE_PATH
-lazycloud mv ORIGINAL_PATH NEW_PATH
-```
-
-```bash
-lazycloud volume create models
-lazycloud cp model.safetensors lazycloud://models/checkpoints/model.safetensors
-lazycloud ls models/checkpoints
-lazycloud cp lazycloud://models/checkpoints/model.safetensors ./model.safetensors
-lazycloud mv models/checkpoints/model.safetensors models/archive/model.safetensors
-```
-
-This uploads a local checkpoint, downloads a copy, and archives the remote
-file. `lazycloud rm models/archive/model.safetensors` removes the
-archived file. Deleting a volume removes all its files.
 
 ## lazycloud artifact
 
@@ -73,12 +72,11 @@ archived file. Deleting a volume removes all its files.
 storage use:
 
 ```bash
-lazycloud artifact list --search report
+lazycloud artifact list [--task-id ID] [--search TEXT] [--limit N]
 lazycloud artifact usage
+lazycloud artifact delete ARTIFACT_ID [--yes]
 ```
 
-`lazycloud artifact delete <artifact-id>` removes a saved file, and `-y` skips
-the prompt. Lists return a `next_cursor`, and `--cursor <cursor>` fetches the next page. See
-[Artifacts](/concepts/artifacts) for downloads and retention.
+See [Artifacts](/concepts/artifacts) for downloads and retention.
 
 <WorkspaceFlag />

@@ -166,9 +166,9 @@ update workspaces set connection_id = conn.id from conn where workspaces.id = $1
 		want      ContainerState
 		message   string
 	}{
-		{"past the timeout", pending(unserved, past, compute.WaitCooldown, nil), ContainerStopped, compute.WaitCooldown.Message()},
-		{"past the timeout beside a running one", pending(served, past, compute.WaitCooldown, nil), ContainerStopped, compute.WaitCooldown.Message()},
-		{"past the timeout in a connected account", pending(connected, past, compute.WaitQuota, nil), ContainerStopped, compute.WaitQuota.Message()},
+		{"past the timeout", pending(unserved, past, compute.WaitCooldown, nil), ContainerStopped, "no machine"},
+		{"past the timeout beside a running one", pending(served, past, compute.WaitCooldown, nil), ContainerStopped, "no machine"},
+		{"past the timeout in a connected account", pending(connected, past, compute.WaitQuota, nil), ContainerStopped, "AWS Service Quotas"},
 		{"within the timeout", pending(unserved, timeout-time.Minute, compute.WaitCooldown, nil), ContainerPending, ""},
 		{"with its host on the way", pending(unserved, past, compute.WaitProvisioning, &launched), ContainerPending, ""},
 		{"held by the fleet's host limit", pending(unserved, past, compute.WaitLimit, nil), ContainerPending, ""},

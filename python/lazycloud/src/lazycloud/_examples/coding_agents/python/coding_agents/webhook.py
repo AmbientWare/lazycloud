@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from lazycloud.exceptions import SdkError
+from lazycloud import SdkError
 from pydantic import BaseModel, ValidationError
 
 from coding_agents.github_events import IssueJob, issue_job, signature_matches

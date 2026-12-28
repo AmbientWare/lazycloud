@@ -1,31 +1,41 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 import typer
 
 from lazycloud._terminal.formatting import timestamp
-from lazycloud._terminal.streams import console
 from lazycloud.cli.components.ids import parse_id
-from lazycloud.cli.components.options import WorkspaceOption
-from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
-from lazycloud.cli.control import api_session
+from lazycloud.cli.components.options import (
+    LimitOption,
+    RequiredAppOption,
+    TimestampsOption,
+    WholeLogTailOption,
+    WorkspaceOption,
+)
+from lazycloud.cli.components.output import Rows, emit_rows, table
+from lazycloud.cli.control import api_session, app_name
+from lazycloud.cli.logs import print_entries
 from lazycloud.clients.endpoints import http_request_logs, list_http_requests
 
-requests_app = typer.Typer(help="See the requests endpoints and web apps served.")
+request_app = typer.Typer(help="See the requests endpoints and web apps served.")
 
 
-@requests_app.command("list", help="List an app's recent requests, newest first.")
-def requests_list(
+@request_app.command("list", help="List an app's recent requests, newest first.")
+def request_list(
     ctx: typer.Context,
-    app: Annotated[str, typer.Argument(help="The app, or APP:NAME for one endpoint or web app.")],
-    limit: Annotated[int, typer.Option("--limit", min=1, max=1000)] = 50,
+    app: RequiredAppOption,
+    workload: Annotated[
+        str | None, typer.Option("--workload", help="Only this endpoint or web app, by name.")
+    ] = None,
+    limit: LimitOption = 50,
     workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
-    app_name, _, name = app.partition(":")
-    requests = list_http_requests(client, selected, app_name, name=name or None, limit=limit)
-    rows: list[list[Any]] = [
+    name = app_name(client, selected, app)
+    found = list_http_requests(client, selected, name, name=workload, limit=limit + 1)
+    requests = Rows(found[:limit], more=len(found) > limit)
+    rows: list[list[object]] = [
         [
             str(item.id),
             f"{item.name} {item.method} {item.path}",
@@ -33,25 +43,26 @@ def requests_list(
             f"{item.duration_ms} ms",
             timestamp(item.started_at),
         ]
-        for item in requests
+        for item in requests.items
     ]
-    emit(
-        ctx,
-        payload=[item.model_dump(mode="json") for item in requests],
-        view=table("Requests", ["id", "request", "status", "took", "at"], rows),
+    emit_rows(
+        ctx, requests, table("Requests", ["id", "request", "status", "took", "started"], rows)
     )
 
 
-@requests_app.command("logs", help="Print what the workload wrote while serving a request.")
-def requests_logs(
+@request_app.command("logs", help="Print what the workload wrote while serving a request.")
+def request_logs(
     ctx: typer.Context,
-    request_id: Annotated[str, typer.Argument(help="The request's X-Request-Id.")],
+    request_id: Annotated[
+        str, typer.Argument(metavar="REQUEST_ID", help="The request's X-Request-Id.")
+    ],
+    tail: WholeLogTailOption = None,
+    timestamps: TimestampsOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
     entries = http_request_logs(client, selected, parse_id(request_id, "REQUEST_ID"))
-    if json_output_enabled(ctx):
-        print_payload(ctx, [entry.model_dump(mode="json") for entry in entries])
-        return
-    for entry in entries:
-        console.print(entry.data, markup=False, highlight=False)
+    print_entries(ctx, entries if tail is None else entries[-tail:], timestamps=timestamps)
+
+
+__all__ = ["request_app"]

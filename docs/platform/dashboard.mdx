@@ -1,6 +1,6 @@
 ---
 title: "Use the dashboard"
-description: "Find run results, test an API, manage stored files, and check your spending."
+description: "Find task results, test an API, manage stored files, and check your spending."
 ---
 
 [The dashboard](https://lazycloud.dev/dashboard) shows one workspace at a time,
@@ -8,17 +8,17 @@ chosen from the menu at the top.
 
 ## Find a result or investigate a failure
 
-Open Tasks and select the run. Its detail view shows status, timing, retries,
+Open Tasks and select the task. Its detail view shows status, timing, retries,
 the result or error, and logs. A task that is still pending shows why it is
 waiting.
 
 An app's page lists its workloads and recent activity.
 
-## Test or stop a deployed service
+## Test or stop a workload
 
 Open the workload under Apps and use its Invoke tab to send input.
-Its controls scale, pause, resume, or delete it. Pausing stops serving without
-removing the definition.
+Its controls scale, stop, start, or delete it. Stopping ends serving and keeps
+the definition.
 
 For a running sandbox, open its terminal, file browser, or process list from
 the app page.
@@ -46,7 +46,7 @@ Secrets lists each [secret](/concepts/secrets) in the workspace with the
 workloads that use it and when it last changed, and search finds one by its
 name or a workload's name. New secret creates one. A value stays hidden until
 you reveal it, and then you can copy it. Rotate sets a new value and Delete
-removes the secret. Database secrets, named `LAZYCLOUD_DB_*`, are not listed
+deletes the secret. Database secrets, named `LAZYCLOUD_DB_*`, are not listed
 here: each credential on a database's page reveals and copies its own.
 
 ## Edit queues and maps
@@ -54,8 +54,8 @@ here: each credential on a database's page reveals and copies its own.
 Storage, then Queues or Maps, is for inspecting data and one-off fixes. A map
 key's value and expiry are editable, and a save fails if a workload changed the
 key meanwhile.
-A queue takes new JSON messages at the end, and Remove next message consumes
-the head without running it. Deleting a queue or map can't be undone, though
+A queue takes new JSON items at the end, and Remove next item takes the first one
+without running it. Deleting a queue or map can't be undone, though
 running code recreates it on its next write.
 
 ## Check spending
@@ -64,17 +64,17 @@ Usage shows account spending by app and workload, and each database as its
 own row with its compute, disk, and backups. The account total is the
 same across workspaces you own.
 
-Open Settings, then Billing to check your balance, payment method, plan, and
-monthly usage limit. The plan row shows how many containers, GPUs, workspaces,
-and members you have against the plan's limits. See [Plans and limits](/platform/plans) for what happens
-when you reach a limit.
+Open Settings, then Billing to check your balance, payment method, plan, and monthly
+usage limit. The plan row shows how many containers, GPUs, workspaces, and members
+you have against the plan's limits. See [Plans and limits](/platform/plans) for what
+happens when you reach a limit.
 
 ## Manage access and compute
 
 In Settings, Tokens creates access tokens for scripts and direct HTTP calls.
-Compute connects an AWS account, joins or removes a machine, and shows each
+Compute connects an AWS account, joins or deletes a machine, and shows each
 machine's lifecycle phase. [Compute](/platform/compute) explains the phases.
-Domains registers a hostname for your API.
+Domains adds a hostname for your API.
 
 The workspace menu creates, renames, and deletes workspaces and manages
 members. Delete stays off, with the reason, for a workspace you don't own and

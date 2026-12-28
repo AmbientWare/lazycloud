@@ -102,7 +102,7 @@ func (o *Observability) ContainerMetrics(ctx context.Context, ws identity.Worksp
 		points = mergeSplitBuckets(points)
 	}
 	out := apitypes.ContainerMetrics{
-		ContainerId: uuid.UUID(id), CpuTotalMillicores: int64(scope.CpuMillis), MemoryTotalBytes: scope.MemoryBytes,
+		ContainerId: uuid.UUID(id), CpuTotalMillis: int64(scope.CpuMillis), MemoryTotalBytes: scope.MemoryBytes,
 		StepSeconds: int(step / time.Second), Points: make([]apitypes.ContainerMetricPoint, 0, len(points)),
 	}
 	for _, p := range points {
@@ -187,7 +187,7 @@ func (p pointRow) out() apitypes.ContainerMetricPoint {
 		DiskReadBytes: p.DiskReadBytes, DiskWriteBytes: p.DiskWriteBytes,
 	}
 	if p.IntervalMs > 0 {
-		out.CpuMillicores = float64(p.CpuUsageUsec) / float64(p.IntervalMs)
+		out.CpuMillis = float64(p.CpuUsageUsec) / float64(p.IntervalMs)
 	}
 	if p.GpuSamples > 0 {
 		util, used, total, kind := p.GpuUtilizationPct, p.GpuMemoryUsedBytes, p.GpuMemoryTotalBytes, p.GpuType
@@ -289,7 +289,7 @@ func (o *Observability) ContainerLifecycles(ctx context.Context, ws identity.Wor
 
 func lifecycleOut(r ContainerLifecyclesRow, reported []ContainerStartupStage) apitypes.ContainerLifecycle {
 	out := apitypes.ContainerLifecycle{
-		ContainerId: r.ID, App: &r.AppName, Function: &r.FunctionName,
+		ContainerId: r.ID, App: &r.AppName, Name: &r.FunctionName,
 		State: apitypes.ContainerState(r.State), ExitMessage: r.ExitMessage, Host: r.HostName,
 		CreatedAt: r.CreatedAt, AssignedAt: r.AssignedAt, ReadyAt: r.ReadyAt, StoppedAt: r.StoppedAt,
 		Stages: []apitypes.LifecycleStage{},

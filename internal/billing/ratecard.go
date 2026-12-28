@@ -427,9 +427,9 @@ func placements() []Placement {
 		name                string
 	}{
 		{false, true, "Automatic"},
-		{true, true, "Selected location"},
+		{true, true, "Pinned region or availability zone"},
 		{false, false, "Automatic, non-preemptible"},
-		{true, false, "Selected location, non-preemptible"},
+		{true, false, "Pinned region or availability zone, non-preemptible"},
 	} {
 		location := int64(10)
 		if p.pinned {

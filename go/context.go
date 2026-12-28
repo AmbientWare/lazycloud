@@ -18,12 +18,12 @@ func attemptOf(ctx context.Context) attempt {
 	return a
 }
 
-// TaskID is the task ctx's handler runs for, or empty outside one.
-func TaskID(ctx context.Context) string { return attemptOf(ctx).taskID }
+// CurrentTaskID is the task ctx's handler runs for, or empty outside one.
+func CurrentTaskID(ctx context.Context) string { return attemptOf(ctx).taskID }
 
-// RootTaskID is the task that started the call graph TaskID belongs to: the
-// task itself when no other task called it.
-func RootTaskID(ctx context.Context) string { return attemptOf(ctx).rootTaskID }
+// CurrentRootTaskID is the task that started the call graph CurrentTaskID
+// belongs to: the task itself when no other task called it.
+func CurrentRootTaskID(ctx context.Context) string { return attemptOf(ctx).rootTaskID }
 
 // Output is where a handler writes its task's or request's log. Anything a
 // function prints is its task's log too, except where several calls share a

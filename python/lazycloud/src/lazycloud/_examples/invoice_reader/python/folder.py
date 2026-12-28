@@ -6,7 +6,7 @@ Run with `uv run python folder.py <folder>`.
 import sys
 from pathlib import Path
 
-from lazycloud.exceptions import RemoteTaskError
+from lazycloud import RemoteTaskError
 
 from app import MAX_FOLDER_FILES, PDFS, read_invoice
 from invoice_reader.models import MAX_PDF_BYTES, InvoiceRow, Rejection, pdf_name
@@ -16,7 +16,7 @@ def upload(path: Path) -> tuple[str, str]:
     """Store the PDF in the volume and return the arguments of its call."""
     pdf = path.read_bytes()
     name = pdf_name(pdf)
-    PDFS.write_bytes(name, pdf)
+    PDFS.files.write(name, pdf)
     return path.name, name
 
 

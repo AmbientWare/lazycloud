@@ -23,20 +23,20 @@ from lazycloud.contracts.api import (
     App,
     AppPage,
     AppUpdate,
+    CancelTasksRequest,
+    CancelTasksResponse,
     Container,
     ContainerLogEntry,
     ContainerPage,
     Deployment,
     DeploymentPlan,
     DeploymentPlanRequest,
-    DeploymentRefusal,
     DeploymentRequest,
     DeviceLogin,
     DeviceLoginRequest,
     DeviceTokenRequest,
     DeviceTokenResponse,
     Error,
-    ErrorCode,
     Image,
     ImageBuild,
     ImageBuildLogEntry,
@@ -57,8 +57,6 @@ from lazycloud.contracts.api import (
     SourceUpload,
     SourceUploadRequest,
     StartWorkloadRequest,
-    StopTasksRequest,
-    StopTasksResponse,
     SubmitTasksRequest,
     SubmitTasksResponse,
     Task,
@@ -83,7 +81,12 @@ from lazycloud.contracts.api import (
     Workspace,
     WorkspaceRequest,
 )
-from lazycloud.exceptions import SdkError
+from lazycloud.exceptions import (
+    ApiConnectionError,
+    ApiError,
+    DeploymentRefusedError,
+    SdkError,
+)
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 T = TypeVar("T")
@@ -97,33 +100,6 @@ _LOG_HEARTBEAT_WINDOW_SECONDS = 45.0
 
 _CONTAINER_BASE_URL = "http://container"
 TASK_HEADER = "LazyCloud-Task"
-
-
-class ApiError(SdkError):
-    def __init__(
-        self,
-        *,
-        status_code: int,
-        code: ErrorCode | None,
-        message: str,
-        refusals: list[DeploymentRefusal] | None = None,
-        url: str = "",
-    ) -> None:
-        self.status_code = status_code
-        self.code = code
-        self.message = message
-        self.url = url
-        self.refusals = refusals or []
-        label = code.value if code is not None else f"HTTP {status_code}"
-        super().__init__(f"{label}: {message}")
-
-
-class ApiConnectionError(SdkError):
-    def __init__(self, method: str, path: str, reason: str) -> None:
-        self.method = method
-        self.path = path
-        self.reason = reason
-        super().__init__(f"{method} {path}: {reason}")
 
 
 class CursorPage(Protocol):
@@ -381,12 +357,12 @@ class ApiClient:
         )
         return self._send(TaskPage, "GET", workspace_path(workspace, "tasks"), params=params)
 
-    def stop_tasks(self, workspace: str, task_ids: Sequence[UUID]) -> StopTasksResponse:
+    def cancel_tasks(self, workspace: str, task_ids: Sequence[UUID]) -> CancelTasksResponse:
         return self._send(
-            StopTasksResponse,
+            CancelTasksResponse,
             "POST",
-            workspace_path(workspace, "tasks", "stop"),
-            body=StopTasksRequest(task_ids=list(task_ids)),
+            workspace_path(workspace, "tasks", "cancel"),
+            body=CancelTasksRequest(task_ids=list(task_ids)),
         )
 
     def rerun_task(self, workspace: str, task_id: UUID) -> Task:
@@ -929,23 +905,18 @@ def retry(
         time.sleep(min(delay, MAX_RETRY_DELAY_SECONDS))
 
 
-def _api_error(response: httpx.Response) -> ApiError:
+def _api_error(response: httpx.Response) -> SdkError:
     try:
         error = Error.model_validate_json(response.content)
     except ValidationError:
-        text = response.text.strip()[:500] or response.reason_phrase
         return ApiError(
             status_code=response.status_code,
             code=None,
-            message=text,
-            url=str(response.request.url),
+            message=response.text.strip()[:500] or response.reason_phrase,
         )
-    return ApiError(
-        status_code=response.status_code,
-        code=error.code,
-        message=error.message,
-        refusals=error.refusals,
-    )
+    if error.refusals:
+        return DeploymentRefusedError(error.refusals)
+    return ApiError(status_code=response.status_code, code=error.code, message=error.message)
 
 
 def _query(**values: str | int | None) -> dict[str, str | int]:

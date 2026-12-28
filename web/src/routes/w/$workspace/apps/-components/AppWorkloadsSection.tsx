@@ -25,6 +25,7 @@ import {
 import { workloadKindLabel } from "@/lib/format";
 
 import { DeleteMenu } from "./DeleteMenu";
+import { WORKLOAD_DELETION_EFFECT } from "./workload-deletion";
 
 export function AppWorkloadsSection({
   workspace,
@@ -148,7 +149,7 @@ export function AppWorkloadsSection({
                           workspace={workspace}
                           name={workload.name}
                           noun="workload"
-                          description="This stops its containers and deletes every version of this workload. The app stays."
+                          description={WORKLOAD_DELETION_EFFECT}
                           cancelLabel="Cancel"
                           remove={deleteWorkloadMutationOptions(workspace, workload).mutationFn}
                           insideLink

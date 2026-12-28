@@ -145,7 +145,7 @@ func (d deployedApp) RequestOutput(t *testing.T, _, request string) conformance.
 	var logged apitypes.ContainerLogList
 	var output conformance.Output
 	d.client.Get(t, "requests/"+request+"/logs", &logged)
-	for _, entry := range logged.Data {
+	for _, entry := range logged.Logs {
 		switch entry.Stream {
 		case apitypes.ContainerLogEntryStreamStdout:
 			output.Stdout = append(output.Stdout, entry.Data)

@@ -57,10 +57,10 @@ def _connection(phase: str, **extra: object) -> dict[str, object]:
 
 def _devbox(state: str) -> dict[str, object]:
     return {
-        "deployment_id": WORKLOAD_ID,
+        "workload_id": WORKLOAD_ID,
         "name": "box",
         "app": "tools",
-        "ssh_command": "lazycloud devbox box ssh",
+        "ssh_command": "lazycloud ssh box",
         "ssh_host": "lazycloud-team-tools-box",
         "state": state,
         "phase": state,
@@ -73,7 +73,7 @@ DEVBOX_HOST: dict[str, object] = {
     "app": "tools",
     "pod": "box",
     "role": "devbox",
-    "deployment_id": WORKLOAD_ID,
+    "workload_id": WORKLOAD_ID,
     "alias": "lazycloud-team-tools-box",
     "host_public_key": HOST_KEY,
 }
@@ -120,7 +120,7 @@ class Command:
 
 COMMANDS = [
     Command(
-        ("app", "list", "--inactive"),
+        ("app", "list", "--state", "paused"),
         "GET",
         f"{TEAM}/apps",
         {"apps": [app_record(APP_ID, state="paused")]},
@@ -147,7 +147,7 @@ COMMANDS = [
         app_record(APP_ID, state="deleted"),
     ),
     Command(
-        ("deployment", "scale", "web", "--containers", "2"),
+        ("workload", "scale", "web", "--containers", "2"),
         "POST",
         f"{WEB}/scale",
         WEB_POD,
@@ -162,11 +162,12 @@ COMMANDS = [
         query={"app": ["reports"]},
     ),
     Command(
-        ("task", "stop", TASK_ID),
+        ("task", "cancel", TASK_ID, record_id(9)),
         "POST",
-        f"{TEAM}/tasks/stop",
-        {"stopped": [TASK_ID], "skipped": []},
-        body={"task_ids": [TASK_ID]},
+        f"{TEAM}/tasks/cancel",
+        {"cancelled": [TASK_ID], "skipped": [record_id(9)]},
+        body={"task_ids": [TASK_ID, record_id(9)]},
+        reads={f"{TEAM}/tasks/{record_id(9)}": task_record(record_id(9), "succeeded")},
     ),
     Command(
         ("task", "rerun", TASK_ID),
@@ -175,21 +176,21 @@ COMMANDS = [
         task_record(record_id(9)),
     ),
     Command(
-        ("task", "logs", TASK_ID, "--limit", "2"),
+        ("task", "logs", TASK_ID, "--tail", "2"),
         "GET",
         f"{TEAM}/tasks/{TASK_ID}/logs",
         ndjson(log_record(TASK_ID, 4, "line four")),
         query={"tail": ["2"]},
     ),
     Command(
-        ("logs", "--task-id", TASK_ID, "--follow", "-n", "10"),
+        ("task", "logs", TASK_ID, "--follow", "-n", "10"),
         "GET",
         f"{TEAM}/tasks/{TASK_ID}/logs",
         ndjson(log_record(TASK_ID, 1, "first")),
         query={"tail": ["10"], "follow": ["true"]},
     ),
     Command(
-        ("logs", "--deployment", "web", "-n", "10"),
+        ("workload", "logs", "web", "-n", "10"),
         "GET",
         f"{WEB}/output",
         ndjson({"id": 7, "stream": "stdout", "data": "serving", "time": NOW}),
@@ -197,7 +198,7 @@ COMMANDS = [
         reads={f"{TEAM}/workloads": {"workloads": [WEB_POD]}},
     ),
     Command(
-        ("logs", "--container-id", CONTAINER_ID, "-n", "10"),
+        ("container", "logs", CONTAINER_ID, "-n", "10"),
         "GET",
         f"{BOX}/output",
         ndjson({"id": 7, "stream": "stdout", "data": "serving", "time": NOW}),
@@ -205,7 +206,7 @@ COMMANDS = [
         reads={BOX: container_record(CONTAINER_ID, RELEASE_ID, "ready", kind="pod")},
     ),
     Command(
-        ("logs", "--container-id", CONTAINER_ID, "-n", "10"),
+        ("container", "logs", CONTAINER_ID, "-n", "10"),
         "GET",
         f"{BOX}/logs",
         ndjson(log_record(TASK_ID, 1, "first")),
@@ -219,14 +220,13 @@ COMMANDS = [
         container_record(CONTAINER_ID, RELEASE_ID, "draining"),
     ),
     Command(
-        ("container", "checkpoint", CONTAINER_ID, "--checkpoint-id", SNAPSHOT_ID),
+        ("container", "snapshot", "create", CONTAINER_ID),
         "POST",
         f"{BOX}/snapshots",
         SNAPSHOT,
-        body={"snapshot_id": SNAPSHOT_ID},
     ),
     Command(
-        ("container", "delete-checkpoint", SNAPSHOT_ID, "--yes"),
+        ("container", "snapshot", "delete", SNAPSHOT_ID, "--yes"),
         "DELETE",
         f"{TEAM}/memory-snapshots/{SNAPSHOT_ID}",
     ),
@@ -238,14 +238,14 @@ COMMANDS = [
         query={"role": ["devbox"], "limit": ["1"]},
     ),
     Command(
-        ("devbox", "box", "stop"),
+        ("devbox", "stop", "box"),
         "POST",
         f"{DEVBOX}/stop",
         _devbox("stopped"),
         reads={f"{TEAM}/ssh/hosts": {"hosts": [DEVBOX_HOST]}, DEVBOX: _devbox("starting")},
     ),
     Command(
-        ("ls", "lazycloud://myvol/subdir"),
+        ("volume", "ls", "myvol/subdir"),
         "GET",
         f"{TEAM}/volumes/myvol/files",
         VOLUME_FILES,
@@ -254,7 +254,7 @@ COMMANDS = [
     Command(
         (
             "webhook",
-            "add",
+            "create",
             "https://hooks.example.com/a",
             "--event",
             "task.failed",
@@ -264,7 +264,7 @@ COMMANDS = [
             "tools",
             "--app",
             "reports",
-            "--disabled",
+            "--disable",
         ),
         "POST",
         f"{TEAM}/webhooks",
@@ -288,13 +288,13 @@ COMMANDS = [
         },
     ),
     Command(
-        ("machine", "update", "gpu-1", "--workspaces", "dev, team", "--workspaces", "dev"),
+        ("machine", "update", "gpu-1", "--workspace", "dev", "--workspace", "team"),
         "PATCH",
         "/v1/machines/gpu-1",
         machine_record(MACHINE_ID, "gpu-1"),
         body={"workspaces": ["dev", "team"]},
     ),
-    Command(("machine", "remove", MACHINE_ID, "--yes"), "DELETE", f"/v1/machines/{MACHINE_ID}"),
+    Command(("machine", "delete", MACHINE_ID, "--yes"), "DELETE", f"/v1/machines/{MACHINE_ID}"),
     Command(
         ("cloud", "connect", "aws", "--account-id", ACCOUNT),
         "POST",
@@ -324,12 +324,6 @@ COMMANDS = [
         AWS,
         {"connection": _connection("disconnect_draining")},
         reads={AWS: {"connection": _connection("ready")}},
-    ),
-    Command(
-        ("task", "cancel", TASK_ID),
-        "POST",
-        f"{TEAM}/tasks/{TASK_ID}/cancel",
-        task_record(TASK_ID, "cancelled"),
     ),
     Command(
         ("task", "result", TASK_ID),
@@ -379,14 +373,25 @@ COMMANDS = [
         reads={f"{DATABASES}/options": OPTIONS.model_dump(mode="json")},
     ),
     Command(
-        ("database", "update", "orders", "--disk-limit", "200Gi", "--high-availability"),
+        (
+            "database",
+            "update",
+            "orders",
+            "--size",
+            "medium",
+            "--disk",
+            "50Gi",
+            "--disk-limit",
+            "200Gi",
+        ),
         "PATCH",
         ORDERS_PATH,
         ORDERS,
         body={
+            "size": "medium",
+            "volume_gib": 50,
             "volume_auto_grow": True,
             "volume_auto_grow_limit_gib": 200,
-            "high_availability": True,
         },
         reads=ORDERS_LISTED,
     ),
@@ -461,10 +466,10 @@ def test_a_command_sends_the_request_it_names(fake_api: FakeApi, command: Comman
 
 @pytest.mark.parametrize(
     "command",
-    [("deployment", "delete", "web"), ("logs", "--deployment", "web")],
+    [("workload", "delete", "web", "--yes"), ("workload", "logs", "web")],
     ids=["delete", "logs"],
 )
-def test_a_deployment_command_takes_the_app_when_several_apps_share_the_name(
+def test_a_workload_command_takes_the_app_when_several_apps_share_the_name(
     fake_api: FakeApi, command: tuple[str, ...]
 ) -> None:
     pods = [WEB_POD, workload_record(record_id(9), "web", app="site", kind="pod")]
@@ -498,15 +503,65 @@ def test_a_deployment_command_takes_the_app_when_several_apps_share_the_name(
     assert named.exit_code == 0, named.output
 
 
+def test_cancelling_an_unknown_task_fails_after_the_others_are_cancelled(
+    fake_api: FakeApi,
+) -> None:
+    unknown = record_id(9)
+    fake_api.route("POST", f"{TEAM}/tasks/cancel")(
+        lambda _: json_reply({"cancelled": [TASK_ID], "skipped": [unknown]})
+    )
+
+    result = invoke_cli("--json", "task", "cancel", TASK_ID, unknown)
+
+    assert result.exit_code != 0
+    assert json.loads(result.stdout)["cancelled"] == [TASK_ID]
+    assert unknown in str(result.exception)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("shell", "app:hello", "--container-id", CONTAINER_ID),
+        ("task", "result", TASK_ID, "--no-wait", "--timeout", "5"),
+        ("cloud", "status", "--timeout", "5"),
+        ("cloud", "disconnect", "--yes", "--interval", "5"),
+        ("database", "update", "orders"),
+        ("database", "create", "queue", "--engine", "valkey", "--cache", "--disk-limit", "9Gi"),
+        ("workspace", "rename", "new-name"),
+    ],
+    ids=" ".join,
+)
+def test_a_flag_or_argument_that_would_do_nothing_is_refused_before_any_request(
+    fake_api: FakeApi, arguments: tuple[str, ...]
+) -> None:
+    result = invoke_cli(*arguments)
+
+    assert result.exit_code == 2, result.output
+    assert fake_api.requests == []
+
+
+def test_a_list_cut_at_its_limit_says_so_beside_the_rows(fake_api: FakeApi) -> None:
+    fake_api.route("GET", f"{TEAM}/tasks")(
+        lambda _: json_reply(
+            {"tasks": [task_record(TASK_ID), task_record(record_id(9))], "next_cursor": "next"}
+        )
+    )
+
+    result = invoke_cli("--json", "task", "list", "--limit", "2")
+
+    assert [task["id"] for task in json.loads(result.stdout)] == [TASK_ID, record_id(9)]
+    assert "--limit" in result.stderr
+
+
 @pytest.mark.parametrize("state", ["stopped", "paused"])
-def test_a_devbox_command_on_a_deployment_that_does_not_run_says_why(
+def test_a_devbox_command_on_a_workload_that_does_not_run_says_why(
     fake_api: FakeApi, state: str
 ) -> None:
     pod = workload_record(WORKLOAD_ID, "box", app="tools", kind="pod", state=state)
     fake_api.route("GET", f"{TEAM}/ssh/hosts")(lambda _: json_reply({"hosts": []}))
     fake_api.route("GET", f"{TEAM}/workloads")(lambda _: json_reply({"workloads": [pod]}))
 
-    result = invoke_cli("devbox", "box", "start")
+    result = invoke_cli("devbox", "start", "box")
 
     assert isinstance(result.exception, ClientError)
     assert result.exception.details.type == f"pod_{state}"

@@ -159,9 +159,9 @@ queued PDFs, up to five.
     concurrency=4,
     autoscaler=Autoscaler(max_containers=5, tasks_per_container=4),
     max_pending_tasks=2 * MAX_FOLDER_FILES,
-    timeout_seconds=90,
+    timeout=90,
     retries=2,
-    retry_delay_seconds=10,
+    retry_delay=10,
     secrets=[OPENAI_API_KEY.name],
     volumes=[PDFS],
 )
@@ -186,7 +186,7 @@ var readInvoice = app.Function("read-invoice", func(ctx context.Context, in read
 	CPU:             1,
 	Memory:          "1Gi",
 	Concurrency:     4,
-	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: 5, TasksPerContainer: 4},
+	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: new(5), TasksPerContainer: 4},
 	MaxPendingTasks: 2 * maxFolderFiles,
 	Timeout:         90 * time.Second,
 	Retries:         new(2),
@@ -486,9 +486,9 @@ func safeCell(text string) string {
 
 ## A web app behind platform auth
 
-A [web app](/concepts/endpoints#serve-an-existing-fastapi-app) requires a
-workspace token by default, so the routes hold no auth code. The upload route
-makes a remote call to `read-invoice`, which runs the deployed function and waits for the row. The
+A [web app](/concepts/endpoints#serve-an-existing-fastapi-app) requires an access
+token by default, so the routes hold no auth code. The upload route makes a remote
+call to `read-invoice`, which runs the deployed function and waits for the row. The
 six-minute timeout leaves room for all three attempts.
 
 <CodeGroup>
@@ -496,8 +496,8 @@ six-minute timeout leaves room for all three attempts.
 ```python Python
 # app.py
 api = create_api(ROWS, PDFS.path(), read_invoice.remote)
-service = app.asgi(
-    name="invoices",
+service = app.web(
+    "invoices",
     image=image,
     cpu=0.25,
     memory="512Mi",
@@ -505,7 +505,7 @@ service = app.asgi(
     concurrency=8,
     keep_warm=60,
     # An upload waits for every attempt of its read-invoice call.
-    timeout_seconds=360,
+    timeout=360,
 )(api)
 ```
 

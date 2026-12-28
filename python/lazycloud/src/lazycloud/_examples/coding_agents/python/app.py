@@ -9,8 +9,7 @@ Store the secrets with `uv run python configure.py`, deploy with
 import os
 from datetime import UTC, datetime
 
-from lazycloud import AgentHarness, App, Autoscaler, Image, Map, Sandbox, Secret
-from lazycloud.exceptions import SdkError
+from lazycloud import Agent, App, Autoscaler, Image, Map, Sandbox, SdkError, Secret
 
 from coding_agents.agent import MODEL_API_RANGE, started
 from coding_agents.evals import EvalReport, EvalResult, run_eval_task, task_names
@@ -39,34 +38,33 @@ SNAPSHOT_KEY = "repo-snapshot"
 CLAIM_TTL_SECONDS = 2 * 60 * 60
 
 # Functions run this project's locked dependencies, plus git to push branches.
-function_image = Image.from_uv(".").add_commands(
-    [
+function_image = Image.from_uv(
+    ".",
+    commands=[
         "apt-get update && apt-get install -y --no-install-recommends git "
         "&& rm -rf /var/lib/apt/lists/*"
-    ]
+    ],
 )
 
 # Agents work in this image as the unprivileged `agent` user, with Claude Code
 # on a checksum-verified Node.js and uv and pytest for Python repositories.
-agent_image = (
-    Image(python_version="3.12")
-    .add_commands(
-        [
-            "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "
-            "--no-install-recommends ca-certificates curl git xz-utils "
-            "&& rm -rf /var/lib/apt/lists/*",
-            "curl -fsSL -o /tmp/node.tar.xz "
-            "https://nodejs.org/dist/v22.23.3/node-v22.23.3-linux-x64.tar.xz "
-            "&& echo 'df450af89261115ef9f9e3830c3eeb2cc9213b63c720b1af623cb5dcbe2e02de  "
-            "/tmp/node.tar.xz' | sha256sum --check "
-            "&& tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 "
-            "&& rm /tmp/node.tar.xz",
-            "npm install --global --no-audit --no-fund @anthropic-ai/claude-code@2.1.282 "
-            "&& npm cache clean --force",
-            "useradd --create-home --shell /bin/bash agent",
-        ]
-    )
-    .add_python_packages(["uv==0.11.32", "pytest==9.1.1"])
+agent_image = Image(
+    python_version="3.12",
+    python_packages=["uv==0.11.32", "pytest==9.1.1"],
+    commands=[
+        "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "
+        "--no-install-recommends ca-certificates curl git xz-utils "
+        "&& rm -rf /var/lib/apt/lists/*",
+        "curl -fsSL -o /tmp/node.tar.xz "
+        "https://nodejs.org/dist/v22.23.3/node-v22.23.3-linux-x64.tar.xz "
+        "&& echo 'df450af89261115ef9f9e3830c3eeb2cc9213b63c720b1af623cb5dcbe2e02de  "
+        "/tmp/node.tar.xz' | sha256sum --check "
+        "&& tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 "
+        "&& rm /tmp/node.tar.xz",
+        "npm install --global --no-audit --no-fund @anthropic-ai/claude-code@2.1.282 "
+        "&& npm cache clean --force",
+        "useradd --create-home --shell /bin/bash agent",
+    ],
 )
 
 # You work with an agent here over SSH. The root disk keeps clones, logins and
@@ -74,16 +72,16 @@ agent_image = (
 # running in tmux finish after you disconnect.
 devbox = app.devbox(
     "agent-box",
-    image=Image(python_version="3.12")
-    .add_commands(
-        [
+    image=Image(
+        python_version="3.12",
+        python_packages=["uv==0.11.32"],
+        commands=[
             "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "
             "--no-install-recommends gh jq ripgrep tmux && rm -rf /var/lib/apt/lists/*"
-        ]
-    )
-    .add_python_packages(["uv==0.11.32"]),
-    agent_harnesses=[AgentHarness.ClaudeCode, AgentHarness.Codex],
-    disk="50Gi",
+        ],
+    ),
+    agents=[Agent.ClaudeCode, Agent.Codex],
+    root_disk="50Gi",
     cpu=2,
     memory="8Gi",
     keep_warm=60 * 60,
@@ -93,22 +91,24 @@ devbox = app.devbox(
 # Clones the repository and installs its dependencies, so it is the only agent
 # sandbox with open network. Its filesystem becomes the repository snapshot.
 repo_builder = app.sandbox(
-    name="repo-builder",
+    "repo-builder",
     image=agent_image,
     cpu=2,
     memory="4Gi",
     keep_warm=30 * 60,
+    ready_timeout=600,
 )
 
 # Each eval task starts from the clean agent image. It reaches only the model API.
 eval_sandbox = app.sandbox(
-    name="eval",
+    "eval",
     image=agent_image,
     cpu=0.5,
     memory="1Gi",
     allow_list=[MODEL_API_RANGE],
     keep_warm=300,
     preemptible=False,
+    ready_timeout=600,
 )
 
 
@@ -119,13 +119,14 @@ def issue_sandbox(image_id: str) -> Sandbox:
     declares the sandbox on its own App object under this app's name.
     """
     return App(APP_NAME).sandbox(
-        name="issue",
-        image=Image.from_id(image_id),
+        "issue",
+        image=Image(id=image_id),
         cpu=1,
         memory="4Gi",
         allow_list=[MODEL_API_RANGE],
         keep_warm=300,
         preemptible=False,
+        ready_timeout=600,
     )
 
 
@@ -138,7 +139,7 @@ class SnapshotMissingError(RuntimeError):
     image=function_image,
     cpu=0.25,
     memory="512Mi",
-    timeout_seconds=AGENT_TIMEOUT_SECONDS + 30 * 60,
+    timeout=AGENT_TIMEOUT_SECONDS + 30 * 60,
     retries=0,
     preemptible=False,
     max_pending_tasks=MAX_WAITING_ISSUES,
@@ -180,21 +181,21 @@ def start_issue(job: IssueJob) -> str | None:
         return None
     STATE.set(job.claim_key, job.number, ttl=CLAIM_TTL_SECONDS)
     try:
-        return solve.spawn(job).task_id
+        return solve.spawn(job).id
     except SdkError:
         del STATE[job.claim_key]
         raise
 
 
 api = create_api(start_issue, secret_name=GITHUB_WEBHOOK_SECRET.name)
-# GitHub cannot send a LazyCloud token, so the route is public and every
+# GitHub cannot send an access token, so the route is public and every
 # delivery must carry the webhook secret's signature.
-webhook = app.asgi(
-    name="webhook",
+webhook = app.web(
+    "webhook",
     image=function_image,
     cpu=0.25,
     memory="256Mi",
-    timeout_seconds=30,
+    timeout=30,
     keep_warm=300,
     authorized=False,
     secrets=[GITHUB_WEBHOOK_SECRET.name],
@@ -206,7 +207,7 @@ webhook = app.asgi(
     image=function_image,
     cpu=0.25,
     memory="256Mi",
-    timeout_seconds=AGENT_TIMEOUT_SECONDS + 15 * 60,
+    timeout=AGENT_TIMEOUT_SECONDS + 15 * 60,
     retries=0,
     preemptible=False,
     autoscaler=Autoscaler(max_containers=len(task_names())),
@@ -223,7 +224,7 @@ def eval_task(name: str) -> EvalResult:
     image=function_image,
     cpu=0.125,
     memory="256Mi",
-    timeout_seconds=AGENT_TIMEOUT_SECONDS + 30 * 60,
+    timeout=AGENT_TIMEOUT_SECONDS + 30 * 60,
     retries=0,
     preemptible=False,
     secrets=[GITHUB_TOKEN.name],
@@ -233,9 +234,9 @@ def nightly_eval() -> EvalReport:
     calls = eval_task.spawn_map([(name,) for name in names])
     results: list[EvalResult] = []
     for name, call in zip(names, calls, strict=True):
-        outcome = call.result(wait=True)
+        outcome = call.wait()
         if outcome.value is None:
-            results.append(EvalResult(task=name, passed=False, error=outcome.error))
+            results.append(EvalResult(task=name, passed=False, error=str(outcome.error)))
         else:
             results.append(outcome.value)
     report = EvalReport(day=datetime.now(UTC).date(), results=results)

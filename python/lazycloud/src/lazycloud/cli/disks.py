@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from typing import Annotated
+
 import typer
 
 from lazycloud._shared.resources import binary_size
-from lazycloud._terminal.cards import notice_card
 from lazycloud._terminal.formatting import timestamp
-from lazycloud.abstractions.disk import Disk
+from lazycloud.abstractions.disk import disks
 from lazycloud.cli.components.options import WorkspaceOption, YesOption
-from lazycloud.cli.components.output import emit, table
+from lazycloud.cli.components.output import emit_deleted, emit_list, table
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_storage
 from lazycloud.contracts import api
@@ -20,7 +21,7 @@ def disk_list(
     ctx: typer.Context,
     workspace: WorkspaceOption = None,
 ) -> None:
-    disks = Disk.list(workspace=workspace)
+    found = list(disks(workspace=workspace))
     rows = [
         [
             item.name,
@@ -31,12 +32,12 @@ def disk_list(
             timestamp(item.updated_at),
             disk_failure(item.failure),
         ]
-        for item in disks
+        for item in found
     ]
-    emit(
+    emit_list(
         ctx,
-        payload=[item.model_dump(mode="json") for item in disks],
-        view=table(
+        found,
+        table(
             "Disks",
             ["name", "status", "size", "stored", "generation", "updated", "last failure"],
             rows,
@@ -60,7 +61,7 @@ def disk_failure(failure: api.DiskFailure | None) -> str:
 @disk_app.command("delete", help="Delete a disk and everything written to it.")
 def disk_delete(
     ctx: typer.Context,
-    name: str,
+    name: Annotated[str, typer.Argument(metavar="NAME", help="Name of the disk.")],
     yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
@@ -71,8 +72,4 @@ def disk_delete(
         yes=yes,
     )
     workspace_storage(workspace=workspace).delete_disk(name)
-    emit(
-        ctx,
-        payload={"name": name, "deleted": True},
-        view=notice_card(f"Deleted {name}.", tone="success"),
-    )
+    emit_deleted(ctx, name, key="name")

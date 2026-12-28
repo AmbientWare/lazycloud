@@ -254,7 +254,7 @@ func TestAQueuedRunFailsWhenItsMachineIsRemovedOrStopsServingItsWorkspace(t *tes
 	t.Parallel()
 	for name, stopServing := range map[string]func(*testing.T, owners, identity.UserID, uuid.UUID){
 		"removed": func(t *testing.T, o owners, account identity.UserID, _ uuid.UUID) {
-			if err := o.compute.RemoveMachine(t.Context(), account, "gpu-1"); err != nil {
+			if err := o.compute.DeleteMachine(t.Context(), account, "gpu-1"); err != nil {
 				t.Fatal(err)
 			}
 		},

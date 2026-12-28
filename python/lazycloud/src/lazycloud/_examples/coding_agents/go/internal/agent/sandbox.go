@@ -36,7 +36,7 @@ func Start(ctx context.Context, sandbox *lazycloud.Sandbox) (instance *lazycloud
 		return nil, nil, err
 	}
 	return instance, func() {
-		if err := instance.Terminate(context.WithoutCancel(ctx)); err != nil {
+		if err := instance.Stop(context.WithoutCancel(ctx)); err != nil {
 			slog.ErrorContext(ctx, "the sandbox was not stopped", "sandbox", instance.ID, "error", err)
 		}
 	}, nil
@@ -47,9 +47,9 @@ func Start(ctx context.Context, sandbox *lazycloud.Sandbox) (instance *lazycloud
 func Command(dir string, args ...string) lazycloud.SandboxCommand {
 	asUser := []string{"setpriv", "--reuid=" + user, "--regid=" + user, "--init-groups"}
 	return lazycloud.SandboxCommand{
-		Args: append(asUser, args...),
-		Dir:  dir,
-		Env:  map[string]string{"HOME": Home},
+		Command: append(asUser, args...),
+		CWD:     dir,
+		Env:     map[string]string{"HOME": Home},
 	}
 }
 
@@ -76,8 +76,8 @@ func PinModelAPI(ctx context.Context, instance *lazycloud.SandboxInstance) error
 		return err
 	}
 	_, err = Run(ctx, instance, 30*time.Second, lazycloud.SandboxCommand{
-		Args: []string{"sh", "-c", `printf "%s %s\n" "$1" "$2" >> /etc/hosts`, "sh", address.String(), modelAPIHost},
-		Dir:  "/",
+		Command: []string{"sh", "-c", `printf "%s %s\n" "$1" "$2" >> /etc/hosts`, "sh", address.String(), modelAPIHost},
+		CWD:     "/",
 	})
 	return err
 }

@@ -298,7 +298,7 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 		}
 		if ref != managed {
 			if host == i.config.Registry {
-				return "", apitypes.Invalid("%s is in the platform registry; use a built image by its id with Image.from_id", ref)
+				return "", apitypes.Invalid("%s is in the platform registry; use a built image by its ID", ref)
 			}
 			if err := checkRegistryHost(host); err != nil {
 				return "", err

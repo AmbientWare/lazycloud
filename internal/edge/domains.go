@@ -44,9 +44,9 @@ type ProviderHostname struct {
 
 var (
 	// ErrDomainsUnavailable means no provider is configured.
-	ErrDomainsUnavailable error = &apitypes.Error{Code: apitypes.Unavailable, Message: "custom domains require LAZYCLOUD_CLOUDFLARE_API_TOKEN and LAZYCLOUD_CLOUDFLARE_ZONE_ID"}
-	// ErrDomainNotFound means the caller registered no such hostname.
-	ErrDomainNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "domain is not registered"}
+	ErrDomainsUnavailable error = &apitypes.Error{Code: apitypes.Unavailable, Message: "custom domains are not available here"}
+	// ErrDomainNotFound means the caller has no domain of that hostname.
+	ErrDomainNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "domain not found"}
 )
 
 var exactHostname = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
@@ -61,22 +61,23 @@ func normalizeHostname(value string) (string, error) {
 	return hostname, nil
 }
 
-func (e *Edge) provider() (Provider, error) {
+func (e *Edge) provider(ctx context.Context) (Provider, error) {
 	if e.domains == nil {
+		e.logger.WarnContext(ctx, "custom domains need LAZYCLOUD_CLOUDFLARE_API_TOKEN and LAZYCLOUD_CLOUDFLARE_ZONE_ID")
 		return nil, ErrDomainsUnavailable
 	}
 	return e.domains, nil
 }
 
-// RegisterDomain registers a hostname for the user's workspaces. A hostname
-// the user already registered is returned as it is.
-func (e *Edge) RegisterDomain(ctx context.Context, user identity.UserID, value string) (apitypes.Domain, error) {
+// CreateDomain lets the user's workspaces serve from a hostname. One the user
+// already has is returned as it is.
+func (e *Edge) CreateDomain(ctx context.Context, user identity.UserID, value string) (apitypes.Domain, error) {
 	hostname, err := normalizeHostname(value)
 	if err != nil {
 		return apitypes.Domain{}, err
 	}
 	if base := e.urls.Base(); hostname == base || strings.HasSuffix(hostname, "."+base) {
-		return apitypes.Domain{}, apitypes.Invalid("%s is this platform's own domain; every deployment already has a hostname under it", base)
+		return apitypes.Domain{}, apitypes.Invalid("%s is this platform's own domain; every workload already has a hostname under it", base)
 	}
 	existing, err := e.queries.DomainByHostname(ctx, DomainByHostnameParams{UserID: uuid.UUID(user), Hostname: hostname})
 	if err == nil {
@@ -85,7 +86,7 @@ func (e *Edge) RegisterDomain(ctx context.Context, user identity.UserID, value s
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return apitypes.Domain{}, fmt.Errorf("read domain: %w", err)
 	}
-	provider, err := e.provider()
+	provider, err := e.provider(ctx)
 	if err != nil {
 		return apitypes.Domain{}, err
 	}
@@ -110,7 +111,7 @@ func (e *Edge) RegisterDomain(ctx context.Context, user identity.UserID, value s
 		if derr := provider.DeleteHostname(context.WithoutCancel(ctx), state.ID); derr != nil {
 			e.logger.WarnContext(ctx, "delete provider hostname after a conflict", "hostname", hostname, "error", derr)
 		}
-		return apitypes.Domain{}, &apitypes.Error{Code: apitypes.Conflict, Message: hostname + " is registered to another account"}
+		return apitypes.Domain{}, &apitypes.Error{Code: apitypes.Conflict, Message: hostname + " belongs to another account"}
 	}
 	if err != nil {
 		return apitypes.Domain{}, fmt.Errorf("insert domain: %w", err)
@@ -161,9 +162,9 @@ func (e *Edge) domain(ctx context.Context, user identity.UserID, hostname string
 	return row, nil
 }
 
-// RemoveDomain retires a registration and its certificate, refusing while a
-// deployment in any workspace the user owns still serves it.
-func (e *Edge) RemoveDomain(ctx context.Context, user identity.UserID, hostname string) error {
+// DeleteDomain deletes a domain and its certificate, refusing while a
+// workload in any workspace the user owns still serves it.
+func (e *Edge) DeleteDomain(ctx context.Context, user identity.UserID, hostname string) error {
 	row, err := e.domain(ctx, user, hostname)
 	if err != nil {
 		return err
@@ -183,12 +184,12 @@ func (e *Edge) RemoveDomain(ctx context.Context, user identity.UserID, hostname 
 			}
 		}
 		if hidden > 0 {
-			names = append(names, fmt.Sprintf("%d deployment(s) in workspaces you do not own", hidden))
+			names = append(names, fmt.Sprintf("%d workload(s) in workspaces you do not own", hidden))
 		}
-		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("%s still serves %s; remove the domain from those deployments first", row.Hostname, strings.Join(names, ", "))}
+		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("%s still serves %s; remove the domain from those workloads first", row.Hostname, strings.Join(names, ", "))}
 	}
 	if row.ProviderHostnameID != nil {
-		provider, err := e.provider()
+		provider, err := e.provider(ctx)
 		if err != nil {
 			return err
 		}
@@ -249,7 +250,7 @@ func (e *Edge) refreshed(ctx context.Context, row CustomDomain) CustomDomain {
 		state = got
 		if !found {
 			code := apitypes.DomainErrorCodeHostnameRejected
-			message := "this domain is no longer registered with the certificate provider; remove it here and add it again"
+			message := "the certificate provider no longer has this domain; delete it here and create it again"
 			state = ProviderHostname{Phase: apitypes.DomainPhaseActionRequired, ErrorCode: &code, ErrorMessage: &message}
 		}
 	}

@@ -145,7 +145,7 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 			case f.StartFailures > 0:
 				s.Reason, s.Message = ReasonStartFailed, f.StartFailure
 			case f.RestoredFrom != nil && !f.Served:
-				s.Reason, s.Message = ReasonRestoring, "starting from a backup; reads are slow until the volume has been read once"
+				s.Reason, s.Message = ReasonRestoring, "starting from a backup; reads are slow until the disk has been read once"
 			}
 			continue
 		}

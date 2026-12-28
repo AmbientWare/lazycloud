@@ -9,6 +9,7 @@ from pydantic import JsonValue
 from lazycloud._terminal.cards import result_card
 from lazycloud.cli.components.options import WorkspaceOption, language_option
 from lazycloud.cli.components.output import emit
+from lazycloud.cli.control import api_session, app_name
 from lazycloud.client_export import (
     ClientGenerationError,
     OpenApiSources,
@@ -30,7 +31,7 @@ _DIRECTORIES = ", or ".join(
 
 def app_export(
     ctx: typer.Context,
-    app: Annotated[str, typer.Argument(help="App slug to export.")],
+    app: Annotated[str, typer.Argument(metavar="APP", help="App name or ID.")],
     workspace: WorkspaceOption = None,
     language: Annotated[str, language_option(help="Language of the package.")] = DEFAULT_LANGUAGE,
     output: Annotated[
@@ -44,19 +45,28 @@ def app_export(
     ] = None,
     openapi: Annotated[
         list[str] | None,
-        typer.Option("--openapi", help="web app=OpenAPI JSON file. Repeat per resource."),
+        typer.Option(
+            "--openapi",
+            metavar="WEB=FILE",
+            help="OpenAPI JSON file of a web app; repeat for several.",
+        ),
     ] = None,
     openapi_path: Annotated[
         list[str] | None,
-        typer.Option("--openapi-path", help="web app=/schema/path for schema discovery."),
+        typer.Option(
+            "--openapi-path",
+            metavar="WEB=/PATH",
+            help="Path a web app serves its schema at; repeat for several.",
+        ),
     ] = None,
 ) -> None:
+    client, selected = api_session(workspace=workspace)
     files = _by_web_app(openapi, option="--openapi", value="path")
     paths = _by_web_app(openapi_path, option="--openapi-path", value="/path")
     try:
         payload = write_client_package(
-            app=app,
-            workspace=workspace,
+            app=app_name(client, selected, app),
+            workspace=selected,
             language=language,
             output=output,
             openapi=OpenApiSources({name: Path(path) for name, path in files.items()}, paths),
@@ -67,12 +77,12 @@ def app_export(
         "package": payload["package"],
         "path": payload["path"],
         "resources": ", ".join(f"{item['kind']}:{item['name']}" for item in payload["resources"]),
-        "Web apps without schema": ", ".join(payload["web_without_schema"]) or "none",
+        "web apps without schema": ", ".join(payload["web_without_schema"]) or "none",
     }
     emit(
         ctx,
         payload=payload,
-        view=result_card(summary, title="Typed package generated", tone="success"),
+        view=result_card(summary, title="Typed client written", tone="success"),
     )
 
 
@@ -81,7 +91,7 @@ def _by_web_app(entries: list[str] | None, *, option: str, value: str) -> dict[s
     for entry in entries or ():
         name, separator, text = entry.partition("=")
         if not separator or not name or not text or name in given:
-            raise typer.BadParameter(f"{option} requires one resource={value} per web app")
+            raise typer.BadParameter(f"{option} takes one WEB={value} per web app")
         given[name] = text
     return given
 

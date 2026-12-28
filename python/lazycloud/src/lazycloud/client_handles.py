@@ -1,34 +1,38 @@
+"""Workloads that another program deployed, in any language.
+
+The packages `lazycloud app export` writes call an app through the classes here.
+"""
+
 from __future__ import annotations
 
-import asyncio
 import base64
-from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from enum import StrEnum
 from functools import partial
 from typing import Annotated, Any, Generic, Literal, TypeVar, overload
-from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, JsonValue, PlainSerializer, TypeAdapter
+from pydantic import JsonValue, PlainSerializer, TypeAdapter
 
 from lazycloud._shared.arguments import read_result
 from lazycloud.abstractions.http_calls import (
-    EndpointResponse,
+    QueryParameters,
+    Response,
     call_body,
     deployed_address,
     request_method,
-    request_timeout,
     send_request,
 )
 from lazycloud.aio import to_thread
-from lazycloud.clients.api import ApiClient
-from lazycloud.contracts.api import ClientContract
-from lazycloud.control import api_client, require_workspace, resolve_control_client_config
-from lazycloud.env import is_local, refuse_on_import
+from lazycloud.control import (
+    api_client,
+    api_session,
+    require_workspace,
+    resolve_control_client_config,
+)
+from lazycloud.env import refuse_on_import
 from lazycloud.session.calls import FunctionCaller, map_arguments
-from lazycloud.session.task import FunctionCall
-from lazycloud.terminal import Terminal
+from lazycloud.session.task import Call
+from lazycloud.terminal import sdk_terminal
 
 R = TypeVar("R")
 
@@ -45,51 +49,36 @@ def _file_argument(value: object) -> JsonValue:
     return file_text(value) if isinstance(value, bytes) else None
 
 
-class ResourceKind(StrEnum):
-    Function = "function"
-    Endpoint = "endpoint"
-    Web = "web"
-
-
-class ResourceManifest(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+@dataclass(frozen=True, slots=True)
+class DeployedFunction(Generic[R]):
+    """A function another program deployed. Calls run its active release."""
 
     app: str
     name: str
-    kind: ResourceKind
-    deployment_id: UUID
-    deployment_version: int
-    release_id: UUID
-    client_contract: ClientContract | None = None
-    methods: tuple[str, ...] = ()
-    timeout_seconds: int | None = None
-
-
-class _FunctionCalls(ABC, Generic[R]):
-    __slots__ = ()
-
-    @abstractmethod
-    def _connect(self) -> FunctionCaller[R]: ...
-
-    def _caller(self) -> FunctionCaller[R]:
-        refuse_on_import("remote function invocation")
-        return self._connect()
+    workspace: str | None = field(default=None, kw_only=True)
+    returns: Any = field(default=Any, kw_only=True)
+    """What its results are read as, by default plain JSON values."""
 
     def remote(self, *args: Any, **kwargs: Any) -> R:
+        """Run one task, print its output as it arrives and return its value."""
         caller = self._caller()
         return caller.run(caller.input(args, kwargs))
 
     async def async_remote(self, *args: Any, **kwargs: Any) -> R:
+        """`remote` for asyncio code."""
         return await to_thread(self.remote, *args, **kwargs)
 
-    def spawn(self, *args: Any, **kwargs: Any) -> FunctionCall[R]:
+    def spawn(self, *args: Any, **kwargs: Any) -> Call[R]:
+        """Submit one task and return its call without waiting for it."""
         caller = self._caller()
         return caller.spawn([caller.input(args, kwargs)])[0]
 
-    async def async_spawn(self, *args: Any, **kwargs: Any) -> FunctionCall[R]:
+    async def async_spawn(self, *args: Any, **kwargs: Any) -> Call[R]:
+        """`spawn` for asyncio code."""
         return await to_thread(self.spawn, *args, **kwargs)
 
-    def spawn_map(self, inputs: Sequence[Any]) -> list[FunctionCall[R]]:
+    def spawn_map(self, inputs: Sequence[Any]) -> list[Call[R]]:
+        """Submit one task per input, in batches, and return the calls in input order."""
         caller = self._caller()
         return caller.spawn([caller.input(map_arguments(value), {}) for value in inputs])
 
@@ -109,55 +98,17 @@ class _FunctionCalls(ABC, Generic[R]):
             return_exceptions=return_exceptions,
         )
 
-
-@dataclass(slots=True)
-class FunctionHandle(_FunctionCalls[R]):
-    """A function of another project, called through its exported types."""
-
-    manifest: ResourceManifest
-    workspace: str
-    read: Callable[[Any], R]
-    _client: ApiClient | None = field(default=None, init=False, repr=False)
-
-    @property
-    def app(self) -> str:
-        return self.manifest.app
-
-    @property
-    def name(self) -> str:
-        return self.manifest.name
-
-    def _connect(self) -> FunctionCaller[R]:
-        if self._client is None:
-            self._client = api_client(resolve_control_client_config(workspace=self.workspace))
+    def _caller(self) -> FunctionCaller[R]:
+        refuse_on_import("remote function invocation")
+        client, workspace = api_session(self.workspace)
         return FunctionCaller(
-            self._client,
-            self.workspace,
-            self.app,
-            self.name,
-            read=self.read,
-            replace=_file_argument,
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class DeployedFunction(_FunctionCalls[R]):
-    """A function another program deployed, in any language. Calls run its active release."""
-
-    app: str
-    name: str
-    returns: Any = Any
-    workspace: str | None = None
-
-    def _connect(self) -> FunctionCaller[R]:
-        config = resolve_control_client_config(workspace=self.workspace)
-        return FunctionCaller(
-            api_client(config),
-            require_workspace(config),
+            client,
+            workspace,
             self.app,
             self.name,
             read=partial(read_result, TypeAdapter(self.returns)),
-            terminal=Terminal(default_enabled=is_local()),
+            terminal=sdk_terminal(),
+            replace=_file_argument,
         )
 
 
@@ -178,74 +129,65 @@ def lookup(
 
     Its results are read as `returns`, or as plain JSON values without it.
     """
-    return DeployedFunction(app, name, returns, workspace)
+    return DeployedFunction(app, name, returns=returns, workspace=workspace)
 
 
-@dataclass(slots=True)
-class _HttpHandle:
-    manifest: ResourceManifest
-    workspace: str
+@dataclass(frozen=True, slots=True)
+class DeployedEndpoint:
+    """An endpoint another program deployed."""
 
-    @property
-    def app(self) -> str:
-        return self.manifest.app
+    app: str
+    name: str
+    methods: Iterable[str] = ()
+    """The methods it answers; POST among them when left out."""
+    timeout: int | None = None
+    """The seconds one request may take; 180 when left out."""
+    workspace: str | None = field(default=None, kw_only=True)
 
-    @property
-    def name(self) -> str:
-        return self.manifest.name
-
-    def _send(
-        self,
-        *,
-        method: str,
-        path: str = "",
-        json_body: object | None = None,
-        data: bytes | str | None = None,
-        headers: Mapping[str, object] | None = None,
-        params: Mapping[str, object] | Iterable[tuple[str, object]] | None = None,
-    ) -> EndpointResponse:
-        config = resolve_control_client_config(workspace=self.workspace)
-        with api_client(config) as client:
-            url, authorized = deployed_address(
-                client, self.workspace, self.app, self.manifest.kind.value, self.name
-            )
-        return send_request(
-            url,
-            method=method,
-            path=path,
-            json_body=json_body,
-            data=data,
-            headers=headers,
-            params=params,
-            token=config.token if authorized else None,
-            timeout_seconds=request_timeout(self.manifest.timeout_seconds),
+    def request(self, *args: Any, **kwargs: Any) -> Response:
+        """Call the endpoint with these arguments as JSON."""
+        return _send(
+            self,
+            "endpoint",
+            method=request_method(self.methods),
+            json=call_body(args, kwargs, reference=_file_argument),
         )
 
-
-class EndpointHandle(_HttpHandle):
-    def request(self, *args: Any, **kwargs: Any) -> EndpointResponse:
-        return self._send(
-            method=request_method(self.manifest.methods),
-            json_body=call_body(args, kwargs, reference=_file_argument),
-        )
-
-    async def async_request(self, *args: Any, **kwargs: Any) -> EndpointResponse:
-        return await asyncio.to_thread(self.request, *args, **kwargs)
+    async def async_request(self, *args: Any, **kwargs: Any) -> Response:
+        """`request` for asyncio code."""
+        return await to_thread(self.request, *args, **kwargs)
 
 
-class WebHandle(_HttpHandle):
+@dataclass(frozen=True, slots=True)
+class DeployedWeb:
+    """A web app another program deployed."""
+
+    app: str
+    name: str
+    timeout: int | None = None
+    """The seconds one request may take; 180 when left out."""
+    workspace: str | None = field(default=None, kw_only=True)
+
     def request(
         self,
         *,
         method: str = "POST",
         path: str = "",
-        json: object | None = None,
-        data: bytes | str | None = None,
+        query: QueryParameters | None = None,
         headers: Mapping[str, object] | None = None,
-        params: Mapping[str, object] | Iterable[tuple[str, object]] | None = None,
-    ) -> EndpointResponse:
-        return self._send(
-            method=method, path=path, json_body=json, data=data, headers=headers, params=params
+        body: bytes | str | None = None,
+        json: object | None = None,
+    ) -> Response:
+        """Send one request to the web app."""
+        return _send(
+            self,
+            "web",
+            method=method,
+            path=path,
+            query=query,
+            headers=headers,
+            body=body,
+            json=json,
         )
 
     async def async_request(
@@ -253,28 +195,50 @@ class WebHandle(_HttpHandle):
         *,
         method: str = "POST",
         path: str = "",
-        json: object | None = None,
-        data: bytes | str | None = None,
+        query: QueryParameters | None = None,
         headers: Mapping[str, object] | None = None,
-        params: Mapping[str, object] | Iterable[tuple[str, object]] | None = None,
-    ) -> EndpointResponse:
-        return await asyncio.to_thread(
+        body: bytes | str | None = None,
+        json: object | None = None,
+    ) -> Response:
+        """`request` for asyncio code."""
+        return await to_thread(
             self.request,
             method=method,
             path=path,
-            json=json,
-            data=data,
+            query=query,
             headers=headers,
-            params=params,
+            body=body,
+            json=json,
         )
 
 
-__all__ = [
-    "DeployedFunction",
-    "EndpointHandle",
-    "FunctionHandle",
-    "ResourceKind",
-    "ResourceManifest",
-    "WebHandle",
-    "lookup",
-]
+def _send(
+    workload: DeployedEndpoint | DeployedWeb,
+    kind: Literal["endpoint", "web"],
+    *,
+    method: str,
+    path: str = "",
+    query: QueryParameters | None = None,
+    headers: Mapping[str, object] | None = None,
+    body: bytes | str | None = None,
+    json: object | None = None,
+) -> Response:
+    config = resolve_control_client_config(workspace=workload.workspace)
+    with api_client(config) as client:
+        url, authorized = deployed_address(
+            client, require_workspace(config), workload.app, kind, workload.name
+        )
+    return send_request(
+        url,
+        method=method,
+        path=path,
+        query=query,
+        headers=headers,
+        body=body,
+        json=json,
+        token=config.token if authorized else None,
+        timeout=workload.timeout,
+    )
+
+
+__all__ = ["DeployedEndpoint", "DeployedFunction", "DeployedWeb", "FileContent", "lookup"]

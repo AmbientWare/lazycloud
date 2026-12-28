@@ -36,7 +36,7 @@ async def lifespan(scope, receive, send):
         await send({"type": message["type"] + ".complete"})
 
 
-service = app.asgi(name="service")(lifespan)
+service = app.web(name="service")(lifespan)
 
 
 @app.realtime(name="talk")

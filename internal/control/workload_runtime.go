@@ -38,17 +38,17 @@ func resolveLifecycle(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) er
 	if spec.Cron != nil {
 		cron, err := schedules.ParseCron(*spec.Cron)
 		if err != nil {
-			return invalidSpec(spec.Name, err.Error())
+			return invalidSpec(spec, err.Error())
 		}
 		if input, ok := requiredInput(spec.ClientContract); ok {
-			return invalidSpec(spec.Name, fmt.Sprintf("a scheduled run passes no inputs, and input %q has no default; give it one or remove cron", input))
+			return invalidSpec(spec, fmt.Sprintf("a scheduled run passes no inputs, and input %q has no default; give it one or remove cron", input))
 		}
 		normalized := cron.String()
 		out.Cron = &normalized
 	}
 	warmFloor := keepsWarmFloor(*out)
 	if spec.KeepWarmSeconds != nil && *spec.KeepWarmSeconds < 0 && !warmFloor && spec.Pod == nil {
-		return invalidSpec(spec.Name, "keep_warm_seconds of -1 is only supported for functions with a warm floor (autoscaler.min_containers above zero)")
+		return invalidSpec(spec, "keep_warm of -1 needs min_containers above zero")
 	}
 	keepWarm := defaultKeepWarmSeconds
 	switch {
@@ -66,7 +66,7 @@ func resolveLifecycle(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) er
 		if strings.TrimSpace(*spec.CallbackUrl) != "" {
 			target, err := callbacks.TargetURL(*spec.CallbackUrl)
 			if err != nil {
-				return invalidSpec(spec.Name, "callback_url "+err.Error())
+				return invalidSpec(spec, "callback_url "+err.Error())
 			}
 			out.CallbackUrl = &target
 		}
@@ -92,7 +92,7 @@ func resolveLifecycle(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) er
 
 // checkHandler takes a spec whose defaults are resolved.
 func checkHandler(spec apitypes.WorkloadSpec) error {
-	invalid := func(reason string) error { return invalidSpec(spec.Name, reason) }
+	invalid := func(reason string) error { return invalidSpec(spec, reason) }
 	switch {
 	case spec.Handler == nil:
 		return invalid("handler is required")

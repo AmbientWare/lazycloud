@@ -77,16 +77,16 @@ func (e *CLIError) Error() string {
 }
 func (e *CLIError) Unwrap() error { return e.Err }
 
-// ConnectionError means a request got no complete answer. The platform may
+// APIConnectionError means a request got no complete answer. The platform may
 // have acted on it.
-type ConnectionError struct {
+type APIConnectionError struct {
 	Method string
 	URL    string
 	Err    error
 }
 
-func (e *ConnectionError) Error() string { return fmt.Sprintf("%s %s: %v", e.Method, e.URL, e.Err) }
-func (e *ConnectionError) Unwrap() error { return e.Err }
+func (e *APIConnectionError) Error() string { return fmt.Sprintf("%s %s: %v", e.Method, e.URL, e.Err) }
+func (e *APIConnectionError) Unwrap() error { return e.Err }
 
 // FunctionNotDeployedError means the workspace has no such function.
 type FunctionNotDeployedError struct{ App, Function, Workspace string }
@@ -160,19 +160,19 @@ type WorkspaceNotFoundError struct{ Workspace string }
 
 func (e *WorkspaceNotFoundError) Error() string { return "workspace not found: " + e.Workspace }
 
-// DeploymentNotFoundError means the workspace has no such deployment.
-type DeploymentNotFoundError struct{ Reference string }
+// WorkloadNotFoundError means the workspace has deployed no such workload.
+type WorkloadNotFoundError struct{ Reference string }
 
-func (e *DeploymentNotFoundError) Error() string { return "deployment not found: " + e.Reference }
+func (e *WorkloadNotFoundError) Error() string { return "workload not found: " + e.Reference }
 
-// AmbiguousDeploymentError means several apps deploy a workload of the name.
-type AmbiguousDeploymentError struct {
+// AmbiguousWorkloadError means several apps deploy a workload of the name.
+type AmbiguousWorkloadError struct {
 	Name string
 	Apps []string
 }
 
-func (e *AmbiguousDeploymentError) Error() string {
-	return fmt.Sprintf("deployment %s exists in apps %s; name its app or use its id", e.Name, strings.Join(e.Apps, ", "))
+func (e *AmbiguousWorkloadError) Error() string {
+	return fmt.Sprintf("workload %s exists in apps %s; name its app or use its id", e.Name, strings.Join(e.Apps, ", "))
 }
 
 // StorageTransferError means bytes did not reach or leave the object store
@@ -265,25 +265,25 @@ func (e *DatabaseNotListedError) Error() string {
 }
 
 // SandboxConnectionError means a sandbox did not start or become ready. It
-// was stopped, unless Cleanup says why that failed.
+// was stopped, unless CleanupError says why that failed.
 type SandboxConnectionError struct {
-	ContainerID string
-	Err         error
-	Cleanup     error
+	ContainerID  string
+	Err          error
+	CleanupError error
 }
 
 func (e *SandboxConnectionError) Error() string {
 	text := fmt.Sprintf("sandbox %s did not become ready: %v", e.ContainerID, e.Err)
-	if e.Cleanup != nil {
-		text += fmt.Sprintf("; stopping it failed: %v", e.Cleanup)
+	if e.CleanupError != nil {
+		text += fmt.Sprintf("; stopping it failed: %v", e.CleanupError)
 	}
 	return text
 }
 func (e *SandboxConnectionError) Unwrap() []error {
-	if e.Cleanup == nil {
+	if e.CleanupError == nil {
 		return []error{e.Err}
 	}
-	return []error{e.Err, e.Cleanup}
+	return []error{e.Err, e.CleanupError}
 }
 
 // SandboxProcessError means a sandbox has no such process, or its command

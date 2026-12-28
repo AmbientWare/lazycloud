@@ -189,7 +189,7 @@ func (s *server) GetWorkloadPerformance(ctx context.Context, req GetWorkloadPerf
 		return nil, err
 	}
 	perf, err := s.owners.Observability.WorkloadPerformance(ctx, ws.ID, uuid.UUID(id),
-		rangeQuery(req.Params.Start, req.Params.End, req.Params.WindowSeconds))
+		rangeQuery(req.Params.Start, req.Params.End, req.Params.StepSeconds))
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +212,7 @@ func (s *server) GetTaskMetrics(ctx context.Context, req GetTaskMetricsRequestOb
 func (s *server) GetTaskActivity(ctx context.Context, req GetTaskActivityRequestObject) (GetTaskActivityResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	activity, err := s.owners.Observability.TaskActivity(ctx, ws.ID,
-		rangeQuery(req.Params.Start, req.Params.End, req.Params.WindowSeconds), req.Params.App)
+		rangeQuery(req.Params.Start, req.Params.End, req.Params.StepSeconds), req.Params.App)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +249,7 @@ func (s *server) GetAccountActivity(ctx context.Context, req GetAccountActivityR
 		return nil, err
 	}
 	q := observability.ActivityQuery{
-		RangeQuery: rangeQuery(req.Params.Start, req.Params.End, req.Params.WindowSeconds),
+		RangeQuery: rangeQuery(req.Params.Start, req.Params.End, req.Params.StepSeconds),
 		Measure:    pick.Value(req.Params.Measure), Limit: pick.Or(req.Params.Limit, 5),
 	}
 	activity, err := s.owners.Observability.AccountActivity(ctx, workspaces, q)

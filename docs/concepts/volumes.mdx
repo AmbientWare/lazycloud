@@ -31,7 +31,7 @@ def save_report(amounts_cents: list[int]) -> dict[str, int]:
 
 if __name__ == "__main__":
     print(save_report.remote([1200, 3500, 800]))
-    reports.get("latest.json", "latest.json")
+    reports.files.download("latest.json", "latest.json")
 ```
 
 ```go Go
@@ -79,7 +79,7 @@ func main() {
 			return err
 		}
 		fmt.Println(summary)
-		return reports.Get(ctx, "latest.json", "latest.json")
+		return reports.Files().Download(ctx, "latest.json", "latest.json")
 	}, app)
 }
 ```
@@ -101,8 +101,8 @@ go run .
 
 The cloud function writes the report, and your machine downloads it to your
 current directory. Within a workspace a volume name always means the same
-files, even from another app. A new name is a new, empty volume, and removing a
-mount or a deployment never deletes stored files. Volumes live
+files, even from another app. A new name is a new, empty volume, and deleting a
+workload that mounts one never deletes stored files. Volumes live
 [with their workspace](/platform/compute#where-a-workload-runs) and bill per
 GiB-month, one line per volume on the Usage page.
 
@@ -117,7 +117,7 @@ from lazycloud import Volume
 
 models = Volume("models", "/models")
 models.create()
-models.put("weights.pt", "weights.pt")
+models.files.upload("weights.pt", "weights.pt")
 ```
 
 ```go Go
@@ -125,7 +125,7 @@ models := lazycloud.Volume{Name: "models", MountPath: "/models"}
 if _, err := models.Create(ctx); err != nil {
 	return err
 }
-if err := models.Put(ctx, "weights.pt", "weights.pt"); err != nil {
+if err := models.Files().Upload(ctx, "weights.pt", "weights.pt"); err != nil {
 	return err
 }
 ```
@@ -139,44 +139,43 @@ reuses an existing volume. Setup like this belongs behind
 
 ## Read and write from your machine
 
-Inside a container a volume is a directory. Locally, the `Volume` object reads
-and writes it:
+Inside a container a volume is a directory. Anywhere else, `files` on the volume
+reads and writes it:
 
 <CodeGroup>
 
 ```python Python
 from app import reports
 
-print(reports.read_text("latest.json"))
-for file in reports.list_path():
-    print(file.path, file.size)
-reports.get("latest.json", "downloaded-report.json")
+print(reports.files.read("latest.json").decode())
+for file in reports.files.list():
+    print(file.path, file.size_bytes)
+reports.files.download("latest.json", "downloaded-report.json")
 ```
 
 ```go Go
-text, err := reports.ReadText(ctx, "latest.json")
+report, err := reports.Files().Read(ctx, "latest.json")
 if err != nil {
 	return err
 }
-fmt.Println(text)
-for file, err := range reports.List(ctx, "") {
+fmt.Println(string(report))
+for file, err := range reports.Files().List(ctx, "") {
 	if err != nil {
 		return err
 	}
 	fmt.Println(file.Path, file.SizeBytes)
 }
-if err := reports.Get(ctx, "latest.json", "downloaded-report.json"); err != nil {
+if err := reports.Files().Download(ctx, "latest.json", "downloaded-report.json"); err != nil {
 	return err
 }
 ```
 
 </CodeGroup>
 
-Listing reads one directory at a time. `put()`, `stat()`, `write_text()`,
-`write_bytes()`, `read_bytes()`, and `move()` cover the rest. `put()` sends large
-files in parts, and `create_multipart_upload()` lets you send the parts yourself.
-`Volume.list_all()` in Python and `lazycloud.Volumes(ctx)` in Go list the
-workspace's volumes.
+Listing reads one directory at a time. `upload()`, `write()`, `stat()`, `move()` and
+`delete()` cover the rest. `upload()` sends large files in parts, and
+`create_multipart_upload()` on the volume lets you send the parts yourself.
+`lazycloud.volumes()` lists the workspace's volumes.
 
 ## Share files between containers
 
@@ -283,17 +282,15 @@ place.
 ```python Python
 from pathlib import Path
 
-from lazycloud import App, CloudBucket, CloudBucketConfig
+from lazycloud import App, CloudBucket
 
 app = App("etl")
 bucket = CloudBucket(
     "my-data-bucket",
     "/data",
-    CloudBucketConfig(
-        access_key="MY_BUCKET_ACCESS_KEY",
-        secret_key="MY_BUCKET_SECRET_KEY",
-        region="us-east-1",
-    ),
+    access_key="MY_BUCKET_ACCESS_KEY",
+    secret_key="MY_BUCKET_SECRET_KEY",
+    region="us-east-1",
 )
 
 
@@ -355,7 +352,7 @@ it asks for.
 
 ## Delete stored data
 
-`remove()` deletes one file and `delete()` the whole volume. Deleting the volume
-fails while a container that hasn't stopped mounts it. A workload that still
-declares the volume creates it empty on its next run. The
-[file commands](/cli/storage#files) work from a terminal too.
+`files.delete()` deletes one file or directory, and `delete()` the whole volume.
+Deleting the volume fails while a container that hasn't stopped mounts it. A
+workload that still declares the volume creates it empty on its next run. The
+[`lazycloud volume` commands](/cli/storage#files) work from a terminal too.

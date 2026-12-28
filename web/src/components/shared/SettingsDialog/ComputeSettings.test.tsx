@@ -21,8 +21,8 @@ const machine: Schemas["Machine"] = {
   lifecycle: "requested",
   lifecycle_message: "Waiting for the host to join",
   lifecycle_at: "2026-12-11T06:50:00Z",
-  cpu: 0,
-  memory: 0,
+  cpu_millis: 0,
+  memory_mib: 0,
   gpu: "",
   gpu_count: 0,
   connected: false,
@@ -56,15 +56,15 @@ function serve() {
   return deletes;
 }
 
-it("removes a machine that never joined, once the removal is confirmed", async () => {
+it("deletes a machine that never joined, once the deletion is confirmed", async () => {
   const deletes = serve();
   renderInWorkspace(<ComputeSettings onUpgrade={() => {}} />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Remove audit-k-machine" }));
-  expect(screen.getByRole("dialog", { name: "Remove audit-k-machine?" })).toBeVisible();
+  fireEvent.click(await screen.findByRole("button", { name: "Delete audit-k-machine" }));
+  expect(screen.getByRole("dialog", { name: "Delete audit-k-machine?" })).toBeVisible();
   expect(deletes).toEqual([]);
-  fireEvent.click(screen.getByRole("button", { name: "Remove machine" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete machine" }));
 
   await waitFor(() => expect(deletes).toEqual([`/v1/machines/${machineId}`]));
-  expect(await screen.findByText("No self-hosted machines connected")).toBeVisible();
+  expect(await screen.findByText("No machines connected")).toBeVisible();
 });

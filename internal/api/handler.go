@@ -130,7 +130,11 @@ func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Log
 	if err != nil {
 		return nil, nil, fmt.Errorf("route the api document: %w", err)
 	}
-	s := &server{owners: owners, cfg: cfg, logger: logger}
+	access, err := accessByOperation(document)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the api document: %w", err)
+	}
+	s := &server{owners: owners, cfg: cfg, logger: logger, access: access}
 	strict := NewStrictHandlerWithOptions(s, []StrictMiddlewareFunc{nameOperation, withQuery, withRequest}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			s.writeError(w, r, fmt.Errorf("%w: %w", errInvalidRequest, err))

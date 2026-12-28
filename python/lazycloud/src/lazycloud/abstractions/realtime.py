@@ -13,11 +13,11 @@ from typing import Annotated, Any, Union, cast, get_args, get_origin
 
 from lazycloud._shared.arguments import parse_json
 from lazycloud._shared.callables import argument_reader, type_hints
-from lazycloud.abstractions.endpoint import (
+from lazycloud.abstractions.web import (
     POSITIONAL_KINDS,
-    ASGIMessage,
-    ASGIReceive,
-    ASGISend,
+    AsgiMessage,
+    AsgiReceive,
+    AsgiSend,
     RealtimeContext,
     accepts_positional,
 )
@@ -32,7 +32,7 @@ class RealtimeApp:
         self.handler = handler
         self.pool = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="realtime")
 
-    async def __call__(self, scope: ASGIMessage, receive: ASGIReceive, send: ASGISend) -> None:
+    async def __call__(self, scope: AsgiMessage, receive: AsgiReceive, send: AsgiSend) -> None:
         if scope.get("type") != "websocket":
             await _send_not_found(send)
             return
@@ -64,7 +64,7 @@ class RealtimeApp:
 
     async def _answers(
         self, context: RealtimeContext, payload: str | bytes
-    ) -> AsyncIterator[ASGIMessage]:
+    ) -> AsyncIterator[AsgiMessage]:
         loop = asyncio.get_running_loop()
         variables = copy_context()
 
@@ -95,13 +95,13 @@ class RealtimeApp:
         return _message_reader(self.handler)
 
 
-async def _send_not_found(send: ASGISend) -> None:
+async def _send_not_found(send: AsgiSend) -> None:
     headers = [(b"content-type", b"text/plain; charset=utf-8")]
     await send({"type": "http.response.start", "status": 404, "headers": headers})
     await send({"type": "http.response.body", "body": b"not found"})
 
 
-def _websocket_payload(message: ASGIMessage) -> str | bytes:
+def _websocket_payload(message: AsgiMessage) -> str | bytes:
     text = message.get("text")
     return text if text is not None else message["bytes"]
 
@@ -137,7 +137,7 @@ def _plain_types(annotation: Any) -> set[Any]:
     return {annotation}
 
 
-def _realtime_answer(output: Any) -> ASGIMessage | None:
+def _realtime_answer(output: Any) -> AsgiMessage | None:
     if output is None:
         return None
     if isinstance(output, bytes | bytearray | memoryview):

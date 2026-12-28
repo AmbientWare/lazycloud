@@ -130,7 +130,7 @@ def run_tests(instance: SandboxInstance) -> SuiteResult:
             as_agent("sh", "-c", TEST_COMMAND),
             cwd=REPO_DIR,
             env=AGENT_ENV,
-            timeout_seconds=TEST_TIMEOUT_SECONDS,
+            timeout=TEST_TIMEOUT_SECONDS,
         )
     except SandboxProcessTimeoutError:
         return SuiteResult(passed=False, output=f"Stopped after {TEST_TIMEOUT_SECONDS} seconds.")
@@ -157,14 +157,14 @@ def download_patch(instance: SandboxInstance, base_commit: str, target: Path) ->
         ),
         cwd=REPO_DIR,
         env=AGENT_ENV,
-        timeout_seconds=120,
+        timeout=120,
     )
-    size = instance.fs.stat_file(PATCH_PATH).size
+    size = instance.files.stat(PATCH_PATH).size_bytes
     if size == 0:
         return None
     if size > MAX_PATCH_BYTES:
         raise PatchTooLargeError(f"the change is {size} bytes; the limit is {MAX_PATCH_BYTES}")
-    instance.fs.download_file(PATCH_PATH, target)
+    instance.files.download(PATCH_PATH, target)
     return target
 
 

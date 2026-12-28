@@ -19,7 +19,7 @@ class SalesSummary(BaseModel):
     total_cents: int
 
 
-@app.function(cpu=1, memory="256Mi", timeout_seconds=60, retries=0)
+@app.function(cpu=1, memory="256Mi", timeout=60, retries=0)
 def summarize_sales(amounts_cents: list[int]) -> SalesSummary:
     print(f"Summarizing {len(amounts_cents)} sales")
     return SalesSummary(sales=len(amounts_cents), total_cents=sum(amounts_cents))
@@ -69,7 +69,7 @@ The call runs in a cloud container, streams its logs to your terminal, and
 returns three sales totaling 5500 cents. In code, `.remote()` makes the same call
 and `.local()` runs the function in your own process. Python also has
 `async_remote()` for async code, and calling the function plainly runs it locally.
-[Where a call goes](/concepts#where-a-call-goes) covers previews and deployments.
+[Where a call goes](/concepts#where-a-call-goes) covers previews and deployed versions.
 
 A function fits batch jobs, background work, and GPU tasks that your code or a
 person calls; HTTP callers suit an [endpoint](/concepts/endpoints), and recurring
@@ -116,10 +116,10 @@ calls and `gather` collects their values:
 <CodeGroup>
 
 ```python Python
-from lazycloud import FunctionCall
+from lazycloud import gather
 
 calls = summarize_sales.spawn_map([([1200, 3500],), ([800, 900],)])
-print(FunctionCall.gather(*calls))
+print(gather(*calls))
 ```
 
 ```go Go
@@ -169,7 +169,7 @@ var countWords = app.Function("count_words", func(ctx context.Context, in CountI
 	CPU:             1,
 	Memory:          "512Mi",
 	MaxPendingTasks: 1000,
-	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: 20, TasksPerContainer: 1},
+	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: new(20), TasksPerContainer: 1},
 })
 ```
 
@@ -186,7 +186,7 @@ A `.map()` over 1,000 texts now runs on up to 20 containers at once.
 
 ```python Python
 call = summarize_sales.spawn([1200, 3500, 800])
-print(call.task_id)
+print(call.id)
 value = call.get()
 ```
 
@@ -425,7 +425,7 @@ URL instead.
 
 ## Retry a failed call
 
-`timeout_seconds` caps one attempt and `retries`, 3 by default, adds attempts
+`timeout` caps one attempt and `retries`, 3 by default, adds attempts
 after a failure; see [Timeouts and retries](/concepts/timeouts-and-retries).
 
 ## Load a model once per container
@@ -478,8 +478,8 @@ task. Per-call hooks are `on_running`, `on_success`, `on_error`, `on_retry`,
 `on_failure`, and `on_finish`. Each option takes several hooks as well as one. An
 error from `on_start` stops the container from serving, and one from any other
 hook is only logged. An attempt that timed out runs no hook after its limit. Inside
-the function or a per-call hook, `lazycloud.current_task_id()` in Python and
-`lazycloud.TaskID(ctx)` in Go return the current call's ID.
+the function or a per-call hook, `lazycloud.current_task_id()` returns the current
+call's task ID.
 
 ## Clean up when a container stops
 
@@ -522,16 +522,16 @@ never runs it, so save anything that must last in the function itself.
 
 ## Stop a function
 
-`lazycloud task cancel` cancels one queued or running call, and `task stop`
-takes several. A deployed function stays callable until stopped:
+`lazycloud task cancel` cancels queued or running calls by task ID. A deployed
+function stays callable until stopped:
 
 ```bash
-lazycloud deployment stop summarize_sales
-lazycloud deployment delete summarize_sales
+lazycloud workload stop summarize_sales
+lazycloud workload delete summarize_sales
 ```
 
-`stop` keeps the definition for `deployment start`.
-[`--prune`](/concepts/apps#remove-workloads) removes a function deleted from
+`stop` keeps the definition for `workload start`.
+[`--prune`](/concepts/apps#delete-workloads) deletes a function that is gone from
 the code.
 
 ## Set what every workload shares

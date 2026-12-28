@@ -180,7 +180,7 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
           className="min-h-11 shrink-0 bg-card px-2"
         >
           {showsInvoke ? <LinearTab value="invoke">Invoke</LinearTab> : null}
-          {isPod ? <LinearTab value="instances">Instances</LinearTab> : null}
+          {isPod ? <LinearTab value="containers">Containers</LinearTab> : null}
           <LinearTab value="versions">Versions</LinearTab>
           <LinearTab value="configuration">Configuration</LinearTab>
           {showsCall ? <LinearTab value="call">Call</LinearTab> : null}
@@ -195,7 +195,7 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
         ) : null}
 
         {isPod ? (
-          <TabsContent value="instances" className="m-0 min-h-0 flex-1 overflow-hidden">
+          <TabsContent value="containers" className="m-0 min-h-0 flex-1 overflow-hidden">
             <PodInstances
               workspace={workspace.name}
               workload={workload}
@@ -255,7 +255,7 @@ function defaultInspectorTab(
   { workload, release }: Schemas["WorkloadDetail"],
   showsInvoke: boolean,
 ): string {
-  if (workload.kind === "pod") return "instances";
+  if (workload.kind === "pod") return "containers";
   if (showsInvoke && !release.spec.cron) return "invoke";
   return "versions";
 }

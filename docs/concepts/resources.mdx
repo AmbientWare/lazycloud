@@ -13,7 +13,7 @@ from lazycloud import App
 app = App("render")
 
 
-@app.function(cpu=(1, 4), memory=("2Gi", "8Gi"), disk="20Gi")
+@app.function(cpu=1, cpu_limit=4, memory="2Gi", memory_limit="8Gi", disk="20Gi")
 def render(scene: dict[str, float]) -> str:
     ...
 ```
@@ -50,10 +50,10 @@ func main() { lazycloud.Main(nil, app) }
 </CodeGroup>
 
 `cpu` and `memory` are reservations the container always keeps, each with an
-optional ceiling. This function reserves 1 CPU and 2 GiB, is throttled at 4 CPUs,
+optional limit. This function reserves 1 CPU and 2 GiB, is throttled at 4 CPUs,
 and is killed above 8 GiB.
 Smaller reservations start faster. One CPU is one physical core, two vCPUs on
-LazyCloud hosts. Volumes and cloud buckets add to the memory reservation, as
+LazyCloud's machines. Volumes and cloud buckets add to the memory reservation, as
 [memory for mounts](/concepts/volumes#memory-for-mounts) explains.
 
 `disk` caps a container's scratch space, which is gone when the container
@@ -111,10 +111,10 @@ Each model bills at its own rate, so a fallback can cost more than the first cho
 `gpu_count` sets GPUs per container, and your [plan](/platform/plans) sets how many
 GPUs run at once.
 
-The platform fleet runs T4, A10G, L4 and L40S; the
+LazyCloud's machines have T4, A10G, L4 and L40S; the
 [pricing page](https://lazycloud.dev/pricing) lists the others as coming soon.
 They run now on [your own machines](/platform/compute) or a connected AWS
-account. On the fleet, a deployment that names only coming-soon models is
+account. Anywhere else, a deploy that names only coming-soon models is
 refused.
 
 ## Preemptible capacity
@@ -122,7 +122,7 @@ refused.
 Workloads run on cheaper preemptible capacity by default, which the provider can
 reclaim without notice. A preempted function call retries, and a preempted
 endpoint container is replaced, so functions that are safe to repeat lose
-little. `preemptible=False` in Python and `Preemptible: new(false)` in Go keep a
+little. Setting `preemptible` to false keeps a
 workload on capacity that isn't reclaimed, at a CPU and memory
 [premium](/platform/plans#compute-pricing).
 
@@ -136,8 +136,8 @@ Two options narrow that:
 - `region` and `availability_zone` pin placement within the workspace's cloud.
   Regions are `"us-east"`, `"us-west"`, `"eu-central"`, `"eu-north"`, and
   `"ap-southeast"`. Pinning costs more, needs a plan that allows it, and can't
-  combine with `machine`. Only `"us-east"` and `"us-west"` have managed
-  capacity today, so a workload pinned elsewhere waits.
+  combine with `machine`. Only `"us-east"` and `"us-west"` have LazyCloud's
+  machines today, so a workload pinned elsewhere waits.
 
 ## Defaults
 
@@ -157,7 +157,7 @@ A container of a scheduled function stops as soon as a run finishes. `disk` has 
 default.
 
 A devbox takes the pod defaults except where
-[its page](/concepts/dev-machines#what-a-devbox-defaults-to) says otherwise. You
+[its page](/concepts/devboxes#what-a-devbox-defaults-to) says otherwise. You
 always set its memory and root disk size.
 
 Idle time on a function, endpoint, web app, or realtime handler can be `0`, to stop at
@@ -172,44 +172,45 @@ a row says otherwise. Pods and sandboxes take the sizing, storage, and placement
 options, and their pages list the rest.
 
 In Python an option is a keyword argument, and times are in seconds. In Go it is a
-field of the workload's options struct, and times are a `time.Duration` in whole
-seconds. A Go field whose zero value means something is a pointer, so that leaving
-it out keeps the default: `Retries: new(0)`, `KeepWarm: new(5 * time.Minute)`.
+field of the workload's options struct with the same name, `KeepWarm` for `keep_warm`
+and `CPULimit` for `cpu_limit`, and times are a `time.Duration` in whole seconds. A
+Go field whose zero value means something is a pointer, so that leaving it out keeps
+the default: `Retries: new(0)`, `KeepWarm: new(5 * time.Minute)`.
 
-| Python | Go | What it does |
-| --- | --- | --- |
-| `image` | `Image` | [Container image](/concepts/images). |
-| `name` | The first argument | Workload name. Python takes the decorated function's name without one. |
-| `cpu` | `CPU`, `CPULimit` | CPUs reserved, and an optional ceiling: `cpu=(1, 4)` in Python. |
-| `memory` | `Memory`, `MemoryLimit` | Memory reserved, such as `"512Mi"`, and an optional ceiling: `memory=("2Gi", "8Gi")` in Python. |
-| `disk` | `Disk` | Scratch disk, such as `"20Gi"`. |
-| `gpu` | `GPU` | GPU model, or a preference list. |
-| `gpu_count` | `GPUCount` | GPUs per container. Set it with a GPU model. |
-| `timeout_seconds` | `Timeout` | Limit for one call or request. |
-| `retries`, `retry_policy` | `Retries`, `RetryPolicy` | Extra attempts after a failure. Functions and endpoints. See [retries](/concepts/timeouts-and-retries). |
-| `retry_delay_seconds` | `RetryDelay` | The wait between attempts. |
-| `keep_warm` | `KeepWarm` | How long an idle container waits for the next call. |
-| `concurrency` | `Concurrency` | Calls or requests served at once, per container on functions and per worker elsewhere. |
-| `in_process` | `InProcess` | Run a function's concurrent calls in one process. |
-| `workers` | `Workers` | Server processes per container. Not on functions. |
-| `autoscaler` | `Autoscaler` | Container floor, ceiling, and load per container. See [Scaling](/concepts/scaling). |
-| `max_pending_tasks` | `MaxPendingTasks` | Queued calls before new ones are refused. |
-| `cron` | `Cron` | A [schedule](/concepts/schedules). Functions only. |
-| `route`, `methods` | `Route`, `Methods` | The path and HTTP methods an endpoint answers. |
-| `env` | `Env` | Plain environment variables. |
-| `secrets` | `Secrets` | [Secret](/concepts/secrets) names, injected as environment variables. |
-| `volumes` | `Volumes` | [Volume and cloud bucket](/concepts/volumes) mounts. |
-| `databases` | `Databases` | [Databases](/concepts/databases) and their credentials. |
-| `on_start` | `OnStart` | Runs before a container accepts work. See [lifecycle hooks](/concepts/functions#load-a-model-once-per-container). |
-| `on_stop` | `OnStop` | Runs [before a container stops](/concepts/functions#clean-up-when-a-container-stops). |
-| `on_running` to `on_finish` | `OnRunning` to `OnFinish` | [Hooks](/concepts/functions#load-a-model-once-per-container) around each call. Functions only. |
-| `authorized` | `Authorized` | Whether HTTP calls need a workspace bearer token, or a signed-in browser of a workspace member or of a viewer given the app. |
-| `domain` | `Domain` | [Custom domain](/platform/domains). Endpoints, web apps, and realtime. |
-| `callback_url` | `CallbackURL` | Webhook called with [task events](/concepts/tasks-and-logs#callbacks). |
-| `checkpoint_enabled` | `Checkpoint` | Start new containers from a [checkpoint](/concepts/cold-starts#load-once-per-container). Not on functions. |
-| `inputs`, `outputs` | The handler's types | Schemas for clients and validation. Python reads them from type hints without these. Functions and endpoints. |
-| `docker_enabled` | `Docker` | Give the container its own Docker daemon. Not with a checkpoint. |
-| `preemptible` | `Preemptible` | Allow reclaimable capacity, on by default. |
-| `machine` | `Machine` | A joined machine this workload must run on. |
-| `region`, `availability_zone` | `Region`, `AvailabilityZone` | Placement inside the workspace's cloud. |
-| `metadata` | `Metadata` | Custom metadata stored with the deployment. |
+| Option | What it does |
+| --- | --- |
+| `image` | [Container image](/concepts/images). |
+| `name` | Workload name, given first. A Python function or endpoint takes the decorated function's name without one. |
+| `cpu`, `cpu_limit` | CPUs reserved, and the number at which the container is throttled. |
+| `memory`, `memory_limit` | Memory reserved, such as `"512Mi"`, and the size at which the container is stopped. |
+| `disk` | Limit on scratch disk, such as `"20Gi"`. Not on devboxes, where `root_disk` sizes the disk. |
+| `gpu` | GPU model, or a preference list. |
+| `gpu_count` | GPUs per container. Set it with a GPU model. |
+| `timeout` | Limit for one call or request. |
+| `retries`, `retry_policy` | Extra attempts after a failure. Functions and endpoints. See [retries](/concepts/timeouts-and-retries). |
+| `retry_delay` | The wait between attempts. |
+| `keep_warm` | How long an idle container waits for the next call. |
+| `concurrency` | Calls or requests served at once, per container on functions and per worker elsewhere. |
+| `in_process` | Run a function's concurrent calls in one process. |
+| `workers` | Server processes per container. Not on functions. |
+| `autoscaler` | Fewest and most containers, and the load each takes. See [Scaling](/concepts/scaling). |
+| `max_pending_tasks` | Queued calls before new ones are refused. |
+| `cron` | A [schedule](/concepts/schedules). Functions only. |
+| `route`, `methods` | The path and HTTP methods an endpoint answers. |
+| `env` | Plain environment variables. |
+| `secrets` | [Secret](/concepts/secrets) names, injected as environment variables. |
+| `volumes` | [Volume and cloud bucket](/concepts/volumes) mounts. |
+| `databases` | [Databases](/concepts/databases) and their credentials. |
+| `on_start` | Runs before a container accepts work. See [lifecycle hooks](/concepts/functions#load-a-model-once-per-container). |
+| `on_stop` | Runs [before a container stops](/concepts/functions#clean-up-when-a-container-stops). |
+| `on_running` to `on_finish` | [Hooks](/concepts/functions#load-a-model-once-per-container) around each call. Functions only. |
+| `authorized` | Whether HTTP calls need an access token, or a signed-in browser of a workspace member or of a viewer given the app. |
+| `domain` | [Custom domain](/platform/domains). Endpoints, web apps, and realtime. |
+| `callback_url` | URL called with [task events](/concepts/tasks-and-logs#callbacks). |
+| `checkpoint` | Start new containers from a [checkpoint](/concepts/cold-starts#load-once-per-container). Not on functions. |
+| `inputs`, `outputs` | Schemas for clients and validation, in Python only. Without them Python reads the type hints, and Go always reads the handler's types. Functions and endpoints. |
+| `docker` | Give the container its own Docker daemon. Not with a checkpoint. |
+| `preemptible` | Allow reclaimable capacity, on by default. |
+| `machine` | A joined machine this workload must run on. |
+| `region`, `availability_zone` | Placement inside the workspace's cloud. |
+| `metadata` | Custom metadata stored with each version. |

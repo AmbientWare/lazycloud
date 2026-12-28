@@ -395,7 +395,7 @@ function ConnectionActions({
               icon={<Trash2 />}
               onClick={() => onConfirm("remove")}
             >
-              {connection.active_authorization ? "Remove connection" : "Cancel setup"}
+              {connection.active_authorization ? "Disconnect" : "Cancel setup"}
             </Button>
           ) : null}
         </div>

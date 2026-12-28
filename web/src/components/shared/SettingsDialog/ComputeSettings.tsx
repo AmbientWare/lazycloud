@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cloud, CloudCog, Plus, Server, Trash2 } from "lucide-react";
 
 import {
-  awsConnectionIsRemoving,
+  awsConnectionIsDisconnecting,
   awsConnectionIsUsable,
   awsConnectionPresentation,
   awsSetupStep,
@@ -230,7 +230,7 @@ function CloudProviderRow({
   const { ready, pending } = counts;
   const presentation = awsConnectionPresentation(connection);
   const usable = awsConnectionIsUsable(connection);
-  const removing = awsConnectionIsRemoving(connection);
+  const removing = awsConnectionIsDisconnecting(connection);
   const actionLabel = connectionActionLabel(connection);
   const settingUp = !connection.active_authorization && awsSetupStep(connection) !== null;
 
@@ -330,7 +330,7 @@ function CloudInstances({ instances }: { instances: ComputeInstance[] }) {
               </span>
               <div className="text-left text-2xs text-muted-foreground sm:text-right">
                 <p className="font-mono text-foreground">
-                  {formatCpu(instance.cpu_millicores)} · {formatMemoryMib(instance.memory_mb)}
+                  {formatCpu(instance.cpu_millis)} · {formatMemoryMib(instance.memory_mib)}
                 </p>
                 <LiveRelativeTime value={instance.launched_at ?? instance.created_at} />
               </div>
@@ -359,7 +359,7 @@ function SelfHostedPanel({
 }) {
   return (
     <Panel
-      title="Self-hosted machines"
+      title="Your machines"
       pending={loading}
       action={
         <Button size="sm" variant="outline" icon={<Server />} onClick={onJoin}>
@@ -372,15 +372,15 @@ function SelfHostedPanel({
       {loading ? (
         <RowsSkeleton rows={2} height="h-10" />
       ) : error ? (
-        <ApiErrorNotice error={error} title="Could not load self-hosted machines" />
+        <ApiErrorNotice error={error} title="Could not load your machines" />
       ) : machines.length === 0 ? (
         <PanelEmpty
-          message="No self-hosted machines connected"
+          message="No machines connected"
           detail="Join a machine to run workloads on your own hardware."
           className="min-h-full p-4"
         />
       ) : (
-        <ul aria-label="Self-hosted machines" className="divide-y divide-border">
+        <ul aria-label="Your machines" className="divide-y divide-border">
           {machines.map((machine) => (
             <li
               key={machine.id}
@@ -413,7 +413,7 @@ function SelfHostedPanel({
               </span>
               <p className="font-mono text-2xs text-muted-foreground sm:text-right">
                 {machine.architecture ? `${machine.architecture} · ` : ""}
-                {formatCpu(machine.cpu)} · {formatMemoryMib(machine.memory)}
+                {formatCpu(machine.cpu_millis)} · {formatMemoryMib(machine.memory_mib)}
               </p>
               <span className="flex flex-wrap items-center gap-2">
                 <Button
@@ -429,10 +429,10 @@ function SelfHostedPanel({
                   variant="outline"
                   size="sm"
                   icon={<Trash2 />}
-                  aria-label={`Remove ${machine.name || machine.id}`}
+                  aria-label={`Delete ${machine.name || machine.id}`}
                   onClick={() => onRemove(machine)}
                 >
-                  Remove
+                  Delete
                 </Button>
               </span>
             </li>
@@ -456,13 +456,13 @@ function RemoveMachineDialog({ machine, onClose }: { machine: Machine; onClose: 
     <ConfirmDialog
       open
       onCancel={onClose}
-      title={`Remove ${machine.name || machine.id}?`}
+      title={`Delete ${machine.name || machine.id}?`}
       description={
         machine.lifecycle === "requested"
-          ? "Its install command stops working. Generate a new one to join the host."
-          : "Its containers stop and its credential is revoked. Pinned runs fail. Deployments wait for a machine with this name to join again."
+          ? "Its install command stops working. Generate a new one to join the machine."
+          : "Its containers stop and its credential is revoked. Pinned tasks fail. Workloads wait for a machine with this name to join again."
       }
-      confirmLabel="Remove machine"
+      confirmLabel="Delete machine"
       icon={<Trash2 />}
       pending={remove.isPending}
       error={remove.error}
@@ -477,11 +477,7 @@ function SettingsSkeleton() {
       <Panel pending title="Connected clouds" className="min-h-56 shrink-0 sm:min-h-0 sm:flex-1">
         <RowsSkeleton rows={2} height="h-10" />
       </Panel>
-      <Panel
-        pending
-        title="Self-hosted machines"
-        className="min-h-56 shrink-0 sm:min-h-0 sm:flex-1"
-      >
+      <Panel pending title="Your machines" className="min-h-56 shrink-0 sm:min-h-0 sm:flex-1">
         <RowsSkeleton rows={2} height="h-10" />
       </Panel>
     </div>

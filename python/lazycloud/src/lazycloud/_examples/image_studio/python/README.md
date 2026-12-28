@@ -1,7 +1,7 @@
 # Image studio
 
 A web app that turns prompts into images with FLUX.2 [klein] 4B. One CPU
-deployment serves the Next.js page and the FastAPI routes behind it. Each job
+web app serves the Next.js page and the FastAPI routes behind it. Each job
 runs as a GPU function call, the page follows its progress over a WebSocket,
 and finished images stay in a gallery for seven days. Any image can become a
 public link that expires.
@@ -27,7 +27,7 @@ images each.
 
 The studio container stops two minutes after the last request, and the GPU
 container five minutes after the last job. The cleanup schedule runs nightly at
-04:00 UTC. Stop it with `lazycloud deployment stop delete_expired_images`.
+04:00 UTC. Stop it with `lazycloud workload stop delete_expired_images`.
 
 Clean up with `lazycloud app delete image_studio`, which asks first, then
 delete the `image-studio-models` and `image-studio-gallery` volumes, the

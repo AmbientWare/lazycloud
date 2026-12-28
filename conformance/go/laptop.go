@@ -37,7 +37,7 @@ var laptop = map[string]func(context.Context) any{
 		}
 		return map[string]any{
 			"prepared": prepared != "", "plan": plan, "deployed": deployed,
-			"version": must(lazycloud.Deployments{App: "conformance_release"}.Get(ctx, "add")).Version,
+			"version": must(lazycloud.Workloads{App: "conformance_release"}.Get(ctx, "add")).Version,
 		}
 	},
 	"lacking": func(ctx context.Context) any {
@@ -49,27 +49,27 @@ var laptop = map[string]func(context.Context) any{
 		return map[string]any{"planned": planned, "refused": isA[*lazycloud.DeploymentRefusedError](err)}
 	},
 	"versions": func(ctx context.Context) any {
-		workloads := lazycloud.Deployments{App: "conformance"}
+		workloads := lazycloud.Workloads{App: "conformance"}
 		get := func(reference string) lazycloud.WorkloadInfo { return must(workloads.Get(ctx, reference)) }
 		refused := func(_ any, err error) string { return refusal(err) }
 		first := get("spare")
-		must(spare.Deploy(ctx, lazycloud.DeployOptions{}))
+		must(spare.Deploy(ctx, lazycloud.WorkloadDeployOptions{}))
 		second := get("spare")
 		call := must(must(workloads.Submit(ctx, "spare-v1", lazycloud.Args{})).Info(ctx))
 		_, unknown := workloads.Get(ctx, "spare-v9")
 		_, nobody := workloads.Get(ctx, "nobody")
 		_, uncalled := workloads.Submit(ctx, "spare-v9", lazycloud.Args{})
-		_, shared := lazycloud.Deployments{}.Get(ctx, "add")
+		_, shared := lazycloud.Workloads{}.Get(ctx, "add")
 		seen := map[string]any{
 			"got":      []any{first.Name, first.Kind, first.Version},
-			"by_id":    must(lazycloud.Deployments{}.Get(ctx, first.ID.String())).Name,
+			"by_id":    must(lazycloud.Workloads{}.Get(ctx, first.ID.String())).Name,
 			"deployed": []any{second.Version, get("spare-v1").Version},
 			"called":   []any{call.Version, call.ReleaseID == *first.ReleaseID},
 			"unknown": []bool{
-				isA[*lazycloud.DeploymentNotFoundError](unknown), isA[*lazycloud.DeploymentNotFoundError](nobody),
-				isA[*lazycloud.DeploymentNotFoundError](uncalled),
+				isA[*lazycloud.WorkloadNotFoundError](unknown), isA[*lazycloud.WorkloadNotFoundError](nobody),
+				isA[*lazycloud.WorkloadNotFoundError](uncalled),
 			},
-			"in_two_apps": isA[*lazycloud.AmbiguousDeploymentError](shared),
+			"in_two_apps": isA[*lazycloud.AmbiguousWorkloadError](shared),
 			"one_version": []string{
 				refused(workloads.Stop(ctx, "spare-v1")), refused(workloads.Delete(ctx, "spare-v1")), refused(workloads.Delete(ctx, "spare-v2")),
 			},
@@ -92,7 +92,7 @@ var laptop = map[string]func(context.Context) any{
 	"crowd":   func(ctx context.Context) any { return all(waitForever.Map(ctx, make([]lazycloud.None, 2))) },
 	"stopped": func(ctx context.Context) any {
 		container := lazycloud.Container{ID: string(must(closing.Request(ctx, lazycloud.None{})).Body)}
-		must(container.Attach(ctx))
+		must(container.Attach(ctx, lazycloud.AttachOptions{}))
 		return orNull(endings.Get(ctx, container.ID))
 	},
 	"previewed": func(ctx context.Context) any {
@@ -105,12 +105,12 @@ var laptop = map[string]func(context.Context) any{
 		return map[string]any{"failed": refusal(err), "next": ran.String() == os.Getenv("CONFORMANCE_PREVIEW")}
 	},
 	"synced": func(ctx context.Context) any {
-		_, err := lazycloud.Container{ID: os.Args[2]}.AttachSync(ctx, os.Args[3])
+		_, err := lazycloud.Container{ID: os.Args[2]}.Attach(ctx, lazycloud.AttachOptions{SyncDir: os.Args[3]})
 		return err == nil
 	},
 	"requests": func(ctx context.Context) any {
 		answer := must(greet.Request(ctx, greeted{Name: "ada", Times: 2}))
-		deployed := must(edition.Deploy(ctx, lazycloud.DeployOptions{})).Releases[0]
+		deployed := must(edition.Deploy(ctx, lazycloud.WorkloadDeployOptions{})).Releases[0]
 		latest := must(edition.Request(ctx, lazycloud.None{}, lazycloud.Target{Via: lazycloud.ViaDeployed, Version: *deployed.Version}))
 		first := must(edition.Request(ctx, lazycloud.None{}, lazycloud.Target{Via: lazycloud.ViaDeployed, Version: 1}))
 		page := must(site.Request(ctx, lazycloud.WebRequest{Method: http.MethodGet, Path: "/about"}))
@@ -134,8 +134,8 @@ var laptop = map[string]func(context.Context) any{
 		return map[string]any{"values": values, "repeated": repeated, "deleted": refusal(err)}
 	},
 	"scaling": func(ctx context.Context) any {
-		paused := must(held.Pause(ctx))
-		resumed := must(held.Resume(ctx, 0))
+		paused := must(held.Stop(ctx))
+		resumed := must(held.Start(ctx, 0))
 		scaled := must(held.Scale(ctx, 2))
 		must(held.Delete(ctx))
 		return map[string]any{
@@ -144,10 +144,10 @@ var laptop = map[string]func(context.Context) any{
 	},
 	"sandboxes": func(ctx context.Context) any {
 		box := must(scratch.Create(ctx, lazycloud.SandboxRun{}))
-		defer func() { check(box.Terminate(context.WithoutCancel(ctx))) }()
+		defer func() { check(box.Stop(context.WithoutCancel(ctx))) }()
 		blocked := must(box.SetNetwork(ctx, lazycloud.Network{BlockNetwork: true}))
 		opened := must(box.SetNetwork(ctx, lazycloud.Network{}))
-		check(box.SetTTL(ctx, 10*time.Minute))
+		check(box.SetKeepWarm(ctx, 10*time.Minute))
 		listed := slices.ContainsFunc(all(lazycloud.Sandboxes(ctx, "conformance")),
 			func(info lazycloud.SandboxInfo) bool { return info.ID.String() == box.ID })
 		return map[string]any{
@@ -158,20 +158,20 @@ var laptop = map[string]func(context.Context) any{
 	},
 	"snapshots": func(ctx context.Context) any {
 		box := must(scratch.Create(ctx, lazycloud.SandboxRun{}))
-		defer func() { check(box.Terminate(context.WithoutCancel(ctx))) }()
+		defer func() { check(box.Stop(context.WithoutCancel(ctx))) }()
 		check(box.Files.Write(ctx, "kept.txt", []byte("kept"), 0))
-		snapshot := must(box.SnapshotMemory(ctx))
+		snapshot := must(box.Snapshot(ctx))
 		// Saving an image takes as long as it is large.
-		must(box.Run(ctx, lazycloud.SandboxCommand{Args: []string{"rm", "-rf", "/opt/runtime-python"}}))
+		must(box.Run(ctx, lazycloud.SandboxCommand{Command: []string{"rm", "-rf", "/opt/runtime-python"}}))
 		saved := must(box.CreateImage(ctx))
 		check(os.Setenv(savedImage, saved))
 		copied := must(replica.Create(ctx, lazycloud.SandboxRun{}))
 		inImage := string(must(copied.Files.Read(ctx, "kept.txt")))
-		check(copied.Terminate(ctx))
-		restored := must(scratch.CreateFromSnapshot(ctx, snapshot, lazycloud.SandboxConnect{}))
+		check(copied.Stop(ctx))
+		restored := must(scratch.CreateFromSnapshot(ctx, snapshot, 0))
 		kept := string(must(restored.Files.Read(ctx, "kept.txt")))
-		check(restored.Terminate(ctx))
-		check(lazycloud.DeleteMemorySnapshot(ctx, snapshot))
+		check(restored.Stop(ctx))
+		check(lazycloud.DeleteSnapshot(ctx, snapshot))
 		return map[string]any{"image": inImage, "snapshot": kept, "new": restored.ID != box.ID}
 	},
 	"artifacts": func(ctx context.Context) any {
@@ -195,17 +195,17 @@ var laptop = map[string]func(context.Context) any{
 		return map[string]any{"name": filepath.Base(saved.Path), "members": members, "id": saved.ID, "public": err == nil}
 	},
 	"docker": func(ctx context.Context) any {
-		box := must(lazycloud.ConnectSandbox(ctx, os.Args[2], lazycloud.SandboxConnect{}))
+		box := must(lazycloud.ConnectSandbox(ctx, os.Args[2], 0))
 		docker := box.Docker
 		stack, elsewhere := docker.Compose("", ""), docker.Compose("dev.yml", "/srv")
 		must(docker.Images(ctx))
 		must(docker.Run(ctx, lazycloud.DockerRun{
-			Image: "nginx", Command: []string{"serve", "a b"}, Name: "web", Detach: true, Remove: true, Dir: "/srv",
+			Image: "nginx", Command: []string{"serve", "a b"}, Name: "web", Detach: true, Remove: true, CWD: "/srv",
 			Ports: map[string]string{"127.0.0.1:53": "53/udp", "8080": "80"}, Env: map[string]string{"A": "x=1", "B": "2"},
 			Volumes: map[string]string{"/data": "/d:ro"},
 		}))
 		must(docker.Run(ctx, lazycloud.DockerRun{Image: "nginx"}))
-		must(docker.Build(ctx, lazycloud.DockerBuild{Tag: "app", Context: "web", Dockerfile: "web/Dockerfile", Args: map[string]string{"V": "1"}}))
+		must(docker.Build(ctx, lazycloud.DockerBuild{Tag: "app", Context: "web", Dockerfile: "web/Dockerfile", BuildArgs: map[string]string{"V": "1"}}))
 		must(docker.Build(ctx, lazycloud.DockerBuild{Tag: "app"}))
 		must(docker.Pull(ctx, "nginx"))
 		must(docker.Push(ctx, "nginx"))
@@ -229,7 +229,7 @@ var laptop = map[string]func(context.Context) any{
 		must(elsewhere.FollowLogs(ctx, lazycloud.ComposeLogs{}))
 		must(stack.Ps(ctx))
 		must(stack.Build(ctx, lazycloud.ComposeBuild{NoCache: true, Pull: true}))
-		must(box.RunCode(ctx, lazycloud.SandboxCode{Code: "print(1)", Dir: "/srv", Env: map[string]string{"A": "1"}}))
+		must(box.RunCode(ctx, lazycloud.SandboxCode{Code: "print(1)", CWD: "/srv", Env: map[string]string{"A": "1"}}))
 		return services
 	},
 	"images": func(ctx context.Context) any {
@@ -276,10 +276,10 @@ var laptop = map[string]func(context.Context) any{
 		return [][]string{created, listed()}
 	},
 	"databases": func(ctx context.Context) any {
-		orders := lazycloud.Postgres{Name: "laptop-orders", Disk: "20Gi"}.Manage()
+		orders := lazycloud.Postgres{Name: "laptop-orders", Disk: "20Gi"}
 		_, unknown := orders.Get(ctx)
 		made := must(orders.Create(ctx))
-		_, engine := lazycloud.Valkey{Name: "laptop-orders"}.Manage().Get(ctx)
+		_, engine := lazycloud.Valkey{Name: "laptop-orders"}.Get(ctx)
 		must(orders.CreateCredential(ctx, "reader", lazycloud.ReadOnly))
 		credentials := func() [][]any {
 			var found [][]any
@@ -293,7 +293,7 @@ var laptop = map[string]func(context.Context) any{
 		check(orders.DeleteCredential(ctx, "reader"))
 		nothing := uuid.New().String()
 		_, unsaved := orders.Backup(ctx)
-		_, unrestored := lazycloud.Postgres{Name: "copy"}.Manage().Restore(ctx, nothing)
+		_, unrestored := lazycloud.Postgres{Name: "copy"}.Restore(ctx, nothing)
 		stopped := must(orders.Stop(ctx))
 		_, waited := orders.Wait(ctx)
 		seen := map[string]any{
@@ -311,7 +311,7 @@ var laptop = map[string]func(context.Context) any{
 			},
 			"stopped": []any{stopped.Status.Phase == lazycloud.DatabaseStopping || stopped.Status.Phase == lazycloud.DatabaseStopped, isA[*lazycloud.DatabaseNotReadyError](waited)},
 			"started": must(orders.Start(ctx)).Status.Phase,
-			"grown":   must(orders.Update(ctx, lazycloud.DatabaseChange{DiskGiB: new(int32(30))})).Volume.TargetGib,
+			"grown":   must(orders.Update(ctx, lazycloud.DatabaseChange{Disk: new("30Gi")})).Volume.TargetGib,
 		}
 		must(orders.Delete(ctx, false))
 		_, gone := orders.Get(ctx)
@@ -321,6 +321,6 @@ var laptop = map[string]func(context.Context) any{
 }
 
 func deployed(ctx context.Context, name string) bool {
-	return slices.ContainsFunc(all(lazycloud.Deployments{App: "conformance"}.List(ctx)),
+	return slices.ContainsFunc(all(lazycloud.Workloads{App: "conformance"}.List(ctx)),
 		func(info lazycloud.WorkloadInfo) bool { return info.Name == name })
 }

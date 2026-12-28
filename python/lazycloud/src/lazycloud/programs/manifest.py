@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.options import option_problems
 from lazycloud.abstractions.database import DatabaseDeclaration
-from lazycloud.abstractions.image import Image, ImageBuildResult
+from lazycloud.abstractions.image import BuiltImage, Image
 from lazycloud.contracts import app
 from lazycloud.contracts.api import (
     ClientContract,
@@ -80,7 +80,7 @@ def describe_program(executable: Path, *, program: BuiltProgram) -> tuple[AppFun
 
 @dataclass(eq=False, slots=True)
 class DescribedWorkload:
-    _app_slug: str
+    app: str
     image: Image
     _spec: WorkloadSpec = field(repr=False)
     _databases: tuple[DatabaseDeclaration, ...]
@@ -108,7 +108,7 @@ class DescribedWorkload:
     def declared_databases(self) -> tuple[DatabaseDeclaration, ...]:
         return self._databases
 
-    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
+    def workload_spec(self, *, source_sha256: str, image: BuiltImage) -> WorkloadSpec:
         return self._spec.model_copy(
             update={
                 "source": SourceRef(sha256=source_sha256),
@@ -122,7 +122,7 @@ def _workload(app_name: str, declared: app.Workload, program: BuiltProgram) -> D
         spec = WorkloadSpec.model_validate(
             {**declared.spec, "source": {"sha256": _NO_SOURCE}, "image": {}}
         )
-        image = Image.from_manifest(declared.image)
+        image = Image._from_manifest(declared.image)
         databases = tuple(
             DatabaseDeclaration(
                 CreateDatabaseRequest.model_validate(database.request),

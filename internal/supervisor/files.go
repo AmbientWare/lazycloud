@@ -28,9 +28,8 @@ const (
 )
 
 func containerFile(info fs.FileInfo) apitypes.ContainerFile {
-	f := apitypes.ContainerFile{Name: info.Name(), Size: info.Size(), IsDir: info.IsDir()}
-	modTime := info.ModTime().UTC()
-	f.ModTime = &modTime
+	f := apitypes.ContainerFile{Name: info.Name(), SizeBytes: info.Size(), IsDir: info.IsDir()}
+	f.ModifiedAt = new(info.ModTime().UTC())
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
 		f.Mode = int64(st.Mode)
 		f.Permissions = int(st.Mode & 0o777)

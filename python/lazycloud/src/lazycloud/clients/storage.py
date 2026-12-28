@@ -15,7 +15,6 @@ import httpx
 from lazycloud.clients.api import (
     TRANSFER_ATTEMPTS,
     ApiClient,
-    ApiError,
     _query,
     is_transient,
     retry,
@@ -35,6 +34,7 @@ from lazycloud.contracts.api import (
     CreateVolumeUploadRequest,
     DeleteArtifactsRequest,
     DeletedArtifacts,
+    DeletedVolumeFiles,
     DiskPage,
     MapEntry,
     MapEntryWrite,
@@ -48,7 +48,6 @@ from lazycloud.contracts.api import (
     PutQueueMessagesRequest,
     QueueInfo,
     QueueMessageResult,
-    RemovedVolumeFiles,
     SetMapEntryRequest,
     UploadPart,
     Volume,
@@ -56,29 +55,13 @@ from lazycloud.contracts.api import (
     VolumeFilePage,
     VolumePage,
 )
-from lazycloud.exceptions import SdkError
+from lazycloud.exceptions import ApiError, LocalFileChangedError, StorageTransferError
 
 _TRANSFER_TIMEOUT = httpx.Timeout(30.0, read=600.0, write=600.0)
 _TRANSFER_CHUNK_BYTES = 1024 * 1024
 _PART_CONCURRENCY = 4
 
 T = TypeVar("T")
-
-
-class StorageTransferError(SdkError):
-    def __init__(self, action: str, reason: str) -> None:
-        self.action = action
-        self.reason = reason
-        super().__init__(f"storage {action} failed: {reason}")
-
-
-class LocalFileChangedError(SdkError):
-    """A local file shrank while it was uploading."""
-
-    def __init__(self, path: Path, expected_bytes: int) -> None:
-        self.path = path
-        self.expected_bytes = expected_bytes
-        super().__init__(f"{path} ended before byte {expected_bytes} while it was uploading")
 
 
 @dataclass
@@ -115,9 +98,9 @@ class StorageClient:
             params=_query(path=path, cursor=cursor),
         )
 
-    def remove_volume_files(self, volume: str, path: str) -> RemovedVolumeFiles:
+    def delete_volume_files(self, volume: str, path: str) -> DeletedVolumeFiles:
         return self.api._send(
-            RemovedVolumeFiles,
+            DeletedVolumeFiles,
             "DELETE",
             workspace_path(self.workspace, "volumes", volume, "files"),
             params={"path": path},
@@ -409,9 +392,7 @@ def _check_transfer(response: httpx.Response) -> None:
 
 
 __all__ = [
-    "LocalFileChangedError",
     "StorageClient",
-    "StorageTransferError",
     "download_presigned",
     "get_presigned",
     "put_presigned",

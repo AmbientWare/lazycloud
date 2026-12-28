@@ -72,27 +72,31 @@ func (s *server) ListDomains(ctx context.Context, req ListDomainsRequestObject) 
 	if err != nil {
 		return nil, err
 	}
-	domains, next, err := s.owners.Edge.ListDomains(ctx, p.User, pick.Value(req.Params.After), pick.Or(req.Params.Limit, 100))
+	var after string
+	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &after); err != nil {
+		return nil, err
+	}
+	domains, next, err := s.owners.Edge.ListDomains(ctx, p.User, after, pick.Or(req.Params.Limit, 100))
 	if err != nil {
 		return nil, err
 	}
-	out := ListDomains200JSONResponse{Data: domains}
+	out := ListDomains200JSONResponse{Domains: domains}
 	if next != "" {
-		out.Next = &next
+		out.NextCursor = new(apitypes.EncodeCursor(next))
 	}
 	return out, nil
 }
 
-func (s *server) RegisterDomain(ctx context.Context, req RegisterDomainRequestObject) (RegisterDomainResponseObject, error) {
+func (s *server) CreateDomain(ctx context.Context, req CreateDomainRequestObject) (CreateDomainResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	domain, err := s.owners.Edge.RegisterDomain(ctx, p.User, req.Body.Hostname)
+	domain, err := s.owners.Edge.CreateDomain(ctx, p.User, req.Body.Hostname)
 	if err != nil {
 		return nil, err
 	}
-	return RegisterDomain201JSONResponse(domain), nil
+	return CreateDomain201JSONResponse(domain), nil
 }
 
 func (s *server) GetDomain(ctx context.Context, req GetDomainRequestObject) (GetDomainResponseObject, error) {
@@ -107,13 +111,13 @@ func (s *server) GetDomain(ctx context.Context, req GetDomainRequestObject) (Get
 	return GetDomain200JSONResponse(domain), nil
 }
 
-func (s *server) RemoveDomain(ctx context.Context, req RemoveDomainRequestObject) (RemoveDomainResponseObject, error) {
+func (s *server) DeleteDomain(ctx context.Context, req DeleteDomainRequestObject) (DeleteDomainResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.owners.Edge.RemoveDomain(ctx, p.User, req.Hostname); err != nil {
+	if err := s.owners.Edge.DeleteDomain(ctx, p.User, req.Hostname); err != nil {
 		return nil, err
 	}
-	return RemoveDomain204Response{}, nil
+	return DeleteDomain204Response{}, nil
 }

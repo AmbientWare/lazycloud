@@ -34,6 +34,16 @@
       "mcp"
     ]
   },
+  "redirects": [
+    {
+      "source": "/concepts/dev-machines",
+      "destination": "/concepts/devboxes"
+    },
+    {
+      "source": "/cli/deployments-and-containers",
+      "destination": "/cli/workloads-and-containers"
+    }
+  ],
   "navigation": {
     "groups": [
       {
@@ -57,7 +67,7 @@
               "concepts/schedules",
               "concepts/endpoints",
               "concepts/pods",
-              "concepts/dev-machines",
+              "concepts/devboxes",
               "concepts/sandboxes"
             ]
           },
@@ -113,7 +123,7 @@
           "cli/overview",
           "cli/deploy-and-run",
           "cli/tasks-and-logs",
-          "cli/deployments-and-containers",
+          "cli/workloads-and-containers",
           "cli/storage",
           "cli/databases",
           "cli/secrets",

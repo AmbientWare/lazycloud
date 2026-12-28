@@ -43,7 +43,7 @@ var _ = app.Web("approvals", web.New(&purchase.Ledger{Requests: requests}, queue
 	KeepWarm:    new(2 * time.Minute),
 	// A second container would have its own decision lock, and two people
 	// could then both decide one request.
-	Autoscaler: &lazycloud.Autoscaler{MaxContainers: 1},
+	Autoscaler: &lazycloud.Autoscaler{MaxContainers: new(1)},
 })
 
 func queueNotice(ctx context.Context, request purchase.Request) error {

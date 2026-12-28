@@ -129,7 +129,7 @@ export function CollectionValueForm({
           </label>
         ) : null}
         <label className="grid min-w-0 gap-1.5 text-xs">
-          {kind === "maps" ? "Value (JSON)" : "Message (JSON)"}
+          {kind === "maps" ? "Value (JSON)" : "Item (JSON)"}
           <Textarea
             required
             rows={7}
@@ -184,7 +184,7 @@ export function CollectionValueForm({
             size="sm"
             disabled={!name.trim() || !json.trim() || (kind === "maps" && !key)}
           >
-            {entry ? "Save value" : kind === "maps" ? "Add key" : "Add message"}
+            {entry ? "Save value" : kind === "maps" ? "Add key" : "Add item"}
           </Button>
           <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
             Cancel

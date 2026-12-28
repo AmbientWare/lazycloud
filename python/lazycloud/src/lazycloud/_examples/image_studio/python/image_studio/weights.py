@@ -31,7 +31,7 @@ class WeightsMissingError(RuntimeError):
     cpu=2,
     memory="4Gi",
     volumes=[models],
-    timeout_seconds=3600,
+    timeout=3600,
     retries=2,
 )
 def download_weights() -> str:

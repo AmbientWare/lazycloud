@@ -11,11 +11,19 @@ import (
 
 func (s *server) ListHttpRequests(ctx context.Context, req ListHttpRequestsRequestObject) (ListHttpRequestsResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	requests, next, err := s.owners.Edge.ListRequests(ctx, ws.ID, req.App, req.Params.Name, req.Params.Before, pick.Or(req.Params.Limit, 50))
+	var before *uuid.UUID
+	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &before); err != nil {
+		return nil, err
+	}
+	requests, next, err := s.owners.Edge.ListRequests(ctx, ws.ID, req.App, req.Params.Name, before, pick.Or(req.Params.Limit, 50))
 	if err != nil {
 		return nil, err
 	}
-	return ListHttpRequests200JSONResponse{Data: requests, Next: next}, nil
+	out := ListHttpRequests200JSONResponse{Requests: requests}
+	if next != nil {
+		out.NextCursor = new(apitypes.EncodeCursor(next))
+	}
+	return out, nil
 }
 
 func (s *server) GetHttpRequest(ctx context.Context, req GetHttpRequestRequestObject) (GetHttpRequestResponseObject, error) {
@@ -33,9 +41,9 @@ func (s *server) ListHttpRequestLogs(ctx context.Context, req ListHttpRequestLog
 	if err != nil {
 		return nil, err
 	}
-	out := ListHttpRequestLogs200JSONResponse{Data: make([]apitypes.ContainerLogEntry, len(entries))}
+	out := ListHttpRequestLogs200JSONResponse{Logs: make([]apitypes.ContainerLogEntry, len(entries))}
 	for n, e := range entries {
-		out.Data[n] = containerLogOut(e)
+		out.Logs[n] = containerLogOut(e)
 	}
 	return out, nil
 }

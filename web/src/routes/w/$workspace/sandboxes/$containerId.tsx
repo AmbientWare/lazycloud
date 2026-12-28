@@ -56,7 +56,7 @@ function SandboxDetailPage() {
 
   return (
     <WorkspacePage
-      title={<span className="font-mono">{record.function}</span>}
+      title={<span className="font-mono">{record.name}</span>}
       description={<ContainerLineage record={record} workspaceName={workspace.name} />}
       actions={
         <>
@@ -199,7 +199,7 @@ function SandboxActions({ record }: { record: Schemas["Container"] }) {
       <ConfirmDialog
         open={stopping}
         onCancel={() => setStopping(false)}
-        title={`Stop ${record.function}?`}
+        title={`Stop ${record.name}?`}
         description={`Sandbox ${record.id} ends now. Its files, processes and memory are gone unless an image or a memory snapshot was saved first.`}
         confirmLabel="Stop sandbox"
         icon={<Square className="fill-current" />}
@@ -214,7 +214,7 @@ function SandboxActions({ record }: { record: Schemas["Container"] }) {
       ) : null}
       {memory.data ? (
         <span className="flex basis-full items-center justify-end gap-1 text-xs text-muted-foreground">
-          Checkpoint <CopyId value={memory.data.id} />
+          Snapshot <CopyId value={memory.data.id} />
         </span>
       ) : null}
       <ActionError error={actionError} className="basis-full text-right" />

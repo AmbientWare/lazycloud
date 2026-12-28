@@ -18,7 +18,7 @@ const containerPath = `/v1/workspaces/dev/containers/${containerId}`;
 const sandbox = container({
   id: containerId,
   app: "audit_k_demo",
-  function: "scratch",
+  name: "scratch",
   ready_at: "2026-01-01T09:00:05Z",
   expires_at: "2099-01-01T00:00:00Z",
 });

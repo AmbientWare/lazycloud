@@ -93,9 +93,9 @@ async function readRequestLogTail(
         signal,
       }),
     );
-    lines = [...lines, ...page.data].slice(-LOG_HISTORY_LINES);
-    const last = page.data.at(-1);
-    if (!last || page.data.length < REQUEST_LOG_PAGE) return lines;
+    lines = [...lines, ...page.logs].slice(-LOG_HISTORY_LINES);
+    const last = page.logs.at(-1);
+    if (!last || page.logs.length < REQUEST_LOG_PAGE) return lines;
     after = last.id;
   }
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import glob
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Annotated
 
 import typer
 
@@ -10,18 +11,21 @@ from lazycloud._shared.paths import path_within
 from lazycloud._shared.resources import binary_size
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
-from lazycloud._terminal.streams import console
-from lazycloud.abstractions.volume import Volume, VolumeOperationError, VolumePathInfo
+from lazycloud.abstractions.volume import Volume, volumes
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.options import WorkspaceOption, YesOption
-from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
+from lazycloud.cli.components.output import emit, emit_deleted, emit_list, table
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_storage
-from lazycloud.clients.api import pages
 
 VOLUME_SCHEME = "lazycloud://"
 
-volume_app = typer.Typer(help="Manage volumes.")
+volume_app = typer.Typer(help="Manage volumes and their files.")
+
+_VOLUME_PATH = "A path in a volume, as my-volume/data/a.csv."
+NameArgument = Annotated[str, typer.Argument(metavar="NAME", help="Name of the volume.")]
+PathArgument = Annotated[str, typer.Argument(metavar="PATH", help=_VOLUME_PATH)]
+_EITHER_SIDE = f"A local path, or a volume path as {VOLUME_SCHEME}my-volume/data."
 
 
 @volume_app.command("list", help="List workspace volumes.")
@@ -29,31 +33,22 @@ def volume_list(
     ctx: typer.Context,
     workspace: WorkspaceOption = None,
 ) -> None:
-    client = workspace_storage(workspace=workspace)
-    volumes = [
-        item
-        for page in pages(lambda cursor: client.list_volumes(cursor=cursor))
-        for item in page.volumes
-    ]
+    found = list(volumes(workspace=workspace))
     rows = [
         [
             item.name,
             binary_size(item.size_bytes) if item.size_measured_at else "not measured yet",
             timestamp(item.created_at),
         ]
-        for item in volumes
+        for item in found
     ]
-    emit(
-        ctx,
-        payload=[item.model_dump(mode="json") for item in volumes],
-        view=table("Volumes", ["name", "size", "created"], rows),
-    )
+    emit_list(ctx, found, table("Volumes", ["name", "size", "created"], rows))
 
 
 @volume_app.command("create", help="Create a volume.")
 def volume_create(
     ctx: typer.Context,
-    name: str,
+    name: NameArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
     volume = workspace_storage(workspace=workspace).create_volume(name)
@@ -70,7 +65,7 @@ def volume_create(
 @volume_app.command("delete", help="Delete a volume and its files.")
 def volume_delete(
     ctx: typer.Context,
-    name: str,
+    name: NameArgument,
     yes: YesOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
@@ -81,47 +76,46 @@ def volume_delete(
         yes=yes,
     )
     workspace_storage(workspace=workspace).delete_volume(name)
-    emit(
-        ctx,
-        payload={"name": name, "deleted": True},
-        view=notice_card(f"Deleted {name}.", tone="success"),
-    )
+    emit_deleted(ctx, name, key="name")
 
 
+@volume_app.command("ls", help="List files in a volume.")
 def volume_ls(
     ctx: typer.Context,
-    remote_path: str,
+    path: PathArgument,
     workspace: WorkspaceOption = None,
 ) -> None:
-    selected = parse_remote_path(remote_path)
-    entries = Volume(selected.volume_name, workspace=workspace).list_path(selected.relative_path)
-    if json_output_enabled(ctx):
-        print_payload(ctx, [_path_payload(item) for item in entries])
-        return
-    total_size = sum(item.size for item in entries)
+    selected = parse_remote_path(path)
+    volume = Volume(selected.volume_name, workspace=workspace)
+    entries = list(volume.files.list(selected.relative_path))
+    total_size = sum(item.size_bytes for item in entries)
     rows = [
         [
             PurePosixPath(item.path).name + ("/" if item.is_dir else ""),
-            "" if item.is_dir else binary_size(item.size),
+            "" if item.is_dir else binary_size(item.size_bytes),
             timestamp(item.modified_at) if item.modified_at is not None else "",
         ]
         for item in entries
     ]
     plural = "" if len(entries) == 1 else "s"
-    output = table(
-        "files",
-        ["name", "size", "modified"],
-        rows,
-        title=f"{selected.full_path}, {len(entries)} item{plural}, {binary_size(total_size)}",
-        empty=f"No files at {selected.full_path}.",
+    emit_list(
+        ctx,
+        entries,
+        table(
+            "files",
+            ["name", "size", "modified"],
+            rows,
+            title=f"{selected.full_path}, {len(entries)} item{plural}, {binary_size(total_size)}",
+            empty=f"No files at {selected.full_path}.",
+        ),
     )
-    console.print(output)
 
 
+@volume_app.command("cp", help="Copy files to or from a volume.")
 def volume_cp(
     ctx: typer.Context,
-    source: str,
-    destination: str,
+    source: Annotated[str, typer.Argument(metavar="SOURCE", help=_EITHER_SIDE)],
+    destination: Annotated[str, typer.Argument(metavar="DESTINATION", help=_EITHER_SIDE)],
     workspace: WorkspaceOption = None,
 ) -> None:
     source_remote = parse_remote_path_if_schemed(source)
@@ -130,15 +124,14 @@ def volume_cp(
         raise typer.BadParameter("source and destination cannot both be remote paths")
     if source_remote:
         target = _download_destination(source_remote, destination)
-        result = Volume(source_remote.volume_name, workspace=workspace).get(
-            source_remote.relative_path,
-            target,
+        Volume(source_remote.volume_name, workspace=workspace).files.download(
+            source_remote.relative_path, target
         )
         emit(
             ctx,
-            payload={"source": source_remote.full_path, "destination": str(result)},
+            payload={"source": source_remote.full_path, "destination": str(target)},
             view=result_card(
-                {"saved_to": str(result)},
+                {"saved to": str(target)},
                 title="Download complete",
                 tone="success",
             ),
@@ -157,47 +150,56 @@ def volume_cp(
     )
 
 
-def volume_rm(
+@volume_app.command("mv", help="Move or rename a file in a volume.")
+def volume_mv(
     ctx: typer.Context,
-    remote_path: str,
+    source: Annotated[str, typer.Argument(metavar="SOURCE", help=_VOLUME_PATH)],
+    destination: Annotated[str, typer.Argument(metavar="DESTINATION", help=_VOLUME_PATH)],
     workspace: WorkspaceOption = None,
 ) -> None:
-    selected = parse_remote_path(remote_path)
-    deleted = Volume(selected.volume_name, workspace=workspace).remove(selected.relative_path)
+    original = parse_remote_path(source)
+    new = parse_remote_path(destination)
+    if original.volume_name != new.volume_name:
+        raise typer.BadParameter("volume mv requires paths in the same volume")
+    moved = Volume(original.volume_name, workspace=workspace).files.move(
+        original.relative_path, new.relative_path
+    )
+    emit(
+        ctx,
+        payload=moved.model_dump(mode="json"),
+        view=notice_card(f"Moved to {moved.path}.", tone="success"),
+    )
+
+
+@volume_app.command("rm", help="Delete a file or directory from a volume.")
+def volume_rm(
+    ctx: typer.Context,
+    path: PathArgument,
+    yes: YesOption = False,
+    workspace: WorkspaceOption = None,
+) -> None:
+    selected = parse_remote_path(path)
+    confirm_destructive(
+        ctx,
+        subject=f"volume rm `{selected.full_path}`",
+        consequence=f"This deletes {selected.full_path} and everything under it.",
+        yes=yes,
+    )
+    deleted = Volume(selected.volume_name, workspace=workspace).files.delete(selected.relative_path)
     if not deleted:
         raise ClientError(
             f"no file or directory at {selected.full_path}",
             type="not_found",
             title="Path not found",
-            hint=f"`lazycloud ls {selected.volume_name}` lists the volume's files.",
+            hint=f"`lazycloud volume ls {selected.volume_name}` lists the volume's files.",
         )
     emit(
         ctx,
-        payload={"deleted": list(deleted)},
+        payload=[{"path": item, "deleted": True} for item in deleted],
         view=notice_card(
             f"Deleted {len(deleted)} path{'s' if len(deleted) != 1 else ''}.",
             tone="success",
         ),
-    )
-
-
-def volume_mv(
-    ctx: typer.Context,
-    original_path: str,
-    new_path: str,
-    workspace: WorkspaceOption = None,
-) -> None:
-    original = parse_remote_path(original_path)
-    new = parse_remote_path(new_path)
-    if original.volume_name != new.volume_name:
-        raise typer.BadParameter("volume mv requires paths in the same volume")
-    moved = Volume(original.volume_name, workspace=workspace).move(
-        original.relative_path, new.relative_path
-    )
-    emit(
-        ctx,
-        payload={"new_path": moved},
-        view=notice_card(f"Moved to {moved}.", tone="success"),
     )
 
 
@@ -242,20 +244,9 @@ def _upload_to_remote(
     volume = Volume(destination.volume_name, workspace=workspace)
     for match in matches:
         target = _upload_destination(match, destination, multiple=len(matches) > 1)
-        try:
-            copied.append(volume.put(match, target))
-        except VolumeOperationError as exc:
-            raise typer.BadParameter(str(exc)) from exc
+        volume.files.upload(match, target)
+        copied.append(target)
     return copied
-
-
-def _path_payload(item: VolumePathInfo) -> dict[str, object]:
-    return {
-        "path": item.path,
-        "size": item.size,
-        "mod_time": item.modified_at.isoformat() if item.modified_at is not None else None,
-        "is_dir": item.is_dir,
-    }
 
 
 def _local_matches(source: str) -> list[Path]:
@@ -271,10 +262,8 @@ def _upload_destination(
     destination: RemoteVolumePath,
     *,
     multiple: bool,
-) -> str | None:
-    if destination.relative_path == ".":
-        return None if not multiple else source.name
-    if multiple:
+) -> str:
+    if multiple or destination.relative_path == ".":
         return str(PurePosixPath(destination.relative_path, source.name))
     return destination.relative_path
 
@@ -297,8 +286,4 @@ __all__ = [
     "parse_remote_path",
     "parse_remote_path_if_schemed",
     "volume_app",
-    "volume_cp",
-    "volume_ls",
-    "volume_mv",
-    "volume_rm",
 ]

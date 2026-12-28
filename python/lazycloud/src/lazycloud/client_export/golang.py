@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import assert_never
 
 from lazycloud.abstractions.http_calls import request_method
-from lazycloud.client_export.contracts import ExportedApp, Resource, Route, WrittenPackage
+from lazycloud.client_export.contracts import (
+    ExportedApp,
+    Resource,
+    ResourceKind,
+    ResourceManifest,
+    Route,
+    WrittenPackage,
+)
 from lazycloud.client_export.schemas import (
     ANY,
     NULL,
@@ -31,7 +38,6 @@ from lazycloud.client_export.schemas import (
     Union,
     without_null,
 )
-from lazycloud.client_handles import ResourceKind, ResourceManifest
 from lazycloud.contracts.api import ParameterKind
 from lazycloud.json_contracts import JsonValue
 from lazycloud.programs.go import format_source

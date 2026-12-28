@@ -36,7 +36,7 @@ func (c *Compute) CheckPlacement(ctx context.Context, workspace identity.Workspa
 	}
 	if architecture != "" && !slices.Contains(FleetArchitectures(false), architecture) {
 		return apitypes.Invalid(
-			"%s has an image built for %s, which only a joined %s machine runs; pin it to one with machine=",
+			"%s has an image built for %s, which only a joined %s machine runs; pin it to one with the machine option",
 			spec.Name, architecture, architecture)
 	}
 	return nil
@@ -84,7 +84,7 @@ func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes
 	}
 	if saidNo := row.RunsDocker != nil && !*row.RunsDocker; saidNo && pick.Value(spec.DockerEnabled) {
 		return "", row, apitypes.Invalid(
-			"machine %q cannot run docker_enabled workloads; remove docker_enabled or the machine pin", machine)
+			"machine %q cannot run workloads with docker; remove docker or the machine pin", machine)
 	}
 	if disks := len(pick.Value(spec.Disks)); row.LastSeenAt != nil && int(row.DiskSlots) < disks {
 		return "", row, apitypes.Invalid(
@@ -93,16 +93,16 @@ func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes
 	}
 	if row.Architecture != "" && row.ImageArchitecture != "" && row.Architecture != row.ImageArchitecture {
 		return "", row, apitypes.Invalid(
-			"machine %q is %s and the image is built for %s; build the image with architecture=%q or pin an %s machine",
+			"machine %q is %s and the image is built for %s; set the image's architecture to %s or pin an %s machine",
 			machine, row.Architecture, row.ImageArchitecture, row.Architecture, row.ImageArchitecture)
 	}
 	return machine, row, nil
 }
 
 func machineOffline(machine string) string {
-	return fmt.Sprintf("machine %q is offline; runs pinned to it fail until it is ready", machine)
+	return fmt.Sprintf("machine %q is offline; tasks pinned to it fail until it is ready", machine)
 }
 
 func notTakingWork[S ~string](machine string, state S) string {
-	return fmt.Sprintf("machine %q is %s and takes no work; runs pinned to it fail until it is ready", machine, state)
+	return fmt.Sprintf("machine %q is %s and takes no work; tasks pinned to it fail until it is ready", machine, state)
 }

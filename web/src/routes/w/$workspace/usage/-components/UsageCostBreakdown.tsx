@@ -40,7 +40,7 @@ export function UsageCostBreakdown({
         <UsageGroup
           key={rowKey(row)}
           row={row}
-          title={row.app_name || "App removed"}
+          title={row.app_name || "App deleted"}
           deleted={row.app_name && row.app_deleted ? "app" : undefined}
           window={window}
           currency={currency}
@@ -52,7 +52,7 @@ export function UsageCostBreakdown({
         <UsageGroup
           key={rowKey(row)}
           row={row}
-          title={row.database_name || "Database removed"}
+          title={row.database_name || "Database deleted"}
           deleted={row.database_name && row.database_deleted ? "database" : undefined}
           window={window}
           currency={currency}
@@ -73,7 +73,7 @@ export function UsageCostBreakdown({
         <UsageGroup
           key={rowKey(row)}
           row={row}
-          title={row.disk_name ? `Disk ${row.disk_name}` : "Disk removed"}
+          title={row.disk_name ? `Disk ${row.disk_name}` : "Disk deleted"}
           deleted={row.disk_name && row.disk_deleted ? "disk" : undefined}
           window={window}
           currency={currency}
@@ -83,7 +83,7 @@ export function UsageCostBreakdown({
         <UsageGroup
           key={rowKey(row)}
           row={row}
-          title={row.volume_name ? `Volume ${row.volume_name}` : "Volume removed"}
+          title={row.volume_name ? `Volume ${row.volume_name}` : "Volume deleted"}
           deleted={row.volume_name && row.volume_deleted ? "volume" : undefined}
           window={window}
           currency={currency}
@@ -152,7 +152,7 @@ function UsageGroup({
             </span>
           ) : null}
           <span className="ml-3 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-            {row.category === "seats" ? "Account" : row.workspace_name || "Workspace removed"}
+            {row.category === "seats" ? "Account" : row.workspace_name || "Workspace deleted"}
             {row.workspace_name && row.workspace_deleted ? <DeletedMark noun="workspace" /> : null}
           </span>
         </span>

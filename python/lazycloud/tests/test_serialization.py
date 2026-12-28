@@ -18,8 +18,9 @@ from lazycloud._shared.callables import (
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.serialization import to_json_value
-from lazycloud.client_contracts import ClientContractError, build_client_contract
+from lazycloud.client_contracts import build_client_contract
 from lazycloud.clients.api import ApiClient
+from lazycloud.exceptions import ProgramError
 from lazycloud.session.task import Task
 from pydantic import (
     BaseModel,
@@ -208,7 +209,7 @@ def test_a_type_that_would_not_survive_json_is_refused_before_deploy(annotation:
 
     work.__annotations__ = {"value": annotation}
 
-    with pytest.raises(ClientContractError, match="value"):
+    with pytest.raises(ProgramError, match="value"):
         build_client_contract(work, kind=DeploymentKind.Function)
 
 

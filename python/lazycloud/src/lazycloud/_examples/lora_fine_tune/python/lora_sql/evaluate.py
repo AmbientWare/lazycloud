@@ -58,7 +58,7 @@ class EvaluationResult(BaseModel):
     cpu=4,
     memory="16Gi",
     volumes=[storage],
-    timeout_seconds=1800,
+    timeout=1800,
     retries=1,
 )
 def generate_sql(run: str, examples: list[SqlExample]) -> Predictions:
@@ -95,7 +95,7 @@ def generate_sql(run: str, examples: list[SqlExample]) -> Predictions:
     image=cpu_image,
     cpu=0.25,
     memory="256Mi",
-    timeout_seconds=300,
+    timeout=300,
     retries=2,
     max_pending_tasks=200,
     autoscaler=Autoscaler(max_containers=10, tasks_per_container=1),
@@ -109,7 +109,7 @@ def score_batch(cases: list[ScoringCase]) -> list[bool]:
     volumes=[storage],
     cpu=0.25,
     memory="512Mi",
-    timeout_seconds=3600,
+    timeout=3600,
     retries=0,
 )
 def evaluate(run: str = DEFAULT_RUN, limit: int = 500) -> EvaluationResult:
@@ -126,9 +126,8 @@ def evaluate(run: str = DEFAULT_RUN, limit: int = 500) -> EvaluationResult:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / f"evaluation-{run}.md"
         path.write_text(report, encoding="utf-8")
-        artifact = Artifact.file(path, content_type="text/markdown")
-        artifact.save()
-        report_url = artifact.public_url(expires=REPORT_DAYS * 24 * 3600)
+        saved = Artifact(path, content_type="text/markdown").save()
+    report_url = saved.public_url(expires=REPORT_DAYS * 24 * 3600).url
     return EvaluationResult(
         run=run,
         questions=len(examples),

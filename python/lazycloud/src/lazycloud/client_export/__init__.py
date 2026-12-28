@@ -10,10 +10,9 @@ import json
 from pathlib import Path
 from typing import TypedDict
 
-from lazycloud._shared.app_slug import validate_app_slug
-from lazycloud.client_export.contracts import OpenApiSources, read_app
+from lazycloud._shared.app_name import validate_app_name
+from lazycloud.client_export.contracts import OpenApiSources, ResourceKind, read_app
 from lazycloud.client_export.schemas import ClientGenerationError
-from lazycloud.client_handles import ResourceKind
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.json_contracts import JsonValue, parse_json_object, validate_json_object
 from lazycloud.programs.languages import DEFAULT_LANGUAGE, LANGUAGES
@@ -47,7 +46,7 @@ def write_client_package(
     output: Path | None = None,
     openapi: OpenApiSources | None = None,
 ) -> ClientPackageExport:
-    slug = validate_app_slug(app)
+    name = validate_app_name(app)
     output = output or LANGUAGES[language].clients
     lock = _read_lock(output, language)
     config = resolve_control_client_config(workspace=workspace)
@@ -56,14 +55,14 @@ def write_client_package(
         exported = read_app(
             client,
             selected_workspace,
-            slug,
+            name,
             openapi=openapi or OpenApiSources(),
         )
-    written = LANGUAGES[language].write_clients(output, exported, [*lock, slug])
+    written = LANGUAGES[language].write_clients(output, exported, [*lock, name])
     manifests = [item.manifest for item in exported.resources]
-    lock[slug] = validate_json_object(
+    lock[name] = validate_json_object(
         {
-            "app": slug,
+            "app": name,
             "workspace": selected_workspace,
             "language": language,
             "version": exported.version,
@@ -74,7 +73,7 @@ def write_client_package(
         json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     return {
-        "app": slug,
+        "app": name,
         "workspace": selected_workspace,
         "language": language,
         "version": exported.version,

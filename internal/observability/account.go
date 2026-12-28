@@ -222,7 +222,7 @@ func buildActivity(rows []activityRow, names map[uuid.UUID]string, s span, measu
 		return keys[i].app.String() < keys[j].app.String()
 	})
 	out := apitypes.AccountActivity{
-		Measure: measure, Unit: unit, WindowSeconds: int(s.width / time.Second), Start: s.start, End: s.end,
+		Measure: measure, Unit: unit, StepSeconds: int(s.width / time.Second), Start: s.start, End: s.end,
 		Series: []apitypes.AccountActivitySeries{},
 	}
 	other := make([]float64, len(buckets))

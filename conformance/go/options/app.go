@@ -41,10 +41,10 @@ var (
 
 	_ = app.Function("queued", nothing, lazycloud.FunctionOptions{
 		Timeout: 90 * time.Second, Concurrency: 4, InProcess: true, KeepWarm: new(time.Duration(0)), MaxPendingTasks: 50,
-		Autoscaler: &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: 5, TasksPerContainer: 2},
+		Autoscaler: &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: new(5), TasksPerContainer: 2},
 		Retries:    new(4), RetryPolicy: &lazycloud.RetryPolicy{
 			MaxAttempts: 2, Delay: 1500 * time.Millisecond, Backoff: lazycloud.BackoffExponential, MaxDelay: 30 * time.Second,
-			RetryOn: []lazycloud.FailureKind{lazycloud.FailureTimeout},
+			RetryOn: []lazycloud.RetryKind{lazycloud.RetryTimeout},
 		},
 		CallbackURL: " https://example.com/done ", Authorized: new(false),
 	})
@@ -69,7 +69,7 @@ var (
 	_ = app.Function("armed", nothing, lazycloud.FunctionOptions{
 		Environment: lazycloud.Environment{Image: &lazycloud.Image{Architecture: lazycloud.ARM64}},
 		RetryPolicy: &lazycloud.RetryPolicy{MaxAttempts: 3, Delay: time.Minute}, RetryDelay: time.Second,
-		Autoscaler: &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: 3},
+		Autoscaler: &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: new(3)},
 	})
 
 	_ = app.Function("dockered", nothing, lazycloud.FunctionOptions{
@@ -162,7 +162,7 @@ var (
 	}, lazycloud.EndpointOptions{
 		HTTPOptions: lazycloud.HTTPOptions{
 			Domain: "Quotes.example.com.", Timeout: 30 * time.Second, Workers: 2, Concurrency: 8, KeepWarm: new(time.Minute), MaxPendingTasks: 20,
-			Autoscaler:  &lazycloud.Autoscaler{MaxContainers: 3, TasksPerContainer: 4},
+			Autoscaler:  &lazycloud.Autoscaler{MaxContainers: new(3), TasksPerContainer: 4},
 			CallbackURL: "https://example.com/quoted", Authorized: new(false), Checkpoint: true,
 		},
 		Route: "quote", Methods: []string{"get", http.MethodPut}, Retries: new(1), RetryDelay: 2 * time.Second,
@@ -221,7 +221,7 @@ var (
 	_ = app.Devbox("box", lazycloud.DevboxOptions{
 		Resources:   lazycloud.Resources{Memory: "4Gi"},
 		Environment: lazycloud.Environment{Image: &lazycloud.Image{Base: "debian:trixie"}},
-		RootDisk:    "100Gi", Agents: []lazycloud.AgentHarness{lazycloud.Codex}, Command: []string{"sleep", "infinity"},
+		RootDisk:    "100Gi", Agents: []lazycloud.Agent{lazycloud.Codex}, Command: []string{"sleep", "infinity"},
 		Ports: map[string]int{"web": 3000}, KeepWarm: new(15 * time.Minute),
 		Disks: []lazycloud.Disk{{Name: "scratch", MountPath: "/scratch"}},
 	})
@@ -241,7 +241,7 @@ var (
 	})
 	_ = imagePod("image_with_python", lazycloud.Image{
 		Base: "registry.example.com/python:3", Credentials: map[string]string{"REGISTRY_USERNAME": "", "REGISTRY_PASSWORD": ""},
-		Python: "3.13", PythonPackages: []string{"httpx", "httpx"},
+		PythonVersion: "3.13", PythonPackages: []string{"httpx", "httpx"},
 	})
 	_ = imagePod("image_from_dockerfile", lazycloud.Image{Dockerfile: "files/Dockerfile"})
 	_ = imagePod("image_with_files", lazycloud.Image{Base: "debian:trixie", Include: []string{"./files/*"}})

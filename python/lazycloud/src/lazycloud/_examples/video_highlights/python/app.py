@@ -12,7 +12,6 @@ from lazycloud import (
     Artifact,
     Autoscaler,
     CloudBucket,
-    CloudBucketConfig,
     GpuType,
     Image,
     Secret,
@@ -49,28 +48,28 @@ OPENAI_API_KEY = Secret("OPENAI_API_KEY")
 source = CloudBucket(
     settings.BUCKET_NAME,
     str(VIDEOS),
-    CloudBucketConfig(
-        access_key=BUCKET_ACCESS_KEY.name,
-        secret_key=BUCKET_SECRET_KEY.name,
-        region=settings.BUCKET_REGION,
-        read_only=True,
-    ),
+    access_key=BUCKET_ACCESS_KEY.name,
+    secret_key=BUCKET_SECRET_KEY.name,
+    region=settings.BUCKET_REGION,
+    read_only=True,
 )
 work = Volume("video-highlights-work", str(WORK))
 
-ffmpeg_image = Image.from_uv(".").add_commands(
-    [
+ffmpeg_image = Image.from_uv(
+    ".",
+    commands=[
         "apt-get update && apt-get install -y --no-install-recommends ffmpeg"
         " && rm -rf /var/lib/apt/lists/*"
-    ]
+    ],
 )
 whisper_image = Image.from_uv(
-    ".", groups=["transcribe"], base_image="nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04"
-).add_commands(
-    [
+    ".",
+    groups=["transcribe"],
+    base="nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04",
+    commands=[
         "python -c 'from faster_whisper import download_model; "
         f'download_model("{WHISPER_MODEL}", output_dir="{WHISPER_DIR}")\''
-    ]
+    ],
 )
 openai_image = Image.from_uv(".", groups=["llm"])
 
@@ -81,7 +80,7 @@ openai_image = Image.from_uv(".", groups=["llm"])
     cpu=0.25,
     memory="1Gi",
     concurrency=4,
-    timeout_seconds=3 * 3600,
+    timeout=3 * 3600,
     retries=0,
     preemptible=False,
     callback_url=settings.CALLBACK_URL,
@@ -125,9 +124,9 @@ def highlight_video(
     volumes=[source, work],
     cpu=1,
     memory="1Gi",
-    timeout_seconds=1800,
+    timeout=1800,
     retries=2,
-    retry_delay_seconds=10,
+    retry_delay=10,
     autoscaler=Autoscaler(max_containers=4),
 )
 def extract_audio(video: SourceVideo) -> None:
@@ -144,9 +143,9 @@ def extract_audio(video: SourceVideo) -> None:
     gpu=[GpuType.L4, GpuType.A10G, GpuType.T4],
     cpu=2,
     memory="8Gi",
-    timeout_seconds=3600,
+    timeout=3600,
     retries=2,
-    retry_delay_seconds=10,
+    retry_delay=10,
     keep_warm=60,
     autoscaler=Autoscaler(max_containers=2),
 )
@@ -169,9 +168,9 @@ def transcribe(video: SourceVideo) -> Transcript:
     cpu=0.25,
     memory="512Mi",
     concurrency=4,
-    timeout_seconds=600,
+    timeout=600,
     retries=3,
-    retry_delay_seconds=20,
+    retry_delay=20,
 )
 def pick_highlights(transcript: Transcript, model: str, max_highlights: int) -> HighlightPlan:
     from video_highlights.llm import draft_plan
@@ -185,9 +184,9 @@ def pick_highlights(transcript: Transcript, model: str, max_highlights: int) -> 
     volumes=[source],
     cpu=2,
     memory="2Gi",
-    timeout_seconds=900,
+    timeout=900,
     retries=2,
-    retry_delay_seconds=10,
+    retry_delay=10,
     autoscaler=Autoscaler(max_containers=MAX_HIGHLIGHTS),
 )
 def cut_clip(video: SourceVideo, number: int, pick: Highlight) -> Clip:
@@ -218,6 +217,5 @@ def saved_transcript(video: SourceVideo) -> Transcript | None:
 
 def share(path: Path, content_type: str) -> str:
     """Save a file as an artifact of the current task and return a public link."""
-    artifact = Artifact.file(path, content_type=content_type)
-    artifact.save()
-    return artifact.public_url(expires=SHARE_SECONDS)
+    saved = Artifact(path, content_type=content_type).save()
+    return saved.public_url(expires=SHARE_SECONDS).url

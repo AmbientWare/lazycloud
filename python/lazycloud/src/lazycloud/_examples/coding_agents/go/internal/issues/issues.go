@@ -128,8 +128,8 @@ func changes(ctx context.Context, instance *lazycloud.SandboxInstance, baseCommi
 	if err != nil {
 		return nil, err
 	}
-	if written.Size > settings.MaxPatchBytes {
-		return nil, fmt.Errorf("the change is %d bytes; the limit is %d", written.Size, settings.MaxPatchBytes)
+	if written.SizeBytes > settings.MaxPatchBytes {
+		return nil, fmt.Errorf("the change is %d bytes; the limit is %d", written.SizeBytes, settings.MaxPatchBytes)
 	}
 	return instance.Files.Read(ctx, patchPath)
 }

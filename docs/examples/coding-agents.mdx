@@ -19,7 +19,7 @@ parallel sandboxes and logs the pass rate and spend.
 | `webhook` | web app | Checks GitHub's signature, claims the issue and starts a worker | GitHub needs one stable HTTPS route that answers in under ten seconds |
 | `solve-issue` | CPU function | Starts a sandbox on the repository snapshot, runs the agent and your tests, pushes a branch and opens the pull request | One call per issue gives each run its own logs, result and time limit; at most three run at once and 20 wait |
 | `repo-builder` | sandbox | Clones the repository, runs setup and publishes its filesystem as an image | The only agent sandbox with open network |
-| `issue`, `eval` | sandbox | Run the agent's commands | Each reaches only the model API's address range and is terminated when its run ends |
+| `issue`, `eval` | sandbox | Run the agent's commands | Each reaches only the model API's address range and is stopped when its run ends |
 | `nightly-eval` | schedule | Runs five tasks in parallel and logs the report, posting it to an issue when the settings name one | The tasks are independent, so each gets its own `eval-task` call and sandbox |
 
 The `coding-agents` map holds the snapshot record and a claim per issue in
@@ -106,7 +106,7 @@ a night, and the settings cap each run's model spend at $5.
     lazycloud task logs <task-id>
     ```
 
-    `lazycloud devbox agent-box ssh` connects to the devbox; inside,
+    `lazycloud ssh agent-box` connects to the devbox; inside,
     clone the repository, start `tmux` and run `claude` or `codex`. To run the
     eval now instead of waiting for 06:00 UTC:
 
@@ -118,9 +118,9 @@ a night, and the settings cap each run's model spend at $5.
 
 ## A devbox with a disk
 
-A [devbox](/concepts/dev-machines) is a container you SSH into; the secrets
+A [devbox](/concepts/devboxes) is a container you SSH into; the secrets
 arrive as environment variables, so `claude` and `gh` work on the first
-connection, and the idle window counts from your last SSH connection.
+connection, and the idle time counts from your last SSH connection.
 
 <CodeGroup>
 
@@ -128,16 +128,16 @@ connection, and the idle window counts from your last SSH connection.
 # app.py
 devbox = app.devbox(
     "agent-box",
-    image=Image(python_version="3.12")
-    .add_commands(
-        [
+    image=Image(
+        python_version="3.12",
+        python_packages=["uv==0.11.32"],
+        commands=[
             "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "
             "--no-install-recommends gh jq ripgrep tmux && rm -rf /var/lib/apt/lists/*"
-        ]
-    )
-    .add_python_packages(["uv==0.11.32"]),
-    agent_harnesses=[AgentHarness.ClaudeCode, AgentHarness.Codex],
-    disk="50Gi",
+        ],
+    ),
+    agents=[Agent.ClaudeCode, Agent.Codex],
+    root_disk="50Gi",
     cpu=2,
     memory="8Gi",
     keep_warm=60 * 60,
@@ -151,7 +151,7 @@ var _ = app.Devbox("agent-box", lazycloud.DevboxOptions{
 	Image: &lazycloud.Image{Base: goImage, Commands: []string{
 		"apt-get update && apt-get install -y --no-install-recommends gh jq ripgrep tmux && rm -rf /var/lib/apt/lists/*",
 	}},
-	Agents:   []lazycloud.AgentHarness{lazycloud.ClaudeCode, lazycloud.Codex},
+	Agents:   []lazycloud.Agent{lazycloud.ClaudeCode, lazycloud.Codex},
 	RootDisk: "50Gi",
 	CPU:      2,
 	Memory:   "8Gi",
@@ -175,13 +175,14 @@ snapshot's image and is declared at run time.
 ```python Python
 # app.py
 eval_sandbox = app.sandbox(
-    name="eval",
+    "eval",
     image=agent_image,
     cpu=0.5,
     memory="1Gi",
     allow_list=[MODEL_API_RANGE],
     keep_warm=300,
     preemptible=False,
+    ready_timeout=600,
 )
 ```
 
@@ -214,10 +215,10 @@ which is how the repository and its dependencies reach offline sandboxes.
             as_agent("git", "rev-parse", "HEAD", "--abbrev-ref", "HEAD"),
             cwd=REPO_DIR,
             env=AGENT_ENV,
-            timeout_seconds=30,
+            timeout=30,
         )
         commit, branch = revision.split()
-        image_id = instance.create_image_from_filesystem()
+        image_id = instance.create_image()
     return RepoSnapshot(image_id=image_id, commit=commit, branch=branch)
 ```
 
@@ -241,8 +242,8 @@ which is how the repository and its dependencies reach offline sandboxes.
 
 A [map](/concepts/queues-maps#map) entry with a two-hour TTL claims the issue
 before the background call, so a relabel or a redelivery keeps the run already
-going. The webhook's URL is public, since GitHub cannot send a
-LazyCloud token; every delivery carries the secret's signature instead.
+going. The webhook's URL is public, since GitHub cannot send an
+access token; every delivery carries the secret's signature instead.
 
 <CodeGroup>
 
@@ -258,7 +259,7 @@ def start_issue(job: IssueJob) -> str | None:
         return None
     STATE.set(job.claim_key, job.number, ttl=CLAIM_TTL_SECONDS)
     try:
-        return solve.spawn(job).task_id
+        return solve.spawn(job).id
     except SdkError:
         del STATE[job.claim_key]
         raise
@@ -305,7 +306,7 @@ failed call counts as a failed task.
     image=function_image,
     cpu=0.125,
     memory="256Mi",
-    timeout_seconds=AGENT_TIMEOUT_SECONDS + 30 * 60,
+    timeout=AGENT_TIMEOUT_SECONDS + 30 * 60,
     retries=0,
     preemptible=False,
     secrets=[GITHUB_TOKEN.name],
@@ -375,4 +376,4 @@ go run . delete-state
 Remove the webhook in the repository's settings, and delete the
 `agent/issue-*` branches you no longer need. Snapshot images stay in the
 workspace until `lazycloud image delete <image-id>` removes them.
-`deployment stop nightly-eval` pauses only the eval.
+`lazycloud workload stop nightly-eval` stops only the eval.

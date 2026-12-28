@@ -11,7 +11,7 @@ from lazycloud.project_setup import project_is_set_up, set_up_project
 
 stack_app = typer.Typer(help="Install and update agent skills and project rules in a repository.")
 
-_Path = Annotated[Path, typer.Argument(help="Project directory.")]
+_Path = Annotated[Path, typer.Argument(metavar="PATH", help="Project directory.")]
 _Force = Annotated[
     bool,
     typer.Option("--force", help="Replace skills of the same name that stack did not install."),

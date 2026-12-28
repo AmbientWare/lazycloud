@@ -71,12 +71,12 @@ func TestCancelQueuedAndRunningTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	unknown := TaskID(uuid.New())
-	stopped, err := e.StopTasks(t.Context(), f.workspace, []TaskID{more[0].ID, more[1].ID, more[2].ID, unknown})
-	if err != nil || len(stopped.Stopped) != 2 || len(stopped.Skipped) != 2 || stopped.Skipped[1] != unknown {
-		t.Fatalf("stop of a running, a queued, a cancelled and an unknown task: %+v, %v", stopped, err)
+	result, err := e.CancelTasks(t.Context(), f.workspace, []TaskID{more[0].ID, more[1].ID, more[2].ID, unknown})
+	if err != nil || len(result.Cancelled) != 2 || len(result.Skipped) != 2 || result.Skipped[1] != unknown {
+		t.Fatalf("cancel of a running, a queued, a cancelled and an unknown task: %+v, %v", result, err)
 	}
 	if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", claimed[0].Attempt.String()).Scan(&attempt); err != nil || AttemptState(attempt) != AttemptCancelled {
-		t.Fatalf("stopped task's attempt %s %v, want cancelled", attempt, err)
+		t.Fatalf("cancelled task's attempt %s %v, want cancelled", attempt, err)
 	}
 }
 

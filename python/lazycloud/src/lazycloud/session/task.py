@@ -4,7 +4,7 @@ import math
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Generic, TypeVar, cast
+from typing import Any, Generic, Literal, NamedTuple, TypeVar, cast, overload
 from uuid import UUID
 
 from pydantic import JsonValue, ValidationError
@@ -12,19 +12,11 @@ from pydantic import JsonValue, ValidationError
 from lazycloud._shared.errors import rejected_values
 from lazycloud._shared.serialization import Reference, no_reference, to_json_value
 from lazycloud._shared.task_context import current_task_id
-from lazycloud.clients.api import ApiClient, ApiError, retry
-from lazycloud.contracts.api import (
-    ContainerLogEntry,
-    ImageBuildLogEntry,
-    LogEntry,
-    Payload,
-    TaskInput,
-    TaskPendingProgress,
-    TaskStatus,
-)
-from lazycloud.contracts.api import Task as TaskView
+from lazycloud.clients.api import ApiClient, retry
+from lazycloud.contracts.api import Payload, TaskInput
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.exceptions import (
+    ApiError,
     FunctionOperationError,
     RemoteTaskError,
     SdkError,
@@ -33,6 +25,8 @@ from lazycloud.exceptions import (
     WorkspaceNotFoundError,
 )
 from lazycloud.progress import PendingProgressReporter, progress_observed
+from lazycloud.results import FailureKind, LogEntry, TaskInfo, TaskStatus
+from lazycloud.session.logs import read_logs
 from lazycloud.terminal import Terminal
 
 R = TypeVar("R")
@@ -43,285 +37,218 @@ MAX_WAIT_BATCH = 1000
 MAX_BUFFERED_RESULT_BYTES = 64 << 20
 MAX_DEPENDENCIES = 100
 PENDING_POLL_SECONDS = 1
+OUTPUT_ENTRIES = 100
 TRANSIENT_BUDGET_SECONDS = 600.0
 TERMINAL_STATUSES = frozenset({TaskStatus.succeeded, TaskStatus.failed, TaskStatus.cancelled})
 
 
 @dataclass(frozen=True, slots=True)
 class TaskResult(Generic[R]):
-    """A task's state with its value; the value is None until it succeeds."""
+    """A task as it was read, with its value once it succeeded.
 
-    task: TaskView
-    value: R
+    `error` is why there is no value: a RemoteTaskError, a TaskCancelledError, or
+    that the task has not finished. It is None when the task succeeded.
+    """
 
-    @property
-    def id(self) -> str:
-        return str(self.task.id)
-
-    @property
-    def status(self) -> TaskStatus:
-        return self.task.status
-
-    @property
-    def ok(self) -> bool:
-        return self.task.status is TaskStatus.succeeded
-
-    @property
-    def error(self) -> str:
-        """Why the task failed, or that it was cancelled; empty otherwise."""
-        if self.task.status is TaskStatus.cancelled:
-            return str(outcome_error(self.task))
-        failure = self.task.failure
-        if failure is None:
-            return ""
-        return f"{failure.type}: {failure.message}" if failure.type else failure.message
-
-    @property
-    def exit_code(self) -> int | None:
-        """Always None: tasks fail with a typed failure rather than an exit code."""
-        return None
+    task: TaskInfo
+    value: R | None
+    error: SdkError | None
 
 
-@dataclass(frozen=True, slots=True)
-class TaskLifecycleEvent:
-    event: str
-    data: dict[str, JsonValue]
-    task: TaskView | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class TaskSubscription:
-    task_id: str
-    events: tuple[TaskLifecycleEvent, ...]
-
-    def __iter__(self) -> Iterator[TaskLifecycleEvent]:
-        return iter(self.events)
-
-    @property
-    def latest(self) -> TaskLifecycleEvent | None:
-        return self.events[-1] if self.events else None
-
-
-@dataclass(slots=True)
-class Task:
-    """A submitted task, addressed by id within its workspace."""
-
-    task_id: str
-    workspace: str
-    client: ApiClient
-
-    @classmethod
-    def from_id(cls, task_id: str, *, workspace: str | None = None) -> Task:
-        """Reconnect to a task using the active profile and selected workspace."""
-        config = resolve_control_client_config(workspace=workspace)
-        return cls(task_id=task_id, workspace=require_workspace(config), client=api_client(config))
-
-    @property
-    def _id(self) -> UUID:
-        try:
-            return UUID(self.task_id)
-        except ValueError:
-            raise TaskNotFoundError(self.task_id) from None
-
-    def get(self) -> TaskView:
-        """The task's current state."""
-        return self._read(lambda: self.client.get_task(self.workspace, self._id))
-
-    def view(self) -> TaskView:
-        return self.get()
-
-    @property
-    def pending_progress(self) -> TaskPendingProgress | None:
-        """Why a queued task has not started; None once it runs."""
-        return self.view().pending
-
-    def result(
-        self, *, wait: bool = False, timeout_seconds: float | None = None
-    ) -> TaskResult[Payload | None]:
-        """The task with its stored result payload, waiting for it to finish when `wait`."""
-        if wait:
-            return self.wait(timeout_seconds=timeout_seconds)
-        return self._with_result(self.get())
-
-    def wait(self, *, timeout_seconds: float | None = None) -> TaskResult[Payload | None]:
-        """Hold until the task finishes and return it with its result payload.
-
-        Raises TimeoutError when `timeout_seconds` passes first; the task keeps
-        running.
-        """
-        return self._with_result(self.wait_view(timeout_seconds=timeout_seconds))
-
-    def wait_view(self, *, timeout_seconds: float | None = None) -> TaskView:
-        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
-        reporter = PendingProgressReporter(terminal=Terminal(default_enabled=False))
-        view: TaskView | None = None
-        while True:
-            hold = WAIT_SECONDS
-            if progress_observed() and (view is None or view.status is TaskStatus.queued):
-                hold = PENDING_POLL_SECONDS
-            if deadline is not None:
-                hold = min(hold, max(int(deadline - time.monotonic()), 0))
-            view = self._read(
-                lambda hold=hold: self.client.get_task(self.workspace, self._id, wait_seconds=hold)
-            )
-            reporter.update(self.task_id, view.pending)
-            if view.status in TERMINAL_STATUSES:
-                return view
-            if deadline is not None and time.monotonic() >= deadline:
-                msg = f"task {self.task_id} did not finish within {timeout_seconds} seconds"
-                raise TimeoutError(msg)
-
-    def outcome(self, view: TaskView) -> Any:
-        """The decoded value of a finished task, or its failure raised locally."""
-        return finished_value(self._with_result(view))
-
-    def logs(self, *, limit: int = 100, cursor: str | int | None = None) -> list[LogEntry]:
-        """Stored log entries: the last `limit`, or the first `limit` after `cursor`.
-
-        An entry's `id` is the cursor for the entries that follow it.
-        """
-        if cursor is None:
-            stream = self.client.stream_task_logs(self.workspace, self._id, tail=limit)
-        else:
-            stream = self.client.stream_task_logs(self.workspace, self._id, after=int(cursor))
-        entries: list[LogEntry] = []
-        for entry in stream:
-            entries.append(entry)
-            if len(entries) >= limit:
-                break
-        return entries
-
-    def output(self, *, limit: int = 100, cursor: str | int | None = None) -> str:
-        return "\n".join(entry.data for entry in self.logs(limit=limit, cursor=cursor))
-
-    def subscribe(self) -> TaskSubscription:
-        """The task's lifecycle so far: one `status` event with its current state."""
-        view = self.get()
-        event = TaskLifecycleEvent(
-            event="status", data=cast(dict[str, JsonValue], view.model_dump(mode="json")), task=view
-        )
-        return TaskSubscription(task_id=self.task_id, events=(event,))
-
-    def cancel(self) -> TaskView:
-        return self._read(lambda: self.client.cancel_task(self.workspace, self._id))
-
-    def follow_logs(self, emit: Callable[[LogEntry], None], *, after: int = 0) -> None:
-        """Deliver log entries after `after` until the task finishes, resuming dropped streams."""
-        for entry in follow_log_stream(
-            lambda after: self.client.stream_task_logs(
-                self.workspace, self._id, after=after, follow=True
-            ),
-            after=after,
-        ):
-            emit(entry)
-
-    def _with_result(self, view: TaskView) -> TaskResult[Payload | None]:
-        if view.status is not TaskStatus.succeeded:
-            return TaskResult(view, None)
-        payload = self._read(lambda: self.client.get_task_result(self.workspace, self._id))
-        return TaskResult(view, payload)
-
-    def _read(self, call: Callable[[], T]) -> T:
-        return retry_transient(call, not_found=lambda: TaskNotFoundError(self.task_id))
+class FinishedTask(NamedTuple):
+    task: TaskInfo
+    payload: Payload | None
 
 
 def _unread(value: Any) -> Any:
     return value
 
 
-def read_value(task_id: str, read: Callable[[Any], R], value: Any) -> R:
-    """A finished task's JSON value as the type its caller expects."""
-    try:
-        return read(value)
-    except ValidationError as exc:
-        raise FunctionOperationError(
-            f"task {task_id} succeeded, but its result is not the declared return type: "
-            + rejected_values(exc)
-        ) from exc
+@dataclass(slots=True, eq=False)
+class Call(Generic[R]):
+    """A submitted task whose value has type R.
 
-
-@dataclass(slots=True)
-class FunctionCall(Generic[R]):
-    """A spawned function task whose value can be collected later.
-
-    Passed as an argument of another remote call, it arrives there as its
-    value: the platform starts the dependent task after this one succeeds.
+    Given as an argument of another remote call, it arrives there as its value:
+    the platform starts the other task after this one succeeds.
     """
 
-    task: Task
-    read: Callable[[Any], R] = field(default=_unread, repr=False)
+    id: str
+    _workspace: str = field(repr=False)
+    _client: ApiClient = field(repr=False)
+    _read: Callable[[Any], R] = field(default=_unread, repr=False)
 
-    @property
-    def task_id(self) -> str:
-        return self.task.task_id
+    def info(self) -> TaskInfo:
+        """The task's current state."""
+        return self._ask(lambda: self._client.get_task(self._workspace, self._uuid))
 
-    def result(
-        self, *, wait: bool = False, timeout_seconds: float | None = None
-    ) -> TaskResult[R | None]:
-        """The task with its decoded value, which is None unless it succeeded."""
-        result = self.task.result(wait=wait, timeout_seconds=timeout_seconds)
-        if not result.ok or result.value is None:
-            return TaskResult(result.task, None)
-        return TaskResult(result.task, read_value(self.task_id, self.read, result.value.value))
+    def get(self, timeout: float | None = None) -> R:
+        """Wait for the call to finish and return its value.
 
-    def get(self, *, timeout_seconds: float | None = None) -> R:
-        """The call's value; a failure raises RemoteTaskError."""
-        view = self.task.wait_view(timeout_seconds=timeout_seconds)
-        return read_value(self.task_id, self.read, self.task.outcome(view))
+        A failed task raises RemoteTaskError, and one that was cancelled
+        TaskCancelledError. TimeoutError means `timeout` seconds passed first; the
+        task keeps running.
+        """
+        finished = self._finished(self._wait(timeout))
+        return self._value(finished)
 
-    def logs(self, *, limit: int = 100, cursor: str | int | None = None) -> list[LogEntry]:
-        return self.task.logs(limit=limit, cursor=cursor)
+    def wait(self, timeout: float | None = None) -> TaskResult[R]:
+        """`get` for a caller that wants the task's state too, and its failure as a value."""
+        return self._result(self._wait(timeout))
 
-    def output(self, *, limit: int = 100, cursor: str | int | None = None) -> str:
-        return self.task.output(limit=limit, cursor=cursor)
+    def result(self) -> TaskResult[R]:
+        """The task as it is now, without waiting for it to finish."""
+        return self._result(self.info())
 
-    def subscribe(self) -> TaskSubscription:
-        return self.task.subscribe()
+    def logs(
+        self, tail: int | None = None, *, after: int = 0, follow: bool = False
+    ) -> Iterator[LogEntry]:
+        """What the task logged: all that is stored, or the last `tail` entries.
 
-    def cancel(self) -> TaskView:
-        return self.task.cancel()
+        `after` is the id of the last entry already read. With `follow` the
+        entries keep coming until the task finishes.
+        """
+        try:
+            yield from read_logs(
+                lambda after, tail: self._client.stream_task_logs(
+                    self._workspace, self._uuid, after=after, tail=tail, follow=follow
+                ),
+                tail=tail,
+                after=after,
+            )
+        except ApiError as exc:
+            if exc.status_code == 404:
+                raise TaskNotFoundError(self.id) from exc
+            raise
 
-    def rerun(self) -> FunctionCall[R]:
+    def output(self) -> str:
+        """The end of what the task printed: its last 100 log entries."""
+        return "\n".join(entry.data.removesuffix("\n") for entry in self.logs(OUTPUT_ENTRIES))
+
+    def cancel(self) -> TaskInfo:
+        """Stop the task if it has not finished."""
+        return self._ask(lambda: self._client.cancel_task(self._workspace, self._uuid))
+
+    def rerun(self) -> Call[R]:
         """Submit this call's input again, to the release it ran on.
 
         An ApiConnectionError leaves open whether the platform took it.
         """
-        task = self.task
         try:
-            view = task.client.rerun_task(task.workspace, task._id)
+            task = self._client.rerun_task(self._workspace, self._uuid)
         except ApiError as exc:
             if exc.status_code == 404:
-                raise TaskNotFoundError(task.task_id) from exc
+                raise TaskNotFoundError(self.id) from exc
             raise
-        return FunctionCall(Task(str(view.id), task.workspace, task.client), self.read)
+        return Call(str(task.id), self._workspace, self._client, self._read)
 
-    @classmethod
-    def gather(
-        cls,
-        *calls: FunctionCall[Any],
-        timeout_seconds: float | None = None,
-        return_exceptions: bool = False,
-    ) -> list[Any]:
-        """The calls' values in order; `timeout_seconds` bounds the whole wait."""
-        results: list[Any] = []
-        finished = wait_in_order([call.task for call in calls], timeout_seconds=timeout_seconds)
-        for call in calls:
-            try:
-                result = next(finished)
-            except Exception as exc:
-                if not return_exceptions:
-                    raise
-                results.extend([exc] * (len(calls) - len(results)))
-                break
-            try:
-                if isinstance(result, Exception):
-                    raise result
-                results.append(read_value(call.task_id, call.read, finished_value(result)))
-            except Exception as exc:
-                if not return_exceptions:
-                    raise
-                results.append(exc)
-        return results
+    @property
+    def _uuid(self) -> UUID:
+        try:
+            return UUID(self.id)
+        except ValueError:
+            raise TaskNotFoundError(self.id) from None
+
+    def _wait(self, timeout: float | None = None) -> TaskInfo:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        reporter = PendingProgressReporter(terminal=Terminal(default_enabled=False))
+        task: TaskInfo | None = None
+        while True:
+            hold = WAIT_SECONDS
+            if progress_observed() and (task is None or task.status is TaskStatus.queued):
+                hold = PENDING_POLL_SECONDS
+            if deadline is not None:
+                hold = min(hold, max(int(deadline - time.monotonic()), 0))
+            task = self._ask(
+                lambda hold=hold: self._client.get_task(
+                    self._workspace, self._uuid, wait_seconds=hold
+                )
+            )
+            reporter.update(self.id, task.pending)
+            if task.status in TERMINAL_STATUSES:
+                return task
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(f"task {self.id} did not finish within {timeout} seconds")
+
+    def _finished(self, task: TaskInfo) -> FinishedTask:
+        if task.status is not TaskStatus.succeeded:
+            return FinishedTask(task, None)
+        payload = self._ask(lambda: self._client.get_task_result(self._workspace, self._uuid))
+        return FinishedTask(task, payload)
+
+    def _result(self, task: TaskInfo) -> TaskResult[R]:
+        if (error := outcome_error(task)) is not None:
+            return TaskResult(task, None, error)
+        return TaskResult(task, self._value(self._finished(task)), None)
+
+    def _value(self, finished: FinishedTask) -> R:
+        if (error := outcome_error(finished.task)) is not None:
+            raise error
+        if finished.payload is None:
+            raise FunctionOperationError(f"task {self.id} succeeded, but its result was not read")
+        return self._decoded(finished.payload.value)
+
+    def _decoded(self, value: Any) -> R:
+        try:
+            return self._read(value)
+        except ValidationError as exc:
+            raise FunctionOperationError(
+                f"task {self.id} succeeded, but its result is not the declared return type: "
+                + rejected_values(exc)
+            ) from exc
+
+    def _ask(self, request: Callable[[], T]) -> T:
+        return retry_transient(request, not_found=lambda: TaskNotFoundError(self.id))
+
+
+Task = Call[Any]
+"""A submitted task whose value is read as plain JSON."""
+
+
+def task_from_id(id: str, *, workspace: str | None = None) -> Task:
+    """Reconnect to a task by its id."""
+    config = resolve_control_client_config(workspace=workspace)
+    return Call(id, require_workspace(config), api_client(config))
+
+
+@overload
+def gather(
+    *calls: Call[R], timeout: float | None = None, return_exceptions: Literal[False] = False
+) -> list[R]: ...
+
+
+@overload
+def gather(
+    *calls: Call[R], timeout: float | None = None, return_exceptions: bool
+) -> list[R | Exception]: ...
+
+
+def gather(
+    *calls: Call[Any], timeout: float | None = None, return_exceptions: bool = False
+) -> list[Any]:
+    """The calls' values in order; `timeout` bounds the whole wait, in seconds.
+
+    The first call that failed raises its error, or, with `return_exceptions`,
+    every error stands in its call's place.
+    """
+    results: list[Any] = []
+    finished = wait_in_order(calls, timeout=timeout)
+    for call in calls:
+        try:
+            result = next(finished)
+        except Exception as exc:
+            if not return_exceptions:
+                raise
+            results.extend([exc] * (len(calls) - len(results)))
+            break
+        try:
+            if isinstance(result, Exception):
+                raise result
+            results.append(call._value(result))
+        except Exception as exc:
+            if not return_exceptions:
+                raise
+            results.append(exc)
+    return results
 
 
 def task_input(
@@ -334,15 +261,15 @@ def task_input(
     depends_on: dict[str, UUID] = {}
 
     def reference(value: object) -> JsonValue:
-        if not isinstance(value, FunctionCall):
+        if not isinstance(value, Call):
             return replace(value)
-        if value.task.workspace != workspace:
-            msg = (
-                f"task {value.task_id} belongs to workspace {value.task.workspace}, not {workspace}"
+        call = cast("Task", value)
+        if call._workspace != workspace:
+            raise ValueError(
+                f"task {call.id} belongs to workspace {call._workspace}, not {workspace}"
             )
-            raise ValueError(msg)
-        depends_on.setdefault(value.task_id, UUID(value.task_id))
-        return {"$task": value.task_id}
+        depends_on.setdefault(call.id, call._uuid)
+        return {"$task": call.id}
 
     arguments = to_json_value({"args": list(args), "kwargs": dict(kwargs)}, reference=reference)
     if len(depends_on) > MAX_DEPENDENCIES:
@@ -357,30 +284,6 @@ def parent_task_id() -> UUID | None:
         return UUID(current_task_id())
     except ValueError:
         return None
-
-
-EntryT = TypeVar("EntryT", bound=LogEntry | ContainerLogEntry | ImageBuildLogEntry)
-
-
-def follow_log_stream(
-    open_stream: Callable[[int], Iterator[EntryT]], *, after: int = 0
-) -> Iterator[EntryT]:
-    cursor = after
-    entries: Iterator[EntryT] | None = None
-
-    def next_entry() -> EntryT | None:
-        nonlocal entries
-        if entries is None:
-            entries = open_stream(cursor)
-        try:
-            return next(entries, None)
-        except Exception:
-            entries = None
-            raise
-
-    while (entry := retry(next_entry, seconds=TRANSIENT_BUDGET_SECONDS)) is not None:
-        cursor = entry.id
-        yield entry
 
 
 def retry_transient(
@@ -398,21 +301,21 @@ def retry_transient(
 
 
 def wait_in_order(
-    tasks: Sequence[Task], *, timeout_seconds: float | None = None
-) -> Iterator[TaskResult[Payload | None] | Exception]:
-    deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
-    known: dict[int, TaskResult[Payload | None] | Exception] = {}
+    calls: Sequence[Task], *, timeout: float | None = None
+) -> Iterator[FinishedTask | Exception]:
+    deadline = None if timeout is None else time.monotonic() + timeout
+    known: dict[int, FinishedTask | Exception] = {}
     unread: set[int] = set()
     buffered: dict[int, int] = {}
     waiting: dict[int, UUID] = {}
-    for n, task in enumerate(tasks):
+    for n, call in enumerate(calls):
         try:
-            waiting[n] = UUID(task.task_id)
+            waiting[n] = UUID(call.id)
         except ValueError:
-            known[n] = TaskNotFoundError(task.task_id)
-    for head, task in enumerate(tasks):
+            known[n] = TaskNotFoundError(call.id)
+    for head, call in enumerate(calls):
         reporter = PendingProgressReporter(terminal=Terminal(default_enabled=False))
-        view: TaskView | None = None
+        view: TaskInfo | None = None
         while head not in known:
             observed = progress_observed()
             queued = view is None or view.status is TaskStatus.queued
@@ -420,12 +323,12 @@ def wait_in_order(
             if deadline is not None:
                 hold = min(hold, max(math.ceil(deadline - time.monotonic()), 0))
             if observed and view is not None and queued:
-                watched = _watch_head(task, hold, reporter)
+                watched = _watch_head(call, hold, reporter)
             else:
-                _wait_round(tasks, waiting, known, unread, buffered, hold)
+                _wait_round(calls, waiting, known, unread, buffered, hold)
                 watched = None
                 if observed and head not in known:
-                    watched = _watch_head(task, 0, reporter)
+                    watched = _watch_head(call, 0, reporter)
             if isinstance(watched, Exception):
                 known[head] = watched
                 del waiting[head]
@@ -434,43 +337,47 @@ def wait_in_order(
             if head not in known and deadline is not None and time.monotonic() >= deadline:
                 for n in waiting:
                     known[n] = TimeoutError(
-                        f"task {tasks[n].task_id} did not finish within {timeout_seconds} seconds"
+                        f"task {calls[n].id} did not finish within {timeout} seconds"
                     )
                 waiting.clear()
         if view is not None:
-            reporter.update(task.task_id, None)
+            reporter.update(call.id, None)
         result = known.pop(head)
         buffered.pop(head, None)
-        if head in unread and isinstance(result, TaskResult):
+        if head in unread and isinstance(result, FinishedTask):
             unread.discard(head)
-            yield task._with_result(result.task)
+            yield call._finished(result.task)
         else:
             yield result
 
 
 def _watch_head(
-    task: Task, hold: int, reporter: PendingProgressReporter
-) -> TaskView | TaskNotFoundError:
+    call: Task, hold: int, reporter: PendingProgressReporter
+) -> TaskInfo | TaskNotFoundError:
     try:
-        view = task._read(lambda: task.client.get_task(task.workspace, task._id, wait_seconds=hold))
+        view = call._ask(
+            lambda: call._client.get_task(call._workspace, call._uuid, wait_seconds=hold)
+        )
     except TaskNotFoundError as exc:
         return exc
-    reporter.update(task.task_id, view.pending)
+    reporter.update(call.id, view.pending)
     return view
 
 
 def _wait_round(
-    tasks: Sequence[Task],
+    calls: Sequence[Task],
     waiting: dict[int, UUID],
-    known: dict[int, TaskResult[Payload | None] | Exception],
+    known: dict[int, FinishedTask | Exception],
     unread: set[int],
     buffered: dict[int, int],
     hold: int,
 ) -> None:
     sessions: dict[tuple[int, str], dict[UUID, list[int]]] = {}
     for n, task_id in waiting.items():
-        task = tasks[n]
-        sessions.setdefault((id(task.client), task.workspace), {}).setdefault(task_id, []).append(n)
+        call = calls[n]
+        sessions.setdefault((id(call._client), call._workspace), {}).setdefault(task_id, []).append(
+            n
+        )
     batches: list[dict[UUID, list[int]]] = []
     for ids in sessions.values():
         items = list(ids.items())
@@ -479,28 +386,28 @@ def _wait_round(
     for batch in batches[1:]:
         if sum(buffered.values()) >= MAX_BUFFERED_RESULT_BYTES:
             break
-        _read_batch(tasks, batch, 0, waiting, known, unread, buffered)
+        _read_batch(calls, batch, 0, waiting, known, unread, buffered)
     first = batches[0]
     if sum(buffered.values()) >= MAX_BUFFERED_RESULT_BYTES:
         earliest = next(iter(first))
         first = {earliest: first[earliest]}
-    _read_batch(tasks, first, hold, waiting, known, unread, buffered)
+    _read_batch(calls, first, hold, waiting, known, unread, buffered)
 
 
 def _read_batch(
-    tasks: Sequence[Task],
+    calls: Sequence[Task],
     batch: dict[UUID, list[int]],
     wait: int,
     waiting: dict[int, UUID],
-    known: dict[int, TaskResult[Payload | None] | Exception],
+    known: dict[int, FinishedTask | Exception],
     unread: set[int],
     buffered: dict[int, int],
 ) -> None:
-    first = tasks[next(iter(batch.values()))[0]]
+    first = calls[next(iter(batch.values()))[0]]
     ids = list(batch)
     response = retry_transient(
-        lambda: first.client.wait_tasks(first.workspace, ids, wait_seconds=wait),
-        not_found=lambda: WorkspaceNotFoundError(first.workspace),
+        lambda: first._client.wait_tasks(first._workspace, ids, wait_seconds=wait),
+        not_found=lambda: WorkspaceNotFoundError(first._workspace),
     )
     for task_id in response.missing_task_ids:
         for n in batch[task_id]:
@@ -508,7 +415,7 @@ def _read_batch(
             del waiting[n]
     for finished in response.tasks:
         for n in batch[finished.task.id]:
-            known[n] = TaskResult(finished.task, finished.result)
+            known[n] = FinishedTask(finished.task, finished.result)
             if finished.result is not None:
                 buffered[n] = len(finished.result.model_dump_json())
             if finished.result_omitted:
@@ -516,49 +423,40 @@ def _read_batch(
             del waiting[n]
 
 
-def finished_value(result: TaskResult[Payload | None]) -> Any:
-    if (error := outcome_error(result.task)) is not None:
-        raise error
-    if result.value is None:
-        raise FunctionOperationError(f"task {result.id} succeeded, but its result was not read")
-    return result.value.value
-
-
-def outcome_error(view: TaskView) -> SdkError | None:
-    task_id = str(view.id)
-    match view.status:
+def outcome_error(task: TaskInfo) -> SdkError | None:
+    task_id = str(task.id)
+    match task.status:
         case TaskStatus.succeeded:
             return None
         case TaskStatus.cancelled:
             return TaskCancelledError(task_id)
         case TaskStatus.failed:
-            failure = view.failure
+            failure = task.failure
             return RemoteTaskError(
                 task_id,
-                kind=failure.kind.value if failure else "system",
+                kind=failure.kind if failure else FailureKind.system,
                 type=failure.type if failure else None,
                 message=failure.message if failure else "no failure was recorded",
                 traceback=failure.traceback if failure else None,
             )
         case TaskStatus.queued | TaskStatus.running:
             return FunctionOperationError(
-                f"task {task_id} has not finished: it is {view.status.value}"
+                f"task {task_id} has not finished: it is {task.status.value}"
             )
 
 
 __all__ = [
     "TERMINAL_STATUSES",
     "TRANSIENT_BUDGET_SECONDS",
-    "FunctionCall",
+    "Call",
+    "FinishedTask",
     "Task",
-    "TaskLifecycleEvent",
     "TaskResult",
-    "TaskSubscription",
-    "finished_value",
-    "follow_log_stream",
+    "gather",
     "outcome_error",
     "parent_task_id",
     "retry_transient",
+    "task_from_id",
     "task_input",
     "wait_in_order",
 ]

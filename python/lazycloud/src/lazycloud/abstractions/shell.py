@@ -1,112 +1,73 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
 from uuid import UUID
 
 from lazycloud.abstractions.workspace_sync import ContainerWorkspaceSyncer
-from lazycloud.clients.api import ApiError
 from lazycloud.clients.workloads import CONNECT_WAIT_SECONDS, WorkloadsClient
 from lazycloud.contracts.api import CreateInstanceRequest, ErrorCode
-from lazycloud.control import ControlClientBinding, ControlClientConfig, workloads_client
+from lazycloud.exceptions import ApiError, SdkError
 from lazycloud.session.interrupts import stop_interrupted_container, uninterrupted
-from lazycloud.terminal_shell import InteractiveShell, ShellConnectionError
+from lazycloud.terminal_shell import InteractiveShell
 
 SHELL_READY_TIMEOUT_SECONDS = 600.0
 SHELL_READY_RETRY_SECONDS = 0.5
 
 
-@dataclass(frozen=True, slots=True)
-class ShellSession:
-    container_id: str
-    stub_id: str
-    syncer: ContainerWorkspaceSyncer | None = field(default=None, repr=False)
-    standalone: bool = False
+def shell_of_release(
+    client: WorkloadsClient,
+    release_id: UUID,
+    *,
+    sync_dir: str | None = None,
+    interactive: InteractiveShell | None = None,
+) -> int:
+    """Open a shell in a container of its own, which stops when the shell ends."""
+    request = CreateInstanceRequest(release_id=release_id, shell=True)
+    instance, interrupted = uninterrupted(lambda: client.create_instance(request))
+    try:
+        if interrupted is not None:
+            raise interrupted
+        return shell_of_container(client, instance.id, sync_dir=sync_dir, interactive=interactive)
+    except KeyboardInterrupt as exc:
+        stop_interrupted_container(client, str(instance.id), exc)
 
 
-@dataclass(slots=True)
-class Shell(ControlClientBinding[WorkloadsClient]):
-    client: WorkloadsClient | None = None
-    workspace: str | None = None
-    timeout_seconds: float = 10.0
-    interactive_shell: InteractiveShell | None = None
-    ready_timeout_seconds: float = SHELL_READY_TIMEOUT_SECONDS
-    ready_retry_seconds: float = SHELL_READY_RETRY_SECONDS
-
-    def _connect(self, config: ControlClientConfig) -> WorkloadsClient:
-        return workloads_client(config)
-
-    def create_standalone(self, stub_id: str, *, sync_dir: str | None = None) -> ShellSession:
-        client = self.control_client
-        instance, interrupted = uninterrupted(
-            lambda: client.create_instance(
-                CreateInstanceRequest(release_id=UUID(stub_id), shell=True)
-            )
-        )
-        container_id = str(instance.id)
-        try:
-            if interrupted is not None:
-                raise interrupted
-            syncer = self._copied(container_id, sync_dir)
-        except KeyboardInterrupt as exc:
-            stop_interrupted_container(self.control_client, container_id, exc)
-        return ShellSession(container_id, str(instance.release_id), syncer, standalone=True)
-
-    def create_existing(self, container_id: str, *, sync_dir: str | None = None) -> ShellSession:
-        client = self.control_client
-        container = client.api.get_container(client.workspace, UUID(container_id))
-        syncer = self._copied(container_id, sync_dir)
-        return ShellSession(container_id, str(container.release_id), syncer)
-
-    def connect(self, session: ShellSession) -> int:
-        client = self.control_client
-        container_id = UUID(session.container_id)
-        try:
-            wait_until_ready(
-                client,
-                container_id,
-                timeout_seconds=self.ready_timeout_seconds,
-                retry_seconds=self.ready_retry_seconds,
-            )
-        except KeyboardInterrupt as exc:
-            if session.standalone:
-                stop_interrupted_container(self.control_client, session.container_id, exc)
-            raise
-        terminal = self.interactive_shell or InteractiveShell()
-        syncer = session.syncer
-        if syncer is not None:
-            syncer.start()
-        try:
-            result = terminal.run(
-                url=lambda cols, rows, term: client.shell_url(
-                    container_id, cols=cols, rows=rows, term=term
-                ),
-                token=client.api.token,
-                open_timeout_seconds=self._config().timeout_seconds,
-                check_health=syncer.raise_if_failed if syncer is not None else None,
-            )
-        finally:
-            if syncer is not None:
-                syncer.stop()
-        if syncer is not None:
-            syncer.raise_if_failed()
-        return result
-
-    def _copied(self, container_id: str, sync_dir: str | None) -> ContainerWorkspaceSyncer | None:
-        if not sync_dir:
-            return None
-        client = self.control_client
-        wait_until_ready(
-            client,
-            UUID(container_id),
-            timeout_seconds=self.ready_timeout_seconds,
-            retry_seconds=self.ready_retry_seconds,
-        )
+def shell_of_container(
+    client: WorkloadsClient,
+    container_id: UUID,
+    *,
+    sync_dir: str | None = None,
+    interactive: InteractiveShell | None = None,
+) -> int:
+    """Open a shell on this terminal in a container and return its exit status."""
+    wait_until_ready(
+        client,
+        container_id,
+        timeout_seconds=SHELL_READY_TIMEOUT_SECONDS,
+        retry_seconds=SHELL_READY_RETRY_SECONDS,
+    )
+    syncer = None
+    if sync_dir:
         syncer = ContainerWorkspaceSyncer(
-            container_id=container_id, local_dir=sync_dir, client=client
+            container_id=str(container_id), local_dir=sync_dir, client=client
         )
         syncer.sync_once()
-        return syncer
+        syncer.start()
+    try:
+        status = (interactive or InteractiveShell()).run(
+            url=lambda cols, rows, term: client.shell_url(
+                container_id, cols=cols, rows=rows, term=term
+            ),
+            token=client.api.token,
+            open_timeout_seconds=client.api.timeout_seconds,
+            check_health=syncer.raise_if_failed if syncer is not None else None,
+        )
+    finally:
+        if syncer is not None:
+            syncer.stop()
+    if syncer is not None:
+        syncer.raise_if_failed()
+    return status
 
 
 def wait_until_ready(
@@ -125,19 +86,17 @@ def wait_until_ready(
             )
         except ApiError as exc:
             if exc.code is ErrorCode.conflict:
-                msg = f"container {container_id} stopped: {exc.message}"
-                raise ShellConnectionError(msg) from exc
+                raise SdkError(f"container {container_id} stopped: {exc.message}") from exc
             if exc.code is not ErrorCode.unavailable:
                 raise
             if deadline - time.monotonic() <= 0:
-                msg = (
+                raise SdkError(
                     f"container {container_id} did not become ready within "
                     f"{timeout_seconds:g} seconds: {exc.message}"
-                )
-                raise ShellConnectionError(msg) from exc
+                ) from exc
             time.sleep(min(retry_seconds, max(0.0, deadline - time.monotonic())))
             continue
         return
 
 
-__all__ = ["Shell", "ShellSession", "wait_until_ready"]
+__all__ = ["shell_of_container", "shell_of_release", "wait_until_ready"]

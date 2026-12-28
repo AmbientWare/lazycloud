@@ -13,7 +13,7 @@ from lazycloud.programs import AppFunctions
 from lazycloud.programs.manifest import describe_program
 
 if TYPE_CHECKING:
-    from lazycloud._shared.image_building.authoring import LinuxArchitecture
+    from lazycloud._shared.image_building.authoring import Architecture
     from lazycloud.terminal import Terminal
 
 PROGRAM_PATH = ".lazycloud/app"
@@ -38,10 +38,10 @@ class GoPackage:
         system, architecture = self._run("env", "GOHOSTOS", "GOHOSTARCH").split()
         return describe_program(self._compile(system, architecture), program=self)
 
-    def build(self, architecture: LinuxArchitecture) -> Mapping[str, Path]:
+    def build(self, architecture: Architecture) -> Mapping[str, Path]:
         return {PROGRAM_PATH: self._compile("linux", architecture.value)}
 
-    def inputs(self, architecture: LinuxArchitecture) -> Collection[Path]:
+    def inputs(self, architecture: Architecture) -> Collection[Path]:
         # A module of this workspace, and one a replace directive points at, is
         # source the user edits; any other version is fixed.
         listed = self._run(

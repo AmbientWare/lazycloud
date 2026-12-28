@@ -7,9 +7,10 @@ import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
-from lazycloud.abstractions.shell import Shell
+from lazycloud.abstractions.shell import shell_of_release
 from lazycloud.session.ssh import current_cli_command
 from lazycloud.terminal_shell import InteractiveShell
 
@@ -27,7 +28,7 @@ POD_APP = """\
 import lazycloud
 
 app = lazycloud.App("{app}")
-web = app.pod(name="web", command=["sleep", "infinity"], cpu=0.25)
+web = app.pod("web", command=["sleep", "infinity"], cpu=0.25)
 """
 
 
@@ -39,8 +40,10 @@ def test_a_shell_runs_what_is_typed_and_ends_with_its_exit_code(
     try:
         web.deploy()
         terminal = ScriptedTerminal([b"echo shell-$((6*7))\n", b"exit 7\n"])
-        shell = Shell(interactive_shell=InteractiveShell(terminal=terminal))
-        assert shell.connect(shell.create_standalone(web.stub_id)) == 7
+        status = shell_of_release(
+            web._client, UUID(web.prepare()), interactive=InteractiveShell(terminal=terminal)
+        )
+        assert status == 7
         assert b"shell-42" in terminal.written
     finally:
         web.delete()
@@ -54,10 +57,10 @@ app = lazycloud.App("{app}")
 box = app.devbox(
     "{name}",
     image=lazycloud.Image(),
-    disk="10Gi",
+    root_disk="10Gi",
     cpu=1,
     memory="1Gi",
-    agent_harnesses=[],
+    agents=[],
     keep_warm=120,
 )
 """
@@ -90,9 +93,8 @@ def test_ssh_config_makes_plain_ssh_reach_a_devbox(
         devbox_ssh = subprocess.run(
             [
                 *current_cli_command(),
-                "devbox",
-                name,
                 "ssh",
+                name,
                 "--app",
                 app,
                 "--",

@@ -49,7 +49,7 @@ func DefaultBlockVolumeConfig(fleet compute.Fleet) BlockVolumeConfig {
 
 func (c BlockVolumeConfig) supported() bool { return c.AWS != nil && c.AWS.Credentials != nil }
 
-var ErrBlockVolumesUnsupported error = &apitypes.Error{Code: apitypes.Unsupported, Message: "this server has no cloud fleet to keep database volumes in"}
+var ErrBlockVolumesUnsupported error = &apitypes.Error{Code: apitypes.Unsupported, Message: "this server has no cloud fleet to keep database disks in"}
 
 var ErrNoBlockVolume = errors.New("the container has no block volume on this host")
 

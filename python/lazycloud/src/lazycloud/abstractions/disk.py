@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import builtins
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from lazycloud._shared.disks import (
@@ -15,11 +14,8 @@ from lazycloud.control import resolve_control_client_config, storage_client
 
 if TYPE_CHECKING:
     from lazycloud.clients.storage import StorageClient
-    from lazycloud.contracts import api
-
-
-class DiskOperationError(RuntimeError):
-    pass
+    from lazycloud.contracts.api import DiskMountSpec
+    from lazycloud.results import DiskInfo
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,34 +29,15 @@ class Disk:
     """
 
     name: str
-    size: str | int = "50Gi"
+    size: str = "50Gi"
     mount_path: str = DISK_ROOT_MOUNT_PATH
+    workspace: str | None = field(default=None, kw_only=True)
 
-    @staticmethod
-    def list(*, workspace: str | None = None) -> builtins.list[api.Disk]:
-        """Every disk in the workspace, by name."""
-        from lazycloud.clients.api import ApiConnectionError, ApiError, pages
-
-        client = _storage(workspace)
-        try:
-            return [
-                disk
-                for page in pages(lambda cursor: client.list_disks(cursor=cursor))
-                for disk in page.disks
-            ]
-        except (ApiError, ApiConnectionError) as exc:
-            raise DiskOperationError(f"failed to list disks: {exc}") from exc
-
-    def delete(self, *, workspace: str | None = None) -> None:
+    def delete(self) -> None:
         """Delete this disk and everything written to it; refused while a container holds it."""
-        from lazycloud.clients.api import ApiConnectionError, ApiError
+        _storage(self.workspace).delete_disk(self.name)
 
-        try:
-            _storage(workspace).delete_disk(self.name)
-        except (ApiError, ApiConnectionError) as exc:
-            raise DiskOperationError(f"failed to delete disk {self.name}: {exc}") from exc
-
-    def mount(self) -> api.DiskMountSpec:
+    def _mount(self) -> DiskMountSpec:
         from lazycloud.contracts.api import DiskMountSpec
 
         return DiskMountSpec(
@@ -70,12 +47,21 @@ class Disk:
         )
 
 
-def disk_mounts(disks: Iterable[Disk | api.DiskMountSpec]) -> list[api.DiskMountSpec]:
-    return [disk.mount() if isinstance(disk, Disk) else disk for disk in disks]
+def disks(*, workspace: str | None = None) -> Iterator[DiskInfo]:
+    """Every disk in the workspace, by name."""
+    from lazycloud.clients.api import pages
+
+    client = _storage(workspace)
+    for page in pages(lambda cursor: client.list_disks(cursor=cursor)):
+        yield from page.disks
+
+
+def disk_mounts(disks: Iterable[Disk]) -> list[DiskMountSpec]:
+    return [disk._mount() for disk in disks]
 
 
 def _storage(workspace: str | None) -> StorageClient:
     return storage_client(resolve_control_client_config(workspace=workspace))
 
 
-__all__ = ["Disk", "DiskOperationError", "disk_mounts"]
+__all__ = ["Disk", "disk_mounts", "disks"]

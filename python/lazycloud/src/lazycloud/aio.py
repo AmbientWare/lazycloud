@@ -1,40 +1,39 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, TypeVar
+from collections.abc import Callable, Coroutine
+from functools import wraps
+from typing import Any, Concatenate, Generic, ParamSpec, TypeVar
 
-if TYPE_CHECKING:
-    from asyncio import AbstractEventLoop
-
+P = ParamSpec("P")
 R = TypeVar("R")
+OwnerT = TypeVar("OwnerT")
 
 
-def run_sync(awaitable: Awaitable[R], loop: AbstractEventLoop | None = None) -> R:
-    selected_loop = loop or _event_loop()
-    if selected_loop.is_running():
-        msg = "run_sync cannot be used while the selected event loop is already running"
-        raise RuntimeError(msg)
-    return selected_loop.run_until_complete(awaitable)
-
-
-async def to_thread(func: Callable[..., R], *args: Any, **kwargs: Any) -> R:
+async def to_thread(func: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
     import asyncio
 
     return await asyncio.to_thread(func, *args, **kwargs)
 
 
-def _event_loop() -> AbstractEventLoop:
-    import asyncio
+class AsyncTwin(Generic[OwnerT]):
+    """The asyncio form of an object, whose blocking calls run in a thread."""
 
-    try:
-        return asyncio.get_event_loop()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        return loop
+    __slots__ = ("_twin",)
+
+    def __init__(self, _twin: OwnerT) -> None:
+        self._twin = _twin
 
 
-__all__ = [
-    "run_sync",
-    "to_thread",
-]
+def threaded(
+    method: Callable[Concatenate[OwnerT, P], R],
+) -> Callable[Concatenate[Any, P], Coroutine[Any, Any, R]]:
+    """A method of an `AsyncTwin` that runs the same one of its twin in a thread."""
+
+    @wraps(method)
+    async def call(self: AsyncTwin[OwnerT], *args: P.args, **kwargs: P.kwargs) -> R:
+        return await to_thread(method, self._twin, *args, **kwargs)
+
+    return call
+
+
+__all__ = ["AsyncTwin", "threaded", "to_thread"]

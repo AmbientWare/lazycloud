@@ -5,7 +5,7 @@ description: "How an app groups workloads and deploys, prunes, and exports them 
 
 An app groups [workloads](/concepts) that deploy, pause, and export together.
 Deploying makes the workspace match the code, with no dashboard setting or CLI
-flag on top, so infrastructure changes arrive as one reviewable diff.
+flag on top, so infrastructure changes are reviewed with the code.
 
 ## Define an app
 
@@ -30,7 +30,7 @@ class AnalysisStarted(BaseModel):
     task_id: str
 
 
-@app.function(cpu=1, memory="512Mi", timeout_seconds=120)
+@app.function(cpu=1, memory="512Mi", timeout=120)
 def analyze_page(url: str) -> PageStats:
     with urllib.request.urlopen(url, timeout=30) as response:
         html = response.read().decode("utf-8", errors="replace")
@@ -40,7 +40,7 @@ def analyze_page(url: str) -> PageStats:
 @app.endpoint(name="analyze", methods=["POST"])
 def analyze(url: str) -> AnalysisStarted:
     call = analyze_page.spawn(url)
-    return AnalysisStarted(task_id=call.task_id)
+    return AnalysisStarted(task_id=call.id)
 ```
 
 ```go Go
@@ -131,7 +131,7 @@ lazycloud deploy                # every workload in the file named app
 lazycloud deploy app:analyze    # just the endpoint
 ```
 
-[Handler references](/cli/overview#handler-references) covers the syntax.
+[References](/cli/overview#references) covers the syntax.
 
 Your own code can deploy too, the whole app or one workload such as
 `analyze.deploy()`. Add this to the end of `app.py`, or replace `main` in `app.go`:
@@ -200,7 +200,7 @@ from stats.workers import AnalysisStarted, analyze_page
 
 @app.endpoint(name="analyze", methods=["POST"])
 def analyze(url: str) -> AnalysisStarted:
-    return AnalysisStarted(task_id=analyze_page.spawn(url).task_id)
+    return AnalysisStarted(task_id=analyze_page.spawn(url).id)
 ```
 
 ```python
@@ -266,20 +266,20 @@ file that defines one. `lazycloud deploy` then deploys them all, and
 `lazycloud deploy app:analyze` just the endpoint. A file can hold several apps, and
 deploying it deploys each of them.
 
-## Remove workloads
+## Delete workloads
 
 A workload deleted from the code stays deployed until a deploy with `--prune`:
 
 ```bash
-lazycloud deploy --diff --prune   # preview
+lazycloud deploy --plan --prune   # show what would change
 lazycloud deploy --prune
 ```
 
-Pruning stops every deployed workload the app no longer declares and removes
-its schedules and routes. It needs the whole app, so a single-workload reference
-can't prune. Volumes, secrets, and stored data stay, even when you delete the
-whole app. In code, `app.plan()` previews and `app.deploy()` deploys, both with
-the same `prune` option.
+Pruning stops and deletes every deployed workload the app no longer declares,
+with its schedules and routes. It needs the whole app, so a reference to a single
+workload can't prune. Volumes, secrets, and stored data stay, even when you delete the
+whole app. In code, `app.plan()` returns the same plan and `app.deploy()` carries
+it out, both with a `prune` option.
 
 ## Call deployed workloads from other projects
 
@@ -329,14 +329,13 @@ Functions have `remote()`, `spawn()`, `map()` and `spawn_map()`, and endpoints h
 from `/openapi.json` unless `--openapi-path` or `--openapi` points elsewhere.
 Leave an optional argument out and the workload's default applies.
 
-The client holds no credentials. It calls the workspace it was exported from,
-signed in through `lazycloud login` or an
-[access token](/platform/auth#ci-and-scripts). Inside a LazyCloud container it needs
-neither to call functions. A container holds no token, so to call an endpoint that
-requires one from there, keep yours in a [secret](/concepts/secrets) and send it in the
-`Authorization` header. Pods and sandboxes aren't exported,
-and a contract change needs a new export. Exporting a Go client formats it with your
-Go toolchain.
+The client holds no credentials. It calls the workspace it was exported from, signed
+in through `lazycloud login` or an [access token](/platform/auth#ci-and-scripts).
+Inside a LazyCloud container it needs neither to call functions. A container holds
+no token, so to call an endpoint that requires one from there, keep yours in a
+[secret](/concepts/secrets) and send it in the `Authorization` header. Pods and
+sandboxes aren't exported, and a workload whose inputs or result change needs a new
+export. Exporting a Go client formats it with your Go toolchain.
 
 ### Call one function without an export
 
@@ -387,7 +386,7 @@ func printStats(ctx context.Context) error {
 </CodeGroup>
 
 `remote`, `spawn`, `map`, and `spawn_map` work as they do on a function you defined,
-and run the active deployment. Without `returns`, a Python result is plain JSON
+and run the deployed version. Without `returns`, a Python result is plain JSON
 values.
 
 Some Python functions have parameters that take no keyword: `*args`, or those before
@@ -429,14 +428,14 @@ without a struct, as in `Lookup[lazycloud.Positional, int]`.
 ## Pause and delete
 
 ```bash
-lazycloud app pause page_stats     # stop every workload, keep definitions
+lazycloud app pause page_stats     # stop every workload, keep the definitions
 lazycloud app resume page_stats
-lazycloud app delete page_stats    # asks first; -y skips the question
+lazycloud app delete page_stats    # asks first; --yes skips the question
 ```
 
 ## Workspaces
 
-A workspace holds apps, deployments, tasks, and stored data. Within it, a name
+A workspace holds apps, tasks, and stored data. Within it, a name
 always means the same resource, so two apps mounting the `models` volume see
 the same files. Separate projects, or staging and production, fit separate
 workspaces. Tokens, a connected AWS account, joined machines, domains, and your

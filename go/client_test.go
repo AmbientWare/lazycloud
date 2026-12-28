@@ -234,11 +234,11 @@ func TestAHandleNeverShowsTheTokenItCallsWith(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sandbox, err := ConnectSandbox(t.Context(), taskNumber(1).String(), SandboxConnect{})
+	sandbox, err := ConnectSandbox(t.Context(), taskNumber(1).String(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	command, err := sandbox.Start(t.Context(), SandboxCommand{Args: []string{"make"}})
+	command, err := sandbox.Start(t.Context(), SandboxCommand{Command: []string{"make"}})
 	if err != nil {
 		t.Fatal(err)
 	}

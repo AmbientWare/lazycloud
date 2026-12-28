@@ -4,7 +4,6 @@ import json
 import os
 import re
 import urllib.error
-import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -16,35 +15,32 @@ from typer import _click as click
 
 from lazycloud._shared.app_identity import ENV_PREFIX
 from lazycloud._shared.errors import InvalidInputError
-from lazycloud._shared.http.errors import HttpApiError
 from lazycloud._terminal import theme
 from lazycloud._terminal.cards import card
 from lazycloud._terminal.formatting import label
 from lazycloud._terminal.streams import error_console
 from lazycloud.cli.components.output import print_json_line
-from lazycloud.clients.api import ApiConnectionError, ApiError
-from lazycloud.clients.storage import LocalFileChangedError, StorageTransferError
-from lazycloud.contracts.api import DeploymentRefusal
+from lazycloud.contracts.api import DeploymentRefusal, FailureKind
 from lazycloud.exceptions import (
-    AmbiguousDeploymentError,
+    AmbiguousWorkloadError,
+    ApiConnectionError,
+    ApiError,
     ConfigurationError,
-    DeploymentNotFoundError,
+    DeploymentRefusedError,
     FunctionNotDeployedError,
     FunctionOperationError,
+    ImageBuildError,
+    LocalFileChangedError,
     ProgramError,
     RemoteTaskError,
     SdkError,
+    StorageTransferError,
     TaskCancelledError,
     TaskNotFoundError,
-    UnsupportedFeatureError,
+    WorkloadNotFoundError,
     WorkspaceNotFoundError,
 )
 from lazycloud.json_contracts import parse_json_value
-from lazycloud.session.deployment import (
-    DeploymentOperationError,
-    DeploymentRefusedError,
-    ImageBuildError,
-)
 
 _TOKEN_PATTERN = re.compile(r"\b(?:rt|lc)_[A-Za-z0-9_-]{8,}\b")
 _BEARER_PATTERN = re.compile(r"(Bearer\s+)([A-Za-z0-9._~+/=-]{12,})", re.IGNORECASE)
@@ -246,15 +242,9 @@ def _details_from_error_code(
     message: str,
 ) -> ClientErrorDetails | None:
     for item in exception_chain(exc):
-        code = (
-            item.code.value
-            if isinstance(item, ApiError) and item.code is not None
-            else item.code
-            if isinstance(item, HttpApiError)
-            else ""
-        )
-        if not code:
+        if not isinstance(item, ApiError) or item.code is None:
             continue
+        code = item.code.value
         return ClientErrorDetails(
             type=code,
             title=_CODE_TITLES.get(code, label(code)),
@@ -297,7 +287,7 @@ def mask_secrets(value: str) -> str:
 
 
 def _message_from_exception(exc: BaseException) -> str:
-    if isinstance(exc, HttpApiError) or (isinstance(exc, ApiError) and exc.code is None):
+    if isinstance(exc, ApiError) and exc.code is None:
         return _response_message(exc)
     if isinstance(exc, urllib.error.HTTPError):
         return f"HTTP {exc.code}: {exc.reason}"
@@ -310,17 +300,14 @@ def _message_from_exception(exc: BaseException) -> str:
     return _bounded_message(mask_secrets(message))
 
 
-def _response_message(exc: HttpApiError | ApiError) -> str:
-    body = (exc.message if isinstance(exc, ApiError) else str(exc)).strip()
+def _response_message(exc: ApiError) -> str:
+    body = exc.message.strip()
     if body:
         extracted = _extracted_json_message(body)
         if extracted:
             return mask_secrets(extracted)
         if not _is_unreadable_body(body):
-            return mask_secrets(str(exc) if isinstance(exc, ApiError) else body)
-    origin = _request_origin(exc)
-    if origin:
-        return f"HTTP {exc.status_code} from {origin}"
+            return mask_secrets(str(exc))
     return f"HTTP {exc.status_code}"
 
 
@@ -339,15 +326,6 @@ def _bounded_message(message: str) -> str:
     head_size = (remaining * 3) // 5
     tail_size = remaining - head_size
     return message[:head_size].rstrip() + _TRUNCATED_MESSAGE_MARKER + message[-tail_size:].lstrip()
-
-
-def _request_origin(exc: BaseException) -> str:
-    for item in exception_chain(exc):
-        if isinstance(item, urllib.error.HTTPError | ApiError):
-            parts = urllib.parse.urlsplit(item.url or "")
-            if parts.scheme and parts.netloc:
-                return f"{parts.scheme}://{parts.netloc}"
-    return ""
 
 
 def _message_from_payload(raw: str) -> str:
@@ -417,7 +395,7 @@ def _is_auth_error(exc: BaseException) -> bool:
     for item in exception_chain(exc):
         if isinstance(item, PermissionError):
             return True
-        if isinstance(item, HttpApiError | ApiError) and item.status_code == 401:
+        if isinstance(item, ApiError) and item.status_code == 401:
             return True
         if isinstance(item, urllib.error.HTTPError) and item.code == 401:
             return True
@@ -426,7 +404,7 @@ def _is_auth_error(exc: BaseException) -> bool:
 
 def _is_forbidden_error(exc: BaseException) -> bool:
     return any(
-        (isinstance(item, HttpApiError | ApiError) and item.status_code == 403)
+        (isinstance(item, ApiError) and item.status_code == 403)
         or (isinstance(item, urllib.error.HTTPError) and item.code == 403)
         for item in exception_chain(exc)
     )
@@ -455,7 +433,7 @@ def _task_error_details(
                 exit_code=130,
             )
         if isinstance(item, RemoteTaskError):
-            timed_out = item.kind == "timeout"
+            timed_out = item.kind is FailureKind.timeout
             return ClientErrorDetails(
                 type="task_timeout" if timed_out else "task_failed",
                 title="Task timed out" if timed_out else "Task failed",
@@ -493,34 +471,21 @@ def _client_operation_classifier(
             message=message,
             hint="Check the function's argument names and types.",
         )
-    if isinstance(exc, UnsupportedFeatureError):
-        return ClientErrorDetails(
-            type="unsupported",
-            title="Not supported yet",
-            message=message,
-            hint="Remove these options to deploy or run on the current platform.",
-        )
-    if isinstance(exc, DeploymentNotFoundError):
+    if isinstance(exc, WorkloadNotFoundError):
         return ClientErrorDetails(
             type="not_found",
             title="Not found",
             message=message,
-            hint="Run `lazycloud deployment list` to see the deployments in this workspace.",
+            hint="Run `lazycloud workload list` to see the workloads in this workspace.",
         )
     if isinstance(exc, TaskNotFoundError | WorkspaceNotFoundError):
         return ClientErrorDetails(type="not_found", title="Not found", message=message)
-    if isinstance(exc, AmbiguousDeploymentError):
+    if isinstance(exc, AmbiguousWorkloadError):
         return ClientErrorDetails(
-            type="ambiguous_deployment",
-            title="Deployment name is ambiguous",
+            type="ambiguous_workload",
+            title="Workload name is ambiguous",
             message=message,
-            hint="Pass --app, or the deployment id from `lazycloud deployment list --json`.",
-        )
-    if isinstance(exc, DeploymentOperationError):
-        return ClientErrorDetails(
-            type="deployment_failed",
-            title="Deployment failed",
-            message=message,
+            hint="Pass --app, or the ID from `lazycloud workload list`.",
         )
     if isinstance(exc, FunctionNotDeployedError):
         return ClientErrorDetails(

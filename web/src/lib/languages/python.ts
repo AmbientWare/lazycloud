@@ -101,12 +101,8 @@ function sdkCall({ kind, handler, contract }: Callee): string | null {
     return [
       importLine,
       "",
-      `response = ${reference}.request(`,
-      '    method="GET",',
-      '    path="/",',
-      '    target="deployed",',
-      ")",
-      "print(response.status_code, response.text)",
+      `response = ${reference}.target("deployed").request(method="GET", path="/")`,
+      "print(response.status_code, response.body.decode())",
     ].join("\n");
   if (kind === "endpoint")
     return [
@@ -197,7 +193,7 @@ app = App("${names.app}")
 db = ${database}("${names.database}")
 
 @app.function(
-    image=Image().add_python_packages([${packages}]),
+    image=Image(python_packages=[${packages}]),
     databases=[db],
 )
 ${query}`,

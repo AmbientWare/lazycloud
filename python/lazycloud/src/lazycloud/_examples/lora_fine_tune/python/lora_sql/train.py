@@ -59,7 +59,7 @@ class TrainingResult(BaseModel):
     cpu=4,
     memory="16Gi",
     volumes=[storage],
-    timeout_seconds=3 * 3600,
+    timeout=3 * 3600,
     # A failure here would fail again; preemption restarts the call anyway,
     # and the run resumes from its last checkpoint.
     retries=0,

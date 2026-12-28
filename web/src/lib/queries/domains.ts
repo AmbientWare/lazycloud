@@ -11,19 +11,19 @@ export function customDomainsQueryOptions() {
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
       const page = await ok(
-        api.GET("/v1/domains", { params: { query: { after: pageParam || undefined } } }),
+        api.GET("/v1/domains", { params: { query: { cursor: pageParam || undefined } } }),
       );
-      return { data: page.data, next: page.next ?? "" };
+      return { data: page.domains, next: page.next_cursor ?? "" };
     },
     getNextPageParam: nextListCursor,
     staleTime: 15_000,
   });
 }
 
-export function registerCustomDomain(hostname: string) {
+export function createCustomDomain(hostname: string) {
   return ok(api.POST("/v1/domains", { body: { hostname: hostname.trim() } }));
 }
 
-export function removeCustomDomain(hostname: string) {
+export function deleteCustomDomain(hostname: string) {
   return ok(api.DELETE("/v1/domains/{hostname}", { params: { path: { hostname } } }));
 }

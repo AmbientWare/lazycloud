@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime
+from dataclasses import dataclass
 from enum import StrEnum
-
-from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.tasks import TaskStatus
-from lazycloud.contracts import ContractModel
 
 
 class LifecycleHookName(StrEnum):
@@ -19,44 +15,36 @@ class LifecycleHookName(StrEnum):
     Stop = "on_stop"
 
 
-class LifecycleStartupContext(ContractModel):
-    hook: LifecycleHookName = LifecycleHookName.Start
-    stub_id: str = ""
-    workspace_id: str = ""
-    workspace_name: str = ""
-    app_id: str = ""
-    container_id: str = ""
-    container_hostname: str = ""
-    handler: str = ""
-    resource_kind: DeploymentKind = DeploymentKind.Function
+@dataclass(frozen=True, kw_only=True, slots=True)
+class StartupContext:
+    """What an `on_start` or `on_stop` hook learns about its container."""
+
+    workspace: str
+    container_id: str
+    container_hostname: str
+    handler: str
 
 
-class LifecycleTaskContext(ContractModel):
-    hook: LifecycleHookName
+@dataclass(frozen=True, kw_only=True, slots=True)
+class AttemptContext(StartupContext):
+    """What a hook learns about the attempt it runs around."""
+
     task_id: str
-    status: TaskStatus
-    stub_id: str = ""
-    root_task_id: str = ""
-    parent_task_id: str = ""
-    workspace_id: str = ""
-    workspace_name: str = ""
-    app_id: str = ""
-    container_id: str = ""
-    container_hostname: str = ""
-    handler: str = ""
-    resource_kind: DeploymentKind = DeploymentKind.Function
-    attempt_number: int = 0
-    max_attempts: int = 1
-    deadline: datetime | None = None
-    duration_seconds: float = 0.0
-    error_type: str = ""
-    error_message: str = ""
-    retry_scheduled: bool = False
-    result_available: bool = False
+    root_task_id: str
+    parent_task_id: str
+    """Empty when no task spawned this one."""
+    attempt: int
+    max_attempts: int
+    duration: float = 0.0
+    """Seconds the handler ran, once it returned."""
+    error: BaseException | None = None
+    """What the handler raised."""
+    retrying: bool = False
+    """Whether another attempt follows the failure."""
 
 
 __all__ = [
+    "AttemptContext",
     "LifecycleHookName",
-    "LifecycleStartupContext",
-    "LifecycleTaskContext",
+    "StartupContext",
 ]

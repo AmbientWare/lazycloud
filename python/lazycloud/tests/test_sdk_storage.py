@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from lazycloud.abstractions.volume import MULTIPART_THRESHOLD_BYTES
-from lazycloud.clients.storage import StorageTransferError
+from lazycloud.exceptions import StorageTransferError
 
 from lazycloud import Volume
 from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, StreamAborted, json_reply
@@ -58,7 +58,7 @@ def test_a_part_whose_connection_drops_is_sent_again_and_the_upload_completes(
     def complete(request: ApiRequest) -> Reply:
         return json_reply({"path": request.json()["path"], "size_bytes": 0, "is_dir": False})
 
-    assert Volume("files").put(source, "dir/big.bin") == "files/dir/big.bin"
+    Volume("files").files.upload(source, "dir/big.bin")
 
     sent = fake_api.calls("POST", f"{TEAM}/volumes/files/uploads/complete")[0].json()
     assert dropped == ["2"]
@@ -80,6 +80,13 @@ def test_an_interrupted_download_keeps_the_existing_file(fake_api: FakeApi, tmp_
 
     fake_api.route("GET", "/object")(lambda _: (200, {}, broken()))
     with pytest.raises(StorageTransferError):
-        Volume("files").get("notes", destination)
+        Volume("files").files.download("notes", destination)
     assert destination.read_bytes() == b"original"
     assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("path", ["", ".", "./", "notes/..", "/", ".."])
+def test_deleting_files_never_reaches_the_whole_volume(fake_api: FakeApi, path: str) -> None:
+    with pytest.raises(ValueError, match="volume"):
+        Volume("files").files.delete(path)
+    assert fake_api.requests == []

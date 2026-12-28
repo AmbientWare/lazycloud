@@ -1,1780 +1,441 @@
 from __future__ import annotations
 
 import math
-import shlex
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Never, Self, TypeVar
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, Never
 from uuid import UUID
 
-from pydantic import ValidationError
-
-from lazycloud._shared.deployment_records import (
-    DEFAULT_CPU,
-    DEFAULT_WORKLOAD_PREEMPTIBLE,
-    CpuRequest,
-    MemoryRequest,
-    RequestAndLimit,
-)
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.gpu import GpuInput
-from lazycloud.abstractions.database import DatabaseUse, workload_secrets
-from lazycloud.abstractions.image import Image
-from lazycloud.abstractions.metadata import MachineInput, WorkloadOptions, check_workload_options
-from lazycloud.abstractions.volume import VolumeExport, VolumeMount, volume_mounts
-from lazycloud.aio import to_thread
-from lazycloud.clients.api import ApiError, pages
-from lazycloud.clients.workloads import CONNECT_WAIT_SECONDS, PROCESS_WAIT_SECONDS, WorkloadsClient
+from lazycloud.abstractions.pod import Container, ContainerDefinition, ContainerOptions
+from lazycloud.abstractions.sandbox_docker import (
+    AsyncComposeStack,
+    AsyncSandboxDocker,
+    ComposeStack,
+    SandboxDocker,
+)
+from lazycloud.abstractions.sandbox_files import AsyncSandboxFiles, SandboxFiles
+from lazycloud.abstractions.sandbox_process import (
+    SANDBOX_DIR,
+    AsyncSandboxProcess,
+    SandboxProcess,
+    start_process,
+)
+from lazycloud.aio import AsyncTwin, threaded
+from lazycloud.clients.api import pages
+from lazycloud.clients.workloads import CONNECT_WAIT_SECONDS, WorkloadsClient
 from lazycloud.contracts.api import (
-    CommandItem,
-    ContainerFile,
     CreateInstanceRequest,
     ErrorCode,
-    FileMatch,
-    FindInFilesRequest,
-    Instance,
     NetworkPolicy,
     PodKind,
-    PodSpec,
-    Process,
-    ProcessRequest,
-    ReplaceInFilesRequest,
-    WorkloadSpec,
 )
-from lazycloud.contracts.api import Sandbox as SandboxRow
-from lazycloud.contracts.api import SandboxStats as SandboxStatsResponse
-from lazycloud.control import ControlClientBinding, ControlClientConfig, workloads_client
+from lazycloud.control import resolve_control_client_config, workloads_client
 from lazycloud.env import refuse_on_import
 from lazycloud.exceptions import (
+    ApiError,
     SandboxConnectionError,
-    SandboxFileSystemError,
-    SandboxProcessError,
     SandboxProcessTimeoutError,
     SdkError,
 )
-from lazycloud.json_contracts import validate_json_object
 from lazycloud.programs import WorkloadSource
+from lazycloud.results import Network, ProcessInfo, SandboxInfo, SandboxStats
 from lazycloud.session.interrupts import stop_interrupted_container, uninterrupted
 from lazycloud.session.task import retry_transient
-from lazycloud.terminal import Terminal
 
 if TYPE_CHECKING:
-    from lazycloud.abstractions.image import ImageBuildResult
+    from pathlib import Path
 
-T = TypeVar("T")
+    from lazycloud.abstractions.image import BuiltImage
+    from lazycloud.contracts.api import WorkloadSpec
 
-SANDBOX_CONTROL_TIMEOUT_SECONDS = 30.0
-SANDBOX_PAGE_SIZE = 100
-SANDBOX_READY_TIMEOUT_SECONDS = 120.0
-SANDBOX_WAIT_POLL_INTERVAL_SECONDS = 0.5
-DOCKER_READY_TIMEOUT_SECONDS = 30.0
-DOCKER_INFO_TIMEOUT_SECONDS = 5.0
+REQUEST_TIMEOUT_SECONDS = 30.0
+READY_TIMEOUT_SECONDS = 120.0
+READY_POLL_SECONDS = 0.5
+KILL_WAIT_SECONDS = 30.0
 
 
-@dataclass(frozen=True, slots=True)
-class SandboxFilePosition:
-    line: int
-    column: int
+@dataclass(kw_only=True, eq=False)
+class Sandbox(ContainerOptions):
+    """The definition of a sandbox, which each `create` starts another container of."""
 
-
-@dataclass(frozen=True, slots=True)
-class SandboxFileSearchRange:
-    start: SandboxFilePosition
-    end: SandboxFilePosition
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxFileSearchMatch:
-    range: SandboxFileSearchRange
-    content: str
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxFileSearchResult:
-    path: str
-    matches: list[SandboxFileSearchMatch]
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxFileSearch:
-    """What a search found, by file; `truncated` when it stopped at 10,000 matches."""
-
-    files: list[SandboxFileSearchResult]
-    truncated: bool
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxFileReplacement:
-    """How many files a replacement changed, and how many times it replaced the text."""
-
-    files: int
-    replacements: int
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxFileInfo:
-    name: str
-    is_dir: bool
-    size: int
-    mode: int = 0
-    mod_time: datetime | None = None
-    permissions: int = 0
-    owner: str = ""
-    group: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxProcessInfo:
-    pid: int
-    command: str
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxNetworkPolicy:
-    block_network: bool
-    allow_list: list[str]
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxProcessResponse:
-    """Captured output prefixes; truncation flags report output omitted by storage limits."""
-
-    pid: int
-    exit_code: int
-    stdout: str
-    stderr: str
-    stdout_truncated: bool = False
-    stderr_truncated: bool = False
-
-    @property
-    def result(self) -> str:
-        return self.stdout + self.stderr
-
-
-class SandboxProcessStream:
-    def __init__(self, process: SandboxProcess, fetch_output: Callable[[], str]) -> None:
-        self._process = process
-        self._fetch_output = fetch_output
-        self._last_output = ""
-        self._buffer = ""
-        self._closed = False
-
-    def read(self) -> str:
-        data = self._buffer + self._fetch_next_chunk()
-        self._buffer = ""
-        return data
-
-    def lines(self) -> list[str]:
-        return self.read().splitlines()
-
-    def __iter__(self) -> Self:
-        return self
-
-    def __next__(self) -> str:
-        while True:
-            if "\n" in self._buffer:
-                line, self._buffer = self._buffer.split("\n", 1)
-                return f"{line}\n"
-
-            if self._closed:
-                if self._buffer:
-                    line, self._buffer = self._buffer, ""
-                    return line
-                raise StopIteration
-
-            chunk = self._fetch_next_chunk()
-            if chunk:
-                self._buffer += chunk
-                continue
-
-            exit_code, _ = self._process.status()
-            if exit_code >= 0:
-                final_chunk = self._fetch_next_chunk()
-                if final_chunk:
-                    self._buffer += final_chunk
-                    continue
-                self._closed = True
-                continue
-            time.sleep(SANDBOX_WAIT_POLL_INTERVAL_SECONDS)
-
-    def _fetch_next_chunk(self) -> str:
-        output = self._fetch_output()
-        chunk = output[len(self._last_output) :] if output.startswith(self._last_output) else output
-        self._last_output = output
-        return chunk
-
-
-class _SandboxCombinedStream:
-    def __init__(self, process: SandboxProcess) -> None:
-        self.process = process
-
-    def read(self) -> str:
-        return self.process.stdout.read() + self.process.stderr.read()
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self.read().splitlines())
-
-
-@dataclass(slots=True)
-class SandboxProcess:
-    container_id: str
-    pid: int
-    client: WorkloadsClient
-    process_id: str
-    cwd: str = "/workspace"
-    args: list[str] = field(default_factory=list)
-    env: dict[str, str] = field(default_factory=dict)
-    exit_code: int = -1
-    _stdout_stream: SandboxProcessStream | None = field(default=None, init=False, repr=False)
-    _stderr_stream: SandboxProcessStream | None = field(default=None, init=False, repr=False)
-    _logs_stream: _SandboxCombinedStream | None = field(default=None, init=False, repr=False)
-    _result: Process | None = field(default=None, init=False, repr=False)
-
-    def wait(self, timeout: float | None = None) -> int:
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while True:
-            response = self._poll_result(deadline, timeout)
-            if not response.running:
-                return _exit_code(response)
-
-    def _poll_result(self, deadline: float | None, timeout: float | None) -> Process:
-        wait_seconds = (
-            PROCESS_WAIT_SECONDS
-            if deadline is None
-            else max(0.0, min(PROCESS_WAIT_SECONDS, deadline - time.monotonic()))
-        )
-        response = self._read_result(wait_seconds)
-        if response.running and deadline is not None and time.monotonic() >= deadline:
-            msg = f"process {self.pid} did not exit within {timeout} seconds"
-            raise SandboxProcessTimeoutError(msg)
-        return response
-
-    def result(self, timeout: float | None = None) -> SandboxProcessResponse:
-        self.wait(timeout)
-        response = self._read_result(0)
-        return SandboxProcessResponse(
-            pid=self.pid,
-            exit_code=_exit_code(response),
-            stdout=response.stdout,
-            stderr=response.stderr,
-            stdout_truncated=response.stdout_truncated,
-            stderr_truncated=response.stderr_truncated,
-        )
-
-    def _read_result(self, wait_seconds: float) -> Process:
-        if self._result is not None:
-            return self._result
-        response = _process_call(
-            lambda: self.client.get_process(
-                UUID(self.container_id), self.process_id, wait_seconds=wait_seconds
-            ),
-            f"process {self.pid}",
-        )
-        if not response.running:
-            self._result = response
-            self.exit_code = _exit_code(response)
-        return response
-
-    def kill(self) -> None:
-        _process_call(
-            lambda: self.client.kill_process(UUID(self.container_id), self.process_id),
-            f"process {self.pid}",
-        )
-
-    def status(self) -> tuple[int, str]:
-        response = self._read_result(0)
-        return _exit_code(response), "running" if response.running else "exited"
-
-    @property
-    def stdout(self) -> SandboxProcessStream:
-        if self._stdout_stream is None:
-            self._stdout_stream = SandboxProcessStream(self, self._stdout)
-        return self._stdout_stream
-
-    @property
-    def stderr(self) -> SandboxProcessStream:
-        if self._stderr_stream is None:
-            self._stderr_stream = SandboxProcessStream(self, self._stderr)
-        return self._stderr_stream
-
-    @property
-    def logs(self) -> _SandboxCombinedStream:
-        if self._logs_stream is None:
-            self._logs_stream = _SandboxCombinedStream(self)
-        return self._logs_stream
-
-    def _stdout(self) -> str:
-        return self._read_result(0).stdout
-
-    def _stderr(self) -> str:
-        return self._read_result(0).stderr
-
-    @property
-    def aio(self) -> AsyncSandboxProcess:
-        return AsyncSandboxProcess(self)
-
-
-@dataclass(slots=True)
-class AsyncSandboxProcess:
-    process: SandboxProcess
-
-    async def wait(self, timeout: float | None = None) -> int:
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while True:
-            response = await to_thread(self.process._poll_result, deadline, timeout)
-            if not response.running:
-                return _exit_code(response)
-
-    async def result(self, timeout: float | None = None) -> SandboxProcessResponse:
-        await self.wait(timeout)
-        return self.process.result(0)
-
-    async def kill(self) -> None:
-        await to_thread(self.process.kill)
-
-    async def status(self) -> tuple[int, str]:
-        return await to_thread(self.process.status)
-
-    async def stdout(self) -> str:
-        return await to_thread(self.process.stdout.read)
-
-    async def stderr(self) -> str:
-        return await to_thread(self.process.stderr.read)
-
-    async def logs(self) -> str:
-        return await to_thread(self.process.logs.read)
-
-
-@dataclass(slots=True)
-class SandboxProcessManager:
-    container_id: str
-    client: WorkloadsClient
-
-    def run(
-        self,
-        command: str | Iterable[str],
-        *,
-        timeout_seconds: float | None = None,
-        cwd: str = "/workspace",
-        env: dict[str, str] | None = None,
-    ) -> SandboxProcessResponse:
-        process = self._exec_command(command, cwd=cwd, env=env)
-        try:
-            return process.result(timeout_seconds)
-        except SandboxProcessTimeoutError:
-            process.kill()
-            process.wait(timeout=SANDBOX_CONTROL_TIMEOUT_SECONDS)
-            raise
-
-    def run_code(
-        self,
-        code: str,
-        *,
-        blocking: bool = True,
-        cwd: str = "/workspace",
-        env: dict[str, str] | None = None,
-    ) -> SandboxProcessResponse | SandboxProcess:
-        process = self.exec("python3", "-c", code, cwd=cwd, env=env)
-        if not blocking:
-            return process
-        return process.result()
-
-    def exec(
-        self,
-        *args: str,
-        cwd: str = "/workspace",
-        env: dict[str, str] | None = None,
-    ) -> SandboxProcess:
-        if not args:
-            msg = "at least one command argument is required"
-            raise SandboxProcessError(msg)
-        return self._exec_command(args, cwd=cwd, env=env)
-
-    def list_processes(self) -> dict[int, SandboxProcess]:
-        response = _process_call(
-            lambda: self.client.list_processes(UUID(self.container_id)), "processes"
-        )
-        return {
-            item.pid: SandboxProcess(
-                container_id=self.container_id,
-                pid=item.pid,
-                process_id=item.process_id,
-                client=self.client,
-                args=item.command.split(),
-                cwd=item.cwd or "/workspace",
-            )
-            for item in response.processes
-        }
-
-    def _exec_command(
-        self,
-        command: str | Iterable[str],
-        *,
-        cwd: str,
-        env: dict[str, str] | None,
-    ) -> SandboxProcess:
-        args = _command_args_list(command)
-        try:
-            fields: dict[str, Any] = {"args": args, "cwd": cwd}
-            if env:
-                fields["env"] = dict(env)
-            request = ProcessRequest.model_validate(fields)
-        except ValidationError as exc:
-            raise SandboxProcessError(f"invalid sandbox command: {exc}") from exc
-        response = _process_call(
-            lambda: self.client.start_process(UUID(self.container_id), request), "process"
-        )
-        if response.pid <= 0:
-            msg = "sandbox process did not return a valid pid"
-            raise SandboxProcessError(msg)
-        return SandboxProcess(
-            container_id=self.container_id,
-            pid=response.pid,
-            process_id=response.process_id,
-            client=self.client,
-            cwd=cwd,
-            args=args,
-            env=dict(env or {}),
-        )
-
-    @property
-    def aio(self) -> AsyncSandboxProcessManager:
-        return AsyncSandboxProcessManager(self)
-
-
-@dataclass(slots=True)
-class AsyncSandboxProcessManager:
-    process: SandboxProcessManager
-
-    async def run(
-        self,
-        command: str | Iterable[str],
-        *,
-        timeout_seconds: float | None = None,
-        cwd: str = "/workspace",
-        env: dict[str, str] | None = None,
-    ) -> SandboxProcessResponse:
-        process = await to_thread(self.process._exec_command, command, cwd=cwd, env=env)
-        try:
-            return await process.aio.result(timeout_seconds)
-        except SandboxProcessTimeoutError:
-            await process.aio.kill()
-            await process.aio.wait(SANDBOX_CONTROL_TIMEOUT_SECONDS)
-            raise
-
-    async def run_code(
-        self,
-        code: str,
-        *,
-        blocking: bool = True,
-        cwd: str = "/workspace",
-        env: dict[str, str] | None = None,
-    ) -> SandboxProcessResponse | SandboxProcess:
-        process = await self.exec("python3", "-c", code, cwd=cwd, env=env)
-        if not blocking:
-            return process
-        return await process.aio.result()
-
-    async def exec(
-        self,
-        *args: str,
-        cwd: str = "/workspace",
-        env: dict[str, str] | None = None,
-    ) -> SandboxProcess:
-        return await to_thread(self.process.exec, *args, cwd=cwd, env=env)
-
-    async def list_processes(self) -> dict[int, SandboxProcess]:
-        return await to_thread(self.process.list_processes)
-
-
-@dataclass(slots=True)
-class SandboxFileSystem:
-    container_id: str
-    client: WorkloadsClient
-
-    def stat_file(self, sandbox_path: str | Path) -> SandboxFileInfo:
-        path_text = _path_text(sandbox_path)
-        response = self._call("stat_file", path_text, self.client.stat_file)
-        return _sandbox_file_info(response, requested_path=path_text)
-
-    def write_bytes(self, sandbox_path: str | Path, content: bytes, *, mode: int = 0o644) -> None:
-        """Write a whole file and the directories above it."""
-        self._call(
-            "write_bytes",
-            _path_text(sandbox_path),
-            lambda container, path_text: self.client.upload_file(
-                container, path_text, content, mode=mode
-            ),
-        )
-
-    def read_bytes(self, sandbox_path: str | Path) -> bytes:
-        return self._call("read_bytes", _path_text(sandbox_path), self.client.download_file).data
-
-    def upload_file(self, local_path: str | Path, sandbox_path: str | Path) -> None:
-        self.write_bytes(sandbox_path, Path(local_path).read_bytes())
-
-    def download_file(self, sandbox_path: str | Path, local_path: str | Path) -> None:
-        content = self.read_bytes(sandbox_path)
-        target = Path(local_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-
-    def create_directory(self, sandbox_path: str | Path, *, mode: int = 0o755) -> None:
-        self._call(
-            "create_directory",
-            _path_text(sandbox_path),
-            lambda container, selected: self.client.create_directory(
-                container, selected, mode=mode
-            ),
-        )
-
-    def delete_directory(self, sandbox_path: str | Path) -> None:
-        self._call("delete_directory", _path_text(sandbox_path), self.client.delete_directory)
-
-    def delete_file(self, sandbox_path: str | Path) -> None:
-        self._call("delete_file", _path_text(sandbox_path), self.client.delete_file)
-
-    def list_files(self, sandbox_path: str | Path) -> list[SandboxFileInfo]:
-        path_text = _path_text(sandbox_path)
-        response = self._call("list_files", path_text, self.client.list_files)
-        if response.truncated:
-            raise SandboxFileSystemError(
-                f"{path_text} holds more entries than one listing returns",
-                operation="list_files",
-                path=path_text,
-                container_id=self.container_id,
-            )
-        return [
-            _sandbox_file_info(
-                file_info,
-                requested_path=_join_remote_path(path_text, file_info.name),
-            )
-            for file_info in response.files
-        ]
-
-    def find_in_files(
-        self,
-        sandbox_path: str | Path,
-        pattern: str,
-    ) -> SandboxFileSearch:
-        """Where the text files under a path hold a literal text."""
-        path_text = _path_text(sandbox_path)
-        response = self._call(
-            "find_in_files",
-            path_text,
-            lambda container, selected: self.client.find_in_files(
-                container, FindInFilesRequest(path=selected, pattern=pattern)
-            ),
-        )
-        return SandboxFileSearch(
-            files=_sandbox_search_results(response.matches, pattern), truncated=response.truncated
-        )
-
-    def replace_in_files(
-        self,
-        sandbox_path: str | Path,
-        old_string: str,
-        new_string: str,
-    ) -> SandboxFileReplacement:
-        """Put another text in place of a literal one in the text files under a path."""
-        replaced = self._call(
-            "replace_in_files",
-            _path_text(sandbox_path),
-            lambda container, selected: self.client.replace_in_files(
-                container,
-                ReplaceInFilesRequest(path=selected, pattern=old_string, replacement=new_string),
-            ),
-        )
-        return SandboxFileReplacement(files=replaced.files, replacements=replaced.replacements)
-
-    def _call(self, operation: str, path: str, call: Callable[[UUID, str], T]) -> T:
-        try:
-            return call(UUID(self.container_id), path)
-        except (SdkError, ValidationError) as exc:
-            raise SandboxFileSystemError(
-                f"{operation} {path}: {exc}",
-                operation=operation,
-                path=path,
-                container_id=self.container_id,
-            ) from exc
-
-    @property
-    def aio(self) -> AsyncSandboxFileSystem:
-        return AsyncSandboxFileSystem(self)
-
-
-@dataclass(slots=True)
-class AsyncSandboxFileSystem:
-    filesystem: SandboxFileSystem
-
-    async def stat_file(self, sandbox_path: str | Path) -> SandboxFileInfo:
-        return await to_thread(self.filesystem.stat_file, sandbox_path)
-
-    async def read_bytes(self, sandbox_path: str | Path) -> bytes:
-        return await to_thread(self.filesystem.read_bytes, sandbox_path)
-
-    async def write_bytes(
-        self, sandbox_path: str | Path, content: bytes, *, mode: int = 0o644
-    ) -> None:
-        await to_thread(self.filesystem.write_bytes, sandbox_path, content, mode=mode)
-
-    async def upload_file(self, local_path: str | Path, sandbox_path: str | Path) -> None:
-        await to_thread(self.filesystem.upload_file, local_path, sandbox_path)
-
-    async def download_file(self, sandbox_path: str | Path, local_path: str | Path) -> None:
-        await to_thread(self.filesystem.download_file, sandbox_path, local_path)
-
-    async def list_files(self, sandbox_path: str | Path) -> list[SandboxFileInfo]:
-        return await to_thread(self.filesystem.list_files, sandbox_path)
-
-    async def find_in_files(
-        self,
-        sandbox_path: str | Path,
-        pattern: str,
-    ) -> SandboxFileSearch:
-        return await to_thread(self.filesystem.find_in_files, sandbox_path, pattern)
-
-    async def replace_in_files(
-        self,
-        sandbox_path: str | Path,
-        old_string: str,
-        new_string: str,
-    ) -> SandboxFileReplacement:
-        return await to_thread(
-            self.filesystem.replace_in_files,
-            sandbox_path,
-            old_string,
-            new_string,
-        )
-
-    async def create_directory(self, sandbox_path: str | Path, *, mode: int = 0o755) -> None:
-        await to_thread(self.filesystem.create_directory, sandbox_path, mode=mode)
-
-    async def delete_directory(self, sandbox_path: str | Path) -> None:
-        await to_thread(self.filesystem.delete_directory, sandbox_path)
-
-    async def delete_file(self, sandbox_path: str | Path) -> None:
-        await to_thread(self.filesystem.delete_file, sandbox_path)
-
-
-@dataclass(slots=True)
-class DockerResult:
-    command: list[str]
-    response: SandboxProcessResponse | None = None
-    process: SandboxProcess | None = None
-
-    @property
-    def exit_code(self) -> int:
-        if self.response is not None:
-            return self.response.exit_code
-        return self.process.exit_code if self.process is not None else -1
-
-    @property
-    def stdout(self) -> str:
-        if self.response is not None:
-            return self.response.stdout
-        return self.process.stdout.read() if self.process is not None else ""
-
-    @property
-    def stderr(self) -> str:
-        if self.response is not None:
-            return self.response.stderr
-        return self.process.stderr.read() if self.process is not None else ""
-
-    @property
-    def success(self) -> bool:
-        return self.exit_code == 0
-
-    @property
-    def output(self) -> str:
-        return self.stdout + self.stderr
-
-    def wait(self, timeout: float | None = None) -> bool:
-        if self.process is None:
-            return self.success
-        return self.process.wait(timeout) == 0
-
-    def logs(self) -> Iterable[str]:
-        if self.process is not None:
-            return self.process.logs
-        return iter(self.output.splitlines(keepends=True))
-
-
-@dataclass(slots=True)
-class DockerComposeStack:
-    docker: SandboxDockerManager
-    file: str
-    cwd: str
-    services: list[str]
-    result: DockerResult
-
-    def logs(
-        self,
-        service: str | None = None,
-        *,
-        follow: bool = False,
-        tail: int | None = None,
-    ) -> str:
-        return self.docker.compose_logs(
-            file=self.file,
-            follow=follow,
-            tail=tail,
-            service=service,
-            cwd=self.cwd,
-        ).stdout
-
-    def stop(self) -> DockerResult:
-        return self.docker.compose_down(file=self.file, cwd=self.cwd)
-
-    def ps(self) -> str:
-        return self.docker.compose_ps(file=self.file, cwd=self.cwd).stdout
-
-
-@dataclass(slots=True)
-class SandboxDockerManager:
-    process: SandboxProcessManager
-    filesystem: SandboxFileSystem
-    daemon_timeout_seconds: float = DOCKER_READY_TIMEOUT_SECONDS
-    _daemon_ready: bool = field(default=False, init=False, repr=False)
-
-    def _ensure_daemon_ready(self) -> None:
-        deadline = time.monotonic() + self.daemon_timeout_seconds
-        while not self._daemon_ready:
-            try:
-                asked = self.process.run(
-                    ["docker", "info"], timeout_seconds=DOCKER_INFO_TIMEOUT_SECONDS
-                )
-                self._daemon_ready = asked.exit_code == 0
-                problem = asked.stderr or asked.stdout
-            except SandboxProcessError as exc:
-                problem = str(exc)
-            if self._daemon_ready:
-                return
-            if time.monotonic() >= deadline:
-                raise SandboxProcessError(
-                    f"docker daemon is not ready in sandbox: {problem.strip()}"
-                )
-            time.sleep(SANDBOX_WAIT_POLL_INTERVAL_SECONDS)
-
-    def run(
-        self,
-        image: str,
-        command: str | Sequence[str] | None = None,
-        *,
-        name: str | None = None,
-        detach: bool = False,
-        remove: bool = False,
-        ports: Mapping[int | str, int | str] | None = None,
-        env: Mapping[str, str] | None = None,
-        volumes: Mapping[str, str] | Sequence[str] | None = None,
-        cwd: str = "/workspace",
-    ) -> DockerResult:
-        args = ["docker", "run"]
-        if detach:
-            args.append("--detach")
-        if remove:
-            args.append("--rm")
-        if name:
-            args.extend(["--name", name])
-        for host_port, container_port in (ports or {}).items():
-            args.extend(["--publish", f"{host_port}:{container_port}"])
-        args.extend(_docker_env_args(env or {}))
-        args.extend(_docker_volume_args(volumes or {}))
-        args.append(image)
-        if command:
-            args.extend(_command_args(command))
-        return self._execute(args, detach=detach, cwd=cwd)
-
-    def build(
-        self,
-        tag: str,
-        context: str = ".",
-        *,
-        dockerfile: str | None = None,
-        build_args: Mapping[str, str] | None = None,
-        cwd: str = "/workspace",
-    ) -> DockerResult:
-        args = ["docker", "build", "-t", tag]
-        if dockerfile:
-            args.extend(["-f", dockerfile])
-        for key, value in (build_args or {}).items():
-            args.extend(["--build-arg", f"{key}={value}"])
-        args.append(context)
-        return self._execute(args, cwd=cwd)
-
-    def pull(self, image: str) -> DockerResult:
-        return self._execute(["docker", "pull", image])
-
-    def push(self, image: str) -> DockerResult:
-        return self._execute(["docker", "push", image])
-
-    def tag(self, source: str, target: str) -> DockerResult:
-        return self._execute(["docker", "tag", source, target])
-
-    def ps(self, *, all: bool = False) -> DockerResult:
-        args = ["docker", "ps"]
-        if all:
-            args.append("--all")
-        return self._execute(args)
-
-    def images(self) -> DockerResult:
-        return self._execute(["docker", "images"])
-
-    def logs(self, container: str) -> DockerResult:
-        return self._execute(["docker", "logs", container])
-
-    def stop(self, *containers: str) -> DockerResult:
-        return self._execute(["docker", "stop", *containers])
-
-    def rm(self, *containers: str, force: bool = False) -> DockerResult:
-        args = ["docker", "rm"]
-        if force:
-            args.append("--force")
-        args.extend(containers)
-        return self._execute(args)
-
-    def rmi(self, *images: str, force: bool = False) -> DockerResult:
-        args = ["docker", "rmi"]
-        if force:
-            args.append("--force")
-        args.extend(images)
-        return self._execute(args)
-
-    def exec(self, container: str, command: str | Sequence[str]) -> DockerResult:
-        return self._execute(["docker", "exec", container, *_command_args(command)])
-
-    def login(
-        self,
-        registry: str = "",
-        *,
-        username: str,
-        password: str | None = None,
-        password_stdin_env: str = "DOCKER_PASSWORD",
-    ) -> DockerResult:
-        registry_arg = f" {shlex.quote(registry)}" if registry else ""
-        result = self._execute(
-            [
-                "sh",
-                "-lc",
-                f'printf %s "${{{password_stdin_env}}}" | docker login{registry_arg} '
-                f"--username {shlex.quote(username)} --password-stdin",
-            ],
-            env={password_stdin_env: password} if password is not None else None,
-        )
-        return result
-
-    def compose_up(
-        self,
-        *,
-        file: str = "docker-compose.yml",
-        detach: bool = True,
-        build: bool = False,
-        cwd: str = "/workspace",
-    ) -> DockerComposeStack:
-        args = ["docker", "compose", "-f", file, "up"]
-        if detach:
-            args.append("--detach")
-        if build:
-            args.append("--build")
-        result = self._execute(args, cwd=cwd)
-        return DockerComposeStack(
-            docker=self,
-            file=file,
-            cwd=cwd,
-            services=self._compose_service_names(file=file, cwd=cwd),
-            result=result,
-        )
-
-    def compose_down(
-        self,
-        *,
-        file: str = "docker-compose.yml",
-        volumes: bool = False,
-        remove_orphans: bool = False,
-        cwd: str = "/workspace",
-    ) -> DockerResult:
-        args = ["docker", "compose", "-f", file, "down"]
-        if volumes:
-            args.append("--volumes")
-        if remove_orphans:
-            args.append("--remove-orphans")
-        return self._execute(args, cwd=cwd)
-
-    def compose_logs(
-        self,
-        *,
-        file: str = "docker-compose.yml",
-        follow: bool = False,
-        tail: int | None = None,
-        service: str | None = None,
-        cwd: str = "/workspace",
-    ) -> DockerResult:
-        args = ["docker", "compose", "-f", file, "logs"]
-        if follow:
-            args.append("--follow")
-        if tail is not None:
-            args.extend(["--tail", str(tail)])
-        if service:
-            args.append(service)
-        return self._execute(args, detach=follow, cwd=cwd)
-
-    def compose_ps(
-        self,
-        *,
-        file: str = "docker-compose.yml",
-        cwd: str = "/workspace",
-    ) -> DockerResult:
-        return self._execute(["docker", "compose", "-f", file, "ps"], cwd=cwd)
-
-    def compose_build(
-        self,
-        *,
-        file: str = "docker-compose.yml",
-        no_cache: bool = False,
-        pull: bool = False,
-        cwd: str = "/workspace",
-    ) -> DockerResult:
-        args = ["docker", "compose", "-f", file, "build"]
-        if no_cache:
-            args.append("--no-cache")
-        if pull:
-            args.append("--pull")
-        return self._execute(args, cwd=cwd)
-
-    def volume_create(self, name: str) -> DockerResult:
-        return self._execute(["docker", "volume", "create", name])
-
-    def volume_ls(self) -> DockerResult:
-        return self._execute(["docker", "volume", "ls"])
-
-    def volume_rm(self, *names: str) -> DockerResult:
-        return self._execute(["docker", "volume", "rm", *names])
-
-    @property
-    def aio(self) -> AsyncSandboxDockerManager:
-        return AsyncSandboxDockerManager(self)
-
-    def _execute(
-        self,
-        args: list[str],
-        *,
-        detach: bool = False,
-        cwd: str = "/workspace",
-        env: dict[str, str] | None = None,
-    ) -> DockerResult:
-        self._ensure_daemon_ready()
-        if detach:
-            process = self.process.exec(*args, cwd=cwd, env=env)
-            return DockerResult(command=args, process=process)
-        return DockerResult(command=args, response=self.process.run(args, cwd=cwd, env=env))
-
-    def _compose_service_names(self, *, file: str, cwd: str) -> list[str]:
-        import yaml
-
-        try:
-            raw_compose_config = yaml.safe_load(
-                self.filesystem.read_bytes(_remote_path(file, cwd=cwd))
-            )
-            compose_config = validate_json_object(raw_compose_config or {})
-        except (SandboxFileSystemError, ValueError, yaml.YAMLError):
-            return []
-        services = compose_config.get("services", {})
-        if not isinstance(services, dict):
-            return []
-        return [str(name) for name in services]
-
-
-@dataclass(slots=True)
-class AsyncSandboxDockerManager:
-    docker: SandboxDockerManager
-
-    async def run(self, *args: object, **kwargs: object) -> DockerResult:
-        return await to_thread(self.docker.run, *args, **kwargs)
-
-    async def build(self, *args: object, **kwargs: object) -> DockerResult:
-        return await to_thread(self.docker.build, *args, **kwargs)
-
-    async def pull(self, image: str) -> DockerResult:
-        return await to_thread(self.docker.pull, image)
-
-    async def push(self, image: str) -> DockerResult:
-        return await to_thread(self.docker.push, image)
-
-    async def tag(self, source: str, target: str) -> DockerResult:
-        return await to_thread(self.docker.tag, source, target)
-
-    async def ps(self, *, all: bool = False) -> DockerResult:
-        return await to_thread(self.docker.ps, all=all)
-
-    async def images(self) -> DockerResult:
-        return await to_thread(self.docker.images)
-
-    async def logs(self, container: str) -> DockerResult:
-        return await to_thread(self.docker.logs, container)
-
-    async def stop(self, *containers: str) -> DockerResult:
-        return await to_thread(self.docker.stop, *containers)
-
-    async def rm(self, *containers: str, force: bool = False) -> DockerResult:
-        return await to_thread(self.docker.rm, *containers, force=force)
-
-    async def rmi(self, *images: str, force: bool = False) -> DockerResult:
-        return await to_thread(self.docker.rmi, *images, force=force)
-
-    async def exec(self, container: str, command: str | Sequence[str]) -> DockerResult:
-        return await to_thread(self.docker.exec, container, command)
-
-    async def login(
-        self,
-        registry: str = "",
-        *,
-        username: str,
-        password: str | None = None,
-        password_stdin_env: str = "DOCKER_PASSWORD",
-    ) -> DockerResult:
-        return await to_thread(
-            self.docker.login,
-            registry,
-            username=username,
-            password=password,
-            password_stdin_env=password_stdin_env,
-        )
-
-    async def compose_up(self, *args: object, **kwargs: object) -> DockerComposeStack:
-        return await to_thread(self.docker.compose_up, *args, **kwargs)
-
-    async def compose_down(self, *args: object, **kwargs: object) -> DockerResult:
-        return await to_thread(self.docker.compose_down, *args, **kwargs)
-
-    async def compose_logs(self, *args: object, **kwargs: object) -> DockerResult:
-        return await to_thread(self.docker.compose_logs, *args, **kwargs)
-
-    async def compose_ps(self, *args: object, **kwargs: object) -> DockerResult:
-        return await to_thread(self.docker.compose_ps, *args, **kwargs)
-
-    async def compose_build(self, *args: object, **kwargs: object) -> DockerResult:
-        return await to_thread(self.docker.compose_build, *args, **kwargs)
-
-    async def volume_create(self, name: str) -> DockerResult:
-        return await to_thread(self.docker.volume_create, name)
-
-    async def volume_ls(self) -> DockerResult:
-        return await to_thread(self.docker.volume_ls)
-
-    async def volume_rm(self, *names: str) -> DockerResult:
-        return await to_thread(self.docker.volume_rm, *names)
-
-
-@dataclass(slots=True)
-class SandboxInstance:
-    container_id: str
-    stub_id: str
-    client: WorkloadsClient
-    terminated: bool = False
-    _filesystem: SandboxFileSystem | None = field(default=None, init=False, repr=False)
-    _process: SandboxProcessManager | None = field(default=None, init=False, repr=False)
-    _docker: SandboxDockerManager | None = field(default=None, init=False, repr=False)
-
-    @property
-    def id(self) -> str:
-        return self.container_id
-
-    @property
-    def fs(self) -> SandboxFileSystem:
-        if self._filesystem is None:
-            self._filesystem = SandboxFileSystem(self.container_id, self.client)
-        return self._filesystem
-
-    @property
-    def process(self) -> SandboxProcessManager:
-        if self._process is None:
-            self._process = SandboxProcessManager(self.container_id, self.client)
-        return self._process
-
-    @property
-    def docker(self) -> SandboxDockerManager:
-        if self._docker is None:
-            self._docker = SandboxDockerManager(self.process, filesystem=self.fs)
-        return self._docker
-
-    @property
-    def aio(self) -> AsyncSandboxInstance:
-        return AsyncSandboxInstance(self)
-
-    def sandbox_id(self) -> str:
-        return self.container_id
-
-    def run(
-        self,
-        command: str | Iterable[str],
-        *,
-        timeout_seconds: float | None = None,
-        cwd: str = "/workspace",
-        env: dict[str, str] | None = None,
-    ) -> SandboxProcessResponse:
-        return self.process.run(command, timeout_seconds=timeout_seconds, cwd=cwd, env=env)
-
-    def expose_port(self, port: int) -> str:
-        return self._call(lambda container: self.client.expose_port(container, port)).url
-
-    def update_network_permissions(
-        self,
-        *,
-        block_network: bool = False,
-        allow_list: list[str] | None = None,
-    ) -> SandboxNetworkPolicy:
-        if block_network and allow_list:
-            msg = "block_network cannot be combined with allow_list"
-            raise ValueError(msg)
-        try:
-            policy = NetworkPolicy.model_validate(
-                {"block_network": block_network, "allow_list": list(allow_list or [])}
-            )
-        except ValidationError as exc:
-            raise ValueError(f"invalid network permissions: {exc}") from exc
-        response = self._call(lambda container: self.client.set_network(container, policy))
-        return _network_policy(response)
-
-    def network_permissions(self) -> SandboxNetworkPolicy:
-        return _network_policy(self._call(self.client.network))
-
-    def list_urls(self) -> dict[int, str]:
-        response = self._call(self.client.list_ports)
-        return {item.port: item.url for item in response.ports}
-
-    def update_ttl(self, ttl: int) -> None:
-        """Stop the sandbox after `ttl` more idle seconds; -1 keeps it up until it is stopped."""
-        if self.terminated:
-            raise SandboxConnectionError("sandbox is terminated")
-        self._call(lambda container: self.client.set_ttl(container, ttl))
-
-    def snapshot_memory(self) -> str:
-        snapshot = self._call(self.client.snapshot)
-        if snapshot.failure:
-            raise SandboxConnectionError(
-                f"sandbox memory snapshot failed: {snapshot.failure}",
-                container_id=self.container_id,
-                state=snapshot.state.value,
-            )
-        return str(snapshot.id)
-
-    def create_image_from_filesystem(self) -> str:
-        return self._call(self.client.create_filesystem_image).image_id
-
-    def list_processes(self) -> list[SandboxProcessInfo]:
-        response = _process_call(
-            lambda: self.client.list_processes(UUID(self.container_id)), "processes"
-        )
-        return [
-            SandboxProcessInfo(pid=item.pid, command=item.command) for item in response.processes
-        ]
-
-    def terminate(self) -> bool:
-        if self.terminated:
-            return True
-        self._call(
-            lambda container: self.client.api.stop_container(self.client.workspace, container)
-        )
-        self.terminated = True
-        return True
-
-    def _call(self, call: Callable[[UUID], T]) -> T:
-        try:
-            return call(UUID(self.container_id))
-        except SdkError as exc:
-            raise SandboxConnectionError(str(exc), container_id=self.container_id) from exc
-
-
-@dataclass(slots=True)
-class AsyncSandboxInstance:
-    sandbox: SandboxInstance
-
-    @property
-    def fs(self) -> AsyncSandboxFileSystem:
-        return self.sandbox.fs.aio
-
-    @property
-    def process(self) -> AsyncSandboxProcessManager:
-        return self.sandbox.process.aio
-
-    @property
-    def docker(self) -> AsyncSandboxDockerManager:
-        return self.sandbox.docker.aio
-
-    async def run(
-        self,
-        command: str | Iterable[str],
-        *,
-        timeout_seconds: float | None = None,
-        cwd: str = "/workspace",
-        env: dict[str, str] | None = None,
-    ) -> SandboxProcessResponse:
-        return await to_thread(
-            self.sandbox.run,
-            command,
-            timeout_seconds=timeout_seconds,
-            cwd=cwd,
-            env=env,
-        )
-
-    async def expose_port(self, port: int) -> str:
-        return await to_thread(self.sandbox.expose_port, port)
-
-    async def update_network_permissions(
-        self,
-        *,
-        block_network: bool = False,
-        allow_list: list[str] | None = None,
-    ) -> SandboxNetworkPolicy:
-        return await to_thread(
-            self.sandbox.update_network_permissions,
-            block_network=block_network,
-            allow_list=allow_list,
-        )
-
-    async def network_permissions(self) -> SandboxNetworkPolicy:
-        return await to_thread(self.sandbox.network_permissions)
-
-    async def list_urls(self) -> dict[int, str]:
-        return await to_thread(self.sandbox.list_urls)
-
-    async def update_ttl(self, ttl: int) -> None:
-        await to_thread(self.sandbox.update_ttl, ttl)
-
-    async def snapshot_memory(self) -> str:
-        return await to_thread(self.sandbox.snapshot_memory)
-
-    async def create_image_from_filesystem(self) -> str:
-        return await to_thread(self.sandbox.create_image_from_filesystem)
-
-    async def list_processes(self) -> list[SandboxProcessInfo]:
-        return await to_thread(self.sandbox.list_processes)
-
-    async def terminate(self) -> bool:
-        return await to_thread(self.sandbox.terminate)
-
-
-@dataclass(init=False, slots=True)
-class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
-    name: str = "sandbox"
-    _app_slug: str = field(init=False, repr=False)
-    command: list[str] = field(default_factory=lambda: ["tail", "-f", "/dev/null"])
-    ports: list[int] = field(default_factory=list)
-    cpu: CpuRequest | None = None
-    memory: MemoryRequest | None = None
-    keep_warm: int | None = None
-    authorized: bool = False
+    command: Iterable[str] = ("tail", "-f", "/dev/null")
+    ports: Iterable[int] = ()
+    """The ports every sandbox made of it exposes."""
     sync_local_dir: bool = False
-    block_network: bool = False
-    allow_list: list[str] | None = None
-    preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE
-    stub_id: str = ""
-    checkpoint_id: str | None = None
-    client: WorkloadsClient | None = None
-    workspace: str | None = None
-    timeout_seconds: float = SANDBOX_CONTROL_TIMEOUT_SECONDS
-    ready_timeout_seconds: float = SANDBOX_READY_TIMEOUT_SECONDS
-    terminal: Terminal | None = None
+    ready_timeout: float = READY_TIMEOUT_SECONDS
+    """Seconds `create` waits for a sandbox to be ready."""
+    _release_id: str = field(default="", init=False, repr=False)
 
-    @property
-    def kind(self) -> DeploymentKind:
-        return DeploymentKind.Sandbox
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.command = tuple(self.command) or ("tail", "-f", "/dev/null")
+        self.ports = tuple(_port(port) for port in self.ports)
+        self.ready_timeout = _ready_timeout(self.ready_timeout)
 
-    def __init__(
-        self,
-        *,
-        _app_slug: str,
-        cpu: CpuRequest | str = DEFAULT_CPU,
-        memory: MemoryRequest = 128,
-        disk: str | None = None,
-        gpu: GpuInput = None,
-        gpu_count: int = 0,
-        image: Image | None = None,
-        keep_warm: int | None = None,
-        authorized: bool = False,
-        name: str | None = None,
-        volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        databases: Iterable[DatabaseUse] | None = None,
-        secrets: Iterable[str] | None = None,
-        env: Mapping[str, str] | None = None,
-        sync_local_dir: bool = False,
-        block_network: bool = False,
-        allow_list: Iterable[str] | None = None,
-        docker_enabled: bool = False,
-        preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE,
-        ports: Iterable[int] | None = None,
-        region: str | None = None,
-        availability_zone: str = "",
-        machine: MachineInput = None,
-        metadata: Mapping[str, Any] | None = None,
-        command: Iterable[str] | None = None,
-        timeout_seconds: float = SANDBOX_CONTROL_TIMEOUT_SECONDS,
-        ready_timeout_seconds: float = SANDBOX_READY_TIMEOUT_SECONDS,
-    ) -> None:
-        self.name = name or "sandbox"
-        self._app_slug = _app_slug
-        self.image = image or Image()
-        self.env = dict(env or {})
-        self.command = [str(item) for item in (command or ["tail", "-f", "/dev/null"])]
-        self.ports = _sandbox_ports(ports or [])
-        self.cpu = _cpu_value(cpu)
-        self.memory = _memory_value(memory)
-        self.disk = disk
-        self.gpu = gpu
-        self.gpu_count = gpu_count
-        self.keep_warm = keep_warm
-        self.databases = list(databases or ())
-        self.secrets = workload_secrets(secrets, self.databases)
-        self.volumes = volume_mounts(volumes or [])
-        self.authorized = authorized
-        self.sync_local_dir = sync_local_dir
-        self.block_network = block_network
-        self.allow_list = list(allow_list) if allow_list is not None else None
-        self.docker_enabled = docker_enabled
-        self.preemptible = preemptible
-        self.machine = machine
-        self.region = region
-        self.availability_zone = availability_zone
-        self.metadata = dict(metadata or {})
-        self.stub_id = ""
-        self.checkpoint_id = None
-        self.client = None
-        self.workspace = None
-        self.timeout_seconds = _positive_timeout("timeout_seconds", timeout_seconds)
-        self.ready_timeout_seconds = _nonnegative_timeout(
-            "ready_timeout_seconds",
-            ready_timeout_seconds,
+    def prepare(self) -> str:
+        """Upload the sandbox's image and files and return the id of the release it starts from.
+
+        The sandboxes this process creates start from that release until it is prepared
+        again. Without `sync_local_dir` a sandbox's /workspace starts empty.
+        """
+        from lazycloud.session.deployment import prepare_release
+        from lazycloud.terminal import Terminal
+
+        client = self._client
+        release = prepare_release(
+            self._definition, client=client.api, workspace=client.workspace, terminal=Terminal()
         )
-        self.terminal = None
-        check_workload_options(self)
+        self._release_id = str(release.id)
+        return self._release_id
 
-    def _connect(self, config: ControlClientConfig) -> WorkloadsClient:
-        return workloads_client(config)
+    def create(
+        self, *, release_id: str | None = None, ready_timeout: float | None = None
+    ) -> SandboxInstance:
+        """Start a sandbox and return it once it is ready.
 
-    @property
-    def resource_name(self) -> str:
-        return self.name
+        It is prepared first unless it was already, or `release_id` names what to
+        run. One that does not become ready in `ready_timeout` seconds is stopped.
+        """
+        refuse_on_import("creating a sandbox")
+        chosen = release_id or self._release_id or self.prepare()
+        return self._start(CreateInstanceRequest(release_id=UUID(chosen)), ready_timeout)
 
-    def client_contract(self) -> None:
-        return None
+    def create_from_snapshot(
+        self, snapshot_id: str, *, ready_timeout: float | None = None
+    ) -> SandboxInstance:
+        """Start a sandbox from a memory snapshot; it runs the release the snapshot was taken of."""
+        refuse_on_import("creating a sandbox")
+        return self._start(CreateInstanceRequest(snapshot_id=UUID(snapshot_id)), ready_timeout)
+
+    @cached_property
+    def _client(self) -> WorkloadsClient:
+        return _workloads(self._workspace)
+
+    @cached_property
+    def _definition(self) -> SandboxDefinition:
+        return SandboxDefinition(self)
+
+    def _start(
+        self, request: CreateInstanceRequest, ready_timeout: float | None
+    ) -> SandboxInstance:
+        client = self._client
+        limit = self.ready_timeout if ready_timeout is None else _ready_timeout(ready_timeout)
+        started, interrupted = uninterrupted(lambda: client.create_instance(request))
+        container_id = str(started.id)
+        try:
+            if interrupted is not None:
+                raise interrupted
+            instance = _connect(client, container_id, limit)
+            for port in self.ports:
+                instance.expose_port(port)
+        except (KeyboardInterrupt, SystemExit) as exc:
+            stop_interrupted_container(client, container_id, exc)
+        except (OSError, SdkError) as exc:
+            _stop_unready(client, container_id, exc)
+        return instance
+
+
+class SandboxDefinition(ContainerDefinition[Sandbox]):
+    kind = DeploymentKind.Sandbox
 
     def source(self, root: Path) -> WorkloadSource:
         del root
-        return WorkloadSource(tree=self.sync_local_dir)
+        return WorkloadSource(tree=self.options.sync_local_dir)
 
-    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
-        """The API definition of this sandbox for an uploaded source and a ready image."""
-        from lazycloud.abstractions.pod import container_workload_spec
+    def workload_spec(self, *, source_sha256: str, image: BuiltImage) -> WorkloadSpec:
+        options = self.options
+        pod: dict[str, Any] = {"kind": PodKind.sandbox, "command": options.command}
+        if options.ports:
+            pod["ports"] = {str(port): port for port in options.ports}
+        return self.container_spec(pod, source_sha256=source_sha256, image=image)
 
-        pod = PodSpec(kind=PodKind.sandbox, command=[CommandItem(item) for item in self.command])
-        if self.ports:
-            pod.ports = _sandbox_port_mapping(self.ports)
-        return container_workload_spec(
-            self,
-            label="sandbox",
-            pod=pod,
-            source_sha256=source_sha256,
-            image=image,
-            keep_warm=self.keep_warm,
-            preemptible=self.preemptible,
-            block_network=self.block_network,
-            allow_list=self.allow_list,
-        )
 
-    def prepare(self, *, workspace: str | None = None) -> str:
-        """Upload the sandbox's image and source and return the release it starts from.
+@dataclass(slots=True)
+class SandboxInstance(Container):
+    """A running sandbox."""
 
-        Without `sync_local_dir` the sandbox's /workspace starts empty.
+    release_id: str = field(default="", kw_only=True)
+    _sandbox_docker: SandboxDocker | None = field(default=None, init=False, repr=False)
+
+    @property
+    def files(self) -> SandboxFiles:
+        return SandboxFiles(UUID(self.id), self._client)
+
+    @property
+    def docker(self) -> SandboxDocker:
+        """Docker in the sandbox, which the option `docker` gives it."""
+        if self._sandbox_docker is None:
+            self._sandbox_docker = SandboxDocker(self)
+        return self._sandbox_docker
+
+    @property
+    def aio(self) -> AsyncSandboxInstance:
+        """The same sandbox for asyncio code."""
+        return AsyncSandboxInstance(self)
+
+    def run(
+        self,
+        command: str | Iterable[str],
+        *,
+        cwd: str = SANDBOX_DIR,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> ProcessInfo:
+        """Run a command and return it once it exited, whatever its exit code.
+
+        A command given as one text is split into words as a shell would, and no
+        shell runs it. After `timeout` seconds it is killed and
+        `SandboxProcessTimeoutError` raised.
         """
-        from lazycloud.session.deployment import prepare_release
-
-        if workspace is not None and workspace != self.workspace:
-            self.workspace = workspace
-            self.client = None
-        client = self.control_client
+        process = self.start(command, cwd=cwd, env=env)
         try:
-            release = prepare_release(
-                self, client=client.api, workspace=client.workspace, terminal=self.terminal
-            )
-        except SdkError as exc:
-            raise SandboxConnectionError(str(exc)) from exc
-        self.stub_id = str(release.id)
-        return self.stub_id
+            return process.wait(timeout)
+        except SandboxProcessTimeoutError:
+            process.kill()
+            process.wait(KILL_WAIT_SECONDS)
+            raise
 
-    def create(
+    def start(
         self,
+        command: str | Iterable[str],
         *,
-        stub_id: str | None = None,
-        timeout_seconds: float | None = None,
-    ) -> SandboxInstance:
-        refuse_on_import("creating a sandbox")
-        if self.checkpoint_id:
-            return self.create_from_memory_snapshot(
-                self.checkpoint_id, timeout_seconds=timeout_seconds
-            )
-        selected_stub_id = stub_id or self.stub_id or self.prepare()
-        return self._create_ready_instance(
-            CreateInstanceRequest(release_id=UUID(selected_stub_id)),
-            timeout_seconds=timeout_seconds,
+        cwd: str = SANDBOX_DIR,
+        env: Mapping[str, str] | None = None,
+    ) -> SandboxProcess:
+        """Start a command and return without waiting for it."""
+        return start_process(self._client, UUID(self.id), command, cwd=cwd, env=env)
+
+    def run_code(
+        self, code: str, *, cwd: str = SANDBOX_DIR, env: Mapping[str, str] | None = None
+    ) -> ProcessInfo:
+        """`run` Python code. The sandbox's image must have python3."""
+        return self.run(["python3", "-c", code], cwd=cwd, env=env)
+
+    def start_code(
+        self, code: str, *, cwd: str = SANDBOX_DIR, env: Mapping[str, str] | None = None
+    ) -> SandboxProcess:
+        """`start` Python code. The sandbox's image must have python3."""
+        return self.start(["python3", "-c", code], cwd=cwd, env=env)
+
+    def processes(self) -> list[SandboxProcess]:
+        """The commands started in the sandbox."""
+        container = UUID(self.id)
+        listed = retry_transient(lambda: self._client.list_processes(container))
+        return [
+            SandboxProcess(item.pid, item.command, item.process_id, container, self._client)
+            for item in listed.processes
+        ]
+
+    def expose_port(self, port: int) -> str:
+        """Make a port reachable and return its URL."""
+        return self._client.expose_port(UUID(self.id), port).url
+
+    def urls(self) -> dict[int, str]:
+        """The URL of each exposed port."""
+        return {item.port: item.url for item in self._client.list_ports(UUID(self.id)).ports}
+
+    def network(self) -> Network:
+        """Where the sandbox may connect."""
+        return _network(self._client.network(UUID(self.id)))
+
+    def set_network(
+        self, *, block_network: bool = False, allow_list: Iterable[str] | None = None
+    ) -> Network:
+        """Replace where the sandbox may connect; without arguments it may connect anywhere."""
+        allowed = list(allow_list or ())
+        if block_network and allowed:
+            raise ValueError("block_network cannot be combined with allow_list")
+        policy = NetworkPolicy.model_validate(
+            {"block_network": block_network, "allow_list": allowed}
         )
+        return _network(self._client.set_network(UUID(self.id), policy))
 
-    def create_from_memory_snapshot(
-        self,
-        snapshot_id: str,
-        *,
-        stub_id: str | None = None,
-        timeout_seconds: float | None = None,
-    ) -> SandboxInstance:
-        """Start a sandbox from a memory snapshot; it runs the release the snapshot was taken of."""
-        del stub_id
-        refuse_on_import("creating a sandbox")
-        return self._create_ready_instance(
-            CreateInstanceRequest(snapshot_id=UUID(snapshot_id)), timeout_seconds=timeout_seconds
-        )
+    def set_keep_warm(self, keep_warm: int) -> None:
+        """Stop the sandbox after `keep_warm` more idle seconds; -1 keeps it until it is stopped."""
+        self._client.set_keep_warm(UUID(self.id), keep_warm)
 
-    def delete_memory_snapshot(self, snapshot_id: str, *, workspace: str | None = None) -> None:
-        """Delete a memory snapshot; refused while a sandbox restoring it has not started."""
-        self._client_for(workspace).delete_snapshot(UUID(snapshot_id))
-
-    def connect(
-        self,
-        sandbox_id: str,
-        *,
-        timeout_seconds: float | None = None,
-    ) -> SandboxInstance:
-        stub_id = self._ready_stub_id(sandbox_id, timeout_seconds=timeout_seconds)
-        return SandboxInstance(
-            container_id=sandbox_id,
-            stub_id=stub_id,
-            client=self.control_client,
-        )
-
-    def list(
-        self,
-        *,
-        workspace: str | None = None,
-        app_id: str | None = None,
-    ) -> Iterator[SandboxRow]:
-        """Every sandbox container, newest first; `app_id` is an app's name."""
-        client = self._client_for(workspace)
-        for page in pages(
-            lambda cursor: client.list_sandboxes(app=app_id, limit=SANDBOX_PAGE_SIZE, cursor=cursor)
-        ):
-            yield from page.sandboxes
-
-    def stats(
-        self,
-        *,
-        workspace: str | None = None,
-        app_id: str | None = None,
-    ) -> SandboxStatsResponse:
-        return self._client_for(workspace).sandbox_stats(app=app_id)
-
-    def _client_for(self, workspace: str | None) -> WorkloadsClient:
-        if workspace is None or workspace == self.control_client.workspace:
-            return self.control_client
-        return WorkloadsClient(self.control_client.api, workspace)
-
-    def _create_ready_instance(
-        self, request: CreateInstanceRequest, *, timeout_seconds: float | None
-    ) -> SandboxInstance:
-        try:
-            response, interrupted = uninterrupted(
-                lambda: self.control_client.create_instance(request)
-            )
-        except SdkError as exc:
-            raise SandboxConnectionError(f"failed to create sandbox: {exc}") from exc
-        if interrupted is not None:
-            stop_interrupted_container(self.control_client, str(response.id), interrupted)
-        return self._instance_from_create_response(response, timeout_seconds=timeout_seconds)
-
-    def _instance_from_create_response(
-        self,
-        response: Instance,
-        *,
-        timeout_seconds: float | None,
-    ) -> SandboxInstance:
-        container_id = str(response.id)
-        try:
-            ready_stub_id = self._ready_stub_id(container_id, timeout_seconds=timeout_seconds)
-        except SandboxConnectionError as exc:
-            self._raise_failed_create(container_id, exc)
-        except (KeyboardInterrupt, SystemExit) as exc:
-            stop_interrupted_container(self.control_client, container_id, exc)
-        instance = SandboxInstance(
-            container_id=container_id,
-            stub_id=ready_stub_id or str(response.release_id),
-            client=self.control_client,
-        )
-        try:
-            for port in self.ports:
-                instance.expose_port(port)
-        except (OSError, RuntimeError) as exc:
-            self._raise_failed_create(
-                instance.container_id,
-                SandboxConnectionError(
-                    f"sandbox {instance.container_id} port exposure failed: {exc}",
-                    container_id=instance.container_id,
-                    state=str(exc),
-                ),
-            )
-        except (KeyboardInterrupt, SystemExit) as exc:
-            stop_interrupted_container(self.control_client, container_id, exc)
-        return instance
-
-    def _ready_stub_id(
-        self,
-        container_id: str,
-        *,
-        timeout_seconds: float | None = None,
-    ) -> str:
-        ready_timeout_seconds = (
-            self.ready_timeout_seconds
-            if timeout_seconds is None
-            else _nonnegative_timeout("timeout_seconds", timeout_seconds)
-        )
-        deadline = time.monotonic() + ready_timeout_seconds
-        container = UUID(container_id)
-        while True:
-            remaining = deadline - time.monotonic()
-            try:
-                response = self.control_client.connect(
-                    container, wait_seconds=max(0, int(min(CONNECT_WAIT_SECONDS, remaining)))
-                )
-            except ApiError as exc:
-                state = exc.message
-                if exc.code is not ErrorCode.unavailable:
-                    raise SandboxConnectionError(
-                        f"sandbox {container_id} readiness failed: {state}",
-                        container_id=container_id,
-                        state=state,
-                    ) from exc
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise SandboxConnectionError(
-                        f"sandbox {container_id} did not become ready within "
-                        f"{ready_timeout_seconds:g} seconds; last state: {state}",
-                        container_id=container_id,
-                        state=state,
-                    ) from exc
-                time.sleep(min(SANDBOX_WAIT_POLL_INTERVAL_SECONDS, remaining))
-                continue
-            except (OSError, RuntimeError) as exc:
-                state = f"{type(exc).__name__}: {exc}"
-                raise SandboxConnectionError(
-                    f"sandbox {container_id} readiness transport failed: {state}",
-                    container_id=container_id,
-                    state=state,
-                ) from exc
-            return str(response.release_id)
-
-    def _terminate(self, container_id: str) -> None:
-        client = self.control_client
-        client.api.stop_container(client.workspace, UUID(container_id))
-
-    def _raise_failed_create(
-        self,
-        container_id: str,
-        readiness_error: SandboxConnectionError,
-    ) -> Never:
-        try:
-            _, interrupted = uninterrupted(lambda: self._terminate(container_id))
-        except (OSError, RuntimeError) as cleanup_error:
+    def snapshot(self) -> str:
+        """Save the sandbox's memory and files and return the id for `create_from_snapshot`."""
+        snapshot = self._client.snapshot(UUID(self.id))
+        if snapshot.failure:
             raise SandboxConnectionError(
-                f"{readiness_error}; failed to terminate sandbox {container_id}: "
-                f"{type(cleanup_error).__name__}: {cleanup_error}",
-                container_id=container_id,
-                state=readiness_error.state,
-                cleanup_error=cleanup_error,
-            ) from readiness_error
-        if interrupted is not None:
-            raise interrupted from readiness_error
-        raise readiness_error
+                f"snapshot of sandbox {self.id} failed: {snapshot.failure}", container_id=self.id
+            )
+        return str(snapshot.id)
+
+    def create_image(self) -> str:
+        """Save the sandbox's files as an image and return its id, for ``Image(id=...)``."""
+        return self._client.create_filesystem_image(UUID(self.id)).image_id
 
 
-def _command_args_list(command: str | Iterable[str]) -> list[str]:
-    args = shlex.split(command) if isinstance(command, str) else [str(item) for item in command]
-    if not args:
-        msg = "command cannot be empty"
-        raise SandboxProcessError(msg)
-    return args
+class AsyncSandboxInstance(AsyncTwin[SandboxInstance]):
+    __slots__ = ()
+
+    @property
+    def id(self) -> str:
+        return self._twin.id
+
+    @property
+    def release_id(self) -> str:
+        return self._twin.release_id
+
+    @property
+    def files(self) -> AsyncSandboxFiles:
+        return self._twin.files.aio
+
+    @property
+    def docker(self) -> AsyncSandboxDocker:
+        return self._twin.docker.aio
+
+    async def run(
+        self,
+        command: str | Iterable[str],
+        *,
+        cwd: str = SANDBOX_DIR,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> ProcessInfo:
+        process = (await self.start(command, cwd=cwd, env=env)).aio
+        try:
+            return await process.wait(timeout)
+        except SandboxProcessTimeoutError:
+            await process.kill()
+            await process.wait(KILL_WAIT_SECONDS)
+            raise
+
+    async def run_code(
+        self, code: str, *, cwd: str = SANDBOX_DIR, env: Mapping[str, str] | None = None
+    ) -> ProcessInfo:
+        return await self.run(["python3", "-c", code], cwd=cwd, env=env)
+
+    start = threaded(SandboxInstance.start)
+    start_code = threaded(SandboxInstance.start_code)
+    processes = threaded(SandboxInstance.processes)
+    expose_port = threaded(SandboxInstance.expose_port)
+    urls = threaded(SandboxInstance.urls)
+    network = threaded(SandboxInstance.network)
+    set_network = threaded(SandboxInstance.set_network)
+    set_keep_warm = threaded(SandboxInstance.set_keep_warm)
+    snapshot = threaded(SandboxInstance.snapshot)
+    create_image = threaded(SandboxInstance.create_image)
+    attach = threaded(SandboxInstance.attach)
+    info = threaded(SandboxInstance.info)
+    shell = threaded(SandboxInstance.shell)
+    stop = threaded(SandboxInstance.stop)
 
 
-def _process_call(call: Callable[[], T], label: str) -> T:
+def connect_sandbox(
+    id: str, *, ready_timeout: float | None = None, workspace: str | None = None
+) -> SandboxInstance:
+    """A sandbox somebody created, once it is ready."""
+    limit = READY_TIMEOUT_SECONDS if ready_timeout is None else _ready_timeout(ready_timeout)
+    return _connect(_workloads(workspace), id, limit)
+
+
+def sandboxes(app: str | None = None, *, workspace: str | None = None) -> Iterator[SandboxInfo]:
+    """The sandboxes of an app, or of every app without one, newest first."""
+    client = _workloads(workspace)
+    for page in pages(lambda cursor: client.list_sandboxes(app=app, cursor=cursor)):
+        yield from page.sandboxes
+
+
+def get_sandbox_stats(app: str | None = None, *, workspace: str | None = None) -> SandboxStats:
+    """Counts of the sandboxes of an app, or of every app without one."""
+    return _workloads(workspace).sandbox_stats(app=app)
+
+
+def delete_snapshot(id: str, *, workspace: str | None = None) -> None:
+    """Delete a memory snapshot; refused while a sandbox restoring it has not started."""
+    _workloads(workspace).delete_snapshot(UUID(id))
+
+
+def _workloads(workspace: str | None) -> WorkloadsClient:
+    return workloads_client(
+        resolve_control_client_config(workspace=workspace, timeout_seconds=REQUEST_TIMEOUT_SECONDS)
+    )
+
+
+def _connect(client: WorkloadsClient, id: str, ready_timeout: float) -> SandboxInstance:
+    container = UUID(id)
+    deadline = time.monotonic() + ready_timeout
+    while True:
+        hold = max(0, int(min(CONNECT_WAIT_SECONDS, deadline - time.monotonic())))
+        try:
+            ready = client.connect(container, wait_seconds=hold)
+        except (OSError, SdkError) as exc:
+            if not isinstance(exc, ApiError) or exc.code is not ErrorCode.unavailable:
+                raise SandboxConnectionError(
+                    f"sandbox {id} did not become ready: {exc}", container_id=id
+                ) from exc
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SandboxConnectionError(
+                    f"sandbox {id} did not become ready within {ready_timeout:g} seconds: "
+                    f"{exc.message}",
+                    container_id=id,
+                ) from exc
+            time.sleep(min(READY_POLL_SECONDS, remaining))
+            continue
+        return SandboxInstance(
+            id,
+            workspace=client.workspace,
+            release_id=str(ready.release_id),
+            _connected=client,
+        )
+
+
+def _stop_unready(client: WorkloadsClient, id: str, problem: Exception) -> Never:
+    def stop() -> object:
+        return client.api.stop_container(client.workspace, UUID(id))
+
+    failure = str(problem)
+    cleanup_error: Exception | None = None
+    interrupted: KeyboardInterrupt | None = None
     try:
-        return retry_transient(call, not_found=lambda: SandboxProcessError(f"{label} not found"))
-    except SandboxProcessError:
-        raise
-    except SdkError as exc:
-        raise SandboxProcessError(str(exc)) from exc
+        _, interrupted = uninterrupted(stop)
+    except (OSError, SdkError) as exc:
+        cleanup_error = exc
+        failure = f"{failure}; it could not be stopped: {exc}"
+    if interrupted is not None:
+        raise interrupted from problem
+    raise SandboxConnectionError(failure, container_id=id, cleanup_error=cleanup_error) from problem
 
 
-def _exit_code(process: Process) -> int:
-    return process.exit_code if process.exit_code is not None else -1
-
-
-def _network_policy(policy: NetworkPolicy) -> SandboxNetworkPolicy:
-    return SandboxNetworkPolicy(
-        block_network=policy.block_network,
-        allow_list=[item.root for item in policy.allow_list],
+def _network(policy: NetworkPolicy) -> Network:
+    return Network(
+        block_network=policy.block_network, allow_list=[item.root for item in policy.allow_list]
     )
 
 
-def _cpu_value(value: CpuRequest | str) -> CpuRequest:
-    if isinstance(value, str):
-        return _cores(value)
-    cpu = RequestAndLimit.parse(value)
-    if cpu.limit is None:
-        return _cores(cpu.request)
-    return (_cores(cpu.request), _cores(cpu.limit))
+def _ready_timeout(value: float) -> float:
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("ready_timeout must be a finite non-negative number")
+    return float(value)
 
 
-def _cores(value: str | int | float) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError) as exc:
-        msg = f"unsupported sandbox cpu value: {value!r}"
-        raise TypeError(msg) from exc
-
-
-def _positive_timeout(name: str, value: float) -> float:
-    timeout = float(value)
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError(f"{name} must be a finite number greater than zero")
-    return timeout
-
-
-def _nonnegative_timeout(name: str, value: float) -> float:
-    timeout = float(value)
-    if not math.isfinite(timeout) or timeout < 0:
-        raise ValueError(f"{name} must be a finite non-negative number")
-    return timeout
-
-
-def _memory_value(value: MemoryRequest) -> MemoryRequest:
-    memory = RequestAndLimit.parse(value)
-    if memory.limit is None:
-        return str(memory.request)
-    return (str(memory.request), str(memory.limit))
-
-
-def _sandbox_ports(ports: Iterable[int]) -> list[int]:
-    validated: list[int] = []
-    for port in ports:
-        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-            raise ValueError("sandbox ports must be integers between 1 and 65535")
-        validated.append(port)
-    return validated
-
-
-def _sandbox_port_mapping(ports: Iterable[int]) -> dict[str, int]:
-    return {str(port): int(port) for port in ports}
-
-
-def _path_text(path: str | Path) -> str:
-    text = str(path)
-    return text or "."
-
-
-def _join_remote_path(parent: str, name: str) -> str:
-    if parent in {"", "."}:
-        return name
-    return f"{parent.rstrip('/')}/{name}"
-
-
-def _command_args(command: str | Sequence[str]) -> list[str]:
-    if isinstance(command, str):
-        return ["sh", "-lc", command]
-    return [str(item) for item in command]
-
-
-def _docker_env_args(env: Mapping[str, str]) -> list[str]:
-    args: list[str] = []
-    for key, value in env.items():
-        args.extend(["--env", f"{key}={value}"])
-    return args
-
-
-def _docker_volume_args(volumes: Mapping[str, str] | Sequence[str]) -> list[str]:
-    args: list[str] = []
-    if isinstance(volumes, Mapping):
-        for host, container in volumes.items():
-            args.extend(["--volume", f"{host}:{container}"])
-        return args
-    for volume in volumes:
-        args.extend(["--volume", str(volume)])
-    return args
-
-
-def _remote_path(path: str, *, cwd: str) -> str:
-    if path.startswith("/"):
-        return path
-    return _join_remote_path(cwd, path)
-
-
-def _sandbox_file_info(file_info: ContainerFile, *, requested_path: str) -> SandboxFileInfo:
-    return SandboxFileInfo(
-        name=file_info.name or Path(requested_path).name,
-        is_dir=file_info.is_dir,
-        size=file_info.size,
-        mode=file_info.mode,
-        mod_time=file_info.mod_time,
-        owner=file_info.owner,
-        group=file_info.group,
-        permissions=file_info.permissions,
-    )
-
-
-def _sandbox_search_match(match: FileMatch, text: str) -> SandboxFileSearchMatch:
-    start = SandboxFilePosition(line=match.line, column=match.column)
-    end = SandboxFilePosition(line=match.line, column=match.column + len(text))
-    return SandboxFileSearchMatch(
-        range=SandboxFileSearchRange(start=start, end=end),
-        content=match.text or text,
-    )
-
-
-def _sandbox_search_results(
-    matches: Iterable[FileMatch],
-    pattern: str,
-) -> list[SandboxFileSearchResult]:
-    by_path: dict[str, list[SandboxFileSearchMatch]] = {}
-    for match in matches:
-        by_path.setdefault(match.path, []).append(_sandbox_search_match(match, pattern))
-    return [SandboxFileSearchResult(path=path, matches=items) for path, items in by_path.items()]
+def _port(port: int) -> int:
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("sandbox ports must be integers between 1 and 65535")
+    return port
 
 
 __all__ = [
-    "AsyncSandboxDockerManager",
-    "AsyncSandboxFileSystem",
+    "AsyncComposeStack",
+    "AsyncSandboxDocker",
+    "AsyncSandboxFiles",
     "AsyncSandboxInstance",
     "AsyncSandboxProcess",
-    "AsyncSandboxProcessManager",
-    "DockerComposeStack",
-    "DockerResult",
+    "ComposeStack",
     "Sandbox",
-    "SandboxConnectionError",
-    "SandboxDockerManager",
-    "SandboxFileInfo",
-    "SandboxFilePosition",
-    "SandboxFileReplacement",
-    "SandboxFileSearch",
-    "SandboxFileSearchMatch",
-    "SandboxFileSearchRange",
-    "SandboxFileSearchResult",
-    "SandboxFileSystem",
-    "SandboxFileSystemError",
+    "SandboxDocker",
+    "SandboxFiles",
     "SandboxInstance",
     "SandboxProcess",
-    "SandboxProcessError",
-    "SandboxProcessInfo",
-    "SandboxProcessManager",
-    "SandboxProcessResponse",
-    "SandboxProcessStream",
-    "SandboxProcessTimeoutError",
-    "SandboxRow",
-    "SandboxStatsResponse",
+    "connect_sandbox",
+    "delete_snapshot",
+    "get_sandbox_stats",
+    "sandboxes",
 ]

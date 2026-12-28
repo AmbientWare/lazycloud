@@ -23,15 +23,16 @@ from lazycloud._terminal.cards import notice_card
 from lazycloud._terminal.formatting import short_id
 from lazycloud._terminal.streams import error_console, json_output_active
 from lazycloud.contracts.api import TaskPendingProgress, TaskPendingReason
+from lazycloud.env import is_local
 
 _output_enabled: ContextVar[bool | None] = ContextVar("lazycloud_output_enabled", default=None)
 
 
 @contextmanager
-def output(*, enabled: bool = True) -> Iterator[None]:
-    """Override SDK progress and replayed logs in this context, including async calls.
+def remote_output(*, enabled: bool = True) -> Iterator[None]:
+    """Turn the SDK's progress and what calls print on or off here, async calls included.
 
-    Output goes to stderr. This does not redirect user prints, print return values,
+    It goes to stderr. This does not redirect user prints, print return values,
     suppress exceptions, or change stored logs.
     """
     token = _output_enabled.set(enabled)
@@ -320,6 +321,11 @@ class Terminal:
         line.append(_REMOTE_RAIL, style=rail_style)
         line.append(message, style=message_style)
         error_console.print(line)
+
+
+def sdk_terminal() -> Terminal:
+    """Where the SDK's own calls print: standard error, and nowhere inside a container."""
+    return Terminal(default_enabled=is_local())
 
 
 def _pending_card(task_id: str, pending: TaskPendingProgress) -> RenderableType:

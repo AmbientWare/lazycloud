@@ -25,42 +25,30 @@ _CONTROL_WORKSPACE: ContextVar[str | None] = ContextVar(
 ClientT = TypeVar("ClientT")
 
 
-class ControlClientConfigMixin:
+class _InWorkspace:
     __slots__ = ()
 
     workspace: str | None
-    timeout_seconds: float
-
-    def _config(self) -> ControlClientConfig:
-        return resolve_control_client_config(
-            workspace=self.workspace,
-            timeout_seconds=self.timeout_seconds,
-        )
 
 
-class ControlClientBinding(ControlClientConfigMixin, ABC, Generic[ClientT]):
-    __slots__ = ()
+@dataclass(slots=True)
+class WorkspaceObject(_InWorkspace, ABC, Generic[ClientT]):
+    """Something in the workspace chosen when it is made, and the client that reaches it."""
 
-    client: ClientT | None
+    _connected: ClientT | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     @property
-    def control_client(self) -> ClientT:
-        if self.client is None:
-            self.client = self._connect(self._config())
-        return self.client
+    def _client(self) -> ClientT:
+        if self._connected is None:
+            self._connected = self._connect(resolve_control_client_config(workspace=self.workspace))
+        return self._connected
 
     @abstractmethod
     def _connect(self, config: ControlClientConfig) -> ClientT: ...
 
 
 @dataclass(slots=True)
-class ResourceControlBinding(ControlClientBinding[ClientT]):
-    client: ClientT | None = field(default=None, init=False, repr=False)
-    timeout_seconds: float = field(default=10.0, init=False, repr=False)
-
-
-@dataclass(slots=True)
-class StorageControlBinding(ResourceControlBinding["StorageClient"]):
+class StorageObject(WorkspaceObject["StorageClient"]):
     def _connect(self, config: ControlClientConfig) -> StorageClient:
         return storage_client(config)
 
@@ -101,6 +89,12 @@ def endpoint_url(endpoint: str, *, tls: bool) -> str:
         return selected.rstrip("/")
     scheme = "https" if tls else "http"
     return f"{scheme}://{selected}".rstrip("/")
+
+
+def api_session(workspace: str | None, *, timeout_seconds: float = 10.0) -> tuple[ApiClient, str]:
+    """A client of the platform, and the workspace a call that names `workspace` acts in."""
+    config = resolve_control_client_config(workspace=workspace, timeout_seconds=timeout_seconds)
+    return api_client(config), require_workspace(config)
 
 
 def api_client(config: ControlClientConfig) -> ApiClient:
@@ -163,12 +157,11 @@ def control_workspace_scope(workspace: str) -> Iterator[None]:
 
 
 __all__ = [
-    "ControlClientBinding",
     "ControlClientConfig",
-    "ControlClientConfigMixin",
-    "ResourceControlBinding",
-    "StorageControlBinding",
+    "StorageObject",
+    "WorkspaceObject",
     "api_client",
+    "api_session",
     "control_workspace_scope",
     "databases_client",
     "endpoint_url",

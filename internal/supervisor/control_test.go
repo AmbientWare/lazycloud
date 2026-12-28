@@ -216,8 +216,8 @@ func TestFilesUploadDownloadStatAndList(t *testing.T) {
 
 	var stat apitypes.ContainerFile
 	h.do(http.MethodGet, "/files/stat?path=nested/dir/a.txt", nil, &stat)
-	if stat.Name != "a.txt" || stat.Size != int64(len(content)) || stat.Permissions != 0o600 || stat.Mode&0o170000 != 0o100000 ||
-		stat.IsDir || stat.Owner != strconv.Itoa(os.Getuid()) || stat.ModTime == nil {
+	if stat.Name != "a.txt" || stat.SizeBytes != int64(len(content)) || stat.Permissions != 0o600 || stat.Mode&0o170000 != 0o100000 ||
+		stat.IsDir || stat.Owner != strconv.Itoa(os.Getuid()) || stat.ModifiedAt == nil {
 		t.Fatalf("stat %+v", stat)
 	}
 

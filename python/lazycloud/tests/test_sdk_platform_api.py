@@ -13,10 +13,10 @@ from lazycloud.cli.main import start
 from lazycloud.config import ConfigError, get_profile
 from lazycloud.exceptions import (
     FunctionOperationError,
+    ImageBuildError,
     RemoteTaskError,
 )
 from lazycloud.programs import load_program
-from lazycloud.session.deployment import DeploymentOperationError
 from lazycloud.terminal import Terminal
 
 import lazycloud
@@ -116,7 +116,7 @@ def test_deploy_builds_each_missing_image_once_and_releases_nothing_when_a_build
     )
 
     if status == "failed":
-        with pytest.raises(DeploymentOperationError, match=BUILD_ID):
+        with pytest.raises(ImageBuildError, match=BUILD_ID):
             reports.app.deploy()
     else:
         reports.app.deploy()
@@ -348,7 +348,7 @@ def test_map_and_spawn_map_submit_within_the_batch_limit_and_keep_input_order(
     assert [len(request.json()["inputs"]) for request in submitted] == [1000, 1]
 
     calls = reports.summarize_sales.spawn_map(inputs)
-    assert [call.task_id for call in calls] == [record_id(n) for n in range(1001)]
+    assert [call.id for call in calls] == [record_id(n) for n in range(1001)]
 
 
 def test_map_stops_taking_results_while_its_first_task_lags(

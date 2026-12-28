@@ -359,9 +359,9 @@ func startRefusal(spec *hostproto.StartContainer, dockerRefusal string, database
 func dockerRefusal(ociRuntime string, allowPrivilegedDocker bool, runtimes []string) string {
 	switch {
 	case ociRuntime != runtimeRunsc && !allowPrivilegedDocker:
-		return fmt.Sprintf("this host runs containers with %s, where a Docker daemon needs host privilege; it runs docker_enabled containers only under runsc or with -allow-privileged-docker", ociRuntime)
+		return fmt.Sprintf("this machine runs containers with %s, where a Docker daemon needs privilege over it; it runs containers with docker only under runsc or with -allow-privileged-docker", ociRuntime)
 	case ociRuntime == runtimeRunsc && !slices.Contains(runtimes, runtimeRunscDocker):
-		return fmt.Sprintf("this host's Docker has no %s runtime, which docker_enabled containers run under; the host needs the current node image", runtimeRunscDocker)
+		return fmt.Sprintf("this machine's Docker has no %s runtime, which containers with docker run under; the machine needs the current image", runtimeRunscDocker)
 	}
 	return ""
 }

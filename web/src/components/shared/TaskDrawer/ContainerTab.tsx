@@ -109,7 +109,7 @@ function ContainerDetails({
             id="container-identity-heading"
             className="font-mono min-w-0 truncate text-sm font-medium"
           >
-            {`${container.function}-${shortId(container.id)}`}
+            {`${container.name}-${shortId(container.id)}`}
           </h3>
           <StatusChip status={container.state} live={container.state === "ready"} />
         </div>
@@ -154,8 +154,8 @@ function ContainerCapacity({ metrics }: { metrics: Schemas["ContainerMetrics"] }
     {
       label: "CPU allocation",
       value:
-        sample && metrics.cpu_total_millicores > 0
-          ? formatCpu(metrics.cpu_total_millicores)
+        sample && metrics.cpu_total_millis > 0
+          ? formatCpu(metrics.cpu_total_millis)
           : "Not reported",
     },
     {

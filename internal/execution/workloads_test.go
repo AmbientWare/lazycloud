@@ -57,7 +57,7 @@ func TestInstancesStopOnceIdleAndConnectionsKeepThemUp(t *testing.T) {
 	f := deployedPod(t, pool, "sandbox", 600)
 	logger := slog.New(slog.DiscardHandler)
 
-	inst, err := e.CreateInstance(t.Context(), f.workspace, InstanceRequest{Release: &f.release, Timeout: new(60)})
+	inst, err := e.CreateInstance(t.Context(), f.workspace, InstanceRequest{Release: &f.release, KeepWarm: new(60)})
 	if err != nil {
 		t.Fatalf("create instance: %v", err)
 	}
@@ -113,18 +113,18 @@ func TestInstancesStopOnceIdleAndConnectionsKeepThemUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	readyOnHost(t, pool, e, other.ID)
-	ttl, err := e.SetTTL(t.Context(), CallerUser, f.workspace, other.ID, -1)
-	if err != nil || ttl.Seconds != -1 || ttl.ExpiresAt != nil {
-		t.Fatalf("ttl = %+v, %v", ttl, err)
+	kept, err := e.SetKeepWarm(t.Context(), CallerUser, f.workspace, other.ID, -1)
+	if err != nil || kept.Seconds != -1 || kept.ExpiresAt != nil {
+		t.Fatalf("keep warm = %+v, %v", kept, err)
 	}
 	stopIdle(other.ID, ContainerReady, "stop idle without a limit")
-	if _, err := e.SetTTL(t.Context(), CallerUser, f.workspace, other.ID, 0); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("a ttl of 0 = %v, want an invalid request", err)
+	if _, err := e.SetKeepWarm(t.Context(), CallerUser, f.workspace, other.ID, 0); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("a keep warm of 0 = %v, want an invalid request", err)
 	}
-	if _, err := e.CreateInstance(t.Context(), f.workspace, InstanceRequest{Release: &f.release, Timeout: new(0)}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+	if _, err := e.CreateInstance(t.Context(), f.workspace, InstanceRequest{Release: &f.release, KeepWarm: new(0)}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("an instance that idles for 0 seconds = %v, want an invalid request", err)
 	}
-	if _, err := e.SetTTL(t.Context(), CallerUser, f.workspace, other.ID, 120); err != nil {
+	if _, err := e.SetKeepWarm(t.Context(), CallerUser, f.workspace, other.ID, 120); err != nil {
 		t.Fatal(err)
 	}
 	age(t, pool, other.ID, 100*time.Second)

@@ -73,10 +73,10 @@ func (i *Image) definition() (api.ImageDefinition, error) {
 		}
 		definition.Dockerfile = new(string(dockerfile))
 	}
-	if len(i.PythonPackages) > 0 && i.Python == "" {
-		return definition, errors.New("PythonPackages need a Python version; set Python, such as 3.13")
+	if len(i.PythonPackages) > 0 && i.PythonVersion == "" {
+		return definition, errors.New("PythonPackages need a Python; set PythonVersion, such as 3.13")
 	}
-	definition.PythonVersion = unlessZero(i.Python)
+	definition.PythonVersion = unlessZero(i.PythonVersion)
 	if len(i.PythonPackages) > 0 {
 		definition.PythonPackages = &i.PythonPackages
 	}

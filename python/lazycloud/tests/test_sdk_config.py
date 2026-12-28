@@ -87,8 +87,8 @@ def test_the_cli_never_prints_the_stored_token(
     assert stored not in captured.err
 
     monkeypatch.setenv("LAZYCLOUD_HOME", str(tmp_path / "fresh"))
-    assert invoke_cli("token", "set", "cli-token").exit_code == 0
-    shown = invoke_cli("--json", "token", "show")
+    assert invoke_cli("profile", "set", "--token", "cli-token").exit_code == 0
+    shown = invoke_cli("--json", "profile", "show")
     assert shown.exit_code == 0, shown.output
     assert "cli-token" not in shown.output
     assert json.loads(shown.output)["token"] == "set"

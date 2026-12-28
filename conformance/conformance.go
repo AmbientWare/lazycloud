@@ -2,7 +2,7 @@
 // app per language with the same workloads, and one table of cases with one
 // expected value each. A Platform runs an app's workloads; Check runs the
 // table against it. languages.json registers the apps, cases.json is the
-// table.
+// table, and names.json the names every SDK has.
 package conformance
 
 import (
@@ -23,6 +23,8 @@ type Language struct {
 	Name   string `json:"-"`
 	dir    string
 	Laptop []string `json:"laptop"`
+	// Names prints the public names of the language's SDK, for names.json.
+	Names []string `json:"names"`
 	// Program is where the source archive holds a compiled program.
 	Program string          `json:"program"`
 	Links   []string        `json:"links"`

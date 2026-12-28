@@ -27,13 +27,14 @@ type Via string
 
 const (
 	// ViaAny takes a preview running on this machine, or else the deployment.
-	ViaAny      Via = ""
+	ViaAny      Via = "any"
 	ViaPreview  Via = "preview"
 	ViaDeployed Via = "deployed"
 )
 
 // Target chooses what answers a request. The zero value is ViaAny.
 type Target struct {
+	// Via is ViaAny when empty.
 	Via Via
 	// Name is the deployed workload's name when it is not the definition's, and
 	// Version a deployed version other than the active one. Neither goes to a
@@ -45,7 +46,7 @@ type Target struct {
 // Response is what a workload answered.
 type Response struct {
 	StatusCode int
-	Header     http.Header
+	Headers    http.Header
 	Body       []byte
 	URL        string
 }
@@ -59,7 +60,7 @@ func (r *Response) JSON(into any) error {
 }
 
 func (r *Response) isJSON() bool {
-	media, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	media, _, _ := strings.Cut(r.Headers.Get("Content-Type"), ";")
 	media = strings.ToLower(strings.TrimSpace(media))
 	return media == "application/json" || strings.HasSuffix(media, "+json")
 }
@@ -67,12 +68,12 @@ func (r *Response) isJSON() bool {
 // WebRequest is a request to a web app. Body is sent as it is, JSON encoded.
 type WebRequest struct {
 	// Method is POST when empty.
-	Method string
-	Path   string
-	Query  url.Values
-	Header http.Header
-	Body   []byte
-	JSON   any
+	Method  string
+	Path    string
+	Query   url.Values
+	Headers http.Header
+	Body    []byte
+	JSON    any
 }
 
 // Local runs the handler in this process.
@@ -142,7 +143,7 @@ func (w httpWorkload) address(ctx context.Context, c platform, target Target) (s
 		method: http.MethodGet, path: []string{"apps", w.app, "workloads", string(w.kind), name}, query: query("version", version),
 	})
 	if hasCode(err, CodeNotFound) {
-		return "", false, &DeploymentNotFoundError{Reference: w.app + "." + name}
+		return "", false, &WorkloadNotFoundError{Reference: w.app + "." + name}
 	}
 	if err != nil {
 		return "", false, err
@@ -184,7 +185,7 @@ func (w httpWorkload) request(ctx context.Context, c platform, r WebRequest, tar
 	}
 	out := outgoing{
 		client: http.Client{CheckRedirect: noRedirect}, method: cmp.Or(strings.ToUpper(r.Method), http.MethodPost), url: address,
-		header: r.Header.Clone(), wait: cmp.Or(w.options.Timeout, defaultRequestTime) + requestMargin,
+		header: r.Headers.Clone(), wait: cmp.Or(w.options.Timeout, defaultRequestTime) + requestMargin,
 	}
 	if out.header == nil {
 		out.header = http.Header{}
@@ -210,5 +211,5 @@ func (w httpWorkload) request(ctx context.Context, c platform, r WebRequest, tar
 	if err != nil {
 		return nil, err //nolint:wrapcheck // The body names the request it answers.
 	}
-	return &Response{StatusCode: answer.StatusCode, Header: answer.Header, Body: body, URL: address}, nil
+	return &Response{StatusCode: answer.StatusCode, Headers: answer.Header, Body: body, URL: address}, nil
 }

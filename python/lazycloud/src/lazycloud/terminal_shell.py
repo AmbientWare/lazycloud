@@ -14,12 +14,10 @@ from typing import Protocol
 
 from pydantic import BaseModel, StrictInt, ValidationError
 
+from lazycloud.exceptions import SdkError
+
 SHELL_DEFAULT_TERM = "xterm-256color"
 _MAX_MESSAGE_BYTES = 16 * 1024 * 1024
-
-
-class ShellConnectionError(RuntimeError):
-    pass
 
 
 class ShellWebSocket(Protocol):
@@ -171,7 +169,7 @@ class InteractiveShell:
 
         if not token:
             msg = "an authenticated profile token is required to open a shell"
-            raise ShellConnectionError(msg)
+            raise SdkError(msg)
         columns, rows = self.terminal.size()
         try:
             with self.connector(
@@ -182,18 +180,18 @@ class InteractiveShell:
             ) as websocket:
                 self._attached()
                 return self._bridge(websocket, check_health)
-        except ShellConnectionError:
+        except SdkError:
             raise
         except InvalidStatus as exc:
-            raise ShellConnectionError(f"shell connection failed: {_refusal(exc)}") from exc
+            raise SdkError(f"shell connection failed: {_refusal(exc)}") from exc
         except ConnectionClosed as exc:
             reason = exc.rcvd.reason if exc.rcvd is not None and exc.rcvd.reason else None
             msg = (
                 f"shell connection closed before the process exited: {reason or 'connection lost'}"
             )
-            raise ShellConnectionError(msg) from exc
+            raise SdkError(msg) from exc
         except OSError as exc:
-            raise ShellConnectionError(f"shell connection failed: {exc}") from exc
+            raise SdkError(f"shell connection failed: {exc}") from exc
 
     def _bridge(self, websocket: ShellWebSocket, check_health: Callable[[], None] | None) -> int:
         state = _ServerState()
@@ -262,16 +260,16 @@ def _control_message(text: str) -> int:
     try:
         message = _ShellControl.model_validate_json(text)
     except ValidationError as exc:
-        raise ShellConnectionError("shell backend sent an invalid text message") from exc
+        raise SdkError("shell backend sent an invalid text message") from exc
     if message.type == "error":
-        raise ShellConnectionError(message.message or "shell error")
+        raise SdkError(message.message or "shell error")
     if message.type != "exit":
-        raise ShellConnectionError(f"shell backend sent an unknown message type {message.type!r}")
+        raise SdkError(f"shell backend sent an unknown message type {message.type!r}")
     code = message.code
     if code is None:
-        raise ShellConnectionError("shell backend sent an invalid exit code")
+        raise SdkError("shell backend sent an invalid exit code")
     if not 0 <= code <= 255:
-        raise ShellConnectionError("shell backend exit code is outside the valid range")
+        raise SdkError("shell backend exit code is outside the valid range")
     return code
 
 
@@ -312,7 +310,6 @@ __all__ = [
     "SHELL_DEFAULT_TERM",
     "InteractiveShell",
     "LocalShellTerminal",
-    "ShellConnectionError",
     "ShellTerminal",
     "ShellWebSocket",
     "ShellWebSocketConnector",

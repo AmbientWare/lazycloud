@@ -31,16 +31,16 @@ export function ContainerLineage({
             workspace: workspaceName,
             app: record.app,
             kind: record.kind,
-            name: record.function,
+            name: record.name,
           }}
           className="inline-flex items-center gap-1.5 text-brand hover:underline"
         >
           <StubKindIcon kind={record.kind} className="size-3.5" />
-          {record.function}
+          {record.name}
         </Link>
       ) : (
         <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-          {record.function}
+          {record.name}
         </span>
       )}
     </nav>
