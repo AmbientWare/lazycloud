@@ -255,8 +255,8 @@ func (s *Storage) PresignArtifact(ctx context.Context, workspace identity.Worksp
 	expires := time.Now().Add(lifetime)
 	url, err := s.linkURL(ctx, s.platform, link{
 		Key: artifactKey(workspace, id), ContentType: row.ContentType,
-		Disposition: mime.FormatMediaType(disposition, map[string]string{"filename": row.Filename}), Expires: expires.Unix(),
-	})
+		Disposition: mime.FormatMediaType(disposition, map[string]string{"filename": row.Filename}),
+	}, expires)
 	if err != nil {
 		return apitypes.PresignedUrl{}, err
 	}

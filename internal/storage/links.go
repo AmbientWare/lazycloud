@@ -44,7 +44,7 @@ type link struct {
 	Expires     int64  `json:"e"`
 }
 
-func (s *Storage) linkURL(ctx context.Context, b bucketClient, l link) (string, error) {
+func (s *Storage) linkURL(ctx context.Context, b bucketClient, l link, expires time.Time) (string, error) {
 	if s.config.Links.URL == "" || len(s.config.Links.Key) == 0 {
 		return "", errors.New("download links are not configured")
 	}
@@ -52,7 +52,8 @@ func (s *Storage) linkURL(ctx context.Context, b bucketClient, l link) (string, 
 	if err != nil {
 		return "", err
 	}
-	l.Bucket, l.ETag = b.name, o.ETag
+	wholeSecond := expires.Add(time.Second - 1).Unix()
+	l.Bucket, l.ETag, l.Expires = b.name, o.ETag, wholeSecond
 	payload, err := json.Marshal(l)
 	if err != nil {
 		return "", fmt.Errorf("encode link: %w", err)

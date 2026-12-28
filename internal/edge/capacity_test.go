@@ -351,6 +351,33 @@ func TestARequestWaitsWhileAnotherEdgesRequestsFillEveryContainer(t *testing.T) 
 	answered(t, waiting, http.StatusOK, "that waited for a slot another edge's request held")
 }
 
+func TestWaitingRequestsAreServedInTheOrderTheyCame(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+	sharedWorkload(t, pool, hostID, 1)
+	e := servingEdge(t, pool)
+	host := newBoundedHost()
+	host.connect(t, pool, e, hostID, 4)
+
+	held := calling(t, e, answerOnRelease)
+	testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
+	order := []int{0}
+	var waiting []<-chan int
+	for size := 1; size <= 4; size++ {
+		waiting, order = append(waiting, posting(t, e, size)), append(order, size)
+		testkit.Eventually(t, "the next request joins the line", func() bool { return waitingAtEdges(t, pool) == size })
+	}
+	close(host.release)
+	answered(t, held, http.StatusOK, "that held the slot")
+	for _, answer := range waiting {
+		answered(t, answer, http.StatusOK, "that waited for the slot")
+	}
+	if bodies, _ := host.served(); !slices.Equal(bodies, order) {
+		t.Fatalf("requests numbered in the order they came were served as %v", bodies)
+	}
+}
+
 func TestARequestWaitingForARestartingAgentIsServedThroughTheEdgeItReconnectsTo(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

@@ -6,7 +6,7 @@ from contextlib import suppress
 from functools import partial
 from io import BytesIO
 from pathlib import Path
-from socket import SHUT_RDWR, socket
+from socket import SHUT_RD, socket
 from typing import Literal, Protocol, TypeVar, overload
 from urllib.parse import quote
 from zipfile import ZipFile
@@ -859,10 +859,12 @@ class ApiClient:
 
 
 def _hang_up(response: httpx.Response) -> None:
-    # Closing a socket does not wake the thread that is reading it.
+    # Closing a socket does not wake the thread that is reading it. Ending the
+    # write side too makes OpenSSL 3.5 fail that read with an error it leaves
+    # behind, and the thread's next read on any other connection fails with it.
     connection: socket = response.extensions["network_stream"].get_extra_info("socket")
     with suppress(OSError):
-        socket.shutdown(connection, SHUT_RDWR)
+        socket.shutdown(connection, SHUT_RD)
 
 
 def _name_calling_task(request: httpx.Request) -> None:

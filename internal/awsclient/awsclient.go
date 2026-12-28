@@ -5,7 +5,16 @@ package awsclient
 import (
 	"io"
 	"net/http"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 )
+
+// Throttled reports whether AWS refused a request for arriving too fast. It
+// did none of the work asked for.
+func Throttled(err error) bool {
+	return retry.ThrottleErrorCode{Codes: retry.DefaultThrottleErrorCodes}.IsErrorThrottle(err) == aws.TrueTernary
+}
 
 // Doer is the HTTP client every AWS service's options take.
 type Doer interface {

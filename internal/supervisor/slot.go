@@ -445,7 +445,7 @@ func (sl *slot) load(p *runnerProcess, cfg *hostproto.Configure, concurrency int
 	p.terminate()
 	<-p.done
 	message := fmt.Sprintf("runner exited while loading the handler (%s)", describeExit(p.waitErr))
-	if printed := sl.lastErrorOutput(p); printed != "" {
+	if printed := sl.lastOutput(p); printed != "" {
 		message += ":\n" + printed
 	}
 	if !errors.Is(err, errRunnerClosed) {
@@ -454,16 +454,17 @@ func (sl *slot) load(p *runnerProcess, cfg *hostproto.Configure, concurrency int
 	return &hostproto.RunnerError{Type: "RunnerExited", Message: message}
 }
 
-func (sl *slot) lastErrorOutput(p *runnerProcess) string {
+func (sl *slot) lastOutput(p *runnerProcess) string {
 	sl.outMu.Lock()
 	defer sl.outMu.Unlock()
 	sl.drainLocked(p)
+	var printed []string
 	for _, pipe := range p.pipes {
-		if pipe.stream == hostproto.LogStream_LOG_STREAM_STDERR {
-			return strings.TrimSpace(pipe.last)
+		if last := strings.TrimSpace(pipe.last); last != "" {
+			printed = append(printed, last)
 		}
 	}
-	return ""
+	return strings.Join(printed, "\n")
 }
 
 func attemptOutcome(attempt string, frame runnerproto.Frame) (*hostproto.AttemptFinished, error) {

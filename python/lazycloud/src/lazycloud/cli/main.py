@@ -210,7 +210,3 @@ def _public_cli_callback(
             )
 
     ctx.with_resource(observe_client_versions(notify_update))
-
-
-if __name__ == "__main__":
-    start()

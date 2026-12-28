@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/awsclient"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -55,30 +56,37 @@ const (
 // next pool that still holds what it was bought for, until one launches
 // or every such pool is cooling and the host fails. A rightsize tries only
 // its pool.
-func (c *Compute) Launch(ctx context.Context, logger *slog.Logger) (int, error) {
+func (c *Compute) Launch(ctx context.Context, logger *slog.Logger) (LaunchResult, error) {
 	if c.config.ServedRelease != "" {
 		release, err := c.TargetRelease(ctx)
 		switch {
 		case errors.Is(err, ErrNotFound):
 		case err != nil:
-			return 0, err
+			return LaunchResult{}, err
 		case release.Version != c.config.ServedRelease:
 			logger.InfoContext(ctx, "launches wait for the served agent release", "target", release.Version, "served", c.config.ServedRelease)
-			return 0, nil
+			return LaunchResult{}, nil
 		}
 	}
 	claimed, err := c.claimHosts(ctx, []string{string(PhaseRequested)}, launchesPerPass)
 	if err != nil {
-		return 0, err
+		return LaunchResult{}, err
 	}
-	var launched atomic.Int64
+	var launched, throttled atomic.Int64
 	var wg sync.WaitGroup
 	for _, h := range claimed {
 		wg.Go(func() {
 			bounded, cancel := context.WithTimeout(ctx, actionLease)
 			defer cancel()
 			started, err := c.launch(bounded, logger, h)
-			if err != nil && ctx.Err() == nil {
+			switch {
+			case awsclient.Throttled(err):
+				throttled.Add(1)
+				logger.InfoContext(ctx, "launch throttled", "host_id", h.ID, "region", h.Region, "error", err)
+				if err := c.queries.RequeueLaunch(ctx, RequeueLaunchParams{ID: h.ID, Token: h.ActionToken}); err != nil {
+					logger.ErrorContext(ctx, "requeue launch", "host_id", h.ID, "error", err)
+				}
+			case err != nil && ctx.Err() == nil:
 				logger.ErrorContext(ctx, "launch host", "host_id", h.ID, "error", err)
 			}
 			if started {
@@ -87,10 +95,14 @@ func (c *Compute) Launch(ctx context.Context, logger *slog.Logger) (int, error) 
 		})
 	}
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return int(launched.Load()), fmt.Errorf("launch pass: %w", err)
+	result := LaunchResult{Launched: int(launched.Load())}
+	if throttled.Load() > 0 {
+		result.RetryAfter = throttledRetry
 	}
-	return int(launched.Load()), nil
+	if err := ctx.Err(); err != nil {
+		return result, fmt.Errorf("launch pass: %w", err)
+	}
+	return result, nil
 }
 
 func (c *Compute) launch(ctx context.Context, logger *slog.Logger, h ClaimHostActionsRow) (bool, error) {
@@ -426,7 +438,7 @@ func (c *Compute) launchHost(ctx context.Context, logger *slog.Logger, h ClaimHo
 		input.InstanceMarketOptions = &ec2types.InstanceMarketOptionsRequest{MarketType: ec2types.MarketTypeSpot, SpotOptions: spot}
 	}
 	out, err := c.aws().ec2(target.scope, h.Region).RunInstances(ctx, input, func(o *ec2.Options) {
-		o.Retryer = poolRefusalFinal{o.Retryer}
+		o.Retryer = launchRefusalFinal{o.Retryer}
 	})
 	if err != nil {
 		code := awsCode(err)
@@ -435,7 +447,7 @@ func (c *Compute) launchHost(ctx context.Context, logger *slog.Logger, h ClaimHo
 			return false, &poolRefusal{err: fmt.Errorf("run instance: %w", err), zoneID: subnet.ZoneID}, nil
 		case strings.HasPrefix(code, "InvalidParameter") || code == "UnauthorizedOperation":
 			return false, nil, c.failLaunch(ctx, h, FailureUnknown, describeAWSError(err), &poolCooldown{})
-		case h.LaunchAttempts >= maxLaunchAttempts:
+		case h.LaunchAttempts >= maxLaunchAttempts && !awsclient.Throttled(err):
 			return false, nil, c.failLaunch(ctx, h, FailureUnknown, describeAWSError(err), nil)
 		}
 		return false, nil, fmt.Errorf("run instance: %w", err)
@@ -500,13 +512,13 @@ func launchToken(h ClaimHostActionsRow, image string) string {
 	return h.ID.String() + "-" + hex.EncodeToString(sum[:4])
 }
 
-// poolRefusalFinal answers a launch's pool refusal at once instead of
-// retrying it; EC2 sends some, such as InsufficientInstanceCapacity, as
-// server faults, and the next pool is the retry.
-type poolRefusalFinal struct{ aws.Retryer }
+// launchRefusalFinal answers a launch's pool refusal or throttling at once
+// instead of retrying it; EC2 sends some as server faults. The next pool is
+// the retry of a refusal, and the next pass that of a throttled launch.
+type launchRefusalFinal struct{ aws.Retryer }
 
-func (r poolRefusalFinal) IsErrorRetryable(err error) bool {
-	return !capacityRefusal(awsCode(err)) && r.Retryer.IsErrorRetryable(err)
+func (r launchRefusalFinal) IsErrorRetryable(err error) bool {
+	return !capacityRefusal(awsCode(err)) && !awsclient.Throttled(err) && r.Retryer.IsErrorRetryable(err)
 }
 
 type launchOptions struct {

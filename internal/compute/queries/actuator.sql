@@ -12,7 +12,8 @@ with claimed as (
               and not exists (select 1 from containers c where c.host_id = r.id and c.state <> 'stopped')
           else r.instance_id is not null
           end
-    order by r.phase_at, r.id
+    order by exists (select 1 from containers c where c.capacity_host_id = r.id and c.state = 'pending') desc,
+             r.launch_lease_until nulls first, r.phase_at, r.id
     limit @batch_size
     for update skip locked
 ), woken as (

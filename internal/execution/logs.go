@@ -153,7 +153,7 @@ type LogQuery struct {
 	Tail   int
 	Follow bool
 	// Heartbeat is the longest a followed stream stays silent; it emits an
-	// empty batch then.
+	// empty batch then, and at once when it has nothing to start with.
 	Heartbeat time.Duration
 }
 
@@ -280,7 +280,8 @@ type IDOrderedLines[E any] struct {
 // Stream passes the lines after query.After to emit in batches. Without
 // follow it ends once they are read; with follow it ends when the source
 // finished before a read that drained it, or when ctx ends, and emits an
-// empty batch whenever query.Heartbeat passes without one. Tail is not read.
+// empty batch at once while there are no lines and whenever query.Heartbeat
+// passes without one. Tail is not read.
 func (l IDOrderedLines[E]) Stream(ctx context.Context, listener *database.Listener, query LogQuery, emit func([]E) error) error {
 	query.Tail = 0
 	return streamLines(ctx, listener, 0, query, l.reader(), emit)
@@ -318,7 +319,10 @@ func streamLines[E any](ctx context.Context, listener *database.Listener, settle
 			defer ticker.Stop()
 			poll = ticker.C
 		}
-		idle = time.NewTimer(query.Heartbeat)
+		// A network in front of the server may hold a response's headers
+		// until its first bytes, so a silent stream emits its first empty
+		// batch at once.
+		idle = time.NewTimer(0)
 		defer idle.Stop()
 	}
 	finishedBeforeRead, err := r.finished(ctx)
